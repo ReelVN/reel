@@ -12,7 +12,7 @@ use reel_ui::{
     widgets::Canvas,
 };
 use std::sync::Arc;
-fn story(code: &str, encoded: bool) -> AsideSessionUi {
+fn compile(code: &str, encoded: bool) -> source::CompiledStory {
     let mut compiled = source::compile_story(code, "popup_player", 1, "main").unwrap();
     if encoded {
         use aside_vm::bytecode as bc;
@@ -23,10 +23,20 @@ fn story(code: &str, encoded: bool) -> AsideSessionUi {
         )
         .unwrap();
     }
+    compiled
+}
+fn story(code: &str, encoded: bool) -> AsideSessionUi {
+    let compiled = compile(code, encoded);
     let assets = crate::assets::tests::prepared_effect_assets(&compiled.effects);
-    AsideSessionUi::from_compiled(session(), compiled, "en", VmLimits::default())
-        .unwrap()
-        .with_assets(assets)
+    AsideSessionUi::from_compiled(
+        session(),
+        compiled,
+        "en",
+        VmLimits::default(),
+        assets,
+        Default::default(),
+    )
+    .unwrap()
 }
 fn inside(frame: &RecordedSource, child: WidgetId, ancestor: WidgetId) -> bool {
     let mut record = frame.geometry().get(child).unwrap();
@@ -322,16 +332,27 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 "PORTAL_CONTROL",
                 if fixed { "" } else { "button(\"Hint\");" },
             );
-        let mut driver = story(&source, encoded);
-        if image {
-            driver = driver.with_assets(crate::assets::Assets::directory(
-                crate::assets::AssetOptions {
-                    root: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let compiled = compile(&source, encoded);
+        let assets = if image {
+            crate::assets::Assets::directory(
+                crate::assets::AssetOptions::default(),
+                reel_package::resource_target::ResourceTarget::default().directory(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../../tests/fixtures/assets"),
-                    ..Default::default()
-                },
-            ));
-        }
+                ),
+            )
+        } else {
+            crate::assets::tests::prepared_effect_assets(&compiled.effects)
+        };
+        let mut driver = AsideSessionUi::from_compiled(
+            session(),
+            compiled,
+            "en",
+            VmLimits::default(),
+            assets,
+            Default::default(),
+        )
+        .unwrap();
         drive(&mut driver);
         let anchor = node(&driver, |kind| matches!(kind, NodeKind::Button { .. }));
         let (mut bridge, root) = mount(&driver, false);
@@ -966,13 +987,14 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
             stage.clear();
             (Some(directory), ui, bridge, root, stage, kind)
         } else {
-            let ui = SessionUi::new(session()).unwrap().with_asset_options(
-                crate::assets::AssetOptions {
-                    root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../tests/fixtures"),
-                    ..Default::default()
-                },
-            );
+            let ui = SessionUi::new(
+                session(),
+                crate::assets::Assets::directory(
+                    crate::assets::AssetOptions::default(),
+                    crate::assets::tests::fixture_directory(),
+                ),
+            )
+            .unwrap();
             let (bridge, root) = mount_with_font(&ui, None);
             (
                 None,
@@ -1107,7 +1129,11 @@ fn ineligible_popup_images_do_not_block_visible_content_or_load_resources() {
             }
             _ => unreachable!(),
         }
-        let mut ui = SessionUi::new(session()).unwrap();
+        let mut ui = SessionUi::new(
+            session(),
+            crate::assets::tests::cwd_assets(Default::default()),
+        )
+        .unwrap();
         ui.set_stage(&stage);
         let (mut bridge, root) = mount_with_font(&ui, None);
         ui.sync(&mut bridge, root).unwrap();
@@ -1157,7 +1183,11 @@ fn stable_popup_projection_does_not_allocate() {
         if !popup {
             stage.remove(id).unwrap();
         }
-        let mut ui = SessionUi::new(session()).unwrap();
+        let mut ui = SessionUi::new(
+            session(),
+            crate::assets::tests::cwd_assets(Default::default()),
+        )
+        .unwrap();
         ui.set_stage(&stage);
         let (mut bridge, root) = mount_with_font(&ui, None);
         ui.sync(&mut bridge, root).unwrap();

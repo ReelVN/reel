@@ -312,10 +312,13 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
 fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
     let assets = crate::assets::tests::memory_assets();
     let load = |path: &str| {
-        let id = assets.request(path, crate::assets::AssetKind::Image);
+        let id = assets
+            .request(path, crate::assets::AssetKind::Image)
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            if let Some(lease) = assets.poll(id).unwrap() {
+            assets.maintain();
+            if let Some(lease) = assets.take_ready(id).unwrap() {
                 break lease;
             }
             assert!(std::time::Instant::now() < deadline);

@@ -321,4 +321,22 @@ fn flow_grid_tracks_resize_hide_and_reorder_existing_nodes() {
             .iter()
             .any(|e| matches!(e, NodeEvent::Click(click) if click.node == target))
     );
+
+    // With child 1 hidden, the reordered first row is 5, 0, 2. It must keep
+    // its own height even when the next row starts at the same coordinate.
+    f.edit(root, |p| p.gap = 0.);
+    for index in [5, 0, 2] {
+        f.edit(children[index], |p| {
+            p.height = Some(0.);
+            p.align_y = 1.;
+        });
+    }
+    f.edit(children[4], |p| {
+        p.height = Some(4.);
+        p.align_y = 0.625;
+    });
+    let frame = f.record();
+    f.accept(&frame);
+    assert_eq!(bounds(&f, &frame, children[2]).1.y, 5.);
+    assert_eq!(bounds(&f, &frame, children[4]).1.y, 15.);
 }

@@ -1,8 +1,20 @@
 use crate::aside_session::AsideSessionUi;
+use crate::distribution::FileStory;
 use crate::hal::PlatformHost;
+#[cfg(feature = "diagnostics")]
 mod diagnostic;
 #[cfg(feature = "performance")]
 mod performance;
+#[cfg(all(
+    feature = "desktop-release",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+mod release;
+#[cfg(all(
+    feature = "desktop-release",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+pub use release::run_release;
 #[cfg(all(
     test,
     feature = "gpu-tests",
@@ -12,10 +24,12 @@ mod tests;
 mod window;
 use crate::player::{PlayerOptions, PointerKind};
 use reel_core::wake::WakeSignal;
-use reel_engine::aside::source::CompiledStory;
 use reel_render::gpu::GpuError;
 use reel_ui::core::TextEvent;
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 use window::State;
 use winit::{
     application::ApplicationHandler,
@@ -24,26 +38,37 @@ use winit::{
     window::WindowId,
 };
 type Error = Box<dyn std::error::Error>;
+/// Open a standalone renderer and input diagnostic.
+#[cfg(feature = "diagnostics")]
 pub fn run() -> Result<(), Error> {
-    run_mode(Mode::Diagnostic)
+    run_diagnostic(diagnostic::Kind::Renderer)
 }
 /// Open the real Rust host/session diagnostic through the existing native renderer.
+#[cfg(feature = "diagnostics")]
 pub fn run_session_host() -> Result<(), Error> {
-    run_mode(Mode::SessionDiagnostic)
+    run_diagnostic(diagnostic::Kind::Session)
 }
 
 /// Run a prepared story using the production window and presented-input path.
 /// On close, VM task and root retirement finishes before the native window exits.
-pub fn run_story(story: CompiledStory, mut options: PlayerOptions) -> Result<(), Error> {
+pub fn run_story(launch: FileStory) -> Result<(), Error> {
+    let FileStory {
+        story,
+        files,
+        mut options,
+    } = launch;
     #[cfg(feature = "performance")]
     let mut capture = performance::Capture::from_environment(&mut options)?;
     #[cfg(not(feature = "performance"))]
     if std::env::var_os("REEL_PERFORMANCE_CONFIG").is_some() {
         return Err("REEL_PERFORMANCE_CONFIG requires reel-player/performance".into());
     }
-    let assets = options.open_assets();
+    if options.save_directory.is_none() {
+        options.save_directory = Some(default_save_directory(files.save_identity())?);
+    }
+    let assets = files.open();
     let mode = match super::native::prepare_story(story, &options, assets) {
-        Ok(driver) => Mode::Story(Box::new((driver, options))),
+        Ok(driver) => Mode::Story(Box::new(driver)),
         Err(error) => {
             #[cfg(feature = "performance")]
             if let Some(capture) = &mut capture {
@@ -54,20 +79,40 @@ pub fn run_story(story: CompiledStory, mut options: PlayerOptions) -> Result<(),
     };
     run_mode_recorded(
         mode,
+        options,
         #[cfg(feature = "performance")]
         capture,
     )
 }
 
-enum Mode {
-    Diagnostic,
-    SessionDiagnostic,
-    Story(Box<(AsideSessionUi, PlayerOptions)>),
+fn default_save_directory(root: &Path) -> Result<PathBuf, Error> {
+    #[cfg(target_os = "windows")]
+    let data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or("LOCALAPPDATA is unavailable; set PlayerOptions.save_directory")?;
+    #[cfg(target_os = "macos")]
+    let data = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"))
+        .ok_or("HOME is unavailable; set PlayerOptions.save_directory")?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .ok_or("user data directory is unavailable; set PlayerOptions.save_directory")?;
+    Ok(crate::saves::default_save_directory(&data, root)?)
 }
 
-fn run_mode(mode: Mode) -> Result<(), Error> {
+enum Mode {
+    Story(Box<AsideSessionUi>),
+    #[cfg(feature = "diagnostics")]
+    Diagnostic(diagnostic::Kind),
+}
+
+#[cfg(feature = "diagnostics")]
+fn run_diagnostic(kind: diagnostic::Kind) -> Result<(), Error> {
     run_mode_recorded(
-        mode,
+        Mode::Diagnostic(kind),
+        kind.options(),
         #[cfg(feature = "performance")]
         None,
     )
@@ -75,6 +120,7 @@ fn run_mode(mode: Mode) -> Result<(), Error> {
 
 fn run_mode_recorded(
     mode: Mode,
+    options: PlayerOptions,
     #[cfg(feature = "performance")] mut capture: Option<performance::Capture>,
 ) -> Result<(), Error> {
     let event_loop = match EventLoop::new() {
@@ -92,7 +138,7 @@ fn run_mode_recorded(
         state: None,
         error: None,
         next_generation: 1,
-        mode: Some(mode),
+        mode: Some((mode, options)),
         closing: false,
         #[cfg(feature = "performance")]
         capture,
@@ -139,7 +185,7 @@ struct App {
     state: Option<State>,
     error: Option<String>,
     next_generation: u64,
-    mode: Option<Mode>,
+    mode: Option<(Mode, PlayerOptions)>,
     closing: bool,
     #[cfg(feature = "performance")]
     capture: Option<performance::Capture>,
@@ -197,6 +243,12 @@ impl App {
     }
 }
 impl ApplicationHandler for App {
+    fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        if let Some(state) = &mut self.state {
+            super::native::memory_warning(&mut state.player);
+        }
+    }
+
     #[cfg(feature = "performance")]
     fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
         if let Some(capture) = &mut self.capture {
@@ -216,25 +268,16 @@ impl ApplicationHandler for App {
             self.record_performance();
             return;
         }
-        let Some(mode) = self.mode.take() else {
+        let Some((mode, options)) = self.mode.take() else {
             return;
         };
-        let created = match mode {
-            Mode::SessionDiagnostic => {
-                State::new_session(event_loop, self.wake.clone(), self.next_generation)
-            }
-            Mode::Diagnostic => State::new(event_loop, self.wake.clone(), self.next_generation),
-            Mode::Story(story) => {
-                let (driver, options) = *story;
-                State::new_story(
-                    event_loop,
-                    self.wake.clone(),
-                    self.next_generation,
-                    driver,
-                    options,
-                )
-            }
-        };
+        let created = State::new(
+            event_loop,
+            self.wake.clone(),
+            self.next_generation,
+            mode,
+            options,
+        );
         match created {
             Ok(mut state) => {
                 #[cfg(feature = "performance")]
@@ -274,6 +317,7 @@ impl ApplicationHandler for App {
             return;
         }
         let result = match event {
+            #[cfg(feature = "diagnostics")]
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && state.is_diagnostic()
@@ -284,6 +328,7 @@ impl ApplicationHandler for App {
                 state.invalidate();
                 Ok(())
             }
+            #[cfg(feature = "diagnostics")]
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && state.is_diagnostic()
@@ -357,20 +402,13 @@ impl ApplicationHandler for App {
                     PointerKind::Up(button)
                 })
             }
-            WindowEvent::MouseWheel { delta, .. } if state.player.session.is_some() => {
-                let delta = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(x, y) => {
-                        reel_ui::core::ScrollDelta::LineDelta(-x, -y)
-                    }
-                    winit::event::MouseScrollDelta::PixelDelta(p) => {
-                        reel_ui::core::ScrollDelta::PixelDelta(reel_ui::dpi::PhysicalPosition::new(
-                            -p.x, -p.y,
-                        ))
-                    }
-                };
-                state.pointer_event(PointerKind::Scroll(delta))
-            }
-            WindowEvent::MouseWheel { delta, .. } if state.player.session.is_none() => {
+            #[cfg(feature = "diagnostics")]
+            WindowEvent::MouseWheel { delta, .. }
+                if matches!(
+                    state.player.session,
+                    crate::player::session::PlayerSession::Renderer
+                ) =>
+            {
                 let delta = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => f64::from(y) * 0.1,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y * 0.002,
@@ -386,6 +424,19 @@ impl ApplicationHandler for App {
                     });
                 state.invalidate();
                 Ok(())
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let delta = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => {
+                        reel_ui::core::ScrollDelta::LineDelta(-x, -y)
+                    }
+                    winit::event::MouseScrollDelta::PixelDelta(p) => {
+                        reel_ui::core::ScrollDelta::PixelDelta(reel_ui::dpi::PhysicalPosition::new(
+                            -p.x, -p.y,
+                        ))
+                    }
+                };
+                state.pointer_event(PointerKind::Scroll(delta))
             }
             WindowEvent::RedrawRequested => state.redraw_requested(),
             _ => Ok(()),

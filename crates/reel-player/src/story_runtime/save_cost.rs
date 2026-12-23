@@ -1,6 +1,6 @@
 //! Save and restore through storage, presented input and checkpoint scheduling.
 use super::*;
-use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage, StorageError};
+use crate::saves::{DirectorySaves, SaveService, SaveStorage, StorageError};
 use reel_core::{
     budget::QueueLimits,
     identity::{FrameId, SurfaceEpoch},
@@ -277,7 +277,7 @@ fn save_flow(rows: usize) {
         },
         WakeSignal::new(|| {}),
     );
-    let mut runtime = StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 256 << 20));
+    let mut runtime = StoryRuntime::new(driver, Some(service));
     drain(&mut runtime);
     let mut screen = Screen::new(&runtime);
     assert!(screen.present(&mut runtime));
@@ -380,8 +380,7 @@ fn capture_reuses_the_host_deadline_without_changing_single_slice_hosts() {
             },
             WakeSignal::new(|| {}),
         );
-        let mut runtime =
-            StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 64 << 20));
+        let mut runtime = StoryRuntime::new(driver, Some(service));
         drain(&mut runtime);
         let mut screen = Screen::new(&runtime);
         assert!(screen.present(&mut runtime));

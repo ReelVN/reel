@@ -44,7 +44,15 @@ fn cleanup(driver: &mut AsideSessionUi) {
 #[test]
 fn compiled_entry_uses_same_initializer_and_finish_contract() {
     let story = source::compile_story("fn main() {}", "story", 1, "main").unwrap();
-    let mut d = AsideSessionUi::from_compiled(session(), story, "en", VmLimits::default()).unwrap();
+    let mut d = AsideSessionUi::from_compiled(
+        session(),
+        story,
+        "en",
+        VmLimits::default(),
+        crate::assets::tests::cwd_assets(Default::default()),
+        Default::default(),
+    )
+    .unwrap();
     let mut initialized = false;
     for _ in 0..10_000 {
         match tick(&mut d) {
@@ -70,10 +78,30 @@ fn compiled_entry_uses_same_initializer_and_finish_contract() {
 fn compiled_metadata_cannot_substitute_entry_for_initializer() {
     let mut story = source::compile_story("fn main() {}", "story", 1, "main").unwrap();
     story.initializer = story.entry;
-    assert!(AsideSessionUi::from_compiled(session(), story, "en", VmLimits::default()).is_err());
+    assert!(
+        AsideSessionUi::from_compiled(
+            session(),
+            story,
+            "en",
+            VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default()
+        )
+        .is_err()
+    );
     let mut story = source::compile_story("fn main() {}", "story", 1, "main").unwrap();
     story.entry = source::StoryFunction(u32::MAX);
-    assert!(AsideSessionUi::from_compiled(session(), story, "en", VmLimits::default()).is_err());
+    assert!(
+        AsideSessionUi::from_compiled(
+            session(),
+            story,
+            "en",
+            VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -173,7 +201,15 @@ fn entry_window_capacity_failure_is_a_stable_host_failure() {
     limits.slots.initial_capacity = capacity;
     limits.slots.max_capacity = capacity;
     limits.slots.max_window_len = entry_window;
-    let mut d = AsideSessionUi::from_compiled(session(), story, "en", limits).unwrap();
+    let mut d = AsideSessionUi::from_compiled(
+        session(),
+        story,
+        "en",
+        limits,
+        crate::assets::tests::cwd_assets(Default::default()),
+        Default::default(),
+    )
+    .unwrap();
     terminal(&mut d);
     assert_eq!(
         d.state(),

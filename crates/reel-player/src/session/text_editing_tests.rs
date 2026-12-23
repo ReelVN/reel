@@ -81,8 +81,15 @@ fn accepted_text_replays_after_undo_outside_physical_dispatch() {
             )
             .unwrap();
         }
-        let mut driver =
-            AsideSessionUi::from_compiled(session(), story, "en", VmLimits::default()).unwrap();
+        let mut driver = AsideSessionUi::from_compiled(
+            session(),
+            story,
+            "en",
+            VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default(),
+        )
+        .unwrap();
         drive(&mut driver);
         let node = driver
             .adapter()

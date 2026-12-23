@@ -1,7 +1,7 @@
 //! Rust session projection into Reel's UI and presented input path.
-#[cfg(feature = "window")]
+#[cfg(feature = "diagnostics")]
 mod diagnostic;
-#[cfg(feature = "window")]
+#[cfg(feature = "diagnostics")]
 pub(crate) use diagnostic::SessionHostDiagnostic;
 mod geometry;
 mod node_events;
@@ -11,6 +11,7 @@ mod popup_tests;
 mod popups;
 use crate::stage_widget::{StageView, StageWidget};
 pub use geometry::RecordedProjection;
+use image_requests::ImagePreparation;
 use playback::{dialogue_complete, dialogue_revision};
 #[cfg(test)]
 mod button_tests;
@@ -823,15 +824,12 @@ pub struct SessionUi {
     events: Rc<RefCell<Vec<reel_ui::stage::NodeEvent>>>,
     background: Color,
     scroll: Rc<Cell<f64>>,
+    // The projected tree can be visible while a replacement awaits resources.
+    // Presentation and input acceptance have their own receipts in InputBinding.
     stage: Option<StageView>,
     stage_dirty: bool,
     pending_stage: Option<StageView>,
-    pending_images_ready: bool,
-    image_demand_dirty: bool,
-    image_layout_pending: bool,
-    image_motion: image_requests::ImageMotion,
-    virtual_images_ready: bool,
-    pub(crate) images_waiting_presentation: bool,
+    image_preparation: ImagePreparation,
     images: crate::images::Images,
     playback: playback::Playback,
     preview: bool,
@@ -843,29 +841,23 @@ mod image_requests;
 mod input_dispatch;
 
 impl SessionUi {
-    /// Present the authored stage over an opaque black background.
-    pub fn new(session: Session) -> Result<Self, Error> {
-        Self::create(session, false, None)
+    /// Present the authored stage over an opaque black background, using the
+    /// supplied asset service for all stage resources.
+    pub fn new(session: Session, assets: crate::assets::Assets) -> Result<Self, Error> {
+        Self::create(session, false, assets)
     }
     /// Explicit session preview used by the native host diagnostic.
-    #[cfg(any(test, feature = "window"))]
+    #[cfg(any(test, feature = "diagnostics"))]
     fn preview(session: Session) -> Result<Self, Error> {
-        Self::create(session, true, None)
-    }
-    pub(crate) fn replacement(&self, epoch: reel_engine::Epoch) -> Result<Self, Error> {
-        let mut session = Session::new_with_read_progress(
-            self.session.identity().session_id,
-            epoch,
-            self.session.read_progress().clone(),
-        )?;
-        session.set_history_limits(self.session.history_limits());
-        // Share the host's service, but start with fresh image requests and leases.
-        Self::create(session, false, Some(self.assets()))
+        let directory =
+            reel_package::resource_target::ResourceTarget::default().directory(".".into());
+        let assets = crate::assets::Assets::directory(Default::default(), directory);
+        Self::create(session, true, assets)
     }
     fn create(
         mut session: Session,
         preview: bool,
-        assets: Option<crate::assets::Assets>,
+        assets: crate::assets::Assets,
     ) -> Result<Self, Error> {
         let source_owner = session.create_owner()?;
         let projection = Projection::from_session(&session, preview)?;
@@ -894,20 +886,13 @@ impl SessionUi {
             stage: None,
             stage_dirty: false,
             pending_stage: None,
-            pending_images_ready: false,
-            image_demand_dirty: false,
-            image_layout_pending: false,
-            image_motion: Default::default(),
-            virtual_images_ready: false,
-            images_waiting_presentation: false,
+            image_preparation: ImagePreparation::Current,
             playback: Default::default(),
             preview,
             reading_modal: false,
             input_fallback: None,
             reading_focused: true,
-            images: crate::images::Images::new(
-                assets.unwrap_or_else(|| crate::assets::Assets::directory(Default::default())),
-            ),
+            images: crate::images::Images::new(assets),
         })
     }
     pub fn session(&self) -> &Session {
@@ -943,126 +928,91 @@ impl SessionUi {
         bridge: &mut PresentationBridge,
         root: WidgetId,
     ) -> Result<bool, Error> {
-        let geometry = bridge
-            .layout_geometry()
-            .map_err(|error| format!("scroll layout geometry: {error:?}"))?;
-        Ok(self
-            .stage
-            .as_ref()
-            .is_some_and(|view| self.virtual_popup_images_ready(bridge, root, view, &geometry)))
+        let Some(view) = &self.stage else {
+            return Ok(false);
+        };
+        Self::visible_rows_ready(view, bridge, root)
     }
     pub(crate) fn current_presentation_ready(&self) -> bool {
-        !self.images_pending()
-            && !self.images_waiting_presentation
+        !self.stage_dirty
+            && !self.images_pending()
             && self.binding.borrow().accepted == Some(self.projection_stamp())
     }
     fn update_stage(&mut self, stage: &reel_ui::stage::Stage, feedback: bool) {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiStageView);
-        self.virtual_images_ready = false;
-        if self
-            .pending_stage
-            .as_ref()
-            .or(self.stage.as_ref())
-            .is_none_or(|view| !view.matches(stage))
-        {
-            reel_core::profile::count(reel_core::profile::Phase::ProjectionChanged);
-            let mut view =
-                StageView::update(stage, self.pending_stage.as_ref().or(self.stage.as_ref()));
-            view.presentation_request = self
-                .pending_stage
-                .as_ref()
-                .or(self.stage.as_ref())
-                .map_or(0, |previous| previous.presentation_request);
-            view.feedback = feedback
-                && self
-                    .pending_stage
-                    .as_ref()
-                    .is_none_or(|pending| pending.feedback);
-            let scope = view.input_scope();
-            if self
-                .pending_stage
-                .as_ref()
-                .or(self.stage.as_ref())
-                .is_some_and(|previous| !previous.same_stage(&view))
-            {
-                self.image_motion = Default::default();
-            }
-            let scope_changed = self
-                .pending_stage
-                .as_ref()
-                .or(self.stage.as_ref())
-                .is_none_or(|previous| {
-                    !previous.same_stage(&view) || previous.input_scope() != scope
-                });
-            let modal = scope.1.is_some();
-            if modal {
-                self.session.set_skip_reading(false, false, false);
-            }
-            if modal != self.reading_modal {
-                self.pause_dialogue();
-                self.reading_modal = modal;
-            }
-            let demand_changed = self
-                .pending_stage
-                .as_ref()
-                .or(self.stage.as_ref())
-                .is_none_or(|previous| !view.same_image_demand(previous));
-            if demand_changed {
-                self.image_demand_dirty = true;
-                self.image_layout_pending = false;
-            }
-            self.pending_images_ready = !self.image_demand_dirty
-                && (self.pending_stage.is_none() || self.pending_images_ready);
-            let mut binding = self.binding.borrow_mut();
-            if scope_changed {
-                self.stamp.advance_revision = self.stamp.advance_revision.wrapping_add(1);
-                binding.accepted = None;
-            }
-            if let Some(buttons) = view.button_changes(
-                self.pending_stage.as_ref().or(self.stage.as_ref()),
-                view.feedback,
-            ) {
-                if buttons.iter().any(|(_, changed)| *changed) {
-                    binding.button_revision = binding.button_revision.wrapping_add(1);
-                }
-                let revision = binding.button_revision;
-                binding.buttons = buttons
-                    .into_iter()
-                    .map(|(id, changed)| {
-                        let version = if changed {
-                            revision
-                        } else {
-                            binding.buttons.get(&id).copied().unwrap_or(revision)
-                        };
-                        (id, version)
-                    })
-                    .collect();
-            }
-            view.button_revision = binding.button_revision;
-            self.pending_stage = Some(view);
-            self.images_waiting_presentation = true;
-            // Stable control identities retain gestures across value/layout changes.
-            // Scene retirement, configuration and modal changes are checked by routing.
+        self.image_preparation.invalidate_coverage();
+        let previous = self.pending_stage.as_ref().or(self.stage.as_ref());
+        if previous.is_some_and(|view| view.matches(stage)) {
+            return;
         }
+
+        reel_core::profile::count(reel_core::profile::Phase::ProjectionChanged);
+        let mut view = StageView::update(stage, previous);
+        view.presentation_request = previous.map_or(0, |view| view.presentation_request);
+        view.feedback = feedback
+            && self
+                .pending_stage
+                .as_ref()
+                .is_none_or(|pending| pending.feedback);
+        let scope = view.input_scope();
+        let scope_changed = previous
+            .is_none_or(|previous| !previous.same_stage(&view) || previous.input_scope() != scope);
+        if previous.is_none_or(|previous| !view.same_image_demand(previous)) {
+            self.image_preparation = ImagePreparation::Inspect;
+        }
+        let buttons = view.button_changes(previous, view.feedback);
+
+        let modal = scope.1.is_some();
+        if modal {
+            self.session.set_skip_reading(false, false, false);
+        }
+        if modal != self.reading_modal {
+            self.pause_dialogue();
+            self.reading_modal = modal;
+        }
+
+        // Stable control identities retain gestures across value and layout changes.
+        let mut binding = self.binding.borrow_mut();
+        if scope_changed {
+            self.stamp.advance_revision = self.stamp.advance_revision.wrapping_add(1);
+            binding.accepted = None;
+        }
+        if let Some(buttons) = buttons {
+            if buttons.iter().any(|(_, changed)| *changed) {
+                binding.button_revision = binding.button_revision.wrapping_add(1);
+            }
+            let revision = binding.button_revision;
+            binding.buttons = buttons
+                .into_iter()
+                .map(|(id, changed)| {
+                    let version = if changed {
+                        revision
+                    } else {
+                        binding.buttons.get(&id).copied().unwrap_or(revision)
+                    };
+                    (id, version)
+                })
+                .collect();
+        }
+        view.button_revision = binding.button_revision;
+        self.pending_stage = Some(view);
     }
-    /// Configure before creating a widget or driving the story.
-    pub fn with_asset_options(mut self, options: crate::assets::AssetOptions) -> Self {
-        self.set_assets(crate::assets::Assets::directory(options));
-        self
-    }
-    pub fn with_assets(mut self, assets: crate::assets::Assets) -> Self {
-        self.set_assets(assets);
-        self
-    }
+    // Fixtures can swap an image source while keeping the accepted frame.
+    #[cfg(test)]
     pub(crate) fn set_assets(&mut self, assets: crate::assets::Assets) {
         let format = self.images.shader_format;
+        // A retained view may carry an intrinsic layout from the old service.
+        // Keep its revision distinct even if both services load the same paths.
+        let revision = self.images.content_revision.wrapping_add(1);
         self.images = crate::images::Images::new(assets);
         self.images.shader_format = format;
+        self.images.content_revision = revision;
         self.invalidate_image_demand();
     }
     fn invalidate_image_demand(&mut self) {
-        self.image_demand_dirty = self.pending_stage.is_some() || self.stage.is_some();
-        self.image_layout_pending = false;
+        if self.pending_stage.is_some() || self.stage.is_some() {
+            self.image_preparation = ImagePreparation::Inspect;
+        }
     }
     pub(crate) fn image_restore_diagnostic(
         &self,
@@ -1073,6 +1023,10 @@ impl SessionUi {
     }
     pub fn assets(&self) -> crate::assets::Assets {
         self.images.assets.clone()
+    }
+    #[cfg(feature = "window")]
+    pub(crate) fn release_idle_images(&mut self) {
+        self.images.release_idle();
     }
     /// Select the prepared fragment representation used by this presentation host.
     pub fn set_effect_shader_format(&mut self, format: reel_ui::resources::EffectShaderFormat) {
@@ -1089,11 +1043,12 @@ impl SessionUi {
     pub fn set_resource_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
         self.images.set_waker(wake);
     }
+    /// Whether the authored projection or a new viewport still awaits image preparation.
     pub fn images_pending(&self) -> bool {
-        self.pending_stage.is_some() || self.image_demand_dirty
+        self.pending_stage.is_some() || self.image_preparation != ImagePreparation::Current
     }
     pub(crate) fn images_block_presentation(&self) -> bool {
-        self.images_pending() && !self.virtual_images_ready
+        self.images_pending() && self.image_preparation != ImagePreparation::VisibleRows
     }
     /// Bind the request to the candidate carrying the stable authored state.
     /// Pending image work must not attach it to the retained previous frame.
@@ -1113,20 +1068,13 @@ impl SessionUi {
     pub(crate) fn images_need_poll(&self) -> bool {
         self.images_pending() || self.images.has_result_pending()
     }
-    pub(crate) fn set_image_prediction(&mut self, sources: &[Box<str>]) {
-        self.images.set_image_prediction(sources);
-    }
     /// Immutable leases for the currently published stage, suitable for a frame snapshot.
     pub fn image_resources(&self) -> &[reel_ui::resources::ResourceLease] {
         self.stage.as_ref().map_or(&[], |view| &view.resources)
     }
     pub(crate) fn close_resources(&mut self) {
         self.pending_stage = None;
-        self.pending_images_ready = false;
-        self.image_demand_dirty = false;
-        self.image_layout_pending = false;
-        self.virtual_images_ready = false;
-        self.images_waiting_presentation = false;
+        self.image_preparation = ImagePreparation::Current;
         self.images.close();
         self.stage = None;
         self.stage_dirty = true;
@@ -1161,76 +1109,26 @@ impl SessionUi {
             self.projection.status, self.projection.history_count
         )
     }
+    /// Synchronize a standalone presentation and advance shared assets once.
     pub fn sync(
         &mut self,
         bridge: &mut PresentationBridge,
         root_id: WidgetId,
     ) -> Result<(), Error> {
+        self.assets()
+            .run_turn(|| self.sync_for_frame(bridge, root_id))
+    }
+
+    pub(crate) fn sync_for_frame(
+        &mut self,
+        bridge: &mut PresentationBridge,
+        root_id: WidgetId,
+    ) -> Result<(), Error> {
         bridge.set_focus_fallback(Some(self.input_fallback.unwrap_or(root_id)));
-        self.virtual_images_ready = false;
-        let demand_changed = self.image_demand_dirty;
-        let reuse_images = std::mem::take(&mut self.pending_images_ready) && !demand_changed;
-        let content_revision = self.images.content_revision;
-        if !self.prepare_image_requests(bridge, root_id)? {
-            self.images_waiting_presentation = true;
+        self.sync_images(bridge, root_id)?;
+        if self.images_pending() {
             self.wait_for_image_presentation();
-            return Ok(());
-        }
-        // Geometry may change while the viewport still requests the same loaded
-        // sources. Reuse the candidate's inherited leases after that check.
-        let reuse_images = std::mem::take(&mut self.pending_images_ready) || reuse_images;
-        let images_ready = self.images.poll()?;
-        let content_changed = content_revision != self.images.content_revision;
-        if reuse_images && images_ready && !content_changed {
-            // Keep authored/feedback handoff queued while sharing prepared content.
-            if let Some(view) = self.pending_stage.take() {
-                self.stage = Some(view);
-                self.stage_dirty = true;
-            }
-        } else if self.images.metadata_ready() && !self.images.manifests.is_empty() {
-            if (demand_changed || content_changed || self.pending_stage.is_some())
-                && !self.prepare_tiles(bridge, root_id, content_changed)?
-            {
-                self.wait_for_image_presentation();
-                return Ok(());
-            }
-        } else if images_ready {
-            if let Some(mut view) = self.pending_stage.take() {
-                view.resolve_metadata(&self.images)?;
-                self.stage = Some(view);
-                self.stage_dirty = true;
-                self.images.commit();
-            }
-        } else if self.images_pending() {
-            self.images_waiting_presentation = true;
-            if let Some(candidate) = self.pending_stage.as_ref()
-                && self.stage.as_ref().is_some_and(|current| {
-                    candidate.same_stage(current)
-                        && candidate.input_scope() == current.input_scope()
-                })
-                && self.images.manifests.is_empty()
-                && candidate.can_layout_virtual_images(&self.images.loaded)
-            {
-                let mut view = candidate.clone();
-                view.resolve_metadata(&self.images)?;
-                bridge.edit_widget(Self::stage_widget(bridge, root_id).unwrap(), |mut stage| {
-                    StageWidget::sync(&mut stage.downcast::<StageWidget>(), &view);
-                });
-                self.stage = Some(view);
-                self.stage_dirty = true;
-                self.sync_popups(bridge, root_id);
-                let geometry = bridge
-                    .layout_geometry()
-                    .map_err(|error| format!("scroll layout geometry: {error:?}"))?;
-                self.virtual_images_ready = self.virtual_popup_images_ready(
-                    bridge,
-                    root_id,
-                    self.pending_stage.as_ref().unwrap(),
-                    &geometry,
-                );
-            }
-            self.wait_for_image_presentation();
-            if !self.virtual_images_ready {
+            if self.images_block_presentation() {
                 return Ok(());
             }
         }

@@ -115,18 +115,19 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
                 break;
             }
         }
-        let (recording, receipt) = window
+        let recording = window
             .record(&mut bridge, root, FrameId(1))
             .unwrap()
             .unwrap();
         assert_eq!(
             bridge.resolve(PresentationNotice::new(
-                recording.key(),
+                recording.source.key(),
                 SurfaceEpoch(1),
                 PresentationOutcome::Accepted(FrameId(1)),
             )),
             NoticeResult::Accepted
         );
+        let receipt = recording.projection.unwrap();
         window
             .story_mut()
             .unwrap()
@@ -181,7 +182,7 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
             }
         }
         assert!(window.story_mut().unwrap().capturing(), "{name}");
-        let stamp = window.ui().projection_stamp();
+        let stamp = window.projection_stamp();
         for value in [-0.01, 0.003, 0., 0.19] {
             assert_eq!(
                 window
@@ -225,7 +226,7 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
                 "unused text {name}"
             );
         }
-        assert_eq!(window.ui().projection_stamp(), stamp);
+        assert_eq!(window.projection_stamp(), stamp);
         if let Some(event) = &change {
             assert_eq!(
                 window.handle_text(&mut bridge, event.clone()).unwrap(),

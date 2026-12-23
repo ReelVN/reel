@@ -1,9 +1,8 @@
 //! Process-owned save IO. Storage workers never receive a VM or native device.
-use crate::assets::worker::Worker;
-pub use crate::story_runtime::saves::RuntimeSaves;
+use crate::worker::Worker;
 use reel_core::{budget::QueueLimits, identity::Priority, wake::WakeSignal};
 use reel_engine::aside::{
-    checkpoint::CheckpointRecord,
+    checkpoint::{CapturedCheckpoint, CheckpointRecord},
     data::DataDocument,
     saves::{SaveRequestId, SaveSlot},
 };
@@ -461,7 +460,8 @@ pub enum StorageJob {
         slot: String,
         title: String,
         thumbnail: Option<Arc<DataDocument>>,
-        checkpoint: Arc<CheckpointRecord>,
+        /// The storage job retains both the detached data and its memory charge.
+        checkpoint: CapturedCheckpoint,
     },
     Load(String),
     Delete(String),
@@ -487,10 +487,12 @@ pub struct StorageEvent {
 /// operations before shutting down; dropping it cancels unstarted work.
 pub struct SaveService {
     worker: Worker<(SaveRequestId, StorageJob), StorageEvent>,
+    max_bytes: u64,
     next: u64,
     wake: WakeSignal,
 }
 impl SaveService {
+    /// Use the queue's byte ceiling for capture and for reserving unknown read sizes.
     pub fn new(storage: Arc<dyn SaveStorage>, limits: QueueLimits, wake: WakeSignal) -> Self {
         let worker = Worker::new(
             limits,
@@ -512,7 +514,7 @@ impl SaveService {
                                     saved_at,
                                     has_thumbnail: thumbnail.is_some(),
                                 },
-                                &checkpoint,
+                                checkpoint.record(),
                                 thumbnail.as_ref().and_then(|data| data.as_bytes()),
                             )?;
                             StorageResult::Saved
@@ -557,26 +559,51 @@ impl SaveService {
         );
         Self {
             worker,
+            max_bytes: limits.max_bytes,
             next: 0,
             wake,
         }
     }
+    pub(crate) fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+    /// Submit a storage operation in order. Writes reserve their actual payload
+    /// bytes. Operations without a known payload reserve the full byte limit.
+    /// A refusal returns the original job and its reservations to the caller.
     pub fn submit(
         &mut self,
         request: SaveRequestId,
         job: StorageJob,
-        retained_bytes: u64,
     ) -> Result<(), reel_core::result::Rejected<(SaveRequestId, StorageJob)>> {
+        let retained_bytes = match &job {
+            StorageJob::Save {
+                checkpoint,
+                thumbnail,
+                ..
+            } => checkpoint
+                .retained_bytes()
+                .saturating_add(thumbnail.as_ref().map_or(0, |data| data.retained_bytes())),
+            StorageJob::WriteData(_, data) => data.retained_bytes(),
+            _ => self.max_bytes,
+        };
         self.next += 1;
         self.worker
             .accept(self.next, (request, job), retained_bytes, Priority::Normal)
     }
+    /// Collect up to `limit` completions. A full batch can leave ready events
+    /// behind the same coalesced wake, so signal another turn if work remains.
     pub fn drain(&mut self, events: &mut Vec<StorageEvent>, limit: usize) {
+        if limit == 0 {
+            return;
+        }
+        let start = events.len();
         self.wake.acknowledge();
-        #[cfg(target_arch = "wasm32")]
-        self.worker.advance(limit.min(1) as u32);
-        self.worker.drain(events, limit);
+        self.worker.poll(events, limit);
+        if events.len() - start == limit && !self.is_idle() {
+            self.wake.wake();
+        }
     }
+    /// Whether the service has neither pending jobs nor undelivered results.
     pub fn is_idle(&self) -> bool {
         self.worker.is_idle()
     }
@@ -629,7 +656,7 @@ mod tests {
     use super::*;
     use crate::aside_session::AsideSessionUi;
 
-    fn checkpoint() -> CheckpointRecord {
+    fn capture() -> (AsideSessionUi, CapturedCheckpoint) {
         let mut driver = AsideSessionUi::from_source(
             reel_engine::Session::new(reel_engine::SessionId(1), reel_engine::Epoch(1)).unwrap(),
             r#"use std::resume::{state,root,flow,point};
@@ -654,12 +681,53 @@ mod tests {
         let mut capture = driver.checkpoint_begin().unwrap();
         while !driver.checkpoint_step(&mut capture, 256).unwrap() {}
         let captured = capture.finish(driver.adapter_mut()).unwrap();
+        (driver, captured)
+    }
+    fn checkpoint() -> CheckpointRecord {
+        let (_, captured) = capture();
         CheckpointRecord::decode(&encoded(captured.record())).unwrap()
     }
     fn encoded(checkpoint: &CheckpointRecord) -> Vec<u8> {
         let mut bytes = Vec::new();
         checkpoint.write_to(&mut bytes).unwrap();
         bytes
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn rejected_write_keeps_its_charge_until_the_returned_job_is_dropped() {
+        let (driver, checkpoint) = capture();
+        let id = SaveRequestId {
+            session: driver.ui().session().identity(),
+            serial: 1,
+        };
+        let usage = driver.adapter().vm().heap().budget_usage();
+        drop(driver);
+        let before = usage.charged_bytes();
+        let bytes = checkpoint.retained_bytes();
+        let root = tempfile::tempdir().unwrap();
+        let mut service = SaveService::new(
+            Arc::new(DirectorySaves::new(root.path(), 64 << 20)),
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: bytes - 1,
+            },
+            WakeSignal::new(|| {}),
+        );
+        let job = StorageJob::Save {
+            slot: "one".into(),
+            title: "chapter".into(),
+            thumbnail: None,
+            checkpoint,
+        };
+        let rejected = service.submit(id, job).unwrap_err();
+        assert_eq!(
+            rejected.reason.code,
+            reel_core::result::RejectCode::InvalidRequest
+        );
+        assert_eq!(usage.charged_bytes(), before);
+        std::thread::spawn(move || drop(rejected)).join().unwrap();
+        assert_eq!(usage.charged_bytes(), before - bytes);
     }
 
     #[test]

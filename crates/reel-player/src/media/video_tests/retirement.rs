@@ -97,6 +97,7 @@ fn replacement_waits_for_native_close_and_pending_request_keeps_controls() {
     let (mut player, _) = rig_at(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
         MediaOptions {
+            max_items: 2,
             video_decoder: Some(Arc::new(Factory(gate.clone()))),
             ..Default::default()
         },
@@ -107,17 +108,23 @@ fn replacement_waits_for_native_close_and_pending_request_keeps_controls() {
         gate.opens.load(Ordering::SeqCst) == 1
     });
     player.command(first, MediaCommand::Stop).unwrap();
+    // The retained result and its retiring decoder still own one slot.
+    let cancelled = player.play_video(movie(false), false).unwrap();
     assert_eq!(
         player.take_result(first).unwrap().result,
         MediaResult::Stopped
     );
     until(|| gate.closing.load(Ordering::SeqCst));
-    let cancelled = player.play_video(movie(false), false).unwrap();
+    // Taking the result transfers that slot to the unfinished decoder.
+    assert_eq!(
+        player.play_video(movie(false), false).unwrap_err(),
+        "media activity capacity exhausted"
+    );
     for _ in 0..20 {
         player.maintain(Duration::ZERO);
     }
     assert_eq!(gate.opens.load(Ordering::SeqCst), 1);
-    player.cancel(cancelled);
+    player.retire(cancelled, MediaRetirement::Cancelled);
     let next = player.play_video(movie(false), true).unwrap();
     player
         .command(next, MediaCommand::Seek(Duration::from_millis(250)))
@@ -135,8 +142,5 @@ fn replacement_waits_for_native_close_and_pending_request_keeps_controls() {
     });
     assert_eq!(gate.opens.load(Ordering::SeqCst), 2);
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
 }

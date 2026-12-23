@@ -35,7 +35,7 @@ impl PopupSource {
             root: Some(self.root.clone()),
             popups: None,
             image_index: Arc::default(),
-            layout_images: None,
+            layout_images: LayoutImages::Unresolved,
             resources: Arc::from([]),
         }
     }

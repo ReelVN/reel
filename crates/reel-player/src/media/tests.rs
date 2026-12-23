@@ -1,3 +1,4 @@
+use super::track::{Preparation, Segment, Startup};
 use super::*;
 use crate::{
     aside_session::{AsideSessionUi, StoryState},
@@ -66,10 +67,10 @@ fn rig() -> (MediaPlayer, Output) {
 }
 pub(super) fn rig_at(root: std::path::PathBuf, options: MediaOptions) -> (MediaPlayer, Output) {
     rig_assets(
-        Assets::directory(AssetOptions {
-            root,
-            ..Default::default()
-        }),
+        Assets::directory(
+            AssetOptions::default(),
+            reel_package::resource_target::ResourceTarget::default().directory(root),
+        ),
         options,
     )
 }
@@ -134,7 +135,10 @@ fn initially_paused_audio_prepares_seeks_and_resumes_before_or_after_decode() {
                 player.maintain(Duration::from_secs(1));
                 assert_eq!(output.render(), 0.);
                 assert_eq!(player.position(id), Some(Duration::from_millis(50)));
-                matches!(player.entries[&id].phase, Phase::Ready(..))
+                matches!(
+                    player.entries[&id].phase,
+                    Phase::Preparing(Preparation::Ready(_))
+                )
             });
             assert!(player.entries[&id].paused);
             assert!(!player.started(id).unwrap());
@@ -160,21 +164,18 @@ fn initially_paused_audio_prepares_seeks_and_resumes_before_or_after_decode() {
             })
         });
         player.close();
-        until(|| {
-            player.maintain(Duration::ZERO);
-            !player.cleanup_pending()
-        });
+        until(|| player.poll_cleanup().unwrap());
     }
 }
 
 #[test]
-fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
+fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
     use reel_core::{
         identity::{AssetKey, ContentVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     let mut control = None;
-    let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
+    let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
         let limits = QueueLimits {
             max_requests: 32,
             max_bytes: 8 << 20,
@@ -199,13 +200,9 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
             )
             .unwrap();
         }
-        let io =
-            crate::assets::tests::memory_reader::MemoryReader::new(io, wake.clone(), false, None);
+        let io = crate::assets::tests::memory_reader::MemoryReader::new(io, wake, false, None);
         control = Some(io.control());
-        (
-            Box::new(io),
-            Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-        )
+        Box::new(io)
     });
     let control = control.unwrap();
     let (mut player, output) = rig_assets(assets, MediaOptions::default());
@@ -215,9 +212,8 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
         control.lock().unwrap().complete_next_read();
         player.maintain(Duration::ZERO);
         assert_eq!(output.render(), 0.0);
-        matches!(player.entries[&id].phase, Phase::Playing(_))
+        matches!(player.entries[&id].phase, Phase::Attached(_))
     });
-    assert!(!player.entries[&id].started);
     assert!(!player.started(id).unwrap());
     player
         .queue_audio(
@@ -235,21 +231,21 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
         player.maintain(Duration::ZERO);
         assert_eq!(output.render(), 0.0);
     }
-    assert_eq!(player.entries[&id].initial_batch, None);
+    assert_eq!(player.entries[&id].startup, Startup::Uncommitted);
     // A real task wait commits. The second read is still deliberately unresolved.
     player.commit_audio(id);
-    assert_eq!(player.entries[&id].initial_batch, Some(1));
+    assert_eq!(player.entries[&id].startup, Startup::Waiting(1));
     for _ in 0..32 {
         player.maintain(Duration::ZERO);
         assert_eq!(output.render(), 0.0);
     }
-    assert!(!player.entries[&id].started);
+    assert!(!player.started(id).unwrap());
     assert_eq!(player.position(id), Some(Duration::ZERO));
     player.command(id, MediaCommand::Pause).unwrap();
     until(|| {
         control.lock().unwrap().complete_next_read();
         player.maintain(Duration::ZERO);
-        matches!(player.entries[&id].queue[0].phase, Phase::Playing(_))
+        player.entries[&id].queue[0].pending.is_none()
     });
     assert!(!player.started(id).unwrap());
     assert_eq!(output.render(), 0.0);
@@ -258,11 +254,38 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
     assert!(player.started(id).unwrap());
     assert_eq!(player.position(id), Some(Duration::ZERO));
     until(|| output.render() > 0.1);
-    player.close();
+    // The mixer owns slow.wav. The next read is still blocked when the
+    // fade begins and cannot be submitted to a stopping activity.
+    let late = AudioQueueItem {
+        source: "assets/chime.wav".into(),
+        start_position: Duration::ZERO,
+        end_position: None,
+        loop_region: None,
+    };
+    player.queue_audio(id, late.clone()).unwrap();
+    player.maintain(Duration::ZERO);
+    assert_eq!(player.audio_snapshot(id).unwrap().queue.len(), 2);
+    player
+        .command(id, MediaCommand::FadeOut(Duration::from_millis(650)))
+        .unwrap();
+    assert!(player.queue_audio(id, late).is_err());
+    assert_eq!(player.audio_snapshot(id).unwrap().queue.len(), 1);
     until(|| {
+        control.lock().unwrap().complete_next_read();
+        for _ in 0..8 {
+            output.render();
+        }
         player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
+        matches!(player.entries[&id].phase, Phase::Done(_))
     });
+    assert!(player.started(id).unwrap());
+    assert_eq!(
+        player.audio_snapshot(id).unwrap().request.source,
+        "slow.wav"
+    );
+    assert_eq!(player.take_result(id).unwrap().result, MediaResult::Stopped);
+    player.close();
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
 }
 
@@ -276,7 +299,7 @@ fn stopping_held_audio_preserves_unstarted_result() {
         let id = player.play_audio(request(false), false).unwrap();
         until(|| {
             player.maintain(Duration::ZERO);
-            matches!(player.entries[&id].phase, Phase::Playing(_))
+            matches!(player.entries[&id].phase, Phase::Attached(_))
         });
         player.commit_audio(id);
         player.command(id, command).unwrap();
@@ -290,10 +313,7 @@ fn stopping_held_audio_preserves_unstarted_result() {
             })
         });
         player.close();
-        until(|| {
-            player.maintain(Duration::ZERO);
-            !player.cleanup_pending()
-        });
+        until(|| player.poll_cleanup().unwrap());
     }
 }
 
@@ -378,10 +398,7 @@ fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
     let saved = first.audio_snapshot(id).unwrap();
     let position = saved.request.start_position;
     first.close();
-    until(|| {
-        first.maintain(Duration::ZERO);
-        !first.cleanup_pending()
-    });
+    until(|| first.poll_cleanup().unwrap());
     assert_eq!(first.pcm_usage().bytes, 0);
     let first_peak = first.pcm_usage().peak_bytes;
     let (mut restored, restored_output) = rig_at(root.clone(), options.clone());
@@ -389,7 +406,10 @@ fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
     restored.commit_audio(second);
     until(|| {
         restored.maintain(Duration::ZERO);
-        matches!(restored.entries[&second].phase, Phase::Ready(_, _))
+        matches!(
+            restored.entries[&second].phase,
+            Phase::Preparing(Preparation::Ready(_))
+        )
     });
     assert_eq!(restored.position(second), Some(position));
     assert_eq!(restored_output.render(), 0.);
@@ -403,10 +423,7 @@ fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
     });
     restored.command(second, MediaCommand::Stop).unwrap();
     restored.close();
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        !restored.cleanup_pending()
-    });
+    until(|| restored.poll_cleanup().unwrap());
     assert_eq!(restored.pcm_usage().bytes, 0);
     let (mut looping, loop_output) = rig_at(root, options);
     let mut loop_request = request(true);
@@ -433,10 +450,7 @@ fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
         wraps >= 3
     });
     looping.close();
-    until(|| {
-        looping.maintain(Duration::ZERO);
-        !looping.cleanup_pending()
-    });
+    until(|| looping.poll_cleanup().unwrap());
     assert_eq!(looping.pcm_usage().bytes, 0);
     assert!(first_peak <= 2 << 20);
     assert!(restored.pcm_usage().peak_bytes <= 2 << 20);
@@ -479,20 +493,20 @@ fn queue_restore(options: MediaOptions) {
     player.commit_audio(id);
     until(|| {
         player.maintain(Duration::ZERO);
-        player.entries[&id].started
+        player.started(id).unwrap()
     });
     assert!(
         player.entries[&id]
             .queue
             .iter()
-            .all(|segment| matches!(segment.phase, Phase::Playing(_))),
+            .all(|segment| segment.pending.is_none()),
         "initial batch is prepared before first PCM"
     );
     assert_eq!(player.level(id), 0.);
     until(|| {
         output.render();
         player.maintain(Duration::ZERO);
-        player.entries[&id].item == 1 && player.level(id) > 0.
+        player.entries[&id].current.item == 1 && player.level(id) > 0.
     });
     player.command(id, MediaCommand::Pause).unwrap();
     assert_eq!(player.level(id), 0.);
@@ -518,7 +532,10 @@ fn queue_restore(options: MediaOptions) {
     restored.command(second, MediaCommand::Pause).unwrap();
     until(|| {
         restored.maintain(Duration::ZERO);
-        matches!(restored.entries[&second].phase, Phase::Ready(_, _))
+        matches!(
+            restored.entries[&second].phase,
+            Phase::Preparing(Preparation::Ready(_))
+        )
     });
     assert_eq!(second_output.render(), 0.);
     assert_eq!(restored.position(second), Some(position));
@@ -553,9 +570,9 @@ fn queue_restore(options: MediaOptions) {
     player.close();
     restored.close();
     until(|| {
-        player.maintain(Duration::ZERO);
-        restored.maintain(Duration::ZERO);
-        !player.cleanup_pending() && !restored.cleanup_pending()
+        let original_done = player.poll_cleanup().unwrap();
+        let restored_done = restored.poll_cleanup().unwrap();
+        original_done && restored_done
     });
     assert_eq!(player.pcm_usage().bytes + restored.pcm_usage().bytes, 0);
     assert_eq!(
@@ -565,20 +582,94 @@ fn queue_restore(options: MediaOptions) {
 }
 
 #[test]
-fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once() {
+fn one_voice_accepts_a_bounded_batch_and_reuses_only_played_slots() {
     let (mut player, output) = rig_at(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         MediaOptions {
+            max_items: 4,
             mixer: MixerLimits {
-                max_sounds: 2,
+                max_sounds: 1,
+                max_queued_segments: 2,
                 ..Default::default()
             },
             ..Default::default()
         },
     );
-    let id = player.play_audio(request(true), false).unwrap();
+    let mut intro = request(false);
+    intro.end_position = Some(Duration::from_millis(20));
+    let intro_bytes = intro.source.capacity();
+    let id = player.play_audio(intro, false).unwrap();
+    let segment = AudioQueueItem {
+        source: "assets/chime.wav".into(),
+        start_position: Duration::ZERO,
+        end_position: None,
+        loop_region: None,
+    };
+    let mut first = segment.clone();
+    first.source.reserve_exact(128);
+    let first_bytes = first.source.capacity();
+    player.queue_audio(id, first).unwrap();
+
+    // During growth both queues must fit. A rejected replacement leaves the
+    // first clip and all its accounting intact.
+    let prior = player.descriptors.usage().bytes;
+    let second = segment.clone();
+    let growth = second.source.capacity() + 2 * size_of::<Segment>();
+    let pressure = player
+        .descriptors
+        .reserve(player.descriptors.available_bytes() - growth as u64 + 1)
+        .unwrap();
+    assert!(player.queue_audio(id, second).is_err());
+    drop(pressure);
+    assert_eq!(player.descriptors.usage().bytes, prior);
+    assert_eq!(player.entries[&id].queue.capacity(), 1);
+    let second = segment.clone();
+    let remaining =
+        size_of::<Entry>() + first_bytes + second.source.capacity() + 2 * size_of::<Segment>();
+    player.queue_audio(id, second).unwrap();
+    assert!(player.play_audio(request(false), false).is_err());
+    assert!(player.queue_audio(id, segment.clone()).is_err());
+    player.commit_audio(id);
+    until(|| {
+        player.maintain(Duration::ZERO);
+        player.started(id).unwrap()
+    });
+    // Acceptance into the mixer has not consumed the pending items.
+    assert_eq!(
+        player.descriptors.usage().bytes,
+        (remaining + intro_bytes) as u64
+    );
+    assert!(player.queue_audio(id, segment.clone()).is_err());
+    until(|| {
+        output.render();
+        player.maintain(Duration::ZERO);
+        player.audio_snapshot(id).unwrap().queue.len() == 1
+    });
+    assert_eq!(player.descriptors.usage().bytes, remaining as u64);
+    player.queue_audio(id, segment).unwrap();
+    player.close();
+    until(|| player.poll_cleanup().unwrap());
+}
+
+#[test]
+fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once() {
+    let (mut player, output) = rig_at(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
+        MediaOptions {
+            max_items: 2,
+            mixer: MixerLimits {
+                max_sounds: 2,
+                max_queued_segments: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let intro = request(true);
+    let entry_bytes = size_of::<Entry>() + intro.source.capacity();
+    let id = player.play_audio(intro, false).unwrap();
     assert_eq!(player.entries[&id].queue.capacity(), 0);
-    assert_eq!(player.descriptors.usage().tickets, 1);
+    assert_eq!(player.descriptors.usage().bytes, entry_bytes as u64);
     player.commit_audio(id);
     let missing = AudioQueueItem {
         source: "assets/missing.wav".into(),
@@ -586,14 +677,14 @@ fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once()
         end_position: None,
         loop_region: None,
     };
-    player.queue_audio(id, missing.clone()).unwrap();
+    let queued = missing.clone();
+    let path_bytes = queued.source.capacity();
+    player.queue_audio(id, queued).unwrap();
     let entry = &player.entries[&id];
     assert_eq!(entry.queue.capacity(), 1);
     assert_eq!(
         player.descriptors.usage().bytes,
-        entry.descriptor.bytes()
-            + entry.queue[0].descriptor.bytes()
-            + std::mem::size_of::<Segment>() as u64,
+        (entry_bytes + path_bytes + size_of::<Segment>()) as u64,
     );
     assert!(
         player
@@ -607,16 +698,15 @@ fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once()
         output.render();
         matches!(player.entries[&id].phase, Phase::Done(_))
     });
+    player.maintain(Duration::ZERO);
+    assert_eq!(player.descriptors.usage().bytes, entry_bytes as u64);
     assert!(matches!(
         player.take_result(id).unwrap().result,
         MediaResult::Failed(_)
     ));
     assert!(player.take_result(id).is_none());
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
     assert_eq!(player.descriptors.usage().bytes, 0);
 }
@@ -647,7 +737,7 @@ fn restored_music_starts_at_saved_content_position_before_output_resumes() {
     restored.commit_audio(id);
     until(|| {
         restored.maintain(Duration::ZERO);
-        matches!(restored.entries[&id].phase, Phase::Playing(_))
+        matches!(restored.entries[&id].phase, Phase::Attached(_))
     });
     assert_eq!(restored_output.render(), 0.);
     restored.resume();
@@ -659,9 +749,9 @@ fn restored_music_starts_at_saved_content_position_before_output_resumes() {
     first.close();
     restored.close();
     until(|| {
-        first.maintain(Duration::ZERO);
-        restored.maintain(Duration::ZERO);
-        !first.cleanup_pending() && !restored.cleanup_pending()
+        let original_done = first.poll_cleanup().unwrap();
+        let restored_done = restored.poll_cleanup().unwrap();
+        original_done && restored_done
     });
 }
 
@@ -685,13 +775,19 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
     assert_eq!(player.position(id), Some(ms(10)));
     until(|| {
         player.maintain(Duration::ZERO);
-        matches!(player.entries[&id].phase, Phase::Queued(_))
+        matches!(
+            player.entries[&id].phase,
+            Phase::Preparing(Preparation::Decoding(_))
+        )
     });
     // The queued decode must use this newer request when it reaches the control thread.
     player.command(id, MediaCommand::Seek(ms(95))).unwrap();
     until(|| {
         player.maintain(Duration::ZERO);
-        matches!(player.entries[&id].phase, Phase::Ready(..))
+        matches!(
+            player.entries[&id].phase,
+            Phase::Preparing(Preparation::Ready(_))
+        )
     });
     assert_eq!(player.position(id), Some(ms(55)));
     player.command(id, MediaCommand::Seek(ms(5))).unwrap();
@@ -702,7 +798,7 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
     );
     player.command(id, MediaCommand::Resume).unwrap();
     player.maintain(Duration::ZERO);
-    let Phase::Playing(media) = player.entries[&id].phase else {
+    let Phase::Attached(media) = player.entries[&id].phase else {
         panic!("not admitted")
     };
     let residency = player.pcm.usage().bytes;
@@ -735,7 +831,7 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
         player.audio_snapshot(id).unwrap().request.start_position,
         ms(39)
     );
-    assert!(matches!(player.entries[&id].phase, Phase::Playing(current) if current == media));
+    assert!(matches!(player.entries[&id].phase, Phase::Attached(current) if current == media));
     assert_eq!(
         player.pcm.usage().bytes,
         residency,
@@ -760,7 +856,7 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
     player.commit_audio(ending);
     until(|| {
         player.maintain(Duration::ZERO);
-        matches!(player.entries[&ending].phase, Phase::Playing(_))
+        matches!(player.entries[&ending].phase, Phase::Attached(_))
     });
     player.command(ending, MediaCommand::Pause).unwrap();
     player
@@ -788,10 +884,7 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
     assert_eq!(completion.result, MediaResult::Completed);
     assert_eq!(completion.position, ms(50));
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
@@ -900,11 +993,13 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
             story,
             "en",
             VmLimits::default(),
+            backend.assets.clone(),
+            Default::default(),
         )
         .unwrap()
         .with_media(Box::new(backend))
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver);
+        let mut runtime = StoryRuntime::new(driver, None);
         let mut peak = 0_f32;
         until(|| {
             peak = peak.max(output.render());
@@ -958,11 +1053,13 @@ fn bounded_audio_reaches_the_real_transport_and_queue_endpoints_in_source_and_as
             compiled,
             "en",
             VmLimits::default(),
+            backend.assets.clone(),
+            Default::default(),
         )
         .unwrap()
         .with_media(Box::new(backend))
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver);
+        let mut runtime = StoryRuntime::new(driver, None);
         until(|| {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             assert_eq!(runtime.driver().state(), StoryState::Running);
@@ -1083,10 +1180,7 @@ fn real_audio_controls_freeze_position_mute_loop_and_reclaim_on_output_failure()
     assert!(matches!(result, MediaResult::Failed(_)));
     assert!(player.take_result(id).is_none());
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
     assert!(player.poll_after().is_none());
 }
@@ -1096,14 +1190,33 @@ fn loading_cancellation_and_pcm_budget_failure_leave_no_resident_requests() {
     let (mut player, output) = rig();
     let id = player.play_audio(request(false), false).unwrap();
     player.commit_audio(id);
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
     assert_eq!(output.render(), 0.);
+
+    // A successful decoder can still lose admission while handing off its
+    // prepared sound. Its PCM must be freed before the result is collected.
+    let (mut player, _) = rig();
+    let id = player.play_audio(request(false), true).unwrap();
+    let pressure = player
+        .descriptors
+        .reserve(player.descriptors.available_bytes())
+        .unwrap();
+    until(|| {
+        player.maintain(Duration::ZERO);
+        matches!(player.entries[&id].phase, Phase::Done(_))
+    });
+    assert!(player.pcm_usage().peak_bytes > 0);
+    assert_eq!(player.pcm_usage().bytes, 0);
+    drop(pressure);
+    assert!(matches!(
+        player.take_result(id).unwrap().result,
+        MediaResult::Failed(_)
+    ));
+    assert_eq!(player.descriptors.usage().bytes, 0);
+
     let (mut player, _) = rig();
     player.pcm = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -1124,9 +1237,6 @@ fn loading_cancellation_and_pcm_budget_failure_leave_no_resident_requests() {
         matches!(result, Some(MediaResult::Failed(error)) if error.starts_with("assets/chime.wav: "))
     );
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
 }

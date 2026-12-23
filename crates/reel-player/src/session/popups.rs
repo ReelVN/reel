@@ -68,39 +68,6 @@ impl SessionUi {
             .into_iter()
             .flat_map(|w| std::iter::once(w.stage).chain(w.popup_layers.iter().map(|l| l.stage)))
     }
-    pub(super) fn virtual_popup_images_ready(
-        &self,
-        bridge: &PresentationBridge,
-        root: WidgetId,
-        view: &StageView,
-        geometry: &reel_ui::app::PresentedGeometryView,
-    ) -> bool {
-        let mut stages = Self::physical_stages(bridge, root);
-        let ready = |id, candidate: &StageView| {
-            bridge
-                .root()
-                .get_widget(id)
-                .and_then(|w| w.downcast::<StageWidget>())
-                .is_some_and(|widget| {
-                    widget.virtual_images_visible_ready(
-                        bridge.root(),
-                        candidate,
-                        geometry,
-                        &self.images.loaded,
-                        self.images.shader_format,
-                    )
-                })
-        };
-        if !stages.next().is_some_and(|id| ready(id, view)) {
-            return false;
-        }
-        for popup in view.popups() {
-            if !stages.next().is_some_and(|id| ready(id, &popup.view(view))) {
-                return false;
-            }
-        }
-        stages.next().is_none()
-    }
     pub(super) fn sync_popups(&self, bridge: &mut PresentationBridge, root: WidgetId) {
         self.sync_popup_view(bridge, root, self.stage.as_ref())
     }

@@ -7,23 +7,25 @@ use reel_engine::{
 };
 
 fn runtime(text: &str) -> StoryRuntime {
-    StoryRuntime::new(
-        AsideSessionUi::from_source(
-            Session::new(SessionId(73), Epoch(1)).unwrap(),
-            text,
-            "window_story",
-            1,
-            "main",
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap(),
+    StoryRuntime::new(story_driver(text), None)
+}
+
+fn story_driver(text: &str) -> AsideSessionUi {
+    AsideSessionUi::from_source(
+        Session::new(SessionId(73), Epoch(1)).unwrap(),
+        text,
+        "window_story",
+        1,
+        "main",
+        "en",
+        VmLimits::default(),
     )
+    .unwrap()
 }
 
 #[test]
 fn background_save_wakes_a_parked_story_and_persists_through_close() {
-    use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
+    use crate::saves::{DirectorySaves, SaveService, SaveStorage};
     use reel_core::{budget::QueueLimits, clock::MonoTime, wake::WakeSignal};
     use std::{sync::Arc, sync::mpsc, time::Duration};
 
@@ -41,16 +43,20 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
                 let _ = wake.send(());
             }),
         );
-        let mut story = runtime(r#"fn main() { await persistent.write("test", { answer: 42 }); }"#)
-            .with_saves(RuntimeSaves::new(service, 1 << 20));
+        let driver =
+            story_driver(r#"fn main() { await persistent.write("test", { answer: 42 }); }"#);
+        let mut story = StoryRuntime::new(driver, Some(service));
         let budget = SliceBudget::default();
         for _ in 0..1000 {
             story.tick(budget, || 0).unwrap();
-            if !story.saves.as_ref().unwrap().service.is_idle() && !story.needs_work() {
+            if story.pending_save().is_some() && !story.needs_work() {
                 break;
             }
         }
-        assert!(!story.saves.as_ref().unwrap().service.is_idle());
+        assert!(matches!(
+            story.pending_save(),
+            Some(saves::PendingSave::Storage)
+        ));
         assert_eq!(story.wake_deadline(MonoTime(0)), None);
         if closing {
             story.close().unwrap();
@@ -70,6 +76,60 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
             assert_eq!(story.driver().state(), StoryState::Finished);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn new_game_waits_for_committed_writes_and_drains_one_batch_per_wake() {
+    use crate::saves::{DirectorySaves, SaveService, SaveStorage, StorageJob};
+    use reel_core::{budget::QueueLimits, wake::WakeSignal};
+    use reel_engine::aside::{data::DataDocument, saves::SaveRequestId};
+    use std::sync::{Arc, mpsc};
+
+    let root = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(root.path(), 1 << 20));
+    let (sender, wakes) = mpsc::channel();
+    let wake = WakeSignal::new(move || sender.send(()).unwrap());
+    let service = SaveService::new(
+        storage.clone(),
+        QueueLimits {
+            max_requests: 9,
+            max_bytes: 1 << 20,
+        },
+        wake.clone(),
+    );
+    let driver = story_driver("fn main() { game.start(next); } fn next() { 42 }");
+    let session = driver.ui().session().identity();
+    let mut story = StoryRuntime::new(driver, Some(service));
+    for _ in 0..1000 {
+        story.tick(SliceBudget::default(), || 0).unwrap();
+        if matches!(story.script, Script::Starting(_)) {
+            break;
+        }
+    }
+    assert!(matches!(story.script, Script::Starting(_)));
+
+    // Stage nine completed writes before the host drains its first eight.
+    // Acknowledge each producer wake separately so none can race the drain.
+    let service = story.storage.as_mut().unwrap();
+    for serial in 1..=9 {
+        wake.acknowledge();
+        let id = SaveRequestId { session, serial };
+        let data = Arc::new(DataDocument::from_bytes(vec![serial as u8]));
+        let job = StorageJob::WriteData(format!("key{serial}"), data);
+        assert!(service.submit(id, job).is_ok());
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    story.wake_input();
+    assert!(!story.wake_ready());
+    assert!(story.needs_tick());
+    assert_eq!(story.wake_deadline(MonoTime(0)), None);
+    story.tick(SliceBudget::default(), || 0).unwrap();
+    assert_eq!(story.driver().ui().session().identity(), session);
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    story.tick(SliceBudget::default(), || 0).unwrap();
+    assert_eq!(story.driver().ui().session().identity().epoch, Epoch(2));
+    assert!(storage.read_data("key9").unwrap().is_some());
 }
 
 #[test]
@@ -167,17 +227,43 @@ fn hard_capacity_finishes_collection_and_reports_the_blocked_source() {
         limits,
     )
     .unwrap();
-    let mut story = StoryRuntime::new(driver);
+    let mut story = StoryRuntime::new(driver, None);
     let collections = story.driver().adapter().vm().heap().stats().collections;
+    let mut interrupted = false;
     let mut error = None;
     for _ in 0..10_000 {
         // UI synchronization can wake work while the forced collection runs.
         story.wake_input();
+        let collecting = story.gc_turn == Some(CollectionTurn::BeforeRetry);
         if let Err(failure) = story.tick(SliceBudget::default(), || 0) {
             error = Some(failure.to_string());
             break;
         }
+        if collecting && story.gc_turn != Some(CollectionTurn::BeforeRetry) {
+            assert!(!interrupted, "a yield must not grant another collection");
+            interrupted = true;
+            let slices = story.driver().adapter().vm().last_slice_usage().0;
+            story.suspend(0).unwrap();
+            story.tick(SliceBudget::default(), || 0).unwrap();
+            story.resume(0);
+            assert_eq!(story.driver().adapter().vm().last_slice_usage().0, slices);
+
+            // The host deadline expires just as the VM enters its next slice.
+            story
+                .step(
+                    SliceBudget {
+                        deadline_ns: Some(0),
+                        ..Default::default()
+                    },
+                    || 0,
+                )
+                .unwrap();
+            let (after, usage) = story.driver().adapter().vm().last_slice_usage();
+            assert_eq!(after, slices + 1);
+            assert!(!usage.consumed_budget());
+        }
     }
+    assert!(interrupted);
     let error = error.expect("persistent hard-capacity pressure must reach the host");
     assert!(error.contains("pressure:1:"), "{error}");
     assert!(error.contains("CatchRecords"), "{error}");
@@ -225,8 +311,11 @@ fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
         bytes: Arc<OwnedBytes>,
     }
     impl AssetLoader for Loader {
-        fn read(&mut self, _: &str, _: Option<ContentVersion>) -> Result<u64, String> {
-            Ok(1)
+        fn admission_revision(&self) -> u64 {
+            0
+        }
+        fn read(&mut self, _: &str, _: Option<ContentVersion>) -> Result<Option<u64>, String> {
+            Ok(Some(1))
         }
         fn poll(&mut self, _: u64) -> Option<Result<AssetData, String>> {
             self.ready.get().then(|| {
@@ -554,7 +643,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
                 },
             )
             .unwrap();
-            let mut story = StoryRuntime::new(driver);
+            let mut story = StoryRuntime::new(driver, None);
             let settle = |story: &mut StoryRuntime, time| {
                 for _ in 0..10_000 {
                     if !story.needs_work() {

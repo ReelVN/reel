@@ -1,5 +1,5 @@
-use super::diagnostic::Diagnostic;
-use crate::hal::{Host, PlatformHost};
+use super::Mode;
+use crate::platform::{native, winit::WinitHost};
 #[cfg(all(
     test,
     feature = "gpu-tests",
@@ -7,45 +7,31 @@ use crate::hal::{Host, PlatformHost};
 ))]
 use crate::player::build_frame;
 use crate::player::{PlayerOptions, PointerKind};
-use crate::session::SessionHostDiagnostic;
-use crate::{aside_session::AsideSessionUi, player::session::PlayerSession};
-use crate::{platform::winit::WinitHost, presentation::Presentation};
 #[cfg(all(
     test,
     feature = "gpu-tests",
     any(target_os = "linux", target_os = "windows")
 ))]
 use reel_core::identity::FrameId;
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
-    clock::Clock,
-    identity::{AssetKey, ContentVersion, ResourceVersion, SurfaceEpoch},
-    wake::WakeSignal,
-};
+use reel_core::{clock::Clock, wake::WakeSignal};
 use reel_render::{
-    AlphaMode, RenderBackend, SurfaceInfo,
+    RenderBackend,
     gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, WgpuBackend},
 };
-use reel_ui::bridge::{BridgeLimits, PresentationBridge};
 #[cfg(all(
     test,
     feature = "gpu-tests",
     any(target_os = "linux", target_os = "windows")
 ))]
 use reel_ui::frame::RenderFrame;
-use reel_ui::resources::ResourceRegistry;
-use reel_ui::{
-    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    core::*,
-    dpi::PhysicalSize,
-};
+use reel_ui::{core::*, dpi::PhysicalSize};
 use std::{sync::Arc, time::Instant};
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
 type Error = Box<dyn std::error::Error>;
 
 /// Desktop windows allow 1 GiB each for GPU resources and offscreen targets,
-/// 64 MiB for transient rendering data and 64 MiB per image upload preparation.
+/// 64 MiB for transient rendering data and up to 64 MiB per image upload batch.
 /// Explicit limits bypass this selection. Reservations follow actual usage.
 fn default_gpu_limits() -> GpuLimits {
     let mut limits = GpuLimits::default();
@@ -77,6 +63,7 @@ pub(crate) struct State {
     input_pending: bool,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     gamepads: Option<crate::platform::gamepad::GamepadSource>,
+    #[cfg(feature = "diagnostics")]
     pub(crate) zoom: f64,
 }
 impl State {
@@ -100,50 +87,27 @@ impl State {
             input_pending: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             gamepads: None,
+            #[cfg(feature = "diagnostics")]
             zoom: 1.,
         };
         state.start_gamepads();
 
         state
     }
-    pub(crate) fn new(
+    pub(super) fn new(
         event_loop: &ActiveEventLoop,
         wake: WakeSignal,
         generation: u64,
-    ) -> Result<Self, Error> {
-        Self::with_limits(event_loop, wake, generation, default_gpu_limits())
-    }
-    pub(crate) fn new_session(
-        event_loop: &ActiveEventLoop,
-        wake: WakeSignal,
-        generation: u64,
-    ) -> Result<Self, Error> {
-        Self::with_mode(
-            event_loop,
-            wake,
-            generation,
-            default_gpu_limits(),
-            Some(PlayerSession::Diagnostic(Box::new(
-                SessionHostDiagnostic::new()?,
-            ))),
-            None,
-        )
-    }
-    pub(crate) fn new_story(
-        event_loop: &ActiveEventLoop,
-        wake: WakeSignal,
-        generation: u64,
-        driver: AsideSessionUi,
+        mode: Mode,
         options: PlayerOptions,
     ) -> Result<Self, Error> {
-        let session = crate::platform::native::story_session(driver, &options, wake.clone())?;
-        Self::with_mode(
+        Self::with_limits(
             event_loop,
             wake,
             generation,
+            mode,
+            options,
             default_gpu_limits(),
-            Some(session),
-            Some(options),
         )
     }
 
@@ -151,40 +115,18 @@ impl State {
         event_loop: &ActiveEventLoop,
         wake: WakeSignal,
         generation: u64,
+        mode: Mode,
+        options: PlayerOptions,
         limits: GpuLimits,
     ) -> Result<Self, Error> {
-        Self::with_mode(event_loop, wake, generation, limits, None, None)
-    }
-    fn with_mode(
-        event_loop: &ActiveEventLoop,
-        wake: WakeSignal,
-        generation: u64,
-        limits: GpuLimits,
-        mut session: Option<PlayerSession>,
-        options: Option<PlayerOptions>,
-    ) -> Result<Self, Error> {
-        let first_frame_pending = matches!(session, Some(PlayerSession::Aside { .. }));
+        let [width, height] = options
+            .logical_size
+            .or(options.canvas_size)
+            .unwrap_or([1280, 720]);
         let attributes = Window::default_attributes()
-            .with_visible(!first_frame_pending)
-            .with_title(options.as_ref().map_or_else(
-                || {
-                    if session.is_some() {
-                        "Reel Rust session host diagnostic — no Aside execution"
-                    } else {
-                        "Reel renderer diagnostic — drag shapes; no Aside session"
-                    }
-                },
-                |options| options.title.as_str(),
-            ))
-            .with_inner_size({
-                let [width, height] = options.as_ref().map_or([640, 420], |options| {
-                    options
-                        .logical_size
-                        .or(options.canvas_size)
-                        .unwrap_or([1280, 720])
-                });
-                PhysicalSize::new(width, height)
-            });
+            .with_visible(!matches!(mode, Mode::Story(_)))
+            .with_title(&options.title)
+            .with_inner_size(PhysicalSize::new(width, height));
         #[cfg(target_os = "windows")]
         let attributes = {
             use winit::{
@@ -198,10 +140,7 @@ impl State {
                 .with_taskbar_icon(icon)
         };
         #[cfg(target_os = "linux")]
-        let attributes = if let Some(id) = options
-            .as_ref()
-            .and_then(|options| options.desktop_id.as_deref())
-        {
+        let attributes = if let Some(id) = options.desktop_id.as_deref() {
             // Winit uses the same application name for Wayland app_id and X11 WM_CLASS.
             use winit::platform::wayland::WindowAttributesExtWayland;
             attributes.with_name(id, id)
@@ -218,184 +157,23 @@ impl State {
             limits,
         ))?;
         let size = window.inner_size();
-        let info = SurfaceInfo {
-            physical_size: [size.width, size.height],
-            scale_factor: window.scale_factor(),
-            surface_epoch: SurfaceEpoch(1),
-            color_encoding: reel_ui::resources::ColorEncoding::Srgb,
-            alpha_mode: AlphaMode::Opaque,
-        };
         let quality = gpu.quality([size.width.max(1), size.height.max(1)])?;
         if crate::player::diagnostic_trace() {
             eprintln!("adapter={:?}; quality={quality:?}", gpu.adapter.get_info());
         }
-        let mut backend = WgpuBackend::new(gpu, surface);
-        let mut host = WinitHost::new(window.clone()).with_event_wake(wake);
-        if let Some(options) = options {
-            let player = crate::player::Player::mount(
-                session.expect("story session supplied with player options"),
-                backend,
-                &mut host,
-                &options,
-            )?;
-            return Ok(Self::assemble(player, instance, window, host));
-        }
-        if let Some(session) = &mut session {
-            session.ui_mut()?.set_resource_waker(host.wake_callback());
-        }
-        backend.configure(info)?;
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes: 64 << 20,
-            },
-        );
-        #[cfg(test)]
-        let font_path = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf",
-        ));
-        #[cfg(not(test))]
-        let font_path = if session.is_some() {
-            Some(std::path::PathBuf::from(std::env::var_os("REEL_SESSION_FONT").or_else(|| std::env::var_os("REEL_DIAGNOSTIC_FONT"))
-                .ok_or("set REEL_SESSION_FONT to a TTF/OTF file for the Rust session host diagnostic")?))
-        } else {
-            std::env::var_os("REEL_DIAGNOSTIC_FONT").map(std::path::PathBuf::from)
-        };
-        let prepared_resources = u32::from(session.is_none());
-        let mut registry = ResourceRegistry::new(prepared_resources, 64 << 10)
-            .map_err(|e| format!("registry: {e:?}"))?;
-        let mut resources = Vec::new();
-        let version = |name: &str, bytes: &[u8]| ResourceVersion {
-            key: AssetKey(name.into()),
-            version: ContentVersion(*blake3::hash(bytes).as_bytes()),
-        };
-        let image = if session.is_none() {
-            let pixels = vec![
-                255, 255, 255, 255, 255, 100, 0, 255, 20, 100, 255, 255, 255, 255, 255, 255,
-            ];
-            let bytes = OwnedBytes::new(
-                pixels,
-                pool.reserve(16)
-                    .map_err(|e| format!("image quota: {e:?}"))?,
-            )
-            .map_err(|e| format!("pixels: {e:?}"))?;
-            let image_handle = registry
-                .register_image(
-                    version("diagnostic/checker-v1", bytes.as_slice()),
-                    bytes,
-                    [2, 2],
-                    reel_ui::peniko::ImageFormat::Rgba8,
-                    reel_ui::peniko::ImageAlphaType::Alpha,
-                    reel_ui::resources::ColorEncoding::Srgb,
-                )
-                .map_err(|e| format!("image: {e:?}"))?;
-            let lease = registry
-                .acquire(image_handle)
-                .map_err(|e| format!("image lease: {e:?}"))?;
-            let descriptor = lease.image_descriptor().expect("diagnostic image");
-            let pixels = lease.read_pixels().expect("diagnostic pixels");
-            let image = reel_ui::peniko::ImageData {
-                data: pixels.blob(),
-                format: descriptor.format,
-                alpha_type: descriptor.alpha_type,
-                width: descriptor.width,
-                height: descriptor.height,
-            };
-            resources.push(lease);
-            Some(image)
-        } else {
-            None
-        };
-        let mut fonts = std::collections::BTreeMap::new();
-        let font = if let Some(path) = &font_path {
-            let lease = crate::fonts::load(path, &pool)?;
-            let reel_ui::resources::ResourceView::Font(font) = lease.view() else {
-                unreachable!()
-            };
-            let font = font.clone();
-            fonts.insert(path.to_string_lossy().into_owned(), resources.len());
-            resources.push(lease);
-            Some(font)
-        } else {
-            eprintln!("Set REEL_DIAGNOSTIC_FONT to a TTF/OTF file to include real Parley text.");
-            None
-        };
-        let widget = if let Some(session) = &session {
-            session.ui().widget().prepare().erased()
-        } else {
-            Diagnostic::new(image.expect("diagnostic image prepared"), font.is_some())
-                .prepare()
-                .erased()
-        };
-        let root_id = widget.id();
-        let canvas_id = None;
-        let root = RenderRoot::new(
-            widget,
-            host.ui_signal_handler(),
-            RenderRootOptions {
-                default_properties: Arc::new(DefaultProperties::new()),
-                use_system_fonts: false,
-                size_policy: WindowSizePolicy::User,
-                size: PhysicalSize::new(size.width, size.height),
-                scale_factor: window.scale_factor(),
-                default_font: font,
-            },
-        );
-        let bridge = PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 2 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 16 << 20,
-            },
-        )
-        .map_err(|e| format!("bridge: {e:?}"))?;
-        let game = session
-            .as_ref()
-            .and_then(PlayerSession::game_settings)
-            .cloned();
-        let player = crate::player::Player {
-            captures: {
-                let wake = host.wake_callback();
-                crate::capture::CaptureService::new(
-                    crate::assets::AssetOptions::default().input_bytes,
-                    crate::player::PlayerOptions::default().capture_readback_bytes_per_poll,
-                    WakeSignal::new(move || wake()),
-                )
-            },
-            backend,
-            presentation: Presentation::new(bridge, info),
-            size: PhysicalSize::new(size.width, size.height),
-            pool,
-            resources,
-            fonts,
-            active_fonts: font_path
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect(),
-            font_requests: Default::default(),
-            canvas_id,
-            game,
-            fit_initial_canvas: false,
-            epoch: 1,
-            pointer: Default::default(),
-            pointer_buttons: Default::default(),
-            root_id,
-            session,
-            recorded_projection: None,
-            closing: false,
-            first_frame_pending,
-            ui_animation: Default::default(),
-            completions: Vec::new(),
-            #[cfg(feature = "performance")]
-            desktop_trace: None,
-            pixel_recovery: Default::default(),
-            window_state: Arc::new(Default::default()),
-            window_request: None,
-            input_hints: Default::default(),
+        let backend = native::window_backend(gpu, surface);
+        let mut host = WinitHost::new(window.clone()).with_event_wake(wake.clone());
+        let player = match mode {
+            Mode::Story(driver) => {
+                let story = native::story_runtime(*driver, &options, wake)?;
+                crate::player::Player::new(story, backend, &mut host, &options)?
+            }
+            #[cfg(feature = "diagnostics")]
+            Mode::Diagnostic(kind) => {
+                crate::player::Player::mount(backend, &mut host, &options, |pool| {
+                    kind.prepare(pool)
+                })?
+            }
         };
         Ok(Self::assemble(player, instance, window, host))
     }
@@ -426,6 +204,8 @@ impl State {
     fn start_gamepads(&mut self) {
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         if self.gamepads.is_none() {
+            use crate::hal::Host;
+
             let wake = self.host.wake_callback();
             match crate::platform::gamepad::GamepadSource::new(
                 std::num::NonZeroUsize::new(256).unwrap(),
@@ -521,10 +301,9 @@ impl State {
             info,
             &self.player.pool,
             &self.player.resources,
-            self.player.session.as_ref(),
-            &mut self.player.recorded_projection,
+            &self.player.session,
         )
-        .map(|frame| frame.expect("test frame is ready"))
+        .map(|candidate| candidate.expect("test frame is ready").0)
     }
 }
 
@@ -561,14 +340,18 @@ impl State {
             scale_factor: self.window.scale_factor(),
         })
     }
+    #[cfg(feature = "diagnostics")]
     pub(crate) fn invalidate(&mut self) {
+        use crate::hal::PlatformHost;
+
         self.player.invalidate();
         if self.player.needs_redraw() {
             self.host.request_redraw();
         }
     }
+    #[cfg(feature = "diagnostics")]
     pub(crate) fn is_diagnostic(&self) -> bool {
-        self.player.is_diagnostic()
+        self.player.session.story().is_none()
     }
     pub(crate) fn story_deadline(&self) -> Option<(Instant, crate::story_runtime::WakeSource)> {
         let now = self.host.monotonic_now();
@@ -604,6 +387,10 @@ impl State {
         self.player.poll_completions()
     }
     pub(crate) fn render(&mut self) -> Result<(), Error> {
+        native::pace_uploads(
+            &mut self.player.backend,
+            self.player.window_state.refresh_rate_millihertz,
+        );
         match self.player.render(&mut self.host) {
             Err(error)
                 if matches!(

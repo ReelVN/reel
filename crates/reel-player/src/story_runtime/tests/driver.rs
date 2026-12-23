@@ -21,7 +21,15 @@ pub(in crate::story_runtime) fn compiled_driver(
         compiled.program = bc::verify(package, bc::Limits::default()).unwrap();
     }
     let session = Session::new(id, Epoch(1)).unwrap();
-    AsideSessionUi::from_compiled(session, compiled, "en", VmLimits::default()).unwrap()
+    AsideSessionUi::from_compiled(
+        session,
+        compiled,
+        "en",
+        VmLimits::default(),
+        crate::assets::tests::cwd_assets(Default::default()),
+        Default::default(),
+    )
+    .unwrap()
 }
 
 #[track_caller]

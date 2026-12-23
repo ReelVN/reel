@@ -1,7 +1,7 @@
 //! Mounted resource identities shared by layout and viewport demand queries.
 use super::*;
 use std::borrow::Cow;
-use std::sync::{OnceLock, Weak};
+use std::sync::OnceLock;
 
 #[cfg(test)]
 mod tests;
@@ -14,28 +14,26 @@ pub(super) struct ResourceIndexCache {
 
 pub(crate) struct ResourceIndex {
     entries: Vec<(String, Entry)>,
+    // Only nested virtual rows need to propagate a missing image to another row.
+    row_parents: BTreeMap<NodeId, NodeId>,
     pub has_fixed_images: bool,
-    pub has_skin_paths: bool,
 }
 
 #[derive(Default)]
-struct Entry {
+pub(crate) struct Entry {
     uses: Vec<Usage>,
-    encoded: Option<Arc<[u8]>>,
-    shader: bool,
-    preload: bool,
-    mounted: bool,
+    pub encoded: Option<Arc<[u8]>>,
+    pub shader: bool,
 }
 
 struct Usage {
     origin: Option<String>,
     image: Option<(NodeId, bool)>,
     needs_intrinsic_size: bool,
-    skin: bool,
+    deferred_row: Option<NodeId>,
 }
 
 enum Selection {
-    All,
     Layout,
     Viewport(Vec<NodeId>),
 }
@@ -43,36 +41,6 @@ enum Selection {
 pub(crate) struct ImageRequests {
     pub index: Arc<ResourceIndex>,
     selection: Selection,
-    pub approaching: Vec<NodeId>,
-}
-
-pub(super) struct RowResources {
-    projection: Weak<SceneNode>,
-    format: EffectShaderFormat,
-    requests: ImageRequests,
-}
-
-impl RowResources {
-    pub(super) fn new(projection: &Arc<SceneNode>, format: EffectShaderFormat) -> Self {
-        Self {
-            projection: Arc::downgrade(projection),
-            format,
-            requests: ImageRequests::new(
-                Arc::new(ResourceIndex::collect(Some(projection), format)),
-                Selection::All,
-            ),
-        }
-    }
-
-    pub(super) fn matches(&self, projection: &Arc<SceneNode>, format: EffectShaderFormat) -> bool {
-        self.format == format && self.projection.as_ptr() == Arc::as_ptr(projection)
-    }
-
-    pub(super) fn ready(&self, images: &BTreeMap<String, ResourceLease>) -> bool {
-        self.requests
-            .required()
-            .all(|(source, _)| images.contains_key(source))
-    }
 }
 
 impl StageView {
@@ -84,9 +52,55 @@ impl StageView {
         slot.get_or_init(|| Arc::new(ResourceIndex::collect(self.root.as_ref(), format)))
             .clone()
     }
+    /// A partial frame can omit only fixed-size images in virtual rows. Every
+    /// use of a missing source must be deferrable, even when a source is shared.
+    pub(crate) fn resolve_virtual_images(
+        &self,
+        images: &crate::images::Images,
+    ) -> Result<Option<Self>, String> {
+        if !self
+            .root
+            .as_ref()
+            .is_some_and(|node| node.virtual_list_branch)
+        {
+            return Ok(None);
+        }
+        let Some(requests) = &images.stage else {
+            return Ok(None);
+        };
+        let index = &requests.index;
+        let mut pending = BTreeSet::new();
+        for (source, entry) in &index.entries {
+            if images.loaded.contains_key(source) {
+                continue;
+            }
+            for usage in entry
+                .uses
+                .iter()
+                .filter(|usage| requests.selection.includes(usage))
+            {
+                let Some(mut row) = usage.deferred_row else {
+                    return Ok(None);
+                };
+                while pending.insert(row) {
+                    let Some(&parent) = index.row_parents.get(&row) else {
+                        break;
+                    };
+                    row = parent;
+                }
+            }
+        }
+        let mut view = self.clone();
+        view.resolve_metadata(images)?;
+        if !pending.is_empty() {
+            view.layout_images = LayoutImages::Partial(Arc::new(pending));
+        }
+        Ok(Some(view))
+    }
+
     #[cfg(test)]
     pub fn image_requests(&self, format: EffectShaderFormat) -> ImageRequests {
-        ImageRequests::new(self.resource_index(format), Selection::All)
+        self.viewport_image_requests(Vec::new(), format)
     }
     pub(crate) fn layout_image_requests(&self, format: EffectShaderFormat) -> ImageRequests {
         ImageRequests::new(self.resource_index(format), Selection::Layout)
@@ -94,46 +108,50 @@ impl StageView {
     pub(crate) fn viewport_image_requests(
         &self,
         outside: Vec<NodeId>,
-        approaching: Vec<NodeId>,
         format: EffectShaderFormat,
     ) -> ImageRequests {
-        let mut requests =
-            ImageRequests::new(self.resource_index(format), Selection::Viewport(outside));
-        requests.approaching = approaching;
-        requests
+        ImageRequests::new(self.resource_index(format), Selection::Viewport(outside))
     }
 }
 
 impl ResourceIndex {
     fn collect<'a>(root: Option<&'a Arc<SceneNode>>, format: EffectShaderFormat) -> Self {
         let mut entries: BTreeMap<Cow<'a, str>, Entry> = BTreeMap::new();
+        let mut row_parents = BTreeMap::new();
         let mut has_fixed_images = false;
-        let mut has_skin_paths = false;
         let mut pending: Vec<_> = root
             .into_iter()
-            .map(|node| (node, true, true, false, false, false))
+            .map(|node| (node, true, false, false, None))
             .collect();
-        while let Some((node, parent_visible, parent_enabled, has_parent, cursor, preparing_page)) =
-            pending.pop()
-        {
-            if !node.image_branch {
+        while let Some((node, parent_enabled, has_parent, cursor, row)) = pending.pop() {
+            if !node.image_branch || !node.image_visible(true, parent_enabled, has_parent) {
                 continue;
             }
-            let visible = node.image_visible(parent_visible, parent_enabled, has_parent);
             let enabled = parent_enabled
                 && node.node.props.enabled
                 && !matches!(node.node.kind, NodeKind::Cursor);
             let cursor = cursor || matches!(node.node.kind, NodeKind::Cursor);
-            let props = &node.node.props;
-            // Opening the first hidden modal reveals only its visible descendants.
-            // Hidden tabs and inactive layers inside it still wait for a selection.
-            let preload = (preparing_page && props.visible)
-                || (parent_visible && !props.visible && props.modal);
-            pending.extend(
-                node.children
-                    .iter()
-                    .map(|child| (child, visible, enabled, true, cursor, preload)),
-            );
+            // A popup has its own physical viewport. A missing image in a
+            // popup cannot be excused by an offscreen logical anchor row.
+            let row = if matches!(node.node.kind, NodeKind::Popup(_)) {
+                None
+            } else {
+                row
+            };
+            let list = matches!(node.node.kind, NodeKind::VirtualList(_));
+            pending.extend(node.children.iter().map(|child| {
+                let owner = if list {
+                    if let Some(parent) = row
+                        && child.image_branch
+                    {
+                        row_parents.insert(child.node.id, parent);
+                    }
+                    Some(child.node.id)
+                } else {
+                    row
+                };
+                (child, enabled, true, cursor, owner)
+            }));
             let mut add = |source: Cow<'a, str>,
                            origin: Option<&str>,
                            image,
@@ -141,23 +159,20 @@ impl ResourceIndex {
                            shader,
                            encoded: Option<Arc<[u8]>>| {
                 let entry = entries.entry(source).or_default();
-                entry.mounted = true;
-                entry.preload |= preload;
-                if visible || preload {
-                    entry.shader |= shader;
-                    if encoded.is_some() {
-                        entry.encoded = encoded;
-                    }
+                entry.shader |= shader;
+                if encoded.is_some() {
+                    entry.encoded = encoded;
                 }
-                if visible {
-                    has_fixed_images |= matches!(image, Some((_, true)));
-                    entry.uses.push(Usage {
-                        origin: origin.map(str::to_owned),
-                        image,
-                        needs_intrinsic_size,
-                        skin: false,
-                    });
-                }
+                has_fixed_images |= matches!(image, Some((_, true)));
+                entry.uses.push(Usage {
+                    origin: origin.map(str::to_owned),
+                    image,
+                    needs_intrinsic_size,
+                    deferred_row: match image {
+                        Some((_, true)) => row,
+                        _ => None,
+                    },
+                });
             };
             // Keep appearance dependencies before the image for diagnostic precedence.
             for effect in node
@@ -211,29 +226,10 @@ impl ResourceIndex {
                     None,
                 );
             }
-            if visible
-                && enabled
-                && let NodeKind::Image { source, .. } = &node.node.kind
-                && let Some(paths) = &source.skin_paths
-            {
-                for path in paths.iter().filter(|path| path.as_str() != source.key()) {
-                    has_skin_paths = true;
-                    entries
-                        .entry(Cow::Borrowed(path.as_str()))
-                        .or_default()
-                        .uses
-                        .push(Usage {
-                            origin: None,
-                            image: Some((node.node.id, node.has_fixed_image_size())),
-                            needs_intrinsic_size: false,
-                            skin: true,
-                        });
-                }
-            }
         }
         Self {
             has_fixed_images,
-            has_skin_paths,
+            row_parents,
             entries: entries
                 .into_iter()
                 .map(|(source, mut entry)| {
@@ -244,33 +240,12 @@ impl ResourceIndex {
         }
     }
 
-    pub fn mounted(&self) -> impl Iterator<Item = &str> {
-        self.entries
-            .iter()
-            .filter(|(_, entry)| entry.mounted)
-            .map(|(source, _)| source.as_str())
-    }
-    fn entry(&self, source: &str) -> Option<&Entry> {
+    pub(crate) fn entry(&self, source: &str) -> Option<&Entry> {
         let index = self
             .entries
             .binary_search_by(|(key, _)| key.as_str().cmp(source))
             .ok()?;
         Some(&self.entries[index].1)
-    }
-    pub(crate) fn has_visible_use(&self, source: &str) -> bool {
-        self.entry(source)
-            .is_some_and(|entry| entry.uses.iter().any(|usage| !usage.skin))
-    }
-    pub fn encoded(&self) -> impl Iterator<Item = (&str, &Arc<[u8]>)> {
-        self.entries.iter().filter_map(|(source, entry)| {
-            entry.encoded.as_ref().map(|bytes| (source.as_str(), bytes))
-        })
-    }
-    pub fn shaders(&self) -> impl Iterator<Item = &str> {
-        self.entries
-            .iter()
-            .filter(|(_, entry)| entry.shader)
-            .map(|(source, _)| source.as_str())
     }
 }
 
@@ -286,39 +261,24 @@ impl Selection {
 
 impl ImageRequests {
     fn new(index: Arc<ResourceIndex>, selection: Selection) -> Self {
-        Self {
-            index,
-            selection,
-            approaching: Vec::new(),
-        }
+        Self { index, selection }
     }
     pub(crate) fn is_provisional_layout(&self) -> bool {
         self.index.has_fixed_images && matches!(self.selection, Selection::Layout)
     }
 
-    pub fn preloaded(&self) -> impl Iterator<Item = &str> {
-        self.index.entries.iter().filter_map(|(source, entry)| {
-            (entry.preload
-                || entry
-                    .uses
-                    .iter()
-                    .any(|usage| usage.skin && self.selection.includes(usage))
-                || (!self.approaching.is_empty()
-                    && entry.uses.iter().any(|usage| {
-                        !usage.skin
-                            && usage
-                                .image
-                                .is_some_and(|(id, _)| self.approaching.binary_search(&id).is_ok())
-                    })))
-            .then_some(source.as_str())
-        })
+    /// Keep already admitted work while the candidate measures intrinsic sizes.
+    /// A layout entry alone cannot trigger a new read of a fixed image.
+    pub(crate) fn awaits_viewport(&self, source: &str) -> bool {
+        self.is_provisional_layout() && self.index.entry(source).is_some()
     }
+
     pub fn required(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
         self.index.entries.iter().filter_map(|(source, entry)| {
             entry
                 .uses
                 .iter()
-                .find(|usage| !usage.skin && self.selection.includes(usage))
+                .find(|usage| self.selection.includes(usage))
                 .map(|usage| (source.as_str(), usage.origin.as_deref()))
         })
     }
@@ -337,7 +297,7 @@ impl ImageRequests {
             .entry(source)?
             .uses
             .iter()
-            .find(|usage| !usage.skin && self.selection.includes(usage))
+            .find(|usage| self.selection.includes(usage))
             .map(|usage| usage.origin.as_deref())
     }
 }
@@ -353,15 +313,16 @@ pub(super) fn same_inputs(a: Option<&Arc<SceneNode>>, b: Option<&Arc<SceneNode>>
         if !Arc::ptr_eq(&a.node, &b.node) {
             let ap = &a.node.props;
             let bp = &b.node.props;
-            if (ap.visible, ap.enabled, ap.modal, a.has_fixed_image_size())
-                != (bp.visible, bp.enabled, bp.modal, b.has_fixed_image_size())
+            if (ap.visible, ap.enabled, a.has_fixed_image_size())
+                != (bp.visible, bp.enabled, b.has_fixed_image_size())
+                || matches!(a.node.kind, NodeKind::VirtualList(_))
+                    != matches!(b.node.kind, NodeKind::VirtualList(_))
                 || a.needs_intrinsic_image_size() != b.needs_intrinsic_image_size()
                 || matches!(a.node.kind, NodeKind::Popup(_))
                     != matches!(b.node.kind, NodeKind::Popup(_))
                 || matches!(a.node.kind, NodeKind::Cursor)
                     != matches!(b.node.kind, NodeKind::Cursor)
                 || image_source(&a.node.kind) != image_source(&b.node.kind)
-                || skin_paths(&a.node.kind) != skin_paths(&b.node.kind)
                 || image_resource(&a.node.kind).map(ResourceLease::handle)
                     != image_resource(&b.node.kind).map(ResourceLease::handle)
                 || ap.appearance_origin != bp.appearance_origin
@@ -384,12 +345,5 @@ pub(super) fn same_inputs(a: Option<&Arc<SceneNode>>, b: Option<&Arc<SceneNode>>
         (None, None) => true,
         (Some(a), Some(b)) => visit(a, b),
         _ => false,
-    }
-}
-
-fn skin_paths(kind: &NodeKind) -> Option<&[String]> {
-    match kind {
-        NodeKind::Image { source, .. } => source.skin_paths.as_deref(),
-        _ => None,
     }
 }

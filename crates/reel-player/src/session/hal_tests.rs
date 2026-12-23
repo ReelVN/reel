@@ -10,7 +10,6 @@ use reel_core::{
     budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
     clock::{Clock, MonoTime, UnixMillis},
     identity::ResourceVersion,
-    result::Rejected,
     window::{WindowConfiguration, WindowInfo, WindowSize},
 };
 use reel_engine::aside::{SliceBudget, VmLimits};
@@ -131,9 +130,6 @@ impl RenderBackend for Backend {
         self.configurations.push(info);
         Ok(())
     }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        self.inner.upload(batch)
-    }
     fn render_present(
         &mut self,
         frame: &RenderFrame,
@@ -150,9 +146,6 @@ impl RenderBackend for Backend {
     }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {
         self.cancelled.push(frame.frame_id());
-    }
-    fn retire(&mut self, resources: &[ResourceVersion]) {
-        self.inner.retire(resources);
     }
     fn poll(&mut self, out: &mut Vec<RenderEvent>, limit: usize) -> Result<(), RenderError> {
         self.polls += 1;
@@ -182,6 +175,7 @@ impl capture::CaptureBackend for Backend {
     ) -> Result<(), RenderError> {
         Err(RenderError::ResourcesUnavailable)
     }
+    fn cancel_capture_preparation(&mut self, _: &RenderFrame) {}
     fn poll_capture(
         &mut self,
         _: &mut (),
@@ -205,10 +199,9 @@ fn settle(story: &mut StoryRuntime, ns: u64) {
 
 #[test]
 fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
-    use crate::assets::{AssetOptions, Assets, ImageExecutor};
+    use crate::assets::AssetOptions;
     use reel_core::{
-        identity::{AssetKey, ContentVersion, Scope},
-        result::Terminal,
+        identity::{AssetKey, ContentVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use std::{cell::RefCell, rc::Rc};
@@ -222,7 +215,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     };
     let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
     let mut reads = None;
-    let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
+    let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
         let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
         for path in ["body.ttf", "fallback.ttf"] {
             io.insert_asset(
@@ -240,28 +233,29 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         }
         let io = Rc::new(RefCell::new(io));
         reads = Some(io.clone());
-        (
-            Box::new(crate::images::tests::ControlledIo(io)),
-            Box::new(ImageExecutor::new(limits, wake)),
-        )
+        Box::new(crate::images::tests::ControlledIo(io))
     });
     let reads = reads.unwrap();
-    let mut driver = AsideSessionUi::from_source(
+    let mut driver = AsideSessionUi::from_compiled(
         session(),
-        r#"fn main() {
+        reel_engine::aside::source::compile_story(
+            r#"fn main() {
             game.configure(title: "Portable lifecycle", fonts: ["body.ttf", "fallback.ttf"]);
             stage.replace(button(width: 180, height: 60, on_click: |event| {
                 await tween(event.target, x: 100, duration: 1).run();
             }));
         }"#,
-        "portable_lifecycle",
-        1,
-        "main",
+            "portable_lifecycle",
+            1,
+            "main",
+        )
+        .unwrap(),
         "en",
         VmLimits::default(),
+        assets,
+        Default::default(),
     )
-    .unwrap()
-    .with_assets(assets);
+    .unwrap();
     for _ in 0..1000 {
         driver.tick(SliceBudget::default(), 256, || 0).unwrap();
         if driver.adapter().stage().root().is_some() && !driver.has_runnable_tasks() {
@@ -274,13 +268,8 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     );
     assert!(driver.adapter().stage().root().is_some());
     let limits = ConsumerLimits {
-        max_uploads: 1,
-        max_resources: 4,
         max_frames: 2,
         max_events: 16,
-        max_upload_bytes: 1 << 20,
-        max_retained_bytes: 1 << 20,
-        max_metadata_bytes: 8192,
         max_fixed_bytes: 16384,
     };
     let mut backend = Backend {
@@ -295,7 +284,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     };
     let mut host = Host::default();
     let mut player = Player::new(
-        driver,
+        StoryRuntime::new(driver, None),
         &mut backend,
         &mut host,
         &PlayerOptions {
@@ -318,12 +307,12 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         !player.needs_redraw(),
         "pending font IO must not spin redraws"
     );
-    assert!(!player.session.as_ref().unwrap().needs_tick());
+    assert!(!player.session.needs_tick());
     for kind in ["move", "down", "up"] {
         player.dispatch_pointer(mouse(kind, (50., 30.))).unwrap();
     }
     assert!(
-        !player.session.as_ref().unwrap().needs_tick(),
+        !player.session.needs_tick(),
         "public input cannot wake author callbacks while fonts are pending"
     );
     player.render(&mut host).unwrap();
@@ -345,43 +334,6 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     );
     assert_eq!(host.title, "Portable lifecycle");
 
-    // The recording consumer requires explicit upload completion, just as its
-    // presentation contract requires explicit completion of submitted frames.
-    let items: Vec<_> = player
-        .resources
-        .iter()
-        .map(|font| {
-            let reel_ui::resources::ResourceView::Font(data) = font.view() else {
-                panic!("font resource");
-            };
-            let bytes = OwnedBytes::new(
-                data.as_ref().to_vec(),
-                pool.reserve(data.len() as u64).unwrap(),
-            )
-            .unwrap();
-            UploadItem {
-                resource: font.clone(),
-                payload: UploadPayload::Font { bytes },
-            }
-        })
-        .collect();
-    let storage = pool
-        .reserve((items.capacity() * size_of::<UploadItem>()) as u64)
-        .unwrap();
-    let upload = player
-        .backend
-        .upload(UploadBatch {
-            items,
-            scope: Scope::Process,
-            storage,
-        })
-        .unwrap();
-    assert!(
-        player
-            .backend
-            .inner
-            .complete_upload(upload, Terminal::Completed(()))
-    );
     player.render(&mut host).unwrap();
     assert!(host.visible);
     assert_eq!(host.presents, 1);
@@ -494,11 +446,6 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         .iter()
         .map(|font| font.downgrade())
         .collect();
-    let font_versions: Vec<_> = player
-        .resources
-        .iter()
-        .map(|font| font.version().clone())
-        .collect();
     let last = player.backend.inner.last_submission().unwrap();
     player.backend.preparing = true;
     player.render(&mut host).unwrap();
@@ -519,18 +466,16 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         "submitted frame retains its resources"
     );
     assert!(backend.inner.complete_render(last));
-    backend.retire(&font_versions);
     backend.poll(&mut Vec::new(), 64).unwrap();
     assert_eq!(frame_pool.usage().bytes, 0);
     assert!(
-        fonts.iter().all(|font| font.upgrade().is_none()),
+        fonts.iter().all(|font| font.is_released()),
         "departed player's font owners are released"
     );
     // Like GXM reset_session, clear the departed session's surface and caches
     // while preserving the device wrapper. A new player owns a fresh epoch domain.
     let reset_session = |backend: &mut Backend| {
         assert!(!backend.has_pending());
-        assert_eq!(backend.inner.resident_count(), 0);
         assert_eq!(backend.inner.inflight_count(), 0);
         backend.inner = RecordingBackend::new(limits).unwrap();
     };
@@ -540,20 +485,19 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     // borrows the same still-live device.
     for fail in [false, true, false] {
         let configurations = backend.configurations.len();
-        let session = crate::player::session::PlayerSession::aside(
-            AsideSessionUi::from_source(
-                session(),
-                "fn main() {}",
-                "replacement",
-                1,
-                "main",
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap(),
-        );
+        let driver = AsideSessionUi::from_source(
+            session(),
+            "fn main() {}",
+            "replacement",
+            1,
+            "main",
+            "en",
+            VmLimits::default(),
+        )
+        .unwrap();
+        let story = StoryRuntime::new(driver, None);
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let mut player = Player::mount(session, &mut backend, &mut host, &Default::default())?;
+            let mut player = Player::new(story, &mut backend, &mut host, &Default::default())?;
             if fail {
                 return Err("session assembly failed".into());
             }
@@ -585,7 +529,7 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         VmLimits::default(),
     )
     .unwrap();
-    let mut story = StoryRuntime::new(driver);
+    let mut story = StoryRuntime::new(driver, None);
     settle(&mut story, 0);
     let (bridge, root) = mount(story.driver().ui());
     let info = SurfaceInfo {
@@ -599,13 +543,8 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     let mut host = Host::default();
     let mut backend = Backend {
         inner: RecordingBackend::new(ConsumerLimits {
-            max_uploads: 1,
-            max_resources: 1,
             max_frames: 1,
             max_events: 4,
-            max_upload_bytes: 1024,
-            max_retained_bytes: 1024,
-            max_metadata_bytes: 8192,
             max_fixed_bytes: 16384,
         })
         .unwrap(),
@@ -628,11 +567,10 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     let mut events = Vec::new();
     view.poll(&mut backend, &mut events, 8).unwrap();
     assert_eq!(backend.polls, 0, "idle must not poll the device");
-    let mut stamp = None;
-    let mut render = |story: &mut StoryRuntime,
-                      view: &mut Presentation,
-                      backend: &mut Backend,
-                      host: &mut Host| {
+    let render = |story: &mut StoryRuntime,
+                  view: &mut Presentation<crate::session::RecordedProjection>,
+                  backend: &mut Backend,
+                  host: &mut Host| {
         story
             .driver_mut()
             .unwrap()
@@ -644,7 +582,6 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
                 else {
                     return Ok(None);
                 };
-                stamp = Some(receipt);
                 let mut build = FrameBuild::new(
                     source,
                     ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap(),
@@ -669,19 +606,20 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
                     budget.max_units = budget.max_units.max(progress.minimum_units);
                     budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
                 }
-                Ok(Some(build.finish().unwrap()))
+                Ok(Some((build.finish().unwrap(), receipt)))
             })
             .unwrap();
-        if result.accepted {
+        if let Some(receipt) = &result.accepted {
             story
                 .driver_mut()
                 .unwrap()
-                .presented(&view.bridge, stamp.as_ref().unwrap())
+                .presented(&view.bridge, receipt)
                 .unwrap();
         }
         result
     };
-    let click = |story: &mut StoryRuntime, view: &mut Presentation| {
+    let click = |story: &mut StoryRuntime,
+                 view: &mut Presentation<crate::session::RecordedProjection>| {
         for kind in ["move", "down", "up"] {
             story
                 .driver_mut()
@@ -710,14 +648,18 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
             .x,
         0.
     );
-    assert!(render(&mut story, &mut view, &mut backend, &mut host).accepted);
+    assert!(
+        render(&mut story, &mut view, &mut backend, &mut host)
+            .accepted
+            .is_some()
+    );
     let accepted = view.bridge.accepted_key().unwrap().frame_id();
     let presents = host.presents;
     view.invalidate();
     let pending = view
         .render(&mut backend, &mut host, |_, _, _| Ok(None))
         .unwrap();
-    assert!(!pending.accepted && pending.refused.is_none());
+    assert!(pending.accepted.is_none() && pending.refused.is_none());
     assert_eq!(
         host.presents, presents,
         "unfinished content never reaches the backend"
@@ -763,7 +705,7 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     );
     view.invalidate();
     let pressured = render(&mut story, &mut view, &mut backend, &mut host);
-    assert!(!pressured.accepted && pressured.refused.is_none());
+    assert!(pressured.accepted.is_none() && pressured.refused.is_none());
     assert_eq!(view.bridge.pending_count(), 1);
     assert_eq!(view.bridge.accepted_key().unwrap().frame_id(), accepted);
     for _ in 0..32 {
@@ -783,7 +725,11 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     assert!(!view.needs_redraw());
     view.poll(&mut backend, &mut events, 1).unwrap();
     assert_eq!(events.len(), 1);
-    assert!(render(&mut story, &mut view, &mut backend, &mut host).accepted);
+    assert!(
+        render(&mut story, &mut view, &mut backend, &mut host)
+            .accepted
+            .is_some()
+    );
     assert!(
         backend
             .inner
@@ -796,7 +742,7 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     backend.refusal = Some(RenderError::Busy);
     backend.resources_available = true;
     let pressured = render(&mut story, &mut view, &mut backend, &mut host);
-    assert!(!pressured.accepted && pressured.refused.is_none());
+    assert!(pressured.accepted.is_none() && pressured.refused.is_none());
     assert!(!view.needs_redraw());
     let presents = host.presents;
     events.clear();
@@ -813,7 +759,11 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         host.presents, presents,
         "upload completion does not present or accept input"
     );
-    assert!(render(&mut story, &mut view, &mut backend, &mut host).accepted);
+    assert!(
+        render(&mut story, &mut view, &mut backend, &mut host)
+            .accepted
+            .is_some()
+    );
     assert!(
         backend
             .inner
@@ -882,7 +832,11 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     );
     events.clear();
     view.poll(&mut backend, &mut events, 1).unwrap();
-    assert!(render(&mut story, &mut view, &mut backend, &mut host).accepted);
+    assert!(
+        render(&mut story, &mut view, &mut backend, &mut host)
+            .accepted
+            .is_some()
+    );
     settle(&mut story, 11_000_000_000);
     story
         .driver_mut()

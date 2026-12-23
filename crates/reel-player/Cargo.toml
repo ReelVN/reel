@@ -7,7 +7,9 @@ publish = false
 
 [features]
 default = []
-gpu-tests = ["window", "reel-render/gpu-tests"]
+desktop-release = ["window", "dep:clap", "dep:toml"]
+diagnostics = ["window"]
+gpu-tests = ["diagnostics", "reel-render/gpu-tests"]
 performance = ["profiling", "vm-execution-counts", "vm-profiling", "thread-profiling"]
 profiling = ["reel-core/profiling", "reel-render/profiling", "reel-media/profiling"]
 vm-profiling = ["profiling", "aside-vm/profiling"]
@@ -51,6 +53,8 @@ wgpu = { version = "=31.0.1", optional = true }
 pollster = { version = "=1.0.3", optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+clap = { version = "=4.6.10", features = ["derive"], optional = true }
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
 png = { version = "=0.18.1", features = ["benchmarks"] }
 gilrs = { version = "=0.11.2", optional = true }
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"], optional = true }
@@ -66,6 +70,7 @@ vita-native = { workspace = true, features = ["app", "process-allocator"] }
 
 [dev-dependencies]
 allocation-counter = "=0.8.1"
+reel-engine = { path = "../reel-engine", features = ["authoring"] }
 reel-core = { path = "../reel-core", features = ["test-support"] }
 reel-media = { path = "../reel-media", default-features = false, features = ["test-support"] }
 reel-render = { path = "../reel-render", features = ["wgpu", "test-support"] }
@@ -77,9 +82,14 @@ tempfile = "=3.27.0"
 cc = "=1.14.0"
 
 [[bin]]
+name = "reel-game"
+path = "src/game_main.rs"
+required-features = ["desktop-release"]
+
+[[bin]]
 name = "reel-diagnostic"
 path = "src/main.rs"
-required-features = ["window"]
+required-features = ["diagnostics"]
 
 [lints]
 workspace = true
@@ -87,7 +97,7 @@ workspace = true
 [[bin]]
 name = "reel-session-host"
 path = "src/session_main.rs"
-required-features = ["window"]
+required-features = ["diagnostics"]
 
 [[bin]]
 name = "reel-vita"

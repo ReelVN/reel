@@ -122,15 +122,20 @@ fn fixture_with_encoding(
         )
         .unwrap();
     stage.replace(root).unwrap();
-    let mut ui = SessionUi::new(super::tests::session())
-        .unwrap()
-        .with_asset_options(AssetOptions {
-            root: directory.to_owned(),
-            resident_bytes: 230_000,
-            metadata_bytes: 32 << 20,
-            decode_bytes: 2 << 20,
-            input_bytes: 1 << 20,
-        });
+    let mut ui = SessionUi::new(
+        super::tests::session(),
+        crate::assets::Assets::directory(
+            AssetOptions {
+                resident_bytes: 230_000,
+                metadata_bytes: 32 << 20,
+                decode_bytes: 2 << 20,
+                input_bytes: 1 << 20,
+            },
+            reel_package::resource_target::ResourceTarget::default()
+                .directory(directory.to_owned()),
+        ),
+    )
+    .unwrap();
     let (send, wake) = mpsc::channel();
     ui.set_resource_waker(Arc::new(move || {
         let _ = send.send(());
@@ -155,18 +160,22 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         fixture_with_encoding(TileEncoding::ReelTexture);
     settle(&mut ui, &mut bridge, widget, &wake);
     assert!(ui.images.loaded.len() >= 2);
-    let image = bridge.edit_widget(
+    let mut image = None;
+    StageWidget::visit_images(
+        bridge.root(),
         SessionUi::stage_widget(&bridge, widget).unwrap(),
-        |mut stage| {
-            StageWidget::image_widgets(&mut stage.downcast::<StageWidget>())
-                .remove(0)
-                .1
+        |_, measured| {
+            image.get_or_insert(measured);
         },
     );
+    let image = image.unwrap();
     let geometry = bridge.layout_geometry().unwrap();
     let record = geometry.get(image.widget).unwrap();
-    let manifest = ui.images.manifests[&image.source];
-    let ordinary = crate::images::tiles::visible_tiles(manifest, &image, &geometry).0;
+    let manifest = ui.images.manifests[image.source];
+    let mut tiles = Default::default();
+    let ordinary = ui
+        .images
+        .visible_tiles(manifest, &image, &geometry, &mut tiles);
     let mut effect_source = image;
     effect_source.effect_domain = Some((
         geometry.records()[record.parent.unwrap()].id,
@@ -174,7 +183,9 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
             .window_transform
             .transform_rect_bbox(record.size.to_rect()),
     ));
-    let complete = crate::images::tiles::visible_tiles(manifest, &effect_source, &geometry).0;
+    let complete = ui
+        .images
+        .visible_tiles(manifest, &effect_source, &geometry, &mut tiles);
     assert!(ordinary.tiles.len() < complete.tiles.len());
     assert_eq!(
         complete.tiles.len(),
@@ -594,15 +605,12 @@ fn missing_visible_tile_keeps_constructor_source_diagnostic() {
 #[test]
 fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden_clips() {
     use reel_core::{budget::QueueLimits, test_support::MemoryAssetIo};
-    let assets = crate::assets::Assets::with_adapters(AssetOptions::default(), |wake| {
+    let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
         let limits = QueueLimits {
             max_requests: 32,
             max_bytes: 16 << 20,
         };
-        (
-            Box::new(MemoryAssetIo::new(limits, limits, wake.clone())),
-            Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-        )
+        Box::new(MemoryAssetIo::new(limits, limits, wake))
     });
     let mut stage = Stage::default();
     let mut create_image = |x, y| {
@@ -649,9 +657,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
         )
         .unwrap();
     stage.replace(root).unwrap();
-    let mut ui = SessionUi::new(super::tests::session())
-        .unwrap()
-        .with_assets(assets);
+    let mut ui = SessionUi::new(super::tests::session(), assets).unwrap();
     ui.set_stage(&stage);
     ui.images.manifests.insert(
         "world.reel-image".into(),

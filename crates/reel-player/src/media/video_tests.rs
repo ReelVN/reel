@@ -1,4 +1,5 @@
 use super::{tests::*, *};
+use reel_engine::media::ContentRate;
 use reel_engine::video::{VideoPlaybackState, VideoRequest};
 mod retirement;
 
@@ -6,17 +7,24 @@ fn movie(looping: bool) -> VideoRequest {
     VideoRequest {
         source: "crates/reel-media/tests/fixtures/baseline-aac.mp4".into(),
         volume: 1.,
+        rate: Default::default(),
         looping,
         start_position: Duration::ZERO,
         end_position: None,
     }
 }
 fn rig_video() -> (MediaPlayer, Output) {
-    let mut options = MediaOptions::default();
-    options.mixer.max_sounds = 2;
     rig_at(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        options,
+        MediaOptions {
+            max_items: 2,
+            mixer: MixerLimits {
+                max_sounds: 2,
+                max_queued_segments: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     )
 }
 fn snapshot(player: &MediaPlayer, id: MediaId) -> VideoPlaybackState {
@@ -27,9 +35,66 @@ fn snapshot(player: &MediaPlayer, id: MediaId) -> VideoPlaybackState {
 }
 
 #[test]
+fn a_reserved_voice_blocks_a_soundtrack_but_not_a_restored_poster() {
+    let (mut player, output) = rig_at(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        MediaOptions {
+            max_items: 3,
+            mixer: MixerLimits {
+                max_sounds: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut music = request(true);
+    music.source = "tests/fixtures/assets/chime.wav".into();
+    // Paused audio already owns the voice even before a physical mixer slot is used.
+    let _music = player.play_audio(music, true).unwrap();
+    let id = player.play_video(movie(false), false).unwrap();
+    until(|| {
+        player.maintain(Duration::from_millis(1));
+        player.take_result(id).is_some_and(|event| {
+            assert!(
+                matches!(event.result, MediaResult::Failed(error) if error.contains("capacity"))
+            );
+            true
+        })
+    });
+    let poster = player
+        .restore_video(VideoPlaybackState {
+            request: movie(false),
+            position: Duration::from_millis(250),
+            paused: false,
+            result: Some(MediaResult::Completed),
+        })
+        .unwrap();
+    until(|| {
+        player.maintain(Duration::from_millis(1));
+        assert_eq!(output.render(), 0.);
+        player.take_video_frame(poster).is_some()
+    });
+    player.close();
+    until(|| player.poll_cleanup().unwrap());
+}
+
+#[test]
 fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
     let (mut player, output) = rig_video();
     let id = player.play_video(movie(false), true).unwrap();
+    let rate = ContentRate::try_from(2.).unwrap();
+    assert!(
+        player
+            .command(
+                id,
+                MediaCommand::Rate {
+                    value: rate,
+                    duration: Duration::from_secs(1)
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(snapshot(&player, id).request.rate, ContentRate::default());
     until(|| {
         player.maintain(Duration::from_secs(1));
         assert_eq!(output.render(), 0.);
@@ -39,6 +104,15 @@ fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
     player
         .command(id, MediaCommand::Seek(Duration::from_millis(250)))
         .unwrap();
+    player
+        .command(
+            id,
+            MediaCommand::Rate {
+                value: rate,
+                duration: Duration::ZERO,
+            },
+        )
+        .unwrap();
     until(|| {
         player.maintain(Duration::from_secs(1));
         assert_eq!(output.render(), 0.);
@@ -47,7 +121,12 @@ fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
     });
     let saved = snapshot(&player, id);
     assert!(saved.paused);
-    player.cancel(id);
+    assert_eq!(saved.request.rate, rate);
+    let retired = player.retire(id, MediaRetirement::Cancelled).unwrap();
+    assert_eq!(retired.result, MediaResult::Cancelled);
+    assert_eq!(retired.position, saved.position);
+    assert_eq!(retired.video.as_deref(), Some(&saved.request));
+    assert!(player.take_result(id).is_none());
     let restored = player.restore_video(saved).unwrap();
     until(|| {
         player.maintain(Duration::from_secs(1));
@@ -56,16 +135,14 @@ fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
         player.take_video_frame(restored).is_some()
     });
     player.command(restored, MediaCommand::Resume).unwrap();
+    assert_eq!(snapshot(&player, restored).request.rate, rate);
     until(|| {
         player.maintain(Duration::from_millis(1));
         output.render() > 0.1
     });
-    player.cancel(restored);
+    player.retire(restored, MediaRetirement::Cancelled);
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
@@ -78,12 +155,9 @@ fn initially_paused_video_can_resume_before_decode() {
         output.render() > 0.1
     });
     assert!(!snapshot(&player, id).paused);
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
@@ -145,12 +219,9 @@ fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sou
         Duration::ZERO,
         "seek must preserve loop/segment origin"
     );
-    player.cancel(music_id);
+    player.retire(music_id, MediaRetirement::Cancelled);
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert!(
         player.video_usage().bytes > 0,
         "accepted frame owns its decoded storage after session closure"
@@ -199,10 +270,7 @@ fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sou
         MediaResult::Completed
     );
     restored.close();
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        !restored.cleanup_pending()
-    });
+    until(|| restored.poll_cleanup().unwrap());
     drop(final_frame);
     assert_eq!(restored.video_usage().bytes, 0);
 
@@ -226,10 +294,7 @@ fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sou
     assert_eq!(image.as_ref().unwrap().version(), &last_version);
     assert_eq!(result.unwrap().result, MediaResult::Completed);
     poster.close();
-    until(|| {
-        poster.maintain(Duration::ZERO);
-        !poster.cleanup_pending()
-    });
+    until(|| poster.poll_cleanup().unwrap());
     drop(image);
     assert_eq!(poster.video_usage().bytes, 0);
 }
@@ -281,24 +346,23 @@ fn video_loop_keeps_segment_origin_and_cancellation_reaps_streams() {
         }
     });
     let pending = player.play_video(movie(false), false).unwrap();
-    player.cancel(pending);
+    player.retire(pending, MediaRetirement::Cancelled);
     // Admission counts cancelled readers until their decoder threads exit.
     // A burst of replace/cancel operations cannot bypass the host's capacity.
     for _ in 0..128 {
         match player.play_video(movie(false), false) {
-            Ok(id) => player.cancel(id),
+            Ok(id) => {
+                player.retire(id, MediaRetirement::Cancelled);
+            }
             Err(error) => {
                 assert_eq!(error, "media activity capacity exhausted");
                 player.maintain(Duration::ZERO);
             }
         }
-        assert!(player.decoder_generations() <= player.options.mixer.max_sounds);
+        assert!(player.decoder_generations() <= player.options.max_items as usize);
     }
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.video_usage().bytes, 0);
     assert!(player.poll_after().is_none());
 }

@@ -1,17 +1,20 @@
 //! Event-loop scheduling for the existing Aside session driver, without native handles.
-use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState};
-use reel_engine::aside::{GcBudget, RunOutcome, SliceBudget};
+use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState, restore::Restore};
+use reel_core::clock::MonoTime;
+use reel_engine::aside::{
+    CollectionRetry, GcBudget, RunOutcome, SliceBudget, source::StoryFunction,
+};
+use std::time::Duration;
 #[cfg(test)]
 mod checkpoints;
 mod clock;
 #[cfg(test)]
 mod clock_sampling;
-mod history;
 #[cfg(feature = "profiling")]
 mod profile_output;
 #[cfg(test)]
 mod save_cost;
-pub(crate) mod saves;
+mod saves;
 mod start;
 #[cfg(test)]
 mod transition_timing;
@@ -25,30 +28,32 @@ struct ClockProfile {
     stats: aside_vm::executor::VmStats,
 }
 
+/// One sample is in use until its observers settle and script can run.
+struct ClockBatch {
+    #[cfg(feature = "profiling")]
+    profile: ClockProfile,
+}
+
 /// Backend-independent VM, activity and GC scheduler. Hosts supply monotonic
 /// time and call `wake_input` after submitting input to the session driver.
 pub struct StoryRuntime {
     driver: Box<AsideSessionUi>,
     // Failed candidates also consume a session epoch.
     last_epoch: reel_engine::Epoch,
-    saves: Option<Box<saves::RuntimeSaves>>,
-    capture: Option<Box<saves::Capture>>,
+    storage: Option<crate::saves::SaveService>,
+    save_stage: saves::SaveStage,
+    media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
     frame_capture_enabled: bool,
     window_control_enabled: bool,
     retiring: Option<Box<AsideSessionUi>>,
-    starting: Option<reel_engine::aside::source::StoryFunction>,
-    runnable: bool,
-    gc: GcSchedule,
-    closing: bool,
+    script: Script,
+    gc_turn: Option<CollectionTurn>,
     clock: clock::StoryClock,
-    clock_turn_pending: bool,
-    clock_sample_requested: bool,
+    clock_batch: Option<ClockBatch>,
     #[cfg(feature = "profiling")]
     deferred_frame_samples: [u64; 2],
     #[cfg(feature = "profiling")]
     frame_sample_deferred: bool,
-    #[cfg(feature = "profiling")]
-    clock_profile: Option<ClockProfile>,
     #[cfg(feature = "profiling")]
     progress_profile: Option<ClockProfile>,
     #[cfg(feature = "profiling")]
@@ -61,11 +66,28 @@ pub struct StoryRuntime {
     stage_batch_max_ns: u64,
 }
 
-#[derive(Default)]
-struct GcSchedule {
-    turn: Option<CollectionTurn>,
-    // A retry can outlive the forced cycle, including across idle waits.
-    retried: bool,
+/// Only the active script can be woken. A replacement or exit request
+/// commits the outgoing script to drain, even if input or a service wakes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Ready,
+    Parked,
+    Starting(StoryFunction),
+    Closing,
+}
+
+impl Script {
+    fn active(self) -> bool {
+        matches!(self, Self::Ready | Self::Parked)
+    }
+
+    fn wake(&mut self) -> bool {
+        if *self != Self::Parked {
+            return false;
+        }
+        *self = Self::Ready;
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,12 +96,6 @@ enum CollectionTurn {
     Script,
     // Even a new input wake must wait for this cycle to finish.
     BeforeRetry,
-}
-
-impl GcSchedule {
-    fn active(&self) -> bool {
-        self.turn.is_some()
-    }
 }
 
 /// Availability of the next drawing, independent of VM and service work.
@@ -106,29 +122,40 @@ pub(crate) enum WakeSource {
     Capture,
 }
 
+const SHORT_POLL: Duration = Duration::from_millis(1);
+
+/// A local continuation, an externally driven wait, or a running story whose
+/// next deadline belongs to its clocks. Only deadline queries inspect the
+/// candidate VM or traverse activity deadlines.
+enum SessionTurn<'a> {
+    Idle,
+    Waiting,
+    Local(WakeSource),
+    Restoring(&'a Restore),
+    Running { host_pending: bool },
+}
+
 impl StoryRuntime {
-    pub fn new(driver: AsideSessionUi) -> Self {
+    /// Build a story with one ordered storage service shared across its sessions.
+    /// With no service installed, script storage requests receive a failure.
+    pub fn new(driver: AsideSessionUi, storage: Option<crate::saves::SaveService>) -> Self {
         Self {
             last_epoch: driver.ui().session().identity().epoch,
             driver: Box::new(driver),
-            saves: None,
-            capture: None,
+            storage,
+            save_stage: saves::SaveStage::Idle,
+            media_factory: None,
             frame_capture_enabled: false,
             window_control_enabled: false,
             retiring: None,
-            starting: None,
-            runnable: true,
-            gc: GcSchedule::default(),
-            closing: false,
-            clock: clock::StoryClock::default(),
-            clock_turn_pending: false,
-            clock_sample_requested: true,
+            script: Script::Ready,
+            gc_turn: None,
+            clock: clock::StoryClock::new(),
+            clock_batch: None,
             #[cfg(feature = "profiling")]
             deferred_frame_samples: [0; 2],
             #[cfg(feature = "profiling")]
             frame_sample_deferred: false,
-            #[cfg(feature = "profiling")]
-            clock_profile: None,
             #[cfg(feature = "profiling")]
             progress_profile: None,
             #[cfg(feature = "profiling")]
@@ -142,6 +169,20 @@ impl StoryRuntime {
         }
     }
 
+    /// Install media before mounting. The first session, each new game, and
+    /// each restore candidate receive their own backend from this factory.
+    pub fn with_media_for_all_sessions(
+        mut self,
+        factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
+    ) -> Result<Self, Error> {
+        self.driver_mut()
+            .ok_or("cannot install media during checkpoint capture")?
+            .adapter_mut()
+            .set_media(factory())?;
+        self.media_factory = Some(Box::new(factory));
+        Ok(self)
+    }
+
     /// Access the current story, including while a checkpoint freezes it.
     pub fn driver(&self) -> &AsideSessionUi {
         &self.driver
@@ -149,14 +190,14 @@ impl StoryRuntime {
 
     /// Whether the scheduler has frozen the story to capture a checkpoint.
     pub fn capturing(&self) -> bool {
-        self.capture.is_some()
+        matches!(self.save_stage, saves::SaveStage::Capturing(_))
     }
 
     /// Borrow the driver for maintenance. Returns `None` while a checkpoint
     /// freezes the session. Retry after capture or use
     /// [`Self::driver_mut_interrupting_capture`] for state-changing input.
     pub fn driver_mut(&mut self) -> Option<&mut AsideSessionUi> {
-        self.capture.is_none().then_some(&mut self.driver)
+        (!self.capturing()).then_some(&mut self.driver)
     }
 
     /// Cancel any in-progress save capture before borrowing the driver.
@@ -177,29 +218,30 @@ impl StoryRuntime {
         accepted_host_ns: u64,
     ) -> Result<(), Error> {
         let accepted_time = self.clock.at(accepted_host_ns) as f64 / 1_000_000_000.;
-        let was_runnable = self.runnable;
         let Some(driver) = self.driver_mut() else {
             return Ok(());
         };
         let wait_revision = driver.adapter().vm().wait_revision();
         driver.presented_frame(bridge, receipt, frame, accepted_time)?;
-        self.wake_ready();
-        self.clock_sample_requested |= (!was_runnable && self.runnable)
-            || wait_revision != self.driver().adapter().vm().wait_revision();
+        if self.wake_ready() || wait_revision != self.driver().adapter().vm().wait_revision() {
+            self.clock.request_sample();
+        }
         self.remember_dialogue(receipt);
         Ok(())
     }
 
-    /// Install storage while building the runtime.
-    pub fn with_saves(mut self, saves: saves::RuntimeSaves) -> Self {
-        self.set_saves(saves);
-        self
+    fn remember_dialogue(&mut self, receipt: &crate::session::RecordedProjection) {
+        if receipt.current
+            && self.driver.adapter().tracks_history()
+            && self.script.active()
+            && self.gc_turn.is_none()
+            && self.storage.is_some()
+            && self.pending_save().is_none()
+        {
+            self.driver.remember_dialogue(receipt);
+        }
     }
 
-    /// Install storage before the host starts driving save requests.
-    pub fn set_saves(&mut self, saves: saves::RuntimeSaves) {
-        self.saves = Some(Box::new(saves));
-    }
     /// Enable only when the host drives CaptureService against its accepted frame.
     /// Otherwise capture requests fail explicitly instead of waiting for a backend.
     pub fn set_frame_capture_enabled(&mut self, enabled: bool) {
@@ -209,48 +251,31 @@ impl StoryRuntime {
     pub fn set_window_control_enabled(&mut self, enabled: bool) {
         self.window_control_enabled = enabled;
     }
-    /// Set the factory for future sessions only, leaving the current backend unchanged.
-    /// Use [`AsideSessionUi::with_media_for_all_sessions`] to include the first session.
-    pub fn set_media_factory(
-        &mut self,
-        factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
-    ) {
-        self.driver.media_factory = Some(Box::new(factory));
-    }
-    /// Set up media for future sessions only, as in [`Self::set_media_factory`].
-    pub fn with_media_factory(
-        mut self,
-        factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
-    ) -> Self {
-        self.set_media_factory(factory);
-        self
-    }
+    /// Whether a host turn can advance this session or its outstanding services.
+    /// A submitted storage operation can keep the session alive without a timer.
     pub fn needs_tick(&self) -> bool {
-        if self.starting.is_some()
-            || self.retiring.is_some()
-            || self.capture.is_some()
-            || self.saves.as_ref().is_some_and(|s| s.busy())
-        {
-            return true;
+        match self.next_turn() {
+            SessionTurn::Idle => false,
+            SessionTurn::Running {
+                host_pending: false,
+            } => {
+                let driver = self.driver();
+                driver.activities_need_time()
+                    || driver.ui().dialogue_needs_time()
+                    || driver.adapter().localization_pending()
+                    || driver.adapter().media_poll_after().is_some()
+            }
+            _ => true,
         }
-        (!self.clock.suspended() || self.closing)
-            && (self.needs_work()
-                || self.host_work_pending()
-                || self.driver().adapter().has_save_requests()
-                || self.driver().adapter().save_results_pending()
-                || self.driver().adapter().has_capture_requests()
-                || self.driver().adapter().has_window_requests()
-                || self.driver().adapter().media_poll_after().is_some()
-                || self.driver().adapter().localization_pending()
-                || self.driver().activities_need_time()
-                || self.driver().ui().dialogue_needs_time())
     }
 
     /// Suspend story time. Execution deadlines always remain on the unadjusted host clock.
     pub fn suspend(&mut self, now_ns: u64) -> Result<(), Error> {
         self.interrupt_capture()?;
         self.clock.suspend(now_ns);
-        self.runnable |= self.driver().ui().session().reading().skipping();
+        if self.driver().ui().session().reading().skipping() {
+            self.script.wake();
+        }
         self.driver
             .ui_mut()
             .session_mut()
@@ -265,128 +290,187 @@ impl StoryRuntime {
         if let Some(driver) = self.driver_mut() {
             driver.resume_media();
         }
-        self.clock_sample_requested = true;
         self.clock.resume(now_ns);
     }
 
+    fn ready_to_step(&self) -> bool {
+        match self.script {
+            Script::Ready => true,
+            Script::Parked => self.gc_turn.is_some() || self.driver().activities_pending(),
+            Script::Starting(_) | Script::Closing => false,
+        }
+    }
+
+    // Only these continuations can advance inside the VM/GC slice loop.
+    // Maintenance and projection run once at the host boundary.
     fn needs_work(&self) -> bool {
-        self.runnable
-            || self.gc.active()
-            || self.driver().cleanup_pending()
-            || self.driver().activities_pending()
+        self.ready_to_step() || self.driver().cleanup_pending()
     }
 
-    // These continuations advance once at the host boundary (maintenance before
-    // VM execution or projection sync afterwards), rather than in step(). Waiting
-    // for a retained/accepted drawing must not keep an empty VM clock turn alive.
-    fn host_work_pending(&self) -> bool {
-        self.host_work_source().is_some()
-    }
-
-    fn host_work_source(&self) -> Option<WakeSource> {
+    fn next_turn(&self) -> SessionTurn<'_> {
+        use saves::PendingSave;
+        let save = self.pending_save();
         let driver = self.driver();
-        if driver.adapter().capture_results_pending() {
-            Some(WakeSource::Capture)
-        } else if driver.adapter().asset_reads_need_work() {
-            Some(WakeSource::AssetRead)
-        } else {
-            driver
-                .transitions_pending()
-                .then_some(WakeSource::Transition)
-        }
-    }
-
-    fn short_poll(&self) -> Option<WakeSource> {
-        if self.capture.is_some() {
-            return Some(WakeSource::Capture);
-        }
-        let adapter = self.driver().adapter();
-        let save_wake = match self.saves.as_deref() {
-            Some(saves) => {
-                saves.wake_source(!self.clock.suspended() && self.retiring.is_none(), adapter)
+        let retiring = self.retiring.is_some();
+        if !self.script.active() {
+            if retiring || (self.script == Script::Closing && driver.cleanup_pending()) {
+                return SessionTurn::Local(WakeSource::Maintenance);
             }
-            None => (adapter.has_save_requests() || adapter.save_results_pending())
-                .then_some(WakeSource::Save),
-        };
-        if save_wake.is_some() {
-            save_wake
-        } else if self.starting.is_some() || self.retiring.is_some() || self.needs_work() {
-            Some(WakeSource::Maintenance)
-        } else {
-            self.host_work_source()
+            return match save {
+                // A committed write prevents both replacement and exit. Its
+                // worker signals completion, and cooperative hosts keep ticking.
+                Some(PendingSave::Storage) => SessionTurn::Waiting,
+                Some(_) => SessionTurn::Local(WakeSource::Save),
+                None if self.script == Script::Closing => SessionTurn::Idle,
+                None => SessionTurn::Local(WakeSource::Maintenance),
+            };
+        }
+        if matches!(save, Some(PendingSave::Capturing)) {
+            return SessionTurn::Local(WakeSource::Capture);
+        }
+        let adapter = driver.adapter();
+        if self.clock.suspended() {
+            if retiring {
+                return SessionTurn::Local(WakeSource::Maintenance);
+            }
+            return match save {
+                Some(PendingSave::Restoring(_)) => SessionTurn::Local(WakeSource::Save),
+                Some(_) if adapter.save_results_pending() => SessionTurn::Local(WakeSource::Save),
+                // A stage save cannot start until the story resumes.
+                Some(_) => SessionTurn::Waiting,
+                None => SessionTurn::Idle,
+            };
+        }
+        if let Some(PendingSave::Restoring(candidate)) = save {
+            debug_assert!(!retiring);
+            return SessionTurn::Restoring(candidate);
+        }
+        let ready = self.ready_to_step();
+        let cleanup = driver.cleanup_pending();
+        if ready && !cleanup && save.is_none() {
+            return SessionTurn::Local(WakeSource::Ready);
+        }
+        let storage_busy = matches!(save, Some(PendingSave::Storage));
+        if adapter.save_results_pending()
+            || (!storage_busy && (save.is_some() || adapter.has_save_requests()))
+        {
+            return SessionTurn::Local(WakeSource::Save);
+        }
+        if retiring || ready || cleanup {
+            return SessionTurn::Local(WakeSource::Maintenance);
+        }
+        if adapter.capture_results_pending() {
+            return SessionTurn::Local(WakeSource::Capture);
+        }
+        if adapter.asset_reads_need_work() {
+            return SessionTurn::Local(WakeSource::AssetRead);
+        }
+        if driver.transitions_pending() {
+            return SessionTurn::Local(WakeSource::Transition);
+        }
+        // The next maintenance turn rejects requests without a host service.
+        // Installed services drive their own completions.
+        let capture = adapter.has_capture_requests();
+        let window = adapter.has_window_requests();
+        if capture && !self.frame_capture_enabled {
+            return SessionTurn::Local(WakeSource::Capture);
+        }
+        if window && !self.window_control_enabled {
+            return SessionTurn::Local(WakeSource::Maintenance);
+        }
+        SessionTurn::Running {
+            host_pending: storage_busy || capture || window,
         }
     }
 
-    fn media_interval(&self) -> Option<(std::time::Duration, WakeSource)> {
+    fn media_interval(&self) -> Option<(Duration, WakeSource)> {
         let adapter = self.driver().adapter();
         let media = adapter
             .media_poll_after()
             .map(|time| (time, WakeSource::Media));
-        let locale = adapter.localization_pending().then_some((
-            std::time::Duration::from_millis(10),
-            WakeSource::Localization,
-        ));
+        let locale = adapter
+            .localization_pending()
+            .then_some((Duration::from_millis(10), WakeSource::Localization));
         media
             .into_iter()
             .chain(locale)
             .min_by_key(|(time, _)| *time)
     }
 
-    fn time_interval(&self) -> std::time::Duration {
-        self.frame_time_interval(FrameProduction::Ready)
-            .map_or(std::time::Duration::MAX, |(time, _)| time)
+    fn dialogue_interval(&self) -> Option<Duration> {
+        let driver = self.driver();
+        driver
+            .ui()
+            .dialogue_interval(driver.adapter().game_settings().text_speed)
     }
 
-    fn frame_time_interval(
-        &self,
-        production: FrameProduction,
-    ) -> Option<(std::time::Duration, WakeSource)> {
+    fn activity_interval(&self, production: FrameProduction) -> Option<Duration> {
         let driver = self.driver();
-        let activity = if production == FrameProduction::Ready {
-            driver.activities_poll_after()
-        } else {
-            driver.activities_deadline_after()
-        };
-        let dialogue = (production == FrameProduction::Ready || driver.ui().dialogue_needs_time())
-            .then(|| {
-                (
-                    driver
-                        .ui()
-                        .dialogue_interval(driver.adapter().game_settings().text_speed),
-                    WakeSource::Dialogue,
-                )
-            });
-        dialogue
+        if !driver.activities_need_time() {
+            return None;
+        }
+        match production {
+            FrameProduction::Ready => driver.activities_poll_after(),
+            FrameProduction::ProjectionQueued | FrameProduction::CandidateRetained => {
+                driver.activities_deadline_after()
+            }
+        }
+    }
+
+    fn frame_time_interval(&self, production: FrameProduction) -> Option<(Duration, WakeSource)> {
+        self.dialogue_interval()
+            .map(|time| (time, WakeSource::Dialogue))
             .into_iter()
-            .chain(activity.map(|time| (time, WakeSource::Activity)))
+            .chain(
+                self.activity_interval(production)
+                    .map(|time| (time, WakeSource::Activity)),
+            )
             .min_by_key(|(time, _)| *time)
+    }
+
+    // External wakes and idle starts take a fresh sample. A VM/GC continuation
+    // keeps the previous sample until a running producer reaches its deadline.
+    fn clock_sample_due(&self, now_ns: u64, production: FrameProduction) -> bool {
+        if self.clock.sample_requested() {
+            return true;
+        }
+        let dialogue = self.dialogue_interval();
+        if dialogue.is_none() && !self.driver().continuous_time_pending() {
+            return true;
+        }
+        dialogue.is_some_and(|delay| self.clock.due(now_ns, delay))
+            || self
+                .activity_interval(production)
+                .is_some_and(|delay| self.clock.due(now_ns, delay))
     }
 
     /// Remaining delay at the latest story-time sample. Hosts should schedule
     /// [`Self::wake_deadline`] so execution and recording time do not rearm timers.
-    pub fn tick_interval(&self) -> std::time::Duration {
-        if self.short_poll().is_some() {
-            return std::time::Duration::from_millis(1);
+    pub fn tick_interval(&self) -> Duration {
+        match self.next_turn() {
+            SessionTurn::Idle | SessionTurn::Waiting => Duration::MAX,
+            SessionTurn::Local(_) | SessionTurn::Restoring(_) => SHORT_POLL,
+            SessionTurn::Running { .. } => self
+                .frame_time_interval(FrameProduction::Ready)
+                .into_iter()
+                .chain(self.media_interval())
+                .map(|(interval, _)| interval)
+                .min()
+                .unwrap_or(Duration::MAX),
         }
-        let interval = self.time_interval();
-        self.media_interval()
-            .map_or(interval, |(media, _)| media.min(interval))
     }
 
     /// Next absolute host-clock wake, or `None` while idle or suspended.
     /// Ready VM, GC and sampled activity continuations resume immediately. Story
     /// timers stay anchored to the latest logical-time sample; external work
     /// retains its maintenance polling interval.
-    pub fn wake_deadline(
-        &self,
-        now: reel_core::clock::MonoTime,
-    ) -> Option<reel_core::clock::MonoTime> {
+    pub fn wake_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         self.frame_wake_deadline(now, FrameProduction::Ready)
             .map(|(deadline, _)| deadline)
     }
 
     /// Share the story's next continuous animation sample with native widgets.
-    pub(crate) fn animation_deadline(&self) -> Option<reel_core::clock::MonoTime> {
+    pub(crate) fn animation_deadline(&self) -> Option<MonoTime> {
         if !self.driver().continuous_time_pending() {
             return None;
         }
@@ -398,37 +482,26 @@ impl StoryRuntime {
 
     pub(crate) fn frame_wake_deadline(
         &self,
-        now: reel_core::clock::MonoTime,
+        now: MonoTime,
         production: FrameProduction,
-    ) -> Option<(reel_core::clock::MonoTime, WakeSource)> {
-        use reel_core::clock::MonoTime;
-        let short_deadline = |source| {
-            (
-                MonoTime(clock::after(now.0, std::time::Duration::from_millis(1))),
-                source,
-            )
+    ) -> Option<(MonoTime, WakeSource)> {
+        let source = match self.next_turn() {
+            SessionTurn::Idle | SessionTurn::Waiting => return None,
+            SessionTurn::Local(source) => Some(source),
+            SessionTurn::Restoring(candidate) => Some(if candidate.ready() {
+                WakeSource::Ready
+            } else {
+                WakeSource::Save
+            }),
+            SessionTurn::Running { .. } => None,
         };
-        if self.closing {
-            return (self.retiring.is_some() || self.driver().cleanup_pending())
-                .then(|| short_deadline(WakeSource::Maintenance));
-        }
-        if !self.needs_tick() {
-            return None;
-        }
-        if self.starting.is_none()
-            && self.capture.is_none()
-            && self.saves.as_ref().is_none_or(|s| !s.busy())
-            && !self.clock.suspended()
-            && !self.driver().cleanup_pending()
-            && (self.runnable || self.gc.active() || self.driver().activities_pending())
-        {
-            return Some((now, WakeSource::Ready));
-        }
-        if let Some(source) = self.short_poll() {
-            return Some(match source {
-                WakeSource::Ready => (now, source),
-                _ => short_deadline(source),
-            });
+        if let Some(source) = source {
+            let deadline = if source == WakeSource::Ready {
+                now
+            } else {
+                MonoTime(clock::after(now.0, SHORT_POLL))
+            };
+            return Some((deadline, source));
         }
         let story = self
             .frame_time_interval(production)
@@ -451,92 +524,77 @@ impl StoryRuntime {
         if driver.has_runnable_tasks()
             || (driver.state() == StoryState::Running && driver.adapter().asset_reads_pending())
         {
-            self.runnable = true;
-            self.clock_sample_requested = true;
+            self.external_progress();
+        }
+    }
+
+    fn external_progress(&mut self) {
+        if self.script.active() {
+            self.script = Script::Ready;
+            self.clock.request_sample();
         }
     }
 
     // Rechecking after projection or presentation is not a worker notification.
-    pub(crate) fn wake_ready(&mut self) {
-        if self.driver().has_runnable_tasks() {
-            self.runnable = true;
-        }
+    pub(crate) fn wake_ready(&mut self) -> bool {
+        self.driver().has_runnable_tasks() && self.script.wake()
     }
 
     pub fn close(&mut self) -> Result<(), Error> {
         self.interrupt_capture()?;
-        self.closing = true;
-        self.starting = None;
-        self.runnable = false;
-        self.gc = GcSchedule::default();
-        self.driver.cancel()
+        self.script = Script::Closing;
+        self.gc_turn = None;
+        self.clock_batch = None;
+        let candidate = self.abandon_save_stage();
+        self.driver.cancel()?;
+        candidate
     }
 
     pub fn close_complete(&self) -> bool {
-        self.closing
-            && self.retiring.is_none()
-            && !self.driver().cleanup_pending()
-            && self.saves.as_ref().is_none_or(|s| !s.busy())
+        self.script == Script::Closing && matches!(self.next_turn(), SessionTurn::Idle)
     }
 
     /// Run bounded VM/GC slices until the window deadline or an idle wait. Native
     /// continuations share that deadline, so they do not each cost a window frame.
     /// Without a deadline, run exactly one slice for manually scheduled hosts.
-    pub fn tick(&mut self, budget: SliceBudget, mut now: impl FnMut() -> u64) -> Result<(), Error> {
-        self.tick_for_frame(budget, FrameProduction::Ready, &mut now)
+    pub fn tick(&mut self, budget: SliceBudget, now: impl FnMut() -> u64) -> Result<(), Error> {
+        self.driver.ui().assets().run_turn(|| {
+            if !self.needs_tick() {
+                return Ok(());
+            }
+            self.tick_for_frame(budget, FrameProduction::Ready, now)
+        })
     }
 
+    // The host checks needs_tick once after shared asset maintenance. An
+    // image-only turn runs projection without opening a new story clock turn.
     pub(crate) fn tick_for_frame(
         &mut self,
         budget: SliceBudget,
         production: FrameProduction,
         mut now: impl FnMut() -> u64,
     ) -> Result<(), Error> {
-        if !self.needs_tick() {
-            return Ok(());
-        }
         let now_ns = now();
         #[cfg(feature = "profiling")]
         if self.trace_progress {
             self.profile_progress();
         }
         if let Some(retiring) = &mut self.retiring {
-            retiring.cleanup_step(256, budget, || now_ns)?;
+            if !matches!(
+                retiring.state(),
+                StoryState::Cancelled | StoryState::Finished
+            ) {
+                retiring.cancel()?;
+            }
+            retiring.cleanup_step(256, budget, &mut now)?;
             if !retiring.cleanup_pending() {
                 self.retiring = None;
             }
         }
-        if self.clock.finish_interrupted_capture(now_ns) {
-            self.clock_sample_requested = true;
-        }
+        self.clock.finish_interrupted_capture(now_ns);
         let maintenance =
             reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMaintenance);
-        if !self.frame_capture_enabled
-            && let Some(driver) = self.driver_mut()
-        {
-            let adapter = driver.adapter_mut();
-            if let Some(request) = adapter.take_capture_request()? {
-                adapter.complete_capture_request(
-                    request.id,
-                    Err("frame capture is not installed by this host".into()),
-                )?;
-                self.runnable = true;
-                self.clock_sample_requested = true;
-            }
-        }
-        if !self.window_control_enabled
-            && let Some(driver) = self.driver_mut()
-        {
-            let adapter = driver.adapter_mut();
-            if let Some(request) = adapter.take_window_request(true)? {
-                adapter.complete_window_request(
-                    request.id,
-                    Err("window control is not installed by this host".into()),
-                )?;
-                self.runnable = true;
-                self.clock_sample_requested = true;
-            }
-        }
+        self.reject_uninstalled_requests()?;
         let save_turn = {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionSaves);
             self.maintain_saves(now_ns, budget, &mut now)?
@@ -545,53 +603,34 @@ impl StoryRuntime {
             return Ok(());
         }
         debug_assert!(!self.capturing(), "a frozen story cannot advance");
-        if self.starting.is_some() {
-            self.start_session(now_ns)?;
-            return Ok(());
-        }
-        if self.clock.suspended() && !self.closing {
-            return Ok(());
-        }
-        if self.driver().adapter().capture_results_pending() {
-            self.driver.adapter_mut().maintain_capture_results(64)?;
-            self.runnable = true;
-            self.clock_sample_requested = true;
-        }
-        let media_changed = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMedia);
-            self.driver.maintain_media()?
-        };
-        let assets_changed = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionAssets);
-            self.driver.maintain_localization()?
-                | self.driver.adapter_mut().maintain_asset_reads(64)?
-        };
-        if media_changed | assets_changed
-            || (self.driver().adapter().task().is_none()
-                && !self.driver().adapter().has_live_work()
-                && self.driver().state() == StoryState::Running)
-        {
-            self.runnable = true;
-            self.clock_sample_requested = true;
+        match self.script {
+            Script::Starting(entry) => return self.start_session(entry, now_ns),
+            // Revoke already closed the live services. cleanup_step drives
+            // the remaining media releases and VM cleanup in the slice loop.
+            Script::Closing => {}
+            _ if self.clock.suspended() => return Ok(()),
+            _ => self.maintain_live_services()?,
         }
         drop(maintenance);
-        if !self.closing && self.needs_tick() && !self.clock_turn_pending {
+        if self.script.active() && self.clock_batch.is_none() && self.needs_tick() {
             let sample = now();
-            let timed =
-                self.driver().continuous_time_pending() || self.driver().ui().dialogue_needs_time();
-            let due = self
-                .frame_time_interval(production)
-                .is_some_and(|(interval, _)| self.clock.due(sample, interval));
-            // VM/GC continuations preserve the current producer sample until
-            // its existing deadline. External wakes and idle starts sample
-            // immediately, including when no producer previously had a deadline.
-            if self.clock_sample_requested || !timed || due {
+            // Service work can exhaust the window. Keep the requested sample
+            // for the turn that actually begins the next clock batch.
+            if budget
+                .deadline_ns
+                .is_some_and(|deadline| sample >= deadline)
+            {
+                return Ok(());
+            }
+            if self.clock_sample_due(sample, production) {
                 self.advance_clock(sample)?;
             } else {
                 #[cfg(feature = "profiling")]
                 if production != FrameProduction::Ready
                     && !self.frame_sample_deferred
-                    && self.clock.due(sample, self.time_interval())
+                    && self
+                        .activity_interval(FrameProduction::Ready)
+                        .is_some_and(|delay| self.clock.due(sample, delay))
                 {
                     let index = usize::from(production == FrameProduction::CandidateRetained);
                     self.deferred_frame_samples[index] += 1;
@@ -605,7 +644,8 @@ impl StoryRuntime {
             }
             let publication_ready = self.driver().adapter().stage_ready();
             #[cfg(feature = "profiling")]
-            if self.stage_profile.is_none() && (!publication_ready || self.runnable) {
+            if self.stage_profile.is_none() && (!publication_ready || self.script == Script::Ready)
+            {
                 self.stage_profile = Some((
                     std::time::Instant::now(),
                     self.driver().ui().session().identity(),
@@ -625,45 +665,91 @@ impl StoryRuntime {
                 // producer sample so independent clocks keep running, while an
                 // incomplete VM/reactive batch keeps its original time sample.
                 if stage_ready {
-                    self.clock_turn_pending = false;
-                    #[cfg(feature = "profiling")]
-                    self.finish_clock_profile();
+                    self.finish_clock_batch();
                 }
                 return Ok(());
             }
-            if !self.closing && !publication_ready && stage_ready {
+            if self.script.active() && !publication_ready && stage_ready {
                 // Publish this complete batch before another script segment can
                 // invalidate it. Its clock turn still owes ready script work.
                 return Ok(());
             }
-            if self.starting.is_some() || budget.deadline_ns.is_none() {
+            if matches!(self.script, Script::Starting(_)) || budget.deadline_ns.is_none() {
                 return Ok(());
             }
         }
     }
 
+    fn reject_uninstalled_requests(&mut self) -> Result<(), Error> {
+        if !self.script.active() || self.capturing() {
+            return Ok(());
+        }
+        if !self.frame_capture_enabled
+            && let Some(request) = self.driver.adapter_mut().take_capture_request()?
+        {
+            self.driver.adapter_mut().complete_capture_request(
+                request.id,
+                Err("frame capture is not installed by this host".into()),
+            )?;
+            self.external_progress();
+        }
+        if !self.window_control_enabled
+            && let Some(request) = self.driver.adapter_mut().take_window_request(true)?
+        {
+            self.driver.adapter_mut().complete_window_request(
+                request.id,
+                Err("window control is not installed by this host".into()),
+            )?;
+            self.external_progress();
+        }
+        Ok(())
+    }
+
+    fn maintain_live_services(&mut self) -> Result<(), Error> {
+        if self.driver().adapter().capture_results_pending() {
+            self.driver.adapter_mut().maintain_capture_results(64)?;
+            self.external_progress();
+        }
+        let media_changed = {
+            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMedia);
+            self.driver.maintain_media()?
+        };
+        let assets_changed = {
+            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionAssets);
+            self.driver.adapter_mut().maintain_localization()?
+                | self.driver.adapter_mut().maintain_asset_reads(64)?
+        };
+        if media_changed | assets_changed
+            || (self.driver().adapter().task().is_none()
+                && !self.driver().adapter().has_live_work()
+                && self.driver().state() == StoryState::Running)
+        {
+            self.external_progress();
+        }
+        Ok(())
+    }
+
     fn advance_clock(&mut self, now_ns: u64) -> Result<(), Error> {
         // Keep one clock batch across host deadlines until its observers settle
         // and a script instruction completes. Then sample current time again.
-        self.clock_turn_pending = true;
-        self.clock_sample_requested = false;
+        debug_assert!(self.clock_batch.is_none());
         #[cfg(feature = "profiling")]
         {
             self.frame_sample_deferred = false;
         }
-        #[cfg(feature = "profiling")]
-        {
-            self.clock_profile = Some(ClockProfile {
+        self.clock_batch = Some(ClockBatch {
+            #[cfg(feature = "profiling")]
+            profile: ClockProfile {
                 started: std::time::Instant::now(),
                 identity: self.driver().ui().session().identity(),
                 stats: self.driver().adapter().vm().stats(),
-            });
-        }
+            },
+        });
         let logical_ns = self.clock.sample(now_ns);
         let speed = self.driver().adapter().game_settings().text_speed;
         let reading_changed = self.driver.ui_mut().advance_dialogue(logical_ns, speed)?;
-        if reading_changed && self.driver().has_runnable_tasks() {
-            self.runnable = true;
+        if reading_changed {
+            self.wake_ready();
         }
         let progress = self
             .driver
@@ -673,9 +759,17 @@ impl StoryRuntime {
                 && self.driver().adapter().task().is_none()
                 && !self.driver().adapter().has_live_work())
         {
-            self.runnable = true;
+            self.script.wake();
         }
         Ok(())
+    }
+
+    fn finish_clock_batch(&mut self) {
+        #[cfg(feature = "profiling")]
+        if let Some(batch) = &self.clock_batch {
+            self.finish_clock_profile(&batch.profile);
+        }
+        self.clock_batch = None;
     }
 
     /// Alternate VM and incremental GC work. Resource pressure completes a full
@@ -685,20 +779,23 @@ impl StoryRuntime {
             self.driver.cleanup_step(256, budget, now)?;
             return Ok(());
         }
+        if !self.script.active() {
+            return Ok(());
+        }
         if self.driver().activities_pending() {
             if self
                 .driver
                 .advance_time(self.clock.sampled_ns() as f64 / 1_000_000_000., 64)?
                 .woke
             {
-                self.runnable = true;
+                self.script.wake();
             }
             return Ok(());
         }
         if self.collection_due_this_turn() {
             return self.advance_collection();
         }
-        if !self.runnable {
+        if self.script != Script::Ready {
             return Ok(());
         }
         let settled = self.driver().adapter().stage_ready();
@@ -710,15 +807,12 @@ impl StoryRuntime {
                 StoryProgress::Decoding { .. } | StoryProgress::NativeBudgetYield { .. }
             )
         {
-            self.clock_turn_pending = false;
-            #[cfg(feature = "profiling")]
-            self.finish_clock_profile();
+            self.finish_clock_batch();
         }
         match progress {
             StoryProgress::StartRequested(entry) => {
-                self.starting = Some(entry);
-                self.runnable = false;
-                self.gc = GcSchedule::default();
+                self.script = Script::Starting(entry);
+                self.gc_turn = None;
                 return Ok(());
             }
             StoryProgress::ExitRequested => {
@@ -729,14 +823,17 @@ impl StoryRuntime {
             | StoryProgress::Vm(RunOutcome::Waiting(_))
             | StoryProgress::Finished
             | StoryProgress::Cancelled
-            | StoryProgress::Idle => self.runnable = self.driver().has_runnable_tasks(),
+            | StoryProgress::Idle => {
+                self.script = Script::Parked;
+                self.wake_ready();
+            }
             StoryProgress::HostFailed(_) => {
-                self.runnable = false;
+                self.script = Script::Parked;
                 let failure = self.driver().host_failure().expect("host failure recorded");
                 return Err(format!("story host {:?}: {}", failure.stage, failure.error).into());
             }
             StoryProgress::Faulted(_) => {
-                self.runnable = false;
+                self.script = Script::Parked;
                 let fault = self
                     .driver()
                     .fault()?
@@ -746,8 +843,13 @@ impl StoryRuntime {
                 return Err(format!("{location}: story fault {:?}: {value}", fault.kind).into());
             }
             StoryProgress::Vm(RunOutcome::ResourceBlocked(blocked)) => {
-                self.runnable = false;
-                if self.gc.retried {
+                self.script = Script::Parked;
+                if self
+                    .driver
+                    .adapter_mut()
+                    .begin_collection_for_block(blocked)?
+                    == CollectionRetry::Exhausted
+                {
                     let vm = self.driver().adapter().vm();
                     let location = vm
                         .task_location(blocked.task)?
@@ -758,10 +860,10 @@ impl StoryRuntime {
                         blocked.resource, blocked.current, blocked.required
                     ).into());
                 }
-                self.schedule_collection(CollectionTurn::BeforeRetry)?;
+                self.gc_turn = Some(CollectionTurn::BeforeRetry);
                 return Ok(());
             }
-            _ => self.gc.retried = false,
+            _ => {}
         }
         if self.driver().state() == StoryState::Running {
             self.schedule_collection_if_due(CollectionTurn::Collector)?;
@@ -770,40 +872,40 @@ impl StoryRuntime {
     }
 
     fn collection_due_this_turn(&self) -> bool {
-        match self.gc.turn {
+        match self.gc_turn {
             None => false,
             Some(CollectionTurn::Collector | CollectionTurn::BeforeRetry) => true,
             Some(CollectionTurn::Script) => {
-                !self.runnable || self.driver().adapter().vm().heap().stats().pending_bytes != 0
+                self.script != Script::Ready
+                    || self.driver().adapter().vm().heap().stats().pending_bytes != 0
             }
         }
     }
 
     fn advance_collection(&mut self) -> Result<(), Error> {
-        let forced = self.gc.turn == Some(CollectionTurn::BeforeRetry);
+        let forced = self.gc_turn == Some(CollectionTurn::BeforeRetry);
         if self.driver.gc_step(GcBudget::default())?.cycle_complete {
             if forced {
-                self.runnable = true;
-                self.gc.retried = true;
+                self.script.wake();
             }
-            self.gc.turn = None;
+            self.gc_turn = None;
             self.schedule_collection_if_due(CollectionTurn::Script)?;
         } else if !forced {
-            self.gc.turn = Some(CollectionTurn::Script);
+            self.gc_turn = Some(CollectionTurn::Script);
         }
         Ok(())
     }
 
     fn schedule_collection(&mut self, turn: CollectionTurn) -> Result<(), Error> {
-        if !self.gc.active() {
+        if self.gc_turn.is_none() {
             self.driver.begin_collection()?;
         }
-        self.gc.turn = Some(turn);
+        self.gc_turn = Some(turn);
         Ok(())
     }
 
     fn schedule_collection_if_due(&mut self, turn: CollectionTurn) -> Result<(), Error> {
-        if self.gc.active() || self.driver().adapter().vm().heap().collection_due() {
+        if self.gc_turn.is_some() || self.driver().adapter().vm().heap().collection_due() {
             self.schedule_collection(turn)?;
         }
         Ok(())
@@ -812,9 +914,11 @@ impl StoryRuntime {
     #[cfg(feature = "profiling")]
     fn profile_progress(&mut self) {
         let now = std::time::Instant::now();
-        if self.progress_profile.as_ref().is_some_and(|profile| {
-            now.duration_since(profile.started) < std::time::Duration::from_secs(1)
-        }) {
+        if self
+            .progress_profile
+            .as_ref()
+            .is_some_and(|profile| now.duration_since(profile.started) < Duration::from_secs(1))
+        {
             return;
         }
         let identity = self.driver().ui().session().identity();
@@ -843,7 +947,7 @@ impl StoryRuntime {
                 self.clock.sampled_ns(),
                 self.driver().adapter().stage_ready(),
                 self.driver().adapter().vm().heap().derived_pending(),
-                self.runnable,
+                self.script == Script::Ready,
                 stats.native_entries - before.stats.native_entries,
                 stats.native_resumes - before.stats.native_resumes,
                 stats.native_binding_hits - before.stats.native_binding_hits,
@@ -884,7 +988,7 @@ impl StoryRuntime {
         self.stage_batch_max_ns = self
             .stage_batch_max_ns
             .max(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
-        if elapsed >= std::time::Duration::from_millis(50) {
+        if elapsed >= Duration::from_millis(50) {
             profile_output::log(format_args!(
                 "[reel-runtime] stage-batch wall_ms={:.3} logical_ns={} native_entries={} vm_slices={}",
                 elapsed.as_secs_f64() * 1000.,
@@ -896,12 +1000,9 @@ impl StoryRuntime {
     }
 
     #[cfg(feature = "profiling")]
-    fn finish_clock_profile(&mut self) {
-        let Some(profile) = self.clock_profile.take() else {
-            return;
-        };
+    fn finish_clock_profile(&self, profile: &ClockProfile) {
         let elapsed = profile.started.elapsed();
-        if elapsed < std::time::Duration::from_millis(50)
+        if elapsed < Duration::from_millis(50)
             || profile.identity != self.driver().ui().session().identity()
         {
             return;

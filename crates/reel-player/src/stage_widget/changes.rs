@@ -52,10 +52,15 @@ fn image_content(kind: &NodeKind) -> Option<impl PartialEq + '_> {
     ))
 }
 
-pub(super) fn layout_changed(previous: &SceneProperties, next: &SceneProperties) -> bool {
+pub(super) fn layout_changed(
+    previous: &SceneProperties,
+    next: &SceneProperties,
+    kind_changed: bool,
+) -> bool {
     let old = &previous.props;
     let new = &next.props;
-    old.width != new.width
+    std::mem::discriminant(&previous.kind) != std::mem::discriminant(&next.kind)
+        || old.width != new.width
         || old.flex != new.flex
         || old.height != new.height
         || old.max_width != new.max_width
@@ -74,11 +79,10 @@ pub(super) fn layout_changed(previous: &SceneProperties, next: &SceneProperties)
         || old.clip != new.clip
         || old.decorated != new.decorated
         || match (&previous.kind, &next.kind) {
-            (NodeKind::Row(a), NodeKind::Row(b)) | (NodeKind::Column(a), NodeKind::Column(b)) => {
-                a != b
-            }
-            (NodeKind::Grid(a), NodeKind::Grid(b)) => a != b,
-            (NodeKind::VirtualList(a), NodeKind::VirtualList(b)) => a != b,
+            (NodeKind::Row(_), NodeKind::Row(_))
+            | (NodeKind::Column(_), NodeKind::Column(_))
+            | (NodeKind::Grid(_), NodeKind::Grid(_))
+            | (NodeKind::VirtualList(_), NodeKind::VirtualList(_)) => kind_changed,
             (NodeKind::Particles(a), NodeKind::Particles(b)) => {
                 a.batches != b.batches || a.size_scale != b.size_scale
             }
@@ -149,8 +153,7 @@ pub(super) fn decoration_changed(old: &SceneProperties, new: &SceneProperties) -
     // These are the fields consumed directly by SceneWidget::paint.
     let props = &old.props;
     let next = &new.props;
-    if std::mem::discriminant(&old.kind) != std::mem::discriminant(&new.kind)
-        || props.background != next.background
+    if props.background != next.background
         || props.border_width != next.border_width
         || props.border_color != next.border_color
         || props.corner_radius != next.corner_radius

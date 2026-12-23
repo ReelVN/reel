@@ -126,11 +126,6 @@ impl SceneWidget {
             ..
         } = &view.node.kind
         else {
-            if let Some(image) = this.widget.image.take() {
-                this.ctx.remove_child(image);
-                this.widget.image_size = Size::ZERO;
-                this.ctx.children_changed();
-            }
             return;
         };
 
@@ -239,10 +234,22 @@ impl SceneWidget {
         nodes.insert(view.node.id, pod.id());
         pod
     }
-    pub(super) fn forget(view: &Arc<SceneNode>, nodes: &mut BTreeMap<NodeId, WidgetId>) {
-        nodes.remove(&view.node.id);
-        for child in view.physical_children() {
-            Self::forget(child, nodes);
+    fn forget(
+        parent: &mut MutateCtx<'_>,
+        pod: &mut WidgetPod<Self>,
+        nodes: &mut BTreeMap<NodeId, WidgetId>,
+    ) {
+        // Each bridge edit registers the new children before the next edit.
+        // Retirement, like remove_child, only visits the previous mounted tree.
+        let mut this = parent.get_mut(pod).expect("retiring a mounted scene node");
+        // A replacement or a move to a new parent may have installed a fresh
+        // mapping already. Only retire ids owned by the actual outgoing pods.
+        let node = this.widget.node.id;
+        if nodes.get(&node) == Some(&this.ctx.widget_id()) {
+            nodes.remove(&node);
+        }
+        for (_, pod) in &mut this.widget.children {
+            Self::forget(&mut this.ctx, pod, nodes);
         }
     }
     fn new_label(node: &SceneProperties) -> Option<WidgetPod<Label>> {
@@ -559,18 +566,7 @@ impl SceneWidget {
                 .map(|child| (child.node.clone(), Self::new_pod(child, nodes)))
                 .collect(),
             size: Size::ZERO,
-            scroll: ScrollState::default(),
-            scroll_laid_out: false,
-            scroll_request: match view.node.kind {
-                NodeKind::Scroll { offset, .. } if offset != Vec2::ZERO => Some(offset),
-                _ => None,
-            },
-            scroll_feedback: None,
-            scroll_input: false,
-            scroll_baseline: match view.node.kind {
-                NodeKind::Scroll { offset, .. } => offset,
-                _ => Vec2::ZERO,
-            },
+            scroll: scroll::MountedScroll::mount(&view.node.kind),
             virtual_list: matches!(view.node.kind, NodeKind::VirtualList(_)).then(Default::default),
             virtual_viewport: None,
             #[cfg(test)]
@@ -614,26 +610,27 @@ impl SceneWidget {
         Self::sync_label(this, &view.node);
     }
 
-    fn reorder_children(
+    fn reconcile_children(
         this: &mut WidgetMut<'_, Self>,
         view: &SceneNode,
         nodes: &mut BTreeMap<NodeId, WidgetId>,
     ) {
-        let mut retained: BTreeMap<_, _> = std::mem::take(&mut this.widget.children)
-            .into_iter()
-            .map(|(node, pod)| (node.id, (node, pod)))
-            .collect();
+        let mut retained: std::collections::HashMap<_, _> =
+            std::mem::take(&mut this.widget.children)
+                .into_iter()
+                .map(|(node, pod)| (node.widget_key(), (node, pod)))
+                .collect();
         this.widget.children = view
             .physical_children()
             .map(|next| {
                 retained
-                    .remove(&next.node.id)
+                    .remove(&next.node.widget_key())
                     .unwrap_or_else(|| (next.node.clone(), Self::new_pod(next, nodes)))
             })
             .collect();
         for old in this.widget.projection.physical_children() {
-            if let Some((_, pod)) = retained.remove(&old.node.id) {
-                Self::forget(old, nodes);
+            if let Some((_, mut pod)) = retained.remove(&old.node.widget_key()) {
+                Self::forget(&mut this.ctx, &mut pod, nodes);
                 this.ctx.remove_child(pod);
             }
         }
@@ -645,44 +642,23 @@ impl SceneWidget {
         this.ctx.request_cursor_icon_change();
     }
 
-    fn sync_scroll(this: &mut WidgetMut<'_, Self>, kind: &NodeKind) {
-        let (
-            NodeKind::Scroll {
-                offset: old_offset,
-                overscroll: old_overscroll,
-                ..
-            },
-            NodeKind::Scroll {
-                offset, overscroll, ..
-            },
-        ) = (&this.widget.node.kind, kind)
-        else {
-            return;
-        };
-        let moved = old_offset != offset;
-        let configuration_changed = old_overscroll != overscroll;
-        if moved {
-            this.widget.scroll_baseline = *offset;
-            this.widget.scroll_request =
-                (*offset != this.widget.scroll.offset()).then_some(*offset);
-        }
-        if configuration_changed {
-            this.widget.scroll.set_overscroll(*overscroll);
-            this.ctx.invalidate_input_configuration();
-        }
-        if moved || configuration_changed {
-            this.ctx.request_compose();
-        }
-    }
-
-    fn update_properties(this: &mut WidgetMut<'_, Self>, node: &Arc<SceneProperties>) {
+    fn update_properties(
+        this: &mut WidgetMut<'_, Self>,
+        node: &Arc<SceneProperties>,
+        mounts_changed: bool,
+    ) {
         let previous = &this.widget.node;
-        if previous == node {
+        let kind_changed = !Arc::ptr_eq(previous, node) && previous.kind != node.kind;
+        if let Some(list) = &mut this.widget.virtual_list
+            && (mounts_changed || kind_changed)
+        {
+            list.invalidate_rows();
+        }
+        if !kind_changed && (Arc::ptr_eq(previous, node) || previous.props == node.props) {
             return;
         }
 
-        let kind_changed = previous.kind != node.kind;
-        if changes::layout_changed(previous, node) {
+        if changes::layout_changed(previous, node, kind_changed) {
             this.ctx.request_layout();
         }
         if kind_changed && matches!(node.kind, NodeKind::Camera(_)) {
@@ -698,12 +674,24 @@ impl SceneWidget {
             this.ctx.request_accessibility_update();
         }
 
+        let accepted_pointer = this.widget.accepts_pointer_interaction();
         let accepted_focus = this.widget.accepts_focus();
+        let scroll_changed =
+            this.widget.scroll.is_some() != matches!(node.kind, NodeKind::Scroll { .. });
+        if scroll_changed {
+            this.widget.scroll = scroll::MountedScroll::mount(&node.kind);
+        } else if let Some(scroll) = &mut this.widget.scroll {
+            scroll.sync(&mut this.ctx, &this.widget.node.kind, &node.kind);
+        }
         this.widget.node = node.clone();
+        let accepts_pointer = this.widget.accepts_pointer_interaction();
         let accepts_focus = this.widget.accepts_focus();
-        if accepted_focus != accepts_focus {
-            this.ctx
-                .set_interactive(this.widget.accepts_pointer_interaction(), accepts_focus);
+        if accepted_pointer != accepts_pointer || accepted_focus != accepts_focus {
+            this.ctx.set_interactive(accepts_pointer, accepts_focus);
+        } else if scroll_changed {
+            // A cursor child may keep the container interactive after its scroll
+            // gesture owner is gone. Cancel captures from that previous role.
+            this.ctx.invalidate_input_configuration();
         }
     }
 
@@ -722,24 +710,26 @@ impl SceneWidget {
         }
         let children_changed = this.widget.sync_dirty
             || !Arc::ptr_eq(&this.widget.projection.children, &view.children);
-        let order_changed = children_changed
+        let mounts_changed = children_changed
             && !this
                 .widget
                 .children
                 .iter()
-                .map(|(node, _)| node.id)
-                .eq(view.physical_children().map(|child| child.node.id));
+                .map(|(node, _)| node.widget_key())
+                .eq(view
+                    .physical_children()
+                    .map(|child| child.node.widget_key()));
         let mut content_changed =
-            changes::content_changed(&this.widget.node, &view.node) || order_changed;
+            changes::content_changed(&this.widget.node, &view.node) || mounts_changed;
 
         Self::sync_controls(this, view);
-        if order_changed {
-            Self::reorder_children(this, view, nodes);
+        if mounts_changed {
+            Self::reconcile_children(this, view, nodes);
         }
         if children_changed {
             // Control proposals bubble to this ancestor. Only skip a shared
             // subtree if neither the parent nor local input needs reconciliation.
-            let reuse_siblings = !order_changed
+            let reuse_siblings = !mounts_changed
                 && !this.widget.sync_dirty
                 && Arc::ptr_eq(&this.widget.projection.node, &view.node);
             let mut previous = this.widget.projection.physical_children();
@@ -782,8 +772,7 @@ impl SceneWidget {
                 }
             }
         }
-        Self::sync_scroll(this, &view.node.kind);
-        Self::update_properties(this, &view.node);
+        Self::update_properties(this, &view.node, mounts_changed);
         if content_changed && !feedback && this.widget.is_button() {
             this.widget.button.cancel();
             this.ctx.invalidate_input_configuration();
@@ -796,11 +785,6 @@ impl SceneWidget {
         );
         if this.widget.feedback.running() {
             this.ctx.request_anim_frame();
-        }
-        if matches!(this.widget.node.kind, NodeKind::VirtualList(_)) {
-            this.widget
-                .virtual_list
-                .get_or_insert_with(Default::default);
         }
         this.widget.sync_dirty = false;
         content_changed
@@ -843,23 +827,5 @@ impl SceneWidget {
         } else {
             NodeEvent::Click(NodeClick { node: self.node.id })
         }
-    }
-    pub(super) fn sequential(&self, axis: Axis) -> bool {
-        matches!(
-            (&self.node.kind, axis),
-            (
-                NodeKind::Scroll {
-                    axis: ScrollAxis::Horizontal,
-                    ..
-                },
-                Axis::Horizontal
-            ) | (
-                NodeKind::Scroll {
-                    axis: ScrollAxis::Vertical | ScrollAxis::Both,
-                    ..
-                },
-                Axis::Vertical
-            )
-        )
     }
 }

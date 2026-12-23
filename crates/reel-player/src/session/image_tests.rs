@@ -46,10 +46,10 @@ fn main() {
 "#;
 
 fn fixture() -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
-    fixture_with_assets(crate::assets::Assets::directory(AssetOptions {
-        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        ..Default::default()
-    }))
+    fixture_with_assets(crate::assets::Assets::directory(
+        AssetOptions::default(),
+        crate::assets::tests::fixture_directory(),
+    ))
 }
 fn fixture_with_assets(
     assets: crate::assets::Assets,
@@ -60,17 +60,15 @@ fn fixture_with_source(
     source: &str,
     assets: crate::assets::Assets,
 ) -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
-    let mut driver = AsideSessionUi::from_source(
+    let mut driver = AsideSessionUi::from_compiled(
         super::tests::session(),
-        source,
-        "main",
-        1,
-        "main",
+        reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap(),
         "en",
         VmLimits::default(),
+        assets,
+        Default::default(),
     )
-    .unwrap()
-    .with_assets(assets);
+    .unwrap();
     let (send, receive) = mpsc::channel();
     driver.set_resource_waker(Arc::new(move || {
         let _ = send.send(());
@@ -265,6 +263,94 @@ fn image_pixel_ids(frame: &RenderFrame) -> Vec<u64> {
 fn author_image_pipeline_preserves_atomic_scene_identity_and_final_frame() {
     image_pipeline(fixture());
     image_pipeline(fixture_with_assets(crate::assets::tests::memory_assets()));
+}
+
+#[test]
+fn replacing_assets_reloads_intrinsic_images_without_replacing_the_script_tree() {
+    let source = r#"fn main() {
+        stage.replace(image("assets/panels.png"));
+        narrator("Hold");
+    }"#;
+    let (mut driver, mut bridge, root, wake) =
+        fixture_with_source(source, crate::assets::tests::memory_assets());
+    drive(&mut driver);
+    settle(&mut driver, &mut bridge, root, &wake);
+    let first = frame(&mut driver, &mut bridge, root, 1);
+    let original = image_pixel_ids(&first);
+    assert_eq!(original.len(), 1);
+    assert!(driver.ui().current_presentation_ready());
+
+    driver
+        .ui_mut()
+        .set_assets(crate::assets::tests::memory_assets());
+    let (send, wake) = mpsc::channel();
+    driver.set_resource_waker(Arc::new(move || {
+        let _ = send.send(());
+    }));
+    driver.sync(&mut bridge, root).unwrap();
+    assert!(driver.ui().images_pending());
+    assert!(!driver.ui().current_presentation_ready());
+    assert_eq!(bridge.accepted_key(), Some(&first.key()));
+    assert!(
+        driver
+            .record(&mut bridge, root, FrameId(2))
+            .unwrap()
+            .is_none()
+    );
+
+    settle(&mut driver, &mut bridge, root, &wake);
+    assert!(!driver.ui().current_presentation_ready());
+    let replacement = frame(&mut driver, &mut bridge, root, 3);
+    assert_ne!(image_pixel_ids(&replacement), original);
+    assert_eq!(image_pixel_ids(&first), original);
+    assert!(driver.ui().current_presentation_ready());
+}
+
+#[test]
+fn releasing_a_button_during_a_cold_skin_load_keeps_the_accepted_gesture() {
+    let source = r#"fn main() {
+        let control = button("Ready", width: 160, height: 90, on_click: |event| {
+            event.target.label = "Clicked";
+        });
+        control.add(image(image_skin(control, "assets/panels.png", pressed: "assets/sun.jpg"),
+            width: 160, height: 90));
+        stage.replace(control);
+    }"#;
+    let (mut driver, mut bridge, root, wake) =
+        fixture_with_source(source, crate::assets::tests::memory_assets());
+    drive(&mut driver);
+    settle(&mut driver, &mut bridge, root, &wake);
+    let accepted = frame(&mut driver, &mut bridge, root, 1);
+    let base = image_pixel_ids(&accepted);
+    assert_eq!(base.len(), 1);
+    assert_eq!(driver.ui().images.loads, 1);
+
+    let pointer = |kind| super::tests::mouse(kind, (50., 30.));
+    driver.handle_pointer(&mut bridge, pointer("move")).unwrap();
+    driver.handle_pointer(&mut bridge, pointer("down")).unwrap();
+    drive(&mut driver);
+    driver.sync(&mut bridge, root).unwrap();
+    assert!(driver.ui().images.is_required("assets/sun.jpg"));
+    assert!(driver.ui().images_pending());
+    assert!(
+        driver
+            .record(&mut bridge, root, FrameId(2))
+            .unwrap()
+            .is_none()
+    );
+
+    driver.handle_pointer(&mut bridge, pointer("up")).unwrap();
+    drive(&mut driver);
+    settle(&mut driver, &mut bridge, root, &wake);
+    assert!(driver.adapter().stage().nodes().any(|node| {
+        matches!(&node.kind, reel_ui::stage::NodeKind::Button { label, .. }
+            if label.as_deref() == Some("Clicked"))
+    }));
+    assert!(!driver.ui().images.is_required("assets/sun.jpg"));
+    let released = frame(&mut driver, &mut bridge, root, 3);
+    assert_eq!(image_pixel_ids(&released), base);
+    assert_eq!(image_pixel_ids(&accepted), base);
+    assert_eq!(driver.ui().images.loads, 2);
 }
 
 #[test]
@@ -493,12 +579,15 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
             )
             .unwrap();
         stage.replace(node).unwrap();
-        let mut ui = SessionUi::new(super::tests::session())
-            .unwrap()
-            .with_asset_options(AssetOptions {
-                root: directory.to_owned(),
-                ..Default::default()
-            });
+        let mut ui = SessionUi::new(
+            super::tests::session(),
+            crate::assets::Assets::directory(
+                AssetOptions::default(),
+                reel_package::resource_target::ResourceTarget::default()
+                    .directory(directory.to_owned()),
+            ),
+        )
+        .unwrap();
         let (send, wake) = mpsc::channel();
         ui.set_resource_waker(Arc::new(move || {
             let _ = send.send(());

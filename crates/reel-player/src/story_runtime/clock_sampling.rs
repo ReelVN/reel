@@ -9,7 +9,7 @@ fn runtime_control_footprint() {
 
     // Moving a scheduler or a completed checkpoint must not copy the VM buffers.
     assert!(size_of::<StoryRuntime>() < 4096);
-    assert!(size_of::<Result<(CapturedCheckpoint, u64), CheckpointError>>() < 512);
+    assert!(size_of::<Result<CapturedCheckpoint, CheckpointError>>() < 512);
 }
 
 fn runtime(code: &str) -> StoryRuntime {
@@ -24,6 +24,7 @@ fn runtime(code: &str) -> StoryRuntime {
             VmLimits::default(),
         )
         .unwrap(),
+        None,
     )
 }
 
@@ -209,6 +210,23 @@ fn input_wakes_start_short_delays_at_current_time_with_or_without_a_running_cloc
         reveal_and_advance(&mut story);
         let event_time = if timed { 1_000_000 } else { 10_000_000_000 };
         story.wake_input();
+        // Maintenance uses the last nanosecond of this turn. The delay must
+        // start with the later turn that can actually resume the script.
+        let mut now = event_time / 2;
+        story
+            .tick(
+                SliceBudget {
+                    deadline_ns: Some(now + 1),
+                    ..Default::default()
+                },
+                || {
+                    let sample = now;
+                    now += 1;
+                    sample
+                },
+            )
+            .unwrap();
+        assert_eq!(story.clock.sampled_ns(), 0);
         settle(&mut story, event_time);
         assert_eq!(story.clock.sampled_ns(), event_time);
         assert_eq!(story.driver().ui().session().view().history.len(), 1);
@@ -223,6 +241,26 @@ fn input_wakes_start_short_delays_at_current_time_with_or_without_a_running_cloc
             story.wake_deadline(reel_core::clock::MonoTime(event_time + 3_000_000))
         );
     }
+}
+
+#[test]
+fn capture_waits_for_an_installed_service_and_schedules_failure_without_one() {
+    let mut story = runtime(
+        r#"fn main() {
+            try { await stage.capture(); }
+            catch error { return 42; }
+            throw "capture succeeded without a host";
+        }"#,
+    );
+    story.set_frame_capture_enabled(true);
+    settle(&mut story, 0);
+    assert!(story.driver().adapter().has_capture_requests());
+    assert!(story.needs_tick());
+    assert_eq!(story.wake_deadline(MonoTime(0)), None);
+    story.set_frame_capture_enabled(false);
+    let wake = story.wake_deadline(MonoTime(0)).expect("local rejection");
+    settle(&mut story, wake.0);
+    assert_eq!(story.driver().state(), StoryState::Finished);
 }
 
 #[test]
@@ -289,10 +327,17 @@ fn maintenance_progress_keeps_the_clock_turn_pending_for_ready_script() {
     );
     assert!(story.driver().has_runnable_tasks());
     assert!(
-        story.clock_turn_pending,
+        story.clock_batch.is_some(),
         "maintenance without a VM slice cannot release the next clock batch"
     );
-    settle(&mut story, 16_000_000);
+    // Input requests the next sample even if this script is already ready.
+    // The unfinished batch must still run against its original sample.
+    story.wake_input();
+    story.tick(SliceBudget::default(), || 16_000_001).unwrap();
+    assert_eq!(story.clock.sampled_ns(), 16_000_000);
+    settle(&mut story, 16_000_001);
+    story.tick(SliceBudget::default(), || 16_000_001).unwrap();
+    assert_eq!(story.clock.sampled_ns(), 16_000_001);
     assert!(matches!(story.driver().ui().session().view().interaction,
         Some(reel_engine::InteractionView::Dialogue(dialogue)) if dialogue.text()=="done"));
 }
@@ -401,5 +446,6 @@ fn ready_collection_wakes_immediately_but_external_waits_and_future_clocks_sleep
             .unwrap();
         story.suspend(100).unwrap();
         assert_eq!(story.wake_deadline(MonoTime(100)), None);
+        assert_eq!(story.tick_interval(), Duration::MAX);
     }
 }

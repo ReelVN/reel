@@ -130,7 +130,7 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
     stage.replace(id).unwrap();
     let mut view = StageView::capture(&stage);
     let mut images =
-        crate::images::Images::new(crate::assets::Assets::directory(Default::default()));
+        crate::images::Images::new(crate::assets::tests::cwd_assets(Default::default()));
     images.shader_format = EffectShaderFormat::Wgsl;
     images
         .loaded

@@ -81,7 +81,11 @@ pub(super) fn accept(
 }
 #[test]
 fn feedback_receipt_does_not_authorize_capture_but_scrolled_complete_receipt_does() {
-    let mut ui = SessionUi::new(session()).unwrap();
+    let mut ui = SessionUi::new(
+        session(),
+        crate::assets::tests::cwd_assets(Default::default()),
+    )
+    .unwrap();
     let mut stage = reel_ui::stage::Stage::default();
     let node = stage
         .create(reel_ui::stage::NodeKind::Stack, Default::default(), vec![])

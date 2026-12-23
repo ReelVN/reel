@@ -7,16 +7,16 @@ use reel_engine::{
 use reel_player::{aside_session::AsideSessionUi, story_runtime::StoryRuntime};
 fn runtime(source: &str) -> StoryRuntime {
     StoryRuntime::new(
-        AsideSessionUi::from_source(
+        AsideSessionUi::from_compiled(
             Session::new(SessionId(91), Epoch(1)).unwrap(),
-            source,
-            "runtime_cost",
-            1,
-            "main",
+            reel_engine::aside::source::compile_story(source, "runtime_cost", 1, "main").unwrap(),
             "en",
             VmLimits::default(),
+            reel_player::assets::Assets::selected(Default::default(), Default::default()),
+            Default::default(),
         )
         .unwrap(),
+        None,
     )
 }
 
@@ -32,10 +32,7 @@ fn settle(runtime: &mut StoryRuntime, now: u64) {
 
 #[test]
 fn pending_asset_maintenance_reuses_request_storage() {
-    use reel_core::{
-        budget::QueueLimits,
-        test_support::{CooperativeExecutor, FakeClock, MemoryAssetIo},
-    };
+    use reel_core::{budget::QueueLimits, test_support::MemoryAssetIo};
     use reel_player::assets::{AssetKind, AssetOptions, Assets};
 
     for count in [1, 16, 64] {
@@ -43,14 +40,16 @@ fn pending_asset_maintenance_reuses_request_storage() {
             max_requests: 64,
             max_bytes: 1 << 20,
         };
-        let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
-            (
-                Box::new(MemoryAssetIo::new(limits, limits, wake.clone())),
-                Box::new(CooperativeExecutor::new(FakeClock::default(), limits, wake)),
-            )
-        });
+        let assets = Assets::with_io(AssetOptions::default(), |_, wake, _, _| {
+            Ok::<_, std::convert::Infallible>(Box::new(MemoryAssetIo::new(limits, limits, wake)))
+        })
+        .unwrap();
         let requests = (0..count)
-            .map(|index| assets.request(format!("pending/{index}"), AssetKind::Image))
+            .map(|index| {
+                assets
+                    .request(format!("pending/{index}"), AssetKind::Image)
+                    .unwrap()
+            })
             .collect::<Vec<_>>();
         // The existing memory adapter holds admitted descriptions until an
         // explicit completion, keeping IO and decode work out of this measure.
@@ -66,7 +65,7 @@ fn pending_asset_maintenance_reuses_request_storage() {
             "waiting IO must reuse its request map"
         );
         for request in requests {
-            assert!(assets.poll(request).unwrap().is_none());
+            assert!(assets.take_ready(request).unwrap().is_none());
         }
         assets.close();
         assert!(!assets.pending_io());
@@ -118,7 +117,7 @@ fn history_and_script_collection_clear_reclaim_before_sleeping() {
 }
 
 #[test]
-fn one_table_removal_uses_allocation_pressure_while_clear_requests_reclamation() {
+fn one_dict_removal_uses_allocation_pressure_while_clear_requests_reclamation() {
     let mut runtime = runtime(
         r#"
         fn main() {
@@ -169,23 +168,15 @@ fn one_table_removal_uses_allocation_pressure_while_clear_requests_reclamation()
 
 #[test]
 fn finite_object_quota_can_reclaim_short_lived_values() {
-    let driver = AsideSessionUi::from_source(
-        Session::new(SessionId(91), Epoch(1)).unwrap(),
-        "fn main() { for i in 0..1000 { let garbage = [i]; } narrator(\"done\", history: false); }",
-        "finite_cost",
-        1,
-        "main",
-        "en",
-        VmLimits {
+    let driver = AsideSessionUi::from_compiled(Session::new(SessionId(91), Epoch(1)).unwrap(), reel_engine::aside::source::compile_story("fn main() { for i in 0..1000 { let garbage = [i]; } narrator(\"done\", history: false); }", "finite_cost", 1, "main").unwrap(), "en", VmLimits {
             heap: aside_vm::HeapLimits {
                 max_objects: 256,
                 ..Default::default()
             },
             ..Default::default()
-        },
-    )
+        }, reel_player::assets::Assets::selected(Default::default(), Default::default()), Default::default())
     .unwrap();
-    let mut runtime = StoryRuntime::new(driver);
+    let mut runtime = StoryRuntime::new(driver, None);
     for _ in 0..100_000 {
         runtime
             .tick(

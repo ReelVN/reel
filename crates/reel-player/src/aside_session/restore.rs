@@ -3,7 +3,8 @@ use super::{AsideSessionUi, Error};
 use reel_engine::{
     SessionIdentity,
     aside::{
-        GcBudget, NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget,
+        CollectionRetry, GcBudget, NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm,
+        SliceBudget,
         checkpoint::{CheckpointError, CheckpointLoad, CheckpointRecord},
     },
 };
@@ -104,20 +105,28 @@ pub(crate) struct Restore {
     driver: Box<AsideSessionUi>,
     bridge: PresentationBridge,
     root: WidgetId,
-    retried_collection: bool,
 }
 
 impl Restore {
-    pub(crate) fn new(mut driver: AsideSessionUi, record: CheckpointRecord) -> Result<Self, Error> {
+    /// A rejected candidate still owns services that must be retired by the host.
+    pub(crate) fn new(
+        mut driver: Box<AsideSessionUi>,
+        record: CheckpointRecord,
+    ) -> Result<Self, (Box<AsideSessionUi>, Error)> {
         driver.suspend_media();
-        let checkpoint = CheckpointLoad::new(record, &driver.vm)?;
-        let (bridge, root) = driver.detached_presentation()?;
+        let checkpoint = match CheckpointLoad::new(record, &driver.vm) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => return Err((driver, error.into())),
+        };
+        let (bridge, root) = match driver.detached_presentation() {
+            Ok(view) => view,
+            Err(error) => return Err((driver, error)),
+        };
         Ok(Self {
             checkpoint: Some(checkpoint),
-            driver: Box::new(driver),
+            driver,
             bridge,
             root,
-            retried_collection: false,
         })
     }
 
@@ -190,7 +199,6 @@ impl Restore {
                 &mut *now,
             )? {
                 Some(SessionStep::Vm(RunOutcome::HostCall(ticket))) => {
-                    self.retried_collection = false;
                     driver.vm.dispatch(
                         driver.ui.session_mut(),
                         ticket,
@@ -202,22 +210,21 @@ impl Restore {
                     return Err("restored derived expression failed".into());
                 }
                 Some(SessionStep::Vm(RunOutcome::ResourceBlocked(blocked))) => {
-                    if self.retried_collection {
-                        return Err(CheckpointError::ResourceBlocked(blocked).into());
-                    }
-                    driver.vm.begin_collection()?;
-                    self.retried_collection = true;
-                    return Ok(false);
+                    return match driver.vm.begin_collection_for_block(blocked)? {
+                        CollectionRetry::Collecting => Ok(false),
+                        CollectionRetry::Exhausted => {
+                            Err(CheckpointError::ResourceBlocked(blocked).into())
+                        }
+                    };
                 }
                 Some(SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))) => {
                     return Ok(false);
                 }
                 Some(_) => {}
                 None => {
-                    self.retried_collection = false;
                     driver.vm.sync_stage(driver.ui.session())?;
                     driver.ui.set_stage(driver.vm.stage());
-                    driver.sync(&mut self.bridge, self.root)?;
+                    driver.sync_for_frame(&mut self.bridge, self.root)?;
                     return Ok(driver.vm.stage_ready() && !driver.ui.images_pending());
                 }
             }

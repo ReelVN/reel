@@ -19,7 +19,7 @@ fn vm_snapshot_reports_selected_task_execution_and_collection_progress() {
         VmLimits::default(),
     )
     .unwrap();
-    let mut story = StoryRuntime::new(driver);
+    let mut story = StoryRuntime::new(driver, None);
     for _ in 0..1000 {
         story.tick(SliceBudget::default(), || 0).unwrap();
         if story.tick_interval() == std::time::Duration::from_secs(1) {

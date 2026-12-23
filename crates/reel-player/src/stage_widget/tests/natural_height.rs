@@ -240,6 +240,8 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
             story,
             "en",
             VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default(),
         )
         .unwrap();
         settle(&mut d);
@@ -458,6 +460,8 @@ fn natural_scroll_motion(wheel: bool) {
             compiled,
             "en",
             VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default(),
         )
         .unwrap();
         settle(&mut d);

@@ -130,15 +130,19 @@ fn scene(
         )
         .unwrap();
     stage.replace(camera).unwrap();
-    let mut ui = SessionUi::new(super::super::tests::session())
-        .unwrap()
-        .with_asset_options(AssetOptions {
-            root: directory.into(),
-            resident_bytes: 12 << 20,
-            metadata_bytes: 32 << 20,
-            decode_bytes: 8 << 20,
-            input_bytes: 2 << 20,
-        });
+    let mut ui = SessionUi::new(
+        super::super::tests::session(),
+        crate::assets::Assets::directory(
+            AssetOptions {
+                resident_bytes: 12 << 20,
+                metadata_bytes: 32 << 20,
+                decode_bytes: 8 << 20,
+                input_bytes: 2 << 20,
+            },
+            reel_package::resource_target::ResourceTarget::default().directory(directory.into()),
+        ),
+    )
+    .unwrap();
     let (send, wake) = mpsc::channel();
     ui.set_resource_waker(Arc::new(move || {
         let _ = send.send(());

@@ -1,11 +1,11 @@
 //! Checkpoint capture, isolated restore and storage requests on the session thread.
-use super::{AsideSessionUi, Error, SliceBudget, StoryRuntime, WakeSource, history::HistoryWindow};
+use super::{AsideSessionUi, Error, Script, SliceBudget, StoryRuntime};
 use crate::aside_session::restore::Restore;
 use crate::saves::{SaveService, StorageEvent, StorageJob, StorageResult};
 use reel_engine::aside::{
     checkpoint::{CapturedCheckpoint, CheckpointCapture, CheckpointError, CheckpointRecord},
     data::DataDocument,
-    saves::{SaveOperation, SaveRequestId, SaveResult},
+    saves::{HistoryJump, SaveOperation, SaveRequestId, SaveResult},
 };
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ pub(super) enum SaveTurn {
     Yield,
 }
 
-struct SlotSave {
+pub(super) struct SlotSave {
     id: SaveRequestId,
     slot: String,
     title: String,
@@ -32,70 +32,85 @@ pub(super) struct Capture {
     started_ns: u64,
 }
 
-/// Storage is injected independently of the window and audio backend.
-pub struct RuntimeSaves {
-    pub(super) service: SaveService,
-    max_snapshot_bytes: u64,
-    waiting_for_stage: Option<SlotSave>,
-    captured: Option<CapturedCheckpoint>,
-    restore: Option<PendingRestore>,
-    pub(super) history: HistoryWindow,
+pub(super) struct PendingRestore {
+    request: SaveRequestId,
+    jump: Option<HistoryJump>,
+    candidate: Restore,
 }
 
-impl RuntimeSaves {
-    /// Pair an ordered storage service with the per-checkpoint byte limit.
-    pub fn new(service: SaveService, max_snapshot_bytes: u64) -> Self {
-        Self {
-            service,
-            max_snapshot_bytes,
-            waiting_for_stage: None,
-            captured: None,
-            restore: None,
-            history: Default::default(),
-        }
-    }
+/// One session-thread checkpoint at a time. The independent storage lane
+/// can serve candidate reads while restoring, or finish a committed write.
+#[derive(Default)]
+pub(super) enum SaveStage {
+    #[default]
+    Idle,
+    WaitingForStage(SlotSave),
+    Capturing(Box<Capture>),
+    Restoring(Box<PendingRestore>),
+}
 
-    /// Whether storage, a deferred slot save or a restore still has work.
-    pub fn busy(&self) -> bool {
-        self.waiting_for_stage.is_some() || self.restore.is_some() || !self.service.is_idle()
-    }
-
-    pub(super) fn wake_source(
-        &self,
-        can_resume: bool,
-        live: &reel_engine::aside::SessionVm,
-    ) -> Option<WakeSource> {
-        if let Some(restore) = &self.restore {
-            return Some(if can_resume && restore.candidate.ready() {
-                WakeSource::Ready
-            } else {
-                WakeSource::Save
-            });
-        }
-        (live.save_results_pending()
-            || (self.waiting_for_stage.is_some() || live.has_save_requests())
-                && self.service.is_idle())
-        .then_some(WakeSource::Save)
-    }
+/// What can make progress for the scheduler. Only storage waits exclusively
+/// for an external notification.
+pub(super) enum PendingSave<'a> {
+    WaitingForStage,
+    Capturing,
+    Restoring(&'a Restore),
+    Storage,
 }
 
 impl Drop for StoryRuntime {
     fn drop(&mut self) {
-        if let Some(capture) = self.capture.take() {
-            let _ = capture.cursor.cancel(self.driver.adapter_mut());
+        // Hosts normally drive close through close_complete. On an early drop
+        // we can revoke publication, but cannot wait here for async releases.
+        if self.script != Script::Closing {
+            self.cancel_capture();
+            let _ = self.abandon_save_stage();
+            let _ = self.driver.cancel();
         }
     }
 }
 
 impl StoryRuntime {
+    pub(super) fn pending_save(&self) -> Option<PendingSave<'_>> {
+        match &self.save_stage {
+            SaveStage::Idle => self
+                .storage
+                .as_ref()
+                .and_then(|service| (!service.is_idle()).then_some(PendingSave::Storage)),
+            SaveStage::WaitingForStage(_) => Some(PendingSave::WaitingForStage),
+            SaveStage::Capturing(_) => Some(PendingSave::Capturing),
+            SaveStage::Restoring(restore) => Some(PendingSave::Restoring(&restore.candidate)),
+        }
+    }
+
+    fn cancel_capture(&mut self) -> Option<(SaveRequestId, u64)> {
+        match std::mem::take(&mut self.save_stage) {
+            SaveStage::Capturing(capture) => {
+                let _ = capture.cursor.cancel(self.driver.adapter_mut());
+                Some((capture.request.id, capture.started_ns))
+            }
+            other => {
+                self.save_stage = other;
+                None
+            }
+        }
+    }
+
     pub(super) fn interrupt_capture(&mut self) -> Result<(), Error> {
-        if let Some(capture) = self.capture.take() {
-            let _ = capture.cursor.cancel(self.driver.adapter_mut());
-            self.clock.interrupt_capture(capture.started_ns);
+        if let Some((id, started_ns)) = self.cancel_capture() {
+            self.clock.interrupt_capture(started_ns);
             self.complete_live_save(
-                capture.request.id,
+                id,
                 SaveResult::Failed("CaptureBusy: input changed while capturing".into()),
             )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn abandon_save_stage(&mut self) -> Result<(), Error> {
+        debug_assert!(!self.capturing());
+        if let SaveStage::Restoring(restore) = std::mem::take(&mut self.save_stage) {
+            self.retire_candidate(restore.candidate.into_driver())?;
         }
         Ok(())
     }
@@ -106,68 +121,119 @@ impl StoryRuntime {
         budget: SliceBudget,
         now: &mut impl FnMut() -> u64,
     ) -> Result<SaveTurn, Error> {
-        let Some(saves) = self.saves.as_deref_mut() else {
-            if self.starting.is_some() {
+        if !self.script.active() {
+            // Close interrupts capture before revoking the VM. A committed
+            // write outlives its script and must drain before IDs can be reused.
+            self.abandon_save_stage()?;
+            drop(self.take_storage_events());
+            return Ok(SaveTurn::Continue);
+        }
+        if self.storage.is_some() && !self.capturing() {
+            let adapter = self.driver.adapter_mut();
+            if adapter.save_results_pending() {
+                adapter.maintain_save_results(SAVE_SLICE_WORK)?;
+                self.script.wake();
+                if adapter.save_results_pending() {
+                    return Ok(SaveTurn::Yield);
+                }
+            }
+            for event in self.take_storage_events() {
+                self.deliver_storage(event)?;
+            }
+            if self.driver.adapter().save_results_pending() {
+                return Ok(SaveTurn::Yield);
+            }
+            // Keep replacement ownership bounded to one retiring session.
+            if self.retiring.is_some() {
                 return Ok(SaveTurn::Continue);
             }
-            if let Some(request) = self.driver.adapter_mut().take_save_request() {
-                self.complete_live_save(
-                    request.id,
-                    SaveResult::Failed("save storage is not installed by this host".into()),
-                )?;
-            }
-            return Ok(SaveTurn::Continue);
+        }
+        self.advance_save_stage(now_ns, budget, now)
+    }
+
+    fn advance_save_stage(
+        &mut self,
+        now_ns: u64,
+        budget: SliceBudget,
+        now: &mut impl FnMut() -> u64,
+    ) -> Result<SaveTurn, Error> {
+        let Some(service) = &mut self.storage else {
+            return self.submit_save_request(now_ns);
         };
-        if self.closing || self.starting.is_some() {
-            saves.retire();
-            return Ok(SaveTurn::Continue);
-        }
-        let adapter = self.driver.adapter_mut();
-        if self.capture.is_none() && adapter.save_results_pending() {
-            adapter.maintain_save_results(SAVE_SLICE_WORK)?;
-            self.runnable = true;
-            if adapter.save_results_pending() {
-                return Ok(SaveTurn::Yield);
+        match std::mem::take(&mut self.save_stage) {
+            SaveStage::Idle => {}
+            SaveStage::WaitingForStage(request) => return self.begin_capture(request, now_ns),
+            SaveStage::Capturing(mut capture) => {
+                let progress = capture.advance(&mut self.driver, service.max_bytes(), budget, now);
+                let result = match progress {
+                    Ok(false) => {
+                        self.save_stage = SaveStage::Capturing(capture);
+                        return Ok(SaveTurn::Yield);
+                    }
+                    Ok(true) => capture.cursor.finish(self.driver.adapter_mut()),
+                    Err(error) => {
+                        let _ = capture.cursor.cancel(self.driver.adapter_mut());
+                        Err(error)
+                    }
+                };
+                self.clock.account_pause(capture.started_ns, now_ns);
+                let request = capture.request;
+                let id = request.id;
+                let write = result
+                    .map_err(|error| error.to_string())
+                    .and_then(|checkpoint| request.write(service, checkpoint));
+                if let Err(error) = write {
+                    self.complete_live_save(id, SaveResult::Failed(error))?;
+                }
+                return Ok(SaveTurn::Continue);
             }
-        }
-        for event in saves.take_events() {
-            self.clock_sample_requested = true;
-            self.deliver_storage(event)?;
-        }
-        if !self.capturing() && self.driver.adapter().save_results_pending() {
-            return Ok(SaveTurn::Yield);
-        }
-        // Keep replacement ownership bounded to one retiring session.
-        if self.retiring.is_some() {
-            return Ok(SaveTurn::Continue);
-        }
-        let saves = self.saves.as_mut().unwrap();
-        match saves.advance_restore(budget, now) {
-            RestoreStep::Idle => {}
-            RestoreStep::Preparing => return Ok(SaveTurn::Yield),
-            RestoreStep::Ready(candidate) => {
-                self.adopt_restore(candidate, now_ns)?;
-                // Present the saved scene before executing its successor statements.
-                return Ok(SaveTurn::Yield);
+            SaveStage::Restoring(mut restore) => {
+                let progress = restore.candidate.advance(budget, now, |adapter| {
+                    service_restore_request(service, adapter)
+                });
+                match progress {
+                    Ok(false) => {
+                        self.save_stage = SaveStage::Restoring(restore);
+                        return Ok(SaveTurn::Yield);
+                    }
+                    Ok(true) => {
+                        self.adopt_restore(restore.candidate, restore.jump, now_ns)?;
+                        // Present the saved scene before its successor statements.
+                        return Ok(SaveTurn::Yield);
+                    }
+                    Err(error) => {
+                        self.retire_candidate(restore.candidate.into_driver())?;
+                        self.complete_live_save(
+                            restore.request,
+                            SaveResult::Failed(error.to_string()),
+                        )?;
+                        return Ok(SaveTurn::Continue);
+                    }
+                }
             }
-            RestoreStep::Failed(request, error) => {
-                self.complete_live_save(request, SaveResult::Failed(error.to_string()))?;
-            }
-        }
-        if self.capturing() {
-            return self.advance_capture(now_ns, budget, now);
         }
         self.submit_save_request(now_ns)
     }
 
+    fn take_storage_events(&mut self) -> Vec<StorageEvent> {
+        let mut events = Vec::new();
+        if let Some(service) = &mut self.storage {
+            service.drain(&mut events, 8);
+        }
+        events
+    }
+
     fn deliver_storage(&mut self, event: StorageEvent) -> Result<(), Error> {
-        let candidate = self
-            .saves
-            .as_mut()
-            .and_then(|saves| saves.restore.as_mut())
-            .and_then(|restore| restore.candidate.adapter_for(event.request.session));
+        let live = event.request.session == self.driver.ui().session().identity();
+        if live {
+            self.clock.request_sample();
+        }
         let result = match event.result {
-            Ok(StorageResult::Loaded(checkpoint)) if candidate.is_none() => {
+            Ok(StorageResult::Loaded(checkpoint))
+                if live
+                    && matches!(self.save_stage, SaveStage::Idle)
+                    && self.retiring.is_none() =>
+            {
                 return match self.start_restore(event.request, *checkpoint, None) {
                     Ok(()) => Ok(()),
                     Err(error) => self
@@ -182,10 +248,17 @@ impl StoryRuntime {
             Ok(StorageResult::Data(data)) => SaveResult::Data(data),
             Err(error) => SaveResult::Failed(error),
         };
-        if let Some(adapter) = candidate {
-            adapter.complete_save_request(event.request, result)?;
-        } else {
+        if live {
             self.complete_live_save(event.request, result)?;
+        } else if let SaveStage::Restoring(restore) = &mut self.save_stage
+            && let Some(adapter) = restore.candidate.adapter_for(event.request.session)
+        {
+            self.clock.request_sample();
+            if let Err(error) = adapter.complete_save_request(event.request, result) {
+                let request = restore.request;
+                self.abandon_save_stage()?;
+                self.complete_live_save(request, SaveResult::Failed(error.to_string()))?;
+            }
         }
         Ok(())
     }
@@ -198,127 +271,99 @@ impl StoryRuntime {
         self.driver
             .adapter_mut()
             .complete_save_request(request, result)?;
-        self.runnable = true;
+        self.script.wake();
         Ok(())
-    }
-
-    fn advance_capture(
-        &mut self,
-        now_ns: u64,
-        budget: SliceBudget,
-        now: &mut impl FnMut() -> u64,
-    ) -> Result<SaveTurn, Error> {
-        let saves = self.saves.as_mut().unwrap();
-        let capture = self.capture.as_mut().unwrap();
-        let Some(progress) = capture
-            .advance(&mut self.driver, saves.max_snapshot_bytes, budget, now)
-            .transpose()
-        else {
-            return Ok(SaveTurn::Yield);
-        };
-        let capture = self.capture.take().unwrap();
-        let result = match progress {
-            Ok(bytes) => capture
-                .cursor
-                .finish(self.driver.adapter_mut())
-                .map(|record| (record, bytes)),
-            Err(error) => {
-                let _ = capture.cursor.cancel(self.driver.adapter_mut());
-                Err(error)
-            }
-        };
-        self.clock.account_pause(capture.started_ns, now_ns);
-        match result {
-            Ok((record, bytes)) => {
-                let id = capture.request.id;
-                if let Err(error) = saves.write_checkpoint(capture.request, record, bytes) {
-                    self.complete_live_save(id, SaveResult::Failed(error))?;
-                }
-            }
-            Err(error) => {
-                self.complete_live_save(capture.request.id, SaveResult::Failed(error.to_string()))?;
-            }
-        }
-        Ok(SaveTurn::Continue)
     }
 
     fn start_restore(
         &mut self,
         request: SaveRequestId,
         checkpoint: CheckpointRecord,
-        history_group: Option<u64>,
+        jump: Option<HistoryJump>,
     ) -> Result<(), Error> {
+        debug_assert!(self.retiring.is_none() && matches!(self.save_stage, SaveStage::Idle));
         let driver = self.build_replacement(self.driver().entry_function())?;
-        self.saves.as_mut().unwrap().restore = Some(PendingRestore {
+        let candidate = match Restore::new(driver, checkpoint) {
+            Ok(candidate) => candidate,
+            Err((driver, error)) => {
+                self.retire_candidate(driver)?;
+                return Err(error);
+            }
+        };
+        self.save_stage = SaveStage::Restoring(Box::new(PendingRestore {
             request,
-            history_group,
-            candidate: Restore::new(driver, checkpoint)?,
-        });
+            jump,
+            candidate,
+        }));
         Ok(())
     }
 
     fn submit_save_request(&mut self, now_ns: u64) -> Result<SaveTurn, Error> {
-        let saves = self.saves.as_mut().unwrap();
-        if !saves.service.is_idle() {
+        let service = self.storage.as_mut();
+        if service.as_ref().is_some_and(|service| !service.is_idle()) {
             return Ok(SaveTurn::Continue);
         }
-        if saves.waiting_for_stage.is_none() {
-            let Some(request) = self.driver.adapter_mut().take_save_request() else {
-                return Ok(SaveTurn::Continue);
-            };
-            let id = request.id;
-            match request.operation {
-                SaveOperation::Save {
+        let Some(request) = self.driver.adapter_mut().take_save_request() else {
+            return Ok(SaveTurn::Continue);
+        };
+        let id = request.id;
+        let Some(service) = service else {
+            self.complete_live_save(
+                id,
+                SaveResult::Failed("save storage is not installed by this host".into()),
+            )?;
+            return Ok(SaveTurn::Continue);
+        };
+        match request.operation {
+            SaveOperation::Save {
+                slot,
+                title,
+                thumbnail,
+            } => self.begin_capture(
+                SlotSave {
+                    id,
                     slot,
                     title,
                     thumbnail,
-                } => {
-                    saves.waiting_for_stage = Some(SlotSave {
-                        id,
-                        slot,
-                        title,
-                        thumbnail,
-                    });
-                }
-                SaveOperation::Jump { group } => {
-                    let record = self
-                        .driver
-                        .adapter()
-                        .tracks_history()
-                        .then(|| saves.history.record(self.driver.ui().session(), group))
-                        .flatten();
-                    let error = match record {
-                        Some(record) => match self.start_restore(id, record, Some(group)) {
-                            Ok(()) => return Ok(SaveTurn::Yield),
-                            Err(error) => error.to_string(),
-                        },
-                        None => "history checkpoint is no longer available".into(),
-                    };
-                    self.complete_live_save(id, SaveResult::Failed(error))?;
-                    return Ok(SaveTurn::Continue);
-                }
-                operation => {
-                    let job = storage_job(operation);
-                    if let Err(error) =
-                        queue_job(&mut saves.service, id, job, saves.max_snapshot_bytes)
-                    {
-                        self.complete_live_save(id, SaveResult::Failed(error))?;
+                },
+                now_ns,
+            ),
+            SaveOperation::Jump { group } => {
+                let result = self
+                    .driver
+                    .adapter()
+                    .history_jump(self.driver.ui().session(), group)
+                    .ok_or_else(|| "history checkpoint is no longer available".into())
+                    .and_then(|(record, jump)| self.start_restore(id, record, Some(jump)));
+                match result {
+                    Ok(()) => Ok(SaveTurn::Yield),
+                    Err(error) => {
+                        self.complete_live_save(id, SaveResult::Failed(error.to_string()))?;
+                        Ok(SaveTurn::Continue)
                     }
-                    return Ok(SaveTurn::Continue);
                 }
             }
+            operation => {
+                if let Err(error) = queue_job(service, id, storage_job(operation)) {
+                    self.complete_live_save(id, SaveResult::Failed(error))?;
+                }
+                Ok(SaveTurn::Continue)
+            }
         }
+    }
+
+    fn begin_capture(&mut self, request: SlotSave, now_ns: u64) -> Result<SaveTurn, Error> {
         if self.clock.suspended()
-            || self.gc.active()
+            || self.gc_turn.is_some()
             || self.driver.activities_pending()
             || !self.driver.adapter().stage_ready()
         {
+            self.save_stage = SaveStage::WaitingForStage(request);
             return Ok(SaveTurn::Continue);
         }
-        let request = saves.waiting_for_stage.take().unwrap();
         match self.driver.checkpoint_begin() {
             Ok(cursor) => {
-                self.capture = Some(Box::new(Capture {
+                self.save_stage = SaveStage::Capturing(Box::new(Capture {
                     request,
                     cursor,
                     started_ns: now_ns,
@@ -333,89 +378,19 @@ impl StoryRuntime {
     }
 }
 
-struct PendingRestore {
-    request: SaveRequestId,
-    history_group: Option<u64>,
-    candidate: Restore,
-}
-
-enum RestoreStep {
-    Idle,
-    Preparing,
-    Ready(Box<AsideSessionUi>),
-    Failed(SaveRequestId, Error),
-}
-
-impl RuntimeSaves {
-    // A committed write outlives its script. Keep draining the ordered lane
-    // and release its charged checkpoint only when the worker replies.
-    fn retire(&mut self) {
-        self.restore = None;
-        self.waiting_for_stage = None;
-        self.history.reset();
-        drop(self.take_events());
-    }
-
-    fn take_events(&mut self) -> Vec<StorageEvent> {
-        let mut events = Vec::new();
-        self.service.drain(&mut events, 8);
-        if !events.is_empty() {
-            self.captured = None;
-        }
-        events
-    }
-
-    fn advance_restore(
-        &mut self,
-        budget: SliceBudget,
-        now: &mut impl FnMut() -> u64,
-    ) -> RestoreStep {
-        let Some(restore) = &mut self.restore else {
-            return RestoreStep::Idle;
-        };
-        let progress = restore.candidate.advance(budget, now, |adapter| {
-            service_restore_request(&mut self.service, self.max_snapshot_bytes, adapter)
-        });
-        match progress {
-            Ok(false) => RestoreStep::Preparing,
-            Ok(true) => {
-                let restore = self.restore.take().unwrap();
-                let mut candidate = restore.candidate.into_driver();
-                match restore.history_group {
-                    Some(group) => self.history.adopt(&mut candidate, group),
-                    None => self.history.reset(),
-                }
-                RestoreStep::Ready(candidate)
-            }
-            Err(error) => {
-                let request = restore.request;
-                self.restore = None;
-                RestoreStep::Failed(request, error)
-            }
-        }
-    }
-
-    fn write_checkpoint(
-        &mut self,
-        request: SlotSave,
+impl SlotSave {
+    fn write(
+        self,
+        service: &mut SaveService,
         checkpoint: CapturedCheckpoint,
-        retained_bytes: u64,
     ) -> Result<(), String> {
-        let SlotSave {
-            id,
-            slot,
-            title,
-            thumbnail,
-        } = request;
         let job = StorageJob::Save {
-            slot,
-            title,
-            thumbnail,
-            checkpoint: checkpoint.shared_record(),
+            slot: self.slot,
+            title: self.title,
+            thumbnail: self.thumbnail,
+            checkpoint,
         };
-        queue_job(&mut self.service, id, job, retained_bytes)?;
-        self.captured = Some(checkpoint);
-        Ok(())
+        queue_job(service, self.id, job)
     }
 }
 
@@ -426,7 +401,7 @@ impl Capture {
         max_bytes: u64,
         budget: SliceBudget,
         now: &mut impl FnMut() -> u64,
-    ) -> Result<Option<u64>, CheckpointError> {
+    ) -> Result<bool, CheckpointError> {
         loop {
             let complete = driver.checkpoint_step(&mut self.cursor, SAVE_SLICE_WORK)?;
             let retained_bytes = self.cursor.retained_bytes();
@@ -436,11 +411,11 @@ impl Capture {
                 ));
             }
             if complete {
-                return Ok(Some(retained_bytes));
+                return Ok(true);
             }
             // Hosts without a deadline receive a single slice.
             if budget.deadline_ns.is_none_or(|deadline| now() >= deadline) {
-                return Ok(None);
+                return Ok(false);
             }
         }
     }
@@ -448,7 +423,6 @@ impl Capture {
 
 fn service_restore_request(
     service: &mut SaveService,
-    max_snapshot_bytes: u64,
     adapter: &mut reel_engine::aside::SessionVm,
 ) -> Result<(), Error> {
     if !service.is_idle() {
@@ -460,12 +434,7 @@ fn service_restore_request(
     let result = match request.operation {
         operation @ (SaveOperation::List
         | SaveOperation::Thumbnail { .. }
-        | SaveOperation::ReadData { .. }) => queue_job(
-            service,
-            request.id,
-            storage_job(operation),
-            max_snapshot_bytes,
-        ),
+        | SaveOperation::ReadData { .. }) => queue_job(service, request.id, storage_job(operation)),
         _ => Err("saved Root preparation allows storage reads only".into()),
     };
     if let Err(error) = result {
@@ -474,21 +443,9 @@ fn service_restore_request(
     Ok(())
 }
 
-fn queue_job(
-    service: &mut SaveService,
-    id: SaveRequestId,
-    job: StorageJob,
-    checkpoint_bytes: u64,
-) -> Result<(), String> {
-    // Writes already own their data. Reads reserve the configured upper bound.
-    let retained = match &job {
-        StorageJob::Save { thumbnail, .. } => checkpoint_bytes
-            .saturating_add(thumbnail.as_ref().map_or(0, |data| data.retained_bytes())),
-        StorageJob::WriteData(_, data) => data.retained_bytes(),
-        _ => checkpoint_bytes,
-    };
+fn queue_job(service: &mut SaveService, id: SaveRequestId, job: StorageJob) -> Result<(), String> {
     service
-        .submit(id, job, retained)
+        .submit(id, job)
         .map_err(|rejected| format!("save queue: {:?}", rejected.reason))
 }
 

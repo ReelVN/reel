@@ -52,8 +52,10 @@ where
         if !self.ui_animation_enabled() || !self.ui_animation_ready() {
             return None;
         }
-        if let Some(PlayerSession::Aside { story, .. }) = &self.session
-            && let Some(deadline) = story.animation_deadline()
+        if let Some(deadline) = self
+            .session
+            .story()
+            .and_then(crate::story_runtime::StoryRuntime::animation_deadline)
             && self.ui_animation.last.is_none_or(|last| deadline > last)
         {
             return Some(deadline);

@@ -7,29 +7,20 @@ where
     B: RenderBackend + CaptureBackend<Error = <B as RenderBackend>::Error>,
 {
     pub(crate) fn publish_input_hints(&mut self) -> Result<(), Error> {
-        if let Some(PlayerSession::Aside { story, .. }) = &mut self.session
-            && let Some(driver) = story.driver_mut()
-            && driver
+        self.session.update_input(|driver| {
+            driver
                 .adapter_mut()
-                .set_input_hints(self.input_hints.hints())?
-        {
-            story.wake_input();
-        }
-        Ok(())
+                .set_input_hints(self.input_hints.hints())
+        })
     }
     pub(crate) fn publish_pointer_info(&mut self) -> Result<(), Error> {
         self.publish_input_hints()?;
-        if let Some(PlayerSession::Aside { story, .. }) = &mut self.session
-            && let Some(driver) = story.driver_mut()
-        {
+        self.session.update_input(|driver| {
             let position = driver
                 .ui()
                 .pointer_position(&self.presentation.bridge, self.root_id);
-            if driver.adapter_mut().set_pointer_position(position)? {
-                story.wake_input();
-            }
-        }
-        Ok(())
+            driver.adapter_mut().set_pointer_position(position)
+        })
     }
     pub(crate) fn publish_window_info(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let mut info = host.window_info();
@@ -38,7 +29,7 @@ where
         if *self.window_state != info {
             self.window_state = Arc::new(info);
         }
-        if let Some(PlayerSession::Aside { story, .. }) = &mut self.session {
+        if let Some(story) = self.session.story_mut() {
             story
                 .driver_mut_interrupting_capture()?
                 .adapter_mut()
@@ -53,7 +44,7 @@ where
         let Some(id) = self.window_request.take() else {
             return Ok(());
         };
-        if let Some(PlayerSession::Aside { story, .. }) = &mut self.session
+        if let Some(story) = self.session.story_mut()
             && story
                 .driver_mut_interrupting_capture()?
                 .adapter_mut()
@@ -67,7 +58,7 @@ where
         if self.window_request.is_some() || self.closing || self.presentation.is_suspended() {
             return Ok(());
         }
-        let Some(PlayerSession::Aside { story, .. }) = &mut self.session else {
+        let Some(story) = self.session.story_mut() else {
             return Ok(());
         };
         let Some(driver) = story.driver_mut() else {

@@ -149,6 +149,11 @@ impl Activity {
                 }
             }
             MainEvent::Destroy => host.request_exit(),
+            MainEvent::LowMemory => {
+                if let Some(game) = &mut self.game {
+                    native::memory_warning(&mut game.player);
+                }
+            }
             MainEvent::GainedFocus | MainEvent::LostFocus => {
                 self.focused = matches!(event, MainEvent::GainedFocus);
                 if let Some(game) = &mut self.game
@@ -274,16 +279,13 @@ impl RunningGame {
             options,
             archives,
         } = loaded;
-        let assets = Assets::with_image_executor(
-            options.assets.clone(),
-            |limits, wake, temporary, metadata| {
-                Ok(Box::new(PackIo::from_files(
-                    archives, temporary, metadata, limits, wake,
-                )?))
-            },
-        );
+        let assets = Assets::with_io(Default::default(), |limits, wake, temporary, metadata| {
+            Ok(Box::new(PackIo::from_files(
+                archives, temporary, metadata, limits, wake,
+            )?))
+        });
         let driver = native::prepare_story(story, &options, assets)?;
-        let session = native::story_session(driver, &options, host.wake.clone())?;
+        let story = native::story_runtime(driver, &options, host.wake.clone())?;
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window)?;
         let gpu = pollster::block_on(Gpu::request(
@@ -292,7 +294,7 @@ impl RunningGame {
             DeviceGeneration(1),
             GpuLimits::default(),
         ))?;
-        let player = Player::mount(session, WgpuBackend::new(gpu, surface), host, &options)?;
+        let player = Player::new(story, native::window_backend(gpu, surface), host, &options)?;
         Ok(Self {
             player,
             instance,
@@ -318,6 +320,10 @@ impl RunningGame {
     fn frame(&mut self, host: &mut AndroidHost) -> Result<(), Error> {
         self.player.poll_completions()?;
         self.player.tick(host)?;
+        native::pace_uploads(
+            &mut self.player.backend,
+            self.player.window_state.refresh_rate_millihertz,
+        );
         if self.player.exit_requested() || self.player.closing {
             host.request_exit();
         } else if host.redraw.replace(false) {

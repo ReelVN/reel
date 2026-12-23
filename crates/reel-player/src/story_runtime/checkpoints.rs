@@ -2,7 +2,7 @@
 mod media;
 use super::save_cost::{Screen, has_text};
 use super::*;
-use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
+use crate::saves::{DirectorySaves, SaveService, SaveStorage};
 use reel_core::{budget::QueueLimits, wake::WakeSignal};
 use reel_engine::{Epoch, InputAction, InteractionView, Session, SessionId};
 use std::{
@@ -114,6 +114,15 @@ fn source(current: bool) -> String {
 }
 
 fn runtime(source: &str, version: u64, storage: Arc<DirectorySaves>) -> StoryRuntime {
+    runtime_with_limit(source, version, storage, 64 << 20)
+}
+
+fn runtime_with_limit(
+    source: &str,
+    version: u64,
+    storage: Arc<DirectorySaves>,
+    max_bytes: u64,
+) -> StoryRuntime {
     let driver = AsideSessionUi::from_source(
         Session::new(SessionId(510), Epoch(1)).unwrap(),
         source,
@@ -128,15 +137,18 @@ fn runtime(source: &str, version: u64, storage: Arc<DirectorySaves>) -> StoryRun
         storage,
         QueueLimits {
             max_requests: 1,
-            max_bytes: 64 << 20,
+            max_bytes,
         },
         WakeSignal::new(|| {}),
     );
-    StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 64 << 20))
+    StoryRuntime::new(driver, Some(service))
 }
 fn drain(runtime: &mut StoryRuntime) {
     let deadline = Instant::now() + Duration::from_secs(120);
-    while runtime.short_poll().is_some() || runtime.saves.as_deref().is_some_and(RuntimeSaves::busy)
+    while matches!(
+        runtime.next_turn(),
+        SessionTurn::Local(_) | SessionTurn::Restoring(_)
+    ) || runtime.pending_save().is_some()
     {
         assert!(
             Instant::now() < deadline,
@@ -407,6 +419,7 @@ fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcrip
         fn story_root(world: World = model(World())) {
             game.configure(width: 800, height: 600, text_speed: 0);
             saves.track_history(true);
+            let status = model({ value: "tracking" });
             stage.replace(stack {
                 button("Jump", width: 90, height: 40, on_click: || {
                     let group = game.history()[0].group_id;
@@ -414,7 +427,18 @@ fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcrip
                     await saves.jump(group);
                     throw "old session continued after jump";
                 });
+                button("Reset", x: 100, width: 90, height: 40, on_click: || {
+                    let group = game.history()[0].group_id;
+                    if !saves.can_jump(group) { throw "lost history after jump"; }
+                    saves.track_history(false);
+                    saves.track_history(true);
+                    if saves.can_jump(group) { throw "stale history after reset"; }
+                    try { await saves.jump(group); }
+                    catch error { status.value = "cleared"; return; }
+                    throw "jumped through a discarded checkpoint";
+                });
                 text(value: derive(|| f"score={world.score}"), y: 60);
+                text(value: derive(|| status.value), y: 100);
             });
             run_flow(story, world);
         }
@@ -438,13 +462,30 @@ fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcrip
     drain(&mut runtime);
     assert_ne!(old, runtime.driver().ui().session().identity());
     assert_eq!(dialogue(&runtime).0, "First dialogue");
-    assert_eq!(runtime.driver().ui().session().view().history.len(), 1);
+    let restored = runtime.driver().ui().session();
+    let history = restored.view().history;
+    assert_eq!(history.len(), 1);
+    // The new session already owns the point before its first presentation.
+    let first = history[0].interaction_id().generation();
+    assert!(
+        runtime
+            .driver()
+            .adapter()
+            .history_jump(restored, first)
+            .is_some()
+    );
+    let restored_id = restored.identity();
     has_text(&runtime, "score=1");
     assert!(screen.present(&mut runtime));
     drain(&mut runtime);
     advance(&mut runtime);
     assert_eq!(dialogue(&runtime).0, "Second dialogue");
     has_text(&runtime, "score=5");
+    assert!(screen.present(&mut runtime));
+    screen.click(&mut runtime, 140.);
+    drain(&mut runtime);
+    assert_eq!(runtime.driver().ui().session().identity(), restored_id);
+    has_text(&runtime, "cleared");
     assert!(storage.list().unwrap().is_empty());
     close(&mut runtime);
 }
@@ -621,10 +662,8 @@ fn input_cancels_frozen_capture_and_keeps_the_live_reading() {
 fn a_failed_capture_excludes_frozen_time_before_the_story_resumes() {
     let folder = tempfile::tempdir().unwrap();
     let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
-    let mut story = runtime(&source(false), 1, storage);
     // Admit the save, then reject its first slice on the checkpoint byte limit.
-    let service = story.saves.take().unwrap().service;
-    story.set_saves(RuntimeSaves::new(service, 1));
+    let mut story = runtime_with_limit(&source(false), 1, storage, 1);
     drain(&mut story);
     begin_slot_save(&mut story);
 

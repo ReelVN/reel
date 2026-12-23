@@ -15,18 +15,21 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
             max_bytes: 64 << 20,
         },
     );
-    let assets = crate::assets::Assets::directory(crate::assets::AssetOptions {
-        root: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        ..Default::default()
-    });
+    let assets = crate::assets::Assets::directory(
+        crate::assets::AssetOptions::default(),
+        crate::assets::tests::fixture_directory(),
+    );
     let (send, receive) = std::sync::mpsc::channel();
     assets.set_waker(std::sync::Arc::new(move || {
         let _ = send.send(());
     }));
     let font = |path| {
-        let id = assets.request(path, crate::assets::AssetKind::Font);
+        let id = assets
+            .request(path, crate::assets::AssetKind::Font)
+            .unwrap();
         let lease = loop {
-            if let Some(lease) = assets.poll(id).unwrap() {
+            assets.maintain();
+            if let Some(lease) = assets.take_ready(id).unwrap() {
                 break lease;
             }
             receive
@@ -467,7 +470,8 @@ fn authored_text_width_controls_scroll_extent_independently_of_parent_width() {
                 .unwrap()
                 .downcast::<SceneWidget>()
                 .unwrap();
-            let height = root.scroll.content().height;
+            let scroll = &root.scroll.as_ref().unwrap().state;
+            let height = scroll.content().height;
             assert!(height > 90., "the paragraph must overflow the viewport");
             assert_eq!(
                 height,
@@ -475,7 +479,7 @@ fn authored_text_width_controls_scroll_extent_independently_of_parent_width() {
                 "explicit text width determines every wrapped line"
             );
             assert_eq!(
-                root.scroll.offset().y,
+                scroll.offset().y,
                 height - 90.,
                 "end following includes the complete last line"
             );

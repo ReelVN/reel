@@ -125,21 +125,16 @@ fn fixture_with_overflow(descendant: Option<bool>) -> (Fixture, NodeId, NodeId, 
         .unwrap();
     let initial = f.record();
     f.accept(&initial);
-    f.ui.set_assets(crate::assets::Assets::with_adapters(
+    f.ui.set_assets(crate::assets::tests::with_reader(
         Default::default(),
         |wake| {
             let limits = QueueLimits {
                 max_requests: 32,
                 max_bytes: 768 << 20,
             };
-            (
-                Box::new(reel_core::test_support::MemoryAssetIo::new(
-                    limits,
-                    limits,
-                    wake.clone(),
-                )),
-                Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-            )
+            Box::new(reel_core::test_support::MemoryAssetIo::new(
+                limits, limits, wake,
+            ))
         },
     ));
     // The host deliberately withholds this new cache row's image completion.
@@ -191,6 +186,44 @@ fn fixture_with_overflow(descendant: Option<bool>) -> (Fixture, NodeId, NodeId, 
         )
         .unwrap();
     (f, list, first, waiting)
+}
+
+#[test]
+fn nested_missing_images_belong_to_the_rows_of_the_resolved_projection() {
+    let (mut f, _, _, outer) = fixture();
+    let image = f.stage.node(outer).unwrap().clone();
+    let inner = f
+        .stage
+        .create(image.kind, image.props.clone(), vec![])
+        .unwrap();
+    let list = NodeKind::VirtualList(VirtualListView {
+        revision: 1,
+        total_rows: 1,
+        total_height: 40.,
+        rows: Arc::from([VirtualRow {
+            node: inner,
+            index: 0,
+            offset: 0.,
+        }]),
+        navigation: None,
+    });
+    f.stage.update(outer, list, image.props.clone()).unwrap();
+    f.stage.add(outer, inner, 0).unwrap();
+    let mut images = crate::images::Images::new(f.ui.assets());
+    let nested = StageView::capture(&f.stage);
+    images.request_stage(&nested);
+    let nested = nested.resolve_virtual_images(&images).unwrap().unwrap();
+    f.stage.update(outer, NodeKind::Stack, image.props).unwrap();
+    let flat = StageView::update(&f.stage, Some(&nested));
+    images.request_stage(&flat);
+    let flat = flat.resolve_virtual_images(&images).unwrap().unwrap();
+    let (LayoutImages::Partial(nested), LayoutImages::Partial(flat)) =
+        (nested.layout_images, flat.layout_images)
+    else {
+        panic!("both candidates are missing the same texture")
+    };
+    assert_eq!(*nested, BTreeSet::from([outer, inner]));
+    assert_eq!(*flat, BTreeSet::from([outer]));
 }
 
 #[test]
@@ -303,6 +336,31 @@ fn current_candidate_checks_old_new_transformed_and_overflowing_rows() {
 }
 
 #[test]
+fn a_shared_image_outside_the_list_blocks_only_inside_the_scroll_clip() {
+    // The withheld row is in overscan. Place a sibling using the same path
+    // before the list, then after its entire scrollable height.
+    for position in [0, 1] {
+        let (mut f, _, _, waiting) = fixture();
+        let image = f.stage.node(waiting).unwrap().clone();
+        let sibling = f.stage.create(image.kind, image.props, vec![]).unwrap();
+        f.stage.add(f.root, sibling, position).unwrap();
+        f.ui.set_stage(&f.stage);
+        f.ui.sync(&mut f.bridge, f.widget).unwrap();
+
+        let ids = f.layouts();
+        let geometry = f.bridge.layout_geometry().unwrap();
+        let scroll = geometry.get(ids[&f.root].0).unwrap();
+        let picture = geometry.get(ids[&sibling].0).unwrap();
+        let bounds = (scroll.window_transform.inverse() * picture.window_transform)
+            .transform_rect_bbox(picture.size.to_rect());
+        let visible = bounds.intersect(scroll.size.to_rect()).area() > 0.;
+        assert_eq!(visible, position == 0, "sibling bounds {bounds:?}");
+        assert!(f.ui.images_pending());
+        assert_eq!(f.ui.images_block_presentation(), visible);
+    }
+}
+
+#[test]
 fn virtual_resources_use_current_content_and_wait_on_scope_unknown_size_and_uncovered_ranges() {
     for case in [
         "unchanged",
@@ -314,7 +372,6 @@ fn virtual_resources_use_current_content_and_wait_on_scope_unknown_size_and_unco
         "modal",
         "outside",
         "unknown-size",
-        "outside-image",
     ] {
         let (mut f, list, first, waiting) = fixture();
         match case {
@@ -355,11 +412,6 @@ fn virtual_resources_use_current_content_and_wait_on_scope_unknown_size_and_unco
             }
             "modal" => f.edit(f.root, |props| props.modal = true),
             "unknown-size" => f.edit(waiting, |props| props.height = None),
-            "outside-image" => {
-                let image = f.stage.node(waiting).unwrap().clone();
-                let outside = f.stage.create(image.kind, image.props, vec![]).unwrap();
-                f.stage.add(f.root, outside, 1).unwrap();
-            }
             "outside" => {
                 let extra = f
                     .stage
@@ -395,11 +447,17 @@ fn hidden_candidate_retires_cache_demand_and_accepts_its_hidden_tree() {
     let (mut f, _, _, _) = fixture();
     let retained = f.record();
     f.accept(&retained);
+    // The session host consumes the visible scroll's layout feedback before
+    // dispatching input against the next accepted projection.
+    assert!(f.ui.take_events().iter().any(
+        |event| matches!(event, NodeEvent::Scroll(scroll) if scroll.node == f.root && !scroll.input)
+    ));
     f.edit(f.root, |props| props.visible = false);
     let hidden = f.record();
     assert!(hidden.receipt.current);
     assert!(!f.ui.images_pending());
     f.accept(&hidden);
+    assert!(f.ui.current_presentation_ready());
     assert!(
         hidden
             .geometry()
@@ -408,7 +466,7 @@ fn hidden_candidate_retires_cache_demand_and_accepts_its_hidden_tree() {
             .is_stashed
     );
     assert!(click(&mut f, 20.).is_empty());
-    assert!(!f.ui.images_waiting_presentation);
+    assert!(f.ui.current_presentation_ready());
 }
 
 #[test]
@@ -418,7 +476,7 @@ fn virtual_image_receipts_cannot_release_new_projection_capture_gate() {
     assert!(!retained.receipt.current);
     assert!(!f.ui.images_block_presentation());
     f.accept(&retained);
-    assert!(f.ui.images_waiting_presentation);
+    assert!(!f.ui.current_presentation_ready());
     assert_eq!(
         click(&mut f, 20.),
         vec![first],
@@ -445,11 +503,11 @@ fn virtual_image_receipts_cannot_release_new_projection_capture_gate() {
     let newest = f.record();
     f.accept(&older);
     assert!(
-        f.ui.images_waiting_presentation,
+        !f.ui.current_presentation_ready(),
         "late old stamp cannot accept the newer candidate"
     );
     f.accept(&newest);
-    assert!(!f.ui.images_waiting_presentation);
+    assert!(f.ui.current_presentation_ready());
 }
 
 fn click(f: &mut Fixture, y: f64) -> Vec<NodeId> {

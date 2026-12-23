@@ -101,16 +101,19 @@ fn recover_pixels(
                 lease.version()
             ))
         })?;
-        let load = assets.request_version(origin.version, crate::assets::AssetKind::Image);
+        let load = assets
+            .request_pixel_reload(origin.version)
+            .map_err(|error| io::Error::other(error.message))?;
         let result = (|| {
             loop {
-                if let Some(replacement) = assets.poll(load).map_err(io::Error::other)? {
-                    return lease.restore_pixels(&replacement).map_err(|e| {
-                        io::Error::other(format!(
-                            "restore frame pixels {:?}: {e:?}",
-                            lease.version()
-                        ))
-                    });
+                assets.maintain();
+                if assets.restore_ready_pixels(load, lease).map_err(|error| {
+                    io::Error::other(format!(
+                        "restore frame pixels {:?}: {error}",
+                        lease.version()
+                    ))
+                })? {
+                    return Ok(());
                 }
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(

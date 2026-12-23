@@ -1,8 +1,37 @@
 //! Scene control input, layout, composition and painting.
 use super::*;
-use reel_ui::widgets::ScrollAlign;
 
 impl SceneProperties {
+    pub(super) fn inner_size(&self, size: Size) -> Size {
+        let padding = self.props.padding * 2.;
+        Size::new(
+            (size.width - padding).max(0.),
+            (size.height - padding).max(0.),
+        )
+    }
+
+    fn selection_inset(&self) -> Size {
+        if self.props.decorated
+            && self.props.semantics != reel_ui::stage::NodeSemantics::Tab
+            && matches!(self.kind, NodeKind::Toggle { .. } | NodeKind::Radio { .. })
+        {
+            Size::new(32., 24.)
+        } else {
+            Size::ZERO
+        }
+    }
+
+    // A two-axis viewport scrolls freely but still stacks its children vertically.
+    fn sequence_axis(&self) -> Option<Axis> {
+        match self.kind {
+            NodeKind::Scroll {
+                axis: ScrollAxis::Horizontal,
+                ..
+            } => Some(Axis::Horizontal),
+            NodeKind::Scroll { .. } => Some(Axis::Vertical),
+            _ => None,
+        }
+    }
     pub(super) fn constrained_size(&self, inner: Size, available: SizeDef) -> SizeDef {
         let dimension = |axis, maximum| {
             // Stretch fills the viewport even on an unbounded scroll axis.
@@ -27,6 +56,14 @@ impl SceneProperties {
     }
 }
 
+impl SceneWidget {
+    pub(super) fn layout_cursor(ctx: &mut LayoutCtx<'_>, child: &mut WidgetPod<Self>) {
+        let chosen = ctx.compute_size(child, SizeDef::MAX, ctx.window_size().into());
+        ctx.run_layout(child, chosen);
+        ctx.place_child(child, Point::ORIGIN);
+    }
+}
+
 impl Widget for SceneWidget {
     type Action = NodeEvent;
     fn capture_included(&self) -> bool {
@@ -36,38 +73,19 @@ impl Widget for SceneWidget {
         let NodeKind::VirtualList(list) = &self.node.kind else {
             return None;
         };
-        Some(VirtualChildren {
-            revision: list.revision,
-            total: list.total_rows,
-            children: &self.virtual_list.as_ref()?.children,
-            target: list
-                .navigation
-                .map(|n| (n.request, n.resolved_index, n.forward)),
-            target_ready: list.navigation.is_some_and(|n| n.ready),
-        })
+        self.virtual_list.as_ref()?.virtual_children(list)
     }
+
     fn request_virtual_child(
         &mut self,
         ctx: &mut UpdateCtx<'_>,
         _: &mut PropertiesMut<'_>,
         target: Option<(u64, usize, bool)>,
     ) {
-        let target = target.map(|(request, index, forward)| VirtualListNavigation {
-            request,
-            ready: false,
-            index,
-            resolved_index: index,
-            forward,
-        });
-        let state = self
-            .virtual_list
+        self.virtual_list
             .as_mut()
-            .expect("virtual navigation owner");
-        state.navigation = target;
-        if let Some(feedback) = &mut state.feedback {
-            feedback.navigation = target;
-            ctx.submit_action::<NodeEvent>(NodeEvent::VirtualList(feedback.clone()));
-        }
+            .expect("virtual navigation owner")
+            .request_navigation(ctx, target);
     }
     fn on_pointer_preview(
         &mut self,
@@ -75,12 +93,8 @@ impl Widget for SceneWidget {
         _: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        if matches!(self.node.kind, NodeKind::Scroll { .. }) {
-            let before = self.scroll.translation(ScrollAlign::Start);
-            self.scroll.preview(ctx, event);
-            if before != self.scroll.translation(ScrollAlign::Start) {
-                ctx.request_compose();
-            }
+        if let Some(scroll) = &mut self.scroll {
+            scroll.preview(ctx, event);
         }
     }
     fn scroll_to_child(
@@ -89,17 +103,10 @@ impl Widget for SceneWidget {
         _: &mut PropertiesMut<'_>,
         rect: Rect,
     ) -> Rect {
-        if !matches!(self.node.kind, NodeKind::Scroll { .. }) {
-            return rect;
+        if let Some(scroll) = &mut self.scroll {
+            return rect + scroll.reveal(ctx, rect - Vec2::splat(self.node.props.padding));
         }
-        let delta = self
-            .scroll
-            .reveal(rect - Vec2::splat(self.node.props.padding));
-        if delta != Vec2::ZERO {
-            self.scroll_input = true;
-            ctx.request_compose();
-        }
-        rect + delta
+        rect
     }
 
     fn on_pointer_event(
@@ -121,11 +128,8 @@ impl Widget for SceneWidget {
             self.scrollbar_proposal(ctx, value);
             return;
         }
-        if matches!(self.node.kind, NodeKind::Scroll { .. }) {
-            if self.scroll.pointer(ctx, event) {
-                self.scroll_input = true;
-                ctx.request_compose();
-            }
+        if let Some(scroll) = &mut self.scroll {
+            scroll.pointer(ctx, event);
             return;
         }
         if let Some(input) = &mut self.input {
@@ -183,9 +187,6 @@ impl Widget for SceneWidget {
             let value = state.text(ctx, event);
             self.scrollbar_proposal(ctx, value);
             return;
-        }
-        if matches!(event, TextEvent::WindowFocusChange(false)) {
-            self.scroll.cancel();
         }
         if let Some(input) = &mut self.input {
             use reel_ui::input::{Control, InputDeviceId, InputEvent};
@@ -357,12 +358,9 @@ impl Widget for SceneWidget {
             Update::DisabledChanged(true)
                 | Update::StashedChanged(true)
                 | Update::WindowFocusChanged(false)
-        ) {
-            let before = self.scroll.translation(ScrollAlign::Start);
-            self.scroll.cancel();
-            if before != self.scroll.translation(ScrollAlign::Start) {
-                ctx.request_compose();
-            }
+        ) && let Some(scroll) = &mut self.scroll
+        {
+            scroll.cancel(ctx);
         }
         if self.is_button()
             && matches!(
@@ -447,11 +445,8 @@ impl Widget for SceneWidget {
         _: &mut PropertiesMut<'_>,
         elapsed_ns: u64,
     ) {
-        if self.scroll.advance(elapsed_ns) {
-            ctx.request_compose();
-        }
-        if self.scroll.animating() {
-            ctx.request_anim_frame();
+        if let Some(scroll) = &mut self.scroll {
+            scroll.advance(ctx, elapsed_ns);
         }
         if self.feedback.advance(elapsed_ns) {
             ctx.request_pre_paint();
@@ -561,7 +556,7 @@ impl Widget for SceneWidget {
         }
         .map(|value| value.saturating_sub(padding));
         let context = ctx.context_size();
-        let sequential = self.sequential(axis);
+        let sequential = self.node.sequence_axis() == Some(axis);
         let mut total: f64 = 0.;
         if let Some(editor) = &mut self.editor {
             total = ctx
@@ -580,16 +575,11 @@ impl Widget for SceneWidget {
                 .compute_length(label, available, context, axis, cross)
                 .get();
         }
-        if self.node.props.decorated
-            && self.selection_state().is_some()
-            && self.node.props.semantics != reel_ui::stage::NodeSemantics::Tab
-        {
-            total = if axis == Axis::Horizontal {
-                total + 32.
-            } else {
-                total.max(24.)
-            };
-        }
+        let inset = self.node.selection_inset();
+        total = match axis {
+            Axis::Horizontal => total + inset.width,
+            Axis::Vertical => total.max(inset.height),
+        };
         let mut visible = 0;
         for (node, child) in &mut self.children {
             if !node.props.visible
@@ -625,10 +615,7 @@ impl Widget for SceneWidget {
             ctx.clear_clip_path();
         }
         let padding = self.node.props.padding;
-        let inner = Size::new(
-            (size.width - padding * 2.).max(0.),
-            (size.height - padding * 2.).max(0.),
-        );
+        let inner = self.node.inner_size(size);
         if let Some(editor) = &mut self.editor {
             ctx.run_layout(editor, inner);
             ctx.place_child(editor, Point::new(padding, padding));
@@ -641,16 +628,7 @@ impl Widget for SceneWidget {
             let present = Self::visual_caption(&self.node).is_some();
             ctx.set_stashed(label, !present);
             if present {
-                let inset = if self.node.props.decorated
-                    && self.node.props.semantics != reel_ui::stage::NodeSemantics::Tab
-                    && matches!(
-                        self.node.kind,
-                        NodeKind::Toggle { .. } | NodeKind::Radio { .. }
-                    ) {
-                    32.
-                } else {
-                    0.
-                };
+                let inset = self.node.selection_inset().width;
                 let label_area = Size::new((inner.width - inset).max(0.), inner.height);
                 let chosen = if matches!(
                     self.node.kind,
@@ -714,50 +692,36 @@ impl Widget for SceneWidget {
             return;
         }
         if reel_ui::layout::flow::is_flow(&self.node.kind) {
-            self.layout_flow(ctx, size, inner);
+            self.layout_flow(ctx, size);
             return;
         }
-        let mut cursor = 0.;
-        let mut extent = Size::ZERO;
-        let (virtual_list, flow_x, flow_y) = match &self.node.kind {
-            NodeKind::VirtualList(list) => (Some(list), false, true),
-            NodeKind::Scroll { axis, .. } => (None, axis.horizontal(), axis.vertical()),
-            _ => (None, false, false),
+        if let NodeKind::VirtualList(view) = &self.node.kind {
+            self.virtual_list
+                .as_mut()
+                .expect("mounted virtual list")
+                .layout(ctx, view, &mut self.children, inner, padding);
+            return;
+        }
+
+        let (flow_x, flow_y) = match self.node.kind {
+            NodeKind::Scroll { axis, .. } => (axis.horizontal(), axis.vertical()),
+            _ => (false, false),
         };
+        let sequence = self.node.sequence_axis();
         let mut available = SizeDef::fit(inner);
-        if virtual_list.is_some() {
-            available = available.with_width(LenDef::Fixed(Length::px(inner.width)));
-        } else if flow_x {
+        if flow_x {
             available = available.with_width(LenDef::MaxContent);
         }
         if flow_y {
             available = available.with_height(LenDef::MaxContent);
         }
-        let mut measurements = Vec::new();
+        let mut cursor = 0.;
+        let mut extent = Size::ZERO;
         let slider_art = match self.node.kind {
             NodeKind::Slider { art, .. } => art,
             _ => reel_ui::stage::SliderArt::default(),
         };
-        if let Some(state) = &mut self.virtual_list {
-            state.children.clear();
-            state.placement_pending = true;
-            state.index_rows(virtual_list.expect("virtual list state"));
-            measurements.extend(virtual_list.unwrap().rows.iter().map(|row| {
-                VirtualRowMeasurement {
-                    node: row.node,
-                    height: 0.,
-                }
-            }));
-        }
-        for (child_index, (node, child)) in self.children.iter_mut().enumerate() {
-            let row_index = self.virtual_list.as_ref().map(|state| {
-                state
-                    .row(node.id)
-                    .expect("virtual projection contains every mounted child")
-            });
-            if let Some(index) = row_index {
-                self.virtual_list.as_mut().unwrap().child_indices[index] = child_index;
-            }
+        for (node, child) in &mut self.children {
             ctx.set_stashed(child, !node.props.visible);
             if !node.props.visible {
                 continue;
@@ -768,12 +732,9 @@ impl Widget for SceneWidget {
                 continue;
             }
             if matches!(node.kind, NodeKind::Cursor) {
-                let chosen = ctx.compute_size(child, SizeDef::MAX, ctx.window_size().into());
-                ctx.run_layout(child, chosen);
-                ctx.place_child(child, Point::ORIGIN);
+                Self::layout_cursor(ctx, child);
                 continue;
             }
-            let virtual_row = row_index.map(|index| &virtual_list.unwrap().rows[index]);
             let mut definition = node.constrained_size(inner, available);
             let is_slider_thumb = slider_art.thumb == Some(node.id);
             if is_slider_thumb {
@@ -781,38 +742,13 @@ impl Widget for SceneWidget {
                 definition = definition.with_width(LenDef::Fixed(Length::px(width)));
             }
             let chosen = ctx.compute_size(child, definition, inner.into());
-            let mut offset = if let Some(row) = virtual_row {
-                measurements[row_index.unwrap()].height = chosen.height;
-                self.virtual_list
-                    .as_mut()
-                    .unwrap()
-                    .children
-                    .push(VirtualChild {
-                        index: row.index,
-                        widget: child.id(),
-                    });
-                Point::new(0., row.offset)
-            } else {
-                match self.node.kind {
-                    NodeKind::Scroll {
-                        axis: ScrollAxis::Horizontal,
-                        ..
-                    } if !node.props.stretch.axis(Axis::Horizontal) => {
-                        let offset = Point::new(cursor, 0.);
-                        cursor += chosen.width + self.node.props.gap;
-                        offset
-                    }
-                    NodeKind::Scroll {
-                        axis: ScrollAxis::Vertical | ScrollAxis::Both,
-                        ..
-                    } if !node.props.stretch.axis(Axis::Vertical) => {
-                        let offset = Point::new(0., cursor);
-                        cursor += chosen.height + self.node.props.gap;
-                        offset
-                    }
-                    _ => Point::ORIGIN,
-                }
-            };
+            let mut offset = Point::ORIGIN;
+            if let Some(axis) = sequence
+                && !node.props.stretch.axis(axis)
+            {
+                offset.set_coord(axis, cursor);
+                cursor += chosen.get_coord(axis) + self.node.props.gap;
+            }
             if !flow_x && !is_slider_thumb {
                 offset.x += (inner.width - chosen.width).max(0.) * node.props.align_x;
             }
@@ -826,30 +762,19 @@ impl Widget for SceneWidget {
                 extent.height = extent.height.max(offset.y + chosen.height);
             }
             ctx.run_layout(child, chosen);
-            // Virtual offsets remain subpixel until composition. Rounding a large
-            // prefix before subtracting the corrected scroll offset creates a
-            // visible 1px jump even when their mathematical difference is fixed.
-            let layout_y = if virtual_row.is_some() { 0. } else { offset.y };
-            ctx.place_child(child, Point::new(padding + offset.x, padding + layout_y));
-        }
-        if let Some(state) = &mut self.virtual_list {
-            if state.measurements.as_ref() != measurements.as_slice() {
-                state.measurements = measurements.into();
-            }
-            state.children.sort_unstable_by_key(|row| row.index);
+            ctx.place_child(child, Point::new(padding + offset.x, padding + offset.y));
         }
         if let NodeKind::Scroll {
             axis,
-            overscroll,
             follow_end,
             snap_y,
             ..
         } = self.node.kind
         {
-            self.scroll.set_overscroll(overscroll);
-            self.scroll.set_snap_y(snap_y);
-            self.scroll.layout(inner, extent, axis, follow_end);
-            self.scroll_laid_out = true;
+            self.scroll
+                .as_mut()
+                .expect("mounted scroll")
+                .layout(inner, extent, axis, follow_end, snap_y);
         }
     }
     fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
@@ -860,68 +785,43 @@ impl Widget for SceneWidget {
         if self.interaction.is_none() {
             publish_interaction!(self, ctx);
         }
-        // A restored hidden scroll has not been laid out. Keep its pending
-        // position until showing it supplies the actual viewport and content.
-        if matches!(self.node.kind, NodeKind::Scroll { .. })
-            && (ctx.is_stashed() || !self.scroll_laid_out)
-        {
-            return;
-        }
-        if let Some(offset) = self.scroll_request.take() {
-            self.scroll.set_offset(offset);
-        }
-        let translation = if let NodeKind::Scroll { align, axis, .. } = self.node.kind {
-            let offset = self.scroll.offset();
-            let metrics = (self.scroll.viewport(), self.scroll.content(), axis);
-            if self.scroll_input
-                || self.scroll_feedback != Some(metrics)
-                || self.scroll_baseline != offset
-            {
-                ctx.submit_action::<NodeEvent>(NodeEvent::Scroll(reel_ui::stage::NodeScroll {
-                    input: std::mem::take(&mut self.scroll_input),
-                    node: self.node.id,
-                    requested: self.scroll_baseline,
-                    offset,
-                    viewport: metrics.0,
-                    content: metrics.1,
-                }));
-                self.scroll_feedback = Some(metrics);
-                self.scroll_baseline = offset;
+        let (translation, logical_translation) =
+            if let NodeKind::Scroll { align, axis, .. } = self.node.kind {
+                let scroll = self.scroll.as_mut().expect("mounted scroll");
+                let Some(offsets) = scroll.compose(ctx, self.node.id, axis, align) else {
+                    return;
+                };
+                offsets
+            } else {
+                (Vec2::ZERO, Vec2::ZERO)
+            };
+        let viewport = self.virtual_viewport(ctx);
+        let rows = if let Some(list) = &mut self.virtual_list {
+            if ctx.is_stashed() {
+                return;
             }
-            self.scroll.translation(align)
+            let Some(rows) = list.compose(ctx, &self.node, self.size, &mut self.children, viewport)
+            else {
+                return;
+            };
+            Some(rows)
         } else {
-            Vec2::ZERO
+            None
         };
-        self.publish_virtual_viewport(ctx);
-        if let NodeKind::VirtualList(view) = &self.node.kind {
-            self.virtual_list
-                .as_mut()
-                .unwrap()
-                .place_measured(view, self.node.props.gap);
-        }
         let camera = if let NodeKind::Camera(camera) = self.node.kind {
             Some(camera)
         } else {
             None
         };
-        let inner = Size::new(
-            (self.size.width - self.node.props.padding * 2.).max(0.),
-            (self.size.height - self.node.props.padding * 2.).max(0.),
-        );
+        let inner = self.node.inner_size(self.size);
         let flat_view = camera.map_or(reel_ui::kurbo::Affine::IDENTITY, |view| {
             view.transform(inner)
         });
-        let viewport = self.virtual_viewport(ctx);
-        let logical_translation = match self.node.kind {
-            NodeKind::Scroll { align, .. } => self.scroll.logical_translation(align),
-            _ => Vec2::ZERO,
-        };
         let slider_thumb = match self.node.kind {
             NodeKind::Slider {
                 art, range, value, ..
             } => art.thumb.map(|id| {
-                let width = self.size.width - 2. * self.node.props.padding;
-                let travel = (width - art.thumb_width).max(0.);
+                let travel = (inner.width - art.thumb_width).max(0.);
                 (id, travel * range.progress(value))
             }),
             _ => None,
@@ -945,11 +845,7 @@ impl Widget for SceneWidget {
                 transform
             };
             ctx.set_child_transform(child, transform);
-            let row_offset = self
-                .virtual_list
-                .as_ref()
-                .and_then(|state| state.row(node.id).map(|index| state.placement[index]))
-                .unwrap_or(0.);
+            let row_offset = rows.map_or(0., |list| list.offset(part_index));
             // Keep scroll and row prefixes continuous until their transforms
             // combine. Rounding each layer can move a stationary reading anchor.
             ctx.set_animated_child_scroll_translation(

@@ -18,7 +18,16 @@ fn compiled_runtime(code: &str, encoded: bool) -> StoryRuntime {
         .unwrap();
     }
     let mut story = StoryRuntime::new(
-        AsideSessionUi::from_compiled(session(), compiled, "en", VmLimits::default()).unwrap(),
+        AsideSessionUi::from_compiled(
+            session(),
+            compiled,
+            "en",
+            VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default(),
+        )
+        .unwrap(),
+        None,
     );
     story.set_window_control_enabled(true);
     drain(&mut story);

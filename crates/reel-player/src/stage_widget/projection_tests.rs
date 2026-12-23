@@ -506,7 +506,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         .unwrap();
     let original = registry.acquire(original).unwrap();
     let mut images =
-        crate::images::Images::new(crate::assets::Assets::directory(Default::default()));
+        crate::images::Images::new(crate::assets::tests::cwd_assets(Default::default()));
     images.shader_format = EffectShaderFormat::Wgsl;
     images.loaded.insert("mask.png".into(), mask);
     images.loaded.insert("sprite.png".into(), original.clone());
@@ -651,7 +651,7 @@ fn resolved_rgba_asset_records_one_resource_identity() {
     stage.replace(picture).unwrap();
     let mut view = StageView::capture(&stage);
     let mut images =
-        crate::images::Images::new(crate::assets::Assets::directory(Default::default()));
+        crate::images::Images::new(crate::assets::tests::cwd_assets(Default::default()));
     images.shader_format = EffectShaderFormat::Wgsl;
     images.loaded.insert("image.png".into(), lease);
     view.resolve_metadata_for(&images, false).unwrap();

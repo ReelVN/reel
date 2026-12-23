@@ -1,7 +1,7 @@
 //! Session projection and event dispatch shared by platform hosts.
-#[cfg(feature = "window")]
+#[cfg(feature = "diagnostics")]
 use crate::session::SessionHostDiagnostic;
-use crate::{aside_session::AsideSessionUi, session::SessionUi, story_runtime::StoryRuntime};
+use crate::{session::SessionUi, story_runtime::StoryRuntime};
 use reel_engine::aside::SliceBudget;
 use reel_ui::{
     bridge::PresentationBridge,
@@ -11,36 +11,80 @@ use reel_ui::{
 type Error = Box<dyn std::error::Error>;
 
 pub(crate) enum PlayerSession {
-    #[cfg(feature = "window")]
-    Diagnostic(Box<SessionHostDiagnostic>),
+    #[cfg(feature = "diagnostics")]
+    Preview(Box<SessionHostDiagnostic>),
+    #[cfg(feature = "diagnostics")]
+    Renderer,
     Aside {
         story: Box<StoryRuntime>,
         hover: Option<PointerEvent>,
     },
 }
 
+/// A recorded source and the exact session resources needed to compile it.
+pub(super) struct RecordedView<'a> {
+    pub(super) source: reel_ui::bridge::RecordedSource,
+    pub(super) projection: Option<crate::session::RecordedProjection>,
+    pub(super) images: &'a [reel_ui::resources::ResourceLease],
+    pub(super) transitions: &'a [reel_ui::resources::ResourceLease],
+}
+
 impl PlayerSession {
+    pub(crate) fn story(&self) -> Option<&StoryRuntime> {
+        match self {
+            Self::Aside { story, .. } => Some(story),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(_) | Self::Renderer => None,
+        }
+    }
+
     pub(crate) fn story_mut(&mut self) -> Option<&mut StoryRuntime> {
         match self {
             Self::Aside { story, .. } => Some(story),
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => None,
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(_) | Self::Renderer => None,
         }
     }
-    pub(crate) fn initial_frame_ready(&self) -> bool {
+
+    /// Apply non-interrupting host input only while the driver is mutable.
+    /// A changed answer can unblock a waiting story even without a new frame.
+    pub(super) fn update_input(
+        &mut self,
+        update: impl FnOnce(
+            &mut crate::aside_session::AsideSessionUi,
+        ) -> Result<bool, reel_engine::aside::AdapterError>,
+    ) -> Result<(), Error> {
+        if let Some(story) = self.story_mut()
+            && let Some(driver) = story.driver_mut()
+            && update(driver)?
+        {
+            story.wake_input();
+        }
+        Ok(())
+    }
+
+    pub(super) fn inputs_ready(&self, fonts_ready: bool) -> bool {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => true,
             Self::Aside { story, .. } => {
-                !story.driver().ui().images_pending()
-                    && (story.driver().ui().has_stage_root()
-                        || story.driver().projection_stamp().presentation_request != 0
-                        || story.driver().state() == crate::aside_session::StoryState::Finished)
+                fonts_ready && !story.driver().ui().images_block_presentation()
             }
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => !host.ui.images_block_presentation(),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => true,
         }
     }
-    pub(crate) fn check_fonts(&self) -> Result<(), Error> {
-        if let Self::Aside { story, .. } = self
+
+    pub(crate) fn initial_frame_ready(&self) -> bool {
+        self.story().is_none_or(|story| {
+            !story.driver().ui().images_pending()
+                && (story.driver().ui().has_stage_root()
+                    || story.driver().projection_stamp().presentation_request != 0
+                    || story.driver().state() == crate::aside_session::StoryState::Finished)
+        })
+    }
+    pub(super) fn check_fonts(&self) -> Result<(), Error> {
+        if let Some(story) = self.story()
             && story.driver().adapter().game_settings().fonts.is_empty()
             && (story.driver().adapter().stage().root().is_some()
                 || story.driver().ui().session().view().interaction.is_some()
@@ -51,23 +95,16 @@ impl PlayerSession {
         Ok(())
     }
 
-    pub(crate) fn game_settings(
-        &self,
-    ) -> Option<&std::sync::Arc<reel_engine::aside::GameSettings>> {
-        match self {
-            Self::Aside { story, .. } => Some(story.driver().adapter().game_settings()),
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => None,
-        }
-    }
     pub(crate) fn handle_pointer(
         &mut self,
         bridge: &mut PresentationBridge,
         event: PointerEvent,
     ) -> Result<Handled, Error> {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => Ok(host.ui.handle_pointer(bridge, event)?.handled),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => Ok(bridge.handle_pointer_event(event)?),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => Ok(host.ui.handle_pointer(bridge, event)?.handled),
             Self::Aside { story, hover } => {
                 // Capture owns the immutable session. Retain just the latest mouse
                 // hover rather than cancelling a save when the cursor drifts.
@@ -92,8 +129,10 @@ impl PlayerSession {
         event: TextEvent,
     ) -> Result<Handled, Error> {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => Ok(host.ui.handle_text(bridge, event)?.handled),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => Ok(bridge.handle_text_event(event)),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => Ok(host.ui.handle_text(bridge, event)?.handled),
             Self::Aside { story, hover } => {
                 let dispatch = story.driver().ui().dispatch_text(bridge, event);
                 if story.capturing() && !dispatch.changes_session {
@@ -106,27 +145,63 @@ impl PlayerSession {
             }
         }
     }
-    pub(crate) fn aside(driver: AsideSessionUi) -> Self {
+    pub(crate) fn aside(story: StoryRuntime) -> Self {
         Self::Aside {
-            story: Box::new(StoryRuntime::new(driver)),
+            story: Box::new(story),
             hover: None,
         }
     }
 
-    pub(crate) fn ui(&self) -> &SessionUi {
+    pub(crate) fn ui(&self) -> Option<&SessionUi> {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => &host.ui,
-            Self::Aside { story, .. } => story.driver().ui(),
+            Self::Aside { story, .. } => Some(story.driver().ui()),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => Some(&host.ui),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => None,
         }
     }
 
-    pub(crate) fn ui_mut(&mut self) -> Result<&mut SessionUi, Error> {
+    pub(super) fn projection_stamp(&self) -> Option<crate::session::ProjectionStamp> {
+        self.ui().map(SessionUi::projection_stamp)
+    }
+
+    #[cfg(feature = "window")]
+    pub(crate) fn release_idle(&mut self) {
+        let ui = match self {
+            Self::Aside { story, .. } => {
+                // A checkpoint freezes the driver, but not the shared asset cache.
+                if let Some(driver) = story.driver_mut() {
+                    driver.release_idle_images();
+                }
+                story.driver().ui()
+            }
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => {
+                host.ui.release_idle_images();
+                &host.ui
+            }
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => return,
+        };
+        ui.assets().release_idle();
+    }
+
+    pub(crate) fn ui_mut(&mut self) -> Result<Option<&mut SessionUi>, Error> {
         Ok(match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => &mut host.ui,
-            Self::Aside { story, .. } => story.driver_mut_interrupting_capture()?.ui_mut(),
+            Self::Aside { story, .. } => Some(story.driver_mut_interrupting_capture()?.ui_mut()),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => Some(&mut host.ui),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => None,
         })
+    }
+
+    pub(super) fn clear_presented(&mut self) -> Result<(), Error> {
+        if let Some(ui) = self.ui_mut()? {
+            ui.clear_presented();
+        }
+        Ok(())
     }
 
     pub(crate) fn after_input(
@@ -135,8 +210,10 @@ impl PlayerSession {
         root: WidgetId,
     ) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => host.after_input(bridge, root),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => Ok(()),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => host.after_input(bridge, root),
             Self::Aside { story, .. } => {
                 if let Some(driver) = story.driver_mut() {
                     driver.sync_input(bridge, root)?;
@@ -152,10 +229,23 @@ impl PlayerSession {
         bridge: &mut PresentationBridge,
         root: WidgetId,
     ) -> Result<(), Error> {
+        let Some(ui) = self.ui() else {
+            return Ok(());
+        };
+        ui.assets().run_turn(|| self.sync_for_frame(bridge, root))
+    }
+
+    pub(super) fn sync_for_frame(
+        &mut self,
+        bridge: &mut PresentationBridge,
+        root: WidgetId,
+    ) -> Result<(), Error> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiSync);
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => host.ui.sync(bridge, root),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => Ok(()),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => host.ui.sync_for_frame(bridge, root),
             Self::Aside { story, hover } => {
                 if let Some(driver) = story.driver_mut()
                     && let Some(event) = hover.take()
@@ -164,7 +254,7 @@ impl PlayerSession {
                     story.wake_input();
                 }
                 if let Some(driver) = story.driver_mut() {
-                    driver.sync(bridge, root)?;
+                    driver.sync_for_frame(bridge, root)?;
                     // Publishing the reveal clock can invalidate derived UI even
                     // while the narrative task is waiting for the next click.
                     story.wake_ready();
@@ -174,31 +264,53 @@ impl PlayerSession {
         }
     }
 
-    pub(crate) fn record(
+    pub(super) fn record(
         &self,
         bridge: &mut PresentationBridge,
         root: WidgetId,
         id: reel_core::identity::FrameId,
-    ) -> Result<
-        Option<(
-            reel_ui::bridge::RecordedSource,
-            crate::session::RecordedProjection,
-        )>,
-        Error,
-    > {
-        match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => host.ui.record(bridge, root, id).map(Some),
-            Self::Aside { story, .. } => story.driver().record(bridge, root, id),
-        }
+    ) -> Result<Option<RecordedView<'_>>, Error> {
+        let recording = match self {
+            Self::Aside { story, .. } => {
+                let driver = story.driver();
+                let Some((source, receipt)) = driver.record(bridge, root, id)? else {
+                    return Ok(None);
+                };
+                RecordedView {
+                    source,
+                    projection: Some(receipt),
+                    images: driver.ui().image_resources(),
+                    transitions: driver.transition_resources(),
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => {
+                let (source, receipt) = host.ui.record(bridge, root, id)?;
+                RecordedView {
+                    source,
+                    projection: Some(receipt),
+                    images: host.ui.image_resources(),
+                    transitions: &[],
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => RecordedView {
+                source: bridge
+                    .record(id)
+                    .map_err(|error| format!("record: {error:?}"))?,
+                projection: None,
+                images: &[],
+                transitions: &[],
+            },
+        };
+        Ok(Some(recording))
     }
+
     pub(crate) fn frame_ready(&self) -> bool {
-        match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => true,
-            Self::Aside { story, .. } => story.driver().frame_ready(),
-        }
+        self.story()
+            .is_none_or(|story| story.driver().frame_ready())
     }
+
     pub(crate) fn presented(
         &mut self,
         bridge: &PresentationBridge,
@@ -208,8 +320,10 @@ impl PlayerSession {
     ) -> Result<(), Error> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::FrameAccept);
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => {
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => {}
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => {
                 host.ui.presented(bridge, frame);
             }
             Self::Aside { story, .. } => {
@@ -218,26 +332,22 @@ impl PlayerSession {
         }
         Ok(())
     }
-    pub(crate) fn transition_resources(&self) -> &[reel_ui::resources::ResourceLease] {
-        match self {
-            Self::Aside { story, .. } => story.driver().transition_resources(),
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => &[],
-        }
-    }
     pub(crate) fn needs_tick(&self) -> bool {
         match self {
             Self::Aside { story, .. } => story.needs_tick(),
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => host.ui.dialogue_needs_time(),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => false,
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => host.ui.dialogue_needs_time(),
         }
     }
     pub(crate) fn suspend(&mut self, now: u64) -> Result<(), Error> {
-        self.ui_mut()?.pause_dialogue();
+        // Account for the accepted frame up to suspension before revoking
+        // the receipt. A new presentation will anchor the resumed reveal.
         if let Some(story) = self.story_mut() {
             story.suspend(now)?;
         }
-        Ok(())
+        self.clear_presented()
     }
     pub(crate) fn resume(&mut self, now: u64) {
         if let Some(story) = self.story_mut() {
@@ -252,11 +362,14 @@ impl PlayerSession {
     ) -> Option<(reel_core::clock::MonoTime, crate::story_runtime::WakeSource)> {
         match self {
             Self::Aside { story, .. } => story.frame_wake_deadline(now, production),
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => self.needs_tick().then(|| {
-                let deadline = reel_core::clock::MonoTime(now.0.saturating_add(
-                    u64::try_from(host.ui.dialogue_interval(30.).as_nanos()).unwrap_or(u64::MAX),
-                ));
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => None,
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => host.ui.dialogue_interval(30.).map(|interval| {
+                let deadline = reel_core::clock::MonoTime(
+                    now.0
+                        .saturating_add(u64::try_from(interval.as_nanos()).unwrap_or(u64::MAX)),
+                );
                 (deadline, crate::story_runtime::WakeSource::Dialogue)
             }),
         }
@@ -270,8 +383,10 @@ impl PlayerSession {
     ) -> Result<(), Error> {
         match self {
             Self::Aside { story, .. } => story.tick_for_frame(budget, production, now)?,
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => {
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => {}
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => {
                 let mut now = now;
                 host.ui.advance_dialogue(now(), 30.)?;
             }
@@ -281,8 +396,10 @@ impl PlayerSession {
 
     pub(crate) fn close(&mut self) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => {
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => Ok(()),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => {
                 host.ui.cancel();
                 Ok(())
             }
@@ -291,19 +408,12 @@ impl PlayerSession {
     }
 
     pub(crate) fn close_complete(&self) -> bool {
-        match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => true,
-            Self::Aside { story, .. } => story.close_complete(),
-        }
+        self.story().is_none_or(StoryRuntime::close_complete)
     }
 
     pub(crate) fn exit_requested(&self) -> bool {
-        match self {
-            Self::Aside { story, .. } => story.driver().adapter().exit_requested(),
-            #[cfg(feature = "window")]
-            Self::Diagnostic(_) => false,
-        }
+        self.story()
+            .is_some_and(|story| story.driver().adapter().exit_requested())
     }
 
     #[cfg(all(
@@ -313,8 +423,10 @@ impl PlayerSession {
     ))]
     pub(crate) fn diagnostic_step(&self) -> u8 {
         match self {
-            #[cfg(feature = "window")]
-            Self::Diagnostic(host) => host.diagnostic_step(),
+            #[cfg(feature = "diagnostics")]
+            Self::Renderer => unreachable!("session preview fixture"),
+            #[cfg(feature = "diagnostics")]
+            Self::Preview(host) => host.diagnostic_step(),
             Self::Aside { .. } => unreachable!("diagnostic-only fixture"),
         }
     }
@@ -323,7 +435,8 @@ impl PlayerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
+    use crate::aside_session::AsideSessionUi;
+    use crate::saves::{DirectorySaves, SaveService, SaveStorage};
     use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
     use std::{path::Path, sync::Arc};
 
@@ -345,11 +458,7 @@ mod tests {
             },
             WakeSignal::new(|| {}),
         );
-        let mut session = PlayerSession::aside(driver);
-        session
-            .story_mut()
-            .unwrap()
-            .set_saves(RuntimeSaves::new(service, MAX_BYTES));
+        let session = PlayerSession::aside(StoryRuntime::new(driver, Some(service)));
         (session, storage)
     }
 
@@ -376,7 +485,7 @@ mod tests {
             )
             .unwrap();
             let (mut bridge, root) = driver.detached_presentation().unwrap();
-            let mut session = PlayerSession::aside(driver);
+            let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
             let settle = |session: &mut PlayerSession, bridge: &mut PresentationBridge, now| {
                 for _ in 0..1000 {
                     session
@@ -404,7 +513,7 @@ mod tests {
                 session.wake_deadline(MonoTime(0), crate::story_runtime::FrameProduction::Ready),
                 expected
             );
-            let initial = session.ui().projection_stamp();
+            let initial = session.projection_stamp();
             for _ in 0..100 {
                 session.sync(&mut bridge, root).unwrap();
                 assert_eq!(
@@ -412,7 +521,7 @@ mod tests {
                         .wake_deadline(MonoTime(0), crate::story_runtime::FrameProduction::Ready),
                     expected
                 );
-                assert_eq!(session.ui().projection_stamp(), initial);
+                assert_eq!(session.projection_stamp(), initial);
             }
             if timed {
                 settle(&mut session, &mut bridge, 2_000_000_000);
@@ -423,12 +532,63 @@ mod tests {
                     ),
                     None
                 );
-                assert_ne!(session.ui().projection_stamp(), initial);
+                assert_ne!(session.projection_stamp(), initial);
             }
             session.close().unwrap();
             settle(&mut session, &mut bridge, 2_000_000_000);
             assert!(session.close_complete());
         }
+    }
+
+    #[test]
+    fn suspension_accounts_for_the_last_visible_reveal_before_revoking_presentation() {
+        use reel_core::identity::{FrameId, SurfaceEpoch};
+        use reel_ui::bridge::{NoticeResult, PresentationNotice, PresentationOutcome};
+
+        let driver = AsideSessionUi::from_source(
+            Session::new(SessionId(1), Epoch(1)).unwrap(),
+            r#"fn main() { game.configure(text_speed: 10); stage.replace(stack()); narrator("ABC"); }"#,
+            "visible_reveal",
+            1,
+            "main",
+            "en",
+            VmLimits::default(),
+        )
+        .unwrap();
+        let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
+        let story = session.story_mut().unwrap();
+        for _ in 0..1000 {
+            if !story.needs_tick() {
+                break;
+            }
+            story.tick(SliceBudget::default(), || 0).unwrap();
+        }
+        let driver = story.driver_mut().unwrap();
+        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
+        driver.sync(&mut bridge, root).unwrap();
+        let (source, receipt) = driver
+            .record(&mut bridge, root, FrameId(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bridge.resolve(PresentationNotice::new(
+                source.key(),
+                SurfaceEpoch(1),
+                PresentationOutcome::Accepted(FrameId(1)),
+            )),
+            NoticeResult::Accepted,
+        );
+        driver.presented(&bridge, &receipt).unwrap();
+        story.tick(SliceBudget::default(), || 0).unwrap();
+        session.suspend(100_000_000).unwrap();
+        session.resume(10_100_000_000);
+        let ui = session.ui().unwrap();
+        let Some(reel_engine::InteractionView::Dialogue(line)) = ui.session().view().interaction
+        else {
+            panic!("missing dialogue");
+        };
+        assert_eq!(line.lines()[0].visible_text(), "A");
+        assert!(!ui.dialogue_needs_time(), "resume needs a new presentation");
     }
 
     #[test]
@@ -533,7 +693,7 @@ mod tests {
                 VmLimits::default(),
             )
             .unwrap();
-            let mut session = PlayerSession::aside(driver);
+            let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
             assert!(
                 session.check_fonts().is_ok(),
                 "main must be allowed to initialize"

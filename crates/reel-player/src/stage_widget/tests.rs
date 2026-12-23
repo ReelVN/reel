@@ -169,7 +169,11 @@ impl Fixture {
             )
             .unwrap();
         stage.replace(root).unwrap();
-        let mut ui = SessionUi::new(Session::new(SessionId(1), Epoch(1)).unwrap()).unwrap();
+        let mut ui = SessionUi::new(
+            Session::new(SessionId(1), Epoch(1)).unwrap(),
+            crate::assets::tests::cwd_assets(Default::default()),
+        )
+        .unwrap();
         ui.set_stage(&stage);
         let widget = ui.widget().prepare();
         let id = widget.id();
@@ -374,6 +378,44 @@ fn structural_edits_keep_retained_widgets_and_remove_retired_geometry() {
 }
 
 #[test]
+fn changing_a_mounted_role_retires_its_gesture_and_indexes_the_replacement() {
+    let (mut f, list, row) = virtual_fixture(1);
+    let initial = f.record();
+    f.accept(&initial);
+    let before = f.layouts();
+    let pointer = |down| cursor::pointer(PointerType::Mouse, (20., 20.), Some(down));
+    f.ui.handle_pointer(&mut f.bridge, pointer(true)).unwrap();
+    assert_eq!(
+        f.bridge.root().pointer_capture_target(),
+        Some(before[&row].0)
+    );
+    assert_eq!(f.bridge.root().focused_widget(), Some(before[&row].0));
+
+    let props = f.stage.node(list).unwrap().props.clone();
+    f.stage.update(list, NodeKind::Stack, props).unwrap();
+    let replacement = f.record();
+    f.accept(&replacement);
+    let after = f.layouts();
+    assert_eq!(after[&f.root].0, before[&f.root].0);
+    for node in [list, row] {
+        assert!(replacement.geometry().get(before[&node].0).is_none());
+        assert_eq!(
+            SessionUi::projected_node(&f.bridge, f.widget, node),
+            Some(after[&node].0),
+        );
+    }
+    assert_eq!(f.bridge.root().pointer_capture_target(), None);
+    assert_ne!(f.bridge.root().focused_widget(), Some(before[&row].0));
+    let release = f.ui.handle_pointer(&mut f.bridge, pointer(false)).unwrap();
+    assert!(
+        !release
+            .events
+            .iter()
+            .any(|event| matches!(event, NodeEvent::Click(_)))
+    );
+}
+
+#[test]
 fn content_caps_and_alignment_follow_parent_space_without_shifting_flow() {
     let mut f = Fixture::new(None);
     f.edit(f.root, |p| {
@@ -562,7 +604,10 @@ fn stretched_background_follows_content_without_changing_flow_or_scroll_extent()
         .unwrap()
         .downcast::<SceneWidget>()
         .unwrap();
-    assert_eq!(scene.scroll.content(), Size::new(60., 97.));
+    assert_eq!(
+        scene.scroll.as_ref().unwrap().state.content(),
+        Size::new(60., 97.)
+    );
     assert_eq!(
         scrolled.geometry().get(ids[&f.blue].0).unwrap().size.width,
         60.
@@ -818,6 +863,9 @@ fn scroll_retains_layouts_reading_position_and_end_following() {
             .downcast::<SceneWidget>()
             .unwrap()
             .scroll
+            .as_ref()
+            .unwrap()
+            .state
             .offset()
     };
     let wheel = |f: &mut Fixture, dy| {
@@ -1068,10 +1116,10 @@ fn mixed_prepared_background_keeps_particle_sprite_and_rejects_tiled_sprite() {
         .unwrap();
     stage.replace(root).unwrap();
     let mut view = StageView::capture(&stage);
-    let mut images = crate::images::Images::new(Assets::directory(AssetOptions {
-        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        ..Default::default()
-    }));
+    let mut images = crate::images::Images::new(Assets::directory(
+        AssetOptions::default(),
+        crate::assets::tests::fixture_directory(),
+    ));
     let (send, receive) = std::sync::mpsc::channel();
     images.set_waker(Arc::new(move || {
         let _ = send.send(());

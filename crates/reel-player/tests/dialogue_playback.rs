@@ -32,7 +32,11 @@ fn stable_typewriter_cost(reveal_skippable: bool) {
             reveal_skippable,
         )
         .unwrap();
-    let mut ui = SessionUi::new(session).unwrap();
+    let mut ui = SessionUi::new(
+        session,
+        reel_player::assets::Assets::selected(Default::default(), Default::default()),
+    )
+    .unwrap();
     let widget = ui.widget().prepare();
     let root_id = widget.id();
     let root = RenderRoot::new(
@@ -148,7 +152,11 @@ fn protected_reveal_skip_uses_time_and_waits_for_complete_presentation() {
             false,
         )
         .unwrap();
-    let mut ui = SessionUi::new(session).unwrap();
+    let mut ui = SessionUi::new(
+        session,
+        reel_player::assets::Assets::selected(Default::default(), Default::default()),
+    )
+    .unwrap();
     let widget = ui.widget().prepare();
     let root_id = widget.id();
     let root = RenderRoot::new(
@@ -221,7 +229,11 @@ fn open_dialogue_auto_waits_for_authored_checkpoint_and_fresh_presentation() {
         )
         .unwrap();
     session.set_auto_reading(true, Some(Duration::from_millis(100)));
-    let mut ui = SessionUi::new(session).unwrap();
+    let mut ui = SessionUi::new(
+        session,
+        reel_player::assets::Assets::selected(Default::default(), Default::default()),
+    )
+    .unwrap();
     let widget = ui.widget().prepare();
     let root_id = widget.id();
     let root = RenderRoot::new(

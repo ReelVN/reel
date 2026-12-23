@@ -6,18 +6,19 @@ pub(super) fn after(base_ns: u64, delay: Duration) -> u64 {
     base_ns.saturating_add(u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX))
 }
 
-#[derive(Default)]
 pub(super) struct StoryClock {
     sampled_ns: u64,
+    // An external wake can arrive while the last sample is still being
+    // processed. Only taking the next sample consumes this request.
+    sample_requested: bool,
     // These times describe the same instant. Pauses move only the host origin.
     host_origin_ns: u64,
     story_origin_ns: u64,
     pause: Pause,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 enum Pause {
-    #[default]
     Running,
     // Input can release a capture without supplying the current host time.
     InterruptedCapture(u64),
@@ -25,8 +26,19 @@ enum Pause {
 }
 
 impl StoryClock {
+    pub(super) fn new() -> Self {
+        Self {
+            sampled_ns: 0,
+            sample_requested: true,
+            host_origin_ns: 0,
+            story_origin_ns: 0,
+            pause: Pause::Running,
+        }
+    }
+
     pub(super) fn rebase(&mut self, host_ns: u64, story_ns: u64) {
         self.sampled_ns = story_ns;
+        self.request_sample();
         self.host_origin_ns = host_ns;
         self.story_origin_ns = story_ns;
         self.pause = if self.suspended() {
@@ -48,8 +60,17 @@ impl StoryClock {
         )
     }
 
+    pub(super) fn request_sample(&mut self) {
+        self.sample_requested = true;
+    }
+
+    pub(super) fn sample_requested(&self) -> bool {
+        self.sample_requested
+    }
+
     pub(super) fn sample(&mut self, host_ns: u64) -> u64 {
         self.sampled_ns = self.at(host_ns);
+        self.sample_requested = false;
         self.sampled_ns
     }
 
@@ -83,6 +104,7 @@ impl StoryClock {
     }
 
     pub(super) fn resume(&mut self, host_ns: u64) {
+        self.request_sample();
         if let Pause::Suspended(start) = self.pause {
             self.account_pause(start, host_ns);
             self.pause = Pause::Running;
@@ -94,13 +116,12 @@ impl StoryClock {
         self.pause = Pause::InterruptedCapture(start_ns);
     }
 
-    pub(super) fn finish_interrupted_capture(&mut self, host_ns: u64) -> bool {
-        let Pause::InterruptedCapture(start) = self.pause else {
-            return false;
-        };
-        self.account_pause(start, host_ns);
-        self.pause = Pause::Running;
-        true
+    pub(super) fn finish_interrupted_capture(&mut self, host_ns: u64) {
+        if let Pause::InterruptedCapture(start) = self.pause {
+            self.account_pause(start, host_ns);
+            self.pause = Pause::Running;
+            self.request_sample();
+        }
     }
 
     pub(super) fn account_pause(&mut self, start_ns: u64, end_ns: u64) {

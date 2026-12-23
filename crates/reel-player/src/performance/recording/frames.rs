@@ -708,11 +708,11 @@ mod tests {
         assert!(frames.rows[0].vm.is_none());
         frames.record("a", &row(2000, 0, false));
         counts.script_entries = 17;
-        counts.named_table_starts = 9;
+        counts.named_dict_starts = 9;
         frames.observed_vm = Some(observation(counts));
         frames.record("a", &row(3000, 0, true));
         assert_eq!(frames.rows[1].vm.unwrap().counts.script_entries, 7);
-        assert_eq!(frames.rows[1].vm.unwrap().counts.named_table_starts, 9);
+        assert_eq!(frames.rows[1].vm.unwrap().counts.named_dict_starts, 9);
         counts.script_entries = 19;
         frames.observed_vm = Some(observation(counts));
         frames.record("b", &row(4000, 0, true));

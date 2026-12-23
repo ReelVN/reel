@@ -48,6 +48,8 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
             compiled,
             "en",
             VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default(),
         )
         .unwrap();
         settle(&mut driver);

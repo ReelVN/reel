@@ -4,31 +4,26 @@ use crate::assets::{AssetOptions, Assets};
 use std::time::Duration;
 
 fn starting_player(code: &str) -> (Player<Backend>, Host) {
-    let driver = AsideSessionUi::from_source(
+    let driver = AsideSessionUi::from_compiled(
         session(),
-        code,
-        "queued_redraw",
-        1,
-        "main",
+        reel_engine::aside::source::compile_story(code, "queued_redraw", 1, "main").unwrap(),
         "en",
         VmLimits::default(),
+        Assets::directory(
+            AssetOptions::default(),
+            reel_package::resource_target::ResourceTarget::default().directory(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/font-weight"),
+            ),
+        ),
+        Default::default(),
     )
-    .unwrap()
-    .with_assets(Assets::directory(AssetOptions {
-        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/font-weight"),
-        ..Default::default()
-    }));
+    .unwrap();
     let mut host = Host::default();
     let backend = Backend {
         inner: RecordingBackend::new(ConsumerLimits {
-            max_uploads: 2,
-            max_resources: 4,
             max_frames: 2,
             max_events: 16,
-            max_upload_bytes: 1 << 20,
-            max_retained_bytes: 1 << 20,
-            max_metadata_bytes: 8192,
             max_fixed_bytes: 16384,
         })
         .unwrap(),
@@ -41,7 +36,7 @@ fn starting_player(code: &str) -> (Player<Backend>, Host) {
         cancelled: Vec::new(),
     };
     let player = Player::new(
-        driver,
+        StoryRuntime::new(driver, None),
         backend,
         &mut host,
         &PlayerOptions {
@@ -58,49 +53,13 @@ fn ready_player(code: &str) -> (Player<Backend>, Host) {
     let (mut player, mut host) = starting_player(code);
     for _ in 0..1000 {
         player.tick(&mut host).unwrap();
-        if !player.settings_pending() && player.session.as_ref().unwrap().frame_ready() {
+        if !player.settings_pending() && player.session.frame_ready() {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(!player.settings_pending());
-    let font = player.resources[0].clone();
-    let reel_ui::resources::ResourceView::Font(data) = font.view() else {
-        panic!("font resource");
-    };
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuInput,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 1 << 20,
-        },
-    );
-    let bytes = OwnedBytes::new(
-        data.as_ref().to_vec(),
-        pool.reserve(data.len() as u64).unwrap(),
-    )
-    .unwrap();
-    let items = vec![UploadItem {
-        resource: font,
-        payload: UploadPayload::Font { bytes },
-    }];
-    let storage = pool
-        .reserve((items.capacity() * size_of::<UploadItem>()) as u64)
-        .unwrap();
-    let upload = player
-        .backend
-        .upload(UploadBatch {
-            items,
-            scope: reel_core::identity::Scope::Process,
-            storage,
-        })
-        .unwrap();
-    assert!(
-        player
-            .backend
-            .inner
-            .complete_upload(upload, reel_core::result::Terminal::Completed(()))
-    );
+    assert!(player.session.frame_ready());
     (player, host)
 }
 
@@ -113,9 +72,9 @@ fn gaining_focus_before_fonts_are_ready_resumes_reading() {
     );
     assert!(player.settings_pending());
     player.text_event(WindowFocusChange(false)).unwrap();
-    assert!(!player.session.as_ref().unwrap().ui().reading_focused);
+    assert!(!player.session.ui().unwrap().reading_focused);
     player.text_event(WindowFocusChange(true)).unwrap();
-    assert!(player.session.as_ref().unwrap().ui().reading_focused);
+    assert!(player.session.ui().unwrap().reading_focused);
 }
 
 #[test]
@@ -349,7 +308,7 @@ fn check_native_scroll_bounce(animated: bool) {
                 !player.presentation.bridge.root().needs_anim(),
                 "animation lost its deadline: model={:?}, ready={}, redraw={}",
                 player.presentation.demand.model,
-                player.session.as_ref().unwrap().frame_ready(),
+                player.session.frame_ready(),
                 player.needs_redraw()
             );
             break;

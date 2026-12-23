@@ -2,7 +2,7 @@ use super::*;
 use reel_ui::stage::MaskProgram;
 
 #[test]
-fn hidden_modal_prepares_its_visible_children_without_foreground_demand() {
+fn modal_scope_does_not_request_images_until_shown() {
     let (mut stage, root, children) = fixture(3);
     let mut props = stage.node(root).unwrap().props.clone();
     props.visible = false;
@@ -16,17 +16,26 @@ fn hidden_modal_prepares_its_visible_children_without_foreground_demand() {
     let view = StageView::capture(&stage);
     let requests = view.image_requests(EffectShaderFormat::Wgsl);
     assert_eq!(requests.required().count(), 0);
+    assert!(requests.index.entries.is_empty());
+    props.modal = false;
+    stage.update(root, NodeKind::Stack, props.clone()).unwrap();
+    let changed = StageView::update(&stage, Some(&view));
+    assert!(Arc::ptr_eq(
+        &requests.index,
+        &changed.resource_index(EffectShaderFormat::Wgsl)
+    ));
+    props.modal = true;
+    props.visible = true;
+    stage.update(root, NodeKind::Stack, props).unwrap();
+    let shown = StageView::update(&stage, Some(&changed));
+    let requests = shown.image_requests(EffectShaderFormat::Wgsl);
     assert_eq!(
-        requests.preloaded().collect::<Vec<_>>(),
+        requests
+            .required()
+            .map(|(source, _)| source)
+            .collect::<Vec<_>>(),
         ["picture-0.png", "picture-2.png"]
     );
-    props.modal = false;
-    stage.update(root, NodeKind::Stack, props).unwrap();
-    let changed = StageView::update(&stage, Some(&view));
-    assert!(!same_inputs(view.root.as_ref(), changed.root.as_ref()));
-    let requests = changed.image_requests(EffectShaderFormat::Wgsl);
-    assert_eq!(requests.preloaded().count(), 0);
-    assert_eq!(requests.required().count(), 0);
 }
 
 fn image(source: &str) -> NodeKind {
@@ -87,14 +96,13 @@ fn viewport_and_animation_share_identities_but_visibility_rebuilds() {
     assert!(layout.intrinsic_sources().next().is_none());
     assert!(layout.index.has_fixed_images);
     let outside = vec![nodes[1]];
-    let visible = first.viewport_image_requests(outside, vec![nodes[1]], EffectShaderFormat::Wgsl);
+    let visible = first.viewport_image_requests(outside, EffectShaderFormat::Wgsl);
     assert!(Arc::ptr_eq(&layout.index, &visible.index));
     assert_eq!(
         visible.required().map(|(s, _)| s).collect::<Vec<_>>(),
         ["mask.png", "picture-0.png", "picture-2.png"]
     );
-    assert!(visible.index.mounted().any(|s| s == "picture-1.png"));
-    assert_eq!(visible.preloaded().collect::<Vec<_>>(), ["picture-1.png"]);
+    assert!(visible.index.entry("picture-1.png").is_some());
     let mut props = stage.node(root).unwrap().props.clone();
     props.x = 60.;
     props.opacity = 0.4;
@@ -110,7 +118,7 @@ fn viewport_and_animation_share_identities_but_visibility_rebuilds() {
     let hidden_requests = hidden.image_requests(EffectShaderFormat::Wgsl);
     assert!(!Arc::ptr_eq(&layout.index, &hidden_requests.index));
     assert!(hidden_requests.required().next().is_none());
-    assert_eq!(hidden_requests.index.mounted().count(), 4);
+    assert!(hidden_requests.index.entries.is_empty());
     assert_eq!(
         visible.required().count(),
         3,
@@ -140,13 +148,12 @@ fn shared_source_uses_visible_origin_and_fixed_size_requirement() {
         layout.intrinsic_sources().collect::<Vec<_>>(),
         ["shared.png"]
     );
-    let request =
-        view.viewport_image_requests(vec![nodes[1]], Vec::new(), EffectShaderFormat::Wgsl);
+    let request = view.viewport_image_requests(vec![nodes[1]], EffectShaderFormat::Wgsl);
     assert_eq!(
         request.required().collect::<Vec<_>>(),
         [("shared.png", Some("shared.png:1"))]
     );
-    assert_eq!(request.index.mounted().count(), 1);
+    assert_eq!(request.index.entries.len(), 1);
     let node = stage.node(nodes[1]).unwrap();
     let mut kind = node.kind.clone();
     if let NodeKind::Image { source_rect, .. } = &mut kind {

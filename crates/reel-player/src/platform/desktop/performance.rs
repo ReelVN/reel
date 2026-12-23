@@ -9,7 +9,7 @@ use crate::{
             desktop::{Plan, Trace},
         },
     },
-    player::{PlayerOptions, session::PlayerSession},
+    player::PlayerOptions,
 };
 use std::{path::Path, time::Instant};
 
@@ -67,10 +67,7 @@ impl Capture {
         if let Some(settings) = &state.player.game {
             self.title.clone_from(&settings.title);
         }
-        let story = match state.player.session.as_ref() {
-            Some(PlayerSession::Aside { story, .. }) => Some(story.as_ref()),
-            _ => None,
-        };
+        let story = state.player.session.story();
         let usage = state.player.backend.renderer().usage();
         self.recording
             .record(started, story, usage.total(), &self.title);

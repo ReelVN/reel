@@ -3,7 +3,10 @@ use super::*;
 use reel_engine::{
     aside::VmLimits,
     audio::{AudioGroup, AudioPlayback, AudioQueueItem, AudioRequest},
-    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult},
+    media::{
+        MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult,
+        MediaRetirement,
+    },
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -22,6 +25,7 @@ enum Operation {
     OutputResume,
     Sound,
     Close,
+    Released,
 }
 #[derive(Debug)]
 struct Event {
@@ -45,6 +49,7 @@ struct Trace {
 struct Media {
     trace: Rc<RefCell<Trace>>,
     index: usize,
+    cleanup_turns: u8,
 }
 impl Media {
     fn new(trace: &Rc<RefCell<Trace>>, role: Role) -> Self {
@@ -60,6 +65,7 @@ impl Media {
         Self {
             trace: trace.clone(),
             index,
+            cleanup_turns: 0,
         }
     }
     fn record(&self, operation: Operation) {
@@ -156,8 +162,15 @@ impl MediaBackend for Media {
     fn group_volume(&mut self, _: Option<AudioGroup>, _: f64, _: Duration) -> Result<(), String> {
         Ok(())
     }
-    fn cancel(&mut self, id: MediaId) {
-        self.command(id, MediaCommand::Stop).unwrap();
+    fn retire(&mut self, _: MediaId, reason: MediaRetirement) -> Option<MediaCompletion> {
+        let playback = self.trace.borrow_mut().adapters[self.index]
+            .playback
+            .take()?;
+        self.update_output();
+        Some(MediaCompletion::new(
+            reason.into(),
+            playback.request.start_position,
+        ))
     }
     fn maintain(&mut self, _: Duration) {}
     fn take_result(&mut self, _: MediaId) -> Option<MediaCompletion> {
@@ -178,10 +191,15 @@ impl MediaBackend for Media {
     }
     fn close(&mut self) {
         self.trace.borrow_mut().adapters[self.index].audible = false;
+        self.cleanup_turns = 2;
         self.record(Operation::Close);
     }
-    fn cleanup_pending(&self) -> bool {
-        false
+    fn poll_cleanup(&mut self) -> Result<bool, String> {
+        self.cleanup_turns -= 1;
+        if self.cleanup_turns == 0 {
+            self.record(Operation::Released);
+        }
+        Ok(self.cleanup_turns == 0)
     }
 }
 
@@ -241,7 +259,7 @@ fn saving_and_cancelling_capture_leave_live_media_transport_running() {
             },
             WakeSignal::new(|| {}),
         );
-        let mut story = StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 8 << 20));
+        let mut story = StoryRuntime::new(driver, Some(service));
         let mut captured = false;
         for _ in 0..10_000 {
             story.tick(SliceBudget::default(), || 0).unwrap();
@@ -294,16 +312,13 @@ fn with_media(
     trace: &Rc<RefCell<Trace>>,
     role: Role,
 ) -> StoryRuntime {
-    let mut story = runtime(code, version, storage);
-    story
-        .driver_mut()
-        .unwrap()
-        .adapter_mut()
-        .set_media(Box::new(Media::new(trace, role)))
-        .unwrap();
     let trace = trace.clone();
-    story.set_media_factory(move || Box::new(Media::new(&trace, Role::Candidate)));
-    story
+    let next_role = std::cell::Cell::new(role);
+    runtime(code, version, storage)
+        .with_media_for_all_sessions(move || {
+            Box::new(Media::new(&trace, next_role.replace(Role::Candidate)))
+        })
+        .unwrap()
 }
 
 #[test]
@@ -326,7 +341,7 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
     has_text(&old, "saved");
     close(&mut old);
 
-    for fail in [false, true] {
+    for (fail, suspend_during_read) in [(false, false), (false, true), (true, false)] {
         let trace = Rc::new(RefCell::new(Trace::default()));
         let mut current = with_media(
             &media_source(true, fail),
@@ -345,6 +360,12 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
         while current.needs_tick() {
             assert!(Instant::now() < deadline, "media checkpoint did not settle");
             current.tick(SliceBudget::default(), || 0).unwrap();
+            if suspend_during_read
+                && !current.clock.suspended()
+                && matches!(current.pending_save(), Some(saves::PendingSave::Storage))
+            {
+                current.suspend(0).unwrap();
+            }
             let released = trace
                 .borrow()
                 .events
@@ -353,8 +374,17 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
             assert_eq!(
                 released,
                 current.driver().ui().session().identity() != identity
+                    && !current.clock.suspended()
             );
             std::thread::yield_now();
+        }
+        if suspend_during_read {
+            assert!(current.clock.suspended());
+            assert_ne!(current.driver().ui().session().identity(), identity);
+            assert!(!trace.borrow().adapters[1].audible);
+            let saved_time = current.clock.sampled_ns();
+            current.resume(1_000_000_000);
+            assert_eq!(current.clock.at(1_000_000_000), saved_time);
         }
         {
             let trace = trace.borrow();
@@ -369,7 +399,7 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
                 candidate
                     .iter()
                     .take_while(|e| e.operation != Operation::OutputResume)
-                    .all(|e| e.gated && e.live_audible)
+                    .all(|e| e.gated && e.live_audible != suspend_during_read)
             );
             assert_eq!(
                 trace.adapters[1].playback.as_ref().unwrap().request.source,
@@ -378,6 +408,7 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
             if fail {
                 assert!(trace.adapters[0].audible);
                 assert!(!trace.adapters[1].audible);
+                assert_eq!(candidate.last().unwrap().operation, Operation::Released);
                 assert!(
                     !candidate
                         .iter()
@@ -404,7 +435,28 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
                 assert_eq!(dialogue(&current).0, OLD_LINE);
             }
         }
+        if fail {
+            // A second candidate can start after retirement. Close while its
+            // cursor still owns the staged VM and must also drain its media.
+            assert!(screen.present(&mut current));
+            screen.click(&mut current, 140.);
+            while !matches!(
+                current.pending_save(),
+                Some(saves::PendingSave::Restoring(_))
+            ) {
+                assert!(current.needs_tick() && Instant::now() < deadline);
+                current.tick(SliceBudget::default(), || 0).unwrap();
+                std::thread::yield_now();
+            }
+        }
         close(&mut current);
+        let trace = trace.borrow();
+        let releases = trace
+            .events
+            .iter()
+            .filter(|e| e.role == Role::Candidate && e.operation == Operation::Released)
+            .count();
+        assert_eq!(releases, if fail { 2 } else { 1 });
     }
     storage.delete("slot").unwrap();
     assert!(folder.path().read_dir().unwrap().next().is_none());

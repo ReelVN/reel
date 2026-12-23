@@ -17,6 +17,7 @@ use reel_ui::{
     core::*,
     dpi::PhysicalSize,
     frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
+    resources::ResourceLease,
 };
 use std::sync::{Arc, OnceLock};
 type Error = Box<dyn std::error::Error>;
@@ -33,33 +34,29 @@ pub(crate) fn diagnostic_trace() -> bool {
 
 /// Shared player configuration. Display size and author canvas remain independent.
 pub struct PlayerOptions {
-    pub assets: crate::assets::AssetOptions,
-    /// Some selects archive resolution; None retains ordinary directory assets.
-    pub asset_packages: Option<Vec<std::path::PathBuf>>,
-    /// Explicit loose overrides for an archive-backed work.
-    pub asset_overlay: Option<std::path::PathBuf>,
-    /// Resource directory overlay, defaulting to the host OS name.
-    /// This selects assets independently of the player platform.
-    pub resource_target: String,
-    /// Prepared logical-to-physical resources supplied by authoring tools.
-    /// Unmapped resources use the loose directory for source preview, or archives
-    /// when an archive selection is supplied.
-    pub resource_files: Option<std::collections::BTreeMap<String, std::path::PathBuf>>,
     /// Canonical language tags resolved through the same asset service as images and media.
     pub catalogs: crate::localization::CatalogIndex,
+    /// Native audio and video limits and decoder selection.
     pub media: crate::media::MediaOptions,
+    /// Initial title before the game supplies its own settings.
     pub title: String,
     /// Application identity used to associate a Linux window with its desktop entry.
     pub desktop_id: Option<String>,
+    /// Language requested when opening the story.
     pub locale: String,
+    /// Initial logical window dimensions, independent of the author canvas.
     pub logical_size: Option<[u32; 2]>,
+    /// Initial width and height in story coordinates.
     pub canvas_size: Option<[u32; 2]>,
     /// Host-selected user data, independent of read-only game assets.
     pub save_directory: Option<std::path::PathBuf>,
+    /// Byte allowance for the native save service.
     pub save_bytes: u64,
     /// CPU frame preparation and metadata admission limit, charged by actual
     /// capacity. The desktop default is 64 MiB; smaller hosts select their quota.
     pub frame_bytes: u64,
+    /// Temporary storage for capture pixels and encoding, independent of asset input.
+    pub capture_bytes: u64,
     /// Maximum capture readback bytes copied per poll; a complete row can exceed it.
     /// The default is 256 KiB.
     pub capture_readback_bytes_per_poll: u64,
@@ -67,11 +64,6 @@ pub struct PlayerOptions {
 impl Default for PlayerOptions {
     fn default() -> Self {
         Self {
-            assets: Default::default(),
-            asset_packages: None,
-            asset_overlay: None,
-            resource_target: std::env::consts::OS.into(),
-            resource_files: None,
             catalogs: Default::default(),
             media: Default::default(),
             title: "Reel".into(),
@@ -82,36 +74,49 @@ impl Default for PlayerOptions {
             save_directory: None,
             save_bytes: 256 << 20,
             frame_bytes: 64 << 20,
+            capture_bytes: 64 << 20,
             capture_readback_bytes_per_poll: 256 << 10,
         }
     }
 }
 
-impl PlayerOptions {
-    /// Open one shared asset service for rendering, localization and media.
-    /// Prepared files take precedence over the directory or archives.
-    /// Transfers prepared file mappings to the service without duplicating them.
-    pub fn open_assets(&mut self) -> Result<crate::assets::Assets, reel_core::io::IoError> {
-        use crate::assets::Assets;
-        if let Some(files) = self.resource_files.take() {
-            if let Some(packages) = &self.asset_packages {
-                Assets::selected(self.assets.clone(), files, Some(packages.clone()))
-            } else {
-                Assets::directory_with_prepared(
-                    self.assets.clone(),
-                    self.resource_target.clone(),
-                    files,
-                )
-            }
-        } else if let Some(packages) = &self.asset_packages {
-            Assets::packaged_for_target(
-                self.assets.clone(),
-                packages.clone(),
-                self.asset_overlay.clone(),
-                self.resource_target.clone(),
-            )
-        } else {
-            Assets::directory_for_target(self.assets.clone(), self.resource_target.clone())
+/// Only the viewport owns the outer widget. Input and projection target the
+/// content widget below the story canvas, or the root itself for a bare widget.
+pub(crate) struct InitialView {
+    session: PlayerSession,
+    widget: NewWidget<dyn Widget>,
+    root_id: WidgetId,
+    resources: Vec<ResourceLease>,
+    font: Option<ResourceLease>,
+}
+
+#[cfg(feature = "diagnostics")]
+impl InitialView {
+    pub(crate) fn preview(
+        host: crate::session::SessionHostDiagnostic,
+        font: ResourceLease,
+    ) -> Self {
+        let widget = host.ui.widget().prepare().erased();
+        Self {
+            session: PlayerSession::Preview(Box::new(host)),
+            root_id: widget.id(),
+            widget,
+            resources: Vec::new(),
+            font: Some(font),
+        }
+    }
+
+    pub(crate) fn renderer(
+        widget: NewWidget<dyn Widget>,
+        image: ResourceLease,
+        font: Option<ResourceLease>,
+    ) -> Self {
+        Self {
+            session: PlayerSession::Renderer,
+            root_id: widget.id(),
+            widget,
+            resources: vec![image],
+            font,
         }
     }
 }
@@ -121,22 +126,21 @@ impl PlayerOptions {
 /// session, accepted view, resource readiness and logical time suspension.
 pub struct Player<B: RenderBackend + CaptureBackend> {
     pub(crate) backend: B,
-    pub(crate) presentation: Presentation,
+    pub(crate) presentation: Presentation<Option<RecordedProjection>>,
     pub(crate) size: PhysicalSize<u32>,
     pub(crate) pool: BudgetPool,
     pub(crate) resources: Vec<reel_ui::resources::ResourceLease>,
     pub(crate) fonts: std::collections::BTreeMap<String, usize>,
     pub(crate) active_fonts: Vec<String>,
     pub(crate) font_requests: std::collections::BTreeMap<String, crate::assets::LoadId>,
-    pub(crate) canvas_id: Option<WidgetId>,
+    viewport_id: WidgetId,
     pub(crate) game: Option<Arc<reel_engine::aside::GameSettings>>,
     pub(crate) fit_initial_canvas: bool,
     pub(crate) epoch: u64,
     pub(crate) pointer: reel_ui::dpi::PhysicalPosition<f64>,
     pub(crate) pointer_buttons: PointerButtons,
     pub(crate) root_id: WidgetId,
-    pub(crate) session: Option<PlayerSession>,
-    pub(crate) recorded_projection: Option<RecordedProjection>,
+    pub(crate) session: PlayerSession,
     pub(crate) closing: bool,
     pub(crate) first_frame_pending: bool,
     pub(crate) ui_animation: ui_animation::UiAnimation,
@@ -153,22 +157,40 @@ impl<B> Player<B>
 where
     B: RenderBackend + CaptureBackend<Error = <B as RenderBackend>::Error>,
 {
-    /// Mount an already loaded story. The driver carries its asset and media
-    /// services; the renderer must belong to the supplied host's output surface.
+    /// Mount a story with its configured storage, media and asset services.
+    /// The renderer must belong to the supplied host's output surface.
     pub fn new(
-        driver: crate::aside_session::AsideSessionUi,
+        mut story: crate::story_runtime::StoryRuntime,
         backend: B,
         host: &mut impl Host,
         options: &PlayerOptions,
     ) -> Result<Self, Error> {
-        Self::mount(PlayerSession::aside(driver), backend, host, options)
+        Self::mount(backend, host, options, |_| {
+            story.set_frame_capture_enabled(true);
+            story.set_window_control_enabled(true);
+            let widget = story.driver().widget().prepare().erased();
+            let root_id = widget.id();
+            let canvas = if let Some(size) = options.canvas_size {
+                reel_ui::widgets::Canvas::new(widget, size)
+            } else {
+                reel_ui::widgets::Canvas::viewport(widget)
+            }
+            .prepare();
+            Ok(InitialView {
+                session: PlayerSession::aside(story),
+                root_id,
+                widget: canvas.erased(),
+                resources: Vec::new(),
+                font: None,
+            })
+        })
     }
 
     pub(crate) fn mount(
-        mut session: PlayerSession,
         mut backend: B,
         host: &mut impl Host,
         options: &PlayerOptions,
+        prepare: impl FnOnce(&BudgetPool) -> Result<InitialView, Error>,
     ) -> Result<Self, Error> {
         use reel_ui::app::{RenderRoot, RenderRootOptions, WindowSizePolicy};
         let metrics = host.display_metrics();
@@ -181,22 +203,37 @@ where
             alpha_mode: reel_render::AlphaMode::Opaque,
         };
         backend.configure(info)?;
-        if let Some(story) = session.story_mut() {
-            story.set_frame_capture_enabled(true);
-            story.set_window_control_enabled(true);
+        let pool = BudgetPool::new(
+            BudgetCategory::CpuOutput,
+            QueueLimits {
+                max_requests: u32::MAX,
+                max_bytes: options.frame_bytes,
+            },
+        );
+        let InitialView {
+            mut session,
+            widget,
+            root_id,
+            mut resources,
+            font,
+        } = prepare(&pool)?;
+        let first_frame_pending = session.story().is_some();
+        if let Some(ui) = session.ui_mut()? {
+            ui.set_resource_waker(host.wake_callback());
         }
-        session.ui_mut()?.set_resource_waker(host.wake_callback());
-        let widget = session.ui().widget().prepare().erased();
-        let root_id = widget.id();
-        let canvas = if let Some(size) = options.canvas_size {
-            reel_ui::widgets::Canvas::new(widget, size)
+        let viewport_id = widget.id();
+        let default_font = if let Some(lease) = font {
+            let reel_ui::resources::ResourceView::Font(font) = lease.view() else {
+                return Err("initial font lease does not describe a font".into());
+            };
+            let font = font.clone();
+            resources.push(lease);
+            Some(font)
         } else {
-            reel_ui::widgets::Canvas::viewport(widget)
-        }
-        .prepare();
-        let canvas_id = canvas.id();
+            None
+        };
         let root = RenderRoot::new(
-            canvas,
+            widget,
             host.ui_signal_handler(),
             RenderRootOptions {
                 default_properties: Arc::new(DefaultProperties::new()),
@@ -204,7 +241,7 @@ where
                 size_policy: WindowSizePolicy::User,
                 size: PhysicalSize::new(width, height),
                 scale_factor: metrics.scale_factor,
-                default_font: None,
+                default_font,
             },
         );
         let bridge = PresentationBridge::new(
@@ -223,35 +260,28 @@ where
             backend,
             presentation: Presentation::new(bridge, info),
             size: PhysicalSize::new(width, height),
-            pool: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: options.frame_bytes,
-                },
-            ),
-            resources: Vec::new(),
+            pool,
+            resources,
             fonts: Default::default(),
             active_fonts: Vec::new(),
             font_requests: Default::default(),
-            canvas_id: Some(canvas_id),
+            viewport_id,
             game: None,
             fit_initial_canvas: options.logical_size.is_none() && options.canvas_size.is_none(),
             epoch: 1,
             pointer: Default::default(),
             pointer_buttons: Default::default(),
             root_id,
-            session: Some(session),
-            recorded_projection: None,
+            session,
             closing: false,
-            first_frame_pending: true,
+            first_frame_pending,
             ui_animation: Default::default(),
             completions: Vec::new(),
             #[cfg(all(feature = "performance", feature = "window"))]
             desktop_trace: None,
             pixel_recovery: pixel_recovery::PixelRecovery::default(),
             captures: crate::capture::CaptureService::new(
-                options.assets.input_bytes,
+                options.capture_bytes,
                 options.capture_readback_bytes_per_poll,
                 reel_core::wake::WakeSignal::new(move || notify()),
             ),
@@ -268,10 +298,9 @@ where
         &mut self.backend
     }
 
-    /// Access the active story to install save storage and a media factory used
-    /// by session replacement and snapshot restoration.
+    /// Access the mounted story while the player still owns its session.
     pub fn story_mut(&mut self) -> Option<&mut crate::story_runtime::StoryRuntime> {
-        self.session.as_mut()?.story_mut()
+        self.session.story_mut()
     }
 
     /// Whether rendering or a frozen exposure repaint is currently eligible.
@@ -283,22 +312,9 @@ where
         if self.presentation.is_preparing() {
             return true;
         }
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.ui().images_block_presentation())
-        {
-            return false;
-        }
-        if !self.is_diagnostic() && self.active_fonts.is_empty() {
-            return false;
-        }
-        !self.first_frame_pending
-            || (!self.settings_pending()
-                && self
-                    .session
-                    .as_ref()
-                    .is_some_and(PlayerSession::initial_frame_ready))
+        self.session.inputs_ready(!self.active_fonts.is_empty())
+            && (!self.first_frame_pending
+                || (!self.settings_pending() && self.session.initial_frame_ready()))
     }
 
     /// Apply the geometry carried by a display event. Suspended displays retain
@@ -337,10 +353,7 @@ where
         self.presentation.cancel_preparation(&mut self.backend);
         self.presentation.suspend();
         self.backend.suspend();
-        if let Some(session) = &mut self.session {
-            session.ui_mut()?.clear_presented();
-            session.suspend(host.monotonic_now().0)?;
-        }
+        self.session.suspend(host.monotonic_now().0)?;
         self.publish_pointer_info()
     }
     /// Configure a restored native surface before resuming session time.
@@ -352,9 +365,7 @@ where
         if complete {
             self.complete_window_change(Ok(self.window_state.clone()))?;
         }
-        if let Some(session) = &mut self.session {
-            session.resume(host.monotonic_now().0);
-        }
+        self.session.resume(host.monotonic_now().0);
         host.request_redraw();
         Ok(())
     }
@@ -371,21 +382,15 @@ where
             ..self.presentation.surface_info()
         });
         // Invalidates candidates even if fresh negotiation subsequently fails.
-        if let Some(session) = &mut self.session {
-            session.ui_mut()?.clear_presented();
-            session.sync(&mut self.presentation.bridge, self.root_id)?;
-        }
-        self.publish_pointer_info()?;
-        Ok(())
+        self.session.clear_presented()?;
+        self.session
+            .sync(&mut self.presentation.bridge, self.root_id)?;
+        self.publish_pointer_info()
     }
 
     /// Mark model changes for preparation at the next rendering opportunity.
     pub fn invalidate(&mut self) {
         self.presentation.invalidate();
-    }
-
-    pub(crate) fn is_diagnostic(&self) -> bool {
-        !matches!(self.session, Some(PlayerSession::Aside { .. }))
     }
 
     /// Next story or capture wake in the host's monotonic time domain.
@@ -398,25 +403,23 @@ where
         now: MonoTime,
     ) -> Option<(MonoTime, crate::story_runtime::WakeSource)> {
         use crate::story_runtime::WakeSource;
-        if !self.closing && self.captures.busy() {
-            return Some((
-                MonoTime(now.0.saturating_add(8_000_000)),
-                WakeSource::Capture,
-            ));
-        }
-        let story = self
-            .session
-            .as_ref()
-            .and_then(|session| session.wake_deadline(now, self.frame_production()));
+        let story = self.session.wake_deadline(now, self.frame_production());
         if self.closing {
             return story;
         }
+        let capture = self.captures.needs_device_poll().then(|| {
+            (
+                MonoTime(now.0.saturating_add(8_000_000)),
+                WakeSource::Capture,
+            )
+        });
         let animation = self
             .ui_animation_deadline(now)
             .map(|deadline| (deadline, WakeSource::UiAnimation));
         story
             .into_iter()
             .chain(animation)
+            .chain(capture)
             .min_by_key(|(deadline, _)| *deadline)
     }
 
@@ -437,37 +440,46 @@ where
     /// Advance ready work within one scheduling slice and apply game settings.
     pub fn tick(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Tick);
+        let Some(ui) = self.session.ui() else {
+            return self.tick_for_frame(host);
+        };
+        ui.assets().run_turn(|| self.tick_for_frame(host))
+    }
+
+    fn tick_for_frame(&mut self, host: &mut impl Host) -> Result<(), Error> {
         self.publish_pointer_info()?;
         self.maintain_window_requests(host)?;
         self.maintain_captures()?;
         self.maintain_pixel_recovery()?;
         let production = self.frame_production();
         self.request_ui_frame(host);
-        let Some(session) = &mut self.session else {
+        let Some(ui) = self.session.ui() else {
             return Ok(());
         };
-        if !session.needs_tick() && !session.ui().images_need_poll() {
+        let advance_story = self.session.needs_tick();
+        if !advance_story && !ui.images_need_poll() && !self.settings_pending() {
             return Ok(());
         }
-        let now = || host.monotonic_now().0;
-        let budget = reel_engine::aside::SliceBudget {
-            deadline_ns: Some(now().saturating_add(2_000_000)),
-            ..Default::default()
-        };
-        let before = session.ui().projection_stamp();
-        let identity = session.ui().session().identity();
-        let frame_was_ready = session.frame_ready();
-        {
+        let before = ui.projection_stamp();
+        let identity = ui.session().identity();
+        let frame_was_ready = self.session.frame_ready();
+        if advance_story {
+            let now = || host.monotonic_now().0;
+            let budget = reel_engine::aside::SliceBudget {
+                deadline_ns: Some(now().saturating_add(2_000_000)),
+                ..Default::default()
+            };
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Session);
-            session.tick(budget, production, now)?;
+            self.session.tick(budget, production, now)?;
         }
-        if identity != session.ui().session().identity() {
+        if let Some(ui) = self.session.ui()
+            && identity != ui.session().identity()
+        {
             self.ui_animation.reset();
-            self.pixel_recovery.cancel(&session.ui().assets());
+            self.pixel_recovery.cancel(&ui.assets());
             self.presentation.cancel_preparation(&mut self.backend);
-            self.recorded_projection = None;
         }
-        if !self.closing && session.exit_requested() {
+        if !self.closing && self.session.exit_requested() {
             return self.close();
         }
         self.maintain_captures()?;
@@ -478,16 +490,15 @@ where
         };
         self.maintain_window_requests(host)?;
         if !self.closing {
-            let session = self.session.as_mut().unwrap();
-            session.check_fonts()?;
+            self.session.check_fonts()?;
             if self.settings_pending() {
                 return Ok(());
             }
-            let session = self.session.as_mut().unwrap();
-            session.sync(&mut self.presentation.bridge, self.root_id)?;
+            self.session
+                .sync_for_frame(&mut self.presentation.bridge, self.root_id)?;
             if settings_changed
-                || before != session.ui().projection_stamp()
-                || (!frame_was_ready && session.frame_ready())
+                || Some(before) != self.session.projection_stamp()
+                || (!frame_was_ready && self.session.frame_ready())
             {
                 self.invalidate();
             }
@@ -496,18 +507,13 @@ where
     }
 
     fn maintain_captures(&mut self) -> Result<(), Error> {
-        if let Some(PlayerSession::Aside { story, .. }) = &mut self.session
-            && let Some(driver) = story.driver_mut()
-        {
-            let changed = self.captures.drive(
+        self.session.update_input(|driver| {
+            self.captures.drive(
                 &mut self.backend,
                 driver,
                 self.presentation.accepted_frame.as_ref(),
-            )?;
-            if changed {
-                story.wake_input();
-            }
-        }
+            )
+        })?;
         if let Some((id, key, demand)) = self.captures.take_pixel_demand() {
             self.request_pixels(Some(id), key, demand)?;
         }
@@ -515,8 +521,8 @@ where
     }
 
     fn reset_pixel_recovery(&mut self) {
-        if let Some(session) = &self.session {
-            self.pixel_recovery.cancel(&session.ui().assets());
+        if let Some(ui) = self.session.ui() {
+            self.pixel_recovery.cancel(&ui.assets());
         }
         if let Some((id, key)) = self.captures.waiting_pixels() {
             self.captures.pixels_ready(id, &key);
@@ -529,9 +535,10 @@ where
         key: reel_ui::bridge::CandidateKey,
         demand: reel_render::PixelDemand,
     ) -> Result<(), Error> {
-        if self.session.is_none() {
-            return Err("pixel restore requires an active session".into());
-        }
+        let ui = self
+            .session
+            .ui()
+            .ok_or("pixel restore requires an active session")?;
         if let Err(error) = self.pixel_recovery.request(
             capture_id,
             key.clone(),
@@ -539,7 +546,7 @@ where
             demand,
             &self.pool,
         ) {
-            let assets = self.session.as_ref().unwrap().ui().assets();
+            let assets = ui.assets();
             if let Some(id) = capture_id {
                 self.pixel_recovery.cancel_capture(&assets);
                 self.captures.pixels_failed(id, &key, error);
@@ -557,10 +564,10 @@ where
         if !self.pixel_recovery.active() {
             return Ok(());
         }
-        let Some(session) = self.session.as_ref() else {
+        let Some(ui) = self.session.ui() else {
             return Ok(());
         };
-        let assets = session.ui().assets();
+        let assets = ui.assets();
         let frame = self.presentation.preparing_key();
         let capture = self.captures.waiting_pixels();
         let ready = match self.pixel_recovery.poll(
@@ -571,9 +578,7 @@ where
         ) {
             Ok(ready) => ready,
             Err(failure) => {
-                let error = session
-                    .ui()
-                    .image_restore_diagnostic(&failure.source, &failure.error);
+                let error = ui.image_restore_diagnostic(&failure.source, &failure.error);
                 if let Some((id, key)) = failure.capture {
                     self.captures.pixels_failed(id, &key, error.clone());
                 }
@@ -596,36 +601,38 @@ where
         Ok(())
     }
 
-    pub(crate) fn settings_pending(&self) -> bool {
-        self.session
+    fn pending_settings(
+        &self,
+    ) -> Option<(
+        &Arc<reel_engine::aside::GameSettings>,
+        &crate::session::SessionUi,
+    )> {
+        let driver = self.session.story()?.driver();
+        let settings = driver.adapter().game_settings();
+        if self
+            .game
             .as_ref()
-            .and_then(PlayerSession::game_settings)
-            .is_some_and(|settings| {
-                self.game
-                    .as_ref()
-                    .is_none_or(|applied| !Arc::ptr_eq(applied, settings))
-            })
+            .is_some_and(|applied| Arc::ptr_eq(applied, settings))
+        {
+            return None;
+        }
+        Some((settings, driver.ui()))
+    }
+
+    pub(crate) fn settings_pending(&self) -> bool {
+        self.pending_settings().is_some()
     }
 
     pub(crate) fn apply_game_settings(&mut self, host: &mut impl Host) -> Result<bool, Error> {
-        let Some(settings) = self
-            .session
-            .as_ref()
-            .and_then(PlayerSession::game_settings)
-            .filter(|settings| {
-                self.game
-                    .as_ref()
-                    .is_none_or(|old| !Arc::ptr_eq(old, settings))
-            })
-            .cloned()
-        else {
+        let Some((settings, ui)) = self.pending_settings() else {
             return Ok(false);
         };
+        let settings = settings.clone();
+        let assets = ui.assets();
         let layout_changed = self.game.as_ref().is_none_or(|old| {
             old.fonts != settings.fonts || old.canvas_size != settings.canvas_size
         });
         let paths = &settings.fonts;
-        let assets = self.session.as_ref().unwrap().ui().assets();
         self.font_requests.retain(|path, id| {
             if paths.contains(path) {
                 true
@@ -635,31 +642,44 @@ where
             }
         });
         if *paths != self.active_fonts {
+            let source = settings.source.as_deref().unwrap_or("game.configure");
+            let mut ready = true;
             for path in paths {
-                if !self.fonts.contains_key(path) && !self.font_requests.contains_key(path) {
-                    let id = assets.request(path.clone(), crate::assets::AssetKind::Font);
-                    self.font_requests.insert(path.clone(), id);
+                if self.fonts.contains_key(path) {
+                    continue;
                 }
-            }
-            if !self.font_requests.is_empty() {
-                assets.maintain();
-                let source = settings.source.as_deref().unwrap_or("game.configure");
-                for path in paths {
-                    let Some(&request) = self.font_requests.get(path) else {
-                        continue;
-                    };
-                    let lease = assets
-                        .take_ready(request)
-                        .map_err(|e| format!("{source}: font {path}: {e}"))?;
-                    if let Some(lease) = lease {
+                let result = if let Some(&request) = self.font_requests.get(path) {
+                    let result = assets.take_ready(request);
+                    if !matches!(result, Ok(None)) {
                         self.font_requests.remove(path);
+                    }
+                    result
+                } else {
+                    match assets.request(path.clone(), crate::assets::AssetKind::Font) {
+                        Ok(id) => {
+                            self.font_requests.insert(path.clone(), id);
+                            Ok(None)
+                        }
+                        Err(error) if error.code == reel_core::result::RejectCode::Busy => Ok(None),
+                        Err(error) => Err(error.message),
+                    }
+                };
+                match result {
+                    Ok(Some(lease)) => {
                         self.fonts.insert(path.clone(), self.resources.len());
                         self.resources.push(lease);
                     }
+                    Ok(None) => ready = false,
+                    Err(error) => {
+                        for (_, request) in std::mem::take(&mut self.font_requests) {
+                            assets.cancel(request);
+                        }
+                        return Err(format!("{source}: font {path}: {error}").into());
+                    }
                 }
-                if !self.font_requests.is_empty() {
-                    return Ok(false);
-                }
+            }
+            if !ready {
+                return Ok(false);
             }
             let data = paths
                 .iter()
@@ -684,7 +704,7 @@ where
         if layout_changed {
             self.pixel_recovery.cancel_frame(&assets);
             self.presentation.cancel_preparation(&mut self.backend);
-            self.session.as_mut().unwrap().ui_mut()?.clear_presented();
+            self.session.clear_presented()?;
         }
         host.set_title(&settings.title);
         if self.fit_initial_canvas
@@ -703,11 +723,13 @@ where
             }
         }
 
-        if layout_changed && let Some(id) = self.canvas_id {
-            self.presentation.bridge.edit_widget(id, |mut widget| {
-                let mut canvas = widget.downcast::<reel_ui::widgets::Canvas>();
-                reel_ui::widgets::Canvas::set_size(&mut canvas, settings.canvas_size);
-            });
+        if layout_changed {
+            self.presentation
+                .bridge
+                .edit_widget(self.viewport_id, |mut widget| {
+                    let mut canvas = widget.downcast::<reel_ui::widgets::Canvas>();
+                    reel_ui::widgets::Canvas::set_size(&mut canvas, settings.canvas_size);
+                });
         }
         self.game = Some(settings);
         Ok(true)
@@ -717,29 +739,23 @@ where
     pub fn close(&mut self) -> Result<(), Error> {
         self.closing = true;
         self.presentation.cancel_preparation(&mut self.backend);
+        self.captures.cancel(&mut self.backend);
         self.presentation.suspend();
-        if let Some(session) = &mut self.session {
-            self.pixel_recovery.cancel(&session.ui().assets());
-            session.ui_mut()?.close_resources();
-            session.close()?;
+        if let Some(ui) = self.session.ui_mut()? {
+            self.pixel_recovery.cancel(&ui.assets());
+            ui.close_resources();
         }
-        Ok(())
+        self.session.close()
     }
 
     /// Whether cancellation and background retirement have completed.
     pub fn close_complete(&self) -> bool {
-        self.closing
-            && self
-                .session
-                .as_ref()
-                .is_none_or(PlayerSession::close_complete)
+        self.closing && self.session.close_complete()
     }
 
     /// Whether author code requested termination of the current player.
     pub fn exit_requested(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(PlayerSession::exit_requested)
+        self.session.exit_requested()
     }
 
     /// Release completed submissions and wake deferred frame preparation.
@@ -771,55 +787,51 @@ where
             pool,
             resources,
             session,
-            recorded_projection,
             root_id,
             ..
         } = self;
         let result = presentation.render(backend, host, |bridge, id, info| {
-            build_frame(
-                bridge,
-                *root_id,
-                id,
-                info,
-                pool,
-                resources,
-                session.as_ref(),
-                recorded_projection,
-            )
-        });
-        let result = result?;
+            build_frame(bridge, *root_id, id, info, pool, resources, session)
+        })?;
         if let Some((key, demand)) = result.pixels {
             self.request_pixels(None, key, demand)?;
+            // Render can ask for a restore after the last tick has finished.
+            if let Some(ui) = self.session.ui() {
+                ui.assets().submit_pending();
+            }
         }
-        if result.accepted
-            && !self.settings_pending()
-            && let (Some(session), Some(stamp)) = (&mut self.session, &self.recorded_projection)
-        {
-            session.presented(
-                &self.presentation.bridge,
-                stamp,
-                self.presentation.accepted_frame.as_ref().unwrap(),
-                host.monotonic_now().0,
-            )?;
-        }
-        if result.accepted {
+        // A bare widget can present without a session projection.
+        if let Some(projection) = result.accepted {
+            if let Some(stamp) = projection
+                && !self.settings_pending()
+            {
+                self.session.presented(
+                    &self.presentation.bridge,
+                    &stamp,
+                    self.presentation
+                        .accepted_frame
+                        .as_ref()
+                        .expect("accepted drawing"),
+                    host.monotonic_now().0,
+                )?;
+            }
             self.publish_pointer_info()?;
-        }
-        if result.accepted && self.first_frame_pending {
-            self.first_frame_pending = false;
-            host.set_visible(true);
-        }
-        if result.accepted && diagnostic_trace() {
-            let key = self
-                .presentation
-                .bridge
-                .accepted_key()
-                .expect("accepted frame");
-            eprintln!(
-                "present frame={} epoch={}",
-                key.frame_id().0,
-                key.surface_epoch().0
-            );
+            if self.first_frame_pending {
+                self.first_frame_pending = false;
+                host.set_visible(true);
+            }
+            if diagnostic_trace() {
+                let key = self
+                    .presentation
+                    .bridge
+                    .accepted_key()
+                    .expect("accepted frame");
+                eprintln!(
+                    "present frame={} epoch={}",
+                    key.frame_id().0,
+                    key.surface_epoch().0
+                );
+            }
         }
         if let Some(error) = result.refused {
             if self.first_frame_pending
@@ -849,7 +861,7 @@ where
     /// VM again and invalidate that projection before it can be submitted.
     pub(crate) fn prepare_redraw(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let settled_projection = self.presentation.demand.model == crate::demand::Model::Pending
-            && self.session.as_ref().is_none_or(PlayerSession::frame_ready);
+            && self.session.frame_ready();
         if !self.presentation.is_preparing() && !settled_projection {
             self.tick(host)?;
         }
@@ -883,20 +895,18 @@ where
         if self.settings_pending() && !focus_or_cancel {
             return Ok(Handled::Yes);
         }
-        let before = self.session.as_ref().map(|s| s.ui().projection_stamp());
-        let handled = if let Some(session) = &mut self.session {
-            let handled = session.handle_text(&mut self.presentation.bridge, event)?;
-            session.after_input(&mut self.presentation.bridge, self.root_id)?;
-            handled
-        } else {
-            self.presentation.bridge.handle_text_event(event)
-        };
+        let before = self.session.projection_stamp();
+        let handled = self
+            .session
+            .handle_text(&mut self.presentation.bridge, event)?;
+        self.session
+            .after_input(&mut self.presentation.bridge, self.root_id)?;
         self.invalidate_input_changes(before);
         Ok(handled)
     }
 
     fn invalidate_input_changes(&mut self, before: Option<crate::session::ProjectionStamp>) {
-        if before != self.session.as_ref().map(|s| s.ui().projection_stamp())
+        if before != self.session.projection_stamp()
             || self.presentation.bridge.root().needs_paint()
         {
             self.invalidate();
@@ -964,14 +974,12 @@ where
             return Ok(());
         }
         let released = matches!(event, PointerEvent::Up(_));
-        let before = self.session.as_ref().map(|s| s.ui().projection_stamp());
-        if let Some(session) = &mut self.session {
-            session.handle_pointer(&mut self.presentation.bridge, event)?;
-            if released {
-                session.after_input(&mut self.presentation.bridge, self.root_id)?;
-            }
-        } else {
-            self.presentation.bridge.handle_pointer_event(event)?;
+        let before = self.session.projection_stamp();
+        self.session
+            .handle_pointer(&mut self.presentation.bridge, event)?;
+        if released {
+            self.session
+                .after_input(&mut self.presentation.bridge, self.root_id)?;
         }
         self.invalidate_input_changes(before);
         Ok(())
@@ -990,18 +998,25 @@ pub enum PointerKind {
 
 impl<B: RenderBackend + CaptureBackend> Drop for Player<B> {
     fn drop(&mut self) {
-        if let Some(session) = &mut self.session {
-            self.pixel_recovery.cancel(&session.ui().assets());
-            let _ = session.close();
+        self.presentation.cancel_preparation(&mut self.backend);
+        self.captures.cancel(&mut self.backend);
+        if let Some(ui) = self.session.ui() {
+            self.pixel_recovery.cancel(&ui.assets());
         }
+        let _ = self.session.close();
         self.presentation.suspend();
         self.backend.suspend();
     }
 }
-#[allow(
-    clippy::too_many_arguments,
-    reason = "assembly borrows disjoint frame inputs without copying resource payloads"
-)]
+// A single live or retained drawing must fit this limit. Concurrent drawings
+// also share the host frame pool or the session resident pool, respectively.
+pub(crate) const DRAWING_LIMITS: BuildLimits = BuildLimits { max_bytes: 8 << 20 };
+pub(crate) const DRAWING_STEP: StepBudget = StepBudget {
+    max_commands: 64,
+    max_units: 8192,
+    max_bytes: 64 << 10,
+};
+
 pub(crate) fn build_frame(
     bridge: &mut PresentationBridge,
     root: WidgetId,
@@ -1009,28 +1024,22 @@ pub(crate) fn build_frame(
     info: SurfaceInfo,
     pool: &BudgetPool,
     resources: &[reel_ui::resources::ResourceLease],
-    session: Option<&PlayerSession>,
-    recorded_projection: &mut Option<RecordedProjection>,
-) -> Result<Option<RenderFrame>, Error> {
-    let source = {
+    session: &PlayerSession,
+) -> Result<Option<(RenderFrame, Option<RecordedProjection>)>, Error> {
+    let recording = {
         let _recording = reel_core::profile::Scope::new(reel_core::profile::Phase::Record);
-        if let Some(session) = session {
-            let Some((source, receipt)) = session.record(bridge, root, id)? else {
-                *recorded_projection = None;
-                return Ok(None);
-            };
-            *recorded_projection = Some(receipt);
-            source
-        } else {
-            *recorded_projection = None;
-            bridge
-                .record(id)
-                .map_err(|error| format!("record: {error:?}"))?
-        }
+        session.record(bridge, root, id)?
+    };
+    let Some(session::RecordedView {
+        source,
+        mut projection,
+        images,
+        transitions,
+    }) = recording
+    else {
+        return Ok(None);
     };
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Compile);
-    let images = session.map_or(&[][..], |session| session.ui().image_resources());
-    let transitions = session.map_or(&[][..], PlayerSession::transition_resources);
     let snapshot = reel_ui::resources::ResourceSnapshot::capture(
         (0..resources.len() + images.len() + transitions.len()).map(|index| {
             if index < resources.len() {
@@ -1053,20 +1062,16 @@ pub(crate) fn build_frame(
                 .map(|size| f64::from(size) / info.scale_factor),
             physical_size: info.physical_size,
         },
-        BuildLimits { max_bytes: 8 << 20 },
+        DRAWING_LIMITS,
         pool,
     )
     .map_err(|e| format!("build: {e:?}"))?;
-    if let Some(receipt) = recorded_projection {
+    if let Some(receipt) = &mut projection {
         build
             .set_transitions(std::mem::take(&mut receipt.frame_transitions))
             .map_err(|error| format!("transition frame: {error:?}"))?;
     }
-    let mut budget = StepBudget {
-        max_commands: 64,
-        max_units: 8192,
-        max_bytes: 64 << 10,
-    };
+    let mut budget = DRAWING_STEP;
     loop {
         let progress = build.step(budget).map_err(|e| format!("compile: {e:?}"))?;
         if progress.complete {
@@ -1075,5 +1080,6 @@ pub(crate) fn build_frame(
         budget.max_units = budget.max_units.max(progress.minimum_units);
         budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
-    Ok(Some(build.finish().map_err(|e| format!("finish: {e:?}"))?))
+    let frame = build.finish().map_err(|e| format!("finish: {e:?}"))?;
+    Ok(Some((frame, projection)))
 }

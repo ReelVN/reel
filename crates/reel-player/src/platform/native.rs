@@ -2,7 +2,8 @@
 use crate::{
     aside_session::AsideSessionUi,
     hal::Host,
-    player::{Player, PlayerOptions, PointerKind, session::PlayerSession},
+    player::{Player, PlayerOptions, PointerKind},
+    story_runtime::StoryRuntime,
 };
 use reel_core::wake::WakeSignal;
 use reel_engine::{
@@ -13,7 +14,7 @@ use reel_render::{
     RenderBackend,
     gpu::{DeviceGeneration, Gpu, WgpuBackend},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -24,9 +25,14 @@ pub(super) fn prepare_story(
 ) -> Result<AsideSessionUi, Error> {
     let session = Session::new(SessionId(1), Epoch(1))?;
     let assets = assets.map_err(|error| format!("cannot open story resources: {error:?}"))?;
-    let mut driver =
-        AsideSessionUi::from_compiled(session, story, &options.locale, VmLimits::default())?
-            .with_asset_context(assets, options.catalogs.clone());
+    let mut driver = AsideSessionUi::from_compiled(
+        session,
+        story,
+        &options.locale,
+        VmLimits::default(),
+        assets,
+        options.catalogs.clone(),
+    )?;
     driver
         .adapter_mut()
         .inherit_game_settings(Arc::new(GameSettings {
@@ -36,41 +42,18 @@ pub(super) fn prepare_story(
     Ok(driver)
 }
 
-pub(super) fn story_session(
+pub(super) fn story_runtime(
     driver: AsideSessionUi,
     options: &PlayerOptions,
     wake: WakeSignal,
-) -> Result<PlayerSession, Error> {
-    let root = if let Some(root) = &options.save_directory {
-        root.clone()
-    } else {
-        #[cfg(target_os = "windows")]
-        let data = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .ok_or("LOCALAPPDATA is unavailable; set PlayerOptions.save_directory")?;
-        #[cfg(target_os = "macos")]
-        let data = std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
-            .ok_or("HOME is unavailable; set PlayerOptions.save_directory")?;
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(|home| std::path::PathBuf::from(home).join(".local/share"))
-            })
-            .ok_or("user data directory is unavailable; set PlayerOptions.save_directory")?;
-        crate::saves::default_save_directory(&data, &options.assets.root)?
-    };
+) -> Result<StoryRuntime, Error> {
+    let root = options
+        .save_directory
+        .as_deref()
+        .ok_or("native save directory is missing")?;
     let save_bytes = options.save_bytes;
-    let media_wake = wake.clone();
-    let media = crate::media::desktop_media(
-        driver.ui().assets(),
-        options.media.clone(),
-        WakeSignal::new(move || media_wake.wake()),
-    );
-    let driver = driver.with_media_for_all_sessions(media)?;
-    let mut session = PlayerSession::aside(driver);
+    let media =
+        crate::media::desktop_media(driver.ui().assets(), options.media.clone(), wake.clone());
     let service = crate::saves::SaveService::new(
         Arc::new(crate::saves::DirectorySaves::new(root, save_bytes)),
         reel_core::budget::QueueLimits {
@@ -79,9 +62,30 @@ pub(super) fn story_session(
         },
         WakeSignal::new(move || wake.wake()),
     );
-    let runtime = session.story_mut().expect("Aside session");
-    runtime.set_saves(crate::saves::RuntimeSaves::new(service, save_bytes));
-    Ok(session)
+    StoryRuntime::new(driver, Some(service)).with_media_for_all_sessions(media)
+}
+
+pub(super) fn window_backend(gpu: Gpu, surface: wgpu::Surface<'static>) -> WgpuBackend {
+    let mut backend = WgpuBackend::new(gpu, surface);
+    // Configuration warms staging buffers before the first window report.
+    pace_uploads(&mut backend, None);
+    backend
+}
+
+pub(super) fn pace_uploads(backend: &mut WgpuBackend, refresh_rate_millihertz: Option<u32>) {
+    let rate = refresh_rate_millihertz
+        .filter(|&rate| rate != 0)
+        .unwrap_or(60_000);
+    let period = reel_core::clock::animation_sample_delay(Duration::ZERO, rate);
+    backend
+        .renderer_mut()
+        .set_image_upload_target(Some(period / 4));
+}
+
+pub(super) fn memory_warning(player: &mut Player<WgpuBackend>) {
+    // Release optional source leases before looking for cache-only textures.
+    player.session.release_idle();
+    player.backend.renderer_mut().release_idle();
 }
 
 pub(super) fn recover_device(
@@ -111,7 +115,7 @@ pub(super) fn recover_device(
         DeviceGeneration(generation),
         player.backend.renderer().gpu().limits(),
     ))?;
-    let mut backend = WgpuBackend::new(gpu, surface).with_vsync(player.backend.vsync_enabled());
+    let mut backend = window_backend(gpu, surface).with_vsync(player.backend.vsync_enabled());
     backend.configure(player.presentation.surface_info())?;
     // Retire the old surface and device together, including zero-sized views.
     player.backend = backend;

@@ -1,5 +1,5 @@
 use super::*;
-use reel_core::audio::AudioRate;
+use reel_core::audio::{AudioRate, ContentRate};
 
 fn rate_rig(streaming: bool) -> (MediaPlayer, Output) {
     rig_at(
@@ -13,10 +13,7 @@ fn rate_rig(streaming: bool) -> (MediaPlayer, Output) {
 }
 fn close(player: &mut MediaPlayer) {
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
     assert_eq!(player.descriptors.usage().bytes, 0);
 }
@@ -33,7 +30,7 @@ fn audio_rate_scales_real_output_duration_for_static_and_streamed_sources() {
             player.commit_audio(id);
             until(|| {
                 player.maintain(Duration::ZERO);
-                player.entries[&id].started
+                player.started(id).unwrap()
             });
             let mut blocks = 0;
             let mut active_blocks = 0;
@@ -76,7 +73,7 @@ fn audio_rate_ramp_survives_pause_restore_seek_queue_and_cancellation() {
             .command(
                 id,
                 MediaCommand::Rate {
-                    value: 2.,
+                    value: ContentRate::try_from(2.).unwrap(),
                     duration: Duration::from_secs(1),
                 },
             )
@@ -106,7 +103,10 @@ fn audio_rate_ramp_survives_pause_restore_seek_queue_and_cancellation() {
         restored.commit_audio(next);
         until(|| {
             restored.maintain(Duration::ZERO);
-            matches!(restored.entries[&next].phase, Phase::Ready(..))
+            matches!(
+                restored.entries[&next].phase,
+                Phase::Preparing(Preparation::Ready(_))
+            )
         });
         assert_eq!(
             restored.audio_snapshot(next).unwrap().request.rate,
@@ -148,7 +148,7 @@ fn audio_rate_ramp_survives_pause_restore_seek_queue_and_cancellation() {
             restored.take_result(next).unwrap().position,
             Duration::from_millis(180)
         );
-        player.cancel(id);
+        player.retire(id, MediaRetirement::Cancelled);
         assert!(player.take_result(id).is_none());
         assert!(
             player.audio_snapshot(id).is_err(),
@@ -173,7 +173,7 @@ fn audio_rate_rejects_unbounded_values_and_preserves_pending_commands() {
         .command(
             id,
             MediaCommand::Rate {
-                value: 0.5,
+                value: ContentRate::try_from(0.5).unwrap(),
                 duration: Duration::ZERO,
             },
         )
@@ -182,22 +182,12 @@ fn audio_rate_rejects_unbounded_values_and_preserves_pending_commands() {
         .command(
             id,
             MediaCommand::Rate {
-                value: 1.5,
+                value: ContentRate::try_from(1.5).unwrap(),
                 duration: Duration::from_secs(1),
             },
         )
         .unwrap();
-    assert!(
-        player
-            .command(
-                id,
-                MediaCommand::Rate {
-                    value: f64::NAN,
-                    duration: Duration::ZERO
-                }
-            )
-            .is_err()
-    );
+    assert!(ContentRate::try_from(f64::NAN).is_err());
     let state = player.audio_snapshot(id).unwrap();
     assert_eq!(
         state.request.rate,
@@ -208,7 +198,7 @@ fn audio_rate_rejects_unbounded_values_and_preserves_pending_commands() {
         }
     );
     assert_eq!(output.render(), 0.);
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     assert!(player.take_result(id).is_none());
     assert!(player.audio_snapshot(id).is_err());
     close(&mut player);

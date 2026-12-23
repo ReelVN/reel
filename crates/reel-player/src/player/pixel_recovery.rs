@@ -1,5 +1,5 @@
 //! Candidate-scoped asynchronous restoration of backend-requested pixels.
-use crate::assets::{AssetKind, Assets, LoadId};
+use crate::assets::{Assets, LoadId};
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_render::PixelDemand;
 use reel_ui::{bridge::CandidateKey, resources::ResourceLease};
@@ -8,6 +8,21 @@ struct Entry {
     source: ResourceLease,
     load: Option<LoadId>,
 }
+impl Entry {
+    // Keep all handle identities for cancellation and failure routing, but
+    // request one set of pixels for an immutable version shared by aliases.
+    fn compare(&self, source: &ResourceLease) -> std::cmp::Ordering {
+        self.source
+            .version()
+            .cmp(source.version())
+            .then_with(|| self.source.handle().cmp(&source.handle()))
+    }
+
+    fn same_version(a: &Self, b: &Self) -> bool {
+        a.source.version() == b.source.version()
+    }
+}
+
 struct Waiter {
     key: CandidateKey,
     generation: u64,
@@ -96,7 +111,7 @@ impl PixelRecovery {
             .iter()
             .filter(|source| {
                 self.entries
-                    .binary_search_by_key(&source.handle(), |entry| entry.source.handle())
+                    .binary_search_by(|entry| entry.compare(source))
                     .is_err()
             })
             .count();
@@ -112,11 +127,7 @@ impl PixelRecovery {
             return Err(error);
         }
         for source in demand.resources() {
-            let handle = source.handle();
-            if let Err(index) = self
-                .entries
-                .binary_search_by_key(&handle, |entry| entry.source.handle())
-            {
+            if let Err(index) = self.entries.binary_search_by(|entry| entry.compare(source)) {
                 self.entries.insert(
                     index,
                     Entry {
@@ -140,24 +151,82 @@ impl PixelRecovery {
         Ok(())
     }
     fn prune_unused(&mut self, assets: &Assets) {
-        let needed = |source: &ResourceLease| {
+        if self.frame.is_none() && self.capture.is_none() {
+            self.cancel(assets);
+            return;
+        }
+        let needed = |entry: &Entry| {
             [&self.frame, &self.capture]
                 .into_iter()
                 .flatten()
-                .any(|waiter| waiter.demand.contains(source.handle()))
+                .any(|waiter| waiter.demand.contains(entry.source.handle()))
         };
-        self.entries.retain(|entry| {
-            let keep = needed(&entry.source);
-            if !keep && let Some(id) = entry.load {
-                assets.cancel(id);
+        // If a waiter disappeared, hand the one in-flight reload to the
+        // first remaining handle. Another alias can also have entered first.
+        for group in self.entries.chunk_by_mut(Entry::same_version) {
+            if let Some(id) = group.iter_mut().find_map(|entry| entry.load.take()) {
+                if let Some(owner) = group.iter_mut().find(|entry| needed(entry)) {
+                    owner.load = Some(id);
+                } else {
+                    assets.cancel(id);
+                }
             }
-            keep
-        });
-        if self.frame.is_none() && self.capture.is_none() {
-            self.entries = Vec::new();
-            self.storage = None;
         }
+        self.entries.retain(needed);
     }
+
+    fn poll_reloads(&mut self, assets: &Assets) -> Result<(), (ResourceLease, String)> {
+        for group in self.entries.chunk_by_mut(Entry::same_version) {
+            let (owner, aliases) = group.split_first_mut().unwrap();
+            if let Some(id) = owner.load.take() {
+                let restored = assets
+                    .restore_ready_pixels(id, &owner.source)
+                    .map_err(|error| (owner.source.clone(), error))?;
+                if !restored {
+                    owner.load = Some(id);
+                    continue;
+                }
+            }
+            if aliases.is_empty() {
+                continue;
+            }
+            let Some(resident) = group.iter().find(|entry| entry.source.pixels_resident()) else {
+                continue;
+            };
+            for alias in group.iter() {
+                if !alias.source.pixels_resident() {
+                    alias
+                        .source
+                        .restore_pixels(&resident.source)
+                        .map_err(|error| {
+                            (alias.source.clone(), format!("restore pixels: {error:?}"))
+                        })?;
+                }
+            }
+        }
+        let in_flight = self
+            .entries
+            .iter()
+            .filter(|entry| entry.load.is_some())
+            .count();
+        let mut free = (assets.worker_limits().max_requests as usize).saturating_sub(in_flight);
+        for group in self.entries.chunk_by_mut(Entry::same_version) {
+            if free == 0 {
+                break;
+            }
+            let entry = &mut group[0];
+            if entry.load.is_none() && !entry.source.pixels_resident() {
+                match assets.request_pixel_reload(entry.source.version().clone()) {
+                    Ok(id) => entry.load = Some(id),
+                    Err(error) if error.code == reel_core::result::RejectCode::Busy => continue,
+                    Err(error) => return Err((entry.source.clone(), error.message)),
+                }
+                free -= 1;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn cancel_frame(&mut self, assets: &Assets) {
         self.frame = None;
         self.prune_unused(assets);
@@ -201,48 +270,18 @@ impl PixelRecovery {
                 ready.capture = old.capture_id.map(|id| (id, old.key));
             }
         }
-        let needed = |source: &ResourceLease| {
-            [&self.frame, &self.capture]
-                .into_iter()
-                .flatten()
-                .any(|w| w.demand.contains(source.handle()))
-        };
-        self.entries.retain(|entry| {
-            let keep = needed(&entry.source);
-            if !keep && let Some(id) = entry.load {
-                assets.cancel(id);
-            }
-            keep
-        });
-        if self.entries.is_empty() && self.frame.is_none() && self.capture.is_none() {
-            self.entries = Vec::new();
-            self.storage = None;
+        self.prune_unused(assets);
+        if self.entries.is_empty() {
             return Ok(ready);
         }
-        assets.maintain();
-        let mut failure = None;
-        for entry in &mut self.entries {
-            if let Some(id) = entry.load {
-                match assets.take_ready(id) {
-                    Ok(Some(replacement)) => {
-                        entry.load = None;
-                        if let Err(error) = entry.source.restore_pixels(&replacement) {
-                            failure =
-                                Some((entry.source.clone(), format!("restore pixels: {error:?}")));
-                            break;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        entry.load = None;
-                        failure = Some((entry.source.clone(), error));
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some((source, error)) = failure {
-            let includes = |waiter: &Waiter| waiter.demand.contains(source.handle());
+        if let Err((source, error)) = self.poll_reloads(assets) {
+            let includes = |waiter: &Waiter| {
+                waiter
+                    .demand
+                    .resources()
+                    .iter()
+                    .any(|item| item.version() == source.version())
+            };
             let frame = if self.frame.as_ref().is_some_and(includes) {
                 self.frame.take().map(|waiter| waiter.key)
             } else {
@@ -255,50 +294,13 @@ impl PixelRecovery {
             } else {
                 None
             };
-            let still_needed = |entry: &Entry| {
-                [&self.frame, &self.capture]
-                    .into_iter()
-                    .flatten()
-                    .any(|waiter| waiter.demand.contains(entry.source.handle()))
-            };
-            self.entries.retain(|entry| {
-                let keep = still_needed(entry);
-                if !keep && let Some(id) = entry.load {
-                    assets.cancel(id);
-                }
-                keep
-            });
-            if self.frame.is_none() && self.capture.is_none() {
-                self.entries = Vec::new();
-                self.storage = None;
-            }
+            self.prune_unused(assets);
             return Err(Failure {
                 source,
                 error,
                 frame,
                 capture,
             });
-        }
-        let in_flight = self
-            .entries
-            .iter()
-            .filter(|entry| entry.load.is_some())
-            .count();
-        let mut free = (assets.worker_limits().max_requests as usize).saturating_sub(in_flight);
-        let mut launched = false;
-        for entry in &mut self.entries {
-            if free == 0 {
-                break;
-            }
-            if entry.load.is_none() && !entry.source.pixels_resident() {
-                entry.load =
-                    Some(assets.request_version(entry.source.version().clone(), AssetKind::Image));
-                free -= 1;
-                launched = true;
-            }
-        }
-        if launched {
-            assets.maintain();
         }
         let complete = |waiter: &Waiter| {
             waiter
@@ -316,7 +318,9 @@ impl PixelRecovery {
                 .take()
                 .map(|w| (w.capture_id.expect("capture id"), w.key));
         }
-        self.prune_unused(assets);
+        if ready.frame.is_some() || ready.capture.is_some() {
+            self.prune_unused(assets);
+        }
         Ok(ready)
     }
 }
@@ -324,7 +328,7 @@ impl PixelRecovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::AssetOptions;
+    use crate::assets::{AssetKind, AssetOptions};
     use reel_core::{
         budget::{BudgetCategory, QueueLimits},
         identity::FrameId,
@@ -344,10 +348,10 @@ mod tests {
             peniko::{ImageAlphaType, ImageFormat},
             resources::{ColorEncoding, ResourceRegistry},
         };
-        let assets = Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-            ..Default::default()
-        });
+        let assets = Assets::directory(
+            AssetOptions::default(),
+            crate::assets::tests::fixture_directory(),
+        );
         let (send, wake) = mpsc::channel();
         assets.set_waker(Arc::new(move || {
             let _ = send.send(());
@@ -378,7 +382,7 @@ mod tests {
         assert!(source.discard_uploaded_pixels());
         let session = crate::session::tests::session();
         let session_id = session.identity();
-        let ui = crate::session::SessionUi::new(session).unwrap();
+        let ui = crate::session::SessionUi::new(session, assets.clone()).unwrap();
         let (mut bridge, _) = crate::session::tests::mount(&ui);
         let recorded = bridge.record(FrameId(1)).unwrap();
         let key = recorded.key();
@@ -400,7 +404,9 @@ mod tests {
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match recovery.poll(&assets, 7, Some(&key), Some((capture_id, &key))) {
+            match assets
+                .run_turn(|| recovery.poll(&assets, 7, Some(&key), Some((capture_id, &key))))
+            {
                 Err(failure) => {
                     assert_eq!(failure.source.handle(), handle);
                     assert_eq!(failure.frame, Some(key.clone()));
@@ -421,29 +427,41 @@ mod tests {
 
     #[test]
     fn missing_frame_and_capture_share_reload_and_cancel_on_device_change() {
-        let assets = Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-            ..Default::default()
-        });
+        let assets = Assets::directory(
+            AssetOptions::default(),
+            crate::assets::tests::fixture_directory(),
+        );
         let (send, wake) = mpsc::channel();
         assets.set_waker(Arc::new(move || {
             let _ = send.send(());
         }));
-        let id = assets.request("assets/panels.png", AssetKind::Image);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let source = loop {
-            if let Some(source) = assets.poll(id).unwrap() {
-                break source;
+        let load = || {
+            let id = assets
+                .request("assets/panels.png", AssetKind::Image)
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                assets.maintain();
+                if let Some(source) = assets.take_ready(id).unwrap() {
+                    break source;
+                }
+                assert!(Instant::now() < deadline);
+                let _ = wake.recv_timeout(Duration::from_millis(50));
             }
-            assert!(Instant::now() < deadline);
-            let _ = wake.recv_timeout(Duration::from_millis(50));
         };
+        let abandoned = load();
+        assert!(abandoned.discard_uploaded_pixels());
+        let source = load();
         let original = source.handle();
         let source_id = source.read_pixels().unwrap().blob().id();
         assert!(source.discard_uploaded_pixels());
+        let alias = load();
+        let alias_id = alias.read_pixels().unwrap().blob().id();
+        assert!(alias.discard_uploaded_pixels());
+        assert_ne!(source.handle(), alias.handle());
         let session = crate::session::tests::session();
         let session_id = session.identity();
-        let ui = crate::session::SessionUi::new(session).unwrap();
+        let ui = crate::session::SessionUi::new(session, assets.clone()).unwrap();
         let (mut bridge, _) = crate::session::tests::mount(&ui);
         let recorded = bridge.record(FrameId(1)).unwrap();
         let key = recorded.key();
@@ -458,32 +476,50 @@ mod tests {
                 max_bytes: 1 << 20,
             },
         );
-        let demand = || {
-            let values = vec![source.clone()];
+        let baseline = assets.output_pool().usage().bytes;
+        let demand = |values: Vec<ResourceLease>| {
             let bytes = values.capacity() * size_of::<ResourceLease>();
             PixelDemand::new(values, pool.reserve(bytes as u64).unwrap()).unwrap()
         };
         let mut recovery = PixelRecovery::default();
         recovery
-            .request(None, key.clone(), 7, demand(), &pool)
+            .request(None, key.clone(), 7, demand(vec![abandoned.clone()]), &pool)
             .unwrap();
         recovery
-            .request(Some(capture_id), key.clone(), 7, demand(), &pool)
+            .request(
+                Some(capture_id),
+                key.clone(),
+                7,
+                demand(vec![abandoned.clone()]),
+                &pool,
+            )
             .unwrap();
         assert_eq!(recovery.entries.len(), 1, "same handle must share one load");
-        recovery.cancel_frame(&assets);
-        assert_eq!(
-            recovery.entries.len(),
-            1,
-            "capture retains the shared request"
-        );
+        assets
+            .run_turn(|| recovery.poll(&assets, 7, Some(&key), Some((capture_id, &key))))
+            .unwrap();
+        let pending = recovery.entries[0].load.unwrap();
+        // A newer capture keeps the same version through two different handles.
         recovery
-            .request(None, key.clone(), 7, demand(), &pool)
+            .request(
+                Some(capture_id),
+                key.clone(),
+                7,
+                demand(vec![source.clone(), alias.clone()]),
+                &pool,
+            )
+            .unwrap();
+        recovery.cancel_frame(&assets);
+        assert_eq!(recovery.entries.len(), 2);
+        assert_eq!(recovery.entries[0].load, Some(pending));
+        assert_eq!(recovery.entries[1].load, None);
+        recovery
+            .request(None, key.clone(), 7, demand(vec![source.clone()]), &pool)
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let ready = recovery
-                .poll(&assets, 7, Some(&key), Some((capture_id, &key)))
+            let ready = assets
+                .run_turn(|| recovery.poll(&assets, 7, Some(&key), Some((capture_id, &key))))
                 .unwrap();
             if ready.frame.is_some() && ready.capture.is_some() {
                 break;
@@ -494,23 +530,35 @@ mod tests {
             );
             let _ = wake.recv_timeout(Duration::from_millis(50));
         }
+        assert!(!abandoned.pixels_resident());
         assert_eq!(source.handle(), original);
         let pixels = source.read_pixels().unwrap();
         assert_eq!(pixels.blob().id(), source_id);
         assert_eq!(&pixels.bytes()[..4], &[224, 64, 48, 255]);
+        let reader = alias.read_pixels().unwrap().blob();
+        assert_eq!(reader.id(), alias_id);
         drop(pixels);
+        assert!(!source.discard_uploaded_pixels());
+        assert!(!alias.discard_uploaded_pixels());
+        drop(reader);
         assert!(!recovery.active());
         assert_eq!(pool.usage().bytes, 0);
         assert!(source.discard_uploaded_pixels());
+        assert!(alias.discard_uploaded_pixels());
+        assert_eq!(assets.output_pool().usage().bytes, baseline);
         recovery
-            .request(None, key.clone(), 7, demand(), &pool)
+            .request(None, key.clone(), 7, demand(vec![source.clone()]), &pool)
             .unwrap();
-        recovery.poll(&assets, 7, Some(&key), None).unwrap();
+        assets
+            .run_turn(|| recovery.poll(&assets, 7, Some(&key), None))
+            .unwrap();
         assert!(
             recovery.entries[0].load.is_some(),
             "reload must be in flight"
         );
-        let stale = recovery.poll(&assets, 8, Some(&key), None).unwrap();
+        let stale = assets
+            .run_turn(|| recovery.poll(&assets, 8, Some(&key), None))
+            .unwrap();
         assert!(stale.cancel_frame);
         assert!(
             !recovery.active(),

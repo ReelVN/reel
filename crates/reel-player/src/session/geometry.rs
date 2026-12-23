@@ -16,7 +16,7 @@ pub struct RecordedProjection {
     pub(crate) stage_widget: WidgetId,
     pub(crate) identity: Option<StageIdentity>,
     pub(crate) geometry: Option<GeometryReplies>,
-    pub(crate) transitions: crate::transitions::TransitionReceipt,
+    pub(crate) transitions: crate::transitions::RecordedTransitions,
     pub(crate) frame_transitions: Vec<reel_ui::frame::FrameTransition>,
 }
 impl RecordedProjection {
@@ -75,6 +75,7 @@ fn geometry(
         transform: coefficients,
         text_end: None,
         text_caret: None,
+        reveal_caret: None,
         reveal: None,
     })
 }
@@ -244,13 +245,22 @@ impl SessionUi {
                 margins,
             )?);
         }
-        if let Some((label, caret)) = stage.text_caret(bridge.root(), query.node) {
+        if let Some((label, carets)) = stage.text_carets(bridge.root(), query.node) {
             let label = visible(view, label)?;
             let reference = visible(view, relative)?;
-            let caret = reference.window_transform.inverse() * label.window_transform * caret;
-            let bounds = reel_ui::kurbo::Rect::from_points(caret.p0, caret.p1);
-            result.text_end = Some([caret.p1.x, caret.p1.y]);
-            result.text_caret = Some([bounds.x0, bounds.y0, bounds.width(), bounds.height()]);
+            let transform = reference.window_transform.inverse() * label.window_transform;
+            let bounds = |line: reel_ui::kurbo::Line| {
+                let rect = reel_ui::kurbo::Rect::from_points(line.p0, line.p1);
+                [rect.x0, rect.y0, rect.width(), rect.height()]
+            };
+            let full = transform * carets.full;
+            result.text_end = Some([full.p1.x, full.p1.y]);
+            result.text_caret = Some(bounds(full));
+            result.reveal_caret = match carets.revealed {
+                Some(line) if line == carets.full => result.text_caret,
+                Some(line) => Some(bounds(transform * line)),
+                None => None,
+            };
         }
         Some(result)
     }
@@ -270,9 +280,6 @@ impl SessionUi {
         binding.accepted =
             (frame.current && !self.images_pending() && stamp.same_advance(current_stamp))
                 .then_some(stamp);
-        if frame.current && !self.images_pending() && stamp == current_stamp {
-            self.images_waiting_presentation = false;
-        }
         true
     }
 }

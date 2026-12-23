@@ -7,12 +7,11 @@ mod redraw_wake;
 
 struct Fixture {
     story: StoryRuntime,
-    view: Presentation,
+    view: Presentation<RecordedProjection>,
     backend: Backend,
     host: Host,
     root: WidgetId,
     pool: BudgetPool,
-    receipt: Option<RecordedProjection>,
     builds: usize,
 }
 
@@ -33,7 +32,7 @@ impl Fixture {
             VmLimits::default(),
         )
         .unwrap();
-        let mut story = StoryRuntime::new(driver);
+        let mut story = StoryRuntime::new(driver, None);
         settle(&mut story, 0);
         let (bridge, root) = mount(story.driver().ui());
         let info = SurfaceInfo {
@@ -45,13 +44,8 @@ impl Fixture {
         };
         let mut backend = Backend {
             inner: RecordingBackend::new(ConsumerLimits {
-                max_uploads: 1,
-                max_resources: 1,
                 max_frames: 1,
                 max_events: 4,
-                max_upload_bytes: 1024,
-                max_retained_bytes: 1024,
-                max_metadata_bytes: 8192,
                 max_fixed_bytes: 16384,
             })
             .unwrap(),
@@ -70,7 +64,6 @@ impl Fixture {
             backend,
             view: Presentation::new(bridge, info),
             host: Host::default(),
-            receipt: None,
             builds: 0,
             pool: BudgetPool::new(
                 BudgetCategory::CpuOutput,
@@ -93,7 +86,7 @@ impl Fixture {
         self.view.invalidate();
     }
 
-    fn render(&mut self) -> PresentationResult {
+    fn render(&mut self) -> PresentationResult<RecordedProjection> {
         let result = self
             .view
             .render(&mut self.backend, &mut self.host, |bridge, id, info| {
@@ -102,7 +95,6 @@ impl Fixture {
                 else {
                     return Ok(None);
                 };
-                self.receipt = Some(receipt);
                 let mut build = FrameBuild::new(
                     source,
                     ResourceSnapshot::capture(std::iter::empty(), &self.pool).unwrap(),
@@ -127,14 +119,14 @@ impl Fixture {
                     budget.max_units = budget.max_units.max(progress.minimum_units);
                     budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
                 }
-                Ok(Some(build.finish().unwrap()))
+                Ok(Some((build.finish().unwrap(), receipt)))
             })
             .unwrap();
-        if result.accepted {
+        if let Some(receipt) = &result.accepted {
             self.story
                 .presented_frame(
                     &self.view.bridge,
-                    self.receipt.as_ref().unwrap(),
+                    receipt,
                     self.view.accepted_frame.as_ref().unwrap(),
                     self.host.now.0,
                 )
@@ -158,7 +150,7 @@ impl Fixture {
 fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model() {
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     f.complete();
     let first = f.view.bridge.accepted_key().unwrap().clone();
     f.sync(0);
@@ -176,8 +168,8 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
         50.
     );
     f.backend.preparing = true;
-    assert!(!f.render().accepted);
-    let prepared = f.receipt.as_ref().unwrap().key();
+    assert!(f.render().accepted.is_none());
+    let prepared = f.view.preparing_key().unwrap();
     assert_ne!(prepared.frame_id(), first.frame_id());
     assert_eq!(f.view.bridge.accepted_key(), Some(&first));
     assert_eq!(f.view.bridge.pending_count(), 1);
@@ -188,7 +180,7 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
         for _ in 0..8 {
             f.view.exposed();
             assert!(!f.view.needs_redraw());
-            assert!(!f.render().accepted);
+            assert!(f.render().accepted.is_none());
         }
     }
     assert_eq!(f.builds, builds);
@@ -208,11 +200,11 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
     f.backend.refusal = Some(RenderError::Busy);
     f.backend.resources_available = true;
     let pressured = f.render();
-    assert!(!pressured.accepted && pressured.refused.is_none());
+    assert!(pressured.accepted.is_none() && pressured.refused.is_none());
     assert!(f.view.is_preparing());
     assert_eq!(f.view.bridge.pending_count(), 1);
     f.complete();
-    assert!(f.render().accepted);
+    assert_eq!(f.render().accepted.unwrap().key(), prepared);
     assert_eq!(f.view.bridge.accepted_key(), Some(&prepared));
     assert_eq!(f.builds, builds);
     assert!(!f.view.is_preparing());
@@ -222,7 +214,7 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
     );
     assert_eq!(&f.backend.frames[1..], &[prepared.frame_id(); 3]);
     f.complete();
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     assert!(f.view.bridge.accepted_key().unwrap().frame_id() > prepared.frame_id());
     assert_eq!(f.builds, builds + 1);
     assert_eq!(f.view.bridge.pending_count(), 0);
@@ -233,15 +225,15 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
 fn busy_frame_is_built_once_and_new_animation_state_follows_its_acceptance() {
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     // Leave the accepted submission in flight so the one-slot backend returns Busy.
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
     f.sync(0);
     f.sync(250_000_000);
     let before = f.builds;
     let refused = f.render();
-    assert!(!refused.accepted && refused.refused.is_none());
-    let candidate = f.receipt.as_ref().unwrap().key();
+    assert!(refused.accepted.is_none() && refused.refused.is_none());
+    let candidate = f.view.preparing_key().unwrap();
     assert!(f.view.is_preparing());
     assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
     assert_eq!(f.view.bridge.pending_count(), 1);
@@ -250,7 +242,7 @@ fn busy_frame_is_built_once_and_new_animation_state_follows_its_acceptance() {
         f.sync(ns);
         for _ in 0..8 {
             assert!(!f.view.needs_redraw());
-            assert!(!f.render().accepted);
+            assert!(f.render().accepted.is_none());
         }
     }
     assert_eq!(
@@ -271,12 +263,12 @@ fn busy_frame_is_built_once_and_new_animation_state_follows_its_acceptance() {
         150.
     );
     f.complete();
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     assert_eq!(f.view.bridge.accepted_key(), Some(&candidate));
     assert_eq!(f.builds, before + 1, "completion resumes the same frame");
     assert!(f.view.needs_redraw(), "later animation must remain pending");
     f.complete();
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     assert_eq!(f.builds, before + 2);
     assert!(f.view.bridge.accepted_key().unwrap().frame_id() > candidate.frame_id());
     assert_eq!(f.view.bridge.pending_count(), 0);
@@ -287,7 +279,7 @@ fn busy_frame_is_built_once_and_new_animation_state_follows_its_acceptance() {
 fn busy_without_a_pending_completion_reports_refusal_and_retires_candidate() {
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     f.complete();
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
     f.sync(250_000_000);
@@ -302,11 +294,11 @@ fn busy_without_a_pending_completion_reports_refusal_and_retires_candidate() {
 fn busy_candidate_cancelled_on_surface_change_cannot_publish_geometry() {
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     f.sync(250_000_000);
-    assert!(!f.render().accepted);
+    assert!(f.render().accepted.is_none());
     assert!(f.view.is_preparing());
-    let candidate = f.receipt.as_ref().unwrap().key();
+    let candidate = f.view.preparing_key().unwrap();
     f.view.cancel_preparation(&mut f.backend);
     let info = SurfaceInfo {
         surface_epoch: SurfaceEpoch(2),
@@ -333,7 +325,7 @@ fn busy_candidate_cancelled_on_surface_change_cannot_publish_geometry() {
 fn preparing_accepted_repaint_waits_for_gpu_despite_new_model_changes() {
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     f.complete();
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
     f.sync(0);
@@ -341,25 +333,25 @@ fn preparing_accepted_repaint_waits_for_gpu_despite_new_model_changes() {
     assert!(f.render().refused.is_some());
     assert_eq!(f.view.bridge.pending_count(), 0);
     f.backend.preparing = true;
-    assert!(!f.render().accepted);
+    assert!(f.render().accepted.is_none());
     assert!(f.view.is_preparing());
     assert_eq!(f.backend.frames.last(), Some(&accepted.frame_id()));
     let attempts = f.backend.frames.len();
     f.sync(750_000_000);
     f.view.exposed();
     assert!(!f.view.needs_redraw());
-    assert!(!f.render().accepted);
+    assert!(f.render().accepted.is_none());
     assert_eq!(f.backend.frames.len(), attempts);
     f.complete();
     assert!(
-        !f.render().accepted,
+        f.render().accepted.is_none(),
         "repainting cannot accept new input geometry"
     );
     assert!(!f.view.is_preparing());
     assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
     assert!(f.view.needs_redraw());
     f.complete();
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     assert!(f.view.bridge.accepted_key().unwrap().frame_id() > accepted.frame_id());
 }
 
@@ -369,8 +361,8 @@ fn cancelled_gpu_preparation_cannot_publish_input_after_surface_change_or_suspen
         let mut f = Fixture::new();
         f.sync(0);
         f.backend.preparing = true;
-        assert!(!f.render().accepted);
-        let candidate = f.receipt.as_ref().unwrap().key();
+        assert!(f.render().accepted.is_none());
+        let candidate = f.view.preparing_key().unwrap();
         f.view.cancel_preparation(&mut f.backend);
         assert_eq!(f.backend.cancelled, [candidate.frame_id()]);
         assert_eq!(f.view.bridge.pending_count(), 0);
@@ -402,7 +394,7 @@ fn cancelled_gpu_preparation_cannot_publish_input_after_surface_change_or_suspen
         if suspend {
             assert!(!f.view.needs_redraw());
         } else {
-            assert!(f.render().accepted);
+            assert!(f.render().accepted.is_some());
             assert_eq!(
                 f.view.bridge.accepted_key().unwrap().surface_epoch(),
                 SurfaceEpoch(2)
@@ -450,9 +442,6 @@ impl RenderBackend for PixelBackend<'_> {
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), Self::Error> {
         self.inner.configure(info).map_err(PixelTestError::Other)
     }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        self.inner.upload(batch)
-    }
     fn render_present(
         &mut self,
         frame: &RenderFrame,
@@ -469,9 +458,6 @@ impl RenderBackend for PixelBackend<'_> {
     }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {
         self.inner.cancel_preparation(frame);
-    }
-    fn retire(&mut self, versions: &[ResourceVersion]) {
-        self.inner.retire(versions);
     }
     fn poll(
         &mut self,
@@ -499,7 +485,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     };
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted);
+    assert!(f.render().accepted.is_some());
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
     let mut registry = ResourceRegistry::new(1, 65536).unwrap();
     let h = registry
@@ -533,7 +519,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     let pending = f
         .view
         .render(&mut backend, &mut f.host, |bridge, id, info| {
-            let recorded = bridge.record(id).unwrap();
+            let (recorded, receipt) = f.story.driver().ui().record(bridge, f.root, id)?;
             let mut build = FrameBuild::new(
                 recorded,
                 ResourceSnapshot::capture(std::iter::once(Ok(source.clone())), &f.pool).unwrap(),
@@ -558,7 +544,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
                 budget.max_units = budget.max_units.max(progress.minimum_units);
                 budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
             }
-            Ok(Some(build.finish().unwrap()))
+            Ok(Some((build.finish().unwrap(), receipt)))
         })
         .unwrap();
     assert!(pending.pixels.is_none());
@@ -592,6 +578,12 @@ fn pixel_demand_retains_the_exact_candidate_and_accepted_geometry() {
         demand: None,
         busy_once: false,
     };
+    backend.inner.resources_available = true;
+    f.view.poll(&mut backend, &mut Vec::new(), 8).unwrap();
+    assert!(
+        !f.view.needs_redraw(),
+        "unrelated GPU completion cannot supply missing pixels"
+    );
     assert!(f.view.pixels_ready(&key));
     let result = f
         .view
@@ -599,7 +591,7 @@ fn pixel_demand_retains_the_exact_candidate_and_accepted_geometry() {
             panic!("candidate must not be rebuilt")
         })
         .unwrap();
-    assert!(result.accepted);
+    assert_eq!(result.accepted.unwrap().key(), key);
     assert_eq!(f.view.bridge.accepted_key(), Some(&key));
 }
 
@@ -625,7 +617,7 @@ fn failed_pixel_restore_preserves_only_a_newer_model() {
         assert_eq!(f.view.needs_redraw(), changed, "changed={changed}");
         if changed {
             f.complete();
-            assert!(f.render().accepted);
+            assert!(f.render().accepted.is_some());
             assert!(f.view.bridge.accepted_key().unwrap().frame_id() > pending.frame_id());
         }
     }

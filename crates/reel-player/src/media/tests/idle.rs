@@ -3,18 +3,13 @@ fn state(output: &Output) -> AudioState {
     output.status().state
 }
 fn expire(player: &mut MediaPlayer) {
-    let quiet = player
-        .output_idle
-        .quiet
-        .as_mut()
-        .expect("idle grace scheduled");
-    quiet.0 = Instant::now() - Duration::from_secs(1);
+    player.audio.expire_idle_grace();
 }
 fn drain(player: &mut MediaPlayer, output: &Output) {
     until(|| {
         player.maintain(Duration::ZERO);
         output.render();
-        player.reclaim.as_ref().unwrap().status().live_sources == 0
+        player.audio.live_sources() == 0
     });
 }
 #[test]
@@ -30,7 +25,10 @@ fn silent_session_and_paused_preparation_keep_native_output_unstarted() {
     player.commit_audio(id);
     until(|| {
         player.maintain(Duration::ZERO);
-        matches!(player.entries[&id].phase, Phase::Ready(..))
+        matches!(
+            player.entries[&id].phase,
+            Phase::Preparing(Preparation::Ready(_))
+        )
     });
     player.suspend();
     player.resume();
@@ -41,7 +39,7 @@ fn silent_session_and_paused_preparation_keep_native_output_unstarted() {
         output.render() > 0.1
     });
     assert_eq!(state(&output), AudioState::Running);
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     drain(&mut player, &output);
 }
 #[test]
@@ -75,7 +73,7 @@ fn consecutive_effects_finish_resampler_tails_and_reuse_the_stream_before_idle_s
         "idle deadline must keep host maintenance scheduled"
     );
     // No native Sound is stranded on a stopped/unused queue at the sleep point.
-    assert_eq!(player.reclaim.as_ref().unwrap().status().live_sources, 0);
+    assert_eq!(player.audio.live_sources(), 0);
     expire(&mut player);
     until(|| {
         output.render();
@@ -92,7 +90,7 @@ fn consecutive_effects_finish_resampler_tails_and_reuse_the_stream_before_idle_s
         output.render() > 0.1
     });
     assert_eq!(output.status().output_epoch, epoch.unwrap());
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     drain(&mut player, &output);
 }
 #[test]
@@ -142,10 +140,10 @@ fn paused_sleep_waits_past_an_inflight_callback_and_new_play_rearms_after_system
     });
     assert_eq!(player.position(id), Some(position));
     assert_eq!(output.status().output_epoch, epoch);
-    player.cancel(next);
+    player.retire(next, MediaRetirement::Cancelled);
     player.command(id, MediaCommand::Resume).unwrap();
     until(|| output.render() > 0.1);
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     drain(&mut player, &output);
 }
 #[test]
@@ -155,10 +153,10 @@ fn cancelling_held_audio_still_processes_its_stop_and_retires() {
     // An uncommitted initial batch is accepted held, without opening AudioOut.
     until(|| {
         player.maintain(Duration::ZERO);
-        matches!(player.entries[&id].phase, Phase::Playing(_))
+        matches!(player.entries[&id].phase, Phase::Attached(_))
     });
     assert_eq!(state(&output), AudioState::Stopped);
-    player.cancel(id);
+    player.retire(id, MediaRetirement::Cancelled);
     drain(&mut player, &output);
     assert_eq!(player.pcm_usage().bytes, 0);
 }
@@ -200,10 +198,10 @@ fn delayed_native_start_rejection_settles_accepted_activities_and_releases_rende
     let output = Output(Rc::new(RefCell::new(None)));
     let sink = output.clone();
     let mut player = MediaPlayer::new(
-        Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-            ..Default::default()
-        }),
+        Assets::directory(
+            AssetOptions::default(),
+            crate::assets::tests::fixture_directory(),
+        ),
         MediaOptions::default(),
         WakeSignal::new(|| {}),
         move |wake| {
@@ -222,7 +220,7 @@ fn delayed_native_start_rejection_settles_accepted_activities_and_releases_rende
         },
     );
     assert!(
-        player.failure.is_none(),
+        player.audio.ready().is_ok(),
         "configuration succeeds without building a stream"
     );
     let id = player.play_audio(request(false), false).unwrap();
@@ -235,8 +233,8 @@ fn delayed_native_start_rejection_settles_accepted_activities_and_releases_rende
     });
     assert!(matches!(result.unwrap().result, MediaResult::Failed(_)));
     assert_eq!(
-        player.failure.as_deref(),
-        Some("delayed native build rejected")
+        player.audio.ready().unwrap_err(),
+        "delayed native build rejected"
     );
     assert_eq!(
         output.clock_observation().generated_frames,
@@ -244,10 +242,7 @@ fn delayed_native_start_rejection_settles_accepted_activities_and_releases_rende
         "rejected fill stays uncalled"
     );
     player.close();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        !player.cleanup_pending()
-    });
+    until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
 }
 #[test]
@@ -283,9 +278,11 @@ fn system_suspend_preserves_a_running_fade_out_instead_of_business_stopping_it()
     assert_eq!(result.unwrap().result, MediaResult::Stopped);
     drain(&mut player, &output);
 }
+type NativeRelease = Rc<std::cell::Cell<Result<bool, &'static str>>>;
+
 struct PendingClose {
     output: Output,
-    native_closed: Arc<std::sync::atomic::AtomicBool>,
+    native_closed: NativeRelease,
     fills: Arc<std::sync::Mutex<Vec<usize>>>,
     owns: bool,
 }
@@ -301,10 +298,7 @@ impl AudioOutput for PendingClose {
             .lock()
             .unwrap()
             .push((&*request as *const dyn FnMut(&mut [f32]) as *const ()) as usize);
-        if !self
-            .native_closed
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.native_closed.get() != Ok(true) {
             return Err(reel_core::result::Rejected {
                 request,
                 reason: reel_core::result::RejectReason::new(
@@ -329,32 +323,32 @@ impl AudioOutput for PendingClose {
     fn clock_observation(&self) -> AudioClockObservation {
         self.output.clock_observation()
     }
-    fn close_complete(&self) -> bool {
-        self.output.status().state == AudioState::Stopped
+    fn poll_close(&mut self) -> Result<bool, AudioError> {
+        Ok(self.output.status().state == AudioState::Stopped
             && (!self.owns
                 || self
                     .native_closed
-                    .load(std::sync::atomic::Ordering::Acquire))
+                    .get()
+                    .map_err(|reason| AudioError::new(AudioErrorKind::DeviceFailure, reason))?))
     }
     fn stop(&mut self) -> Result<(), AudioError> {
         if self.owns && self.output.status().state != AudioState::Stopped {
-            self.native_closed
-                .store(false, std::sync::atomic::Ordering::Release);
+            self.native_closed.set(Ok(false));
         }
         self.output.stop()
     }
 }
 fn pending_rig(
-    native_closed: Arc<std::sync::atomic::AtomicBool>,
+    native_closed: NativeRelease,
     fills: Arc<std::sync::Mutex<Vec<usize>>>,
 ) -> (MediaPlayer, Output) {
     let output = Output(Rc::new(RefCell::new(None)));
     let sink = output.clone();
     let player = MediaPlayer::new(
-        Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-            ..Default::default()
-        }),
+        Assets::directory(
+            AssetOptions::default(),
+            crate::assets::tests::fixture_directory(),
+        ),
         MediaOptions::default(),
         WakeSignal::new(|| {}),
         move |wake| {
@@ -381,8 +375,7 @@ fn pending_rig(
 }
 #[test]
 fn session_switch_keeps_real_close_pending_and_retries_the_identical_uncalled_fill() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let closed = Arc::new(AtomicBool::new(true));
+    let closed = Rc::new(std::cell::Cell::new(Ok(true)));
     let (mut old, old_output) =
         pending_rig(closed.clone(), Arc::new(std::sync::Mutex::new(Vec::new())));
     let first = old.play_audio(request(true), false).unwrap();
@@ -392,9 +385,9 @@ fn session_switch_keeps_real_close_pending_and_retries_the_identical_uncalled_fi
         old_output.render() > 0.1
     });
     old.close();
-    assert!(!closed.load(Ordering::Acquire));
+    assert_eq!(closed.get(), Ok(false));
     assert!(
-        old.cleanup_pending(),
+        !old.poll_cleanup().unwrap(),
         "logical Stopped must not claim native release"
     );
     assert_eq!(old_output.render(), 0.);
@@ -404,13 +397,13 @@ fn session_switch_keeps_real_close_pending_and_retries_the_identical_uncalled_fi
     next.commit_audio(second);
     until(|| {
         next.maintain(Duration::ZERO);
-        next.pending_fill.is_some()
+        !fills.lock().unwrap().is_empty()
     });
     for _ in 0..8 {
         next.maintain(Duration::ZERO);
         assert_eq!(output.render(), 0.);
     }
-    assert!(next.failure.is_none());
+    assert!(next.audio.ready().is_ok());
     assert_eq!(next.playing.len(), 1);
     assert_eq!(output.clock_observation().generated_frames, 0);
     let original = fills.lock().unwrap()[0];
@@ -418,24 +411,37 @@ fn session_switch_keeps_real_close_pending_and_retries_the_identical_uncalled_fi
         fills.lock().unwrap().iter().all(|&fill| fill == original),
         "Busy must preserve the same renderer ownership"
     );
-    closed.store(true, Ordering::Release);
-    until(|| {
-        old.maintain(Duration::ZERO);
-        !old.cleanup_pending()
-    });
+    closed.set(Ok(true));
+    until(|| old.poll_cleanup().unwrap());
     until(|| {
         next.maintain(Duration::ZERO);
         output.render() > 0.1
     });
-    assert!(next.pending_fill.is_none());
+    assert_eq!(output.status().state, AudioState::Running);
     assert_eq!(next.playing.len(), 1);
     assert!(fills.lock().unwrap().iter().all(|&fill| fill == original));
     next.close();
-    assert!(next.cleanup_pending());
-    closed.store(true, Ordering::Release);
-    until(|| {
-        next.maintain(Duration::ZERO);
-        !next.cleanup_pending()
-    });
+    assert!(!next.poll_cleanup().unwrap());
+    closed.set(Ok(true));
+    until(|| next.poll_cleanup().unwrap());
     assert_eq!(old.pcm_usage().bytes + next.pcm_usage().bytes, 0);
+}
+
+#[test]
+fn terminal_release_error_survives_another_cleanup_turn() {
+    let closed = Rc::new(std::cell::Cell::new(Ok(true)));
+    let (mut player, output) = pending_rig(closed.clone(), Default::default());
+    let id = player.play_audio(request(true), false).unwrap();
+    player.commit_audio(id);
+    until(|| {
+        player.maintain(Duration::ZERO);
+        output.render() > 0.1
+    });
+    player.close();
+    assert!(!player.poll_cleanup().unwrap());
+    closed.set(Err("port release rejected"));
+    let error = player.poll_cleanup().unwrap_err();
+    assert!(error.contains("port release rejected"));
+    closed.set(Ok(true));
+    assert_eq!(player.poll_cleanup().unwrap_err(), error);
 }

@@ -1,4 +1,6 @@
 //! Compiler/VM-to-SessionUi assembly shared by library hosts and the native window.
+use crate::assets::{AssetDataLoader, Assets, MaintenanceOwner};
+use crate::localization::{AssetCatalogLoader, CatalogIndex};
 use crate::session::{ProjectionStamp, RecordedProjection, SessionUi, SessionWidget};
 use reel_engine::aside::{
     DeliveryId, FaultInfo, GcBudget, GcProgress, NativeDispatch, RunOutcome, SessionBudget,
@@ -82,13 +84,12 @@ pub struct HostFailure {
 pub struct AsideSessionUi {
     ui: SessionUi,
     vm: SessionVm,
-    pub(crate) media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
     entry: Option<source::StoryFunction>,
     initializer: source::StoryFunction,
     entry_function: source::StoryFunction,
     awaiting_stage: bool,
     locale: String,
-    catalogs: crate::localization::CatalogIndex,
+    catalogs: CatalogIndex,
     state: StoryState,
     host_failure: Option<HostFailure>,
     transitions: crate::transitions::Transitions,
@@ -118,51 +119,36 @@ impl AsideSessionUi {
         )
     }
 
-    pub(crate) fn capture_history(
-        &mut self,
-    ) -> Option<reel_engine::aside::checkpoint::CapturedCheckpoint> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HistoryCapture);
-        const SLICE_WORK: u32 = 256;
-        const MAX_STORY_WORK: u32 = 2048;
-        // Media charges bytes for both sampling and encoding. A queued track
-        // can cost more than a thousand units even for a tiny story graph.
-        const MAX_MEDIA_WORK: u32 = 16 * 1024;
+    pub(crate) fn remember_dialogue(&mut self, receipt: &RecordedProjection) {
         use reel_ui::util::{Duration, Instant};
-        let deadline = Instant::now() + Duration::from_micros(750);
-        let mut capture = self.vm.capture_history_begin(self.ui.session()).ok()?;
-        let mut story_left = MAX_STORY_WORK;
-        let mut media_left = MAX_MEDIA_WORK;
-        while story_left != 0 && Instant::now() < deadline {
-            let work = if let Some(work) = capture.next_media_work() {
-                if work > media_left {
-                    break;
-                }
-                media_left -= work;
-                work
-            } else {
-                let work = SLICE_WORK.min(story_left);
-                story_left -= work;
-                work
-            };
-            match capture.step(
-                &mut self.vm,
-                self.ui.session(),
-                reel_engine::aside::NativeBudget::Exact(work),
-                1024,
-            ) {
-                Ok(true) => return capture.finish(&mut self.vm).ok(),
-                Ok(false) => {}
-                Err(_) => break,
-            }
+        if self.last_accepted_frame.as_ref() != Some(&receipt.key) || !self.vm.stage_ready() {
+            return;
         }
-        let _ = capture.cancel(&mut self.vm);
-        None
+        let Some(interaction) = receipt.completed_dialogue() else {
+            return;
+        };
+        let mut deadline = None;
+        self.vm
+            .remember_dialogue(self.ui.session(), interaction, || {
+                let now = Instant::now();
+                now < *deadline.get_or_insert_with(|| now + Duration::from_micros(750))
+            });
     }
+
+    pub(crate) fn adopt_history_jump(
+        &mut self,
+        previous: &mut Self,
+        jump: reel_engine::aside::saves::HistoryJump,
+    ) {
+        self.vm
+            .adopt_history_jump(self.ui.session(), &mut previous.vm, jump);
+    }
+
     pub(crate) fn adapter_mut(&mut self) -> &mut SessionVm {
         &mut self.vm
     }
 
-    pub(crate) fn catalogs(&self) -> crate::localization::CatalogIndex {
+    pub(crate) fn catalogs(&self) -> CatalogIndex {
         self.catalogs.clone()
     }
 
@@ -173,80 +159,38 @@ impl AsideSessionUi {
     pub(crate) fn await_initial_stage(&mut self) {
         self.awaiting_stage = true;
     }
-    #[cfg(not(target_os = "vita"))]
-    pub fn from_source(
-        session: Session,
-        text: &str,
-        module: &str,
-        version: u64,
-        entry_name: &str,
-        locale: &str,
-        limits: VmLimits,
-    ) -> Result<Self, Error> {
-        let story = source::compile_story(text, module, version, entry_name)?;
-        Self::from_compiled(session, story, locale, limits)
-    }
-
-    /// Assemble a verified bytecode asset with its host-selected entry metadata.
-    /// B01 decoding happens upstream; trusted native admission happens here.
-    /// Construction errors return no driver; the owned VM and session are dropped.
+    /// Assemble a verified story with its mounted assets and validated language
+    /// index. The UI and both loaders share this mount before the initializer
+    /// runs. An empty index still permits compiled catalogs and explicit paths.
     pub fn from_compiled(
         session: Session,
         story: source::CompiledStory,
         locale: &str,
         limits: VmLimits,
+        assets: Assets,
+        catalogs: CatalogIndex,
     ) -> Result<Self, Error> {
         if locale.is_empty() {
             return Err("empty page locale".into());
         }
-        let ui = SessionUi::new(session)?;
-        Self::assemble(ui, story, locale, limits, Default::default())
-    }
-
-    pub(crate) fn replacement(
-        &self,
-        epoch: reel_engine::Epoch,
-        entry: source::StoryFunction,
-    ) -> Result<Self, Error> {
-        let ui = self.ui.replacement(epoch)?;
-        let vm = self.vm.vm();
-        let story = source::CompiledStory {
-            program: vm.program().clone(),
-            resume: self.vm.resume_table().clone(),
-            initializer: self.initializer,
-            entry,
-            catalogs: Default::default(),
-            effects: self.vm.effect_products(),
-            visual_plan: self.vm.visual_plan(),
-        };
-        let mut next = Self::assemble(ui, story, &self.locale, vm.limits(), self.catalogs())?;
-        next.vm.set_source_catalogs(self.vm.source_catalogs())?;
-        next.vm
-            .inherit_game_settings(self.vm.game_settings().clone());
-        next.vm.set_window_info(self.vm.window_info().clone());
-        if let Some(factory) = &self.media_factory {
-            next.vm.set_media(factory())?;
-        }
-        Ok(next)
-    }
-
-    fn assemble(
-        mut ui: SessionUi,
-        story: source::CompiledStory,
-        locale: &str,
-        limits: VmLimits,
-        catalogs: crate::localization::CatalogIndex,
-    ) -> Result<Self, Error> {
+        let mut ui = SessionUi::new(session, assets.clone())?;
         let initializer = story.initializer;
         let entry = story.entry;
         let mut vm = SessionVm::load_story(ui.session(), story, limits)?;
-        Self::install_loaders(&mut vm, &ui, &catalogs)?;
+        vm.set_asset_loader(Box::new(AssetDataLoader::with_owner(
+            assets.clone(),
+            MaintenanceOwner::Host,
+        )))?;
+        vm.set_catalog_loader(Box::new(AssetCatalogLoader::with_owner(
+            assets,
+            catalogs.clone(),
+            MaintenanceOwner::Host,
+        )))?;
         vm.start(ui.session(), initializer)?;
         ui.set_stage(vm.stage());
         Ok(Self {
             ui,
             vm,
-            media_factory: None,
             entry: Some(entry),
             initializer,
             entry_function: entry,
@@ -260,7 +204,34 @@ impl AsideSessionUi {
             last_accepted_frame: None,
         })
     }
-    /// Install a backend for this session only. Use [`Self::with_media_for_all_sessions`]
+
+    pub(crate) fn replacement(
+        &self,
+        epoch: reel_engine::Epoch,
+        entry: source::StoryFunction,
+    ) -> Result<Self, Error> {
+        let previous = self.ui.session();
+        let mut session = Session::new_with_read_progress(
+            previous.identity().session_id,
+            epoch,
+            previous.read_progress().clone(),
+        )?;
+        session.set_history_limits(previous.history_limits());
+        let mut next = Self::from_compiled(
+            session,
+            self.vm.story_for_entry(self.initializer, entry),
+            &self.locale,
+            self.vm.vm().limits(),
+            self.ui.assets(),
+            self.catalogs(),
+        )?;
+        next.vm
+            .inherit_game_settings(self.vm.game_settings().clone());
+        next.vm.set_window_info(self.vm.window_info().clone());
+        Ok(next)
+    }
+
+    /// Install a backend for this session only. Use [`crate::story_runtime::StoryRuntime::with_media_for_all_sessions`]
     /// to create a fresh backend automatically on a new game or checkpoint load.
     pub fn with_media(
         mut self,
@@ -269,23 +240,14 @@ impl AsideSessionUi {
         self.vm.set_media(backend)?;
         Ok(self)
     }
-    /// Install media for this session and retain the factory for later sessions.
-    /// Each new game or restore candidate gets its own backend. A failed restore
-    /// leaves the active session's backend and factory in place.
-    pub fn with_media_for_all_sessions(
-        mut self,
-        factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
-    ) -> Result<Self, Error> {
-        self.vm.set_media(factory())?;
-        self.media_factory = Some(Box::new(factory));
-        Ok(self)
-    }
-
     pub fn maintain_media(&mut self) -> Result<bool, Error> {
         Ok(self.vm.maintain_media()?)
     }
+    /// Advance a standalone locale batch, including any catalog asset reads.
     pub fn maintain_localization(&mut self) -> Result<bool, Error> {
-        Ok(self.vm.maintain_localization()?)
+        self.ui
+            .assets()
+            .run_turn(|| Ok(self.vm.maintain_localization()?))
     }
     pub fn suspend_media(&mut self) {
         self.vm.suspend_media();
@@ -295,18 +257,6 @@ impl AsideSessionUi {
     }
     pub fn state(&self) -> StoryState {
         self.state
-    }
-    /// Select asset resolution and memory policy before driving the story.
-    pub fn with_asset_options(mut self, options: crate::assets::AssetOptions) -> Self {
-        self.set_asset_options(options);
-        self
-    }
-    pub fn set_asset_options(&mut self, options: crate::assets::AssetOptions) {
-        self.set_asset_context(crate::assets::Assets::directory(options), self.catalogs());
-    }
-    pub fn with_assets(self, assets: crate::assets::Assets) -> Self {
-        let catalogs = self.catalogs();
-        self.with_asset_context(assets, catalogs)
     }
     /// Supply host fonts before starting the story. An authored `game.configure`
     /// can replace them with the story's own logical asset paths.
@@ -318,42 +268,15 @@ impl AsideSessionUi {
         }
         self
     }
-    /// Install assets and their validated language index before driving the story.
-    /// The same index follows fresh sessions and save restoration.
-    pub fn with_asset_context(
-        mut self,
-        assets: crate::assets::Assets,
-        catalogs: crate::localization::CatalogIndex,
-    ) -> Self {
-        self.set_asset_context(assets, catalogs);
-        self
-    }
-    fn set_asset_context(
-        &mut self,
-        assets: crate::assets::Assets,
-        catalogs: crate::localization::CatalogIndex,
-    ) {
-        self.ui.set_assets(assets);
-        Self::install_loaders(&mut self.vm, &self.ui, &catalogs)
-            .expect("select assets before driving the story");
-        self.catalogs = catalogs;
-    }
-
-    fn install_loaders(
-        vm: &mut SessionVm,
-        ui: &SessionUi,
-        catalogs: &crate::localization::CatalogIndex,
-    ) -> Result<(), reel_engine::aside::AdapterError> {
-        vm.set_asset_loader(Box::new(crate::assets::AssetDataLoader::new(ui.assets())))?;
-        vm.set_catalog_loader(Box::new(crate::localization::AssetCatalogLoader::new(
-            ui.assets(),
-            catalogs.clone(),
-        )))
-    }
     /// Install the host's completion wake-up before requesting resources.
     /// Adapters may call it from a worker; synchronize on the host thread.
     pub fn set_resource_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
         self.ui.set_resource_waker(wake);
+    }
+    #[cfg(feature = "window")]
+    pub(crate) fn release_idle_images(&mut self) {
+        self.ui.release_idle_images();
+        self.transitions.release_idle_images();
     }
     pub fn host_failure(&self) -> Option<&HostFailure> {
         self.host_failure.as_ref()
@@ -438,7 +361,7 @@ impl AsideSessionUi {
         self.transitions.resources()
     }
     pub fn transitions_pending(&self) -> bool {
-        self.transitions.pending()
+        self.transitions.pending(&self.vm)
     }
     pub(crate) fn frame_ready(&self) -> bool {
         !self.skip_presentation_pending()
@@ -477,7 +400,8 @@ impl AsideSessionUi {
                 || self.ui.images_block_presentation()
                 || !self.transitions.ready()
                 || (self.ui.images_pending()
-                    && (self.transitions.pending() || self.vm.transition_views().next().is_some())))
+                    && (self.transitions.pending(&self.vm)
+                        || self.vm.transition_views().next().is_some())))
         {
             return Ok(None);
         }
@@ -516,9 +440,7 @@ impl AsideSessionUi {
         if frame.key() != receipt.key || !self.ui.presented(bridge, receipt) {
             return Ok(());
         }
-        self.transitions
-            .accepted(&mut self.vm, &receipt.transitions, frame, &self.ui.assets())?;
-        self.accept_recorded(receipt, accepted_time)
+        self.accept_recorded(receipt, Some(frame), accepted_time)
     }
     pub fn presented(
         &mut self,
@@ -528,22 +450,34 @@ impl AsideSessionUi {
         if !self.ui.presented(bridge, frame) {
             return Ok(());
         }
-        if frame.needs_transition_drawing() {
-            return Err("transition presentation requires the accepted compiled frame".into());
-        }
-        self.accept_recorded(frame, self.vm.logical_time())
+        self.accept_recorded(frame, None, self.vm.logical_time())
     }
     fn accept_recorded(
         &mut self,
         frame: &RecordedProjection,
+        drawing: Option<&reel_ui::frame::RenderFrame>,
         accepted_time: f64,
     ) -> Result<(), Error> {
-        self.transitions
-            .accepted_projection(&mut self.vm, &frame.transitions, accepted_time)?;
+        let transition_drawing = if frame.needs_transition_drawing() {
+            Some(drawing.ok_or("transition presentation requires the accepted compiled frame")?)
+        } else {
+            None
+        };
         if self.state == StoryState::Running
             && frame.current
             && self.last_accepted_frame.as_ref() != Some(&frame.key)
         {
+            if let Some(drawing) = transition_drawing {
+                self.transitions.accepted(
+                    &mut self.vm,
+                    &frame.transitions,
+                    drawing,
+                    &self.ui.assets(),
+                    accepted_time,
+                )?;
+            } else {
+                self.transitions.clear_gates();
+            }
             if let Some(identity) = &frame.identity
                 && let Some(geometry) = &frame.geometry
             {
@@ -562,7 +496,18 @@ impl AsideSessionUi {
         self.accept_events(events)
     }
 
+    /// Synchronize a standalone session and advance its shared assets once.
     pub fn sync(&mut self, bridge: &mut PresentationBridge, root: WidgetId) -> Result<(), Error> {
+        self.ui
+            .assets()
+            .run_turn(|| self.sync_for_frame(bridge, root))
+    }
+
+    pub(crate) fn sync_for_frame(
+        &mut self,
+        bridge: &mut PresentationBridge,
+        root: WidgetId,
+    ) -> Result<(), Error> {
         if self.awaiting_stage && self.vm.stage().root().is_none() {
             return Ok(());
         }
@@ -575,10 +520,6 @@ impl AsideSessionUi {
             self.transitions
                 .gate(&self.vm, bridge, root, self.ui.projection_stamp())?;
         }
-        // Start resource preparation while a navigation factory is still
-        // constructing its page. Its stage changes keep the usual commit gate.
-        self.ui
-            .set_image_prediction(self.vm.predicted_images(self.ui.session()));
         if self.vm.activities_pending() {
             return Ok(());
         }
@@ -596,13 +537,7 @@ impl AsideSessionUi {
             {
                 return Ok(());
             }
-            let authored_revision = self.vm.stage_authored_revision();
-            if authored_revision == self.authored_stage_revision {
-                self.ui.set_feedback_stage(self.vm.stage());
-            } else {
-                self.ui.set_stage(self.vm.stage());
-            }
-            self.authored_stage_revision = authored_revision;
+            self.publish_stage();
             if !feedback {
                 self.ui.request_presentation(self.vm.presentation_request());
             }
@@ -614,6 +549,18 @@ impl AsideSessionUi {
         }
         Ok(())
     }
+    // Classify before the view can accept this version. Input may arrive
+    // after an authored projection but before the next frame consumes it.
+    fn publish_stage(&mut self) {
+        let authored = self.vm.stage_authored_revision();
+        if authored == self.authored_stage_revision {
+            self.ui.set_feedback_stage(self.vm.stage());
+        } else {
+            self.ui.set_stage(self.vm.stage());
+            self.authored_stage_revision = authored;
+        }
+    }
+
     /// Physical input updates session/focus state and schedules callbacks. No
     /// script has executed yet, so do not scan or reproject the script stage.
     pub(crate) fn sync_input(
@@ -624,7 +571,7 @@ impl AsideSessionUi {
         if self.awaiting_stage {
             return Ok(());
         }
-        self.ui.sync(bridge, root)?;
+        self.ui.sync_for_frame(bridge, root)?;
         let events = self.ui.take_events();
         self.accept_events(events)
     }
@@ -669,7 +616,7 @@ impl AsideSessionUi {
             if self.state == StoryState::Running {
                 self.vm.sync_reading(self.ui.session())?;
                 if self.vm.interactions(self.ui.session_mut(), &events)? {
-                    self.ui.set_feedback_stage(self.vm.stage());
+                    self.publish_stage();
                 }
                 let mut changed = false;
                 for event in &events {
@@ -707,7 +654,7 @@ impl AsideSessionUi {
                     }
                 }
                 if changed {
-                    self.ui.set_stage(self.vm.stage());
+                    self.publish_stage();
                 }
             }
             Ok(())
@@ -886,5 +833,7 @@ impl AsideSessionUi {
     }
 }
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 mod tests;

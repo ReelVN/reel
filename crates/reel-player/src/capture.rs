@@ -1,5 +1,5 @@
 //! Host-independent frame capture and background PNG encoding.
-use crate::{aside_session::AsideSessionUi, assets::worker::Worker};
+use crate::{aside_session::AsideSessionUi, worker::Worker};
 use image::ImageEncoder;
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, BudgetTicket, OwnedBytes, QueueLimits},
@@ -88,7 +88,7 @@ enum Phase<C> {
     WaitingPixels,
     FailedPixels(String),
     Reading(C),
-    Encoding(u64),
+    Encoding,
 }
 struct Pending<C> {
     request: CaptureRequest,
@@ -102,7 +102,6 @@ pub struct CaptureService<C> {
     worker: Worker<(CaptureId, CapturedPixels), EncodeResult>,
     pool: BudgetPool,
     wake: WakeSignal,
-    serial: u64,
     readback_bytes_per_poll: u64,
     pixel_demand: Option<(CaptureId, reel_ui::bridge::CandidateKey, PixelDemand)>,
 }
@@ -133,7 +132,6 @@ impl<C> CaptureService<C> {
             worker,
             pool,
             wake,
-            serial: 0,
             readback_bytes_per_poll,
             pixel_demand: None,
         }
@@ -141,6 +139,14 @@ impl<C> CaptureService<C> {
     pub fn busy(&self) -> bool {
         self.active.is_some() || !self.worker.is_idle()
     }
+    /// Asset recovery and encoding each signal their own completion.
+    pub(crate) fn needs_device_poll(&self) -> bool {
+        matches!(
+            self.active.as_ref().map(|pending| &pending.phase),
+            Some(Phase::Waiting | Phase::Reading(_))
+        )
+    }
+
     pub(crate) fn take_pixel_demand(
         &mut self,
     ) -> Option<(CaptureId, reel_ui::bridge::CandidateKey, PixelDemand)> {
@@ -177,6 +183,24 @@ impl<C> CaptureService<C> {
             self.wake.wake();
         }
     }
+    pub(crate) fn cancel(&mut self, backend: &mut impl CaptureBackend<Capture = C>) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        self.pixel_demand = None;
+        match active.phase {
+            Phase::Waiting | Phase::WaitingPixels | Phase::FailedPixels(_) => {
+                backend.cancel_capture_preparation(&active.frame);
+            }
+            Phase::Encoding => {
+                self.worker.cancel(active.request.id.serial);
+            }
+            // Dropping the readback releases the consumer. Its device
+            // submission holds independent leases until the fence signals.
+            Phase::Reading(_) => {}
+        }
+    }
+
     pub fn drive<B: CaptureBackend<Capture = C>>(
         &mut self,
         backend: &mut B,
@@ -187,9 +211,15 @@ impl<C> CaptureService<C> {
             driver.adapter().stage_ready() && driver.ui().current_presentation_ready();
         let adapter = driver.adapter_mut();
         self.wake.acknowledge();
+        // Revoke a stale capture before a cooperative poll can start encoding it.
+        if let Some(active) = &self.active
+            && !adapter.capture_pending(active.request.id)?
+        {
+            self.cancel(backend);
+        }
         let mut changed = false;
         let mut events = Vec::new();
-        self.worker.drain(&mut events, 1);
+        self.worker.poll(&mut events, 1);
         for event in events {
             if self
                 .active
@@ -202,15 +232,6 @@ impl<C> CaptureService<C> {
                 )?;
                 self.active = None;
             }
-        }
-        if let Some(active) = &self.active
-            && !adapter.capture_pending(active.request.id)?
-        {
-            if let Phase::Encoding(id) = active.phase {
-                self.worker.cancel(id);
-            }
-            self.active = None;
-            self.pixel_demand = None;
         }
         if self.active.is_none()
             && self.worker.is_idle()
@@ -280,16 +301,17 @@ impl<C> CaptureService<C> {
             Phase::Reading(capture) => {
                 match backend.poll_capture(capture, self.readback_bytes_per_poll) {
                     Ok(Some(pixels)) => {
-                        self.serial += 1;
                         let bytes = pixels.rgba.ticket().bytes();
+                        // The single encoder slot is drained before accepting
+                        // another capture, even across session changes.
                         match self.worker.accept(
-                            self.serial,
+                            active.request.id.serial,
                             (active.request.id, pixels),
                             bytes,
                             Priority::Visible,
                         ) {
                             Ok(()) => {
-                                active.phase = Phase::Encoding(self.serial);
+                                active.phase = Phase::Encoding;
                                 Ok(())
                             }
                             Err(error) => Err(error.reason.message),
@@ -299,11 +321,12 @@ impl<C> CaptureService<C> {
                     Err(error) => Err(error.to_string()),
                 }
             }
-            Phase::Encoding(_) => Ok(()),
+            Phase::Encoding => Ok(()),
         };
         if let Err(error) = result {
-            changed |= adapter.complete_capture_request(active.request.id, Err(error))?;
-            self.active = None;
+            let id = active.request.id;
+            self.cancel(backend);
+            changed |= adapter.complete_capture_request(id, Err(error))?;
         }
         Ok(changed)
     }

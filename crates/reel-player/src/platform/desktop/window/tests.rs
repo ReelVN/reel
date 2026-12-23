@@ -1,4 +1,6 @@
 use super::*;
+use crate::{aside_session::AsideSessionUi, platform::desktop::diagnostic::Kind};
+use reel_core::identity::SurfaceEpoch;
 use reel_render::{PresentOutcome, presentation_notice};
 use reel_ui::app::InputGeometrySource;
 
@@ -19,28 +21,34 @@ fn exercise_cursor(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     let assets = tempfile::tempdir().unwrap();
     std::fs::write(assets.path().join("body.ttf"), crate::TEST_LATIN_FONT).unwrap();
     let options = PlayerOptions {
-        assets: crate::assets::AssetOptions {
-            root: assets.path().to_owned(),
-            ..Default::default()
-        },
+        save_directory: Some(assets.path().join("saves")),
         ..Default::default()
     };
     let source = r##"fn main() {game.configure(fonts:["body.ttf"]);
             stage.replace(stack(width:640,height:420) {
                 cursor(width:20,height:20) {stack(width:20,height:20,background:"#ff0000");};
             });}"##;
-    let driver = AsideSessionUi::from_source(
+    let driver = AsideSessionUi::from_compiled(
         Session::new(SessionId(1), Epoch(1)).unwrap(),
-        source,
-        "main",
-        1,
-        "main",
+        reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap(),
         "en",
         VmLimits::default(),
+        crate::assets::Assets::directory(
+            crate::assets::AssetOptions::default(),
+            reel_package::resource_target::ResourceTarget::default()
+                .directory(assets.path().to_owned()),
+        ),
+        Default::default(),
     )
-    .unwrap()
-    .with_asset_options(options.assets.clone());
-    let mut state = State::new_story(event_loop, wake.clone(), 1, driver, options).unwrap();
+    .unwrap();
+    let mut state = State::new(
+        event_loop,
+        wake.clone(),
+        1,
+        Mode::Story(Box::new(driver)),
+        options,
+    )
+    .unwrap();
     state.player.first_frame_pending = false; // This host check never shows or moves a user window.
     let deadline = Instant::now() + std::time::Duration::from_secs(15);
     loop {
@@ -49,8 +57,7 @@ fn exercise_cursor(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
             "cursor native resources did not settle"
         );
         state.tick_story().unwrap();
-        if !state.player.settings_pending() && !state.player.session.as_ref().unwrap().needs_tick()
-        {
+        if !state.player.settings_pending() && !state.player.session.needs_tick() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -81,7 +88,16 @@ fn exercise_cursor(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
 }
 
 fn exercise_device_recovery(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
-    let mut state = State::with_limits(event_loop, wake.clone(), 1, GpuLimits::default()).unwrap();
+    let kind = Kind::Renderer;
+    let mut state = State::with_limits(
+        event_loop,
+        wake.clone(),
+        1,
+        Mode::Diagnostic(kind),
+        kind.options(),
+        GpuLimits::default(),
+    )
+    .unwrap();
     present_new_frame(&mut state);
     state
         .player
@@ -234,9 +250,8 @@ fn session_reveal(state: &State) -> usize {
     match state
         .player
         .session
-        .as_ref()
-        .unwrap()
         .ui()
+        .unwrap()
         .session()
         .view()
         .interaction
@@ -343,21 +358,26 @@ fn present_new_frame(state: &mut State) {
 }
 
 fn advance_session_text(state: &mut State) {
-    let session = state.player.session.as_mut().unwrap();
-    session.ui_mut().unwrap().pause_dialogue();
-    session.ui_mut().unwrap().advance_dialogue(0, 30.).unwrap();
-    session
-        .ui_mut()
-        .unwrap()
-        .advance_dialogue(33_333_334, 30.)
-        .unwrap();
+    let session = &mut state.player.session;
+    let ui = session.ui_mut().unwrap().unwrap();
+    ui.pause_dialogue();
+    ui.advance_dialogue(0, 30.).unwrap();
+    ui.advance_dialogue(33_333_334, 30.).unwrap();
     session
         .sync(&mut state.player.presentation.bridge, state.player.root_id)
         .unwrap();
     state.invalidate();
 }
 fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
-    let mut state = State::new_session(event_loop, wake.clone(), 1).unwrap();
+    let kind = Kind::Session;
+    let mut state = State::new(
+        event_loop,
+        wake.clone(),
+        1,
+        Mode::Diagnostic(kind),
+        kind.options(),
+    )
+    .unwrap();
     let logical_size = winit::dpi::LogicalSize::new(640., 420.);
     let requested = logical_size.to_physical(state.window.scale_factor());
     if requested != state.window.inner_size() {
@@ -367,14 +387,7 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
             .unwrap_or(requested);
         state.resize(size).unwrap();
     }
-    let identity = state
-        .player
-        .session
-        .as_ref()
-        .unwrap()
-        .ui()
-        .session()
-        .identity();
+    let identity = state.player.session.ui().unwrap().session().identity();
     session_click(&mut state, 100., 300.);
     assert_eq!(
         session_reveal(&state),
@@ -394,9 +407,8 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
         state
             .player
             .session
-            .as_ref()
-            .unwrap()
             .ui()
+            .unwrap()
             .session()
             .view()
             .history
@@ -415,6 +427,8 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     assert_eq!(session_reveal(&state), 1);
     assert!(state.player.presentation.bridge.accepted_key().is_none());
     present_session(&mut state);
+    crate::platform::native::memory_warning(&mut state.player);
+    assert!(state.player.presentation.bridge.accepted_key().is_some());
     state.player.backend.renderer_mut().gpu().device.destroy();
     let _ = state
         .player
@@ -435,14 +449,7 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     assert!(state.story_deadline().is_none());
     assert_eq!(session_reveal(&state), 1);
     assert_eq!(
-        state
-            .player
-            .session
-            .as_ref()
-            .unwrap()
-            .ui()
-            .session()
-            .identity(),
+        state.player.session.ui().unwrap().session().identity(),
         identity
     );
     present_session(&mut state);
@@ -468,7 +475,7 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     );
     eprintln!("GPU dialogue glyph coverage: hidden={hidden_pixels}, full={shown_pixels}");
     session_click(&mut state, 100., 300.); // drain first completion, request second line
-    assert_eq!(state.player.session.as_ref().unwrap().diagnostic_step(), 1);
+    assert_eq!(state.player.session.diagnostic_step(), 1);
     assert_eq!(session_reveal(&state), 0);
     session_click(&mut state, 100., 300.); // still accepted old first-line frame
     assert_eq!(session_reveal(&state), 0);
@@ -476,72 +483,39 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     session_click(&mut state, 100., 300.); // reveal second line
     present_session(&mut state);
     session_click(&mut state, 100., 300.); // install choice
-    assert_eq!(state.player.session.as_ref().unwrap().diagnostic_step(), 2);
+    assert_eq!(state.player.session.diagnostic_step(), 2);
     present_session(&mut state);
     session_click(&mut state, 100., 320.); // actual second Button
-    assert_eq!(state.player.session.as_ref().unwrap().diagnostic_step(), 3);
-    let session = state.player.session.as_ref().unwrap().ui().session();
+    assert_eq!(state.player.session.diagnostic_step(), 3);
+    let session = state.player.session.ui().unwrap().session();
     assert_eq!(session.status(), reel_engine::SessionStatus::Ended);
     assert_eq!(session.view().history.len(), 2);
     assert!(session.view().interaction.is_none());
     present_session(&mut state);
     drop(state);
-    let mut cancelled = State::new_session(event_loop, wake.clone(), 1).unwrap();
+    let mut cancelled = State::new(
+        event_loop,
+        wake.clone(),
+        1,
+        Mode::Diagnostic(kind),
+        kind.options(),
+    )
+    .unwrap();
     present_session(&mut cancelled);
-    assert!(
-        cancelled
-            .player
-            .session
-            .as_mut()
-            .unwrap()
-            .ui_mut()
-            .unwrap()
-            .cancel()
-    );
-    assert!(
-        !cancelled
-            .player
-            .session
-            .as_mut()
-            .unwrap()
-            .ui_mut()
-            .unwrap()
-            .cancel()
-    );
+    let ui = cancelled.player.session.ui_mut().unwrap().unwrap();
+    assert!(ui.cancel());
+    assert!(!ui.cancel());
     cancelled
         .player
         .session
-        .as_mut()
-        .unwrap()
         .after_input(
             &mut cancelled.player.presentation.bridge,
             cancelled.player.root_id,
         )
         .unwrap();
-    assert_eq!(
-        cancelled
-            .player
-            .session
-            .as_ref()
-            .unwrap()
-            .ui()
-            .session()
-            .status(),
-        reel_engine::SessionStatus::Cancelled
-    );
-    assert_eq!(
-        cancelled
-            .player
-            .session
-            .as_ref()
-            .unwrap()
-            .ui()
-            .session()
-            .view()
-            .history
-            .len(),
-        1
-    );
+    let session = cancelled.player.session.ui().unwrap().session();
+    assert_eq!(session.status(), reel_engine::SessionStatus::Cancelled);
+    assert_eq!(session.view().history.len(), 1);
     eprintln!(
         "real Rust host session/window: presented input, stable reveal timer, choice, end/cancel, resize/device/suspend preservation passed; no Aside execution"
     );
@@ -570,26 +544,26 @@ fn main() {{
 }}
 "#
     );
+    let saves = tempfile::tempdir().unwrap();
     let options = PlayerOptions {
         logical_size: initial_size,
-        assets: crate::assets::AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-            ..Default::default()
-        },
+        save_directory: Some(saves.path().to_owned()),
         ..Default::default()
     };
-    let driver = AsideSessionUi::from_source(
+    let driver = AsideSessionUi::from_compiled(
         Session::new(SessionId(1), Epoch(1)).unwrap(),
-        &source,
-        "main",
-        1,
-        "main",
+        reel_engine::aside::source::compile_story(&source, "main", 1, "main").unwrap(),
         "en",
         VmLimits::default(),
+        crate::assets::Assets::directory(
+            crate::assets::AssetOptions::default(),
+            crate::assets::tests::fixture_directory(),
+        ),
+        Default::default(),
     )
-    .unwrap()
-    .with_asset_options(options.assets.clone());
-    let mut state = State::new_story(event_loop, wake, 1, driver, options).unwrap();
+    .unwrap();
+    let mut state =
+        State::new(event_loop, wake, 1, Mode::Story(Box::new(driver)), options).unwrap();
     assert!(state.player.first_frame_pending);
     #[cfg(target_os = "windows")]
     assert_eq!(state.window.is_visible(), Some(false));
@@ -599,7 +573,7 @@ fn main() {{
         state.player.first_frame_pending,
         "startup without scene/fonts is not a frame"
     );
-    let assets = state.player.session.as_ref().unwrap().ui().assets();
+    let assets = state.player.session.ui().unwrap().assets();
     let (send, receive) = std::sync::mpsc::channel();
     assets.set_waker(Arc::new(move || {
         let _ = send.send(());
@@ -609,8 +583,8 @@ fn main() {{
         loop {
             state.tick_story().unwrap();
             if !state.player.settings_pending()
-                && !state.player.session.as_ref().unwrap().ui().images_pending()
-                && !state.player.session.as_ref().unwrap().needs_tick()
+                && !state.player.session.ui().unwrap().images_pending()
+                && !state.player.session.needs_tick()
             {
                 break;
             }
@@ -618,7 +592,7 @@ fn main() {{
                 Instant::now() < deadline,
                 "author resources failed to settle"
             );
-            if !state.player.session.as_ref().unwrap().needs_tick() {
+            if !state.player.session.needs_tick() {
                 receive
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("author resources must wake window");
@@ -649,9 +623,8 @@ fn main() {{
         state
             .player
             .session
-            .as_ref()
-            .unwrap()
             .ui()
+            .unwrap()
             .session()
             .view()
             .interaction
@@ -671,22 +644,13 @@ fn main() {{
     settle(&mut state);
     present_session(&mut state);
     let old_frame = state.build_frame().unwrap();
-    let old_pixels = state
-        .player
-        .session
-        .as_ref()
-        .unwrap()
-        .ui()
-        .image_resources()[0]
-        .clone();
-    let session = state.player.session.as_mut().unwrap();
-    let id = session.ui().session().view().interaction.unwrap().id();
-    let owner = session.ui().session().root_owner();
+    let old_pixels = state.player.session.ui().unwrap().image_resources()[0].clone();
+    let session = &mut state.player.session;
+    let ui = session.ui_mut().unwrap().unwrap();
+    let id = ui.session().view().interaction.unwrap().id();
+    let owner = ui.session().root_owner();
     for _ in 0..2 {
-        session
-            .ui_mut()
-            .unwrap()
-            .session_mut()
+        ui.session_mut()
             .handle_local_input(owner, reel_engine::InputAction::Advance(id))
             .unwrap();
     }
@@ -694,12 +658,10 @@ fn main() {{
         .after_input(&mut state.player.presentation.bridge, state.player.root_id)
         .unwrap();
     // Run the VM to the second wait, then deliberately leave IO completions unpolled.
-    while state.player.session.as_ref().unwrap().needs_tick() {
+    while state.player.session.needs_tick() {
         state
             .player
             .session
-            .as_mut()
-            .unwrap()
             .tick(
                 Default::default(),
                 crate::story_runtime::FrameProduction::Ready,
@@ -711,14 +673,7 @@ fn main() {{
     assert!(!state.apply_game_settings().unwrap());
     assert_eq!(state.player.active_fonts, [font]);
     assert_eq!(
-        state
-            .player
-            .session
-            .as_ref()
-            .unwrap()
-            .ui()
-            .image_resources()[0]
-            .handle(),
+        state.player.session.ui().unwrap().image_resources()[0].handle(),
         old_pixels.handle()
     );
     let reveal = session_reveal(&state);
@@ -736,13 +691,7 @@ fn main() {{
         player_size,
         "later configuration preserves the player's window size"
     );
-    let lease = &state
-        .player
-        .session
-        .as_ref()
-        .unwrap()
-        .ui()
-        .image_resources()[0];
+    let lease = &state.player.session.ui().unwrap().image_resources()[0];
     assert_eq!(lease.version().key.0, "assets/sun.jpg");
     let new_handle = lease.handle();
     assert_ne!(new_handle, old_pixels.handle());

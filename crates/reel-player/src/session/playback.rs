@@ -1,5 +1,6 @@
 //! Presentation-aware text playback shared by all session hosts.
 use super::*;
+use reel_engine::DialogueInteraction;
 use std::time::Duration;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,14 @@ pub(super) struct Playback {
     remaining: Duration,
 }
 
+impl Playback {
+    fn tracks(&self, dialogue: &DialogueInteraction, reading_revision: u64) -> bool {
+        self.interaction == Some(dialogue.id())
+            && self.dialogue_revision == dialogue.revision()
+            && self.reading_revision == reading_revision
+    }
+}
+
 pub(super) fn dialogue_complete(session: &Session) -> bool {
     matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if d.lines().iter().all(|line| line.playback_complete()))
 }
@@ -26,20 +35,11 @@ pub(super) fn dialogue_revision(session: &Session) -> u64 {
     }
 }
 
-fn awaiting_advance(session: &Session) -> bool {
-    matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if d.awaiting_advance())
-}
-
-fn continues(session: &Session) -> bool {
-    matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if !d.lines().is_empty()
-        && d.lines().iter().all(|line| line.content().styled().continue_after()))
-}
-
-fn skip_can_advance(session: &Session) -> bool {
-    session.reading().skipping()
-        && (!dialogue_complete(session) || awaiting_advance(session))
-        && matches!(session.view().interaction, Some(InteractionView::Dialogue(d))
-            if d.reveal_skippable() || dialogue_complete(session))
+enum DialogueAction {
+    Reveal,
+    FinishReveal,
+    Advance,
+    AutoAdvance,
 }
 
 impl SessionUi {
@@ -49,10 +49,9 @@ impl SessionUi {
         &mut self,
         interaction: InteractionId,
     ) -> Result<(), Error> {
-        if !self.images_pending()
-            && self.skip_reveal_pending()
-            && matches!(self.session.view().interaction, Some(InteractionView::Dialogue(dialogue))
-                if dialogue.id() == interaction && dialogue.awaiting_advance())
+        if let Some((dialogue, DialogueAction::FinishReveal)) = self.ready_dialogue()
+            && dialogue.id() == interaction
+            && dialogue.awaiting_advance()
         {
             self.finish_skip_reveal(interaction)?;
         }
@@ -67,39 +66,72 @@ impl SessionUi {
         Ok(changed)
     }
 
-    /// Skippable text is completed before its first fast-forward presentation.
-    pub(crate) fn skip_reveal_pending(&self) -> bool {
-        self.session.reading().skipping()
-            && !self.session.reading().paused()
-            && self.reading_focused
-            && !self.reading_modal
-            && !self.gesture_active()
-            && matches!(self.session.view().interaction, Some(InteractionView::Dialogue(d))
-                if d.reveal_skippable() && d.lines().iter().any(|line| !line.playback_complete()))
+    // A skippable reveal can finish before presentation. Advancing the story
+    // always requires a receipt for the completed dialogue.
+    fn dialogue_action(&self) -> Option<(&DialogueInteraction, DialogueAction)> {
+        let Some(InteractionView::Dialogue(dialogue)) = self.session.view().interaction else {
+            return None;
+        };
+        let reading = self.session.reading();
+        if !self.reading_focused || self.reading_modal || reading.paused() || self.gesture_active()
+        {
+            return None;
+        }
+        let accepted = self
+            .binding
+            .borrow()
+            .accepted
+            .filter(|stamp| stamp.interaction == Some(dialogue.id()));
+        let skip_reveal = reading.skipping() && dialogue.reveal_skippable();
+        if accepted.is_none() && !skip_reveal {
+            return None;
+        }
+        let lines = dialogue.lines();
+        let action = if lines.iter().any(|line| !line.playback_complete()) {
+            if skip_reveal {
+                DialogueAction::FinishReveal
+            } else {
+                DialogueAction::Reveal
+            }
+        } else if !dialogue.awaiting_advance()
+            || !accepted.is_some_and(|stamp| stamp.dialogue_complete)
+        {
+            return None;
+        } else if reading.skipping()
+            || (!lines.is_empty()
+                && lines
+                    .iter()
+                    .all(|line| line.content().styled().continue_after()))
+        {
+            DialogueAction::Advance
+        } else if reading.automatic() && reading.auto_ready() {
+            DialogueAction::AutoAdvance
+        } else {
+            return None;
+        };
+        Some((dialogue, action))
     }
 
-    /// A pending presentation, menu, pause or paired gesture freezes reading.
+    // Pending images block playback. The presentation gate still needs to see
+    // an unfinished fast-forward reveal while its images are loading.
+    fn ready_dialogue(&self) -> Option<(&DialogueInteraction, DialogueAction)> {
+        if self.images_pending() {
+            return None;
+        }
+        self.dialogue_action()
+    }
+
+    pub(crate) fn skip_reveal_pending(&self) -> bool {
+        self.session.reading().skipping()
+            && matches!(
+                self.dialogue_action(),
+                Some((_, DialogueAction::FinishReveal))
+            )
+    }
+
+    /// Whether the reading clock can make progress in the current presentation.
     pub fn dialogue_needs_time(&self) -> bool {
-        let Some(InteractionView::Dialogue(dialogue)) = self.session.view().interaction else {
-            return false;
-        };
-        let accepted = self.binding.borrow().accepted;
-        (accepted.is_some_and(|stamp| stamp.interaction == Some(dialogue.id()))
-            || self.skip_reveal_pending())
-            && !self.images_pending()
-            && !self.gesture_active()
-            && self.reading_focused
-            && !self.reading_modal
-            && !self.session.reading().paused()
-            && ((skip_can_advance(&self.session)
-                && (!dialogue_complete(&self.session)
-                    || accepted.is_some_and(|stamp| stamp.dialogue_complete)))
-                || !dialogue_complete(&self.session)
-                || (awaiting_advance(&self.session)
-                    && ((self.session.reading().automatic()
-                        && self.session.reading().auto_ready())
-                        || continues(&self.session))
-                    && accepted.is_some_and(|stamp| stamp.dialogue_complete)))
+        self.ready_dialogue().is_some()
     }
 
     pub fn pause_dialogue(&mut self) {
@@ -132,110 +164,79 @@ impl SessionUi {
         if !speed.is_finite() || speed < 0. {
             return Err("text speed must be finite and nonnegative".into());
         }
-        let revision = self.session.reading().revision();
-        if self.playback.reading_revision != revision {
-            self.pause_dialogue();
-            self.playback.reading_revision = revision;
-        }
-        let auto_revision = self.session.reading().auto_revision();
-        if self.playback.auto_revision != auto_revision {
-            self.playback.auto_last = None;
-            self.playback.remaining = self.session.reading().delay();
-            self.playback.auto_revision = auto_revision;
-        }
-        if !self.dialogue_needs_time() {
+        let Some((dialogue, action)) = self.ready_dialogue() else {
             self.pause_dialogue();
             return Ok(false);
-        }
-        let id = self.session.view().interaction.unwrap().id();
-        let revision = dialogue_revision(&self.session);
-        if self.playback.interaction != Some(id) || self.playback.dialogue_revision != revision {
+        };
+        let id = dialogue.id();
+        let reading_revision = self.session.reading().revision();
+        let auto_revision = self.session.reading().auto_revision();
+        if !self.playback.tracks(dialogue, reading_revision) {
+            let revision = dialogue.revision();
             self.pause_dialogue();
             self.playback.interaction = Some(id);
             self.playback.dialogue_revision = revision;
+            self.playback.reading_revision = reading_revision;
+        } else if self.playback.auto_revision != auto_revision {
+            self.playback.auto_last = None;
+            self.playback.remaining = self.session.reading().delay();
         }
-        if self.skip_reveal_pending() {
-            // Publishing the complete text still owes an accepted frame before
-            // advancing the story. Protected reveal follows its ordinary clock.
-            return self.finish_skip_reveal(id);
-        }
-        if skip_can_advance(&self.session) {
-            if !self
-                .binding
-                .borrow()
-                .accepted
-                .is_some_and(|stamp| stamp.dialogue_complete)
-            {
-                return Ok(false);
+        self.playback.auto_revision = auto_revision;
+        match action {
+            DialogueAction::FinishReveal => return self.finish_skip_reveal(id),
+            DialogueAction::Reveal => {
+                let last = self.playback.last_ns.replace(now_ns).unwrap_or(now_ns);
+                return self
+                    .session
+                    .advance_reveal(
+                        self.session.root_owner(),
+                        id,
+                        Duration::from_nanos(now_ns.saturating_sub(last)),
+                        speed,
+                    )
+                    .map_err(Into::into);
             }
-            let owner = self.session.root_owner();
-            self.session
-                .handle_playback_input(owner, InputAction::Advance(id))?;
-            self.pause_dialogue();
-            return Ok(true);
-        }
-        if dialogue_complete(&self.session) {
-            if continues(&self.session) {
-                self.session
-                    .handle_playback_input(self.session.root_owner(), InputAction::Advance(id))?;
-                self.pause_dialogue();
-                return Ok(true);
+            DialogueAction::AutoAdvance => {
+                let last = self.playback.auto_last.replace(now_ns).unwrap_or(now_ns);
+                self.playback.remaining = self
+                    .playback
+                    .remaining
+                    .saturating_sub(Duration::from_nanos(now_ns.saturating_sub(last)));
+                if !self.playback.remaining.is_zero() {
+                    return Ok(false);
+                }
             }
-            let last = self.playback.auto_last.replace(now_ns).unwrap_or(now_ns);
-            self.playback.remaining = self
-                .playback
-                .remaining
-                .saturating_sub(Duration::from_nanos(now_ns.saturating_sub(last)));
-            if self.playback.remaining.is_zero() {
-                self.session
-                    .handle_playback_input(self.session.root_owner(), InputAction::Advance(id))?;
-                self.pause_dialogue();
-                return Ok(true);
-            }
-            return Ok(false);
+            DialogueAction::Advance => {}
         }
-        let last = self.playback.last_ns.replace(now_ns).unwrap_or(now_ns);
         self.session
-            .advance_reveal(
-                self.session.root_owner(),
-                id,
-                Duration::from_nanos(now_ns.saturating_sub(last)),
-                speed,
-            )
-            .map_err(Into::into)
+            .handle_playback_input(self.session.root_owner(), InputAction::Advance(id))?;
+        self.pause_dialogue();
+        Ok(true)
     }
 
-    pub(crate) fn dialogue_interval(&self, speed: f64) -> Duration {
-        if !self.dialogue_needs_time() {
-            return Duration::MAX;
+    pub(crate) fn dialogue_interval(&self, speed: f64) -> Option<Duration> {
+        let (dialogue, action) = self.ready_dialogue()?;
+        // A newly accepted reveal or automatic advance needs a first sample
+        // before we can schedule its next grapheme or delay.
+        if !self
+            .playback
+            .tracks(dialogue, self.session.reading().revision())
+        {
+            return Some(Duration::ZERO);
         }
-        if skip_can_advance(&self.session) {
-            return Duration::ZERO;
-        }
-        if dialogue_complete(&self.session) {
-            // First tick establishes the deadline after actual presentation.
-            return if continues(&self.session)
-                || self.playback.auto_last.is_none()
-                || self.playback.auto_revision != self.session.reading().auto_revision()
+        match action {
+            DialogueAction::Reveal if self.playback.last_ns.is_some() => dialogue
+                .lines()
+                .iter()
+                .map(|line| line.playback_interval(speed, dialogue.reveal_skippable()))
+                .min(),
+            DialogueAction::AutoAdvance
+                if self.playback.auto_last.is_some()
+                    && self.playback.auto_revision == self.session.reading().auto_revision() =>
             {
-                Duration::ZERO
-            } else {
-                self.playback.remaining
-            };
+                Some(self.playback.remaining)
+            }
+            _ => Some(Duration::ZERO),
         }
-        // The first accepted reveal anchors its playback time immediately,
-        // before subsequent ticks wait for the next grapheme's deadline.
-        if self.playback.last_ns.is_none() {
-            return Duration::ZERO;
-        }
-        let Some(InteractionView::Dialogue(dialogue)) = self.session.view().interaction else {
-            return Duration::MAX;
-        };
-        dialogue
-            .lines()
-            .iter()
-            .map(|line| line.playback_interval(speed, dialogue.reveal_skippable()))
-            .min()
-            .unwrap_or(Duration::MAX)
     }
 }

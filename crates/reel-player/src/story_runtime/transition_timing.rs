@@ -54,7 +54,9 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
     let code = r##"fn main() {
         let node=stack(width:64,height:64,background:"#ff0000");
         stage.replace(node);
-        stage.transition(target:node,duration:0.3,change:|| { node.background="#0000ff"; });
+        stage.transition(target:node,duration:0.3,mask:mask.param("progress"),change:|| {
+            node.background="#0000ff";
+        });
         await delay(1).run();
     }"##;
     for encoded in [false, true] {
@@ -68,10 +70,10 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                     max_bytes: 64 << 20,
                 },
             );
-            let mut story = StoryRuntime::new(driver);
+            let mut story = StoryRuntime::new(driver, None);
             // Restored sessions already have this logical offset before host time starts.
             let saved_time_ns = if encoded { 3_000_000_000 } else { 0 };
-            story.reset_schedule(0, saved_time_ns);
+            story.clock.rebase(0, saved_time_ns);
             let base = if suspended {
                 story.suspend(0).unwrap();
                 story.resume(10_000_000_000);
@@ -88,7 +90,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                     .adapter()
                     .transition_views()
                     .next()
-                    .map(|view| view.phase);
+                    .map(|view| view.phase());
                 if !story.driver().adapter().stage_ready() {
                     continue;
                 }
@@ -106,6 +108,16 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                         )),
                         NoticeResult::Accepted
                     );
+                    if story.driver().adapter().transition_frame_pending() {
+                        assert!(
+                            story
+                                .driver_mut()
+                                .unwrap()
+                                .presented(&bridge, &receipt)
+                                .is_err()
+                        );
+                        assert!(story.driver().adapter().transition_frame_pending());
+                    }
                     story
                         .presented_frame(&bridge, &receipt, &frame, base)
                         .unwrap();
@@ -119,12 +131,16 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                     .transition_views()
                     .next()
                     .unwrap()
-                    .phase,
+                    .phase(),
                 TransitionPhase::NewPending
             );
             id += 1;
             let (receipt, frame) = candidate(&mut story, &mut bridge, root, id, &pool);
-            assert_eq!(receipt.frame_transitions()[0].progress, 0.);
+            let transition = &receipt.frame_transitions()[0];
+            assert_eq!(transition.progress, 0.);
+            let mask = transition.mask.as_ref().expect("procedural mask");
+            assert!(mask.images.is_empty());
+            assert_eq!(mask.parameters[0], transition.progress);
             assert_ne!(
                 bridge.resolve(PresentationNotice::new(
                     frame.key(),
@@ -143,7 +159,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                     .transition_views()
                     .next()
                     .unwrap()
-                    .phase,
+                    .phase(),
                 TransitionPhase::NewPending,
                 "an unaccepted candidate must not start playback"
             );
@@ -176,7 +192,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                     .transition_views()
                     .next()
                     .unwrap()
-                    .progress,
+                    .progress(),
                 0.,
                 "maintenance at an earlier sample must leave the acceptance anchor intact"
             );
@@ -202,7 +218,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                 .transition_views()
                 .next()
                 .unwrap()
-                .progress;
+                .progress();
             assert!(
                 (progress - 0.02 / 0.3).abs() < 1e-9,
                 "source={encoded}, suspended={suspended}: first progress={progress}, expected 20ms of 300ms"
@@ -232,12 +248,12 @@ fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
     )
     .unwrap();
     let (mut bridge, root) = crate::session::tests::mount(driver.ui());
-    let mut story = StoryRuntime::new(driver);
+    let mut story = StoryRuntime::new(driver, None);
     for _ in 0..1000 {
         story.tick(SliceBudget::default(), || 0).unwrap();
         story.driver_mut().unwrap().sync(&mut bridge, root).unwrap();
         if story.driver().transitions_pending()
-            && !story.runnable
+            && story.script == Script::Parked
             && story.driver().adapter().stage_ready()
         {
             break;
@@ -245,7 +261,7 @@ fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
     }
     assert!(story.driver().transitions_pending());
     assert!(story.driver().adapter().stage_ready());
-    assert!(!story.runnable);
+    assert!(story.script == Script::Parked);
     let before = story.clock.sampled_ns();
     // Deliberately withhold every compiled/accepted drawing, as when renderer
     // admission is blocked. Each host call must yield well before its deadline.
@@ -276,9 +292,10 @@ fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
     );
     assert!(story.driver().adapter().stage_ready());
     let view = story.driver().adapter().transition_views().next().unwrap();
-    assert_eq!(view.phase, TransitionPhase::OldPending);
+    assert_eq!(view.phase(), TransitionPhase::OldPending);
     assert_eq!(
-        view.progress, 0.,
+        view.progress(),
+        0.,
         "only an accepted frame can start the transition"
     );
 }

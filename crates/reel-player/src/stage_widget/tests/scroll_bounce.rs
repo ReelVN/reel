@@ -84,6 +84,31 @@ fn touch_bounce_preserves_virtual_window_and_returns_to_idle() {
 }
 
 #[test]
+fn a_scroll_converted_to_a_stack_keeps_its_children_and_releases_the_drag() {
+    let (mut f, list, _) = virtual_fixture(100);
+    let first = f.record();
+    f.accept(&first);
+    let before = f.layouts();
+    let down = super::cursor::pointer(PointerType::Touch, (20., 20.), Some(true));
+    let contact = pointer_info(&down);
+    f.ui.handle_pointer(&mut f.bridge, down).unwrap();
+    touch(&mut f, (20., 5.), None);
+    assert_eq!(
+        f.bridge.root().pointer_capture_for(contact),
+        Some(before[&f.root].0)
+    );
+
+    let props = f.stage.node(f.root).unwrap().props.clone();
+    f.stage.update(f.root, NodeKind::Stack, props).unwrap();
+    let next = f.record();
+    f.accept(&next);
+    let after = f.layouts();
+    assert_eq!(after[&f.root].0, before[&f.root].0);
+    assert_eq!(after[&list].0, before[&list].0);
+    assert_eq!(f.bridge.root().pointer_capture_for(contact), None);
+}
+
+#[test]
 fn clamp_mode_does_not_capture_or_animate_an_outward_edge_drag() {
     let (mut f, list, _) = virtual_fixture(1000);
     let initial = f.record();

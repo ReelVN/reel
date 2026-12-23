@@ -1,4 +1,15 @@
-//! A renderer/input diagnostic, not an Aside story session.
+//! Desktop-only diagnostics and their initial resources.
+mod fonts;
+
+use crate::{
+    player::{InitialView, PlayerOptions},
+    session::SessionHostDiagnostic,
+};
+use reel_core::{
+    budget::{BudgetPool, OwnedBytes},
+    identity::{AssetKey, ContentVersion, ResourceVersion},
+};
+use reel_ui::resources::{ResourceLease, ResourceRegistry};
 use reel_ui::{
     accesskit::{Node, Role},
     core::*,
@@ -8,14 +19,108 @@ use reel_ui::{
     peniko::{Color, ImageData},
 };
 
-pub struct Diagnostic {
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Renderer,
+    Session,
+}
+
+impl Kind {
+    pub(super) fn options(self) -> PlayerOptions {
+        let title = match self {
+            Self::Renderer => "Reel renderer diagnostic — drag shapes; no Aside session",
+            Self::Session => "Reel Rust session host diagnostic — no Aside execution",
+        };
+        PlayerOptions {
+            title: title.into(),
+            logical_size: Some([640, 420]),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn prepare(self, pool: &BudgetPool) -> Result<InitialView, super::Error> {
+        #[cfg(test)]
+        let font_path = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf",
+        ));
+        #[cfg(not(test))]
+        let font_path = match self {
+            Self::Session => std::env::var_os("REEL_SESSION_FONT")
+                .or_else(|| std::env::var_os("REEL_DIAGNOSTIC_FONT")),
+            Self::Renderer => std::env::var_os("REEL_DIAGNOSTIC_FONT"),
+        }
+        .map(std::path::PathBuf::from);
+        let font = font_path.map(|path| fonts::load(&path, pool)).transpose()?;
+        match self {
+            Self::Session => {
+                let font = font.ok_or(
+                    "set REEL_SESSION_FONT to a TTF/OTF file for the Rust session host diagnostic",
+                )?;
+                Ok(InitialView::preview(SessionHostDiagnostic::new()?, font))
+            }
+            Self::Renderer => {
+                if font.is_none() {
+                    eprintln!(
+                        "Set REEL_DIAGNOSTIC_FONT to a TTF/OTF file to include real Parley text."
+                    );
+                }
+                let (image, lease) = checker(pool)?;
+                let widget = Diagnostic::new(image, font.is_some()).prepare().erased();
+                Ok(InitialView::renderer(widget, lease, font))
+            }
+        }
+    }
+}
+
+fn checker(pool: &BudgetPool) -> Result<(ImageData, ResourceLease), super::Error> {
+    let pixels = vec![
+        255, 255, 255, 255, 255, 100, 0, 255, 20, 100, 255, 255, 255, 255, 255, 255,
+    ];
+    let bytes = OwnedBytes::new(
+        pixels,
+        pool.reserve(16)
+            .map_err(|e| format!("image quota: {e:?}"))?,
+    )
+    .map_err(|e| format!("pixels: {e:?}"))?;
+    let version = ResourceVersion {
+        key: AssetKey("diagnostic/checker-v1".into()),
+        version: ContentVersion(*blake3::hash(bytes.as_slice()).as_bytes()),
+    };
+    let mut registry =
+        ResourceRegistry::new(1, 64 << 10).map_err(|e| format!("registry: {e:?}"))?;
+    let handle = registry
+        .register_image(
+            version,
+            bytes,
+            [2, 2],
+            reel_ui::peniko::ImageFormat::Rgba8,
+            reel_ui::peniko::ImageAlphaType::Alpha,
+            reel_ui::resources::ColorEncoding::Srgb,
+        )
+        .map_err(|e| format!("image: {e:?}"))?;
+    let lease = registry
+        .acquire(handle)
+        .map_err(|e| format!("image lease: {e:?}"))?;
+    let descriptor = lease.image_descriptor().expect("diagnostic image");
+    let pixels = lease.read_pixels().expect("diagnostic pixels");
+    let image = ImageData {
+        data: pixels.blob(),
+        format: descriptor.format,
+        alpha_type: descriptor.alpha_type,
+        width: descriptor.width,
+        height: descriptor.height,
+    };
+    Ok((image, lease))
+}
+
+struct Diagnostic {
     x: f64,
     dragging: bool,
     image: ImageData,
     label: Option<WidgetPod<reel_ui::widgets::Label>>,
 }
 impl Diagnostic {
-    pub fn new(image: ImageData, text: bool) -> Self {
+    fn new(image: ImageData, text: bool) -> Self {
         Self {
             x: 140.,
             dragging: false,

@@ -7,7 +7,7 @@ impl SessionUi {
         bridge: &mut PresentationBridge,
         event: PointerEvent,
     ) -> Result<UiDispatch, Error> {
-        self.virtual_images_ready = false;
+        self.image_preparation.invalidate_coverage();
         if matches!(
             event,
             PointerEvent::Down(_) | PointerEvent::Up(_) | PointerEvent::Cancel(_)

@@ -23,7 +23,7 @@ use reel_ui::{
 };
 #[cfg(test)]
 use reel_ui::{peniko::ImageData, resources::ResourceData};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 /// Selection authorized by the UI's accepted-frame group navigation. Deferred
@@ -41,12 +41,12 @@ mod input;
 pub(crate) mod popup;
 #[cfg(test)]
 mod projection_tests;
+mod scroll;
 mod scrollbar;
 mod selection;
 #[cfg(test)]
 mod tests;
 mod virtual_images;
-pub(crate) use virtual_images::OffscreenImage;
 mod virtual_list;
 use input::NodeInput;
 use virtual_list::VirtualListState;
@@ -61,14 +61,38 @@ pub(crate) struct StageView {
     root: Option<Arc<SceneNode>>,
     popups: Option<Arc<[popup::PopupSource]>>,
     image_index: Arc<ResourceIndexCache>,
-    layout_images: Option<(u64, EffectShaderFormat)>,
+    layout_images: LayoutImages,
     pub resources: Arc<[ResourceLease]>,
+}
+#[derive(Clone, Default)]
+enum LayoutImages {
+    #[default]
+    Unresolved,
+    Resolved(u64, EffectShaderFormat),
+    // Geometry may be queried again after a gesture. Keep the missing rows of
+    // this exact projection even if the loader has since received new pixels.
+    Partial(Arc<BTreeSet<NodeId>>),
 }
 #[derive(Clone, PartialEq)]
 struct SceneProperties {
     id: NodeId,
     kind: NodeKind,
     props: NodeProps,
+}
+impl SceneProperties {
+    // Layout containers share the same children when their algorithm changes.
+    // Other roles own dedicated controls, gestures or virtual navigation.
+    fn widget_key(&self) -> (NodeId, Option<std::mem::Discriminant<NodeKind>>) {
+        let role = match self.kind {
+            NodeKind::Stack
+            | NodeKind::Row(_)
+            | NodeKind::Column(_)
+            | NodeKind::Grid(_)
+            | NodeKind::Scroll { .. } => None,
+            _ => Some(std::mem::discriminant(&self.kind)),
+        };
+        (self.id, role)
+    }
 }
 #[derive(Clone, Copy, Default)]
 struct SceneSummary {
@@ -438,9 +462,15 @@ impl StageView {
                 || Arc::new(ResourceIndexCache::default()),
                 |old| old.image_index.clone(),
             );
-        let layout_images = previous
-            .filter(|old| Arc::ptr_eq(&old.image_index, &image_index))
-            .and_then(|old| old.layout_images);
+        let layout_images = match previous {
+            Some(old)
+                if Arc::ptr_eq(&old.image_index, &image_index)
+                    && matches!(old.layout_images, LayoutImages::Resolved(..)) =>
+            {
+                old.layout_images.clone()
+            }
+            _ => LayoutImages::Unresolved,
+        };
         Self {
             revision: stage.revision(),
             identity: Some(stage.identity().clone()),
@@ -589,7 +619,8 @@ impl StageView {
         // demand is still recomputed below the layout pass; tiled images retain
         // their per-node compatibility checks and visible-region resolution.
         if images.manifests.is_empty()
-            && self.layout_images == Some((images.content_revision, images.shader_format))
+            && matches!(self.layout_images, LayoutImages::Resolved(revision, format)
+                if revision == images.content_revision && format == images.shader_format)
         {
             return Ok(());
         }
@@ -739,7 +770,7 @@ impl StageView {
         }
         self.resources = leases.into();
         self.refresh_popups();
-        self.layout_images = Some((images.content_revision, images.shader_format));
+        self.layout_images = LayoutImages::Resolved(images.content_revision, images.shader_format);
         Ok(())
     }
     pub fn resolve_tiles(
@@ -866,61 +897,65 @@ pub(crate) struct StageWidget {
     portal: bool,
 }
 impl StageWidget {
-    pub(crate) fn image_widgets(
-        this: &mut WidgetMut<'_, Self>,
-    ) -> Vec<(NodeId, crate::images::tiles::ImageGeometry)> {
-        fn visit(
-            this: &mut WidgetMut<'_, SceneWidget>,
+    /// Read tile placement from the measured, live tree. The accepted geometry
+    /// remains the input target while this candidate is still loading.
+    pub(crate) fn visit_images<'w>(
+        root: &'w reel_ui::app::RenderRoot,
+        stage: WidgetId,
+        mut image: impl FnMut(NodeId, crate::images::tiles::ImageGeometry<'w>),
+    ) {
+        fn visit<'w>(
+            widget: WidgetRef<'w, dyn Widget>,
             mut effect_domain: Option<(WidgetId, Rect)>,
-            out: &mut Vec<(NodeId, crate::images::tiles::ImageGeometry)>,
+            image: &mut impl FnMut(NodeId, crate::images::tiles::ImageGeometry<'w>),
         ) {
-            if !this.widget.node.props.visible || !this.widget.projection.image_branch {
+            let scene = widget.downcast::<SceneWidget>().unwrap().inner();
+            if !scene.node.props.visible || !scene.projection.image_branch {
                 return;
             }
-            if this.widget.node.props.effect.is_some()
-                || this.widget.node.props.mask_effect.is_some()
-            {
+            if scene.node.props.effect.is_some() || scene.node.props.mask_effect.is_some() {
                 effect_domain = Some((
-                    this.ctx.widget_id(),
-                    this.ctx
+                    widget.id(),
+                    widget
+                        .ctx()
                         .window_transform()
-                        .transform_rect_bbox(this.widget.size.to_rect()),
+                        .transform_rect_bbox(scene.size.to_rect()),
                 ));
             }
             if let (
-                Some(image),
+                Some(picture),
                 NodeKind::Image {
                     source,
                     fit,
                     source_rect,
                     ..
                 },
-            ) = (&this.widget.image, &this.widget.node.kind)
+            ) = (&scene.image, &scene.node.kind)
             {
-                out.push((
-                    this.widget.node.id,
+                image(
+                    scene.node.id,
                     crate::images::tiles::ImageGeometry {
-                        source: source.key().to_owned(),
-                        widget: image.id(),
+                        source: source.key(),
+                        widget: picture.id(),
                         fit: *fit,
                         source_rect: *source_rect,
                         effect_domain,
                     },
-                ));
+                );
             }
-            for (_, pod) in &mut this.widget.children {
-                if let Some(mut child) = this.ctx.get_mut(pod) {
-                    visit(&mut child, effect_domain, out);
+            for (_, pod) in &scene.children {
+                if let Some(child) = widget.ctx().get(pod.id()) {
+                    visit(child, effect_domain, image);
                 }
             }
         }
-        let mut out = Vec::new();
-        if let Some(root) = &mut this.widget.root
-            && let Some(mut root) = this.ctx.get_mut(root)
+
+        let stage = root.get_widget(stage).unwrap().downcast::<Self>().unwrap();
+        if let Some(root) = &stage.root
+            && let Some(widget) = stage.ctx().get(root.id())
         {
-            visit(&mut root, None, &mut out);
+            visit(widget, None, &mut image);
         }
-        out
     }
     pub fn new(view: Option<&StageView>) -> Self {
         Self::project(view, false)
@@ -957,19 +992,20 @@ impl StageWidget {
         };
         let bounds =
             Rect::new(x, y, x + width, y + height) - Vec2::splat(widget.node.props.padding);
-        let rendered = widget.scroll.offset();
-        let target = widget.scroll.reveal_offset(bounds, margins);
+        let scroll = &widget.scroll.as_ref()?.state;
+        let rendered = scroll.offset();
+        let target = scroll.reveal_offset(bounds, margins);
         Some(reel_engine::aside::RevealProjection {
             requested: [offset.x, offset.y],
             rendered: [rendered.x, rendered.y],
             target: [target.x, target.y],
         })
     }
-    pub(crate) fn text_caret(
+    pub(crate) fn text_carets(
         &self,
         root: &reel_ui::app::RenderRoot,
         node: NodeId,
-    ) -> Option<(WidgetId, reel_ui::kurbo::Line)> {
+    ) -> Option<(WidgetId, reel_ui::widgets::TextCarets)> {
         let widget = root
             .get_widget(self.node_widget(node)?)?
             .downcast::<SceneWidget>()?;
@@ -978,7 +1014,7 @@ impl StageWidget {
         }
         let label_id = widget.label.as_ref()?.id();
         let label = root.get_widget(label_id)?.downcast::<Label>()?;
-        Some((label_id, label.text_caret()?))
+        Some((label_id, label.text_carets()?))
     }
     pub fn input_fallback(&self, root: &reel_ui::app::RenderRoot) -> Option<WidgetId> {
         fn visit(root: &reel_ui::app::RenderRoot, id: WidgetId) -> Option<WidgetId> {
@@ -1006,9 +1042,10 @@ impl StageWidget {
             .root
             .as_ref()
             .filter(|root| this.widget.portal || !matches!(root.node.kind, NodeKind::Popup(_)));
-        let id = root.map(|node| node.node.id);
         let previous = this.widget.root_node.as_ref();
-        if id != previous.map(|node| node.id) || this.widget.identity != view.identity {
+        if this.widget.identity != view.identity
+            || root.map(|node| node.node.widget_key()) != previous.map(|node| node.widget_key())
+        {
             if let Some(root) = this.widget.root.take() {
                 this.ctx.remove_child(root);
             }
@@ -1106,6 +1143,8 @@ impl Widget for StageWidget {
     }
 }
 
+type SceneChild = (Arc<SceneProperties>, WidgetPod<SceneWidget>);
+
 struct SceneWidget {
     feedback: feedback::FeedbackClock,
     node: Arc<SceneProperties>,
@@ -1122,14 +1161,9 @@ struct SceneWidget {
     image: Option<WidgetPod<Image>>,
     image_size: Size,
     particle_sampler: reel_ui::stage::particles::ParticleSampler,
-    children: Vec<(Arc<SceneProperties>, WidgetPod<SceneWidget>)>,
+    children: Vec<SceneChild>,
     size: Size,
-    scroll: ScrollState,
-    scroll_laid_out: bool,
-    scroll_request: Option<Vec2>,
-    scroll_feedback: Option<(Size, Size, ScrollAxis)>,
-    scroll_baseline: Vec2,
-    scroll_input: bool,
+    scroll: Option<Box<scroll::MountedScroll>>,
     virtual_list: Option<Box<VirtualListState>>,
     virtual_viewport: Option<virtual_list::VirtualViewport>,
     #[cfg(test)]

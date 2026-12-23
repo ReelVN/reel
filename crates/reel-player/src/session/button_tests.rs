@@ -15,7 +15,7 @@ use reel_ui::{
 
 #[test]
 fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_write_failure() {
-    use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
+    use crate::saves::{DirectorySaves, SaveService, SaveStorage};
     use reel_core::{budget::QueueLimits, wake::WakeSignal};
     use std::sync::Arc;
     const SOURCE: &str = r#"
@@ -48,16 +48,16 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
             },
             wake.clone(),
         );
-        runtime(SOURCE)
-            .with_saves(RuntimeSaves::new(service, 16 << 20))
-            .with_media_factory(move || {
+        StoryRuntime::new(story_driver(SOURCE), Some(service))
+            .with_media_for_all_sessions(move || {
                 Box::new(crate::media::MediaPlayer::new(
-                    crate::assets::Assets::directory(Default::default()),
+                    crate::assets::tests::cwd_assets(Default::default()),
                     Default::default(),
                     wake.clone(),
                     |_| Err("test has no sound output".into()),
                 ))
             })
+            .unwrap()
     };
     let wait = |runtime: &mut StoryRuntime| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -142,18 +142,20 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
 }
 
 fn runtime(source: &str) -> StoryRuntime {
-    StoryRuntime::new(
-        AsideSessionUi::from_source(
-            session(),
-            source,
-            "buttons",
-            1,
-            "main",
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap(),
+    StoryRuntime::new(story_driver(source), None)
+}
+
+fn story_driver(source: &str) -> AsideSessionUi {
+    AsideSessionUi::from_source(
+        session(),
+        source,
+        "buttons",
+        1,
+        "main",
+        "en",
+        VmLimits::default(),
     )
+    .unwrap()
 }
 
 #[test]
@@ -217,8 +219,16 @@ fn initial_interaction_state_tracks_bindings_and_ancestor_disable_from_source_an
                 .unwrap();
             }
             let mut story = StoryRuntime::new(
-                AsideSessionUi::from_compiled(session(), compiled, "en", VmLimits::default())
-                    .unwrap(),
+                AsideSessionUi::from_compiled(
+                    session(),
+                    compiled,
+                    "en",
+                    VmLimits::default(),
+                    crate::assets::tests::cwd_assets(Default::default()),
+                    Default::default(),
+                )
+                .unwrap(),
+                None,
             );
             drain(&mut story);
             let (mut bridge, root) = mount(story.driver().ui());
@@ -277,6 +287,7 @@ fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() 
     drain(&mut story);
     let (mut bridge, root) = mount(story.driver().ui());
     publish(&mut story, &mut bridge, root, 1);
+    let authored = story.driver().adapter().stage_authored_revision();
     let id = story.driver().adapter().stage().nodes().find(|node|
         matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "Action")).unwrap().id;
     for (index, kind) in ["move", "down", "up"].into_iter().enumerate() {
@@ -291,6 +302,19 @@ fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() 
             let props = &story.driver().adapter().stage().node(id).unwrap().props;
             assert_eq!(props.scale_x, 0.98);
             assert_eq!(props.color, [0, 0, 0, 255]);
+            assert_eq!(story.driver().adapter().stage_authored_revision(), authored);
+        } else if kind == "up" {
+            // The click's derived label was published in the VM, but the player
+            // has not consumed it yet. Hover feedback must keep that author edit.
+            assert_ne!(story.driver().adapter().stage_authored_revision(), authored);
+            story
+                .driver_mut()
+                .unwrap()
+                .handle_pointer(&mut bridge, mouse("move", (116., 20.)))
+                .unwrap();
+            let pending = story.driver().ui().pending_stage.as_ref().unwrap();
+            assert!(pending.matches(story.driver().adapter().stage()));
+            assert!(!pending.feedback);
         }
         publish(&mut story, &mut bridge, root, index as u64 + 2);
     }
@@ -1057,7 +1081,11 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
         .create(NodeKind::Stack, NodeProps::default(), vec![control, other])
         .unwrap();
     stage.replace(root).unwrap();
-    let mut ui = SessionUi::new(session()).unwrap();
+    let mut ui = SessionUi::new(
+        session(),
+        crate::assets::tests::cwd_assets(Default::default()),
+    )
+    .unwrap();
     ui.set_stage(&stage);
     let (mut bridge, root) = mount(&ui);
     ui.sync(&mut bridge, root).unwrap();
@@ -1165,7 +1193,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
     for encoded in [false, true] {
         for replace_content in [false, true] {
             let mut host = None;
-            let assets = crate::assets::Assets::with_adapters(Default::default(), |wake| {
+            let assets = crate::assets::tests::with_reader(Default::default(), |wake| {
                 let limits = QueueLimits {
                     max_requests: 8,
                     max_bytes: 768 << 20,
@@ -1191,10 +1219,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 }
                 let io = Rc::new(RefCell::new(io));
                 host = Some(io.clone());
-                (
-                    Box::new(crate::images::tests::ControlledIo(io)),
-                    Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-                )
+                Box::new(crate::images::tests::ControlledIo(io))
             });
             let source = r#"fn main() {
                 let state=model({hover:false,calls:0});
@@ -1225,11 +1250,16 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 )
                 .unwrap();
             }
-            let driver =
-                AsideSessionUi::from_compiled(session(), compiled, "en", VmLimits::default())
-                    .unwrap()
-                    .with_assets(assets);
-            let mut runtime = StoryRuntime::new(driver);
+            let driver = AsideSessionUi::from_compiled(
+                session(),
+                compiled,
+                "en",
+                VmLimits::default(),
+                assets,
+                Default::default(),
+            )
+            .unwrap();
+            let mut runtime = StoryRuntime::new(driver, None);
             let host = host.unwrap();
             let (send, receive) = std::sync::mpsc::channel();
             runtime
@@ -1423,21 +1453,16 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
             .driver_mut()
             .unwrap()
             .ui_mut()
-            .set_assets(crate::assets::Assets::with_adapters(
+            .set_assets(crate::assets::tests::with_reader(
                 Default::default(),
                 |wake| {
                     let limits = reel_core::budget::QueueLimits {
                         max_requests: 32,
                         max_bytes: 768 << 20,
                     };
-                    (
-                        Box::new(reel_core::test_support::MemoryAssetIo::new(
-                            limits,
-                            limits,
-                            wake.clone(),
-                        )),
-                        Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-                    )
+                    Box::new(reel_core::test_support::MemoryAssetIo::new(
+                        limits, limits, wake,
+                    ))
                 },
             ));
         let (mut bridge, root) = mount(runtime.driver().ui());
@@ -1572,20 +1597,28 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
                 "assets/panels.png"
             },
         );
-        let mut runtime = runtime(&story);
-        runtime
-            .driver_mut()
-            .unwrap()
-            .set_asset_options(crate::assets::AssetOptions {
-                root: generated
-                    .as_ref()
-                    .map(|directory| directory.path().to_owned())
-                    .unwrap_or_else(|| {
-                        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                            .join("../../tests/fixtures")
-                    }),
-                ..Default::default()
+        let root = generated
+            .as_ref()
+            .map(|directory| directory.path().to_owned())
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
             });
+        let assets = crate::assets::Assets::directory(
+            Default::default(),
+            reel_package::resource_target::ResourceTarget::default().directory(root),
+        );
+        let compiled =
+            reel_engine::aside::source::compile_story(&story, "buttons", 1, "main").unwrap();
+        let driver = AsideSessionUi::from_compiled(
+            session(),
+            compiled,
+            "en",
+            VmLimits::default(),
+            assets,
+            Default::default(),
+        )
+        .unwrap();
+        let mut runtime = StoryRuntime::new(driver, None);
         let (send, receive) = std::sync::mpsc::channel();
         runtime
             .driver_mut()

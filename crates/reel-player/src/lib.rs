@@ -4,6 +4,7 @@
 //! stage. [`presentation`] coordinates candidate acceptance and input geometry;
 //! [`story_runtime`] schedules VM, GC and retirement work. The `winit` feature
 //! enables platform event conversion; `window` includes Winit and WGPU adapters.
+//! Desktop demonstration programs additionally require `diagnostics`.
 //! The `vita` feature assembles the fixed-display GXM host, Opus/AudioOut and
 //! AvPlayer adapters for `armv7-sony-vita-newlibeabihf`.
 mod demand;
@@ -24,7 +25,6 @@ pub mod artwork;
 pub mod aside_session;
 pub mod assets;
 pub mod capture;
-pub mod fonts;
 mod images;
 pub mod localization;
 pub mod media;
@@ -32,6 +32,7 @@ pub mod saves;
 pub mod session;
 mod stage_widget;
 mod transitions;
+mod worker;
 
 #[cfg(test)]
 pub(crate) const TEST_LATIN_FONT: &[u8] = include_bytes!(

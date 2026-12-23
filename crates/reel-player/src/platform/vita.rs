@@ -14,8 +14,10 @@
 //! Graphics uses the system GXM API.
 use super::{vita_memory::script_memory_limit, vita_signals::Signals};
 use crate::{
+    distribution::FileStory,
     hal::{DisplayMetrics, Host, PlatformHost, WindowControl},
-    player::{Player, PlayerOptions},
+    player::Player,
+    story_runtime::StoryRuntime,
 };
 use reel_core::{
     budget::{BudgetCategory, BudgetGroup, BudgetPool, QueueLimits},
@@ -23,6 +25,7 @@ use reel_core::{
     wake::WakeSignal,
     window::{WindowCapabilities, WindowConfiguration, WindowInfo, WindowPlatform, WindowSize},
 };
+use reel_package::resource_target::ResourceTarget;
 use reel_render::gxm::{GxmBackend, GxmOptions};
 use reel_ui::app::RenderRootSignal;
 use std::{num::NonZeroU32, path::Path, rc::Rc, sync::Arc, time::Duration};
@@ -228,14 +231,10 @@ impl Runtime {
     }
 
     /// Run a compiled story with native controllers and power callbacks.
-    pub fn run_story(
-        &mut self,
-        story: reel_engine::aside::source::CompiledStory,
-        options: PlayerOptions,
-    ) -> Result<(), Error> {
+    pub fn run_story(&mut self, launch: FileStory) -> Result<(), Error> {
         self.backend.reset_session()?;
         self.native.begin_session(&self.backend);
-        let result = run_story_on(story, options, None, &mut self.native, &mut self.backend);
+        let result = run_story_on(launch, None, &mut self.native, &mut self.backend);
         reset_after_session(&mut self.backend, &result)?;
         result
     }
@@ -249,17 +248,19 @@ fn run_package_on(
 ) -> Result<(), Error> {
     let loading = reel_core::profile::Scope::new(reel_core::profile::Phase::Load);
     let loaded = crate::distribution::load(package, None)?;
-    let mut options = PlayerOptions::default();
-    options.assets.root = loaded.loose.clone().unwrap_or_else(|| loaded.root.clone());
+    let script_memory_mib = loaded
+        .package
+        .distribution()
+        .and_then(|config| config.vita_script_memory_mib);
+    let mut launch = loaded.into_file_story(ResourceTarget::parse("vita")?, None)?;
+    let assets = &mut launch.files.options;
     // Font payloads move from input to resident ownership without copying. Keep
     // complete Unicode fonts viable alongside images and dynamic player input.
-    options.assets.resident_bytes = 64 << 20;
-    options.assets.input_bytes = crate::artwork::VITA_INPUT_BYTES;
-    options.assets.decode_bytes = crate::artwork::VITA_DECODE_BYTES;
-    options.asset_packages = Some(loaded.packages);
-    options.asset_overlay = loaded.loose;
-    options.resource_target = "vita".into();
-    options.catalogs = loaded.catalogs.into();
+    assets.resident_bytes = 64 << 20;
+    assets.input_bytes = crate::artwork::VITA_INPUT_BYTES;
+    assets.decode_bytes = crate::artwork::VITA_DECODE_BYTES;
+    let options = &mut launch.options;
+    options.capture_bytes = 24 << 20;
     options.save_directory = Some(save_directory.into());
     options.save_bytes = 8 << 20;
     options.frame_bytes = 4 << 20;
@@ -267,7 +268,9 @@ fn run_package_on(
     options.media.static_pcm_threshold_bytes = 256 << 10;
     options.media.stream_window_frames = 4096;
     options.media.queue_bytes = 1 << 20;
+    options.media.max_items = 16;
     options.media.mixer.max_sounds = 16;
+    options.media.mixer.max_queued_segments = 16;
     // Includes AvPlayer's codec buffers, owned NV12 output and PCM. The 960x544
     // hardware profile reaches the old 24 MiB limit before its output pool fills.
     options.media.video.decoded_bytes = 32 << 20;
@@ -277,38 +280,38 @@ fn run_package_on(
         contiguous_budget: Some(native.video_contiguous.clone()),
         ..Default::default()
     }));
-    let script_memory_mib = loaded
-        .package
-        .distribution()
-        .and_then(|config| config.vita_script_memory_mib);
-    let story = crate::distribution::story_from_package(loaded.package)?;
     drop(loading);
-    run_story_on(story, options, script_memory_mib, native, backend)
+    run_story_on(launch, script_memory_mib, native, backend)
 }
 
 fn run_story_on(
-    story: reel_engine::aside::source::CompiledStory,
-    mut options: PlayerOptions,
+    launch: FileStory,
     script_memory_mib: Option<NonZeroU32>,
     native: &mut NativeLoop,
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
     use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
     let mounting = reel_core::profile::Scope::new(reel_core::profile::Phase::Mount);
-    let assets = options
-        .open_assets()
+    let FileStory {
+        story,
+        files,
+        options,
+    } = launch;
+    let assets = files
+        .open()
         .map_err(|error| format!("Vita resources: {error:?}"))?;
-    let notify = native.host.wake_callback();
-    let signal = WakeSignal::new(move || notify());
+    let notify_host = native.host.wake_callback();
     let media_options = options.media.clone();
     let make_media = {
         let assets = assets.clone();
-        let signal = signal.clone();
+        let media_notify = notify_host.clone();
         move || {
+            // The kernel event is shared. Each session drains its own queue.
+            let notify = media_notify.clone();
             Box::new(crate::media::MediaPlayer::new(
                 assets.clone(),
                 media_options.clone(),
-                signal.clone(),
+                WakeSignal::new(move || notify()),
                 |wake| {
                     reel_media::VitaOutput::new(wake)
                         .map(|output| Box::new(output) as Box<dyn reel_media::AudioOutput>)
@@ -320,15 +323,9 @@ fn run_story_on(
     // Keep the normal VM allowance and leave room for mutable state when a
     // larger game's already loaded code needs more. The native MAIN ledger
     // governs actual allocation independently of this logical allowance.
-    let visual_plan_bytes = story
-        .visual_plan
-        .as_ref()
-        .map_or(0, |plan| plan.as_bytes().len() as u64);
     let code_bytes = story.program.execution_capacity_bytes() as u64;
     let mut limits = VmLimits::default();
-    limits.heap.max_bytes = (80u64 << 20)
-        .saturating_sub(visual_plan_bytes)
-        .max(code_bytes.saturating_add(24 << 20));
+    limits.heap.max_bytes = (80u64 << 20).max(code_bytes.saturating_add(24 << 20));
     if let Some(request) = script_memory_mib {
         let requested_bytes = u64::from(request.get()) << 20;
         let default_bytes = limits.heap.max_bytes;
@@ -369,25 +366,23 @@ fn run_story_on(
         story,
         &options.locale,
         limits,
-    )?
-    .with_asset_context(assets, options.catalogs.clone())
-    .with_media_for_all_sessions(make_media)?;
-    let mut player = Player::new(driver, backend, &mut native.host, &options)?;
-    if let Some(runtime) = player.story_mut() {
-        let root = options
-            .save_directory
-            .clone()
-            .ok_or("Vita save directory is required")?;
-        let service = crate::saves::SaveService::new(
-            Arc::new(crate::saves::DirectorySaves::new(root, options.save_bytes)),
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: options.save_bytes,
-            },
-            signal,
-        );
-        runtime.set_saves(crate::saves::RuntimeSaves::new(service, options.save_bytes));
-    }
+        assets,
+        options.catalogs.clone(),
+    )?;
+    let root = options
+        .save_directory
+        .clone()
+        .ok_or("Vita save directory is required")?;
+    let service = crate::saves::SaveService::new(
+        Arc::new(crate::saves::DirectorySaves::new(root, options.save_bytes)),
+        QueueLimits {
+            max_requests: 1,
+            max_bytes: options.save_bytes,
+        },
+        WakeSignal::new(move || notify_host()),
+    );
+    let story = StoryRuntime::new(driver, Some(service)).with_media_for_all_sessions(make_media)?;
+    let mut player = Player::new(story, backend, &mut native.host, &options)?;
     drop(mounting);
     native.drive(&mut player)
 }
@@ -637,7 +632,7 @@ impl NativeLoop {
                     let usage = player.backend.usage();
                     let presented = recording.record(
                         probe_started,
-                        player.story_mut().as_deref(),
+                        player.session.story(),
                         usage.total(),
                         &host.signals.title.borrow(),
                     );
@@ -669,9 +664,8 @@ impl NativeLoop {
                         let frame = frame.clone();
                         let assets = player
                             .session
-                            .as_ref()
-                            .expect("active performance session")
                             .ui()
+                            .expect("active performance session")
                             .assets();
                         probe.run(player.backend, &frame, &assets)?;
                         host.signals.exit.set(true);
