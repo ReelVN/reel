@@ -115,8 +115,11 @@ impl SessionVm {
                 let entry = self.vm.unbound_function(value)?;
                 source::validate_entry(self.vm.program(), entry)
                     .map_err(|_| AdapterError::Input("game.start requires an ordinary function with no captures or required parameters"))?;
-                self.respond_ready(ticket, Value::NULL)?;
-                self.scheduler.command = Some(scheduler::Command::Start(entry));
+                self.scheduler.request_command(
+                    &mut self.vm,
+                    ticket,
+                    scheduler::Command::Start(entry),
+                )?;
             }
             Capture => self.dispatch_capture(ticket)?,
             Transition => self.dispatch_transition(session, ticket)?,
@@ -127,8 +130,8 @@ impl SessionVm {
             Save => return self.dispatch_save(session, ticket, symbol, work),
             Persistent => return self.dispatch_persistent(ticket, symbol, work),
             GameExit => {
-                self.respond_ready(ticket, Value::NULL)?;
-                self.scheduler.command = Some(scheduler::Command::Exit);
+                self.scheduler
+                    .request_command(&mut self.vm, ticket, scheduler::Command::Exit)?
             }
             LinearGradient => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;

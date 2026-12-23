@@ -113,7 +113,7 @@ pub(super) struct Scheduler {
     main: Option<MainTask>,
     result_root: Option<RootToken>,
     handoff: HostHandoff,
-    pub(super) command: Option<Command>,
+    command: Option<Command>,
     batch_open: bool,
     ordinary_step_executed: bool,
     derived: Option<TaskSlice>,
@@ -127,6 +127,20 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
+    // A failed native response must leave this session schedulable and the
+    // same ticket available to retry. Only an accepted answer stops the VM.
+    pub(super) fn request_command(
+        &mut self,
+        vm: &mut Vm,
+        ticket: HostTicket,
+        command: Command,
+    ) -> Result<(), AdapterError> {
+        self.native_call(vm, ticket)
+            .respond(HostResponse::Ready(Value::NULL))?;
+        self.command = Some(command);
+        Ok(())
+    }
+
     pub(super) fn batch_closed(&self) -> bool {
         !self.batch_open
     }
