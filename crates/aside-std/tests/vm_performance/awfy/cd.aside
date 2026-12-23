@@ -1,0 +1,696 @@
+// Copyright (c) 2001-2010, Purdue University. All rights reserved.
+// Copyright (C) 2015 Apple Inc. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//  * Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+//  * Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//  * Neither the name of the Purdue University nor the
+//    names of its contributors may be used to endorse or promote products
+//    derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+use std::math::{cos, sin, sqrt, to_int};
+
+class Vector2D {
+    let x;
+    let y;
+
+    fn init(self, x, y) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn plus(self, other) { Vector2D(self.x + other.x, self.y + other.y) }
+    fn minus(self, other) { Vector2D(self.x - other.x, self.y - other.y) }
+
+    fn compare_numbers(self, a, b) {
+        if a == b { return 0; }
+        if a < b { return -1; }
+        if a > b { return 1; }
+        // The reference puts NaN before ordinary numbers.
+        if a == a { 1 } else { -1 }
+    }
+
+    fn compare_to(self, other) {
+        let order = self.compare_numbers(self.x, other.x);
+        if order != 0 { order } else { self.compare_numbers(self.y, other.y) }
+    }
+}
+
+class Vector3D {
+    let x;
+    let y;
+    let z;
+
+    fn init(self, x, y, z) {
+        self.x = x;
+        self.y = y;
+        self.z = z;
+    }
+
+    fn plus(self, other) {
+        Vector3D(self.x + other.x, self.y + other.y, self.z + other.z)
+    }
+
+    fn minus(self, other) {
+        Vector3D(self.x - other.x, self.y - other.y, self.z - other.z)
+    }
+
+    fn dot(self, other) {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    fn squared_magnitude(self) { self.dot(self) }
+    fn magnitude(self) { sqrt(self.squared_magnitude()) }
+    fn times(self, factor) { Vector3D(self.x * factor, self.y * factor, self.z * factor) }
+}
+
+class Entry {
+    let key;
+    let value;
+
+    fn init(self, key, value) {
+        self.key = key;
+        self.value = value;
+    }
+}
+
+class InsertResult {
+    let is_new;
+    let node;
+    let previous;
+
+    fn init(self, is_new, node, previous) {
+        self.is_new = is_new;
+        self.node = node;
+        self.previous = previous;
+    }
+}
+
+fn tree_minimum(mut node) {
+    while node.left != null {
+        node = node.left;
+    }
+    node
+}
+
+class TreeNode {
+    let key;
+    let mut value;
+    let mut left = null;
+    let mut right = null;
+    let mut parent = null;
+    let mut color = "red";
+
+    fn init(self, key, value) {
+        self.key = key;
+        self.value = value;
+    }
+
+    fn successor(self) {
+        if self.right != null {
+            return tree_minimum(self.right);
+        }
+        let mut child = self;
+        let mut parent = self.parent;
+        while parent != null && child == parent.right {
+            child = parent;
+            parent = parent.parent;
+        }
+        parent
+    }
+}
+
+class RedBlackTree {
+    let mut root = null;
+
+    fn put(self, key, value) {
+        let result = self.insert(key, value);
+        if !result.is_new {
+            return result.previous;
+        }
+
+        let mut node = result.node;
+        while node != self.root && node.parent.color == "red" {
+            if node.parent == node.parent.parent.left {
+                let uncle = node.parent.parent.right;
+                if uncle != null && uncle.color == "red" {
+                    node.parent.color = "black";
+                    uncle.color = "black";
+                    node.parent.parent.color = "red";
+                    node = node.parent.parent;
+                } else {
+                    if node == node.parent.right {
+                        node = node.parent;
+                        self.rotate_left(node);
+                    }
+                    node.parent.color = "black";
+                    node.parent.parent.color = "red";
+                    self.rotate_right(node.parent.parent);
+                }
+            } else {
+                let uncle = node.parent.parent.left;
+                if uncle != null && uncle.color == "red" {
+                    node.parent.color = "black";
+                    uncle.color = "black";
+                    node.parent.parent.color = "red";
+                    node = node.parent.parent;
+                } else {
+                    if node == node.parent.left {
+                        node = node.parent;
+                        self.rotate_right(node);
+                    }
+                    node.parent.color = "black";
+                    node.parent.parent.color = "red";
+                    self.rotate_left(node.parent.parent);
+                }
+            }
+        }
+        self.root.color = "black";
+        null
+    }
+
+    fn remove(self, key) {
+        let target = self.find_node(key);
+        if target == null {
+            return null;
+        }
+        // Unlink a node with at most one child, then transplant it if needed.
+        let removed = if target.left == null || target.right == null {
+            target
+        } else {
+            target.successor()
+        };
+        let child = if removed.left != null { removed.left } else { removed.right };
+        let parent = removed.parent;
+        if child != null {
+            child.parent = parent;
+        }
+        if parent == null {
+            self.root = child;
+        } else if removed == parent.left {
+            parent.left = child;
+        } else {
+            parent.right = child;
+        }
+
+        if removed.color == "black" {
+            self.remove_fixup(child, parent);
+        }
+        if removed != target {
+            removed.parent = target.parent;
+            removed.color = target.color;
+            removed.left = target.left;
+            removed.right = target.right;
+            if target.left != null {
+                target.left.parent = removed;
+            }
+            if target.right != null {
+                target.right.parent = removed;
+            }
+            if target.parent == null {
+                self.root = removed;
+            } else if target.parent.left == target {
+                target.parent.left = removed;
+            } else {
+                target.parent.right = removed;
+            }
+        }
+        target.value
+    }
+
+    fn get(self, key) {
+        let node = self.find_node(key);
+        if node == null { null } else { node.value }
+    }
+
+    fn for_each(self, action) {
+        if self.root == null {
+            return;
+        }
+        let mut current = tree_minimum(self.root);
+        while current != null {
+            action(Entry(current.key, current.value));
+            current = current.successor();
+        }
+    }
+
+    fn find_node(self, key) {
+        let mut current = self.root;
+        while current != null {
+            let order = key.compare_to(current.key);
+            if order == 0 {
+                return current;
+            }
+            current = if order < 0 { current.left } else { current.right };
+        }
+        null
+    }
+
+    fn insert(self, key, value) {
+        let mut parent = null;
+        let mut current = self.root;
+        while current != null {
+            parent = current;
+            let order = key.compare_to(current.key);
+            if order < 0 {
+                current = current.left;
+            } else if order > 0 {
+                current = current.right;
+            } else {
+                let old = current.value;
+                current.value = value;
+                return InsertResult(false, null, old);
+            }
+        }
+        let node = TreeNode(key, value);
+        node.parent = parent;
+        if parent == null {
+            self.root = node;
+        } else if key.compare_to(parent.key) < 0 {
+            parent.left = node;
+        } else {
+            parent.right = node;
+        }
+        InsertResult(true, node, null)
+    }
+
+    fn rotate_left(self, node) {
+        let pivot = node.right;
+        node.right = pivot.left;
+        if pivot.left != null {
+            pivot.left.parent = node;
+        }
+        pivot.parent = node.parent;
+        if node.parent == null {
+            self.root = pivot;
+        } else if node == node.parent.left {
+            node.parent.left = pivot;
+        } else {
+            node.parent.right = pivot;
+        }
+        pivot.left = node;
+        node.parent = pivot;
+        pivot
+    }
+
+    fn rotate_right(self, node) {
+        let pivot = node.left;
+        node.left = pivot.right;
+        if pivot.right != null {
+            pivot.right.parent = node;
+        }
+        pivot.parent = node.parent;
+        if node.parent == null {
+            self.root = pivot;
+        } else if node == node.parent.left {
+            node.parent.left = pivot;
+        } else {
+            node.parent.right = pivot;
+        }
+        pivot.right = node;
+        node.parent = pivot;
+        pivot
+    }
+
+    fn remove_fixup(self, mut node, mut parent) {
+        while node != self.root && (node == null || node.color == "black") {
+            if node == parent.left {
+                let mut sibling = parent.right;
+                if sibling.color == "red" {
+                    sibling.color = "black";
+                    parent.color = "red";
+                    self.rotate_left(parent);
+                    sibling = parent.right;
+                }
+                if (sibling.left == null || sibling.left.color == "black")
+                    && (sibling.right == null || sibling.right.color == "black") {
+                    sibling.color = "red";
+                    node = parent;
+                    parent = node.parent;
+                } else {
+                    if sibling.right == null || sibling.right.color == "black" {
+                        sibling.left.color = "black";
+                        sibling.color = "red";
+                        self.rotate_right(sibling);
+                        sibling = parent.right;
+                    }
+                    sibling.color = parent.color;
+                    parent.color = "black";
+                    if sibling.right != null {
+                        sibling.right.color = "black";
+                    }
+                    self.rotate_left(parent);
+                    node = self.root;
+                    parent = node.parent;
+                }
+            } else {
+                let mut sibling = parent.left;
+                if sibling.color == "red" {
+                    sibling.color = "black";
+                    parent.color = "red";
+                    self.rotate_right(parent);
+                    sibling = parent.left;
+                }
+                if (sibling.right == null || sibling.right.color == "black")
+                    && (sibling.left == null || sibling.left.color == "black") {
+                    sibling.color = "red";
+                    node = parent;
+                    parent = node.parent;
+                } else {
+                    if sibling.left == null || sibling.left.color == "black" {
+                        sibling.right.color = "black";
+                        sibling.color = "red";
+                        self.rotate_left(sibling);
+                        sibling = parent.left;
+                    }
+                    sibling.color = parent.color;
+                    parent.color = "black";
+                    if sibling.left != null {
+                        sibling.left.color = "black";
+                    }
+                    self.rotate_right(parent);
+                    node = self.root;
+                    parent = node.parent;
+                }
+            }
+        }
+        if node != null {
+            node.color = "black";
+        }
+    }
+}
+
+class CallSign {
+    let value;
+
+    fn init(self, value) {
+        self.value = value;
+    }
+
+    fn compare_to(self, other) {
+        if self.value == other.value { 0 } else if self.value < other.value { -1 } else { 1 }
+    }
+}
+
+class Collision {
+    let first;
+    let second;
+    let position;
+
+    fn init(self, first, second, position) {
+        self.first = first;
+        self.second = second;
+        self.position = position;
+    }
+}
+
+let MIN_X = 0.0;
+let MIN_Y = 0.0;
+let MAX_X = 1000.0;
+let MAX_Y = 1000.0;
+let MIN_Z = 0.0;
+let MAX_Z = 10.0;
+let PROXIMITY_RADIUS = 1.0;
+let VOXEL_SIZE = PROXIMITY_RADIUS * 2.0;
+let horizontal = Vector2D(VOXEL_SIZE, 0.0);
+let vertical = Vector2D(0.0, VOXEL_SIZE);
+
+fn is_in_voxel(voxel, motion) {
+    if voxel.x > MAX_X || voxel.x < MIN_X || voxel.y > MAX_Y || voxel.y < MIN_Y {
+        return false;
+    }
+
+    let start = motion.start;
+    let end = motion.end;
+    let radius = PROXIMITY_RADIUS / 2.0;
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+
+    // Aside rejects division by zero. Test stationary axes directly, then
+    // intersect the moving axes' entry and exit times with this frame.
+    let mut low_x = 0.0;
+    let mut high_x = 0.0;
+    if dx != 0.0 {
+        low_x = (voxel.x - radius - start.x) / dx;
+        high_x = (voxel.x + VOXEL_SIZE + radius - start.x) / dx;
+        if dx < 0.0 {
+            let old = low_x;
+            low_x = high_x;
+            high_x = old;
+        }
+    }
+    let mut low_y = 0.0;
+    let mut high_y = 0.0;
+    if dy != 0.0 {
+        low_y = (voxel.y - radius - start.y) / dy;
+        high_y = (voxel.y + VOXEL_SIZE + radius - start.y) / dy;
+        if dy < 0.0 {
+            let old = low_y;
+            low_y = high_y;
+            high_y = old;
+        }
+    }
+    let intersects_x = if dx == 0.0 {
+        voxel.x <= start.x + radius && start.x - radius <= voxel.x + VOXEL_SIZE
+    } else {
+        (low_x <= 1.0 && 1.0 <= high_x)
+            || (low_x <= 0.0 && 0.0 <= high_x)
+            || (0.0 <= low_x && high_x <= 1.0)
+    };
+    let intersects_y = if dy == 0.0 {
+        voxel.y <= start.y + radius && start.y - radius <= voxel.y + VOXEL_SIZE
+    } else {
+        (low_y <= 1.0 && 1.0 <= high_y)
+            || (low_y <= 0.0 && 0.0 <= high_y)
+            || (0.0 <= low_y && high_y <= 1.0)
+    };
+    intersects_x && intersects_y && (
+        dx == 0.0 || dy == 0.0
+            || (low_y <= high_x && high_x <= high_y)
+            || (low_y <= low_x && low_x <= high_y)
+            || (low_x <= low_y && high_y <= high_x)
+    )
+}
+
+fn put_into_map(voxel_map, voxel, motion) {
+    let mut motions = voxel_map.get(voxel);
+    if motions == null {
+        motions = Vector();
+        voxel_map.put(voxel, motions);
+    }
+    motions.append(motion);
+}
+
+fn recurse(voxel_map, seen, voxel, motion) {
+    if !is_in_voxel(voxel, motion) {
+        return;
+    }
+    if seen.put(voxel, true) != null {
+        return;
+    }
+    put_into_map(voxel_map, voxel, motion);
+    recurse(voxel_map, seen, voxel.minus(horizontal), motion);
+    recurse(voxel_map, seen, voxel.plus(horizontal), motion);
+    recurse(voxel_map, seen, voxel.minus(vertical), motion);
+    recurse(voxel_map, seen, voxel.plus(vertical), motion);
+    recurse(voxel_map, seen, voxel.minus(horizontal).minus(vertical), motion);
+    recurse(voxel_map, seen, voxel.minus(horizontal).plus(vertical), motion);
+    recurse(voxel_map, seen, voxel.plus(horizontal).minus(vertical), motion);
+    recurse(voxel_map, seen, voxel.plus(horizontal).plus(vertical), motion);
+}
+
+fn voxel_hash(position) {
+    let mut x = VOXEL_SIZE * to_int(position.x / VOXEL_SIZE);
+    let mut y = VOXEL_SIZE * to_int(position.y / VOXEL_SIZE);
+    if position.x < 0.0 {
+        x -= VOXEL_SIZE;
+    }
+    if position.y < 0.0 {
+        y -= VOXEL_SIZE;
+    }
+    Vector2D(x, y)
+}
+
+fn draw_motion_on_voxel_map(voxel_map, motion) {
+    let seen = RedBlackTree();
+    recurse(voxel_map, seen, voxel_hash(motion.start), motion);
+}
+
+fn reduce_collision_set(motions) {
+    let voxel_map = RedBlackTree();
+    motions.for_each(|motion| draw_motion_on_voxel_map(voxel_map, motion));
+    let result = Vector();
+    voxel_map.for_each(|entry| {
+        if entry.value.size() > 1 {
+            result.append(entry.value);
+        }
+    });
+    result
+}
+
+class Motion {
+    let call_sign;
+    let start;
+    let end;
+
+    fn init(self, call_sign, start, end) {
+        self.call_sign = call_sign;
+        self.start = start;
+        self.end = end;
+    }
+
+    fn delta(self) { self.end.minus(self.start) }
+
+    fn find_intersection(self, other) {
+        let first = self.start;
+        let second = other.start;
+        let v1 = self.delta();
+        let v2 = other.delta();
+        let radius = PROXIMITY_RADIUS;
+        let a = v2.minus(v1).squared_magnitude();
+
+        // Equal velocities keep the distance constant.
+        if a == 0.0 {
+            let distance = second.minus(first).magnitude();
+            if distance <= radius {
+                return first.plus(second).times(0.5);
+            }
+            return null;
+        }
+
+        // Solve for the times when the aircraft are exactly one radius apart.
+        let b = 2.0 * first.minus(second).dot(v1.minus(v2));
+        let c = -radius * radius + second.minus(first).squared_magnitude();
+        let discriminant = b * b - 4.0 * a * c;
+        if discriminant < 0.0 {
+            return null;
+        }
+        let enter = (-b - sqrt(discriminant)) / (2.0 * a);
+        let exit = (-b + sqrt(discriminant)) / (2.0 * a);
+        if enter <= exit && (
+            (enter <= 1.0 && 1.0 <= exit)
+                || (enter <= 0.0 && 0.0 <= exit)
+                || (0.0 <= enter && exit <= 1.0)
+        ) {
+            let time = if enter <= 0.0 { 0.0 } else { enter };
+            let position1 = first.plus(v1.times(time));
+            let position2 = second.plus(v2.times(time));
+            let midpoint = position1.plus(position2).times(0.5);
+            if midpoint.x >= MIN_X && midpoint.x <= MAX_X
+                && midpoint.y >= MIN_Y && midpoint.y <= MAX_Y
+                && midpoint.z >= MIN_Z && midpoint.z <= MAX_Z {
+                return midpoint;
+            }
+        }
+        null
+    }
+}
+
+class CollisionDetector {
+    let state = RedBlackTree();
+
+    fn handle_new_frame(self, frame) {
+        let motions = Vector();
+        let seen = RedBlackTree();
+        frame.for_each(|aircraft| {
+            let mut old = self.state.put(aircraft.call_sign, aircraft.position);
+            let current = aircraft.position;
+            seen.put(aircraft.call_sign, true);
+            if old == null {
+                old = current;
+            }
+            motions.append(Motion(aircraft.call_sign, old, current));
+        });
+
+        let departed = Vector();
+        self.state.for_each(|entry| {
+            if seen.get(entry.key) == null {
+                departed.append(entry.key);
+            }
+        });
+        departed.for_each(|key| self.state.remove(key));
+
+        let groups = reduce_collision_set(motions);
+        let collisions = Vector();
+        groups.for_each(|group| {
+            for i in 0..group.size() {
+                let first = group.at(i);
+                for j in (i + 1)..group.size() {
+                    let second = group.at(j);
+                    let point = first.find_intersection(second);
+                    if point != null {
+                        collisions.append(Collision(first.call_sign, second.call_sign, point));
+                    }
+                }
+            }
+        });
+        collisions
+    }
+}
+
+class Aircraft {
+    let call_sign;
+    let position;
+
+    fn init(self, call_sign, position) {
+        self.call_sign = call_sign;
+        self.position = position;
+    }
+}
+
+class Simulator {
+    let aircraft = Vector();
+
+    fn init(self, count) {
+        for i in 0..count {
+            self.aircraft.append(CallSign(i));
+        }
+    }
+
+    fn simulate(self, time) {
+        let frame = Vector();
+        let mut i = 0;
+        while i < self.aircraft.size() {
+            let first = Vector3D(time, cos(time) * 2.0 + i * 3.0, 10.0);
+            frame.append(Aircraft(self.aircraft.at(i), first));
+            let second = Vector3D(time, sin(time) * 2.0 + i * 3.0, 10.0);
+            frame.append(Aircraft(self.aircraft.at(i + 1), second));
+            i += 2;
+        }
+        frame
+    }
+}
+
+fn benchmark(n: int) -> bool {
+    let simulator = Simulator(n);
+    let detector = CollisionDetector();
+    let mut collisions = 0;
+    for i in 0..200 {
+        let frame = simulator.simulate(i / 10.0);
+        collisions += detector.handle_new_frame(frame).size();
+    }
+    match n {
+        2 => collisions == 42,
+        10 => collisions == 390,
+        100 => collisions == 4305,
+        200 => collisions == 8655,
+        250 => collisions == 10830,
+        500 | 1000 => collisions == 14484,
+        _ => false,
+    }
+}

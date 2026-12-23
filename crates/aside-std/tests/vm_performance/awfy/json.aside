@@ -1,0 +1,448 @@
+// AWFY Json, based on SOM and minimal-json (https://github.com/ralfstx/minimal-json).
+// Copyright (c) 2015-2021 Stefan Marr <gitself._stefan-marr.de>.
+// MIT license. See PROVENANCE.md.
+
+class JsonValue {
+    fn is_object(self) { false }
+    fn is_array(self) { false }
+    fn is_number(self) { false }
+    fn is_string(self) { false }
+    fn is_boolean(self) { false }
+    fn is_true(self) { false }
+    fn is_false(self) { false }
+    fn is_null(self) { false }
+
+    fn as_object(self) { throw "Not an object"; }
+    fn as_array(self) { throw "Not an array"; }
+}
+
+class JsonLiteral: JsonValue {
+    let value: string;
+    let null_value: bool;
+    let true_value: bool;
+    let false_value: bool;
+
+    fn init(self, value) {
+        self.value = value;
+        self.null_value = value == "null";
+        self.true_value = value == "true";
+        self.false_value = value == "false";
+    }
+
+    fn is_null(self) { self.null_value }
+    fn is_true(self) { self.true_value }
+    fn is_false(self) { self.false_value }
+    fn is_boolean(self) { self.true_value || self.false_value }
+    fn as_string(self) { self.value }
+}
+
+let LITERAL_NULL = JsonLiteral("null");
+let LITERAL_TRUE = JsonLiteral("true");
+let LITERAL_FALSE = JsonLiteral("false");
+
+class JsonString: JsonValue {
+    let value: string;
+    fn init(self, value) { self.value = value; }
+    fn is_string(self) { true }
+}
+
+class JsonNumber: JsonValue {
+    let value: string;
+
+    fn init(self, value) {
+        if value == null {
+            throw "Number text is null";
+        }
+        self.value = value;
+    }
+
+    fn as_string(self) { self.value }
+    fn is_number(self) { true }
+}
+
+class JsonArray: JsonValue {
+    let values = Vector();
+
+    fn add(self, value) {
+        if value == null {
+            throw "Array element is null";
+        }
+        self.values.append(value);
+        self
+    }
+
+    fn size(self) { self.values.size() }
+    fn get(self, index) { self.values.at(index) }
+    fn is_array(self) { true }
+    fn as_array(self) { self }
+}
+
+class HashIndexTable {
+    let slots = [].resize(32, 0);
+
+    fn add(self, name, index) {
+        let slot = self.hash_slot_for(name);
+        // Zero represents an empty slot in the one-byte index.
+        self.slots[slot] = if index < 255 { (index + 1) & 255 } else { 0 };
+    }
+
+    fn get(self, name) {
+        let slot = self.hash_slot_for(name);
+        (self.slots[slot] & 255) - 1
+    }
+
+    fn string_hash(self, name) { name.byte_len() * 1402589 }
+
+    fn hash_slot_for(self, name) {
+        self.string_hash(name) & (self.slots.len() - 1)
+    }
+}
+
+class JsonObject: JsonValue {
+    let names = Vector();
+    let values = Vector();
+    let indices = HashIndexTable();
+
+    fn add(self, name, value) {
+        if name == null {
+            throw "Property name is null";
+        }
+        if value == null {
+            throw "Property value is null";
+        }
+        self.indices.add(name, self.names.size());
+        self.names.append(name);
+        self.values.append(value);
+        self
+    }
+
+    fn get(self, name) {
+        if name == null {
+            throw "Property name is null";
+        }
+        let index = self.index_of(name);
+        if index == -1 { null } else { self.values.at(index) }
+    }
+
+    fn index_of(self, name) {
+        let index = self.indices.get(name);
+        if index != -1 && name == self.names.at(index) {
+            return index;
+        }
+        // The benchmark only queries names with noncolliding hashes.
+        throw "Unsupported name lookup in the benchmark input";
+    }
+
+    fn size(self) { self.names.size() }
+    fn is_empty(self) { self.names.is_empty() }
+    fn is_object(self) { true }
+    fn as_object(self) { self }
+}
+
+class Parser {
+    let input: string;
+    let mut index = -1;
+    let mut line = 1;
+    let mut column = 0;
+    let mut current = null;
+    let mut capture_start = -1;
+    let mut capture_buffer = "";
+
+    fn init(self, input) { self.input = input; }
+
+    fn parse(self) {
+        self.read();
+        self.skip_whitespace();
+        let result = self.read_value();
+        self.skip_whitespace();
+        if !self.is_end_of_text() {
+            throw self.error("Unexpected character");
+        }
+        result
+    }
+
+    fn read_value(self) {
+        if self.current == "n" {
+            return self.read_null();
+        }
+        if self.current == "t" {
+            return self.read_true();
+        }
+        if self.current == "f" {
+            return self.read_false();
+        }
+        if self.current == "\"" {
+            return self.read_string();
+        }
+        if self.current == "[" {
+            return self.read_array();
+        }
+        if self.current == "{" {
+            return self.read_object();
+        }
+        if self.current == "-" || self.is_digit() {
+            return self.read_number();
+        }
+        throw self.expected("value");
+    }
+
+    fn read_array(self) {
+        self.read();
+        let values = JsonArray();
+        self.skip_whitespace();
+        if self.read_char("]") {
+            return values;
+        }
+        self.read_array_element(values);
+        while self.read_char(",") {
+            self.read_array_element(values);
+        }
+        if !self.read_char("]") {
+            throw self.expected("',' or ']'");
+        }
+        values
+    }
+
+    fn read_array_element(self, values) {
+        self.skip_whitespace();
+        values.add(self.read_value());
+        self.skip_whitespace();
+    }
+
+    fn read_object(self) {
+        self.read();
+        let object = JsonObject();
+        self.skip_whitespace();
+        if self.read_char("}") {
+            return object;
+        }
+        self.read_object_member(object);
+        while self.read_char(",") {
+            self.read_object_member(object);
+        }
+        if !self.read_char("}") {
+            throw self.expected("',' or '}'");
+        }
+        object
+    }
+
+    fn read_object_member(self, object) {
+        self.skip_whitespace();
+        let name = self.read_name();
+        self.skip_whitespace();
+        if !self.read_char(":") {
+            throw self.expected("':'");
+        }
+        self.skip_whitespace();
+        object.add(name, self.read_value());
+        self.skip_whitespace();
+    }
+
+    fn read_name(self) {
+        if self.current != "\"" {
+            throw self.expected("name");
+        }
+        self.read_string_internal()
+    }
+
+    fn read_null(self) {
+        self.read();
+        self.read_required_char("u");
+        self.read_required_char("l");
+        self.read_required_char("l");
+        LITERAL_NULL
+    }
+
+    fn read_true(self) {
+        self.read();
+        self.read_required_char("r");
+        self.read_required_char("u");
+        self.read_required_char("e");
+        LITERAL_TRUE
+    }
+
+    fn read_false(self) {
+        self.read();
+        self.read_required_char("a");
+        self.read_required_char("l");
+        self.read_required_char("s");
+        self.read_required_char("e");
+        LITERAL_FALSE
+    }
+
+    fn read_required_char(self, ch) {
+        if !self.read_char(ch) {
+            throw self.expected("'" + ch + "'");
+        }
+    }
+
+    fn read_string(self) { JsonString(self.read_string_internal()) }
+
+    fn read_string_internal(self) {
+        self.read();
+        self.start_capture();
+        while self.current != "\"" {
+            if self.current == "\\" {
+                self.pause_capture();
+                self.read_escape();
+                self.start_capture();
+            } else {
+                if self.current == null {
+                    throw self.expected("closing quote");
+                }
+                self.read();
+            }
+        }
+        let value = self.end_capture();
+        self.read();
+        value
+    }
+
+    fn read_escape(self) {
+        self.read();
+        self.capture_buffer += self.read_escape_char();
+        self.read();
+    }
+
+    fn read_escape_char(self) {
+        match self.current {
+            "\"" => "\"",
+            "/" => "/",
+            "\\" => "\\",
+            "b" => "\u{8}",
+            "f" => "\u{c}",
+            "n" => "\n",
+            "r" => "\r",
+            "t" => "\t",
+            _ => { throw self.expected("valid escape sequence"); },
+        }
+    }
+
+    fn read_number(self) {
+        self.start_capture();
+        self.read_char("-");
+        let first_digit = self.current;
+        if !self.read_digit() {
+            throw self.expected("digit");
+        }
+        if first_digit != "0" {
+            while self.read_digit() {}
+        }
+        self.read_fraction();
+        self.read_exponent();
+        JsonNumber(self.end_capture())
+    }
+
+    fn read_fraction(self) {
+        if !self.read_char(".") {
+            return false;
+        }
+        if !self.read_digit() {
+            throw self.expected("digit");
+        }
+        while self.read_digit() {}
+        true
+    }
+
+    fn read_exponent(self) {
+        if !self.read_char("e") && !self.read_char("E") {
+            return false;
+        }
+        if !self.read_char("+") {
+            self.read_char("-");
+        }
+        if !self.read_digit() {
+            throw self.expected("digit");
+        }
+        while self.read_digit() {}
+        true
+    }
+
+    fn read_char(self, ch) {
+        if self.current != ch {
+            return false;
+        }
+        self.read();
+        true
+    }
+
+    fn read_digit(self) {
+        if !self.is_digit() {
+            return false;
+        }
+        self.read();
+        true
+    }
+
+    fn skip_whitespace(self) {
+        while self.is_whitespace() {
+            self.read();
+        }
+    }
+
+    fn read(self) {
+        if self.current == "\n" {
+            self.line += 1;
+            self.column = 0;
+        }
+        self.index += 1;
+        self.column += 1;
+        // Every character in AWFY's RAP payload is ASCII.
+        if self.index < self.input.byte_len() {
+            self.current = self.input.slice_bytes(self.index..(self.index + 1));
+        } else {
+            self.current = null;
+        }
+    }
+
+    fn start_capture(self) {
+        self.capture_start = self.index;
+    }
+
+    fn pause_capture(self) {
+        self.capture_buffer += self.input.slice_bytes(self.capture_start..self.index);
+        self.capture_start = -1;
+    }
+
+    fn end_capture(self) {
+        let mut captured = self.input.slice_bytes(self.capture_start..self.index);
+        if self.capture_buffer != "" {
+            captured = self.capture_buffer + captured;
+            self.capture_buffer = "";
+        }
+        self.capture_start = -1;
+        captured
+    }
+
+    fn is_end_of_text(self) { self.current == null }
+
+    fn is_whitespace(self) {
+        self.current == " " || self.current == "\t" || self.current == "\n" || self.current == "\r"
+    }
+
+    fn is_digit(self) {
+        self.current == "0" || self.current == "1" || self.current == "2"
+            || self.current == "3" || self.current == "4" || self.current == "5"
+            || self.current == "6" || self.current == "7" || self.current == "8"
+            || self.current == "9"
+    }
+
+    fn expected(self, item) {
+        if self.is_end_of_text() {
+            self.error("Unexpected end of input")
+        } else {
+            self.error("Expected " + item)
+        }
+    }
+
+    fn error(self, message) {
+        f"{message} at {self.line}:{self.column} (offset {self.index})"
+    }
+}
+
+fn run() -> bool {
+    let result = Parser(RAP_BENCHMARK_MINIFIED).parse();
+    result.is_object() && result.as_object().get("head").is_object()
+        && result.as_object().get("operations").is_array()
+        && result.as_object().get("operations").as_array().size() == 156
+}

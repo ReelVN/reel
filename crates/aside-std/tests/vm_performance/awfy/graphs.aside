@@ -1,0 +1,184 @@
+// This code is derived from the SOM benchmarks, see AUTHORS.md file.
+//
+// Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the 'Software'), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+// Aside compares instances by identity, so this also serves as the SOM IdentitySet.
+class Set {
+    let items = Vector(10);
+
+    fn size(self) { self.items.size() }
+
+    fn for_each(self, action) {
+        self.items.for_each(action);
+    }
+
+    fn contains(self, item) {
+        self.items.has_some(|value| value == item)
+    }
+
+    fn add(self, item) {
+        if !self.contains(item) {
+            self.items.append(item);
+        }
+    }
+}
+
+class DictionaryEntry {
+    let hash;
+    let key;
+    let mut value;
+    let mut next = null;
+
+    fn init(self, hash, key, value) {
+        self.hash = hash;
+        self.key = key;
+        self.value = value;
+    }
+
+    fn matches(self, hash, key) {
+        self.hash == hash && self.key == key
+    }
+}
+
+fn hash_key(key) {
+    let hash = key.custom_hash();
+    hash ^ (hash >> 16)
+}
+
+class IdentityDictionary {
+    let mut buckets = fixed_array(16);
+    let mut size = 0;
+
+    fn bucket_index(self, hash) {
+        hash & (self.buckets.len() - 1)
+    }
+
+    fn at(self, key) {
+        let hash = hash_key(key);
+        let mut entry = self.buckets[self.bucket_index(hash)];
+        while entry != null {
+            if entry.matches(hash, key) {
+                return entry.value;
+            }
+            entry = entry.next;
+        }
+        null
+    }
+
+    fn at_put(self, key, value) {
+        let hash = hash_key(key);
+        let index = self.bucket_index(hash);
+        let head = self.buckets[index];
+        if head == null {
+            self.buckets[index] = DictionaryEntry(hash, key, value);
+            self.size += 1;
+        } else {
+            self.insert_bucket_entry(key, value, hash, head);
+        }
+        if self.size > self.buckets.len() {
+            self.resize();
+        }
+    }
+
+    fn insert_bucket_entry(self, key, value, hash, head) {
+        let mut entry = head;
+        loop {
+            if entry.matches(hash, key) {
+                entry.value = value;
+                return;
+            }
+            if entry.next == null {
+                entry.next = DictionaryEntry(hash, key, value);
+                self.size += 1;
+                return;
+            }
+            entry = entry.next;
+        }
+    }
+
+    fn resize(self) {
+        let old = self.buckets;
+        self.buckets = fixed_array(old.len() * 2);
+        for i in 0..old.len() {
+            let entry = old[i];
+            if entry != null {
+                old[i] = null;
+                if entry.next == null {
+                    self.buckets[self.bucket_index(entry.hash)] = entry;
+                } else {
+                    self.split_bucket(old.len(), i, entry);
+                }
+            }
+        }
+    }
+
+    // A doubled capacity selects one additional hash bit. Keep each chain in order.
+    fn split_bucket(self, capacity, index, head) {
+        let mut low_head = null;
+        let mut low_tail = null;
+        let mut high_head = null;
+        let mut high_tail = null;
+        let mut entry = head;
+        while entry != null {
+            if (entry.hash & capacity) == 0 {
+                if low_tail == null {
+                    low_head = entry;
+                } else {
+                    low_tail.next = entry;
+                }
+                low_tail = entry;
+            } else {
+                if high_tail == null {
+                    high_head = entry;
+                } else {
+                    high_tail.next = entry;
+                }
+                high_tail = entry;
+            }
+            entry = entry.next;
+        }
+        if low_tail != null {
+            low_tail.next = null;
+            self.buckets[index] = low_head;
+        }
+        if high_tail != null {
+            high_tail.next = null;
+            self.buckets[index + capacity] = high_head;
+        }
+    }
+
+    fn remove_all(self) {
+        self.buckets = fixed_array(self.buckets.len());
+        self.size = 0;
+    }
+
+    fn keys(self) {
+        let keys = Vector(self.size);
+        for bucket in self.buckets {
+            let mut entry = bucket;
+            while entry != null {
+                keys.append(entry.key);
+                entry = entry.next;
+            }
+        }
+        keys
+    }
+}

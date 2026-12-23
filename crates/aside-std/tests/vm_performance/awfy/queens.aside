@@ -1,0 +1,57 @@
+// Derived from the SOM class library. Copyright (c) 2001-2021 the SOM authors.
+// MIT license. See PROVENANCE.md.
+
+class Queens {
+    let mut free_rows: array = [];
+    let mut free_sums: array = [];
+    let mut free_differences: array = [];
+    let mut queen_rows: array = [];
+    let mut count = 0;
+    let mut checksum = 0;
+
+    fn available(self, row, column) -> bool {
+        self.free_rows[row] && self.free_sums[column + row]
+            && self.free_differences[column - row + 7]
+    }
+
+    fn set_available(self, row, column, free) {
+        self.free_rows[row] = free;
+        self.free_sums[column + row] = free;
+        self.free_differences[column - row + 7] = free;
+    }
+
+    fn place_queen(self, column) -> bool {
+        self.count += 1;
+        for row in 0..8 {
+            if self.available(row, column) {
+                self.queen_rows[row] = column;
+                self.set_available(row, column, false);
+                if column == 7 || self.place_queen(column + 1) {
+                    return true;
+                }
+                self.set_available(row, column, true);
+            }
+        }
+        false
+    }
+
+    fn solve(self) -> bool {
+        self.free_rows = [].resize(8, true);
+        self.free_sums = [].resize(16, true);
+        self.free_differences = [].resize(16, true);
+        self.queen_rows = [].resize(8, -1);
+        let placed = self.place_queen(0);
+        let first = self.checksum * 31 + self.queen_rows[0];
+        self.checksum = (first * 31 + self.queen_rows[7]) & 65535;
+        placed
+    }
+}
+
+fn run() -> bool {
+    let queens = Queens();
+    let mut solved = true;
+    for _ in 0..10 {
+        solved = solved && queens.solve();
+    }
+    solved && queens.count == 1130 && queens.checksum == 20884
+}

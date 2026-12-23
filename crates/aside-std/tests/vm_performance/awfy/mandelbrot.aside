@@ -1,0 +1,107 @@
+// This benchmark has been modified based on the SOM benchmark.
+//
+// Copyright (C) 2004-2013 Brent Fulgham
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice,
+//     this list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of "The Computer Language Benchmarks Game" nor the name
+//     of "The Computer Language Shootout Benchmarks" nor the names of its
+//     contributors may be used to endorse or promote products derived from this
+//     software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+// The Computer Language Benchmarks Game
+// http://benchmarksgame.alioth.debian.org
+//
+//  contributed by Karl von Laudermann
+//  modified by Jeremy Echols
+//  modified by Detlef Reichl
+//  modified by Joseph LaFata
+//  modified by Peter Zotov
+
+fn mandelbrot(size: int) -> int {
+    let mut sum = 0;
+    let mut byte = 0;
+    let mut bits = 0;
+    let mut y = 0;
+    while y < size {
+        let ci = 2.0 * y / size - 1.0;
+        let mut x = 0;
+        while x < size {
+            let mut zr_squared = 0.0;
+            let mut zi = 0.0;
+            let mut zi_squared = 0.0;
+            let cr = 2.0 * x / size - 1.5;
+
+            let mut iteration = 0;
+            let mut active = true;
+            let mut escape = 0;
+            while active && iteration < 50 {
+                let zr = zr_squared - zi_squared + cr;
+                zi = 2.0 * zr * zi + ci;
+                zr_squared = zr * zr;
+                zi_squared = zi * zi;
+                if zr_squared + zi_squared > 4.0 {
+                    active = false;
+                    escape = 1;
+                }
+                iteration += 1;
+            }
+
+            byte = (byte << 1) + escape;
+            bits += 1;
+            if bits == 8 {
+                sum += byte;
+                byte = 0;
+                bits = 0;
+            } else if x == size - 1 {
+                sum += byte << (8 - bits);
+                byte = 0;
+                bits = 0;
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+    sum
+}
+
+fn benchmark(n: int) -> bool {
+    let sum = mandelbrot(n);
+    match n {
+        1 => sum == 128,
+        30 => sum == 13243,
+        50 => sum == 37233,
+        80 => sum == 84972,
+        130 => sum == 232154,
+        220 => sum == 639352,
+        370 => sum == 1785368,
+        500 => sum == 3233055,
+        600 => sum == 4605659,
+        750 => sum == 7201862,
+        1000 => sum == 12761391,
+        1700 => sum == 36933170,
+        2800 => sum == 99817673,
+        _ => false,
+    }
+}

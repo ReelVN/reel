@@ -1,0 +1,58 @@
+// Derived from the SOM class library. Copyright (c) 2001-2021 the SOM authors.
+// MIT license. See PROVENANCE.md.
+
+class Element {
+    let value: int;
+    let next: Element | null;
+
+    fn init(self, value, next) {
+        self.value = value;
+        self.next = next;
+    }
+
+    fn sum(self) -> int {
+        if self.next == null { self.value } else { self.value + self.next.sum() }
+    }
+
+    fn length(self) -> int {
+        if self.next == null { 1 } else { 1 + self.next.length() }
+    }
+}
+
+class List {
+    let mut tak_count = 0;
+
+    fn make_list(self, length) {
+        if length == 0 { null } else { Element(length, self.make_list(length - 1)) }
+    }
+
+    fn is_shorter_than(self, mut x, mut y) -> bool {
+        while y != null {
+            if x == null {
+                return true;
+            }
+            x = x.next;
+            y = y.next;
+        }
+        false
+    }
+
+    fn tak(self, x, y, z) {
+        self.tak_count += 1;
+        if self.is_shorter_than(y, x) {
+            self.tak(
+                self.tak(x.next, y, z),
+                self.tak(y.next, z, x),
+                self.tak(z.next, x, y),
+            )
+        } else {
+            z
+        }
+    }
+}
+
+fn run() -> bool {
+    let list = List();
+    let result = list.tak(list.make_list(15), list.make_list(10), list.make_list(6));
+    result.length() + result.sum() == 65 && list.tak_count == 2809
+}

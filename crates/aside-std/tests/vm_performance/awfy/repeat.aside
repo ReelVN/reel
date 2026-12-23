@@ -1,0 +1,9 @@
+// AWFY's default inner loop verifies each complete run.
+fn benchmark(n: int) -> bool {
+    for i in 0..n {
+        if !run() {
+            return false;
+        }
+    }
+    true
+}

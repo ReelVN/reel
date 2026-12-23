@@ -1,0 +1,11 @@
+// Derived from the SOM class library. Copyright (c) 2001-2021 the SOM authors.
+// MIT license. See PROVENANCE.md.
+
+class Random {
+    let mut seed = 74755;
+
+    fn next(self) -> int {
+        self.seed = (self.seed * 1309 + 13849) & 65535;
+        self.seed
+    }
+}

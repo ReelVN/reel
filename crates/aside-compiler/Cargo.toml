@@ -10,10 +10,6 @@ description = "Lossless Aside v1 source frontend"
 default = ["frontend"]
 # Source analysis and lowering are separate from the shared declaration types.
 frontend = ["dep:aside-syntax", "dep:hashbrown", "dep:blake3", "dep:line-index", "dep:logos", "dep:smallvec", "dep:unicode-ident", "dep:codespan-reporting"]
-# Explicit execution diagnostics for Rust workloads; disabled by default.
-execution-counts = ["aside-vm/execution-counts"]
-# Sampled VM operation attribution for the existing Rust workload harness.
-profiling = ["aside-vm/profiling"]
 
 [dependencies]
 hashbrown = { workspace = true, optional = true }

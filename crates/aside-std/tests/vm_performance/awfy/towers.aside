@@ -1,0 +1,70 @@
+// Derived from the SOM class library. Copyright (c) 2001-2021 the SOM authors.
+// MIT license. See PROVENANCE.md.
+
+class Disk {
+    let size: int;
+    let mut next = null;
+
+    fn init(self, size) {
+        self.size = size;
+    }
+
+    fn pile_size(self) -> int {
+        if self.next == null { 1 } else { 1 + self.next.pile_size() }
+    }
+}
+
+class Towers {
+    let piles = [null, null, null];
+    let mut moves = 0;
+
+    fn push_disk(self, disk, pile) {
+        let top = self.piles[pile];
+        if top != null && disk.size >= top.size {
+            throw "Cannot put a big disk on a smaller one";
+        }
+        disk.next = top;
+        self.piles[pile] = disk;
+    }
+
+    fn pop_disk_from(self, pile) {
+        let top = self.piles[pile];
+        if top == null {
+            throw "Attempting to remove a disk from an empty pile";
+        }
+        self.piles[pile] = top.next;
+        top.next = null;
+        top
+    }
+
+    fn move_top_disk(self, source, target) {
+        self.push_disk(self.pop_disk_from(source), target);
+        self.moves += 1;
+    }
+
+    fn build_tower_at(self, pile, mut disks) {
+        while disks > 0 {
+            self.push_disk(Disk(disks), pile);
+            disks -= 1;
+        }
+    }
+
+    fn move_disks(self, disks, source, target) {
+        if disks == 1 {
+            self.move_top_disk(source, target);
+        } else {
+            let other = 3 - source - target;
+            self.move_disks(disks - 1, source, other);
+            self.move_top_disk(source, target);
+            self.move_disks(disks - 1, other, target);
+        }
+    }
+}
+
+fn run() -> bool {
+    let towers = Towers();
+    towers.build_tower_at(0, 13);
+    towers.move_disks(13, 0, 1);
+    towers.moves == 8191 && towers.piles[0] == null && towers.piles[1] != null
+        && towers.piles[1].pile_size() == 13 && towers.piles[2] == null
+}

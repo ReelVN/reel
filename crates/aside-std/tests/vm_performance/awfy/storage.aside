@@ -1,0 +1,27 @@
+// Derived from the SOM class library. Copyright (c) 2001-2021 the SOM authors.
+// MIT license. See PROVENANCE.md.
+
+class Storage {
+    let mut count = 0;
+    let mut leaf_sum = 0;
+
+    fn build_tree_depth(self, depth, random) -> array {
+        self.count += 1;
+        if depth == 1 {
+            let leaf = [].resize(random.next() % 10 + 1);
+            self.leaf_sum += leaf.len();
+            return leaf;
+        }
+        let branches = [].resize(4);
+        for i in 0..4 {
+            branches[i] = self.build_tree_depth(depth - 1, random);
+        }
+        branches
+    }
+}
+
+fn run() -> bool {
+    let storage = Storage();
+    storage.build_tree_depth(7, Random());
+    storage.leaf_sum == 22420 && storage.count == 5461
+}

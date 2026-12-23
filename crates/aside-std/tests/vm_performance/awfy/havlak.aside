@@ -1,0 +1,444 @@
+// Adapted based on SOM and Java benchmark.
+//  Copyright 2011 Google Inc.
+//
+//      Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//      You may obtain a copy of the License at
+//
+//  http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//      See the License for the specific language governing permissions and
+//          limitations under the License.
+
+class BasicBlock {
+    let name;
+    let incoming = Vector(2);
+    let outgoing = Vector(2);
+
+    fn init(self, name) { self.name = name; }
+    fn num_predecessors(self) { self.incoming.size() }
+    fn add_out_edge(self, target) { self.outgoing.append(target); }
+    fn add_in_edge(self, source) { self.incoming.append(source); }
+    fn custom_hash(self) { self.name }
+}
+
+class BasicBlockEdge {
+    let source;
+    let target;
+
+    fn init(self, cfg, start, end) {
+        self.source = cfg.create_node(start);
+        self.target = cfg.create_node(end);
+        self.source.add_out_edge(self.target);
+        self.target.add_in_edge(self.source);
+        cfg.add_edge(self);
+    }
+}
+
+class ControlFlowGraph {
+    let mut start = null;
+    let blocks = Vector();
+    let edges = Vector();
+
+    fn create_node(self, name) {
+        let mut node = self.blocks.at(name);
+        if node == null {
+            node = BasicBlock(name);
+            self.blocks.at_put(name, node);
+        }
+        if self.num_nodes() == 1 {
+            self.start = node;
+        }
+        node
+    }
+
+    fn add_edge(self, edge) { self.edges.append(edge); }
+    fn num_nodes(self) { self.blocks.size() }
+}
+
+class SimpleLoop {
+    let header;
+    let reducible;
+    let mut parent = null;
+    let mut is_root = false;
+    let mut nesting_level = 0;
+    let mut depth_level = 0;
+    let mut counter = 0;
+    let blocks = Set();
+    let children = Set();
+
+    fn init(self, header, reducible) {
+        self.header = header;
+        self.reducible = reducible;
+        if header != null {
+            self.blocks.add(header);
+        }
+    }
+
+    fn add_node(self, block) { self.blocks.add(block); }
+    fn add_child(self, child) { self.children.add(child); }
+
+    fn set_parent(self, parent) {
+        self.parent = parent;
+        self.parent.add_child(self);
+    }
+
+    fn set_nesting_level(self, level) {
+        self.nesting_level = level;
+        if level == 0 {
+            self.is_root = true;
+        }
+    }
+}
+
+class LoopStructureGraph {
+    let mut counter = 0;
+    let loops = Vector();
+    let root = SimpleLoop(null, true);
+
+    fn init(self) {
+        self.root.set_nesting_level(0);
+        self.root.counter = self.counter;
+        self.counter += 1;
+        self.loops.append(self.root);
+    }
+
+    fn create_loop(self, block, reducible) {
+        let result = SimpleLoop(block, reducible);
+        result.counter = self.counter;
+        self.counter += 1;
+        self.loops.append(result);
+        result
+    }
+
+    fn calculate_nesting_level(self) {
+        // Attach top-level loops to a common artificial root.
+        self.loops.for_each(|item| {
+            if !item.is_root && item.parent == null {
+                item.set_parent(self.root);
+            }
+        });
+        self.visit(self.root, 0);
+    }
+
+    fn visit(self, parent, depth) {
+        parent.depth_level = depth;
+        parent.children.for_each(|child| {
+            self.visit(child, depth + 1);
+            let level = 1 + child.nesting_level;
+            let previous = parent.nesting_level;
+            parent.set_nesting_level(if level > previous { level } else { previous });
+        });
+    }
+
+    fn num_loops(self) { self.loops.size() }
+}
+
+class UnionFindNode {
+    let mut parent = null;
+    let mut block = null;
+    let mut dfs_number = 0;
+    let mut loop_info = null;
+
+    fn init_node(self, block, dfs_number) {
+        self.parent = self;
+        self.block = block;
+        self.dfs_number = dfs_number;
+        self.loop_info = null;
+    }
+
+    fn find_set(self) {
+        let path = Vector();
+        let mut node = self;
+        while node != node.parent {
+            if node.parent != node.parent.parent {
+                path.append(node);
+            }
+            node = node.parent;
+        }
+        // Preserve the reference's first-level compression rule.
+        path.for_each(|item| item.union(self.parent));
+        node
+    }
+
+    fn union(self, parent) { self.parent = parent; }
+}
+
+let UNVISITED = 2147483647;
+let MAX_NON_BACK_PREDS = 32 * 1024;
+
+class HavlakLoopFinder {
+    let cfg;
+    let loop_graph;
+    let non_back_preds = Vector();
+    let back_preds = Vector();
+    let number = IdentityDictionary();
+    let mut max_size = 0;
+    let mut header = null;
+    let mut kind = null;
+    let mut last = null;
+    let mut nodes = null;
+
+    fn init(self, cfg, loop_graph) {
+        self.cfg = cfg;
+        self.loop_graph = loop_graph;
+    }
+
+    // The DFS numbers of w's descendants form one contiguous interval.
+    fn is_ancestor(self, w, v) {
+        w <= v && v <= self.last[w]
+    }
+
+    fn dfs(self, block, current) {
+        self.nodes[current].init_node(block, current);
+        self.number.at_put(block, current);
+
+        let mut last_id = current;
+        let edges = block.outgoing;
+        for i in 0..edges.size() {
+            let target = edges.at(i);
+            if self.number.at(target) == UNVISITED {
+                last_id = self.dfs(target, last_id + 1);
+            }
+        }
+        self.last[current] = last_id;
+        last_id
+    }
+
+    fn init_all_nodes(self) {
+        self.cfg.blocks.for_each(|block| self.number.at_put(block, UNVISITED));
+        self.dfs(self.cfg.start, 0);
+    }
+
+    fn identify_edges(self, size) {
+        for w in 0..size {
+            self.header[w] = 0;
+            self.kind[w] = "BB_NONHEADER";
+            let block = self.nodes[w].block;
+            if block == null {
+                self.kind[w] = "BB_DEAD";
+            } else {
+                self.process_edges(block, w);
+            }
+        }
+    }
+
+    fn process_edges(self, block, w) {
+        if block.num_predecessors() > 0 {
+            block.incoming.for_each(|predecessor| {
+                let v = self.number.at(predecessor);
+                if v != UNVISITED {
+                    if self.is_ancestor(w, v) {
+                        self.back_preds.at(w).append(v);
+                    } else {
+                        self.non_back_preds.at(w).add(v);
+                    }
+                }
+            });
+        }
+    }
+
+    fn find_loops(self) {
+        if self.cfg.start == null {
+            return;
+        }
+        let size = self.cfg.num_nodes();
+        self.non_back_preds.remove_all();
+        self.back_preds.remove_all();
+        self.number.remove_all();
+        if size > self.max_size {
+            self.header = fixed_array(size);
+            self.kind = fixed_array(size);
+            self.last = fixed_array(size);
+            self.nodes = fixed_array(size);
+            self.max_size = size;
+        }
+
+        for i in 0..size {
+            self.non_back_preds.append(Set());
+            self.back_preds.append(Vector());
+            self.nodes[i] = UnionFindNode();
+        }
+        self.init_all_nodes();
+        self.identify_edges(size);
+        self.header[0] = 0;
+
+        // Reverse DFS order puts the inner loops first. In Havlak's notation,
+        // w is the candidate header and pool is P, the body of its loop.
+        let mut w = size - 1;
+        while w >= 0 {
+            let pool = Vector();
+            let block = self.nodes[w].block;
+            if block != null {
+                self.collect_back_edges(w, pool);
+                let pending = Vector();
+                pool.for_each(|node| pending.append(node));
+                if pool.size() != 0 {
+                    self.kind[w] = "BB_REDUCIBLE";
+                }
+
+                while !pending.is_empty() {
+                    let next = pending.remove_first();
+                    if self.non_back_preds.at(next.dfs_number).size() > MAX_NON_BACK_PREDS {
+                        return;
+                    }
+                    self.process_non_back_preds(w, pool, pending, next);
+                }
+
+                if pool.size() > 0 || self.kind[w] == "BB_SELF" {
+                    let reducible = self.kind[w] != "BB_IRREDUCIBLE";
+                    let info = self.loop_graph.create_loop(block, reducible);
+                    self.set_loop_attributes(w, pool, info);
+                }
+            }
+            w -= 1;
+        }
+    }
+
+    fn collect_back_edges(self, w, pool) {
+        self.back_preds.at(w).for_each(|v| {
+            if v != w {
+                pool.append(self.nodes[v].find_set());
+            } else {
+                self.kind[w] = "BB_SELF";
+            }
+        });
+    }
+
+    fn process_non_back_preds(self, w, pool, pending, node) {
+        self.non_back_preds.at(node.dfs_number).for_each(|index| {
+            let representative = self.nodes[index].find_set();
+            if !self.is_ancestor(w, representative.dfs_number) {
+                // A path into the loop bypasses w.
+                self.kind[w] = "BB_IRREDUCIBLE";
+                self.non_back_preds.at(w).add(representative.dfs_number);
+            } else if representative.dfs_number != w {
+                if !pool.has_some(|item| item == representative) {
+                    pending.append(representative);
+                    pool.append(representative);
+                }
+            }
+        });
+    }
+
+    fn set_loop_attributes(self, w, pool, info) {
+        self.nodes[w].loop_info = info;
+        pool.for_each(|node| {
+            self.header[node.dfs_number] = w;
+            node.union(self.nodes[w]);
+            if node.loop_info != null {
+                node.loop_info.set_parent(info);
+            } else {
+                info.add_node(node.block);
+            }
+        });
+    }
+}
+
+class LoopTesterApp {
+    let cfg = ControlFlowGraph();
+    let loop_graph = LoopStructureGraph();
+
+    fn init(self) {
+        self.cfg.create_node(0);
+    }
+
+    fn build_diamond(self, start) {
+        BasicBlockEdge(self.cfg, start, start + 1);
+        BasicBlockEdge(self.cfg, start, start + 2);
+        BasicBlockEdge(self.cfg, start + 1, start + 3);
+        BasicBlockEdge(self.cfg, start + 2, start + 3);
+        start + 3
+    }
+
+    fn connect(self, start, end) {
+        BasicBlockEdge(self.cfg, start, end);
+    }
+
+    fn build_straight(self, start, length) {
+        for i in 0..length {
+            self.connect(start + i, start + i + 1);
+        }
+        start + length
+    }
+
+    fn build_base_loop(self, start) {
+        let header = self.build_straight(start, 1);
+        let first = self.build_diamond(header);
+        let middle = self.build_straight(first, 1);
+        let second = self.build_diamond(middle);
+        let footer = self.build_straight(second, 1);
+        self.connect(second, middle);
+        self.connect(first, header);
+        self.connect(footer, start);
+        self.build_straight(footer, 1)
+    }
+
+    fn construct_simple_cfg(self) {
+        self.cfg.create_node(0);
+        self.build_base_loop(0);
+        self.cfg.create_node(1);
+        BasicBlockEdge(self.cfg, 0, 2);
+    }
+
+    fn construct_cfg(self, outer_count, middle_count, inner_count) {
+        let mut node = 2;
+        for _ in 0..outer_count {
+            self.cfg.create_node(node + 1);
+            self.connect(2, node + 1);
+            node += 1;
+            for _ in 0..middle_count {
+                let top = node;
+                node = self.build_straight(node, 1);
+                for _ in 0..inner_count {
+                    node = self.build_base_loop(node);
+                }
+                let bottom = self.build_straight(node, 1);
+                self.connect(node, top);
+                node = bottom;
+            }
+            self.connect(node, 1);
+        }
+    }
+
+    fn find_loops(self, graph) {
+        let finder = HavlakLoopFinder(self.cfg, graph);
+        finder.find_loops();
+    }
+
+    fn add_dummy_loops(self, count) {
+        for _ in 0..count {
+            self.find_loops(self.loop_graph);
+        }
+    }
+
+    fn run(self, dummy_loops, iterations, outer_count, middle_count, inner_count) {
+        self.construct_simple_cfg();
+        self.add_dummy_loops(dummy_loops);
+        self.construct_cfg(outer_count, middle_count, inner_count);
+        self.find_loops(self.loop_graph);
+        for _ in 0..iterations {
+            self.find_loops(LoopStructureGraph());
+        }
+        self.loop_graph.calculate_nesting_level();
+        [self.loop_graph.num_loops(), self.cfg.num_nodes()]
+    }
+}
+
+fn benchmark(n: int) -> bool {
+    let result = LoopTesterApp().run(n, 50, 10, 10, 5);
+    if result[1] != 5213 {
+        return false;
+    }
+    match n {
+        1 => result[0] == 1605,
+        15 => result[0] == 1647,
+        150 => result[0] == 2052,
+        1500 => result[0] == 6102,
+        15000 => result[0] == 46602,
+        _ => false,
+    }
+}

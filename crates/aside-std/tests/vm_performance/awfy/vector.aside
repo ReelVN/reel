@@ -1,0 +1,187 @@
+// This code is derived from the SOM benchmarks, see AUTHORS.md file.
+//
+// Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the 'Software'), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+fn fixed_array(size) {
+    let values = [];
+    values.resize(size);
+    values
+}
+
+class Vector {
+    let mut storage = null;
+    let mut first_index = 0;
+    let mut last_index = 0;
+
+    fn init(self, size = 0) {
+        if size > 0 {
+            self.storage = fixed_array(size);
+        }
+    }
+
+    static fn with_item(item) {
+        let items = Vector(1);
+        items.append(item);
+        items
+    }
+
+    fn size(self) { self.last_index - self.first_index }
+    fn is_empty(self) { self.last_index == self.first_index }
+
+    fn at(self, index) {
+        if self.storage == null || index >= self.storage.len() {
+            return null;
+        }
+        self.storage[index]
+    }
+
+    // Treat arrays as fixed-size storage, including copying on growth.
+    fn grow(self, index) {
+        if self.storage == null {
+            self.storage = fixed_array(if index < 10 { 10 } else { index + 1 });
+        } else {
+            let mut capacity = self.storage.len();
+            while capacity <= index {
+                capacity *= 2;
+            }
+            let values = fixed_array(capacity);
+            for i in 0..self.storage.len() {
+                values[i] = self.storage[i];
+            }
+            self.storage = values;
+        }
+    }
+
+    fn at_put(self, index, value) {
+        if self.storage == null || index >= self.storage.len() {
+            self.grow(index);
+        }
+        self.storage[index] = value;
+        if self.last_index <= index {
+            self.last_index = index + 1;
+        }
+    }
+
+    fn append(self, value) {
+        if self.storage == null || self.last_index >= self.storage.len() {
+            self.grow(self.last_index);
+        }
+        self.storage[self.last_index] = value;
+        self.last_index += 1;
+    }
+
+    fn for_each(self, action) {
+        for i in self.first_index..self.last_index {
+            action(self.storage[i]);
+        }
+    }
+
+    fn has_some(self, predicate) {
+        for i in self.first_index..self.last_index {
+            if predicate(self.storage[i]) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn remove_first(self) {
+        if self.is_empty() {
+            return null;
+        }
+        self.first_index += 1;
+        self.storage[self.first_index - 1]
+    }
+
+    fn remove(self, item) {
+        if self.is_empty() {
+            return false;
+        }
+        let values = fixed_array(self.storage.len());
+        let mut count = 0;
+        let mut found = false;
+        self.for_each(|value| {
+            if value == item {
+                found = true;
+            } else {
+                values[count] = value;
+                count += 1;
+            }
+        });
+        self.storage = values;
+        self.first_index = 0;
+        self.last_index = count;
+        found
+    }
+
+    fn remove_all(self) {
+        self.first_index = 0;
+        self.last_index = 0;
+        if self.storage != null {
+            self.storage = fixed_array(self.storage.len());
+        }
+    }
+
+    fn sort(self, before) {
+        if self.size() > 0 {
+            self.sort_range(self.first_index, self.last_index - 1, before);
+        }
+    }
+
+    fn sort_range(self, start, end, before) {
+        if start >= end {
+            return;
+        }
+        let values = self.storage;
+        if before(values[end], values[start]) {
+            values.swap(start, end);
+        }
+        if end - start < 2 {
+            return;
+        }
+        let middle = (start + end) / 2;
+        if before(values[middle], values[start]) {
+            values.swap(start, middle);
+        } else if before(values[end], values[middle]) {
+            values.swap(middle, end);
+        }
+        if end - start > 2 {
+            let pivot = values[middle];
+            let mut left = start;
+            let mut right = end - 1;
+            loop {
+                while left <= right && !before(values[right], pivot) {
+                    right -= 1;
+                }
+                left += 1;
+                while left <= right && !before(pivot, values[left]) {
+                    left += 1;
+                }
+                if left > right {
+                    break;
+                }
+                values.swap(left, right);
+            }
+            self.sort_range(start, right, before);
+            self.sort_range(left, end, before);
+        }
+    }
+}

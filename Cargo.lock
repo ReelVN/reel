@@ -290,9 +290,15 @@ dependencies = [
 name = "aside-std"
 version = "0.5.0"
 dependencies = [
+ "aside-compiler",
  "aside-host",
+ "aside-vm",
+ "blake3",
+ "clap",
  "fastrand",
  "jiff",
+ "serde",
+ "serde_json",
  "stats_alloc",
 ]
 

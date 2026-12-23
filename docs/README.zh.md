@@ -12,6 +12,7 @@
 | [Aside 语言与 VM 规范](aside-language.zh.md) | 语法、求值、类型、字节码和恢复 |
 | [Rust 宿主接口](aside-host.md) | 函数、属性、类型注册和编辑器文档（英文） |
 | [Aside 字节码格式](../crates/aside-vm/src/bytecode/FORMAT.md) | 指令编码、链接和运行时校验（英文） |
+| [Aside 性能基准](../crates/aside-std/tests/vm_performance/README.md) | AWFY 负载、VM 微基准和基线对比（英文） |
 | [Reel 发行包格式](../crates/reel-package/FORMAT.md) | ASB 节、资源索引和加载（英文） |
 | [开发工具](../crates/reel-dev/README.md) | 仓库检查、调试和性能采集（英文） |
 | [Web 播放器](../crates/reel-web/README.md) | WebGPU 游戏导出、预览与网页嵌入（英文） |

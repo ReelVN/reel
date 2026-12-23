@@ -20,9 +20,61 @@ class Child: Base {
     fn read(self) -> int { self.value + self.offset }
 }
 
+class Plain {
+    let value: int = 7;
+    let offset: int = 3;
+    fn read(self) -> int { self.value + self.offset }
+}
+
 class ObservedState {
     let mut value: int = 0;
     let factor: int = 3;
+}
+
+fn for_sum(n: int) -> int {
+    let mut result = 0;
+    for i in 0..n { result += i; }
+    result
+}
+
+fn while_sum(n: int) -> int {
+    let mut result = 0;
+    let mut i = 0;
+    while i < n {
+        result += i;
+        i += 1;
+    }
+    result
+}
+
+fn while_arith(n: int) -> int {
+    let mut result = 0;
+    let mut i = 0;
+    while i < n {
+        result += (i * 3 + 1) % 97;
+        i += 1;
+    }
+    result
+}
+
+fn branch(n: int) -> int {
+    let mut result = 0;
+    for i in 0..n {
+        if i % 3 == 0 { result += i; } else { result -= i; }
+    }
+    result
+}
+
+fn float_update(n: int) -> int {
+    let mut x = 0.0;
+    let mut velocity = 0.5;
+    let mut hits = 0;
+    for i in 0..n {
+        x += velocity;
+        if x >= 100.0 { velocity = -0.5; hits += 1; }
+        if x <= 0.0 { velocity = 0.5; hits += 1; }
+    }
+    hits
 }
 
 fn arithmetic(n: int) -> int {
@@ -31,10 +83,37 @@ fn arithmetic(n: int) -> int {
     result
 }
 
+fn inline_step(n: int) -> int {
+    let mut result = 0;
+    for i in 0..n { result += i * 3 + 1; }
+    result
+}
+
+fn step_dynamic(value) { value * 3 + 1 }
+fn calls_untyped(n) {
+    let mut result = 0;
+    for i in 0..n { result += step_dynamic(i); }
+    result
+}
+
 fn step(value: int) -> int { value * 3 + 1 }
 fn calls(n: int) -> int {
     let mut result = 0;
     for i in 0..n { result += step(i); }
+    result
+}
+
+fn plain_fields(n: int) -> int {
+    let value = Plain();
+    let mut result = 0;
+    for i in 0..n { result += value.value + value.offset; }
+    result
+}
+
+fn plain_methods(n: int) -> int {
+    let value = Plain();
+    let mut result = 0;
+    for i in 0..n { result += value.read(); }
     result
 }
 

@@ -12,6 +12,7 @@ For engine changes, start with the contract that governs the behavior you plan t
 | [Aside language and VM](aside-language.md) | Syntax, evaluation, types, bytecode, and restoration |
 | [Rust host interface](aside-host.md) | Function, property, and type registration and editor documentation |
 | [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md) | Instruction encoding, linkage, and runtime validation |
+| [Aside performance benchmarks](../crates/aside-std/tests/vm_performance/README.md) | AWFY workloads, VM microbenchmarks, and baseline comparisons |
 | [Reel package format](../crates/reel-package/FORMAT.md) | ASB sections, resource indices, and loading |
 | [Developer tools](../crates/reel-dev/README.md) | Repository checks, debugging, and performance capture |
 | [Web player](../crates/reel-web/README.md) | Exporting, previewing and embedding WebGPU games |

@@ -1,0 +1,541 @@
+// The benchmark in its current state is a derivation from the SOM version,
+// which is derived from Mario Wolczko's Smalltalk version of DeltaBlue.
+//
+// The original license details are available here:
+// http://web.archive.org/web/20050825101121/http://www.sunlabs.com/people/mario/java_benchmarking/index.html
+
+class Plan: Vector {
+    fn init(self) {
+        super.init(15);
+    }
+
+    fn execute(self) {
+        self.for_each(|constraint| constraint.execute());
+    }
+}
+
+class Symbol {
+    let hash;
+
+    fn init(self, hash) { self.hash = hash; }
+    fn custom_hash(self) { self.hash }
+}
+
+let ABSOLUTE_STRONGEST = Symbol(0);
+let REQUIRED = Symbol(1);
+let STRONG_PREFERRED = Symbol(2);
+let PREFERRED = Symbol(3);
+let STRONG_DEFAULT = Symbol(4);
+let DEFAULT = Symbol(5);
+let WEAK_DEFAULT = Symbol(6);
+let ABSOLUTE_WEAKEST = Symbol(7);
+
+fn strength_table() {
+    let table = IdentityDictionary();
+    table.at_put(ABSOLUTE_STRONGEST, -10000);
+    table.at_put(REQUIRED, -800);
+    table.at_put(STRONG_PREFERRED, -600);
+    table.at_put(PREFERRED, -400);
+    table.at_put(STRONG_DEFAULT, -200);
+    table.at_put(DEFAULT, 0);
+    table.at_put(WEAK_DEFAULT, 500);
+    table.at_put(ABSOLUTE_WEAKEST, 10000);
+    table
+}
+
+let strengths = strength_table();
+
+class Strength {
+    let value;
+
+    fn init(self, symbol) {
+        self.value = strengths.at(symbol);
+    }
+
+    fn same_as(self, other) { self.value == other.value }
+    fn stronger(self, other) { self.value < other.value }
+    fn weaker(self, other) { self.value > other.value }
+
+    fn weakest(self, other) {
+        if other.weaker(self) { other } else { self }
+    }
+}
+
+fn make_strengths() {
+    let constants = IdentityDictionary();
+    strengths.keys().for_each(|key| constants.at_put(key, Strength(key)));
+    constants
+}
+
+let constants = make_strengths();
+let weakest = constants.at(ABSOLUTE_WEAKEST);
+let required = constants.at(REQUIRED);
+
+class AbstractConstraint {
+    let strength;
+
+    fn init(self, symbol) {
+        self.strength = constants.at(symbol);
+    }
+
+    // Aside classes have closed member sets. Declare the abstract operations
+    // that satisfy() and the graph updates dispatch to the concrete constraints.
+    fn add_to_graph(self) { throw "Missing constraint.add_to_graph"; }
+    fn remove_from_graph(self) { throw "Missing constraint.remove_from_graph"; }
+    fn is_satisfied(self) { throw "Missing constraint.is_satisfied"; }
+    fn inputs_have(self, predicate) { throw "Missing constraint.inputs_have"; }
+    fn inputs_do(self, action) { throw "Missing constraint.inputs_do"; }
+    fn choose_method(self, mark) { throw "Missing constraint.choose_method"; }
+    fn get_output(self) { throw "Missing constraint.get_output"; }
+    fn execute(self) { throw "Missing constraint.execute"; }
+
+    fn is_input(self) { false }
+
+    fn add_constraint(self, planner) {
+        self.add_to_graph();
+        planner.incremental_add(self);
+    }
+
+    fn destroy_constraint(self, planner) {
+        if self.is_satisfied() {
+            planner.incremental_remove(self);
+        }
+        self.remove_from_graph();
+    }
+
+    fn inputs_known(self, mark) {
+        !self.inputs_have(|input| {
+            input.mark != mark && !input.stay && input.determined_by != null
+        })
+    }
+
+    fn satisfy(self, mark, planner) {
+        self.choose_method(mark);
+        if !self.is_satisfied() {
+            if self.strength.same_as(required) {
+                throw "DeltaBlue failed to satisfy a required constraint";
+            }
+            return null;
+        }
+
+        // Mark inputs so propagation can detect a cycle.
+        self.inputs_do(|input| { input.mark = mark; });
+        let output = self.get_output();
+        let previous = output.determined_by;
+        if previous != null {
+            previous.mark_unsatisfied();
+        }
+        output.determined_by = self;
+        if !planner.add_propagate(self, mark) {
+            throw "DeltaBlue encountered a cycle";
+        }
+        output.mark = mark;
+        previous
+    }
+}
+
+class BinaryConstraint: AbstractConstraint {
+    let left;
+    let right;
+    let mut direction = null;
+
+    fn init(self, left, right, symbol) {
+        super.init(symbol);
+        self.left = left;
+        self.right = right;
+    }
+
+    fn is_satisfied(self) { self.direction != null }
+
+    fn add_to_graph(self) {
+        self.left.add_constraint(self);
+        self.right.add_constraint(self);
+        self.direction = null;
+    }
+
+    fn remove_from_graph(self) {
+        self.left.remove_constraint(self);
+        self.right.remove_constraint(self);
+        self.direction = null;
+    }
+
+    fn choose_method(self, mark) {
+        self.direction = null;
+        if self.left.mark == mark {
+            if self.right.mark != mark && self.strength.stronger(self.right.walk_strength) {
+                self.direction = "forward";
+            }
+        } else if self.right.mark == mark {
+            if self.strength.stronger(self.left.walk_strength) {
+                self.direction = "backward";
+            }
+        } else if self.left.walk_strength.weaker(self.right.walk_strength) {
+            if self.strength.stronger(self.left.walk_strength) {
+                self.direction = "backward";
+            }
+        } else if self.strength.stronger(self.right.walk_strength) {
+            self.direction = "forward";
+        }
+    }
+
+    fn inputs_do(self, action) {
+        if self.direction == "forward" {
+            action(self.left);
+        } else {
+            action(self.right);
+        }
+    }
+
+    fn inputs_have(self, predicate) {
+        if self.direction == "forward" { predicate(self.left) } else { predicate(self.right) }
+    }
+
+    fn mark_unsatisfied(self) { self.direction = null; }
+
+    fn get_output(self) {
+        if self.direction == "forward" { self.right } else { self.left }
+    }
+
+    fn recalculate(self) {
+        let forward = self.direction == "forward";
+        let input = if forward { self.left } else { self.right };
+        let output = if forward { self.right } else { self.left };
+        output.walk_strength = self.strength.weakest(input.walk_strength);
+        output.stay = input.stay;
+        if output.stay {
+            self.execute();
+        }
+    }
+}
+
+class UnaryConstraint: AbstractConstraint {
+    let output;
+    let mut satisfied = false;
+
+    fn init(self, output, symbol, planner) {
+        super.init(symbol);
+        self.output = output;
+        self.add_constraint(planner);
+    }
+
+    fn is_satisfied(self) { self.satisfied }
+
+    fn add_to_graph(self) {
+        self.output.add_constraint(self);
+        self.satisfied = false;
+    }
+
+    fn remove_from_graph(self) {
+        self.output.remove_constraint(self);
+        self.satisfied = false;
+    }
+
+    fn choose_method(self, mark) {
+        self.satisfied = self.output.mark != mark
+            && self.strength.stronger(self.output.walk_strength);
+    }
+
+    fn inputs_do(self, action) {}
+    fn inputs_have(self, predicate) { false }
+    fn mark_unsatisfied(self) { self.satisfied = false; }
+    fn get_output(self) { self.output }
+
+    fn recalculate(self) {
+        self.output.walk_strength = self.strength;
+        self.output.stay = !self.is_input();
+        if self.output.stay {
+            self.execute();
+        }
+    }
+}
+
+class EditConstraint: UnaryConstraint {
+    fn is_input(self) { true }
+    fn execute(self) {}
+}
+
+class StayConstraint: UnaryConstraint {
+    fn execute(self) {}
+}
+
+class EqualityConstraint: BinaryConstraint {
+    fn init(self, left, right, symbol, planner) {
+        super.init(left, right, symbol);
+        self.add_constraint(planner);
+    }
+
+    fn execute(self) {
+        if self.direction == "forward" {
+            self.right.value = self.left.value;
+        } else {
+            self.left.value = self.right.value;
+        }
+    }
+}
+
+class ScaleConstraint: BinaryConstraint {
+    let scale;
+    let offset;
+
+    fn init(self, source, scale, offset, destination, symbol, planner) {
+        super.init(source, destination, symbol);
+        self.scale = scale;
+        self.offset = offset;
+        self.add_constraint(planner);
+    }
+
+    fn add_to_graph(self) {
+        self.left.add_constraint(self);
+        self.right.add_constraint(self);
+        self.scale.add_constraint(self);
+        self.offset.add_constraint(self);
+        self.direction = null;
+    }
+
+    fn remove_from_graph(self) {
+        self.left.remove_constraint(self);
+        self.right.remove_constraint(self);
+        self.scale.remove_constraint(self);
+        self.offset.remove_constraint(self);
+        self.direction = null;
+    }
+
+    fn execute(self) {
+        if self.direction == "forward" {
+            self.right.value = self.left.value * self.scale.value + self.offset.value;
+        } else {
+            self.left.value = (self.right.value - self.offset.value) / self.scale.value;
+        }
+    }
+
+    fn inputs_do(self, action) {
+        if self.direction == "forward" {
+            action(self.left);
+        } else {
+            action(self.right);
+        }
+        action(self.scale);
+        action(self.offset);
+    }
+
+    fn recalculate(self) {
+        let forward = self.direction == "forward";
+        let input = if forward { self.left } else { self.right };
+        let output = if forward { self.right } else { self.left };
+        output.walk_strength = self.strength.weakest(input.walk_strength);
+        output.stay = input.stay && self.scale.stay && self.offset.stay;
+        if output.stay {
+            self.execute();
+        }
+    }
+}
+
+class Variable {
+    let mut value;
+    let constraints = Vector(2);
+    let mut determined_by = null;
+    let mut walk_strength = weakest;
+    let mut stay = true;
+    let mut mark = 0;
+
+    fn init(self, value = 0) {
+        self.value = value;
+    }
+
+    fn add_constraint(self, constraint) {
+        self.constraints.append(constraint);
+    }
+
+    fn remove_constraint(self, constraint) {
+        self.constraints.remove(constraint);
+        if self.determined_by == constraint {
+            self.determined_by = null;
+        }
+    }
+}
+
+class Planner {
+    let mut current_mark = 1;
+
+    fn new_mark(self) {
+        self.current_mark += 1;
+        self.current_mark
+    }
+
+    // A displaced constraint may in turn displace a weaker one.
+    fn incremental_add(self, constraint) {
+        let mark = self.new_mark();
+        let mut previous = constraint.satisfy(mark, self);
+        while previous != null {
+            previous = previous.satisfy(mark, self);
+        }
+    }
+
+    fn incremental_remove(self, constraint) {
+        let output = constraint.get_output();
+        constraint.mark_unsatisfied();
+        constraint.remove_from_graph();
+        let unsatisfied = self.remove_propagate_from(output);
+        unsatisfied.for_each(|item| self.incremental_add(item));
+    }
+
+    fn extract_plan(self, constraints) {
+        let sources = Vector();
+        constraints.for_each(|constraint| {
+            if constraint.is_input() && constraint.is_satisfied() {
+                sources.append(constraint);
+            }
+        });
+        self.make_plan(sources)
+    }
+
+    fn make_plan(self, sources) {
+        let mark = self.new_mark();
+        let plan = Plan();
+        while !sources.is_empty() {
+            let next = sources.remove_first();
+            if next.get_output().mark != mark && next.inputs_known(mark) {
+                plan.append(next);
+                next.get_output().mark = mark;
+                self.add_consumers(next.get_output(), sources);
+            }
+        }
+        plan
+    }
+
+    fn add_consumers(self, variable, destination) {
+        let source = variable.determined_by;
+        variable.constraints.for_each(|constraint| {
+            if constraint != source && constraint.is_satisfied() {
+                destination.append(constraint);
+            }
+        });
+    }
+
+    fn add_propagate(self, constraint, mark) {
+        let pending = Vector.with_item(constraint);
+        while !pending.is_empty() {
+            let next = pending.remove_first();
+            if next.get_output().mark == mark {
+                self.incremental_remove(constraint);
+                return false;
+            }
+            next.recalculate();
+            self.add_consumers(next.get_output(), pending);
+        }
+        true
+    }
+
+    fn change(self, variable, value) {
+        let edit = EditConstraint(variable, PREFERRED, self);
+        let plan = self.extract_plan(Vector.with_item(edit));
+        for _ in 0..10 {
+            variable.value = value;
+            plan.execute();
+        }
+        edit.destroy_constraint(self);
+    }
+
+    fn for_each_consumer(self, variable, action) {
+        let source = variable.determined_by;
+        variable.constraints.for_each(|constraint| {
+            if constraint != source && constraint.is_satisfied() {
+                action(constraint);
+            }
+        });
+    }
+
+    fn remove_propagate_from(self, output) {
+        let unsatisfied = Vector();
+        output.determined_by = null;
+        output.walk_strength = weakest;
+        output.stay = true;
+
+        let pending = Vector.with_item(output);
+        while !pending.is_empty() {
+            let variable = pending.remove_first();
+            variable.constraints.for_each(|constraint| {
+                if !constraint.is_satisfied() {
+                    unsatisfied.append(constraint);
+                }
+            });
+            self.for_each_consumer(variable, |constraint| {
+                constraint.recalculate();
+                pending.append(constraint.get_output());
+            });
+        }
+        unsatisfied.sort(|left, right| left.strength.stronger(right.strength));
+        unsatisfied
+    }
+}
+
+fn chain_test(n) {
+    let planner = Planner();
+    let variables = fixed_array(n + 1);
+    for i in 0..=n {
+        variables[i] = Variable();
+    }
+
+    for i in 0..n {
+        EqualityConstraint(variables[i], variables[i + 1], REQUIRED, planner);
+    }
+    StayConstraint(variables[n], STRONG_DEFAULT, planner);
+
+    let edit = EditConstraint(variables[0], PREFERRED, planner);
+    let plan = planner.extract_plan(Vector.with_item(edit));
+    for i in 0..100 {
+        variables[0].value = i;
+        plan.execute();
+        if variables[n].value != i {
+            throw "DeltaBlue chain failed";
+        }
+    }
+    edit.destroy_constraint(planner);
+}
+
+fn projection_test(n) {
+    let planner = Planner();
+    let destinations = Vector();
+    let scale = Variable(10);
+    let offset = Variable(1000);
+    let mut source = null;
+    let mut destination = null;
+    for i in 1..=n {
+        source = Variable(i);
+        destination = Variable(i);
+        destinations.append(destination);
+        StayConstraint(source, DEFAULT, planner);
+        ScaleConstraint(source, scale, offset, destination, REQUIRED, planner);
+    }
+
+    planner.change(source, 17);
+    if destination.value != 1170 {
+        throw "DeltaBlue forward projection failed";
+    }
+    planner.change(destination, 1050);
+    if source.value != 5 {
+        throw "DeltaBlue reverse projection failed";
+    }
+
+    planner.change(scale, 5);
+    for i in 0..(n - 1) {
+        if destinations.at(i).value != (i + 1) * 5 + 1000 {
+            throw "DeltaBlue scale projection failed";
+        }
+    }
+    planner.change(offset, 2000);
+    for i in 0..(n - 1) {
+        if destinations.at(i).value != (i + 1) * 5 + 2000 {
+            throw "DeltaBlue offset projection failed";
+        }
+    }
+}
+
+fn benchmark(n: int) -> bool {
+    if n < 1 {
+        return false;
+    }
+    chain_test(n);
+    projection_test(n);
+    true
+}

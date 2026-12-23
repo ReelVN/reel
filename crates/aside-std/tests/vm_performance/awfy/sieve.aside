@@ -1,0 +1,22 @@
+// Derived from the SOM class library. Copyright (c) 2001-2021 the SOM authors.
+// MIT license. See PROVENANCE.md.
+
+fn sieve(flags: array, size: int) -> int {
+    let mut count = 0;
+    for prime in 2..=size {
+        if flags[prime - 1] {
+            count += 1;
+            let mut multiple = prime + prime;
+            while multiple <= size {
+                flags[multiple - 1] = false;
+                multiple += prime;
+            }
+        }
+    }
+    count
+}
+
+fn run() -> bool {
+    let size = 5000;
+    sieve([].resize(size, true), size) == 669
+}

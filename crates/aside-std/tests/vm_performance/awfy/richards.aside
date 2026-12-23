@@ -1,0 +1,366 @@
+// AWFY Richards, based on the SOM and JavaScript ports of Mario Wolczko's richards.st.
+// http://web.archive.org/web/20050825101121/http://www.sunlabs.com/people/mario/java_benchmarking/index.html
+
+let IDLER = 0;
+let WORKER = 1;
+let HANDLER_A = 2;
+let HANDLER_B = 3;
+let DEVICE_A = 4;
+let DEVICE_B = 5;
+let TASK_COUNT = 6;
+
+let DEVICE_PACKET = 0;
+let WORK_PACKET = 1;
+let DATA_SIZE = 4;
+
+class RBObject {
+    fn append(self, packet, head) {
+        packet.link = null;
+        if head == null {
+            return packet;
+        }
+        let mut tail = head;
+        let mut next = tail.link;
+        while next != null {
+            tail = next;
+            next = tail.link;
+        }
+        tail.link = packet;
+        head
+    }
+}
+
+class TaskState: RBObject {
+    let mut pending = false;
+    let mut waiting = false;
+    let mut holding = false;
+
+    fn is_packet_pending(self) { self.pending }
+    fn is_task_waiting(self) { self.waiting }
+    fn is_task_holding(self) { self.holding }
+
+    fn set_packet_pending(self, value) { self.pending = value; }
+    fn set_task_waiting(self, value) { self.waiting = value; }
+    fn set_task_holding(self, value) { self.holding = value; }
+
+    fn packet_pending(self) {
+        self.pending = true;
+        self.waiting = false;
+        self.holding = false;
+    }
+
+    fn running(self) {
+        self.pending = false;
+        self.waiting = false;
+        self.holding = false;
+    }
+
+    fn wait_for_packet(self) {
+        self.pending = false;
+        self.holding = false;
+        self.waiting = true;
+    }
+
+    fn waiting_with_packet(self) {
+        self.holding = false;
+        self.waiting = true;
+        self.pending = true;
+    }
+
+    fn is_holding_or_waiting(self) {
+        self.holding || (!self.pending && self.waiting)
+    }
+
+    fn is_waiting_with_packet(self) {
+        self.pending && self.waiting && !self.holding
+    }
+
+    static fn create_running() {
+        let state = TaskState();
+        state.running();
+        state
+    }
+
+    static fn create_waiting() {
+        let state = TaskState();
+        state.wait_for_packet();
+        state
+    }
+
+    static fn create_waiting_with_packet() {
+        let state = TaskState();
+        state.waiting_with_packet();
+        state
+    }
+}
+
+class DeviceData: RBObject {
+    let mut pending = null;
+}
+
+class HandlerData: RBObject {
+    let mut work_in = null;
+    let mut device_in = null;
+
+    fn add_device(self, packet) {
+        self.device_in = self.append(packet, self.device_in);
+    }
+
+    fn add_work(self, packet) {
+        self.work_in = self.append(packet, self.work_in);
+    }
+}
+
+class IdleData: RBObject {
+    let mut control = 1;
+    let mut count = 10000;
+}
+
+class WorkerData: RBObject {
+    let mut destination = HANDLER_A;
+    let mut count = 0;
+}
+
+class Packet: RBObject {
+    let mut link: any;
+    let mut identity: int;
+    let kind: int;
+    let mut datum = 0;
+    let data = [].resize(DATA_SIZE, 0);
+
+    fn init(self, link, identity, kind) {
+        self.link = link;
+        self.identity = identity;
+        self.kind = kind;
+    }
+}
+
+class TaskControlBlock: TaskState {
+    let link: any;
+    let identity: int;
+    let priority: int;
+    let mut input: any;
+    let handle: any;
+    let action: any;
+
+    fn init(self, link, identity, priority, queue, state, data, action) {
+        self.link = link;
+        self.identity = identity;
+        self.priority = priority;
+        self.input = queue;
+        self.set_packet_pending(state.is_packet_pending());
+        self.set_task_waiting(state.is_task_waiting());
+        self.set_task_holding(state.is_task_holding());
+        self.handle = data;
+        self.action = action;
+    }
+
+    fn add_input_and_check_priority(self, packet, old_task) {
+        if self.input == null {
+            self.input = packet;
+            self.set_packet_pending(true);
+            if self.priority > old_task.priority {
+                return self;
+            }
+        } else {
+            self.input = self.append(packet, self.input);
+        }
+        old_task
+    }
+
+    fn run_task(self) {
+        let mut message = null;
+        if self.is_waiting_with_packet() {
+            message = self.input;
+            self.input = message.link;
+            if self.input == null {
+                self.running();
+            } else {
+                self.packet_pending();
+            }
+        }
+        self.action(message, self.handle)
+    }
+}
+
+class Scheduler: RBObject {
+    let mut queued = 0;
+    let mut held = 0;
+    let tasks = [].resize(TASK_COUNT);
+    let mut task_list = null;
+    let mut current = null;
+    let mut current_id = 0;
+
+    fn create_task(self, identity, priority, queue, state, data, action) {
+        let task = TaskControlBlock(self.task_list, identity, priority, queue, state, data, action);
+        self.task_list = task;
+        self.tasks[identity] = task;
+    }
+
+    fn create_device(self, identity, priority, queue, state) {
+        let action = |work, data| {
+            if work == null {
+                let pending = data.pending;
+                if pending == null {
+                    return self.mark_waiting();
+                }
+                data.pending = null;
+                return self.queue_packet(pending);
+            }
+            data.pending = work;
+            self.hold_self()
+        };
+        self.create_task(identity, priority, queue, state, DeviceData(), action);
+    }
+
+    fn create_handler(self, identity, priority, queue, state) {
+        let action = |work, data| {
+            if work != null {
+                if work.kind == WORK_PACKET {
+                    data.add_work(work);
+                } else {
+                    data.add_device(work);
+                }
+            }
+
+            let packet = data.work_in;
+            if packet == null {
+                return self.mark_waiting();
+            }
+            let count = packet.datum;
+            if count >= DATA_SIZE {
+                data.work_in = packet.link;
+                return self.queue_packet(packet);
+            }
+
+            let device = data.device_in;
+            if device == null {
+                return self.mark_waiting();
+            }
+            data.device_in = device.link;
+            device.datum = packet.data[count];
+            packet.datum = count + 1;
+            self.queue_packet(device)
+        };
+        self.create_task(identity, priority, queue, state, HandlerData(), action);
+    }
+
+    fn create_idler(self, identity, priority, queue, state) {
+        let action = |work, data| {
+            data.count -= 1;
+            if data.count == 0 {
+                return self.hold_self();
+            }
+            if (data.control & 1) == 0 {
+                data.control /= 2;
+                return self.release(DEVICE_A);
+            }
+            data.control = (data.control / 2) ^ 53256;
+            self.release(DEVICE_B)
+        };
+        self.create_task(identity, priority, queue, state, IdleData(), action);
+    }
+
+    fn create_worker(self, identity, priority, queue, state) {
+        let action = |work, data| {
+            if work == null {
+                return self.mark_waiting();
+            }
+            data.destination = if data.destination == HANDLER_A { HANDLER_B } else { HANDLER_A };
+            work.identity = data.destination;
+            work.datum = 0;
+            for index in 0..DATA_SIZE {
+                data.count += 1;
+                if data.count > 26 {
+                    data.count = 1;
+                }
+                work.data[index] = 65 + data.count - 1;
+            }
+            self.queue_packet(work)
+        };
+        self.create_task(identity, priority, queue, state, WorkerData(), action);
+    }
+
+    fn create_packet(self, link, identity, kind) {
+        Packet(link, identity, kind)
+    }
+
+    fn start(self) -> bool {
+        self.create_idler(IDLER, 0, null, TaskState.create_running());
+
+        let mut queue = self.create_packet(null, WORKER, WORK_PACKET);
+        queue = self.create_packet(queue, WORKER, WORK_PACKET);
+        self.create_worker(WORKER, 1000, queue, TaskState.create_waiting_with_packet());
+
+        queue = self.create_packet(null, DEVICE_A, DEVICE_PACKET);
+        queue = self.create_packet(queue, DEVICE_A, DEVICE_PACKET);
+        queue = self.create_packet(queue, DEVICE_A, DEVICE_PACKET);
+        self.create_handler(HANDLER_A, 2000, queue, TaskState.create_waiting_with_packet());
+
+        queue = self.create_packet(null, DEVICE_B, DEVICE_PACKET);
+        queue = self.create_packet(queue, DEVICE_B, DEVICE_PACKET);
+        queue = self.create_packet(queue, DEVICE_B, DEVICE_PACKET);
+        self.create_handler(HANDLER_B, 3000, queue, TaskState.create_waiting_with_packet());
+
+        self.create_device(DEVICE_A, 4000, null, TaskState.create_waiting());
+        self.create_device(DEVICE_B, 5000, null, TaskState.create_waiting());
+
+        self.schedule();
+        self.queued == 23246 && self.held == 9297
+    }
+
+    fn find_task(self, identity) {
+        let task = self.tasks[identity];
+        if task == null {
+            throw "Unknown task";
+        }
+        task
+    }
+
+    fn hold_self(self) {
+        self.held += 1;
+        self.current.set_task_holding(true);
+        self.current.link
+    }
+
+    fn queue_packet(self, packet) {
+        let task = self.find_task(packet.identity);
+        if task == null {
+            return null;
+        }
+        self.queued += 1;
+        packet.link = null;
+        packet.identity = self.current_id;
+        task.add_input_and_check_priority(packet, self.current)
+    }
+
+    fn release(self, identity) {
+        let task = self.find_task(identity);
+        if task == null {
+            return null;
+        }
+        task.set_task_holding(false);
+        if task.priority > self.current.priority { task } else { self.current }
+    }
+
+    fn mark_waiting(self) {
+        self.current.set_task_waiting(true);
+        self.current
+    }
+
+    fn schedule(self) {
+        self.current = self.task_list;
+        while self.current != null {
+            if self.current.is_holding_or_waiting() {
+                self.current = self.current.link;
+            } else {
+                self.current_id = self.current.identity;
+                self.current = self.current.run_task();
+            }
+        }
+    }
+}
+
+fn run() -> bool {
+    Scheduler().start()
+}

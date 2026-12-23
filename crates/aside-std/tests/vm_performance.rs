@@ -1,31 +1,32 @@
 //! Cross-check representative VM workloads across loading and scheduling modes.
 
+#[path = "vm_performance/awfy.rs"]
+pub mod awfy;
+#[path = "vm_performance/kernels.rs"]
+pub mod kernels;
 #[path = "vm_performance/runner.rs"]
-mod runner;
+pub mod runner;
+pub mod support;
 
-use runner::{Fixture, Mode};
+use aside_vm::Value;
+use kernels::{CASES, Fixture, oracle};
+use runner::Mode;
 
-const CASES: [&str; 19] = [
-    "arithmetic",
-    "calls",
-    "fields",
-    "named_dicts",
-    "polymorphic_dicts",
-    "named_host_fields",
-    "methods",
-    "retained_method",
-    "captured_cells",
-    "host_calls",
-    "host_methods",
-    "retained_host_method",
-    "host_motion_methods",
-    "locals",
-    "allocation",
-    "reactive",
-    "reactive_fields",
-    "text_compare",
-    "string_keys",
-];
+#[test]
+fn awfy_modules_compile_and_initialize_from_bytecode() {
+    for program in awfy::PROGRAMS {
+        let (mut vm, _) = awfy::load(program.name, program.fragments);
+        // Exercise the two driver conventions without timing the large graphs in debug CI.
+        if matches!(program.name, "Sieve" | "NBody") {
+            vm.run(
+                "benchmark",
+                program.check,
+                Mode::Benchmark,
+                Value::bool(true),
+            );
+        }
+    }
+}
 
 const DEADLINE_CASES: [&str; 4] = [
     "fields",
@@ -34,36 +35,15 @@ const DEADLINE_CASES: [&str; 4] = [
     "host_motion_methods",
 ];
 
-fn oracle(name: &str, n: i64) -> i64 {
-    match name {
-        "arithmetic" => (0..n).map(|i| (i * 3 + 1) % 97).sum(),
-        "calls" => (0..n).map(|i| i * 3 + 1).sum(),
-        "fields" | "methods" | "retained_method" | "named_dicts" | "polymorphic_dicts"
-        | "named_host_fields" => n * 10,
-        "host_calls" | "host_methods" | "retained_host_method" | "host_motion_methods" => {
-            n * (n - 1) / 2
-        }
-        "captured_cells" => n * (n - 1) / 2,
-        "locals" => (0..n).map(|i| i * 16 + 136).sum(),
-        "allocation" => (0..n).map(|i| i + 3).sum(),
-        "reactive" | "reactive_fields" => (0..n).map(|i| i * 3 + 7).sum(),
-        "text_compare" => n * 3,
-        "reactive_wide_fields" => n * 36 + n * (n - 1) / 2,
-        "string_keys" => n * 7,
-        _ => unreachable!(),
-    }
-}
-
 #[test]
 fn deadline_kernels_preserve_oracles_in_encoded_and_unpacked_code() {
     let fixture = Fixture::compile();
     for encoded in [false, true] {
         for name in DEADLINE_CASES {
             let mut vm = fixture.load(encoded);
-            let baseline = fixture.run(&mut vm, name, 7, Mode::Batch);
-            let row = fixture.run(&mut vm, name, 7, Mode::Deadline);
-            assert_eq!(row.value, oracle(name, 7), "{name} encoded={encoded}");
-            assert_eq!(row.value, baseline.value);
+            let expected = Value::int(oracle(name, 7));
+            vm.run(name, 7, Mode::Batch, expected);
+            let row = vm.run(name, 7, Mode::Deadline, expected);
             assert!(row.clock_queries > 0);
         }
     }
@@ -75,13 +55,8 @@ fn kernels_preserve_oracles_across_codec_gc_and_budget_boundaries() {
     for encoded in [false, true] {
         for mode in [Mode::Batch, Mode::Sliced, Mode::IncrementalGc] {
             let mut vm = fixture.load(encoded);
-            for name in CASES {
-                let result = fixture.run(&mut vm, name, 7, mode);
-                assert_eq!(
-                    result.value,
-                    oracle(name, 7),
-                    "{name} {mode:?} encoded={encoded}"
-                );
+            for &name in CASES {
+                let result = vm.run(name, 7, mode, Value::int(oracle(name, 7)));
                 assert!(result.instructions > 0);
                 #[cfg(feature = "execution-counts")]
                 {
