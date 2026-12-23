@@ -559,7 +559,7 @@ fn omit_during_skip(heap: &Heap, policy: Value) -> Result<bool, AdapterError> {
 impl SessionVm {
     /// Install once before executing author code. No platform dependency enters the VM.
     pub fn set_media(&mut self, backend: Box<dyn MediaBackend>) -> Result<(), AdapterError> {
-        if !matches!(self.media.backend, Backend::Vacant) {
+        if !self.phase.active() || !matches!(self.media.backend, Backend::Vacant) {
             return Err(AdapterError::Input(
                 "media backend already installed or session retired",
             ));
@@ -596,15 +596,9 @@ impl SessionVm {
     /// Collect transport progress and request a reactive sampling turn when a
     /// frame, cue, waiter or unpublished terminal result needs delivery.
     pub fn maintain_media(&mut self) -> Result<bool, AdapterError> {
-        match &mut self.media.backend {
-            Backend::Closing(backend) => {
-                if backend.poll_cleanup().map_err(AdapterError::Asset)? {
-                    self.media.backend = Backend::Closed;
-                }
-                return Ok(false);
-            }
-            Backend::Closed => return Ok(false),
-            _ => {}
+        if !self.phase.active() {
+            self.media.poll_cleanup()?;
+            return Ok(false);
         }
         // An activity must not accept startup after its owner retired while
         // the initial queue was still preparing.
@@ -1232,10 +1226,17 @@ impl Media {
     pub fn active(&self) -> bool {
         !self.live.is_empty()
     }
-    pub fn cleanup_pending(&self) -> bool {
-        matches!(self.backend, Backend::Closing(_))
+    // Closing owns the physical backend even when a poll fails. A later
+    // retry must neither lose it nor issue a second close.
+    pub(super) fn poll_cleanup(&mut self) -> Result<bool, AdapterError> {
+        if let Backend::Closing(backend) = &mut self.backend
+            && backend.poll_cleanup().map_err(AdapterError::Asset)?
+        {
+            self.backend = Backend::Closed;
+        }
+        Ok(matches!(self.backend, Backend::Closed))
     }
-    pub fn close(&mut self) {
+    pub(super) fn close(&mut self) -> bool {
         self.logical = protocol::Restoring::default();
         self.waits = Default::default();
         self.live.clear(); // Session owner scan releases the retained heap roots.
@@ -1245,6 +1246,7 @@ impl Media {
         self.pending_terminals = 0;
         self.owner_scan_remaining = 0;
         self.backend.close();
+        matches!(self.backend, Backend::Closing(_))
     }
 }
 

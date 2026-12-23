@@ -281,7 +281,7 @@ fn complete(
 
 impl SessionVm {
     pub fn has_save_requests(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && self
                 .saves
                 .pending
@@ -499,7 +499,7 @@ impl SessionVm {
 
     /// Claim once, in submission order. Claimed writes belong to the host service.
     pub fn take_save_request(&mut self) -> Option<SaveRequest> {
-        if self.revoked {
+        if !self.phase.active() {
             return None;
         }
         let pending = self
@@ -514,7 +514,7 @@ impl SessionVm {
         };
         Some(SaveRequest {
             id: SaveRequestId {
-                session: self.identity,
+                session: self.owner.identity,
                 serial: pending.serial,
             },
             operation,
@@ -528,7 +528,7 @@ impl SessionVm {
         id: SaveRequestId,
         result: SaveResult,
     ) -> Result<bool, AdapterError> {
-        if self.revoked || id.session != self.identity {
+        if !self.phase.active() || id.session != self.owner.identity {
             return Ok(false);
         }
         let Some(index) = self

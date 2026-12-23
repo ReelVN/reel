@@ -9,7 +9,11 @@ use reel_ui::{
     resources::{ResourceLease, ResourceRegistry},
     stage::NodeKind,
 };
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 // Engine contracts use a deterministic host; real codec/mixer tests live in
 // reel-media and reel-player and do not require a graphical device.
@@ -21,6 +25,8 @@ struct Backend {
     entries: BTreeMap<MediaId, Entry>,
     next: u64,
     frame: ResourceLease,
+    closed: bool,
+    release: VecDeque<Result<bool, String>>,
 }
 impl Backend {
     fn new() -> Self {
@@ -57,6 +63,8 @@ impl Backend {
             entries: BTreeMap::new(),
             next: 0,
             frame,
+            closed: false,
+            release: VecDeque::new(),
         }
     }
 }
@@ -164,12 +172,58 @@ impl MediaBackend for Backend {
     fn suspend(&mut self) {}
     fn resume(&mut self) {}
     fn close(&mut self) {
+        assert!(!self.closed);
+        self.closed = true;
         self.entries.clear();
     }
     fn poll_cleanup(&mut self) -> Result<bool, String> {
-        Ok(true)
+        assert!(self.closed);
+        self.release.pop_front().unwrap_or(Ok(true))
     }
 }
+
+#[test]
+fn failed_media_release_keeps_its_owner_while_vm_retirement_progresses() {
+    let source = r#"fn opening() { stage.replace(text("retiring")); await completion(); }"#;
+    let (mut session, mut vm) = models::prepared(source, true);
+    let mut backend = Backend::new();
+    backend.release = [Err("release failed".into()), Ok(false), Ok(true)].into();
+    vm.set_media(Box::new(backend)).unwrap();
+    models::drive(&mut vm, &mut session, false);
+    let owner = session.root_owner();
+    let unclaimed = session.create_owner().unwrap();
+    let budget = SessionBudget::RetryMinimum(SliceBudget::default());
+
+    vm.revoke(&mut session).unwrap();
+    assert_eq!(
+        session.owner_lifecycle(unclaimed),
+        Some(OwnerLifecycle::Retired)
+    );
+    assert!(matches!(
+        vm.cleanup_step(&mut session, 1, budget, || 0),
+        Err(AdapterError::Asset(_))
+    ));
+    let progress = session.owner_retirement(owner).unwrap();
+    assert_eq!(progress.root_cursor, 1);
+    assert!(progress.external_resources_pending);
+
+    vm.revoke(&mut session).unwrap();
+    vm.cleanup_step(&mut session, u32::MAX, budget, || 0)
+        .unwrap();
+    assert!(vm.cleanup_pending());
+    assert_eq!(
+        session.owner_lifecycle(owner),
+        Some(OwnerLifecycle::Revoked)
+    );
+    assert!(vm.task().is_none());
+    assert_eq!(vm.cleanup_step(&mut session, 1, budget, || 0).unwrap(), 0);
+    assert_eq!(
+        session.owner_lifecycle(owner),
+        Some(OwnerLifecycle::Retired)
+    );
+    assert!(!vm.cleanup_pending());
+}
+
 fn pump(vm: &mut SessionVm, session: &mut Session) {
     for _ in 0..50 {
         box_style::drive(vm, session);

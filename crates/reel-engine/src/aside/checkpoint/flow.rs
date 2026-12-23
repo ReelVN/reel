@@ -91,7 +91,7 @@ impl SessionVm {
         &mut self,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
-        if self.revoked {
+        if !self.phase.active() {
             return Err(AdapterError::Input("owner revoked"));
         }
         if self.flow.registry.is_some() {

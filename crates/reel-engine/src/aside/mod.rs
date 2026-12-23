@@ -26,6 +26,7 @@ pub mod data;
 mod dialogue;
 mod keys;
 mod layered_image;
+mod lifecycle;
 mod lists;
 mod localization;
 mod location;
@@ -241,7 +242,7 @@ pub struct SessionVm {
     origins: Vec<location::Origin>,
     resume: aside_vm::resume::VerifiedResumeTable,
     flow: checkpoint::FlowRuntime,
-    identity: SessionIdentity,
+    phase: lifecycle::Phase,
     owner: OwnerHandle,
     root_owner: RootOwner,
     scheduler: scheduler::Scheduler,
@@ -255,9 +256,6 @@ pub struct SessionVm {
     #[cfg(test)]
     speech_costs: [usize; 2],
     result_root: Option<RootToken>,
-    revoked: bool,
-    root_cursor: u32,
-    root_end: u32,
     stage: stage::StageBinding,
     activities: activity::Activities,
     results: results::Results,
@@ -345,7 +343,6 @@ impl SessionVm {
             source::types(),
             &registry::capabilities(),
         )?;
-        let identity = session.identity();
         let owner = session.root_owner();
         if !session.is_owner_live(owner) {
             return Err(AdapterError::Input("owner revoked"));
@@ -354,7 +351,7 @@ impl SessionVm {
             program,
             support,
             limits,
-            SessionEpoch(identity.epoch.0),
+            SessionEpoch(owner.identity.epoch.0),
         )?);
         let stage = stage::StageBinding::new(vm.heap())?;
         let natives = dispatch::resolve(vm.program())?;
@@ -364,7 +361,7 @@ impl SessionVm {
             origins: Vec::new(),
             resume,
             flow: checkpoint::FlowRuntime::default(),
-            identity,
+            phase: lifecycle::Phase::Active,
             owner,
             root_owner: RootOwner(owner.owner_id().0),
             scheduler: scheduler::Scheduler::default(),
@@ -377,9 +374,6 @@ impl SessionVm {
             #[cfg(test)]
             speech_costs: [0; 2],
             result_root: None,
-            revoked: false,
-            root_cursor: 0,
-            root_end: 0,
             stage,
             activities: activity::Activities::default(),
             results: results::Results::default(),
@@ -398,19 +392,6 @@ impl SessionVm {
         })
     }
 
-    fn same_session(&self, session: &Session) -> Result<(), AdapterError> {
-        if session.identity() != self.identity {
-            return Err(AdapterError::Input("foreign session"));
-        }
-        Ok(())
-    }
-    fn live(&self, session: &Session) -> Result<(), AdapterError> {
-        self.same_session(session)?;
-        if self.revoked || !session.is_owner_live(self.owner) {
-            return Err(AdapterError::Input("owner revoked"));
-        }
-        Ok(())
-    }
     pub fn vm(&self) -> &Vm {
         &self.vm
     }
@@ -526,13 +507,6 @@ impl SessionVm {
     pub fn ordinary_step_executed(&self) -> bool {
         self.ordinary_step_executed
     }
-    pub fn cleanup_pending(&self) -> bool {
-        self.revoked
-            && (self.root_cursor < self.root_end
-                || self.scheduler.has_tasks()
-                || self.media.cleanup_pending())
-    }
-
     /// Advance the session's monotonic logical clock, independently of VM slice
     /// timing. Work counts graph nodes, transitions and cleanup steps, each with
     /// fixed-schema property work. Drain pending before publishing the new frame.
@@ -577,14 +551,14 @@ impl SessionVm {
     }
 
     pub fn activities_pending(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && (self.activities.pending()
                 || self.particles.needs_work(self.stage.retirement_revision)
                 || self.transitions.pending(self.activities.time()))
     }
 
     pub fn activities_need_time(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && (self.activities.needs_time()
                 || self.particles.needs_time()
                 || self.transitions.needs_time())
@@ -594,7 +568,7 @@ impl SessionVm {
     /// time sampling. This constant-time query excludes pure delay deadlines;
     /// [`Self::activities_poll_after`] still reports those deadlines normally.
     pub fn continuous_time_pending(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && (self.activities.continuous_time_pending()
                 || self.particles.needs_time()
                 || self.transitions.needs_time())
@@ -612,7 +586,7 @@ impl SessionVm {
 
     /// Delay from the latest logical sample to the next producer deadline.
     pub fn activities_poll_after(&self) -> Option<std::time::Duration> {
-        if self.revoked {
+        if !self.phase.active() {
             return None;
         }
         let sampling = self.animation_sample_after();
@@ -628,7 +602,7 @@ impl SessionVm {
     /// Unobserved clock intervals and intermediate animation samples may be
     /// combined while a previous drawing occupies the frame production slot.
     pub fn activities_deadline_after(&self) -> Option<std::time::Duration> {
-        (!self.revoked)
+        (self.phase.active())
             .then(|| self.activities.deadline_poll_after(&self.vm))
             .flatten()
     }
@@ -952,95 +926,6 @@ impl SessionVm {
         }
         self.set_dialogue_voices(ticket.task, voice_owner, voice)?;
         Ok(interaction)
-    }
-
-    /// End through the same retirement path as cancellation, retaining all
-    /// declared cleanup obligations. A successful result must be claimed first.
-    pub fn finish(&mut self, session: &mut Session) -> Result<(), AdapterError> {
-        self.live(session)?;
-        if self.main_occupied() || self.scheduler.has_tasks() || self.vm.heap().derived_pending() {
-            return Err(AdapterError::Input("main task has not finished"));
-        }
-        self.revoke(session)?;
-        session.status = crate::SessionStatus::Ended;
-        Ok(())
-    }
-
-    /// Stop publication first, cancel tasks second; root retirement is separate
-    /// and remains necessary when the last task has already delivered.
-    pub fn revoke(&mut self, session: &mut Session) -> Result<(), AdapterError> {
-        self.same_session(session)?;
-        if self.revoked {
-            // Publication stays blocked, but a previous cancellation error must
-            // not turn a retry into a false success.
-            return self.cancel_root_owner();
-        }
-        self.cancel_session_tasks(session)?;
-        for index in 0..session.owners.len() {
-            let peer = session.owners[index].handle;
-            if peer != self.owner {
-                session
-                    .revoke_owner_with_retirement(peer, OwnerRetirementRequirements::default())?;
-            }
-        }
-        self.root_end = self.vm.heap().root_slots();
-        self.media.close();
-        self.translations.close();
-        self.results.clear();
-        self.saves.clear();
-        self.captures = capture::Captures::default();
-        self.asset_reads.close();
-        self.transitions = transitions::Transitions::default();
-        self.window = window::Window::default();
-        self.input_hints = input_hints::State::default();
-        self.particles.clear();
-        self.activities.revoke(self.vm.heap_mut())?;
-        self.stage.revoke(self.vm.heap_mut())?;
-        session.revoke_owner_with_retirement(
-            self.owner,
-            OwnerRetirementRequirements {
-                root_slots_end: self.root_end as usize,
-                tasks_pending: self.scheduler.has_root_tasks(),
-                external_resources_pending: self.media.cleanup_pending(),
-            },
-        )?;
-        self.revoked = true;
-        // Tokens are invalidated by the owner scan; never release them twice.
-        self.handoff = HostHandoff::Vacant;
-        self.pending = None;
-        self.result_root = None;
-        self.cancel_root_tasks()
-    }
-
-    /// Returns actual root slots scanned, counting holes. Task cleanup receives
-    /// its own slice budget. No task is required for host-root retirement.
-    pub fn cleanup_step(
-        &mut self,
-        session: &mut Session,
-        root_work: u32,
-        budget: SessionBudget,
-        now: impl FnMut() -> u64,
-    ) -> Result<u32, AdapterError> {
-        self.same_session(session)?;
-        if !self.revoked {
-            return Err(AdapterError::Input("owner not revoked"));
-        }
-        self.maintain_media()?;
-        if !self.media.cleanup_pending() {
-            session.confirm_owner_resources_released(self.owner)?;
-        }
-        let before = self.root_cursor;
-        let slots = root_work.min(self.root_end - self.root_cursor);
-        self.vm
-            .heap_mut()
-            .release_owner_step(self.root_owner, &mut self.root_cursor, slots);
-        session.report_owner_root_progress(
-            self.owner,
-            self.root_cursor as usize,
-            slots as usize,
-        )?;
-        self.cleanup_task(session, budget, now)?;
-        Ok(self.root_cursor - before)
     }
 
     pub fn begin_collection(&mut self) -> Result<(), AdapterError> {

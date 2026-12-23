@@ -152,7 +152,7 @@ impl SessionVm {
         Ok(())
     }
     pub fn has_window_requests(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && self.window.pending.as_ref().is_some_and(|pending| {
                 !pending.claimed
                     && pending
@@ -329,7 +329,7 @@ impl SessionVm {
         self.window.pending = Some(Pending {
             request: WindowRequest {
                 id: WindowRequestId {
-                    session: self.identity,
+                    session: self.owner.identity,
                     serial: self.window.serial,
                 },
                 command,
@@ -367,6 +367,9 @@ impl SessionVm {
         &mut self,
         presentation_available: bool,
     ) -> Result<Option<WindowRequest>, AdapterError> {
+        if !self.phase.active() {
+            return Ok(None);
+        }
         self.maintain_window_result()?;
         let Some(pending) = self.window.pending.as_mut().filter(|pending| {
             !pending.claimed
@@ -384,7 +387,7 @@ impl SessionVm {
         id: WindowRequestId,
         result: Result<WindowReply, String>,
     ) -> Result<bool, AdapterError> {
-        if self.revoked || id.session != self.identity {
+        if !self.phase.active() || id.session != self.owner.identity {
             return Ok(false);
         }
         let Some(pending) = self.window.pending.as_ref().filter(|p| p.request.id == id) else {

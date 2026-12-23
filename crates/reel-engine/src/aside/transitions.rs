@@ -281,7 +281,7 @@ impl SessionVm {
     }
 
     fn transition_index(&self, id: TransitionId) -> Option<usize> {
-        if self.revoked || id.session != self.identity {
+        if !self.phase.active() || id.session != self.owner.identity {
             return None;
         }
         // New serials append to the queue. Retirement preserves the surviving order.
@@ -473,7 +473,7 @@ impl SessionVm {
 
     /// Whether a requested old picture still needs an accepted candidate.
     pub fn transition_frame_pending(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && self
                 .transitions
                 .live
@@ -493,7 +493,7 @@ impl SessionVm {
                 OldDrawing::Absent | OldDrawing::Retaining => (None, None),
             };
             Some(TransitionView {
-                session: self.identity,
+                session: self.owner.identity,
                 state: &entry.state,
                 old_request,
                 target: entry.target,

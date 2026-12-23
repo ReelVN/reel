@@ -116,7 +116,7 @@ impl HistoryWindow {
 impl SessionVm {
     /// Whether the live story has enabled history jumps.
     pub fn tracks_history(&self) -> bool {
-        !self.revoked && self.saves.history.is_some()
+        self.phase.active() && self.saves.history.is_some()
     }
 
     /// Report the complete dialogue in the accepted frame. The host keeps the
@@ -128,7 +128,7 @@ impl SessionVm {
         interaction: InteractionId,
         before_deadline: impl FnMut() -> bool,
     ) {
-        if self.revoked || session.identity() != self.identity {
+        if !self.phase.active() || session.identity() != self.owner.identity {
             return;
         }
         let Some(window) = &mut self.saves.history else {
@@ -213,7 +213,7 @@ impl SessionVm {
         Some((
             record,
             HistoryJump {
-                source: self.identity,
+                source: self.owner.identity,
                 group,
             },
         ))
@@ -229,10 +229,10 @@ impl SessionVm {
     ) {
         if self.saves.history.is_none()
             || self.live(session).is_err()
-            || !previous.revoked
-            || previous.identity != jump.source
-            || self.identity.session_id != jump.source.session_id
-            || self.identity.epoch.0 <= jump.source.epoch.0
+            || !previous.phase.revoked()
+            || previous.owner.identity != jump.source
+            || self.owner.identity.session_id != jump.source.session_id
+            || self.owner.identity.epoch.0 <= jump.source.epoch.0
         {
             return;
         }

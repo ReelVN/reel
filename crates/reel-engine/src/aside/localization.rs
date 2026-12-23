@@ -252,7 +252,7 @@ impl SessionVm {
         &mut self,
         loader: Box<dyn CatalogLoader>,
     ) -> Result<(), AdapterError> {
-        if self.revoked || !self.translations.pending.is_empty() {
+        if !self.phase.active() || !self.translations.pending.is_empty() {
             return Err(AdapterError::Input(
                 "cannot replace catalog loader with pending loads or a retired session",
             ));

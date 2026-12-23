@@ -322,7 +322,7 @@ impl SessionVm {
     /// Whether the main story task can resume without an outstanding wait.
     /// Reactive work and callback tasks are reported by `has_runnable_tasks`.
     pub fn main_task_runnable(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && !self.exit_requested
             && self.handoff.delivery().is_none()
             && self.scheduler.main_runnable(&self.vm)
@@ -330,7 +330,7 @@ impl SessionVm {
 
     /// Whether the scheduler has local work that can advance without an external wake.
     pub fn has_runnable_tasks(&self) -> bool {
-        if self.revoked || self.exit_requested || self.handoff.delivery().is_some() {
+        if !self.phase.active() || self.exit_requested || self.handoff.delivery().is_some() {
             return false;
         }
         !self.reactive_settled()
@@ -820,10 +820,6 @@ impl SessionVm {
         if let Some(derived) = &mut self.scheduler.derived {
             derived.reset_retries();
         }
-        self.cancel_root_owner()
-    }
-
-    pub(super) fn cancel_root_owner(&mut self) -> Result<(), AdapterError> {
         match self.vm.cancel(self.root_owner) {
             Ok(()) | Err(VmError::Idle) => Ok(()),
             Err(error) => Err(error.into()),

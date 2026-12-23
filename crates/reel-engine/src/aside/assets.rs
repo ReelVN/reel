@@ -80,6 +80,9 @@ impl SessionVm {
     /// Install the host's shared asset adapter before driving source or restored
     /// requests. Replacing an adapter with submitted IO would lose its ownership.
     pub fn set_asset_loader(&mut self, loader: Box<dyn AssetLoader>) -> Result<(), AdapterError> {
+        if !self.phase.active() {
+            return Err(AdapterError::Input("owner revoked"));
+        }
         if self
             .asset_reads
             .pending
@@ -98,7 +101,7 @@ impl SessionVm {
     }
 
     pub fn asset_reads_pending(&self) -> bool {
-        !self.revoked && self.asset_reads.active()
+        self.phase.active() && self.asset_reads.active()
     }
     /// The VM owns submission and incremental copies. Once submitted, only the
     /// loader knows whether the request needs work before the next host wake.

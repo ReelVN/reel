@@ -693,7 +693,10 @@ fn cancellation_cleans_host_roots_with_no_task_and_counts_holes() {
     vm.vm.heap_mut().release_root(hole).unwrap();
     let end = vm.vm.heap().root_slots();
     vm.revoke(&mut s).unwrap();
-    assert_eq!(vm.root_end, end);
+    assert_eq!(
+        s.owner_retirement(s.root_owner()).unwrap().root_slots_end,
+        end as usize
+    );
     let mut work = 0;
     while s.owner_lifecycle(s.root_owner()) != Some(OwnerLifecycle::Retired) {
         work += vm

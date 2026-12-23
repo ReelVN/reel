@@ -321,7 +321,7 @@ impl CheckpointLoad {
                                 "reading restoration is already prepared",
                             ));
                         }
-                        RestoreStep::Rebase(reading.install_begin(candidate.identity))
+                        RestoreStep::Rebase(reading.install_begin(candidate.owner.identity))
                     } else {
                         RestoreStep::Operation(OperationProof::default())
                     };

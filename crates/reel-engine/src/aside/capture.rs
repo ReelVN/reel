@@ -58,7 +58,7 @@ impl Captures {
 impl SessionVm {
     /// Whether a capture is queued for the host to claim.
     pub fn has_capture_requests(&self) -> bool {
-        !self.revoked
+        self.phase.active()
             && self
                 .captures
                 .pending
@@ -96,7 +96,7 @@ impl SessionVm {
         self.captures.pending.push_reserved(Pending {
             request: CaptureRequest {
                 id: CaptureId {
-                    session: self.identity,
+                    session: self.owner.identity,
                     serial: self.captures.serial,
                 },
                 width,
@@ -132,6 +132,9 @@ impl SessionVm {
 
     /// Claim the oldest queued capture that still has a live owner.
     pub fn take_capture_request(&mut self) -> Result<Option<CaptureRequest>, AdapterError> {
+        if !self.phase.active() {
+            return Ok(None);
+        }
         self.maintain_capture_results(0)?;
         let Some(pending) = self
             .captures
@@ -146,7 +149,7 @@ impl SessionVm {
     }
 
     fn claimed_capture(&mut self, id: CaptureId) -> Result<Option<(usize, Value)>, AdapterError> {
-        if self.revoked || id.session != self.identity {
+        if !self.phase.active() || id.session != self.owner.identity {
             return Ok(None);
         }
         let Some((index, pending)) = self

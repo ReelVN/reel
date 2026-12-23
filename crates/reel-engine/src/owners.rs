@@ -207,9 +207,19 @@ impl Session {
     }
 
     pub(super) fn retire_live_owners_without_obligations(&mut self) {
+        self.retire_unclaimed_owners(None);
+    }
+
+    // The coordinator has already declared every callback's obligations.
+    // Keep the root live until its own bounds and external work are known.
+    pub(super) fn retire_live_peers_without_obligations(&mut self) {
+        self.retire_unclaimed_owners(Some(self.root_owner()));
+    }
+
+    fn retire_unclaimed_owners(&mut self, except: Option<OwnerHandle>) {
         let mut changed = false;
         for entry in &mut self.owners {
-            if entry.lifecycle == OwnerLifecycle::Live {
+            if entry.lifecycle == OwnerLifecycle::Live && Some(entry.handle) != except {
                 entry.revoke(OwnerRetirementRequirements::default());
                 changed = true;
             }
