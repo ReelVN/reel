@@ -10,26 +10,25 @@ fn streams_reject_adapters_without_an_independent_background_reader() {
         max_requests: 4,
         max_bytes: 1 << 20,
     };
-    let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
-        (
-            Box::new(MemoryAssetIo::new(limits, limits, wake.clone())),
-            Box::new(ImageExecutor::new(limits, wake)),
-        )
+    let assets = with_reader(AssetOptions::default(), |wake| {
+        Box::new(MemoryAssetIo::new(limits, limits, wake))
     });
     let error = assets.stream("assets/panels.png").err().unwrap();
     assert!(error.contains("background reader"), "{error}");
-    assert_eq!(assets.0.borrow().stream_input.usage().bytes, 0);
-    assert_eq!(assets.0.borrow().completion.usage().bytes, 0);
+    assert_eq!(assets.0.borrow().storage.stream_input.usage().bytes, 0);
+    assert_eq!(assets.0.borrow().storage.completion.usage().bytes, 0);
     assert!(!assets.needs_poll());
 }
 
 #[test]
 fn decoder_reads_do_not_wake_an_idle_primary_io_consumer() {
-    let assets = Assets::directory(AssetOptions {
-        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        input_bytes: 16,
-        ..Default::default()
-    });
+    let assets = Assets::directory(
+        AssetOptions {
+            input_bytes: 16,
+            ..Default::default()
+        },
+        crate::assets::tests::fixture_directory(),
+    );
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = wakes.clone();
     assets.set_waker(Arc::new(move || {
@@ -66,7 +65,7 @@ fn cancel_and_close_release_in_flight_readers_without_a_host_pump() {
             max_bytes: 1 << 20,
         };
         let mut control = None;
-        let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
+        let assets = with_reader(AssetOptions::default(), |wake| {
             let io = MemoryReader::new(
                 MemoryAssetIo::new(limits, limits, wake.clone()),
                 wake.clone(),
@@ -74,7 +73,7 @@ fn cancel_and_close_release_in_flight_readers_without_a_host_pump() {
                 None,
             );
             control = Some(io.control());
-            (Box::new(io), Box::new(ImageExecutor::new(limits, wake)))
+            Box::new(io)
         });
         let io = control.unwrap();
         let (control, mut reader) = assets.stream("pending").unwrap();
@@ -102,8 +101,8 @@ fn cancel_and_close_release_in_flight_readers_without_a_host_pump() {
         );
         worker.join().unwrap();
         assert_eq!(io.lock().unwrap().read_usage().requests, 0);
-        assert_eq!(assets.0.borrow().completion.usage().bytes, 0);
-        assert_eq!(assets.0.borrow().stream_input.usage().bytes, 0);
+        assert_eq!(assets.0.borrow().storage.completion.usage().bytes, 0);
+        assert_eq!(assets.0.borrow().storage.stream_input.usage().bytes, 0);
         assets.close();
     }
 }
@@ -114,7 +113,7 @@ fn admitted_reader_reuses_its_completion_while_the_configurable_host_pool_is_ful
         max_requests: 4096,
         max_bytes: 4 << 20,
     };
-    let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
+    let assets = with_reader(AssetOptions::default(), |wake| {
         let input = BudgetPool::new(BudgetCategory::CpuInput, limits);
         let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
         io.insert_asset(
@@ -129,15 +128,12 @@ fn admitted_reader_reuses_its_completion_while_the_configurable_host_pool_is_ful
             },
         )
         .unwrap();
-        (
-            Box::new(MemoryReader::new(io, wake.clone(), true, None)),
-            Box::new(ImageExecutor::new(limits, wake)),
-        )
+        Box::new(MemoryReader::new(io, wake, true, None))
     });
     let (control, mut reader) = assets.stream("asset").unwrap();
-    let completion = assets.0.borrow().completion.clone();
-    assert_eq!(completion.usage().bytes, 512);
-    let occupied = completion.reserve((1 << 20) - 512).unwrap();
+    let completion = assets.0.borrow().storage.completion.clone();
+    assert_eq!(completion.usage().bytes, COMPLETION_BYTES);
+    let occupied = completion.reserve((1 << 20) - COMPLETION_BYTES).unwrap();
     assert!(assets.stream("asset").err().unwrap().contains("capacity"));
     let (send, receive) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -147,7 +143,7 @@ fn admitted_reader_reuses_its_completion_while_the_configurable_host_pool_is_ful
     });
     assert_eq!(receive.recv_timeout(Duration::from_secs(3)).unwrap(), PNG);
     worker.join().unwrap();
-    assert_eq!(completion.usage().bytes, (1 << 20) - 512);
+    assert_eq!(completion.usage().bytes, (1 << 20) - COMPLETION_BYTES);
     drop(control);
     drop(occupied);
     assert_eq!(completion.usage().bytes, 0);

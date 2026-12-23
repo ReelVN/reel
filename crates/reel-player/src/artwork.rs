@@ -137,41 +137,29 @@ pub(crate) struct PngShape {
 }
 
 impl PngShape {
-    pub(crate) fn temporary(
-        &self,
-        available: u64,
-        allow_direct: bool,
-        pipeline_workspace_limit: Option<u64>,
-    ) -> u64 {
+    /// Scratch for ordinary decoding and, when useful, concurrent scanline
+    /// reconstruction. Neither includes the separately reserved output pixels.
+    pub(crate) fn workspaces(&self, available: u64) -> (u64, Option<u64>) {
         if !self.bounded_metadata {
-            return self.pixel_workspace;
+            return (self.pixel_workspace, None);
         }
         let full_image = self
             .pixel_workspace
             .saturating_add(128 << 10)
             .min(available)
             .max(self.pixel_workspace);
-        if allow_direct && self.direct_output {
-            let workspace = direct_png_workspace(self.size[0]);
-            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-            let workspace = {
-                let pipeline = png_pipeline::workspace(self.size[0]);
-                // Parallel decoding is worthwhile once the parallel row buffers fit
-                // within the existing full-image allocation bound.
-                if pipeline <= full_image
-                    && pipeline_workspace_limit.is_some_and(|limit| pipeline <= limit)
-                {
-                    workspace.max(pipeline)
-                } else {
-                    workspace
-                }
-            };
-            #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-            let _ = pipeline_workspace_limit;
-            full_image.min(workspace)
-        } else {
-            full_image
+        if !self.direct_output {
+            return (full_image, None);
         }
+        let direct = direct_png_workspace(self.size[0]).min(full_image);
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        let pipeline = {
+            let bytes = png_pipeline::workspace(self.size[0]);
+            (bytes <= full_image).then_some(bytes)
+        };
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        let pipeline = None;
+        (direct, pipeline)
     }
 }
 

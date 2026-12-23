@@ -1,4 +1,4 @@
-use super::worker::{Step, Worker, check_completion};
+use crate::worker::{Step, Worker};
 #[cfg(any(target_os = "android", all(test, any(unix, windows))))]
 pub(crate) mod android_file;
 #[cfg(target_os = "android")]
@@ -13,15 +13,15 @@ use file::File;
 #[cfg(target_arch = "wasm32")]
 pub(super) use memory::MemoryIo;
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetSource, ContentVersion, IoId},
     io::*,
     profile::{Phase, Scope},
-    queue::{charge, invalid},
     request_ids::RequestIds,
     result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
 };
+use reel_package::resource_target::ResourceDirectory;
 use std::{
     collections::BTreeMap,
     io::{Read, Seek, SeekFrom},
@@ -103,9 +103,6 @@ impl Reading {
         let end = length.min(start + quantum);
         // Capacity is reserved once, but only the next quantum is initialized.
         self.data.resize(end, 0);
-        if let Some(cursor) = self.cursor.as_mut() {
-            cursor.set_read_ahead(read_ahead);
-        }
         file.read_at(
             offset,
             &mut self.data[start..end],
@@ -116,6 +113,7 @@ impl Reading {
         Ok(end == length)
     }
 }
+/// Loose or individually selected files, with a bounded cache of open descriptors.
 pub struct DirectoryIo(FileIo);
 /// Indexed archives, mounted in declaration order (last matching entry wins).
 pub struct PackIo(FileIo);
@@ -124,36 +122,22 @@ type ReadObserver = std::sync::Arc<dyn Fn(IoId, usize, usize, usize) + Send + Sy
 struct FileIo {
     worker: Worker<(IoId, Request), IoEvent>,
     indexes: Option<Arc<pack::MountedIndexes>>,
+    // Archive reads may retain a cursor between quanta. Overlays resolve on
+    // the worker, so this reservation cannot depend on an index lookup here.
+    cursor_bytes: usize,
     ids: RequestIds<IoId>,
     limits: QueueLimits,
 }
 impl DirectoryIo {
-    pub fn new(root: PathBuf, limits: QueueLimits, wake: WakeSignal) -> Self {
-        Self(FileIo::new(
-            Files::Directory(directory::Files::new(root, limits.max_requests as usize)),
-            limits,
-            wake,
-        ))
-    }
-    /// Resolves logical paths through the selected resource directory overlay.
-    pub fn for_target(
-        root: PathBuf,
-        target: String,
+    /// Prepared files take precedence over the target-specific directory and its base.
+    pub fn new(
+        directory: ResourceDirectory,
+        prepared: BTreeMap<String, PathBuf>,
         limits: QueueLimits,
         wake: WakeSignal,
-    ) -> Result<Self, IoError> {
-        Self::with_prepared(root, target, BTreeMap::new(), limits, wake)
-    }
-    pub(super) fn with_prepared(
-        root: PathBuf,
-        target: String,
-        files: BTreeMap<String, PathBuf>,
-        limits: QueueLimits,
-        wake: WakeSignal,
-    ) -> Result<Self, IoError> {
-        let files =
-            directory::Files::with_prepared(root, limits.max_requests as usize, target, files)?;
-        Ok(Self(FileIo::new(Files::Directory(files), limits, wake)))
+    ) -> Self {
+        let files = directory::Files::new(directory, prepared, limits.max_requests as usize);
+        Self(FileIo::new(Files::Directory(files), limits, wake))
     }
     /// Reads logical resources from selected physical files, retaining ordinary
     /// range IO, content identity and bounded descriptor caching.
@@ -172,6 +156,17 @@ impl DirectoryIo {
         ))
     }
 }
+/// File lookup that takes precedence over the mounted archive entries.
+#[derive(Debug)]
+pub enum ArchiveOverlay {
+    /// Resolve every path from the archives.
+    None,
+    /// Search the selected directory and its target overlays first.
+    Loose(ResourceDirectory),
+    /// Search only these prepared files before the archives.
+    Prepared(BTreeMap<String, PathBuf>),
+}
+
 impl PackIo {
     #[cfg(target_os = "android")]
     pub(crate) fn from_files(
@@ -201,40 +196,29 @@ impl PackIo {
             Some(observer),
         )))
     }
-    /// Mounts only archive indexes. An optional development overlay takes precedence;
-    /// only missing loose files fall through to the selected archive entry.
+    /// Mount only archive indexes. Paths missing from the overlay fall through
+    /// to the selected archive entry.
     /// Compressed entries share one fixed workspace charged to `temporary` until
     /// the IO worker exits. Raw-only mounts allocate no decoding workspace.
     /// `metadata` admits index/mount capacities and parsing peak before allocation;
     /// the worker and foreground share one immutable archive index allocation.
     pub fn open(
         paths: impl IntoIterator<Item = PathBuf>,
-        overlay: Option<PathBuf>,
-        target: String,
+        overlay: ArchiveOverlay,
         temporary: &BudgetPool,
         metadata: &BudgetPool,
         limits: QueueLimits,
         wake: WakeSignal,
     ) -> Result<Self, IoError> {
-        let overlay = overlay
-            .map(|root| directory::Files::for_target(root, limits.max_requests as usize, target))
-            .transpose()?;
+        let capacity = limits.max_requests as usize;
+        let overlay = match overlay {
+            ArchiveOverlay::None => None,
+            ArchiveOverlay::Loose(directory) => {
+                Some(directory::Files::new(directory, BTreeMap::new(), capacity))
+            }
+            ArchiveOverlay::Prepared(files) => Some(directory::Files::selected(files, capacity)),
+        };
         let files = pack::Files::open(paths, overlay, temporary, metadata)?;
-        Ok(Self(FileIo::new(Files::Pack(files), limits, wake)))
-    }
-    /// Mounts archives beneath a logical-to-physical resource selection. Archive
-    /// entries supply resources absent from the selected file map.
-    /// Metadata admission and decoding workspace follow [`Self::open`].
-    pub fn selected(
-        paths: impl IntoIterator<Item = PathBuf>,
-        selected: BTreeMap<String, PathBuf>,
-        temporary: &BudgetPool,
-        metadata: &BudgetPool,
-        limits: QueueLimits,
-        wake: WakeSignal,
-    ) -> Result<Self, IoError> {
-        let overlay = directory::Files::selected(selected, limits.max_requests as usize);
-        let files = pack::Files::open(paths, Some(overlay), temporary, metadata)?;
         Ok(Self(FileIo::new(Files::Pack(files), limits, wake)))
     }
 }
@@ -320,17 +304,16 @@ impl<'a> ReadFile<'a> {
             }
         };
         if let Some((entry, scratch)) = &mut self.compressed {
-            if let Some(cursor) = cursor {
-                return entry
-                    .read_range_with_cursor(file, offset, output, scratch, cursor, || {
-                        cancelled.load(Ordering::Acquire)
-                    })
-                    .map_err(io_error);
-            }
-            let mut cursor = entry.read_cursor(offset, output.len()).map_err(io_error)?;
+            let mut single;
+            let cursor = if let Some(cursor) = cursor {
+                cursor
+            } else {
+                single = entry.read_cursor(offset, output.len()).map_err(io_error)?;
+                &mut single
+            };
             cursor.set_read_ahead(read_ahead);
             return entry
-                .read_range_with_cursor(file, offset, output, scratch, &mut cursor, || {
+                .read_range_with_cursor(file, offset, output, scratch, cursor, || {
                     cancelled.load(Ordering::Acquire)
                 })
                 .map_err(io_error);
@@ -362,9 +345,12 @@ impl FileIo {
         wake: WakeSignal,
         #[cfg(test)] observer: Option<ReadObserver>,
     ) -> Self {
-        let indexes = match &files {
-            Files::Pack(files) => files.immutable_indexes(),
-            _ => None,
+        let (indexes, cursor_bytes) = match &files {
+            Files::Pack(files) => (
+                files.immutable_indexes(),
+                size_of::<reel_package::archive::ReadCursor>(),
+            ),
+            _ => (None, 0),
         };
         let files = Mutex::new(files);
         Self {
@@ -440,6 +426,7 @@ impl FileIo {
                 |event| event.result = Terminal::Cancelled,
             ),
             indexes,
+            cursor_bytes,
             ids: RequestIds::default(),
             limits,
         }
@@ -469,8 +456,9 @@ impl AssetIo for FileIo {
     #[cfg(not(target_arch = "wasm32"))]
     fn background_reader(&self, wake: WakeSignal) -> Result<Box<dyn AssetIo + Send>, RejectReason> {
         Ok(Box::new(Self {
-            worker: self.worker.client(wake)?,
+            worker: self.worker.reader(wake)?,
             indexes: None,
+            cursor_bytes: self.cursor_bytes,
             ids: self.ids.clone(),
             limits: self.limits,
         }))
@@ -490,14 +478,7 @@ impl AssetIo for FileIo {
         self.indexes.as_ref()?.indexed_info(source)
     }
     fn describe(&mut self, request: DescribeRequest) -> Result<IoId, Rejected<DescribeRequest>> {
-        let checks = check_completion(&request.completion).and_then(|_| {
-            charge(&[
-                request.completion.bytes(),
-                request.resource.key.0.capacity() as u64,
-                size_of::<Request>() as u64,
-            ])
-        });
-        let bytes = match checks {
+        let bytes = match request.queue_bytes(size_of::<Request>()) {
             Ok(bytes) => bytes,
             Err(reason) => return Err(Rejected { request, reason }),
         };
@@ -517,27 +498,11 @@ impl AssetIo for FileIo {
         })
     }
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>> {
-        let checks = check_completion(&request.completion).and_then(|_| {
-            if !matches!(
-                request.output.category(),
-                BudgetCategory::CpuInput | BudgetCategory::CpuOutput
-            ) || request.output.bytes() < u64::from(request.len)
-            {
-                return Err(invalid("read output ticket missing or too small"));
-            }
-            charge(&[
-                request.output.bytes(),
-                request.completion.bytes(),
-                request.resource.key.0.capacity() as u64,
-                size_of::<Request>() as u64,
-                if request.len as usize > reel_package::archive::BLOCK_BYTES {
-                    size_of::<reel_package::archive::ReadCursor>() as u64
-                } else {
-                    0
-                },
-            ])
-        });
-        let bytes = match checks {
+        let mut storage = size_of::<Request>();
+        if request.len as usize > reel_package::archive::BLOCK_BYTES {
+            storage += self.cursor_bytes;
+        }
+        let bytes = match request.queue_bytes(storage) {
             Ok(bytes) => bytes,
             Err(reason) => return Err(Rejected { request, reason }),
         };
@@ -569,16 +534,11 @@ impl AssetIo for FileIo {
             reason: RejectReason::new(RejectCode::Unsupported, "asset storage is read-only"),
         })
     }
-    fn promote_visible(&mut self, id: IoId) {
-        self.worker.promote_visible(id.0);
-    }
     fn cancel(&mut self, id: IoId) {
         self.worker.cancel(id.0);
     }
     fn poll(&mut self, out: &mut Vec<IoEvent>, limit: usize) {
-        #[cfg(target_arch = "wasm32")]
-        self.worker.advance(limit.min(4) as u32);
-        self.worker.drain(out, limit);
+        self.worker.poll_steps(out, limit, 4);
     }
 }
 
@@ -612,9 +572,6 @@ macro_rules! forward_asset_io {
             }
             fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>> {
                 self.0.replace_save(request)
-            }
-            fn promote_visible(&mut self, id: IoId) {
-                self.0.promote_visible(id);
             }
             fn cancel(&mut self, id: IoId) {
                 self.0.cancel(id);

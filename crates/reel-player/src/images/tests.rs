@@ -1,228 +1,119 @@
 use super::*;
 use crate::assets::AssetOptions;
+use crate::stage_widget::StageView;
 use reel_ui::resources::ColorEncoding;
+use reel_ui::stage::{ImageSource, NodeId, NodeKind, NodeProps, Stage};
 use std::{
-    path::PathBuf,
     sync::mpsc::{self, Receiver},
     time::Duration,
 };
 
-fn preload_stage(source: &str) -> (reel_ui::stage::Stage, reel_ui::stage::NodeId) {
-    use reel_ui::stage::{NodeKind, NodeProps, Stage};
+impl Images {
+    // Unit tests drive a standalone image consumer without a player.
+    pub(crate) fn poll(&mut self) -> Result<bool, String> {
+        self.assets.clone().run_turn(|| self.sync())
+    }
+}
+
+fn image(source: impl Into<ImageSource>) -> NodeKind {
+    NodeKind::Image {
+        source: source.into(),
+        origin: Some("main:17:9".into()),
+        sampling: Default::default(),
+        source_rect: None,
+        fit: Default::default(),
+        slice: None,
+        slice_scale: 1.,
+        slice_center: true,
+        repeat: [false; 2],
+        tile_scale: 1.,
+        corner_colors: None,
+        corners: None,
+        warp: None,
+        alpha_layout: Default::default(),
+        adjustment: Default::default(),
+    }
+}
+
+fn fixed_images(sources: impl IntoIterator<Item = ImageSource>) -> (StageView, Vec<NodeId>) {
     let mut stage = Stage::default();
-    let id = stage
-        .create(
-            NodeKind::Image {
-                source: source.into(),
-                origin: None,
-                sampling: Default::default(),
-                source_rect: None,
-                fit: Default::default(),
-                slice: None,
-                slice_scale: 1.,
-                slice_center: true,
-                repeat: [false; 2],
-                tile_scale: 1.,
-                corner_colors: None,
-                corners: None,
-                warp: None,
-                alpha_layout: Default::default(),
-                adjustment: Default::default(),
-            },
-            NodeProps {
-                visible: false,
-                modal: true,
-                width: Some(160.),
-                height: Some(90.),
-                ..Default::default()
-            },
-            vec![],
-        )
+    let nodes: Vec<_> = sources
+        .into_iter()
+        .map(|source| {
+            stage
+                .create(
+                    image(source),
+                    NodeProps {
+                        width: Some(160.),
+                        height: Some(90.),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .unwrap()
+        })
+        .collect();
+    let root = stage
+        .create(NodeKind::Stack, NodeProps::default(), nodes.clone())
         .unwrap();
-    stage.replace(id).unwrap();
-    (stage, id)
+    stage.replace(root).unwrap();
+    (StageView::capture(&stage), nodes)
+}
+
+fn request_manifest(images: &mut Images, manifest: PreparedImage) -> String {
+    let source = ImageSource::encoded(Arc::<[u8]>::from(manifest.encode()));
+    let owner = source.key().to_owned();
+    let (view, _) = fixed_images([source]);
+    images.request_stage(&view);
+    owner
 }
 
 #[test]
-fn hidden_prefetch_keeps_presentation_ready_and_reuses_decoded_pixels_on_show() {
+fn offscreen_images_wait_for_visibility_and_reuse_recent_pixels_on_return() {
     let (mut images, wake) = loader();
-    let (mut stage, id) = preload_stage("assets/panels.png");
-    let hidden = crate::stage_widget::StageView::capture(&stage);
-    images.request_stage(&hidden);
+    let source = "assets/panels.png";
+    let (view, nodes) = fixed_images([source.into()]);
+    let outside = || view.viewport_image_requests(nodes.clone(), EffectShaderFormat::Wgsl);
+    images.request_stage_images(outside());
     assert!(images.poll().unwrap());
+    assert_eq!(images.loads, 0);
+    assert_eq!(images.content_revision, 0);
+
+    images.request_stage(&view);
+    assert!(!images.poll().unwrap());
     let pending = images.pending[0].id;
     let scans = images.metadata_scans;
-    let revision = images.content_revision;
-    images.request_stage(&hidden);
+    images.request_stage(&view);
     assert_eq!(images.metadata_scans, scans);
-    assert_eq!(
-        images.pending[0].id, pending,
-        "unchanged foreground keeps its in-flight prefetch"
-    );
-    while !images.loaded.contains_key("assets/panels.png") {
-        wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(
-            images.poll().unwrap(),
-            "hidden preparation must retain foreground readiness"
-        );
-    }
-    assert_eq!(
-        images.content_revision, revision,
-        "hidden pixels do not change the visible layout"
-    );
+    assert_eq!(images.pending[0].id, pending);
+    ready(&mut images, &wake).unwrap();
     images.commit();
-    let handle = images.loaded["assets/panels.png"].handle();
-    let loads = images.loads;
-    let mut node = stage.node(id).unwrap().clone();
-    node.props.visible = true;
-    stage.update(id, node.kind, node.props).unwrap();
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
+    let handle = images.loaded[source].handle();
+    let revision = images.content_revision;
+    images.request_stage_images(outside());
     assert!(images.poll().unwrap());
-    assert_eq!(images.loaded["assets/panels.png"].handle(), handle);
-    assert_eq!(images.loads, loads);
+    images.commit();
+    assert!(images.loaded.is_empty());
+    assert_eq!(images.content_revision, revision);
+    images.request_stage(&view);
+    assert!(images.poll().unwrap());
+    assert_eq!(images.loaded[source].handle(), handle);
+    assert_eq!(images.loads, 1);
     images.close();
     assert_eq!(images.pool.usage().bytes, 0);
 }
 
 #[test]
-fn visible_skin_prepares_the_next_state_once_and_drops_offscreen_demand() {
-    use crate::stage_widget::StageView;
-    use reel_ui::stage::NodeKind;
-    // The 96x96 hover fits in the prefetch quarter, the 160x90 base does not.
-    let (mut images, wake) = configured(160 * 90 * 4 * 3, 256 << 20);
-    let base = "assets/panels.png";
-    let hover = "assets/sun.jpg";
-    let paths = Arc::from([base.to_owned(), hover.to_owned()]);
-    let (mut stage, id) = preload_stage(base);
-    let mut art = stage.node(id).unwrap().clone();
-    let NodeKind::Image { source, .. } = &mut art.kind else {
-        unreachable!()
-    };
-    source.skin_paths = Some(Arc::clone(&paths));
-    art.props.visible = true;
-    art.props.modal = false;
-    stage.update(id, art.kind, art.props).unwrap();
-    let view = StageView::capture(&stage);
-    let format = images.shader_format;
-    images.request_stage_images(view.viewport_image_requests(vec![id], vec![], format));
-    assert!(images.prefetch.stage.is_empty());
-    images.request_stage_images(view.viewport_image_requests(vec![], vec![], format));
-    assert!(images.is_required(base) && !images.is_required(hover));
-    assert!(images.prefetch.contains(hover));
-    while !images.loaded.contains_key(hover) {
-        images.poll().unwrap();
-        if !images.loaded.contains_key(hover) {
-            wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        }
-    }
-    images.commit();
-    let handle = images.loaded[hover].handle();
-    let loads = images.loads;
-    let mut art = stage.node(id).unwrap().clone();
-    let NodeKind::Image { source, .. } = &mut art.kind else {
-        unreachable!()
-    };
-    *source = hover.into();
-    source.skin_paths = Some(paths);
-    stage.update(id, art.kind, art.props).unwrap();
-    let view = StageView::capture(&stage);
-    images.request_stage_images(view.viewport_image_requests(vec![], vec![], format));
-    assert!(images.poll().unwrap());
-    assert_eq!(images.loaded[hover].handle(), handle);
-    assert_eq!(images.loads, loads);
-    images.commit();
-    assert!(!images.loaded.contains_key(base));
-    assert_eq!(images.hidden_prefetch_bytes(), 0);
-    images.request_stage_images(view.viewport_image_requests(vec![id], vec![], format));
-    images.commit();
-    assert!(images.prefetch.stage.is_empty());
-    assert!(!images.loaded.contains_key(base));
-}
-
-#[test]
-fn visible_image_takes_over_in_flight_prefetch() {
-    let (mut images, wake) = configured(160 * 90 * 4, 256 << 20);
-    let source = "assets/panels.png";
-    let (mut stage, id) = preload_stage(source);
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert!(images.poll().unwrap());
-    let pending = images.pending[0].id;
-    let loads = images.loads;
-    let mut node = stage.node(id).unwrap().clone();
-    node.props.visible = true;
-    stage.update(id, node.kind, node.props).unwrap();
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert_eq!(images.pending[0].id, pending);
-    assert!(!images.pending[0].optional);
-    ready(&mut images, &wake).unwrap();
-    assert!(images.loaded.contains_key(source));
-    assert_eq!(images.loads, loads);
-}
-
-#[test]
-fn dialogue_prediction_yields_to_a_visible_request_in_the_same_update() {
+fn in_flight_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
     let (mut images, wake) = loader();
     let source = "assets/panels.png";
-    images.set_image_prediction(&[source.into()]);
-    assert!(images.poll().unwrap());
-    let id = images.pending[0].id;
-
-    images.set_image_prediction(&[]);
-    let (mut stage, node) = preload_stage(source);
-    let mut image = stage.node(node).unwrap().clone();
-    image.props.visible = true;
-    image.props.modal = false;
-    stage.update(node, image.kind, image.props).unwrap();
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert_eq!(images.pending[0].id, id);
-    assert!(!images.pending[0].optional);
-    ready(&mut images, &wake).unwrap();
-    assert_eq!(images.loads, 1);
-}
-
-#[test]
-fn decoded_dialogue_prediction_survives_until_the_transition_uses_it() {
-    let (mut images, wake) = configured(5 * 160 * 90 * 4, 256 << 20);
-    let source = "assets/panels.png";
-    images.set_image_prediction(&[source.into()]);
-    assert!(images.poll().unwrap());
-    while !images.loaded.contains_key(source) {
-        wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(images.poll().unwrap());
-    }
-    let handle = images.loaded[source].handle();
-    let loads = images.loads;
-
-    images.set_image_prediction(&[]);
-    assert!(images.poll().unwrap());
-    images.commit();
-    assert!(images.pending.is_empty());
-    assert_eq!(images.loaded[source].handle(), handle);
-
-    images.request(BTreeMap::from([(source.into(), None)]));
-    assert!(images.poll().unwrap());
-    assert_eq!(images.loaded[source].handle(), handle);
-    assert_eq!(images.loads, loads);
-}
-
-#[test]
-fn predicted_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
-    use crate::stage_widget::StageView;
-    use reel_ui::stage::{NodeKind, NodeProps, Stage};
-
-    let (mut images, wake) = loader();
-    let source = "assets/panels.png";
-    images.set_image_prediction(&[source.into()]);
-    assert!(images.poll().unwrap());
-    let prefetch = images.pending[0].id;
-    images.set_image_prediction(&[]);
-
-    let (sample, id) = preload_stage(source);
-    let mut kind = sample.node(id).unwrap().kind.clone();
+    images.request(wanted(&[source]));
+    assert!(!images.poll().unwrap());
+    let original = images.pending[0].id;
     let mut stage = Stage::default();
     let fixed = stage
         .create(
-            kind.clone(),
+            image(source),
             NodeProps {
                 width: Some(160.),
                 height: Some(90.),
@@ -231,11 +122,9 @@ fn predicted_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
             vec![],
         )
         .unwrap();
-    let NodeKind::Image { source, .. } = &mut kind else {
-        unreachable!()
-    };
-    *source = "assets/sun.jpg".into();
-    let intrinsic = stage.create(kind, NodeProps::default(), vec![]).unwrap();
+    let intrinsic = stage
+        .create(image("assets/sun.jpg"), NodeProps::default(), vec![])
+        .unwrap();
     let root = stage
         .create(
             NodeKind::Stack,
@@ -249,205 +138,28 @@ fn predicted_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
 
     images.request_stage_images(view.layout_image_requests(format));
     assert!(!images.metadata_ready());
-    assert_eq!(images.pending[0].id, prefetch);
-    assert!(images.pending[0].prefetch);
+    assert_eq!(images.pending[0].id, original);
     ready(&mut images, &wake).unwrap();
 
-    images.request_stage_images(view.viewport_image_requests(vec![], vec![], format));
+    images.request_stage_images(view.viewport_image_requests(vec![], format));
     ready(&mut images, &wake).unwrap();
     assert!(images.loaded.contains_key("assets/panels.png"));
     assert!(images.loaded.contains_key("assets/sun.jpg"));
     assert_eq!(images.loads, 2);
 }
 
-#[test]
-fn dialogue_prefetch_reuses_matching_work_and_replaces_unrelated_stage_work() {
-    use reel_core::{budget::QueueLimits, test_support::MemoryAssetIo};
-    let options = AssetOptions {
-        input_bytes: 128,
-        ..Default::default()
-    };
-    let assets = Assets::with_adapters(options, |wake| {
-        let limits = QueueLimits {
-            max_requests: 8,
-            max_bytes: 1 << 20,
-        };
-        (
-            Box::new(MemoryAssetIo::new(limits, limits, wake.clone())),
-            Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-        )
-    });
-    let mut images = Images::new(assets);
-    let skin = "skin.png";
-    let story = "story.png";
-    images.request_paths(BTreeMap::new(), BTreeSet::from([skin.into()]));
-    assert!(images.poll().unwrap());
-    let skin_id = images.pending[0].id;
-
-    images.set_image_prediction(&[skin.into()]);
-    assert!(images.poll().unwrap());
-    assert_eq!(images.pending.len(), 1);
-    assert_eq!(images.pending[0].id, skin_id);
-    assert!(images.pending[0].prefetch);
-
-    images.set_image_prediction(&[story.into()]);
-    assert!(images.poll().unwrap());
-    assert_eq!(images.pending.len(), 1);
-    assert_eq!(images.pending[0].source, story);
-    assert_ne!(images.pending[0].id, skin_id);
-
-    images.set_image_prediction(&[]);
-    assert!(images.poll().unwrap());
-    assert_eq!(images.pending.len(), 1);
-    assert_eq!(images.pending[0].source, skin);
-    assert_ne!(images.pending[0].id, skin_id);
-
-    images
-        .encoded
-        .insert("too-large".into(), vec![0; 128].into());
-    images.set_image_prediction(&["too-large".into()]);
-    assert!(images.poll().unwrap());
-    assert!(images.skipped.contains("too-large"));
-    assert_eq!(images.pending.len(), 1);
-    assert_eq!(images.pending[0].source, skin);
-}
-
-#[test]
-fn superseded_candidate_cannot_lend_its_foreground_allocation_to_prediction() {
-    let (mut images, wake) = configured(3 * 160 * 90 * 4, 256 << 20);
-    let source = "assets/panels.png";
-    images.request(wanted(&[source]));
-    ready(&mut images, &wake).unwrap();
-    images.set_image_prediction(&[source.into()]);
-    images.request_stage(&crate::stage_widget::StageView::capture(
-        &reel_ui::stage::Stage::default(),
-    ));
-    assert!(images.poll().unwrap());
-    assert!(!images.loaded.contains_key(source));
-    assert_eq!(images.hidden_prefetch_bytes(), 0);
-}
-
-#[test]
-fn removing_a_preloaded_page_cancels_its_work_without_retaining_pixels() {
-    let (mut images, _) = loader();
-    let (mut stage, _) = preload_stage("assets/panels.png");
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert!(images.poll().unwrap());
-    assert_eq!(images.pending.len(), 1);
-    let root = stage
-        .create(reel_ui::stage::NodeKind::Stack, Default::default(), vec![])
-        .unwrap();
-    stage.replace(root).unwrap();
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert!(images.pending.is_empty());
-    assert!(images.prefetch.stage.is_empty());
-    assert!(images.loaded.is_empty());
-    assert!(images.poll().unwrap());
-}
-
-#[test]
-fn returning_gpu_image_does_not_cancel_unrelated_prefetch() {
-    let (mut images, wake) = loader();
-    let visible = "assets/panels.png";
-    images.request(wanted(&[visible]));
-    ready(&mut images, &wake).unwrap();
-    assert!(images.loaded[visible].discard_uploaded_pixels());
-    let _gpu_source = images.loaded[visible].retain_uploaded_image().unwrap();
-    images.commit();
-    images.request(wanted(&[]));
-    images.commit();
-
-    images.prefetch.stage.insert("assets/sun.jpg".into());
-    images.settled = false;
-    assert!(images.poll().unwrap());
-    let queued = images.pending[0].id;
-    images.wanted = wanted(&[visible]);
-    images.mounted.insert(visible.into());
-    images.reconcile_requests();
-    assert!(images.loaded.contains_key(visible));
-    assert_eq!(images.pending[0].id, queued);
-}
-
-#[test]
-fn encoded_hidden_images_use_the_same_bounded_prefetch_path() {
-    use reel_ui::stage::{ImageSource, NodeKind};
-    let (mut images, wake) = loader();
-    let (mut stage, id) = preload_stage("unused.png");
-    let mut node = stage.node(id).unwrap().clone();
-    let NodeKind::Image { source, .. } = &mut node.kind else {
-        unreachable!()
-    };
-    *source = ImageSource::encoded(Arc::<[u8]>::from(
-        &include_bytes!("../../../../tests/fixtures/assets/panels.png")[..],
-    ));
-    let key = source.key().to_owned();
-    stage.update(id, node.kind, node.props).unwrap();
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert!(images.poll().unwrap());
-    while !images.loaded.contains_key(&key) {
-        wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(images.poll().unwrap());
-    }
-    assert_eq!(images.loaded[&key].image_size(), Some([160, 90]));
-}
-
-#[test]
-fn prefetch_quota_rejection_is_settled_then_visible_demand_loads_normally() {
-    let (mut images, wake) = configured(160 * 90 * 4, 256 << 20);
-    let (stage, _) = preload_stage("assets/panels.png");
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    assert!(images.poll().unwrap());
-    while !images.skipped.contains("assets/panels.png") {
-        wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(images.poll().unwrap());
-    }
-    assert!(images.loaded.is_empty());
-    let loads = images.loads;
-    for _ in 0..8 {
-        assert!(images.poll().unwrap());
-    }
-    assert_eq!(
-        images.loads, loads,
-        "settled prefetch must not retry each frame"
-    );
-    images.request(wanted(&["assets/panels.png"]));
-    ready(&mut images, &wake).unwrap();
-    assert!(images.loaded.contains_key("assets/panels.png"));
-}
-
-#[test]
-fn foreground_residency_does_not_consume_the_hidden_prefetch_share() {
-    const PANEL: u64 = 160 * 90 * 4;
-    let (mut images, wake) = configured(PANEL * 4, 256 << 20);
-    let foreground = images.pool.reserve(PANEL * 2).unwrap();
-    let (stage, _) = preload_stage("assets/panels.png");
-    images.request_stage(&crate::stage_widget::StageView::capture(&stage));
-    images.prefetch.stage.insert("assets/sun.jpg".into());
-    assert!(images.poll().unwrap());
-    while !images.skipped.contains("assets/sun.jpg") {
-        wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(images.poll().unwrap());
-    }
-    assert!(images.loaded.contains_key("assets/panels.png"));
-    assert!(!images.loaded.contains_key("assets/sun.jpg"));
-    assert_eq!(images.hidden_prefetch_bytes(), PANEL);
-    assert_eq!(images.pool.usage().bytes, PANEL * 3);
-    images.close();
-    assert_eq!(images.pool.usage().bytes, PANEL * 2);
-    drop(foreground);
-    assert_eq!(images.pool.usage().bytes, 0);
-}
-
 fn loader() -> (Images, Receiver<()>) {
     configured(256 << 20, 256 << 20)
 }
 fn configured(resident_bytes: u64, decode_bytes: u64) -> (Images, Receiver<()>) {
-    let mut images = Images::new(Assets::directory(AssetOptions {
-        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        resident_bytes,
-        decode_bytes,
-        ..Default::default()
-    }));
+    let mut images = Images::new(Assets::directory(
+        AssetOptions {
+            resident_bytes,
+            decode_bytes,
+            ..Default::default()
+        },
+        crate::assets::tests::fixture_directory(),
+    ));
     let (send, receive) = mpsc::channel();
     images.set_waker(Arc::new(move || {
         let _ = send.send(());
@@ -577,16 +289,6 @@ fn returning_uploaded_images_reuses_identity_without_reading_pixels_again() {
     assert!(!weak.is_released());
     assert_eq!(images.loads, 2);
 
-    images.prefetch.stage.insert("assets/panels.png".to_owned());
-    images.settled = false;
-    while !images.loaded.contains_key("assets/panels.png") {
-        assert!(images.poll().unwrap());
-        if !images.loaded.contains_key("assets/panels.png") {
-            wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        }
-    }
-    assert_eq!(images.loaded["assets/panels.png"].handle(), first);
-    assert!(images.pending.is_empty());
     let loads = images.loads;
 
     images.request(wanted(&["assets/panels.png"]));
@@ -595,7 +297,7 @@ fn returning_uploaded_images_reuses_identity_without_reading_pixels_again() {
     assert!(!images.loaded["assets/panels.png"].pixels_resident());
     assert_eq!(
         images.loads, loads,
-        "a prefetched GPU identity needs no additional lookup"
+        "an uploaded GPU identity needs no additional read"
     );
     images.close();
     assert!(!weak.is_released());
@@ -640,6 +342,35 @@ fn decoded_stage_images_are_reused_until_visible_loads_need_the_budget() {
     assert!(weak.is_released());
     assert_eq!(images.loads, 2);
     drop(competing);
+}
+
+#[test]
+fn memory_warning_releases_recent_images_but_protects_current_and_pending_frames() {
+    let (mut images, wake) = loader();
+    let first = "assets/panels.png";
+    let next = "assets/sun.jpg";
+    images.request(wanted(&[first]));
+    ready(&mut images, &wake).unwrap();
+    images.commit();
+    let recent = images.loaded[first].downgrade();
+    images.request(wanted(&[next]));
+    ready(&mut images, &wake).unwrap();
+    images.commit();
+    images.release_idle();
+    assert!(!recent.is_released());
+    images.assets.release_idle();
+    assert!(recent.is_released());
+    assert!(images.loaded.contains_key(next));
+
+    images.request(wanted(&[first]));
+    assert!(!images.poll().unwrap());
+    let replacement = images.pending[0].id;
+    images.release_idle();
+    assert_eq!(images.pending[0].id, replacement);
+    assert!(images.loaded.contains_key(next));
+    ready(&mut images, &wake).unwrap();
+    images.commit();
+    assert!(!images.loaded.contains_key(next));
 }
 
 #[test]
@@ -731,9 +462,6 @@ impl reel_core::io::AssetIo for ControlledIo {
     {
         self.0.borrow_mut().replace_save(request)
     }
-    fn promote_visible(&mut self, id: reel_core::identity::IoId) {
-        self.0.borrow_mut().promote_visible(id);
-    }
     fn cancel(&mut self, id: reel_core::identity::IoId) {
         self.0.borrow_mut().cancel(id);
     }
@@ -753,7 +481,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
     const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
     for supersede in [false, true] {
         let mut host = None;
-        let assets = Assets::with_adapters(
+        let assets = crate::assets::tests::with_reader(
             AssetOptions {
                 input_bytes: PNG.len() as u64 * 2,
                 ..Default::default()
@@ -790,10 +518,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
                 }
                 let io = Rc::new(RefCell::new(io));
                 host = Some(io.clone());
-                (
-                    Box::new(ControlledIo(io)),
-                    Box::new(crate::assets::ImageExecutor::new(limits, wake)),
-                )
+                Box::new(ControlledIo(io))
             },
         );
         let host = host.unwrap();
@@ -857,20 +582,20 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
 #[test]
 fn encoded_image_batch_waits_for_input_capacity_without_failing() {
     const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
-    let mut images = Images::new(Assets::directory(AssetOptions {
-        // Reserve the streaming quarter while admitting exactly one ordinary image.
-        input_bytes: (PNG.len() as u64 * 4).div_ceil(3),
-        ..Default::default()
-    }));
+    let mut images = Images::new(Assets::directory(
+        AssetOptions {
+            // Reserve the streaming quarter while admitting exactly one ordinary image.
+            input_bytes: (PNG.len() as u64 * 4).div_ceil(3),
+            ..Default::default()
+        },
+        reel_package::resource_target::ResourceTarget::default().directory(".".into()),
+    ));
     let (send, wake) = mpsc::channel();
     images.set_waker(Arc::new(move || {
         let _ = send.send(());
     }));
-    images.encoded = ["first", "second", "third"]
-        .into_iter()
-        .map(|key| (key.into(), Arc::from(PNG)))
-        .collect();
-    images.request(wanted(&["first", "second", "third"]));
+    let (view, _) = fixed_images((0..3).map(|_| ImageSource::encoded(PNG)));
+    images.request_stage(&view);
     ready(&mut images, &wake).unwrap();
     assert_eq!(images.loaded.len(), 3);
     assert_eq!(images.loads, 3);
@@ -917,10 +642,7 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
     let old_frame = images.loaded["assets/panels.png"].clone();
     let manifest =
         PreparedImage::new(1024, 512, 128, reel_core::prepared_image::TileEncoding::Png).unwrap();
-    images
-        .encoded
-        .insert("background.reel-image".into(), Arc::from(manifest.encode()));
-    images.request(wanted(&["background.reel-image"]));
+    let owner = request_manifest(&mut images, manifest);
     assert!(!images.metadata_ready());
     assert!(!images.poll().unwrap());
     // An encoded manifest completes synchronously in Assets::maintain; no
@@ -931,9 +653,12 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
     assert!(images.loaded.is_empty());
     assert_eq!(images.pool.usage().bytes, PANEL_BYTES);
     let optional = TileDemand {
-        owner: "background.reel-image".into(),
+        owner,
         required: false,
         dimensions: [96, 96],
+        plan: images
+            .assets
+            .plan_tile("assets/sun.jpg", manifest.tile_encoding, [96, 96]),
         transform: Affine::IDENTITY,
         clip: Rect::new(0., 0., 96., 96.),
     };
@@ -951,6 +676,7 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
     );
     assert!(!old_frame.is_retired());
     drop(old_frame);
+    let revision = images.content_revision;
     assert!(images.poll().unwrap());
     assert_eq!(
         images.pending.len(),
@@ -962,11 +688,29 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
         assert!(images.poll().unwrap());
     }
     assert!(images.settled);
+    assert_eq!(
+        images.content_revision, revision,
+        "neighboring tiles do not change the visible frame"
+    );
+    let mut visible = images.tiles.clone();
+    visible.get_mut("assets/sun.jpg").unwrap().required = true;
+    assert!(images.request_tiles(visible));
+    assert!(images.poll().unwrap());
+    let mut nearby = images.tiles.clone();
+    nearby.get_mut("assets/sun.jpg").unwrap().required = false;
+    assert!(images.request_tiles(nearby));
     assert_eq!(images.metadata_scans, scans);
     assert_eq!(
         images.loads, 3,
         "whole image, manifest and optional tile load once"
     );
+    images.release_idle();
+    assert!(images.loaded.is_empty());
+    let mut moved = images.tiles.clone();
+    moved.get_mut("assets/sun.jpg").unwrap().clip.x0 += 1.;
+    assert!(images.request_tiles(moved));
+    assert!(images.poll().unwrap());
+    assert!(images.settled && images.pending.is_empty());
     assert!(images.request_tiles(BTreeMap::new()));
     assert!(images.metadata_ready());
     assert!(images.poll().unwrap());
@@ -1013,32 +757,34 @@ fn metadata_readiness_reopens_after_failure_and_cancelled_demand() {
 #[test]
 fn pending_tile_failure_follows_current_viewport_requirement() {
     let (mut images, wake) = loader();
-    let owner = "background.reel-image";
     let source = "assets/missing-tile.png";
     let manifest =
         PreparedImage::new(128, 128, 128, reel_core::prepared_image::TileEncoding::Png).unwrap();
-    images
-        .encoded
-        .insert(owner.into(), Arc::from(manifest.encode()));
-    images.request(wanted(&[owner]));
+    let owner = request_manifest(&mut images, manifest);
     assert!(!images.poll().unwrap());
     assert!(images.poll().unwrap());
 
+    let plan = images
+        .assets
+        .plan_tile(source, manifest.tile_encoding, [128, 128]);
     let tiles = |required| {
         BTreeMap::from([(
             source.into(),
             TileDemand {
-                owner: owner.into(),
+                owner: owner.clone(),
                 required,
                 dimensions: [128, 128],
+                plan: plan.clone(),
                 transform: Affine::IDENTITY,
                 clip: Rect::new(0., 0., 128., 128.),
             },
         )])
     };
-    assert!(images.request_tiles(tiles(true)));
-    assert!(!images.poll().unwrap());
+    assert!(images.request_tiles(tiles(false)));
+    assert!(images.poll().unwrap());
     let id = images.pending[0].id;
+    assert!(images.request_tiles(tiles(true)));
+    assert_eq!(images.pending[0].id, id);
     assert!(images.request_tiles(tiles(false)));
     assert_eq!(images.pending[0].id, id);
     while !images.settled {

@@ -6,7 +6,7 @@ use reel_core::{
     io::{IoError, IoErrorCode},
     profile::{Phase, Scope},
 };
-use reel_package::resource_target::{ResourceDirectory, ResourceTarget};
+use reel_package::resource_target::ResourceDirectory;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -52,38 +52,14 @@ impl Source {
     }
 }
 impl Files {
-    pub(super) fn new(root: PathBuf, capacity: usize) -> Self {
-        Self::with_target(root, capacity, ResourceTarget::default(), BTreeMap::new())
-    }
-    pub(super) fn for_target(
-        root: PathBuf,
-        capacity: usize,
-        target: String,
-    ) -> Result<Self, IoError> {
-        Self::with_prepared(root, capacity, target, BTreeMap::new())
-    }
-    pub(super) fn with_prepared(
-        root: PathBuf,
-        capacity: usize,
-        target: String,
+    pub(super) fn new(
+        directory: ResourceDirectory,
         prepared: BTreeMap<String, PathBuf>,
-    ) -> Result<Self, IoError> {
-        Ok(Self::with_target(
-            root,
-            capacity,
-            ResourceTarget::parse(&target).map_err(io_error)?,
-            prepared,
-        ))
-    }
-    fn with_target(
-        root: PathBuf,
         capacity: usize,
-        target: ResourceTarget,
-        prepared: BTreeMap<String, PathBuf>,
     ) -> Self {
         Self::from_source(
             Source::Directory {
-                directory: target.directory(root),
+                directory,
                 prepared,
             },
             capacity,
@@ -134,6 +110,7 @@ pub(super) fn changed() -> IoError {
 mod tests {
     use super::*;
     use reel_core::identity::AssetKey;
+    use reel_package::resource_target::ResourceTarget;
     use std::{
         fs,
         io::{Read, Seek, SeekFrom},
@@ -154,7 +131,11 @@ mod tests {
             .unwrap()
             .set_len(8 << 20)
             .unwrap();
-        let mut files = Files::for_target(root.to_owned(), 1, "vita".into()).unwrap();
+        let mount = |name| {
+            let target = ResourceTarget::parse(name).unwrap();
+            Files::new(target.directory(root.to_owned()), BTreeMap::new(), 1)
+        };
+        let mut files = mount("vita");
         let source = |key: &str| AssetSource {
             key: AssetKey(key.into()),
             version: None,
@@ -187,7 +168,7 @@ mod tests {
             IoErrorCode::NotFound
         );
         drop(files);
-        let mut common = Files::for_target(root.to_owned(), 1, "windows".into()).unwrap();
+        let mut common = mount("windows");
         let (room, common_identity) = read(&mut common, "bg/room.bin").unwrap();
         assert_eq!(room, b"common");
         assert_ne!(identity, common_identity);
@@ -196,7 +177,7 @@ mod tests {
         common.open(&source("large.bin")).unwrap(); // evict the room descriptor
         assert_eq!(read(&mut common, "bg/room.bin").unwrap().0, b"common");
         drop(common);
-        let mut reopened = Files::for_target(root.to_owned(), 1, "windows".into()).unwrap();
+        let mut reopened = mount("windows");
         assert_eq!(read(&mut reopened, "bg/room.bin").unwrap().0, b"shared");
         drop(reopened);
         directory.close().unwrap();

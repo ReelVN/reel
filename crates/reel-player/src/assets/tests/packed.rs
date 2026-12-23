@@ -35,7 +35,7 @@ pub(super) fn packaged_assets(input_bytes: u64) -> (Assets, Fixture) {
             ..Default::default()
         },
         [path],
-        None,
+        ArchiveOverlay::None,
     )
     .unwrap();
     (assets, fixture)
@@ -45,6 +45,37 @@ const LIMITS: QueueLimits = QueueLimits {
     max_requests: 16,
     max_bytes: 64 << 10,
 };
+
+#[test]
+fn indexed_tile_admission_matches_the_stored_blocks_and_header() {
+    use reel_core::texture::{
+        TextureDescriptor, TextureFormat, TextureLayout, TextureStorageLayout,
+    };
+    let descriptor = TextureDescriptor {
+        storage_layout: TextureStorageLayout::Linear,
+        mip_count: 1,
+        format: TextureFormat::Bc1Rgb,
+        source_encoding: ColorEncoding::Srgb,
+        layout: TextureLayout::identity([128, 128]),
+    };
+    let size = descriptor.byte_len().unwrap();
+    let mut data = TextureHeader::new(descriptor, size)
+        .unwrap()
+        .encode()
+        .to_vec();
+    data.resize(data.len() + size as usize, 0);
+    let source = "assets/sky.reel-image.tiles/0/0-0.reel-texture";
+    let fixture = Fixture::new();
+    let path = fixture.pack("sky.rpk", ArchiveKind::Resources, &[(source, &data)]);
+    let assets = Assets::packaged(AssetOptions::default(), [path], ArchiveOverlay::None).unwrap();
+    let plan = assets.plan_tile(source, TileEncoding::ReelTexture, [128, 128]);
+    assert_eq!(plan.resident_bytes, data.len() as u64);
+    let id = assets.request_tile(source.into(), &plan).unwrap();
+    let lease = load_until_done(&assets, id).unwrap();
+    assert_eq!(lease.texture_descriptor(), Some(descriptor));
+    assert_eq!(assets.output_pool().usage().bytes, plan.resident_bytes);
+}
+
 fn source(key: &str, version: Option<ContentVersion>) -> AssetSource {
     AssetSource {
         key: AssetKey(key.into()),
@@ -93,7 +124,7 @@ impl Requests {
             len,
             priority,
             scope: Scope::Process,
-            completion: self.completion.reserve(512).unwrap(),
+            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
             output: self.output.reserve(u64::from(len)).unwrap(),
         }
     }
@@ -102,7 +133,7 @@ impl Requests {
             resource: source(key, None),
             scope: Scope::Process,
             priority: Priority::Normal,
-            completion: self.completion.reserve(512).unwrap(),
+            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn settled(&self) {
@@ -207,8 +238,7 @@ fn malformed_paths_complete_with_a_storage_error() {
     let mut loose = DirectoryIo::selected(BTreeMap::new(), LIMITS, wake.clone());
     let mut packed = PackIo::open(
         [],
-        None,
-        "vita".into(),
+        ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
         LIMITS,
@@ -241,8 +271,7 @@ fn raw_archive_metadata_is_admitted_and_retained_until_the_io_worker_exits() {
     assert_eq!(requests.metadata.usage().bytes, 0);
     let io = PackIo::open(
         [path],
-        None,
-        "vita".into(),
+        ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
         LIMITS,
@@ -285,8 +314,7 @@ fn rejected_metadata_and_later_invalid_mounts_release_every_prior_reservation() 
     assert!(
         PackIo::open(
             [path.clone()],
-            None,
-            "vita".into(),
+            ArchiveOverlay::None,
             &requests.temporary,
             &insufficient,
             LIMITS,
@@ -301,8 +329,7 @@ fn rejected_metadata_and_later_invalid_mounts_release_every_prior_reservation() 
     assert!(
         PackIo::open(
             [path, invalid],
-            None,
-            "vita".into(),
+            ArchiveOverlay::None,
             &requests.temporary,
             &requests.metadata,
             LIMITS,
@@ -332,7 +359,7 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
         ],
     );
     std::fs::write(fixture.0.path().join("asset"), b"loose-file").unwrap();
-    for overlay in [None, Some(fixture.0.path().to_owned())] {
+    for overlay in [None, Some(fixture.0.path())] {
         let (sender, receiver) = mpsc::channel();
         let wake = WakeSignal::new(move || {
             let _ = sender.send(());
@@ -340,8 +367,9 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
         let requests = Requests::new();
         let mut io = PackIo::open(
             [base.clone(), patch.clone()],
-            overlay.clone(),
-            std::env::consts::OS.into(),
+            overlay.map_or(ArchiveOverlay::None, |root| {
+                ArchiveOverlay::Loose(ResourceTarget::default().directory(root.to_owned()))
+            }),
             &requests.temporary,
             &requests.metadata,
             LIMITS,
@@ -445,8 +473,7 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
     let requests = Requests::new();
     let mut io = PackIo::open(
         [path],
-        None,
-        std::env::consts::OS.into(),
+        ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
         QueueLimits {
@@ -459,8 +486,8 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
     io.describe(requests.describe("asset")).unwrap();
     receiver.recv_timeout(Duration::from_secs(10)).unwrap();
     drop(events(&mut io, &wake, &receiver, 1));
-    let low = io
-        .read(requests.read("asset", 0, 4, None, Priority::Prefetch))
+    let first_normal = io
+        .read(requests.read("asset", 0, 4, None, Priority::Normal))
         .unwrap();
     let normal = io
         .read(requests.read("asset", 0, 4, None, Priority::Normal))
@@ -484,13 +511,12 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
         .unwrap_err();
     assert_eq!(rejected.reason.code, RejectCode::Busy);
     drop(rejected);
-    io.promote_visible(low);
     io.cancel(normal);
     resume.send(()).unwrap();
     let completed = events(&mut io, &wake, &receiver, 5);
     assert_eq!(
         completed.iter().map(|e| e.id).collect::<Vec<_>>(),
-        [media_a, media_b, visible, low, normal]
+        [media_a, media_b, visible, first_normal, normal]
     );
     assert_eq!(bytes(&completed[0]), b"data");
     assert_eq!(bytes(&completed[1]), b"data");
@@ -580,10 +606,10 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
         priority,
         scope: Scope::Process,
         output: output.reserve(length as u64).unwrap(),
-        completion: completion.reserve(512).unwrap(),
+        completion: completion.reserve(COMPLETION_BYTES).unwrap(),
     };
     let large = io
-        .read(read(large_key, large_length, Priority::Prefetch))
+        .read(read(large_key, large_length, Priority::Visible))
         .unwrap();
     started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     let indexed_media = io.indexed_info(&source(media_key, None));
@@ -599,7 +625,6 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
     let media = io
         .read(read(media_key, media_length, Priority::Realtime))
         .unwrap();
-    io.promote_visible(large);
     resume_tx.send(()).unwrap();
     let indexed_media = indexed_media.expect("archive metadata available during a read");
     assert_eq!(indexed_media.length, Some(media_entry.length));
@@ -685,8 +710,7 @@ fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     assert!(
         PackIo::open(
             [path.clone()],
-            None,
-            "vita".into(),
+            ArchiveOverlay::None,
             &insufficient,
             &requests.metadata,
             LIMITS,
@@ -697,8 +721,7 @@ fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     assert_eq!(insufficient.usage().bytes, 0);
     let mut io = PackIo::open(
         [path],
-        None,
-        "vita".into(),
+        ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
         LIMITS,
@@ -750,11 +773,11 @@ fn compressed_image_decoding_stays_within_the_shared_temporary_allowance() {
                 ..Default::default()
             },
             [path.clone()],
-            None,
+            ArchiveOverlay::None,
         )
         .unwrap();
         let pool = assets.temporary_pool();
-        let id = assets.request("image.png", AssetKind::Image);
+        let id = assets.request("image.png", AssetKind::Image).unwrap();
         let result = load_until_done(&assets, id);
         if succeeds {
             let lease = result.unwrap();

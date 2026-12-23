@@ -1,11 +1,25 @@
 //! Atlas view requests share one ordinary page load until their last waiter leaves.
 use super::*;
 use reel_core::{budget::BudgetTicket, prepared_atlas::PreparedAtlasView};
-use std::ops::Bound::{Excluded, Included};
 
 pub(super) struct ViewRequest {
     pub(super) manifest: PreparedAtlasView,
-    pub(super) _storage: BudgetTicket,
+    storage: BudgetTicket,
+}
+impl ViewRequest {
+    pub(super) fn decode(input: &[u8], assets: &mut AssetStorage) -> Result<Self, String> {
+        let bytes = input.len() as u64 + 512;
+        assets.origins.make_metadata_room(bytes);
+        let mut storage = assets.metadata.reserve(bytes).map_err(|e| e.message)?;
+        let manifest = PreparedAtlasView::decode(input).map_err(str::to_owned)?;
+        let pieces = manifest.repacked.as_ref().map_or(0, |layout| {
+            layout.pieces.capacity() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
+        });
+        storage
+            .resize((manifest.page.capacity() + pieces + 512) as u64)
+            .map_err(|e| e.message)?;
+        Ok(Self { manifest, storage })
+    }
 }
 struct Page {
     load: LoadId,
@@ -20,41 +34,6 @@ impl Pages {
     }
 }
 impl Service {
-    pub(super) fn promote_prefetch(&mut self, id: LoadId) -> bool {
-        let load = &self.loads[&id];
-        match &load.phase {
-            Phase::Done(Err(_)) => return false,
-            Phase::AtlasWait(view) => {
-                let page = self.atlas_pages.0[&view.manifest.page].load;
-                let backing = &self.loads[&page];
-                if matches!(backing.phase, Phase::Done(Err(_))) {
-                    return false;
-                }
-                self.promote_load(page);
-            }
-            _ => {}
-        }
-        self.promote_load(id);
-        true
-    }
-
-    fn promote_load(&mut self, id: LoadId) {
-        let load = self.loads.get_mut(&id).unwrap();
-        if load.priority >= Priority::Visible {
-            return;
-        }
-        load.priority = Priority::Visible;
-        match load.phase {
-            Phase::Describing(id) | Phase::Reading(id) => {
-                self.io.as_mut().unwrap().promote_visible(id)
-            }
-            Phase::Probing(id) | Phase::Decoding(id) => {
-                self.executor.as_mut().unwrap().promote_visible(id)
-            }
-            _ => {}
-        }
-    }
-
     /// Remove one waiter. The shared IO/work request is cancelled only at zero.
     pub(super) fn release_atlas(&mut self, path: &str) {
         let Some(page) = self.atlas_pages.0.get_mut(path) else {
@@ -72,27 +51,25 @@ impl Service {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AssetAtlas);
         let limit = LoadId(self.next);
         let mut after = LoadId(0);
-        while let Some((&id, load)) = self
-            .loads
-            .range_mut((Excluded(after), Included(limit)))
-            .find(|(_, load)| matches!(load.phase, Phase::AtlasResolve(_) | Phase::AtlasWait(_)))
-        {
+        while let Some(id) = self.loads.next_atlas(after, limit) {
+            let load = self.loads.get_mut(&id).unwrap();
             after = id;
-            let phase = std::mem::replace(&mut load.phase, Phase::Describe);
+            let phase = std::mem::take(&mut load.phase);
             let (view, result) = match phase {
                 Phase::AtlasResolve(view) => {
                     // Stage views can share a device-resident page. CPU requests
                     // must go through the normal load to obtain readable pixels.
-                    if load.reuse_uploaded_image
-                        && let Some(backing) = self.origins.stage_image(&view.manifest.page)
+                    if load.image_use == ImageUse::Stage
+                        && let Some(backing) = self.storage.origins.stage_image(&view.manifest.page)
                     {
                         (view, Ok(backing))
                     } else {
-                        let result = self.attach_atlas(id, &view.manifest.page);
-                        self.loads.get_mut(&id).unwrap().phase = match result {
-                            Ok(()) => Phase::AtlasWait(view),
-                            Err(error) => Phase::Done(Err(error)),
-                        };
+                        match self.attach_atlas(id, &view.manifest.page) {
+                            Ok(()) => {
+                                self.loads.get_mut(&id).unwrap().phase = Phase::AtlasWait(view)
+                            }
+                            Err(error) => self.finish_atlas(id, Err(error)),
+                        }
                         continue;
                     }
                 }
@@ -112,43 +89,35 @@ impl Service {
                 }
                 _ => unreachable!(),
             };
-            let result = result.and_then(|backing| self.register_atlas(id, view.manifest, backing));
-            self.loads.get_mut(&id).unwrap().phase = Phase::Done(result);
-            self.wake.wake();
+            let result = result.and_then(|backing| self.register_atlas(id, view, backing));
+            self.finish_atlas(id, result);
         }
     }
+    fn finish_atlas(&mut self, id: LoadId, result: Result<ResourceLease, String>) {
+        self.loads.get_mut(&id).unwrap().phase = Phase::Done(result);
+        self.loads.unschedule(id);
+        self.wake.wake();
+    }
     fn attach_atlas(&mut self, id: LoadId, path: &str) -> Result<(), String> {
-        let priority = self.loads[&id].priority;
-        let prefetch_limit = self.loads[&id].prefetch_limit;
         if self.atlas_pages.0.values().any(|page| page.load == id) {
             return Err("atlas page cannot reference another atlas view".into());
         }
         if let Some(page) = self.atlas_pages.0.get_mut(path) {
-            let backing = page.load;
             page.waiters = page.waiters.checked_add(1).ok_or("atlas waiter capacity")?;
-            if priority == Priority::Visible {
-                self.promote_load(backing);
-            }
             return Ok(());
         }
+        let bytes = (path.len() + 512) as u64;
+        self.storage.origins.make_metadata_room(bytes);
         let storage = self
+            .storage
             .metadata
-            .reserve((path.len() * 2 + 512) as u64)
+            .reserve(bytes)
             .map_err(|e| e.message)?;
         let path = path.to_owned();
-        self.next = self
-            .next
-            .checked_add(1)
-            .ok_or("asset request identity exhausted")?;
-        let load = LoadId(self.next);
-        self.loads.insert(
-            load,
-            Load {
-                priority,
-                prefetch_limit,
-                ..Load::named(path.clone(), AssetKind::Image)
-            },
-        );
+        // A backing page cannot wait for its own view to retire.
+        let load = self
+            .enqueue(Load::named(path.clone(), AssetKind::Image))
+            .map_err(|e| format!("atlas page {path:?}: {}", e.message))?;
         self.atlas_pages.0.insert(
             path,
             Page {
@@ -163,39 +132,13 @@ impl Service {
     fn register_atlas(
         &mut self,
         id: LoadId,
-        view: PreparedAtlasView,
+        view: ViewRequest,
         backing: ResourceLease,
     ) -> Result<ResourceLease, String> {
         let load = &self.loads[&id];
-        let version = ResourceVersion {
-            key: load.source.key.clone(),
-            version: load
-                .source
-                .version
-                .ok_or("atlas view has no fixed version")?,
-        };
-        let piece_bytes = view.repacked.as_ref().map_or(0, |layout| {
-            layout.pieces.capacity() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
-        });
-        let mut registry =
-            ResourceRegistry::new(1, 1024 + (version.key.0.capacity() + piece_bytes) as u64)
-                .map_err(|e| format!("atlas descriptor: {e:?}"))?;
-        let handle = registry
-            .register_prepared_atlas_view(
-                version,
-                view.image,
-                view.encoding,
-                backing,
-                view.repacked,
-            )
-            .map_err(|e| format!("atlas view: {e:?}"))?;
-        let lease = registry
-            .acquire(handle)
-            .map_err(|e| format!("atlas lease: {e:?}"))?;
-        if load.reloadable {
-            self.origins.remember(AssetKind::Image, &lease);
-        }
-        Ok(lease)
+        let resource =
+            OwnedResource::atlas_view(&self.storage.metadata, view.manifest, backing, view.storage);
+        self.storage.origins.publish(load, resource.prepare())
     }
 }
 
@@ -207,7 +150,10 @@ mod tests {
         identity::ContentVersion,
         prepared_atlas::{RepackedImage, RepackedPiece},
         test_support::{MemoryAsset, MemoryAssetIo},
-        texture::{ImageView, TextureDescriptor, TextureFormat, TextureHeader, TextureLayout},
+        texture::{
+            ColorEncoding, ImageView, TextureDescriptor, TextureFormat, TextureHeader,
+            TextureLayout,
+        },
     };
 
     fn packed_layout() -> RepackedImage {
@@ -230,7 +176,7 @@ mod tests {
     }
 
     fn atlas_assets() -> Assets {
-        Assets::with_adapters(AssetOptions::default(), |wake| {
+        crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
             let limits = QueueLimits {
                 max_requests: 32,
                 max_bytes: 1 << 20,
@@ -290,11 +236,47 @@ mod tests {
                 )
                 .unwrap();
             }
-            (
-                Box::new(MemoryReader::new(io, wake.clone(), true, None)),
-                Box::new(ImageExecutor::new(limits, wake)),
-            )
+            Box::new(MemoryReader::new(io, wake, true, None))
         })
+    }
+
+    #[test]
+    fn repacked_view_keeps_one_layout_ticket_through_publication() {
+        let assets = atlas_assets();
+        let id = assets
+            .request_stage_asset("packed.png".into(), AssetKind::Image)
+            .unwrap();
+        let original = crate::assets::tests::load_until_done(&assets, id).unwrap();
+        let reel_ui::resources::ResourceView::AtlasView {
+            image,
+            encoding,
+            backing: page,
+            repacked: Some(layout),
+        } = original.view()
+        else {
+            panic!("expected a repacked view");
+        };
+        let view = PreparedAtlasView {
+            page: page.version().key.0.clone(),
+            image,
+            encoding,
+            repacked: Some(layout.clone()),
+        };
+        let metadata = BudgetPool::new(
+            BudgetCategory::Metadata,
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: original.descriptor_bytes(),
+            },
+        );
+        let pieces = (layout.pieces.len() * size_of::<RepackedPiece>()) as u64;
+        let ticket = metadata.reserve(pieces).unwrap();
+        let resource = OwnedResource::atlas_view(&metadata, view, page.clone(), ticket);
+        let lease = ResourceLease::from_owned(original.version().clone(), resource).unwrap();
+        assert_eq!(lease.repacked_image().unwrap().0, layout);
+        assert_eq!(metadata.usage().bytes, original.descriptor_bytes());
+        drop(lease);
+        assert_eq!(metadata.usage().bytes, 0);
     }
 
     #[test]
@@ -302,7 +284,9 @@ mod tests {
         use crate::assets::tests::load_until_done;
 
         let assets = atlas_assets();
-        let first = assets.request_stage_asset("a.png".into(), AssetKind::Image);
+        let first = assets
+            .request_stage_asset("a.png".into(), AssetKind::Image)
+            .unwrap();
         let first = load_until_done(&assets, first).unwrap();
         let backing = first.image_backing();
         let weak = backing.downgrade();
@@ -311,20 +295,26 @@ mod tests {
         let resident = backing.retain_uploaded_image().unwrap();
         drop(first);
 
-        let next = assets.prefetch("b.png".into(), AssetKind::Image, u64::MAX);
+        let next = assets
+            .request_stage_asset("b.png".into(), AssetKind::Image)
+            .unwrap();
         let next = load_until_done(&assets, next).unwrap();
         assert_eq!(next.image_backing().handle(), handle);
         assert!(!next.pixels_resident());
         assert_eq!(next.image_view().unwrap().content_origin, [4, 2]);
         drop(next);
 
-        let again = assets.request_stage_asset("a.png".into(), AssetKind::Image);
+        let again = assets
+            .request_stage_asset("a.png".into(), AssetKind::Image)
+            .unwrap();
         let again = load_until_done(&assets, again).unwrap();
         assert_eq!(again.image_backing().handle(), handle);
         assert_eq!(again.image_view().unwrap().content_origin, [0, 2]);
         drop(again);
 
-        let packed = assets.request_stage_asset("packed.png".into(), AssetKind::Image);
+        let packed = assets
+            .request_stage_asset("packed.png".into(), AssetKind::Image)
+            .unwrap();
         let packed = load_until_done(&assets, packed).unwrap();
         let (layout, page) = packed.repacked_image().unwrap();
         assert_eq!(layout, &packed_layout());
@@ -333,14 +323,16 @@ mod tests {
         assert!(assets.0.borrow().atlas_pages.0.is_empty());
         drop(packed);
 
-        let cpu = assets.request("c.png", AssetKind::Image);
+        let cpu = assets.request("c.png", AssetKind::Image).unwrap();
         let cpu = load_until_done(&assets, cpu).unwrap();
         assert!(cpu.image_backing().read_pixels().is_some());
         assert_ne!(cpu.image_backing().handle(), handle);
         drop((resident, cpu));
         assert!(weak.is_released());
 
-        let reload = assets.request_stage_asset("packed.png".into(), AssetKind::Image);
+        let reload = assets
+            .request_stage_asset("packed.png".into(), AssetKind::Image)
+            .unwrap();
         let reload = load_until_done(&assets, reload).unwrap();
         let (layout, page) = reload.repacked_image().unwrap();
         assert_eq!(layout, &packed_layout());
@@ -351,9 +343,15 @@ mod tests {
     #[test]
     fn shared_page_survives_one_view_cancel_and_is_loaded_once() {
         let assets = atlas_assets();
-        let a = assets.prefetch("a.png".into(), AssetKind::Image, 0);
-        let b = assets.prefetch("b.png".into(), AssetKind::Image, 0);
-        let c = assets.prefetch("c.png".into(), AssetKind::Image, 0);
+        let a = assets
+            .request_stage_asset("a.png".into(), AssetKind::Image)
+            .unwrap();
+        let b = assets
+            .request_stage_asset("b.png".into(), AssetKind::Image)
+            .unwrap();
+        let c = assets
+            .request_stage_asset("c.png".into(), AssetKind::Image)
+            .unwrap();
         for _ in 0..20 {
             assets.maintain();
             if assets
@@ -379,7 +377,6 @@ mod tests {
                 .waiters,
             3
         );
-        assert!(assets.promote_prefetch(b));
         assets.cancel(a);
         assert_eq!(
             assets

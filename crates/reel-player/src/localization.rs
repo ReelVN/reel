@@ -1,6 +1,7 @@
 //! Catalog IO shares author assets; parsing uses the existing bounded resource worker.
-use crate::assets::{AssetKind, Assets, LoadId, worker::Worker};
-use reel_core::{budget::OwnedBytes, identity::Priority};
+use crate::assets::{AssetKind, Assets, LoadId, MaintenanceOwner};
+use crate::worker::Worker;
+use reel_core::{budget::OwnedBytes, identity::Priority, result::RejectCode};
 use reel_engine::localization::{Catalog, CatalogLoader};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -20,15 +21,17 @@ struct Parsed {
 }
 enum Pending {
     Reading {
-        load: LoadId,
+        load: Option<LoadId>,
         locale: String,
         source: String,
     },
+    Waiting(Parse),
     Parsing,
     Done(Result<Box<Catalog>, String>),
 }
 pub struct AssetCatalogLoader {
     assets: Assets,
+    owner: MaintenanceOwner,
     catalogs: CatalogIndex,
     worker: Worker<Parse, Parsed>,
     pending: BTreeMap<u64, Pending>,
@@ -36,7 +39,16 @@ pub struct AssetCatalogLoader {
     next: u64,
 }
 impl AssetCatalogLoader {
+    /// Create a standalone loader that advances IO and parsing once per batch.
     pub fn new(assets: Assets, catalogs: CatalogIndex) -> Self {
+        Self::with_owner(assets, catalogs, MaintenanceOwner::Loader)
+    }
+
+    pub(crate) fn with_owner(
+        assets: Assets,
+        catalogs: CatalogIndex,
+        owner: MaintenanceOwner,
+    ) -> Self {
         let worker = Worker::new(
             assets.worker_limits(),
             assets.wake_signal(),
@@ -53,6 +65,7 @@ impl AssetCatalogLoader {
         );
         Self {
             assets,
+            owner,
             catalogs,
             worker,
             pending: BTreeMap::new(),
@@ -61,6 +74,14 @@ impl AssetCatalogLoader {
         }
     }
 }
+fn read(assets: &Assets, source: &str) -> Result<Option<LoadId>, String> {
+    match assets.request(source, AssetKind::Bytes) {
+        Ok(id) => Ok(Some(id)),
+        Err(error) if error.code == RejectCode::Busy => Ok(None),
+        Err(error) => Err(error.message),
+    }
+}
+
 impl CatalogLoader for AssetCatalogLoader {
     fn resolve(&self, locale: &str) -> Option<&str> {
         self.catalogs.get(locale).map(String::as_str)
@@ -74,60 +95,83 @@ impl CatalogLoader for AssetCatalogLoader {
         self.pending.insert(
             self.next,
             Pending::Reading {
-                load: self.assets.request(source, AssetKind::Bytes),
+                load: read(&self.assets, source)?,
                 locale: locale.into(),
                 source: source.into(),
             },
         );
         Ok(self.next)
     }
-    fn poll(&mut self, id: u64) -> Option<Result<Catalog, String>> {
-        self.assets.maintain();
-        #[cfg(target_arch = "wasm32")]
-        self.worker.advance(1);
-        self.worker.drain(&mut self.events, 32);
+    fn maintain(&mut self) {
+        if self.owner == MaintenanceOwner::Loader {
+            self.assets.maintain();
+        }
+        self.worker.poll(&mut self.events, 32);
         for event in self.events.drain(..) {
             if let Some(pending) = self.pending.get_mut(&event.id) {
                 *pending = Pending::Done(event.result.map(Box::new));
             }
         }
-        let pending = self.pending.get_mut(&id)?;
-        if let Pending::Reading {
-            load,
-            locale,
-            source,
-        } = pending
-        {
-            match self.assets.poll_bytes(*load) {
-                Ok(Some((_, bytes))) => {
-                    let size = bytes.as_slice().len() as u64;
-                    let request = Parse {
+        for (&id, pending) in &mut self.pending {
+            if let Pending::Reading {
+                load,
+                locale,
+                source,
+            } = pending
+            {
+                let Some(load) = *load else {
+                    match read(&self.assets, source) {
+                        Ok(id) => *load = id,
+                        Err(error) => *pending = Pending::Done(Err(error)),
+                    }
+                    continue;
+                };
+                *pending = match self.assets.take_bytes(load) {
+                    Ok(Some((_, bytes))) => Pending::Waiting(Parse {
                         id,
-                        locale: locale.clone(),
-                        source: source.clone(),
+                        locale: std::mem::take(locale),
+                        source: std::mem::take(source),
                         bytes,
-                    };
-                    *pending = match self.worker.accept(id, request, size, Priority::Normal) {
-                        Ok(()) => Pending::Parsing,
-                        Err(error) => Pending::Done(Err(error.reason.message)),
+                    }),
+                    Err(error) => Pending::Done(Err(error)),
+                    Ok(None) => continue,
+                };
+            }
+            if matches!(pending, Pending::Waiting(_)) {
+                let Pending::Waiting(request) = std::mem::replace(pending, Pending::Parsing) else {
+                    unreachable!()
+                };
+                let size = request.bytes.as_slice().len() as u64;
+                if let Err(error) = self.worker.accept(id, request, size, Priority::Normal) {
+                    // Busy is retried when a parser slot drains. A failed worker
+                    // startup has no running producer to wake us for another try.
+                    *pending = if error.reason.code == RejectCode::Busy {
+                        Pending::Waiting(error.request)
+                    } else {
+                        Pending::Done(Err(error.reason.message))
                     };
                 }
-                Err(error) => *pending = Pending::Done(Err(error)),
-                Ok(None) => {}
             }
         }
-        if matches!(pending, Pending::Done(_)) {
-            let Pending::Done(result) = self.pending.remove(&id).unwrap() else {
-                unreachable!()
-            };
-            Some(result.map(|catalog| *catalog))
-        } else {
-            None
+    }
+    fn poll(&mut self, id: u64) -> Option<Result<Catalog, String>> {
+        use std::collections::btree_map::Entry;
+        let Entry::Occupied(entry) = self.pending.entry(id) else {
+            return None;
+        };
+        if !matches!(entry.get(), Pending::Done(_)) {
+            return None;
         }
+        let Pending::Done(result) = entry.remove() else {
+            unreachable!()
+        };
+        Some(result.map(|catalog| *catalog))
     }
     fn cancel(&mut self, id: u64) {
         match self.pending.remove(&id) {
-            Some(Pending::Reading { load, .. }) => self.assets.cancel(load),
+            Some(Pending::Reading {
+                load: Some(load), ..
+            }) => self.assets.cancel(load),
             Some(Pending::Parsing) => self.worker.cancel(id),
             _ => {}
         }
@@ -136,7 +180,10 @@ impl CatalogLoader for AssetCatalogLoader {
 impl Drop for AssetCatalogLoader {
     fn drop(&mut self) {
         for pending in self.pending.values() {
-            if let Pending::Reading { load, .. } = pending {
+            if let Pending::Reading {
+                load: Some(load), ..
+            } = pending
+            {
                 self.assets.cancel(*load);
             }
         }
@@ -200,12 +247,9 @@ mod tests {
         writer.finish().unwrap();
         story.catalogs = Default::default();
         let assets = Assets::packaged(
-            AssetOptions {
-                root: temporary.path().to_owned(),
-                ..Default::default()
-            },
+            AssetOptions::default(),
             [archive],
-            None,
+            crate::assets::ArchiveOverlay::None,
         )
         .unwrap();
         let driver = AsideSessionUi::from_compiled(
@@ -213,10 +257,11 @@ mod tests {
             story,
             "en",
             VmLimits::default(),
+            assets,
+            catalogs.clone(),
         )
-        .unwrap()
-        .with_asset_context(assets, catalogs.clone());
-        let mut runtime = StoryRuntime::new(driver);
+        .unwrap();
+        let mut runtime = StoryRuntime::new(driver, None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while runtime.driver().state() != StoryState::Finished || runtime.needs_tick() {
             assert!(
@@ -244,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn source_catalogs_survive_asset_replacement_and_new_story_sessions() {
+    fn fresh_session_reuses_source_catalogs_and_compiled_effects() {
         let script = r#"
             fn greeting(){tr("原文",{en:"Source English",fr:"Français"})}
             fn main(){
@@ -259,18 +304,22 @@ mod tests {
                 if greeting()!="原文" {throw "original fallback";}
             }
         "#;
-        let driver = AsideSessionUi::from_source(
+        let story =
+            reel_engine::aside::source::compile_story(script, "source_languages", 1, "main")
+                .unwrap();
+        let initializer = story.initializer;
+        let catalogs = story.catalogs.clone();
+        let effects = story.effects.clone();
+        let driver = AsideSessionUi::from_compiled(
             Session::new(SessionId(74), Epoch(1)).unwrap(),
-            script,
-            "source_languages",
-            1,
-            "main",
+            story,
             "zh-CN",
             VmLimits::default(),
+            crate::assets::tests::cwd_assets(Default::default()),
+            Default::default(),
         )
-        .unwrap()
-        .with_asset_options(AssetOptions::default());
-        let mut runtime = StoryRuntime::new(driver);
+        .unwrap();
+        let mut runtime = StoryRuntime::new(driver, None);
         for step in 0..10_000 {
             assert!(step < 9_999, "source catalog runtime stalled");
             runtime.tick(SliceBudget::default(), || 0).unwrap();
@@ -287,6 +336,12 @@ mod tests {
             }
         }
         assert_eq!(runtime.driver().ui().session().identity().epoch, Epoch(2));
+        let next = runtime.driver();
+        let products = next
+            .adapter()
+            .story_for_entry(initializer, next.entry_function());
+        assert!(Arc::ptr_eq(&catalogs, &products.catalogs));
+        assert!(Arc::ptr_eq(&effects, &products.effects));
     }
 
     #[test]
@@ -315,7 +370,7 @@ mod tests {
             VmLimits::default(),
         )
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver);
+        let mut runtime = StoryRuntime::new(driver, None);
         for _ in 0..1000 {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             if !runtime.needs_tick() {
@@ -396,13 +451,15 @@ mod tests {
             story,
             "zh-CN",
             VmLimits::default(),
+            crate::assets::Assets::directory(
+                AssetOptions::default(),
+                reel_package::resource_target::ResourceTarget::default()
+                    .directory(temporary.path().to_owned()),
+            ),
+            Default::default(),
         )
-        .unwrap()
-        .with_asset_options(AssetOptions {
-            root: temporary.path().to_owned(),
-            ..Default::default()
-        });
-        let mut runtime = StoryRuntime::new(driver);
+        .unwrap();
+        let mut runtime = StoryRuntime::new(driver, None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut waited = false;
         while runtime.driver().state() != StoryState::Finished || runtime.needs_tick() {

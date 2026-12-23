@@ -13,28 +13,10 @@ const PACKET_BYTES: usize = 128 << 10;
 const INFLATE_SLACK: usize = 40 << 10;
 const QUEUE_PACKETS: usize = 2;
 const BUFFERS: usize = QUEUE_PACKETS + 3;
-static HELPER_BUSY: AtomicBool = AtomicBool::new(false);
 
 struct Packet {
     bytes: Vec<u8>,
     rows: Range<usize>,
-}
-
-struct HelperPermit;
-
-impl HelperPermit {
-    fn acquire() -> Option<Self> {
-        HELPER_BUSY
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for HelperPermit {
-    fn drop(&mut self) {
-        HELPER_BUSY.store(false, Ordering::Release);
-    }
 }
 
 pub(super) fn workspace(width: u32) -> u64 {
@@ -68,7 +50,6 @@ pub(super) fn decode(
     {
         return None;
     }
-    let _permit = HelperPermit::acquire()?;
     let packet = (PACKET_BYTES / stride).max(1) * stride;
     std::thread::scope(|scope| {
         let (send, recv) = sync_channel(QUEUE_PACKETS);

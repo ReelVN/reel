@@ -1,11 +1,15 @@
 //! Runtime ASB loading and relocatable resource resolution, shared by platform hosts.
 //! Author project discovery and source compilation belong to the CLI.
-use crate::assets::file::File;
+use crate::{
+    assets::{ArchiveOverlay, AssetOptions, Assets, file::File},
+    player::PlayerOptions,
+};
 use aside_vm::bytecode::{self as bc, TextPool};
-use reel_engine::aside::source::CompiledStory;
+use reel_engine::aside::source::{CompiledStory, EffectProducts, EncodedEffectBinding};
 use reel_package::{
     archive::{ArchiveIndex, ArchiveKind, EntryStorage, ReadScratch},
     distribution::{Distribution, LooseResources, TEXT_POOL_ENTRY},
+    resource_target::{ResourceDirectory, ResourceTarget},
 };
 use std::{
     collections::BTreeMap,
@@ -26,41 +30,26 @@ pub fn decode_story(bytes: &[u8]) -> Result<CompiledStory, reel_package::Error> 
 /// the story admitted by [`crate::aside_session::AsideSessionUi::from_compiled`].
 /// Runtime native admission remains the driver's responsibility.
 pub fn story_from_package(
-    mut package: reel_package::CodePackage,
+    package: reel_package::CodePackage,
 ) -> Result<CompiledStory, reel_package::Error> {
-    let visual_plan = package.take_visual_plan();
     let (program, metadata, products, resume) = package.into_parts();
-    let visual_plan = if visual_plan.is_empty() {
-        None
-    } else {
-        let plan = reel_engine::aside::visual_plan::VisualPlan::decode(visual_plan, &program)
-            .ok_or_else(|| reel_package::Error {
-                kind: reel_package::ErrorKind::Metadata,
-                detail: "invalid visual preparation plan".into(),
-            })?;
-        Some(std::sync::Arc::new(plan))
-    };
     let bindings = products
         .bindings
         .into_iter()
-        .map(|binding| {
-            (
-                bc::ModuleId(binding.module),
-                bc::FunctionId(binding.function),
-                products.definitions[binding.definition as usize].id,
-                match binding.kind {
-                    reel_package::EffectBindingKind::Function => None,
-                    reel_package::EffectBindingKind::MaskTemplate { key } => Some(key),
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    let effects = reel_engine::aside::source::EffectProducts::decode(
+        .map(|binding| EncodedEffectBinding {
+            function: bc::FunctionId(binding.function),
+            definition_index: binding.definition,
+            mask_key: match binding.kind {
+                reel_package::EffectBindingKind::Function => None,
+                reel_package::EffectBindingKind::MaskTemplate { key } => Some(key),
+            },
+        });
+    let effects = EffectProducts::decode(
         &program,
         products
             .definitions
             .into_iter()
-            .map(|definition| (definition.id, definition.bytes)),
+            .map(|definition| definition.bytes),
         bindings,
         Default::default(),
     )
@@ -79,7 +68,6 @@ pub fn story_from_package(
         entry: bc::FunctionId(entry.function_id),
         catalogs: Default::default(),
         effects: std::sync::Arc::new(effects),
-        visual_plan,
     })
 }
 
@@ -103,6 +91,104 @@ pub struct LoadedDistribution {
     pub loose: Option<PathBuf>,
     /// Canonical language tags mapped to logical text-archive entries.
     pub catalogs: BTreeMap<String, String>,
+}
+
+/// A compiled story and the file selection consumed by its native launch.
+pub struct FileStory {
+    /// Verified program, game entry and prepared effect definitions.
+    pub story: CompiledStory,
+    /// File resolution and asset budgets for this mount.
+    pub files: FileAssets,
+    /// Runtime and host settings retained independently of the file selection.
+    pub options: PlayerOptions,
+}
+
+/// Inputs for one file-backed asset service.
+#[derive(Debug)]
+pub struct FileAssets {
+    /// Resource budgets independent of file selection.
+    pub options: AssetOptions,
+    /// The complete lookup policy transferred to the service.
+    pub source: FileSource,
+}
+
+/// The resource search order for a single launch.
+#[derive(Debug)]
+pub enum FileSource {
+    /// Prepared files first, then the target-specific directory and its base.
+    Directory {
+        /// Source directory with its selected target variant.
+        directory: ResourceDirectory,
+        /// Logical paths supplied by the authoring tools. May be empty.
+        prepared: BTreeMap<String, PathBuf>,
+    },
+    /// An optional directory or file selection first, then the packaged entries.
+    Archives {
+        /// ASB directory used to identify default saves, independent of overrides.
+        root: PathBuf,
+        /// Text archive followed by resource volumes. Later archives take precedence.
+        paths: Vec<PathBuf>,
+        /// How development resources take precedence over archive entries.
+        overlay: ArchiveOverlay,
+    },
+}
+
+impl FileAssets {
+    /// Directory that identifies this game's saves when the host has no override.
+    pub fn save_identity(&self) -> &Path {
+        match &self.source {
+            FileSource::Directory { directory, .. } => directory.root(),
+            FileSource::Archives { root, .. } => root,
+        }
+    }
+
+    /// Transfer this selection into a shared asset service for one launch.
+    pub fn open(self) -> Result<Assets, reel_core::io::IoError> {
+        match self.source {
+            FileSource::Directory {
+                directory,
+                prepared,
+            } => Ok(Assets::directory_with_prepared(
+                self.options,
+                directory,
+                prepared,
+            )),
+            FileSource::Archives { paths, overlay, .. } => {
+                Assets::packaged(self.options, paths, overlay)
+            }
+        }
+    }
+}
+
+impl LoadedDistribution {
+    /// Prepare a file-backed launch. A supplied selection replaces loose lookup,
+    /// including when the selection is empty. Archives remain available in both modes.
+    pub fn into_file_story(
+        self,
+        target: ResourceTarget,
+        prepared: Option<BTreeMap<String, PathBuf>>,
+    ) -> Result<FileStory, reel_package::Error> {
+        let overlay = match (prepared, self.loose) {
+            (Some(files), _) => ArchiveOverlay::Prepared(files),
+            (None, Some(root)) => ArchiveOverlay::Loose(target.directory(root)),
+            (None, None) => ArchiveOverlay::None,
+        };
+        Ok(FileStory {
+            story: story_from_package(self.package)?,
+            files: FileAssets {
+                options: AssetOptions::default(),
+                source: FileSource::Archives {
+                    root: self.root,
+                    paths: self.packages,
+                    overlay,
+                },
+            },
+            options: PlayerOptions {
+                catalogs: self.catalogs.into(),
+                ..Default::default()
+            },
+        })
+    }
 }
 
 /// Resource locations resolved once for either an ASB launch or editable export.

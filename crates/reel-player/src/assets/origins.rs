@@ -1,8 +1,8 @@
-//! Weak provenance and a budgeted lookup accelerator for immutable resources.
-use super::{AssetKind, Load, RetainedAssetKind};
+//! Active resource identities, recent CPU images and reclaimable lookup storage.
+use super::{AssetKind, ImageUse, Load, RetainedAssetKind};
 use hashbrown::HashTable;
 use reel_core::budget::{BudgetPool, BudgetTicket};
-use reel_ui::resources::{ResourceHandle, ResourceLease, ResourceWeak};
+use reel_ui::resources::{PreparedResource, ResourceHandle, ResourceLease, ResourceWeak};
 use std::{
     collections::{BTreeMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -19,7 +19,7 @@ struct Index {
 }
 // The CPU cache keeps only decoded images. Uploaded sources stay addressable
 // through their device cache entries and the ordinary weak origin index.
-pub(super) struct RecentImages {
+struct RecentImages {
     entries: lru::LruCache<String, RecentImage>,
     decoded_bytes: u64,
 }
@@ -39,7 +39,7 @@ impl Default for RecentImages {
 }
 
 impl RecentImages {
-    pub(super) fn insert(&mut self, source: String, lease: ResourceLease, decoded_limit: u64) {
+    fn insert(&mut self, source: String, lease: ResourceLease, decoded_limit: u64) {
         if lease.is_retired() {
             return;
         }
@@ -60,17 +60,13 @@ impl RecentImages {
         self.decoded_bytes += bytes;
     }
 
-    pub(super) fn take(&mut self, source: &str) -> Option<ResourceLease> {
+    fn take(&mut self, source: &str) -> Option<ResourceLease> {
         let image = self.entries.pop(source)?;
         self.decoded_bytes -= image.bytes;
         (!image.lease.is_retired() && image.lease.pixels_resident()).then_some(image.lease)
     }
 
-    pub(super) fn decoded_bytes(&self) -> u64 {
-        self.decoded_bytes
-    }
-
-    pub(super) fn make_room(&mut self, output: &BudgetPool, bytes: u64) {
+    fn make_room(&mut self, output: &BudgetPool, bytes: u64) {
         while self.decoded_bytes != 0 && bytes > output.available_bytes() {
             self.evict_decoded();
         }
@@ -83,6 +79,7 @@ impl RecentImages {
 }
 
 pub(super) struct Origins {
+    recent: RecentImages,
     items: BTreeMap<ResourceHandle, (ResourceWeak, RetainedAssetKind)>,
     index: Option<Index>,
     metadata: BudgetPool,
@@ -130,6 +127,7 @@ impl Index {
 impl Origins {
     pub(super) fn new(metadata: BudgetPool) -> Self {
         Self {
+            recent: RecentImages::default(),
             items: BTreeMap::new(),
             index: Some(Index {
                 entries: HashTable::new(),
@@ -140,9 +138,73 @@ impl Origins {
         }
     }
     pub(super) fn clear(&mut self) {
+        self.recent = RecentImages::default();
         self.items.clear();
         self.index = None;
     }
+    pub(super) fn remember_stage_image(
+        &mut self,
+        source: String,
+        lease: ResourceLease,
+        limit: u64,
+    ) {
+        if self.kind(lease.handle()) == Some(RetainedAssetKind::Image) {
+            self.recent.insert(source, lease, limit);
+        }
+    }
+
+    pub(super) fn take_recent_image(&mut self, source: &str) -> Option<ResourceLease> {
+        self.recent
+            .take(source)
+            .or_else(|| self.stage_image(source))
+    }
+
+    pub(super) fn make_output_room(&mut self, output: &BudgetPool, bytes: u64) {
+        self.recent.make_room(output, bytes);
+        // Some mounts share physical memory between descriptors and pixels.
+        // Reclaim the cache's dead weak references before refusing a visible image.
+        if bytes > output.available_bytes() && output.snapshot().group.is_some() {
+            self.prune_released();
+            if bytes > output.available_bytes() {
+                self.index = None;
+            }
+        }
+    }
+
+    pub(super) fn make_metadata_room(&mut self, bytes: u64) {
+        if bytes <= self.metadata.available_bytes() {
+            return;
+        }
+        self.prune_released();
+        if bytes > self.metadata.available_bytes() {
+            self.index = None;
+        }
+        if bytes > self.metadata.available_bytes() {
+            self.release_idle();
+        }
+    }
+
+    pub(super) fn release_idle(&mut self) {
+        self.recent = RecentImages::default();
+        self.prune_released();
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        load: &Load,
+        resource: PreparedResource,
+    ) -> Result<ResourceLease, String> {
+        let version = load.version();
+        self.make_metadata_room(resource.additional_descriptor_bytes(&version));
+        let lease = resource
+            .publish(version)
+            .map_err(|e| format!("asset resource: {e:?}"))?;
+        if load.reloadable {
+            self.remember(load.kind, &lease);
+        }
+        Ok(lease)
+    }
+
     pub(super) fn kind(&self, handle: ResourceHandle) -> Option<RetainedAssetKind> {
         self.items.get(&handle).map(|(_, kind)| *kind)
     }
@@ -155,7 +217,7 @@ impl Origins {
         self.by_source(&load.source.key.0, kind, |lease| {
             lease.version().version == version
                 && (kind != RetainedAssetKind::Image
-                    || load.reuse_uploaded_image
+                    || load.image_use == ImageUse::Stage
                     || lease.pixels_resident())
         })
     }
@@ -193,7 +255,7 @@ impl Origins {
             self.items.values().find_map(candidate)
         }
     }
-    pub(super) fn remember(&mut self, asset_kind: AssetKind, lease: &ResourceLease) {
+    fn remember(&mut self, asset_kind: AssetKind, lease: &ResourceLease) {
         let kind = kind(asset_kind).expect("bytes do not have resource leases");
         if kind == RetainedAssetKind::Image {
             lease.permit_pixel_reload(Some(&self.metadata));
@@ -238,15 +300,15 @@ impl Origins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::ResourceRegistry;
     use reel_core::budget::OwnedBytes;
     use reel_core::{
         budget::{BudgetCategory, QueueLimits},
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
+    use reel_ui::resources::ResourceRegistry;
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
-        resources::ColorEncoding,
+        resources::{ColorEncoding, OwnedResource},
     };
 
     fn pool(bytes: u64) -> BudgetPool {
@@ -261,6 +323,58 @@ mod tests {
     fn load(version: ResourceVersion) -> Load {
         Load::new(version.into(), AssetKind::Image)
     }
+
+    #[test]
+    fn one_image_budget_survives_upload_and_reclaims_expired_descriptors() {
+        let metadata = pool(8192);
+        let pixels = pool(4);
+        let load = load(ResourceVersion {
+            key: AssetKey("one.png".into()),
+            version: ContentVersion([1; 32]),
+        });
+        let image = || {
+            OwnedResource::image(
+                &metadata,
+                OwnedBytes::new(vec![255; 4], pixels.reserve(4).unwrap()).unwrap(),
+                [1, 1],
+                ImageFormat::Rgba8,
+                ImageAlphaType::Alpha,
+                ColorEncoding::Srgb,
+            )
+            .unwrap()
+        };
+        let mut origins = Origins::new(metadata.clone());
+        let first = image();
+        let descriptor = first.additional_descriptor_bytes(&load.version());
+        let held = metadata
+            .reserve(metadata.available_bytes() - descriptor)
+            .unwrap();
+        let lease = origins.publish(&load, first.prepare()).unwrap();
+        assert_eq!(metadata.available_bytes(), 0);
+        assert!(lease.discard_uploaded_pixels());
+        assert_eq!(pixels.usage().bytes, 0);
+        let cached = lease.retain_uploaded_image().unwrap();
+        let weak = lease.downgrade();
+        drop(lease);
+        assert!(cached.is_only_owner());
+        drop(cached);
+        assert!(weak.is_released());
+
+        // An external weak reference still owns the previous allocation.
+        assert!(origins.publish(&load, image().prepare()).is_err());
+        assert_eq!(pixels.usage().bytes, 0);
+        assert_eq!(metadata.usage().bytes, held.bytes() + descriptor);
+        drop(weak);
+        for _ in 0..2 {
+            let next = origins.publish(&load, image().prepare()).unwrap();
+            assert_eq!(metadata.available_bytes(), 0);
+            drop(next);
+        }
+        origins.release_idle();
+        drop(held);
+        assert_eq!(metadata.usage().bytes, 0);
+    }
+
     fn fixture(
         count: usize,
         metadata: BudgetPool,

@@ -1,6 +1,6 @@
 //! Decoder workers submit and drain readers on the shared bounded IO lane.
 use reel_core::{
-    budget::{BudgetPool, BudgetTicket, OwnedBytes},
+    budget::{BudgetPool, BudgetTicket, COMPLETION_BYTES, OwnedBytes},
     identity::{AssetKey, AssetSource, Priority, Scope},
     io::{AssetIo, DescribeRequest, IoEvent, IoPayload, ReadDeadline, ReadRequest},
     result::{RejectCode, RejectReason, Terminal},
@@ -91,6 +91,27 @@ impl Shared {
         });
         self.wake_next();
     }
+    fn cancel(&self) {
+        let completion = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            state.closed = true;
+            state.completion.take()
+        };
+        self.deadline.pause(true);
+        drop(completion);
+        let reader = self.reader.lock().unwrap().take();
+        drop(reader);
+        self.admission
+            .lock()
+            .unwrap()
+            .readers
+            .retain(|reader| !std::ptr::eq(reader.as_ptr(), self) && reader.strong_count() != 0);
+        self.leave_admission();
+        self.wake.wake();
+    }
 }
 /// Cancelling wakes the decoder and cancels its client without a host pump.
 #[derive(Clone)]
@@ -111,21 +132,9 @@ impl StreamControl {
                 version,
             })
     }
+    /// Interrupt a pending read and release the endpoint once across all owners.
     pub fn cancel(&self) {
-        self.0.deadline.pause(true);
-        let completion = {
-            let mut state = self.0.state.lock().unwrap();
-            state.closed = true;
-            state.completion.take()
-        };
-        drop(completion);
-        let reader = self.0.reader.lock().unwrap().take();
-        drop(reader);
-        self.0.admission.lock().unwrap().readers.retain(|reader| {
-            !std::ptr::eq(reader.as_ptr(), Arc::as_ptr(&self.0)) && reader.strong_count() != 0
-        });
-        self.0.leave_admission();
-        self.0.wake.wake();
+        self.0.cancel();
     }
 }
 pub struct AssetStream {
@@ -349,7 +358,7 @@ impl Seek for AssetStream {
 }
 impl Drop for AssetStream {
     fn drop(&mut self) {
-        StreamControl(self.shared.clone()).cancel();
+        self.shared.cancel();
     }
 }
 fn closed() -> io::Error {
@@ -416,7 +425,9 @@ impl Streams {
         let ready = Wake::new().map_err(|error| error.to_string())?;
         // Reserve the reader's one completion before it can wait. The same
         // ticket follows each request/terminal and is recycled after draining.
-        let completion = completion.reserve(512).map_err(|reason| reason.message)?;
+        let completion = completion
+            .reserve(COMPLETION_BYTES)
+            .map_err(|reason| reason.message)?;
         let deadline = ReadDeadline::charged(&metadata).map_err(|reason| reason.message)?;
         let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
             let target = weak.clone();
@@ -472,7 +483,7 @@ impl Streams {
     pub(super) fn close(&mut self) {
         let readers = std::mem::take(&mut self.0.lock().unwrap().readers);
         for shared in readers.into_iter().filter_map(|reader| reader.upgrade()) {
-            StreamControl(shared).cancel();
+            shared.cancel();
         }
     }
 }
