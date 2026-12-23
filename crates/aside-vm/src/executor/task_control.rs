@@ -463,7 +463,7 @@ impl Vm {
         if !meter.take(0, self.release_cost(count), 0) {
             return Ok(false);
         }
-        self.release_frame(frame)?;
+        self.release_frame(&frame)?;
         self.active.frames.data.pop();
         Ok(true)
     }

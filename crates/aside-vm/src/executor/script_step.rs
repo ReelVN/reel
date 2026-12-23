@@ -39,7 +39,7 @@ impl Vm {
         self.step_costs.finish_part(span, None);
         result
     }
-    fn script_continuation_inner(
+    fn script_operation_step(
         &mut self,
         s: &mut ScriptFrame,
         m: &mut Meter,
@@ -166,7 +166,12 @@ impl Vm {
                     }
                 }
             }
-            ScriptPhase::Body => unreachable!("Body dispatches before continuation work"),
+            ScriptPhase::Body
+            | ScriptPhase::Exit { .. }
+            | ScriptPhase::ExitApply { .. }
+            | ScriptPhase::Release { .. } => {
+                unreachable!("Body and frame exit dispatch before operation continuations")
+            }
             ScriptPhase::Constant(mut work) | ScriptPhase::DefaultConstant { mut work, .. } => {
                 let parameter = match s.phase {
                     ScriptPhase::DefaultConstant { parameter, .. } => Some(parameter),
@@ -311,6 +316,20 @@ impl Vm {
                     return Ok(false);
                 }
             }
+        }
+        self.publish_script_frame(top, s);
+        Ok(true)
+    }
+
+    // The exit phases occur on every return. Dispatch them before entering
+    // the larger operation helpers, retaining one admission per phase.
+    fn script_continuation_inner(
+        &mut self,
+        s: &mut ScriptFrame,
+        m: &mut Meter,
+    ) -> Result<bool, VmError> {
+        let top = self.active.frames.data.len() - 1;
+        match s.phase {
             ScriptPhase::Exit {
                 origin,
                 reason,
@@ -401,7 +420,7 @@ impl Vm {
                     _ => None,
                 };
                 let committed = if s.generator {
-                    self.generator_release(*s, value, cause, error)?
+                    self.generator_release(s, value, cause, error)?
                 } else {
                     self.commit(s.ret, value, cause, error)?
                 };
@@ -409,12 +428,20 @@ impl Vm {
                     self.publish_script_frame(top, s);
                     return Ok(true);
                 }
-                self.release_frame(Frame::Script(*s))?;
+                self.release_script_frame(s)?;
                 self.active.frames.data.remove(top);
                 return Ok(true);
             }
+            _ => return self.script_operation_step(s, m),
         }
-        self.publish_script_frame(top, s);
+        // Exit selection and application can change only the phase and the
+        // handler PC. Root changes have already gone through the slot barrier.
+        let Frame::Script(stored) = &mut self.active.frames.data[top] else {
+            unreachable!("exit retains its script frame")
+        };
+        debug_assert!(stored.id == s.id);
+        stored.pc = s.pc;
+        stored.phase = s.phase;
         Ok(true)
     }
     pub(super) fn instruction_cost(

@@ -93,7 +93,7 @@ impl Vm {
         let result = initialize(self);
         if result.is_err() {
             let frame = self.active.frames.data.pop().expect("newly pushed frame");
-            self.release_frame(frame)?;
+            self.release_frame(&frame)?;
         }
         result
     }

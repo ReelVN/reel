@@ -103,7 +103,7 @@ impl GeneratorValidation {
                         && frame.code.function == self.function
                         && vm
                             .slots
-                            .read_vm(at(frame.env, vm.generator_slot(*frame)))
+                            .read_vm(at(frame.env, vm.generator_slot(frame)))
                             .is_ok_and(|value| value.same_bits(self.generator))
                     {
                         if self.owner.replace(*frame).is_some() {
@@ -295,7 +295,7 @@ pub(super) fn validate_generator_frame(
         return Err(invalid());
     }
     if frame.generator {
-        let generator = vm.generator_value(frame).map_err(|_| invalid())?;
+        let generator = vm.generator_value(&frame).map_err(|_| invalid())?;
         if !matches!(
             vm.generator_integer(generator, STATE)
                 .map_err(|_| invalid())?,
@@ -331,7 +331,7 @@ pub(super) fn validate_generator_frame(
                 return Err(invalid());
             }
             if !vm.is_text(
-                vm.generator_value(frame).map_err(|_| invalid())?,
+                vm.generator_value(&frame).map_err(|_| invalid())?,
                 ObjectKind::Generator,
             ) {
                 return Err(invalid());
@@ -365,7 +365,7 @@ pub(super) fn validate_generator_frame(
                     return Err(invalid());
                 }
             } else if part < 5 {
-                let generator = vm.generator_value(frame).map_err(|_| invalid())?;
+                let generator = vm.generator_value(&frame).map_err(|_| invalid())?;
                 let array = vm.heap.get_field(
                     generator,
                     if part == 2 {
@@ -387,14 +387,14 @@ pub(super) fn validate_generator_frame(
 }
 
 impl Vm {
-    fn generator_slot(&self, s: ScriptFrame) -> u32 {
+    fn generator_slot(&self, s: &ScriptFrame) -> u32 {
         4 + self.program.package().functions[s.code.function.index()]
             .regions
             .len() as u32
             * 2
     }
 
-    fn generator_value(&self, s: ScriptFrame) -> Result<Value, VmError> {
+    fn generator_value(&self, s: &ScriptFrame) -> Result<Value, VmError> {
         self.value(s.env, self.generator_slot(s))
     }
 
@@ -539,7 +539,7 @@ impl Vm {
         }
         match self.heap.alloc_record(ObjectKind::Generator, &fields) {
             Ok(generator) => {
-                self.put(s.env, self.generator_slot(*s), generator)?;
+                self.put(s.env, self.generator_slot(s), generator)?;
                 s.phase = ScriptPhase::GeneratorCapture {
                     part: 0,
                     index: 0,
@@ -559,7 +559,7 @@ impl Vm {
         created: bool,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let generator = self.generator_value(*s)?;
+        let generator = self.generator_value(s)?;
         if part < 2 {
             let range = [s.regs, s.env][part as usize];
             let len = self.heap.range_descriptor(range)?.len;
@@ -725,7 +725,7 @@ impl Vm {
         self.heap.set_field(generator, RESULT, Value::NULL)?;
         let mut detached = *s;
         detached.generator = false;
-        self.release_frame(Frame::Script(detached))?;
+        self.release_script_frame(&detached)?;
         self.active.frames.data.pop();
         Ok(true)
     }
@@ -892,7 +892,7 @@ impl Vm {
                 generator: true,
             };
             frame.context = inherit(frame.context, Context::NoWait);
-            vm.put(frame.env, vm.generator_slot(frame), generator)?;
+            vm.put(frame.env, vm.generator_slot(&frame), generator)?;
             vm.heap.set_field(
                 generator,
                 STATE,
@@ -919,7 +919,7 @@ impl Vm {
         closing: bool,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let generator = self.generator_value(*s)?;
+        let generator = self.generator_value(s)?;
         if part < 2 {
             if !meter.take(0, 4, 0) {
                 return Ok(false);
@@ -935,7 +935,7 @@ impl Vm {
                     .ok_or(VmError::Contract("generator bitmap"))?
                 {
                     self.put(range, index, self.heap.get_field(array, index * 2 + 1)?)?;
-                } else if !(part == 1 && index == self.generator_slot(*s)) {
+                } else if !(part == 1 && index == self.generator_slot(s)) {
                     self.clear(range, index)?;
                 }
                 s.phase = ScriptPhase::GeneratorRestore {
@@ -1051,7 +1051,7 @@ impl Vm {
 
     pub(super) fn generator_release(
         &mut self,
-        s: ScriptFrame,
+        s: &ScriptFrame,
         value: Value,
         cause: Option<Value>,
         error: Option<FaultSeed>,
@@ -1066,7 +1066,7 @@ impl Vm {
         self.generator_deliver(s.ret, true, value, cause, error)
     }
 
-    pub(super) fn generator_abandon(&mut self, s: ScriptFrame) -> Result<(), VmError> {
+    pub(super) fn generator_abandon(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
         let generator = self.generator_value(s)?;
         if matches!(self.generator_integer(generator, STATE)?, RUNNING | CLOSING) {
             self.generator_terminal(generator, CLOSED)?;
@@ -1083,7 +1083,7 @@ impl Vm {
         if !s.generator || self.active.unwinds.data.iter().any(|u| u.frame == s.id) {
             return Err(FaultKind::InvalidState);
         }
-        let generator = self.generator_value(*s).map_err(vm_fault)?;
+        let generator = self.generator_value(s).map_err(vm_fault)?;
         let value = self.read(s.regs, item)?;
         self.heap
             .set_field(generator, RESULT, value)

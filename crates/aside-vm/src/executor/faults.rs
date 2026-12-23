@@ -616,7 +616,7 @@ impl Vm {
     }
     pub(super) fn release_exited_catch(
         &mut self,
-        s: ScriptFrame,
+        s: &ScriptFrame,
         target: Option<Pc>,
     ) -> Result<bool, VmError> {
         if let Some(index) = self.active.caught.data.iter().position(|c| {

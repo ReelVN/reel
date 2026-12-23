@@ -15,45 +15,56 @@ impl Vm {
             _ => 2,
         }
     }
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
-    pub(super) fn release_frame(&mut self, f: Frame) -> Result<(), VmError> {
-        part_cost!(self.step_costs, RootRelease, self.release_frame_inner(f))
+    // Rollback and cancellation can retire either kind. Normal completion
+    // already has the concrete frame and need not construct another Frame.
+    pub(super) fn release_frame(&mut self, frame: &Frame) -> Result<(), VmError> {
+        match frame {
+            Frame::Script(script) => self.release_script_frame(script),
+            Frame::Native(native) => self.release_native_frame(native),
+        }
     }
-    fn release_frame_inner(&mut self, f: Frame) -> Result<(), VmError> {
-        match f {
-            Frame::Script(s) => {
-                if s.generator {
-                    self.generator_abandon(s)?;
-                }
-                if s.derived_bridge.is_some() {
-                    self.heap.end_derived(self.value(s.env, 4)?)?;
-                }
-                if s.derived_bridge.is_none() || matches!(s.phase, ScriptPhase::Class(_)) {
-                    self.abort_class(&s)?;
-                }
-                for r in [s.regs, s.env, s.args, s.bound] {
-                    self.slots.release(&mut self.heap, r)?;
-                }
-            }
-            Frame::Native(n) => {
-                if let Some(output) = n.derived_output {
-                    self.heap.end_derived(output)?;
-                }
-                if self
-                    .active
-                    .model_copy
-                    .as_ref()
-                    .is_some_and(|copy| copy.frame == n.id)
-                {
-                    self.active.model_copy = None;
-                }
-                if let Some(r) = n.bindings {
-                    self.slots.release(&mut self.heap, r)?;
-                }
-                for r in [n.args, n.bound, n.roots] {
-                    self.slots.release(&mut self.heap, r)?;
-                }
-            }
+
+    pub(super) fn release_script_frame(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
+        part_cost!(self.step_costs, RootRelease, self.release_script_roots(s))
+    }
+
+    fn release_script_roots(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
+        if s.generator {
+            self.generator_abandon(s)?;
+        }
+        if s.derived_bridge.is_some() {
+            self.heap.end_derived(self.value(s.env, 4)?)?;
+        }
+        if s.derived_bridge.is_none() || matches!(s.phase, ScriptPhase::Class(_)) {
+            self.abort_class(s)?;
+        }
+        for range in [s.regs, s.env, s.args, s.bound] {
+            self.slots.release(&mut self.heap, range)?;
+        }
+        Ok(())
+    }
+
+    fn release_native_frame(&mut self, n: &NativeFrame) -> Result<(), VmError> {
+        part_cost!(self.step_costs, RootRelease, self.release_native_roots(n))
+    }
+
+    fn release_native_roots(&mut self, n: &NativeFrame) -> Result<(), VmError> {
+        if let Some(output) = n.derived_output {
+            self.heap.end_derived(output)?;
+        }
+        if self
+            .active
+            .model_copy
+            .as_ref()
+            .is_some_and(|copy| copy.frame == n.id)
+        {
+            self.active.model_copy = None;
+        }
+        if let Some(range) = n.bindings {
+            self.slots.release(&mut self.heap, range)?;
+        }
+        for range in [n.args, n.bound, n.roots] {
+            self.slots.release(&mut self.heap, range)?;
         }
         Ok(())
     }
@@ -413,7 +424,7 @@ impl Vm {
             ExitReason::Leave(target) => Some(target),
             _ => None,
         });
-        if self.release_exited_catch(*s, target)? {
+        if self.release_exited_catch(s, target)? {
             return Ok(true);
         }
         if let Some(handler) = handler {
@@ -557,10 +568,11 @@ impl Vm {
             | ReturnTo::BuiltinCallback { frame, call }
             | ReturnTo::ReactiveRead { frame, call } => {
                 let i = self.index(frame)?;
-                let Frame::Script(mut parent) = self.active.frames.data[i] else {
+                let Frame::Script(parent) = &self.active.frames.data[i] else {
                     return Err(VmError::Contract("return target"));
                 };
                 if let Some(info) = error {
+                    let mut parent = *parent;
                     self.abort_class(&parent)?;
                     if matches!(ret, ReturnTo::BuiltinCallback { .. }) {
                         self.clear(parent.env, 3)?;
@@ -581,6 +593,7 @@ impl Vm {
                             skip: None,
                         },
                     };
+                    self.active.frames.data[i] = Frame::Script(parent);
                 } else {
                     match ret {
                         ReturnTo::Register { reg, .. } => self.put(parent.regs, reg.0, value)?,
@@ -589,12 +602,14 @@ impl Vm {
                         ReturnTo::ReactiveRead { .. } => {}
                         ReturnTo::Default { parameter, .. } => {
                             self.put(parent.bound, parameter, value)?;
+                            let Frame::Script(parent) = &mut self.active.frames.data[i] else {
+                                unreachable!("writing a default preserves the return target")
+                            };
                             parent.phase = ScriptPhase::Defaults { parameter };
                         }
                         _ => unreachable!(),
                     }
                 }
-                self.active.frames.data[i] = Frame::Script(parent);
             }
             ReturnTo::Native { frame } => {
                 let i = self.index(frame)?;
@@ -1087,7 +1102,7 @@ impl Vm {
                     self.active.frames.data[top] = Frame::Native(n);
                     return Ok(None);
                 }
-                self.release_frame(Frame::Native(n))?;
+                self.release_native_frame(&n)?;
                 self.active.frames.data.remove(top);
                 return Ok(None);
             }
