@@ -38,9 +38,8 @@ impl Vm {
         if s.derived_bridge.is_none() || matches!(s.phase, ScriptPhase::Class(_)) {
             self.abort_class(s)?;
         }
-        for range in [s.regs, s.env, s.args, s.bound] {
-            self.slots.release(&mut self.heap, range)?;
-        }
+        self.slots
+            .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])?;
         Ok(())
     }
 

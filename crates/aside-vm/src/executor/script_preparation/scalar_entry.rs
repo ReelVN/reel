@@ -65,7 +65,7 @@ impl Vm {
         let mut values = [Value::NULL; 4];
         let Ok(source) =
             self.slots
-                .borrow_initialized_window(caller.regs, window.start.0, window.len)
+                .borrow_initialized_window_vm(caller.regs, window.start.0, window.len)
         else {
             return false;
         };

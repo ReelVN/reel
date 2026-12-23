@@ -63,7 +63,7 @@ impl Vm {
         }
         let Ok(source) =
             self.slots
-                .borrow_initialized_window(caller.regs, window.start.0, window.len)
+                .borrow_initialized_window_vm(caller.regs, window.start.0, window.len)
         else {
             return false;
         };

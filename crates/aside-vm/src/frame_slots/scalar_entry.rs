@@ -73,7 +73,10 @@ impl FrameSlots {
         let mut remaining = locals;
         while remaining != 0 {
             let index = remaining.trailing_zeros() as usize;
-            self.put(registers.base as usize + index, Value::NULL, false);
+            let slot = registers.base as usize + index;
+            if self.initialized(slot) {
+                self.put(slot, Value::NULL, false);
+            }
             remaining &= remaining - 1;
         }
         #[cfg(feature = "execution-counts")]

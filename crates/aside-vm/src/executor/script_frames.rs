@@ -154,12 +154,18 @@ impl Vm {
         } else {
             module
         };
+        let arguments = u32::try_from(layout.arguments).map_err(|_| VmError::Limit)?;
         let id = FrameId(self.serial()?);
         self.push_frame(|vm, windows| {
-            let regs = windows.open(vm, RootKind::TaskFrame, layout.registers)?;
-            let env = windows.open(vm, RootKind::TaskFrame, layout.environment)?;
-            let args = windows.open(vm, RootKind::Arguments, layout.arguments)?;
-            let bound = windows.open(vm, RootKind::Arguments, layout.parameters)?;
+            let [regs, env, args, bound] = windows.open_script(
+                vm,
+                [
+                    layout.registers,
+                    layout.environment,
+                    arguments,
+                    layout.parameters,
+                ],
+            )?;
             vm.put(env, 0, closure.unwrap_or(Value::NULL))?;
             if !shared_parameters
                 && let Some(receiver) = match receiver {
