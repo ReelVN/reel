@@ -135,6 +135,34 @@ impl ClassReadContext<'_> {
         })
     }
 
+    pub(in crate::executor) fn cached_script_method(
+        &self,
+        receiver: Value,
+        member: Value,
+        method_bindings: &method_bindings::MethodBindings,
+    ) -> Result<Option<Value>, HeapError> {
+        let member = self.heap.read_object(member)?;
+        let owner = member.field(MemberSlot::Owner as u32)?;
+        let index = member.field(MemberSlot::Index as u32)?.as_int().unwrap() as u32;
+        let closures = self.heap.get_field(owner, ClassSlot::Closures as u32)?;
+        let closure = self.heap.get_field(closures, index)?;
+        let receiver = if self.heap.read_object(receiver)?.kind() == ObjectKind::Class {
+            Value::NULL
+        } else {
+            receiver
+        };
+        let key = method_bindings::MethodKey::script(
+            closure.object_parts().unwrap().1,
+            receiver.object_parts().map_or(0, |(_, key)| key),
+            owner.object_parts().unwrap().1,
+        );
+        let Some(callable) = method_bindings.get(key) else {
+            return Ok(None);
+        };
+        let value = Value::object(self.heap.id(), callable);
+        Ok(self.heap.read_object(value).is_ok().then_some(value))
+    }
+
     pub(super) fn member_cell_from(
         &self,
         receiver: ObjectRead<'_>,

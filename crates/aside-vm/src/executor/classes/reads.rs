@@ -13,6 +13,12 @@ pub(in crate::executor) struct ClassRead {
 }
 
 impl ClassRead {
+    pub(in crate::executor) fn receiver(&self) -> Value {
+        self.receiver
+    }
+    pub(in crate::executor) fn member(&self) -> Value {
+        self.member
+    }
     pub(in crate::executor) fn cell(&self) -> Option<Value> {
         self.cell
     }

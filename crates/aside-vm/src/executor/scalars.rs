@@ -121,6 +121,8 @@ struct Block<'a> {
     header: Header,
     types: &'a crate::type_checks::TypeChecks,
     class_hints: &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
+    method_bindings: &'a method_bindings::MethodBindings,
+    script_binding_hits: &'a mut u64,
     #[cfg(feature = "profiling")]
     profile: &'a step_costs::State,
     #[cfg(feature = "execution-counts")]
@@ -275,6 +277,8 @@ impl Vm {
             header,
             types: &self.type_checks,
             class_hints: &self.class_member_hints,
+            method_bindings: &self.method_bindings,
+            script_binding_hits: &mut self.script_binding_hits,
             #[cfg(feature = "profiling")]
             profile: &self.step_costs,
             #[cfg(feature = "execution-counts")]
@@ -539,6 +543,7 @@ fn synchronous_opcode(op: Opcode) -> bool {
             | Opcode::Eq
             | Opcode::Ne
             | Opcode::MemberGet
+            | Opcode::MemberSet
     )
 }
 

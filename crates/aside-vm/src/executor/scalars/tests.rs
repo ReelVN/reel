@@ -291,6 +291,306 @@ fn rejected_iterator_advance_preserves_the_element_and_instruction_location() {
 }
 
 #[test]
+fn cached_script_method_reads_hit_in_scalar_blocks_and_keep_admission_and_effect_bounds() {
+    use crate::class::{ClassSlot, State};
+    for missing_allocate in [false, true] {
+        let mut p = fixtures::helper_native();
+        p.natives.clear();
+        p.capabilities.clear();
+        p.signatures.truncate(1);
+        p.signatures[0].parameters.clear();
+        p.signatures[0].return_type = TypeId(0);
+        p.functions.truncate(1);
+        let sym = p.symbols.len() as u32;
+        p.symbols.push("m".into());
+        p.constants = vec![Const::Int(0)];
+        let code = vec![
+            op(Opcode::MemberGet, 1, 0, sym),
+            op(Opcode::MemberGet, 2, 0, sym),
+            op(Opcode::Return, 2, 0, 0),
+        ];
+        p.functions[0].signature = SignatureId(0);
+        p.functions[0].register_count = 3;
+        p.functions[0].bindings.clear();
+        p.functions[0].descriptors.clear();
+        p.functions[0].regions.clear();
+        p.functions[0].source_map = (0..code.len())
+            .map(|pc| SourceMapEntry {
+                pc: Pc(pc as u32),
+                span: SourceSpan {
+                    file: SourceId(0),
+                    start: 0,
+                    end: 1,
+                },
+            })
+            .collect();
+        p.functions[0].code = code;
+        let program = verify(p, Limits::default()).unwrap();
+        let mut vm = Vm::load(
+            program,
+            RuntimeSupport::default(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
+        let closure = vm
+            .heap
+            .alloc_record(
+                ObjectKind::Closure,
+                &[Value::int(0), Value::int(1), Value::int(0)],
+            )
+            .unwrap();
+        let closures = vm.heap.alloc_array(&[closure]).unwrap();
+        let class = vm
+            .heap
+            .alloc_record(ObjectKind::Class, &[Value::NULL; 9])
+            .unwrap();
+        let member = vm
+            .heap
+            .alloc_tuple(&[
+                Value::int(i64::from(sym) * 2),
+                class,
+                Value::int(0),
+                Value::int(0),
+                Value::bool(true),
+            ])
+            .unwrap();
+        let members = vm.heap.alloc_array(&[member]).unwrap();
+        let fields = vm.heap.alloc_array(&[]).unwrap();
+        for (slot, value) in [
+            (ClassSlot::Members, members),
+            (ClassSlot::Fields, fields),
+            (ClassSlot::Statics, fields),
+            (ClassSlot::Closures, closures),
+            (ClassSlot::State, Value::int(State::Ready as i64)),
+        ] {
+            vm.heap.set_field(class, slot as u32, value).unwrap();
+        }
+        let instance = vm
+            .heap
+            .alloc_record(
+                ObjectKind::Instance,
+                &[class, fields, Value::int(State::Ready as i64), Value::NULL],
+            )
+            .unwrap();
+        let task = vm
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
+            unreachable!()
+        };
+        frame.phase = ScriptPhase::Body;
+        vm.put(frame.regs, 0, instance).unwrap();
+        *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
+
+        // First MemberGet misses and populates the cache (rooting the bound method in reg 1).
+        let one = SliceBudget {
+            instructions: 1,
+            work: u64::MAX,
+            allocation_bytes: u64::MAX,
+            deadline_ns: None,
+        };
+        assert!(matches!(
+            vm.run_slice(task, one, || 0).unwrap(),
+            RunOutcome::BudgetYield(_)
+        ));
+        assert_eq!(vm.script_binding_misses, 1);
+        assert_eq!(vm.script_binding_hits, 0);
+        let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
+            unreachable!()
+        };
+        let first = vm.value(frame.regs, 1).unwrap();
+        if missing_allocate {
+            frame.effects = Effects(frame.effects.0 & !Effects::ALLOCATE);
+            *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
+            let RunOutcome::Fault(delivery) =
+                vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+            else {
+                panic!("expected Effect fault when ALLOCATE is missing");
+            };
+            assert_eq!(
+                vm.delivery_fault(delivery).unwrap().unwrap().kind,
+                FaultKind::Effect
+            );
+            assert_eq!(vm.script_binding_hits, 0);
+            continue;
+        }
+
+        let second_pc = vm.task_location(task).unwrap().unwrap().pc;
+        let blocked_work = SliceBudget {
+            instructions: 1,
+            work: 1,
+            allocation_bytes: u64::MAX,
+            deadline_ns: None,
+        };
+        let RunOutcome::BudgetYield(usage) = vm.run_slice(task, blocked_work, || 0).unwrap() else {
+            panic!("expected BudgetYield on short work for cached method read");
+        };
+        assert_eq!(usage.required_work, 12);
+        assert_eq!(usage.required_allocation, Values::allocation_bytes(3));
+        assert_eq!(vm.task_location(task).unwrap().unwrap().pc, second_pc);
+        assert_eq!(vm.script_binding_hits, 0);
+
+        let RunOutcome::Returned(delivery) =
+            vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+        else {
+            panic!("expected cached method read to succeed");
+        };
+        let second = vm.delivery_value(delivery).unwrap();
+        assert_eq!(vm.heap.info(second).unwrap().kind, ObjectKind::BoundScript);
+        assert!(first.same_bits(second));
+        assert_eq!(vm.script_binding_misses, 1);
+        assert_eq!(vm.script_binding_hits, 1);
+    }
+}
+
+#[test]
+fn synchronous_member_set_updates_initialized_fields_and_preserves_fault_and_budget_bounds() {
+    use crate::class::{ClassSlot, State};
+    for case in ["mutable", "readonly", "missing_write"] {
+        let mut p = fixtures::helper_native();
+        p.natives.clear();
+        p.capabilities.clear();
+        p.signatures.truncate(1);
+        p.signatures[0].parameters.clear();
+        p.signatures[0].return_type = TypeId(0);
+        p.functions.truncate(1);
+        let sym = p.symbols.len() as u32;
+        p.symbols.push("f".into());
+        p.constants = vec![Const::Int(99)];
+        let code = vec![
+            op(Opcode::MemberSet, 0, 1, sym),
+            op(Opcode::MemberGet, 2, 0, sym),
+            op(Opcode::Return, 2, 0, 0),
+        ];
+        p.functions[0].signature = SignatureId(0);
+        p.functions[0].register_count = 3;
+        p.functions[0].bindings.clear();
+        p.functions[0].descriptors.clear();
+        p.functions[0].regions.clear();
+        p.functions[0].source_map = (0..code.len())
+            .map(|pc| SourceMapEntry {
+                pc: Pc(pc as u32),
+                span: SourceSpan {
+                    file: SourceId(0),
+                    start: 0,
+                    end: 1,
+                },
+            })
+            .collect();
+        p.functions[0].code = code;
+        let program = verify(p, Limits::default()).unwrap();
+        let mut vm = Vm::load(
+            program,
+            RuntimeSupport::default(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
+        let contract = if case == "readonly" {
+            crate::CellContract {
+                mutable: false,
+                ..crate::CellContract::untyped_mutable()
+            }
+        } else {
+            crate::CellContract::untyped_mutable()
+        };
+        let cell = vm.heap.alloc_language_cell(contract).unwrap();
+        vm.heap.cell_initialize(cell, Value::int(7)).unwrap();
+        let class = vm
+            .heap
+            .alloc_record(ObjectKind::Class, &[Value::NULL; 9])
+            .unwrap();
+        let member = vm
+            .heap
+            .alloc_tuple(&[
+                Value::int(i64::from(sym) * 2),
+                class,
+                Value::int(0),
+                Value::int(0),
+                Value::bool(false),
+            ])
+            .unwrap();
+        let members = vm.heap.alloc_array(&[member]).unwrap();
+        let fields = vm.heap.alloc_array(&[cell]).unwrap();
+        let empty = vm.heap.alloc_array(&[]).unwrap();
+        for (slot, value) in [
+            (ClassSlot::Members, members),
+            (ClassSlot::Fields, fields),
+            (ClassSlot::Statics, fields),
+            (ClassSlot::Closures, empty),
+            (ClassSlot::State, Value::int(State::Ready as i64)),
+        ] {
+            vm.heap.set_field(class, slot as u32, value).unwrap();
+        }
+        let instance = vm
+            .heap
+            .alloc_record(
+                ObjectKind::Instance,
+                &[class, fields, Value::int(State::Ready as i64), Value::NULL],
+            )
+            .unwrap();
+        let task = vm
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
+            unreachable!()
+        };
+        frame.phase = ScriptPhase::Body;
+        if case == "missing_write" {
+            frame.effects = Effects(frame.effects.0 & !Effects::WRITE);
+        }
+        vm.put(frame.regs, 0, instance).unwrap();
+        vm.put(frame.regs, 1, Value::int(99)).unwrap();
+        *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
+
+        if case == "mutable" {
+            // Keep code residency outside the MemberSet retry window being checked.
+            vm.program.package().functions[0]
+                .code
+                .fetch_budgeted(0, &mut vm.code_window, &mut |_, _| true)
+                .unwrap()
+                .unwrap();
+            let pc = vm.task_location(task).unwrap().unwrap().pc;
+            let short = SliceBudget {
+                instructions: 1,
+                work: 1,
+                allocation_bytes: u64::MAX,
+                deadline_ns: None,
+            };
+            let RunOutcome::BudgetYield(usage) = vm.run_slice(task, short, || 0).unwrap() else {
+                panic!("expected BudgetYield on short work for MemberSet");
+            };
+            assert_eq!(usage.required_work, 12);
+            assert_eq!(vm.task_location(task).unwrap().unwrap().pc, pc);
+            assert_eq!(vm.heap.cell_read(cell).unwrap().as_int(), Some(7));
+            let RunOutcome::Returned(delivery) =
+                vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+            else {
+                panic!("expected MemberSet to succeed");
+            };
+            assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(99));
+            assert_eq!(vm.heap.cell_read(cell).unwrap().as_int(), Some(99));
+        } else {
+            let RunOutcome::Fault(delivery) =
+                vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+            else {
+                panic!("expected fault for {case}");
+            };
+            assert_eq!(
+                vm.delivery_fault(delivery).unwrap().unwrap().kind,
+                if case == "readonly" {
+                    FaultKind::ReadOnly
+                } else {
+                    FaultKind::Effect
+                }
+            );
+            assert_eq!(vm.heap.cell_read(cell).unwrap().as_int(), Some(7));
+        }
+    }
+}
+
+#[test]
 fn borrowed_block_resumes_across_code_pages() {
     for encoded in [false, true] {
         for deadline in [false, true] {
