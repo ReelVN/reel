@@ -186,3 +186,34 @@ fn continuous_reveal_settles_sliced_derivations_before_the_line_finishes() {
             Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "finished"));
     }
 }
+
+#[test]
+fn partial_activity_drain_blocks_publication_without_becoming_runnable_script_work() {
+    let source = r#"fn opening() {
+        let a = clock(interval: 1.0);
+        let b = clock(interval: 1.0);
+        let root = stack();
+        stage.replace(root);
+        narrator("waiting");
+    }"#;
+    let (mut session, mut vm) = models::prepared(source, true);
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.stage_ready());
+    assert!(!vm.activities_pending());
+
+    let partial = vm.advance_time(&session, 0.5, 1).unwrap();
+    assert!(partial.pending);
+    assert!(vm.activities_pending());
+    assert!(!vm.stage_ready());
+    assert!(!vm.virtual_feedback_boundary());
+    assert!(!vm.has_runnable_tasks());
+
+    while vm.advance_time(&session, 0.5, 64).unwrap().pending {}
+    assert!(!vm.activities_pending());
+    assert!(vm.stage_ready());
+
+    // Revoking clears any pending particle wake bit alongside active batches.
+    vm.particles.woke = true;
+    vm.particles.clear();
+    assert!(!vm.particles.take_wake());
+}

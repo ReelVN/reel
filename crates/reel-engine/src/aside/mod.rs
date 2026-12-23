@@ -343,15 +343,24 @@ impl SessionVm {
         self.scheduler.derived().is_none() && !self.vm.heap().derived_pending()
     }
 
+    fn animation_work_pending(&self) -> bool {
+        self.activities.pending()
+            || self.particles.needs_work(self.stage.retirement_revision)
+            || self.transitions.pending(self.activities.time())
+    }
+
+    fn cadence_producers_active(&self) -> bool {
+        self.particles.needs_time() || self.transitions.needs_time()
+    }
+
+    fn publication_pipeline_settled(&self) -> bool {
+        self.scheduler.batch_closed() && !self.animation_work_pending()
+    }
+
     /// A whole virtual row has returned and ordinary observers have settled.
     /// The host may now synchronize mounted properties before recording feedback.
     pub fn virtual_feedback_boundary(&self) -> bool {
-        if !self.scheduler.batch_closed()
-            || self.scheduler.derived().is_some()
-            || self.activities.pending()
-            || self.transitions.pending(self.activities.time())
-            || self.particles.needs_work(self.stage.retirement_revision)
-        {
+        if !self.publication_pipeline_settled() || self.scheduler.derived().is_some() {
             return false;
         }
         let mut outputs = self.vm.heap().pending_derived_outputs().peekable();
@@ -382,11 +391,8 @@ impl SessionVm {
     /// activity/reactive batch has settled. Synchronous construction and writes
     /// retain their transaction until await, return or another ordinary boundary.
     pub fn stage_ready(&self) -> bool {
-        self.scheduler.batch_closed()
+        self.publication_pipeline_settled()
             && self.reactive_settled()
-            && !self.activities.pending()
-            && !self.transitions.pending(self.activities.time())
-            && !self.particles.needs_work(self.stage.retirement_revision)
             && self.stage.pages_ready(self.vm.heap())
     }
     /// Advance the session's monotonic logical clock, independently of VM slice
@@ -433,17 +439,11 @@ impl SessionVm {
     }
 
     pub fn activities_pending(&self) -> bool {
-        self.phase.active()
-            && (self.activities.pending()
-                || self.particles.needs_work(self.stage.retirement_revision)
-                || self.transitions.pending(self.activities.time()))
+        self.phase.active() && self.animation_work_pending()
     }
 
     pub fn activities_need_time(&self) -> bool {
-        self.phase.active()
-            && (self.activities.needs_time()
-                || self.particles.needs_time()
-                || self.transitions.needs_time())
+        self.phase.active() && (self.activities.needs_time() || self.cadence_producers_active())
     }
 
     /// Whether active clocks, tweens, particles or transitions require repeated
@@ -451,9 +451,7 @@ impl SessionVm {
     /// [`Self::activities_poll_after`] still reports those deadlines normally.
     pub fn continuous_time_pending(&self) -> bool {
         self.phase.active()
-            && (self.activities.continuous_time_pending()
-                || self.particles.needs_time()
-                || self.transitions.needs_time())
+            && (self.activities.continuous_time_pending() || self.cadence_producers_active())
     }
 
     /// Delay from the latest logical sample to the next presentation cadence sample.
@@ -472,8 +470,7 @@ impl SessionVm {
             return None;
         }
         let sampling = self.animation_sample_after();
-        let particles =
-            (self.particles.needs_time() || self.transitions.needs_time()).then_some(sampling);
+        let particles = self.cadence_producers_active().then_some(sampling);
         match (self.activities.poll_after(sampling), particles) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

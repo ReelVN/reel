@@ -141,6 +141,15 @@ impl Scheduler {
         Ok(())
     }
 
+    pub(super) fn callbacks_need_lifetime_check(&self, host: u64, stage: u64) -> bool {
+        !self.callbacks.is_empty()
+            && self
+                .checked_lifetimes
+                .is_none_or(|(checked_host, checked_stage, _)| {
+                    checked_host != host || checked_stage != stage
+                })
+    }
+
     pub(super) fn batch_closed(&self) -> bool {
         !self.batch_open
     }
@@ -481,6 +490,8 @@ impl SessionVm {
         if !self.phase.active() || !self.scheduler.can_run() {
             return false;
         }
+        // Host clock turns drive `activities.pending()` through `activities_pending()`
+        // and `advance_time()`. `step()` still drains it defensively if invoked directly.
         !self.reactive_settled()
             || self.scopes_pending()
             || self.transitions_pending()
@@ -490,14 +501,10 @@ impl SessionVm {
                 .results
                 .needs_work(self.stage.scene.revision(), self.stage.retirement_revision)
             || self.scheduler.ticket().is_some()
-            || !self.scheduler.callbacks.is_empty()
-                && self
-                    .scheduler
-                    .checked_lifetimes
-                    .is_none_or(|(host, stage, _)| {
-                        host != self.vm.heap().host_retirement_revision()
-                            || stage != self.stage.retirement_revision
-                    })
+            || self.scheduler.callbacks_need_lifetime_check(
+                self.vm.heap().host_retirement_revision(),
+                self.stage.retirement_revision,
+            )
             || self.scheduler.next_slot(&self.vm).is_some()
     }
 

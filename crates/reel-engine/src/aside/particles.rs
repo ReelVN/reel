@@ -320,7 +320,7 @@ pub(super) struct Particles {
     remaining: usize,
     // Last node-retirement version checked; ordinary property changes keep this pass valid.
     revision: u64,
-    woke: bool,
+    pub(super) woke: bool,
 }
 impl Particles {
     pub(super) fn owners_changed(&mut self) {
@@ -384,6 +384,7 @@ impl Particles {
         // Session owner-root retirement releases the producer roots.
         self.live = Default::default();
         self.remaining = 0;
+        self.woke = false;
     }
 }
 
