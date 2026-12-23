@@ -205,7 +205,7 @@ fn byte_and_epoch_rejections_do_not_consume_request_or_id() {
     too_large.resource.key.0 = String::with_capacity(100);
     too_large.resource.key.0.push('x');
     let rejected = rig.service().play(too_large).unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::Busy);
+    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
     assert_eq!(rejected.request.resource.key.0.capacity(), 100);
     drop(rejected);
     let mut stale = rig.request(1, false);
@@ -215,6 +215,11 @@ fn byte_and_epoch_rejections_do_not_consume_request_or_id() {
     assert_eq!(rejected.request.epoch, MediaEpoch(6));
     drop(rejected);
     assert_eq!(rig.play(1, false), MediaId(1));
+    let full = rig.request(1, false);
+    assert_eq!(
+        rig.service().play(full).unwrap_err().reason.code,
+        RejectCode::Busy
+    );
 }
 
 #[test]

@@ -89,11 +89,9 @@ impl Driver for VitaDriver {
         self.port
             .retire(self.generation.expect("reserved native port"), stream)
     }
-    fn close_complete(&self) -> bool {
-        self.generation.is_none_or(|id| self.port.closed(id))
-    }
-    fn retry_close(&mut self) -> Result<(), AudioError> {
-        self.generation.map_or(Ok(()), |id| self.port.retry(id))
+    fn poll_close(&mut self) -> Result<bool, AudioError> {
+        self.generation
+            .map_or(Ok(true), |id| self.port.poll_close(id))
     }
     fn verify(&self, format: &AudioFormat) -> Result<(), AudioError> {
         if format.sample_rate_hz != audio::SAMPLE_RATE

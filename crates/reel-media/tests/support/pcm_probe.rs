@@ -49,6 +49,7 @@ fn full_unused_queue_remains_allocation_free() {
         &format,
         MixerLimits {
             max_sounds: 1,
+            max_queued_segments: 1,
             internal_buffer_frames: 64,
         },
         &service,
@@ -221,6 +222,7 @@ fn queued_segments_have_no_callback_allocation() {
         &format,
         MixerLimits {
             max_sounds: 4,
+            max_queued_segments: 4,
             internal_buffer_frames: 64,
         },
         &service,

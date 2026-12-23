@@ -6,7 +6,7 @@ mod test;
 use std::collections::VecDeque;
 use std::sync::{
 	Arc,
-	atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+	atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
 };
 
 use crate::{
@@ -25,7 +25,7 @@ use super::{
 	data::StaticSoundData,
 	frames::FrameCache,
 	num_frames,
-	queue::{HISTORY_SLOTS, QueueRenderer, QueuedStaticSound},
+	queue::{HISTORY_SLOTS, QueueRenderer, QueuedStaticSound, StaticSoundQueue},
 };
 
 pub(super) struct StaticSound {
@@ -95,6 +95,8 @@ impl StaticSound {
 			panning: Parameter::new(settings.panning),
 			shared: Arc::new(Shared {
 				state: AtomicU8::new(PlaybackState::Playing as u8),
+				queue_started: AtomicBool::new(false),
+				queue_finished: AtomicBool::new(false),
 				level: AtomicU32::new(0),
 				position: AtomicU64::new(position.to_bits()),
 				applied_seek: AtomicU64::new(0),
@@ -132,7 +134,12 @@ impl StaticSound {
 		self.shared.clone()
 	}
 
-	pub(super) fn install_queue(&mut self, queue: QueueRenderer, retention: Arc<dyn Send + Sync>) {
+	pub(super) fn install_queue(
+		&mut self,
+		capacity: usize,
+		retention: Arc<dyn Send + Sync>,
+	) -> StaticSoundQueue {
+		let (control, queue) = super::queue::channel(capacity, self.shared());
 		let start = (self.shared.position() * self.sample_rate as f64).round() as usize;
 		self.transport
 			.seek_to(start, num_frames(&self.frames, self.slice));
@@ -142,6 +149,11 @@ impl StaticSound {
 		self.prefetched.reserve_exact(HISTORY_SLOTS);
 		self.queue = Some(queue);
 		self.retention = Some(retention);
+		control
+	}
+
+	fn queue_held(&self) -> bool {
+		self.queue.is_some() && !self.shared.queue_started.load(Ordering::Acquire)
 	}
 
 	fn has_successor(&self) -> bool {
@@ -355,11 +367,7 @@ impl StaticSound {
 		self.resampler =
 			Resampler::for_source(self.transport.position, self.item, self.sample_rate);
 		self.fractional_position = 0.0;
-		if self
-			.queue
-			.as_ref()
-			.is_some_and(|queue| !queue.started.load(Ordering::Acquire))
-		{
+		if self.queue_held() {
 			self.queue_preroll = true;
 			return;
 		}
@@ -521,8 +529,8 @@ impl Sound for StaticSound {
 
 	fn finished(&self) -> bool {
 		let finished = self.playback_state_manager.playback_state() == PlaybackState::Stopped;
-		if finished && let Some(queue) = &self.queue {
-			queue.finished.store(true, Ordering::Release);
+		if finished && self.queue.is_some() {
+			self.shared.queue_finished.store(true, Ordering::Release);
 		}
 		finished
 	}
@@ -542,13 +550,10 @@ impl StaticSound {
 			ducking.update(dt * out.len() as f64, info);
 		}
 		self.panning.update(dt * out.len() as f64, info);
+		// A release during this block takes effect at the next block boundary.
+		let held = self.queue_held();
 		let changed_playback_state = self.playback_state_manager.update(
-			if self
-				.queue
-				.as_ref()
-				.is_some_and(|queue| !queue.started.load(Ordering::Acquire))
-				&& self.playback_state_manager.playback_state() == PlaybackState::Playing
-			{
+			if held && self.playback_state_manager.playback_state() == PlaybackState::Playing {
 				0.0
 			} else {
 				dt * out.len() as f64
@@ -562,10 +567,7 @@ impl StaticSound {
 		self.start_time.update(dt * out.len() as f64);
 		let advancing = self.start_time == StartTime::Immediate
 			&& self.playback_state_manager.playback_state().is_advancing()
-			&& self
-				.queue
-				.as_ref()
-				.is_none_or(|queue| queue.started.load(Ordering::Acquire));
+			&& !held;
 		let rate_command = self.pending_rate.take();
 		if let Some(command) = rate_command {
 			if let Some(baseline) = command.baseline_after(self.rate_sequence) {
@@ -594,20 +596,7 @@ impl StaticSound {
 		if let Some(command) = rate_command {
 			self.rate_sequence = command.sequence;
 		}
-		if self.start_time != StartTime::Immediate {
-			out.fill(Frame::ZERO);
-			return 0.;
-		}
-
-		if !self.playback_state_manager.playback_state().is_advancing() {
-			out.fill(Frame::ZERO);
-			return 0.;
-		}
-		if self
-			.queue
-			.as_ref()
-			.is_some_and(|queue| !queue.started.load(Ordering::Acquire))
-		{
+		if !advancing {
 			out.fill(Frame::ZERO);
 			return 0.;
 		}
@@ -722,6 +711,8 @@ impl StaticSound {
 #[derive(Debug)]
 pub(super) struct Shared {
 	state: AtomicU8,
+	pub(super) queue_started: AtomicBool,
+	pub(super) queue_finished: AtomicBool,
 	level: AtomicU32,
 	position: AtomicU64,
 	applied_seek: AtomicU64,

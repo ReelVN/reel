@@ -11,6 +11,7 @@ use reel_audio::{
     sound::{Sound, SoundData},
 };
 use reel_core::{
+    audio::ContentRate,
     budget::{BudgetPool, BudgetTicket},
     wake::WakeSignal,
 };
@@ -18,7 +19,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering, fence},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -28,9 +29,13 @@ use std::{
 pub struct VideoOptions {
     /// Optional stream deadline refreshed by the decoder from queued media.
     pub io_deadline: Option<reel_core::io::ReadDeadline>,
+    /// Picture slots reserved at startup, charged separately from each retained frame.
     pub queued_video_frames: usize,
+    /// PCM ring capacity in stereo samples. Only an audio track allocates the ring.
     pub queued_audio_frames: usize,
     pub start: Duration,
+    /// Initial source speed for both pictures and PCM.
+    pub rate: ContentRate,
     /// Exclusive source endpoint, independent of looping. Hosts can queue the
     /// next segment against the same audio consumption clock.
     pub end: Option<Duration>,
@@ -46,6 +51,7 @@ impl Default for VideoOptions {
             queued_video_frames: 3,
             queued_audio_frames: 8192,
             start: Duration::ZERO,
+            rate: ContentRate::default(),
             end: None,
             poster: false,
             paused: false,
@@ -77,47 +83,16 @@ impl reel_core::image::Yuv420Storage for ResidentFrame {
 }
 pub type VideoFrameLease = Arc<ResidentFrame>;
 
-// Single writer (PCM), control-side reader. Uses only 32-bit atomics, including
-// on hosts without native 64-bit atomics. No lock or retry on the PCM path.
-struct Clock {
-    sequence: AtomicU32,
-    low: AtomicU32,
-    high: AtomicU32,
-}
-impl Clock {
-    fn new(time: f64) -> Self {
-        let bits = time.to_bits();
-        Self {
-            sequence: AtomicU32::new(0),
-            low: AtomicU32::new(bits as u32),
-            high: AtomicU32::new((bits >> 32) as u32),
-        }
-    }
-    fn store(&self, time: f64) {
-        self.sequence.fetch_add(1, Ordering::AcqRel);
-        let bits = time.to_bits();
-        self.low.store(bits as u32, Ordering::Relaxed);
-        self.high.store((bits >> 32) as u32, Ordering::Relaxed);
-        self.sequence.fetch_add(1, Ordering::Release);
-    }
-    fn try_load(&self) -> Option<f64> {
-        let before = self.sequence.load(Ordering::Acquire);
-        if before & 1 != 0 {
-            return None;
-        }
-        let bits = u64::from(self.low.load(Ordering::Relaxed))
-            | (u64::from(self.high.load(Ordering::Relaxed)) << 32);
-        fence(Ordering::Acquire);
-        (before == self.sequence.load(Ordering::Relaxed)).then(|| f64::from_bits(bits))
-    }
-}
 struct Transport {
     paused: AtomicBool,
     cancelled: Arc<AtomicBool>,
     audio_end: AtomicBool,
     audio_ready: AtomicBool,
     audio_drained: AtomicBool,
-    clock: Clock,
+    // PCM publishes source position. The controller publishes speed. Each
+    // direction reads one complete f64 without waiting on the other thread.
+    position_bits: AtomicU64,
+    rate_bits: AtomicU64,
     gain: AtomicU32,
 }
 struct State {
@@ -125,6 +100,7 @@ struct State {
     info: Option<VideoInfo>,
     audio: Option<StreamSoundData>,
     frames: VecDeque<VideoFrameLease>,
+    _frame_slots: BudgetTicket,
     eof: bool,
     terminal: Option<VideoTerminal>,
 }
@@ -190,46 +166,49 @@ impl Sound for StreamSound {
         if transport.paused.load(Ordering::Acquire) || transport.cancelled.load(Ordering::Acquire) {
             return;
         }
-        let rate = f64::from(self.data.sample_rate);
-        let step = dt * rate;
+        let rate = f64::from_bits(transport.rate_bits.load(Ordering::Acquire));
+        let sample_rate = f64::from(self.data.sample_rate);
+        let step = dt * sample_rate * rate;
         let gain = f32::from_bits(transport.gain.load(Ordering::Relaxed));
         let mut position = None;
-        'frames: for dest in out {
-            if self.current.is_none() {
-                match self.data.consumer.pop() {
-                    Ok(s) => self.current = Some(s),
-                    Err(_) => {
-                        if transport.audio_end.load(Ordering::Acquire) {
-                            transport.audio_drained.store(true, Ordering::Release);
-                        }
-                        break;
-                    }
-                }
-            }
-            while self.phase >= 1. {
-                match self.data.consumer.pop() {
-                    Ok(s) => {
-                        self.current = Some(s);
-                        self.phase -= 1.;
-                    }
-                    Err(_) => {
-                        if transport.audio_end.load(Ordering::Acquire) {
-                            position = Some(self.current.unwrap().end);
-                            transport.audio_drained.store(true, Ordering::Release);
-                            self.current = None;
-                        }
-                        break 'frames;
-                    }
-                }
-            }
-            let current = self.current.unwrap();
+        for dest in out {
+            let Some(mut current) = self
+                .current
+                .take()
+                .or_else(|| self.data.consumer.pop().ok())
+            else {
+                break;
+            };
             let next = self.data.consumer.peek().map_or(current.frame, |s| s.frame);
             *dest = (current.frame + (next - current.frame) * (self.phase as f32)) * gain;
             self.phase += step;
-            position = Some(current.end - (1. - self.phase.min(1.)) / rate);
+            // Consume skipped source samples in this output frame, including
+            // the last frame in a block. Never publish time beyond queued PCM.
+            while self.phase > 1. {
+                let Ok(sample) = self.data.consumer.pop() else {
+                    self.phase = 1.;
+                    break;
+                };
+                self.phase -= 1.;
+                current = sample;
+            }
+            position = Some(current.end - (1. - self.phase) / sample_rate);
+            if self.phase < 1. {
+                self.current = Some(current);
+            } else {
+                self.phase = 0.;
+            }
         }
         if let Some(position) = position {
-            transport.clock.store(position);
+            transport
+                .position_bits
+                .store(position.to_bits(), Ordering::Release);
+        }
+        if self.current.is_none()
+            && transport.audio_end.load(Ordering::Acquire)
+            && self.data.consumer.is_empty()
+        {
+            transport.audio_drained.store(true, Ordering::Release);
         }
     }
     fn finished(&self) -> bool {
@@ -238,23 +217,31 @@ impl Sound for StreamSound {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClockSource {
+    WaitingForAudio,
+    Soundtrack,
+    Session,
+}
+
 /// The host keeps this control handle while a stage node owns its frame lease.
 /// `tick` receives session elapsed time and never does IO or waits for the worker.
 pub struct VideoPlayback {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
-    cancel_source: Box<dyn Fn() + Send>,
+    cancel_source: Option<Box<dyn FnOnce() + Send>>,
     position: f64,
     next_frame_pts: Option<f64>,
-    audio_clock: bool,
+    clock_source: ClockSource,
     options: VideoOptions,
 }
 impl VideoPlayback {
     /// Start playback with the MP4 software decoder on a background worker.
+    /// The first stop, cancellation or drop of the returned playback calls `cancel_source`.
     #[cfg(feature = "video-software")]
     pub fn start(
         source: Box<dyn MediaRead>,
-        cancel_source: impl Fn() + Send + 'static,
+        cancel_source: impl FnOnce() + Send + 'static,
         options: VideoOptions,
         budget: BudgetPool,
         wake: WakeSignal,
@@ -270,9 +257,11 @@ impl VideoPlayback {
     }
     /// Start the common picture/PCM transport with a host-selected decoder.
     /// Factory opening and every decoder operation run on the owned worker.
+    /// The first stop, cancellation or drop of the returned playback calls
+    /// `cancel_source` once to interrupt any pending read.
     pub fn start_with_decoder(
         source: Box<dyn MediaRead>,
-        cancel_source: impl Fn() + Send + 'static,
+        cancel_source: impl FnOnce() + Send + 'static,
         options: VideoOptions,
         budget: BudgetPool,
         wake: WakeSignal,
@@ -284,8 +273,23 @@ impl VideoPlayback {
         {
             return Err("video queues must be nonempty and end must follow start".into());
         }
+        let bytes = std::alloc::Layout::array::<VideoFrameLease>(options.queued_video_frames)
+            .map_err(|_| "video picture queue capacity overflow")?
+            .size() as u64;
+        let mut frame_slots = budget
+            .reserve(bytes)
+            .map_err(|e| super::budget_failure(&budget, "picture queue", bytes, e).message)?;
+        let mut frames = VecDeque::new();
+        frames
+            .try_reserve_exact(options.queued_video_frames)
+            .map_err(|e| e.to_string())?;
+        let bytes = (frames.capacity() * size_of::<VideoFrameLease>()) as u64;
+        frame_slots.resize(bytes).map_err(|e| {
+            super::budget_failure(&budget, "picture queue resize", bytes, e).message
+        })?;
         if let Some(deadline) = &options.io_deadline {
             deadline.pause(options.paused || options.poster);
+            deadline.rate(options.rate.into());
         }
         let position = options.start.as_secs_f64();
         let shared = Arc::new(Shared {
@@ -293,7 +297,8 @@ impl VideoPlayback {
                 position,
                 info: None,
                 audio: None,
-                frames: VecDeque::with_capacity(options.queued_video_frames),
+                frames,
+                _frame_slots: frame_slots,
                 eof: false,
                 terminal: None,
             }),
@@ -304,7 +309,8 @@ impl VideoPlayback {
                 audio_end: AtomicBool::new(false),
                 audio_ready: AtomicBool::new(false),
                 audio_drained: AtomicBool::new(false),
-                clock: Clock::new(position),
+                position_bits: AtomicU64::new(position.to_bits()),
+                rate_bits: AtomicU64::new(f64::from(options.rate).to_bits()),
                 gain: AtomicU32::new(1.0_f32.to_bits()),
             }),
             wake,
@@ -348,13 +354,16 @@ impl VideoPlayback {
         Ok(Self {
             shared,
             worker: Some(worker),
-            cancel_source: Box::new(cancel_source),
+            cancel_source: Some(Box::new(cancel_source)),
             position,
             next_frame_pts: None,
-            audio_clock: false,
+            clock_source: ClockSource::WaitingForAudio,
             options,
         })
     }
+    /// Track metadata after opening. The endpoint includes the requested
+    /// segment limit. Without a source duration, EOF resolves it from the
+    /// final picture and PCM sample on the same absolute timeline.
     pub fn info(&self) -> Option<VideoInfo> {
         self.shared.state.lock().unwrap().info.clone()
     }
@@ -369,8 +378,8 @@ impl VideoPlayback {
             return None;
         }
         let data = self.shared.state.lock().unwrap().audio.take();
-        self.audio_clock |= data.is_some();
         if data.is_some() {
+            self.clock_source = ClockSource::Soundtrack;
             self.shared.signal();
         }
         data
@@ -379,12 +388,24 @@ impl VideoPlayback {
     /// while paused. False after cancellation/drain; this is lifetime metadata,
     /// not a device-presentation or worker-retirement observation.
     pub fn audio_pending(&self) -> bool {
-        self.audio_clock
+        self.clock_source == ClockSource::Soundtrack
             && !self.shared.transport.cancelled.load(Ordering::Acquire)
             && !self.shared.transport.audio_drained.load(Ordering::Acquire)
     }
     pub fn position(&self) -> Duration {
         Duration::from_secs_f64(self.position)
+    }
+    /// Change the source speed at the next PCM block or silent video tick.
+    /// The current source position and any fractional sample phase are retained.
+    pub fn set_rate(&mut self, rate: ContentRate) {
+        self.options.rate = rate;
+        if let Some(deadline) = &self.options.io_deadline {
+            deadline.rate(rate.into());
+        }
+        self.shared
+            .transport
+            .rate_bits
+            .store(f64::from(rate).to_bits(), Ordering::Release);
     }
     pub fn set_volume(&self, volume: f64) -> Result<(), String> {
         if !volume.is_finite() || volume < 0. || volume > f32::MAX as f64 {
@@ -406,26 +427,37 @@ impl VideoPlayback {
             .store(paused, Ordering::Release);
         self.shared.signal();
     }
-    /// Advance time without waiting for the PCM writer. A concurrent clock
-    /// publication retains this controller's last complete position until a later tick.
+    /// Advance time using the latest complete PCM position without waiting for the mixer.
     pub fn tick(&mut self, elapsed: Duration) {
         let transport = &self.shared.transport;
         let mut state = self.shared.state.lock().unwrap();
-        if state.terminal.is_some() || transport.paused.load(Ordering::Acquire) {
+        if self.options.poster
+            || state.terminal.is_some()
+            || transport.paused.load(Ordering::Acquire)
+        {
             return;
         }
         let Some(info) = &state.info else {
             return;
         };
-        let end = self.options.end.map(|e| e.as_secs_f64()).or(info.duration);
-        if info.audio_sample_rate.is_some() && !transport.audio_drained.load(Ordering::Acquire) {
-            if self.audio_clock
-                && let Some(position) = transport.clock.try_load()
-            {
-                self.position = position;
+        let end = info.duration;
+        if info.audio_sample_rate.is_none() {
+            self.clock_source = ClockSource::Session;
+        }
+        match self.clock_source {
+            ClockSource::WaitingForAudio => {}
+            ClockSource::Soundtrack => {
+                // Drain publishes after the final PCM position. Start charging
+                // session time on the next tick so this interval only counts once.
+                let drained = transport.audio_drained.load(Ordering::Acquire);
+                self.position = f64::from_bits(transport.position_bits.load(Ordering::Acquire));
+                if drained {
+                    self.clock_source = ClockSource::Session;
+                }
             }
-        } else {
-            self.position += elapsed.as_secs_f64();
+            ClockSource::Session => {
+                self.position += elapsed.as_secs_f64() * f64::from(self.options.rate);
+            }
         }
         if let Some(end) = end {
             self.position = self.position.min(end);
@@ -433,7 +465,7 @@ impl VideoPlayback {
         if state.eof
             && state.frames.is_empty()
             && end.is_some_and(|end| self.position >= end)
-            && (info.audio_sample_rate.is_none() || transport.audio_drained.load(Ordering::Acquire))
+            && self.clock_source == ClockSource::Session
         {
             state.terminal = Some(VideoTerminal::Completed);
         }
@@ -459,7 +491,7 @@ impl VideoPlayback {
             .frames
             .front()
             .filter(|_| {
-                self.audio_clock
+                self.clock_source != ClockSource::WaitingForAudio
                     || state
                         .info
                         .as_ref()
@@ -484,7 +516,8 @@ impl VideoPlayback {
         {
             return None;
         }
-        let remaining = Duration::try_from_secs_f64(pts - self.position).ok()?;
+        let delay = (pts - self.position) / f64::from(self.options.rate);
+        let remaining = Duration::try_from_secs_f64(delay).ok()?;
         // PCM time advances in blocks. Recheck a near deadline without spinning
         // when the mixer has yet to consume the remaining samples.
         Some(remaining.max(Duration::from_millis(1)))
@@ -499,19 +532,24 @@ impl VideoPlayback {
         self.finish(VideoTerminal::Cancelled);
     }
     fn finish(&mut self, result: VideoTerminal) {
+        let Some(cancel_source) = self.cancel_source.take() else {
+            return;
+        };
+        // Close publication before interrupting a read that may unblock the worker.
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            self.shared
+                .transport
+                .cancelled
+                .store(true, Ordering::Release);
+            state.terminal.get_or_insert(result);
+            state.frames.clear();
+            state.audio = None;
+        }
         if let Some(deadline) = &self.options.io_deadline {
             deadline.clear();
         }
-        self.shared
-            .transport
-            .cancelled
-            .store(true, Ordering::Release);
-        (self.cancel_source)();
-        let mut state = self.shared.state.lock().unwrap();
-        state.terminal.get_or_insert(result);
-        state.frames.clear();
-        state.audio = None;
-        drop(state);
+        cancel_source();
         self.shared.signal();
         self.shared.wake.wake();
         self.reap();

@@ -17,6 +17,7 @@ fn format() -> AudioFormat {
 fn limits(n: usize) -> MixerLimits {
     MixerLimits {
         max_sounds: n,
+        max_queued_segments: n,
         internal_buffer_frames: 64,
     }
 }
@@ -139,10 +140,19 @@ fn single_budget_a_to_b_waits_for_actual_background_release_and_wakes() {
         assert!(progress.needs_maintenance);
         wait(|| service.status().completed_queue_work == 1);
         assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 0);
+        assert!(!mixer.start(&a_handle));
         let b = mixer
-            .play(DecodedSound::new(48_000, vec![[0.3, -0.4]; 64], b_ticket.unwrap()).unwrap())
+            .play_in_mode(
+                AudioGroup::Effects,
+                DecodedSound::new(48_000, vec![[0.3, -0.4]; 64], b_ticket.unwrap()).unwrap(),
+                true,
+            )
             .unwrap();
         wait(|| service.status().completed_accepted_data == 2);
+        assert!(!mixer.start(&a_handle));
+        fill(&mut pcm);
+        assert!(pcm.iter().all(|sample| *sample == 0.));
+        assert!(mixer.start(&b));
         fill(&mut pcm);
         assert!(b.is_stopped());
         assert!(
@@ -162,6 +172,56 @@ fn single_budget_a_to_b_waits_for_actual_background_release_and_wakes() {
             "{label}: same mixer/fill A->B; transfer=1 remains Busy while worker gated; physical release then completion wake permits B; no early ticket return"
         );
     }
+}
+
+#[test]
+fn mixer_rejects_foreign_playback_and_keeps_submitted_pcm_during_a_fade() {
+    let mut service =
+        AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
+    let pool = BudgetPool::new(
+        BudgetCategory::CpuOutput,
+        QueueLimits {
+            max_requests: 3,
+            max_bytes: 3072,
+        },
+    );
+    let mut other = KiraMixer::new(&format(), limits(1), &service).unwrap();
+    let mut foreign = other.play(sound(&pool, 0.1)).unwrap();
+    let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
+    let mut fill = mixer.take_fill().unwrap();
+    let mut local = mixer
+        .play_in_mode(AudioGroup::Effects, sound(&pool, 0.2), true)
+        .unwrap();
+    assert!(!mixer.start(&foreign));
+    assert!(mixer.announce(&foreign, 1).is_err());
+    let rejected = mixer
+        .queue(&mut foreign, 1, sound(&pool, 0.5).looping())
+        .unwrap_err();
+    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
+    let mut pcm = [0.0; 1024];
+    fill(&mut pcm);
+    assert!(pcm.iter().all(|sample| *sample == 0.));
+
+    mixer.announce(&local, 1).unwrap();
+    mixer.queue(&mut local, 1, rejected.request).unwrap();
+    assert!(mixer.start(&local));
+    local.fade_out(Duration::from_secs(1));
+    assert!(!mixer.start(&local));
+    assert!(mixer.announce(&local, 2).is_err());
+    fill(&mut pcm);
+    assert!(pcm.iter().any(|sample| *sample > 0.3));
+    // The next callback publishes the cursor reached by the previous mix.
+    fill(&mut pcm);
+    assert_eq!(local.queue_cursor().0, 1);
+    local.stop();
+    local.fade_out(Duration::from_secs(1));
+    fill(&mut pcm);
+    assert!(local.is_stopped());
+    drop(fill);
+    drop(mixer);
+    drop(other);
+    service.drain_and_join().unwrap();
+    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[test]

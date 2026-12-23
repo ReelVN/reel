@@ -66,36 +66,55 @@ pub(super) fn decode(
         let _profile = reel_core::profile::Scope::new(reel_core::profile::Phase::VideoOpen);
         factory.open(source, budget.clone(), shared.transport.cancelled.clone())?
     };
-    if let Some(end) = options.end {
-        decoder.set_end(end.as_secs_f64());
-    }
+    let source_end = decoder.info().duration;
+    let endpoint = if let Some(limit) = options.end {
+        let end = limit.as_secs_f64().min(source_end.unwrap_or(f64::INFINITY));
+        decoder.set_end(end);
+        Some(end)
+    } else {
+        source_end
+    };
     if options.poster {
         decoder.prepare_poster(options.start.as_secs_f64())?;
     } else if options.start != Duration::ZERO {
         decoder.seek(options.start.as_secs_f64())?;
     }
-    let info = decoder.info().clone();
-    let mut audio = if let Some(rate) = info.audio_sample_rate {
-        let bytes = (options.queued_audio_frames * std::mem::size_of::<Sample>()) as u64;
+    let mut info = decoder.info().clone();
+    info.duration = endpoint;
+    let (mut audio, track) = if let Some(rate) = info.audio_sample_rate {
+        let bytes = std::alloc::Layout::array::<Sample>(options.queued_audio_frames)
+            .map_err(|_| "video PCM ring capacity overflow")?
+            .size() as u64;
         let ticket = budget
             .reserve(bytes)
             .map_err(|e| crate::video::budget_failure(&budget, "PCM ring", bytes, e).message)?;
         let residency = Arc::new(PcmResidency { _ticket: ticket });
         let (producer, consumer) = rtrb::RingBuffer::new(options.queued_audio_frames);
-        shared.state.lock().unwrap().audio = Some(StreamSoundData {
+        let track = StreamSoundData {
             consumer,
             transport: shared.transport.clone(),
             sample_rate: rate,
             _residency: residency.clone(),
-        });
-        Some((producer, residency, options.start.as_secs_f64()))
+        };
+        (
+            Some((producer, residency, options.start.as_secs_f64())),
+            Some(track),
+        )
     } else {
-        None
+        (None, None)
     };
-    shared.state.lock().unwrap().info = Some(info.clone());
+    {
+        let mut state = shared.state.lock().unwrap();
+        if state.terminal.is_some() {
+            return Ok(());
+        }
+        state.audio = track;
+        state.info = Some(info.clone());
+    }
     shared.wake.wake();
     let plane_bytes = decoder.video_output_bytes();
-    let end = options.end.map_or(f64::INFINITY, |e| e.as_secs_f64());
+    let end = endpoint.unwrap_or(f64::INFINITY);
+    let mut picture_end = options.start.as_secs_f64();
     let mut pending: Option<PendingAudio> = None;
     let mut eof = false;
     let mut paused = false;
@@ -145,6 +164,15 @@ pub(super) fn decode(
             shared.wake.wake();
         }
         if eof && pending.is_none() {
+            if source_end.is_none() {
+                // A queued picture may already have been consumed. Include
+                // the final partial PCM packet only after it has been queued.
+                let last = audio
+                    .as_ref()
+                    .map_or(picture_end, |(_, _, pcm_end)| picture_end.max(*pcm_end));
+                let mut state = shared.state.lock().unwrap();
+                state.info.as_mut().expect("opened decoder").duration = Some(last.min(end));
+            }
             return Ok(());
         }
         let demand = DecodeDemand {
@@ -219,6 +247,7 @@ pub(super) fn decode(
                     continue;
                 }
                 frame.duration = frame.duration.min(end - frame.pts);
+                picture_end = picture_end.max(frame.pts + frame.duration);
                 let bytes = frame.planes.iter().map(|p| p.capacity() as u64).sum();
                 let resize_error = |e| {
                     crate::video::budget_failure(&budget, "picture output resize", bytes, e).message
@@ -229,6 +258,9 @@ pub(super) fn decode(
                     storage = Some(budget.reserve(bytes).map_err(resize_error)?);
                 }
                 let mut state = shared.state.lock().unwrap();
+                if state.terminal.is_some() {
+                    return Ok(());
+                }
                 state.frames.push_back(Arc::new(ResidentFrame {
                     frame,
                     _ticket: storage,

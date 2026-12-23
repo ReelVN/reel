@@ -20,11 +20,12 @@ use reel_audio::{
 #[cfg(test)]
 use reel_core::wake::WakeSignal;
 use reel_core::{
-    audio::{AudioLoopRegion, AudioRate},
+    audio::{AudioLoopRegion, AudioRate, ContentRate},
     budget::{BudgetPool, BudgetTicket},
     result::{RejectCode, RejectReason, Rejected},
 };
 use std::{
+    alloc::Layout,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -73,15 +74,21 @@ impl Backend for Bridge {
         Ok(())
     }
 }
+/// Fixed capacities for one native mixer, established before output starts.
 #[derive(Clone, Copy, Debug)]
 pub struct MixerLimits {
+    /// Concurrent voices across all buses, including video soundtracks.
     pub max_sounds: usize,
+    /// Pending segments per voice, excluding the current one. Must be positive.
+    pub max_queued_segments: usize,
+    /// Frames in each internal processing buffer.
     pub internal_buffer_frames: usize,
 }
 impl Default for MixerLimits {
     fn default() -> Self {
         Self {
             max_sounds: 64,
+            max_queued_segments: 64,
             internal_buffer_frames: 128,
         }
     }
@@ -350,6 +357,23 @@ struct PlaybackSlots {
     incoming: usize,
     bounds: usize,
 }
+impl PlaybackSlots {
+    fn new(incoming: usize) -> Option<Self> {
+        let bounds = incoming.checked_add(1)?;
+        // The retire ring and the cursor history both include the current item.
+        Layout::array::<QueuedStaticSound>(bounds).ok()?;
+        Layout::array::<(u64, PlaybackBounds)>(bounds).ok()?;
+        Some(Self { incoming, bounds })
+    }
+
+    fn storage_bytes(&self) -> Option<u64> {
+        let per_bound = size_of::<(u64, PlaybackBounds)>() as u64 + stream::control::CONTROL_BYTES;
+        let history = (self.bounds as u64).checked_mul(per_bound)?;
+        StaticSoundQueue::segment_storage_bytes(self.incoming)
+            .checked_add(history)?
+            .checked_add(size_of::<Option<StaticSoundQueue>>() as u64)
+    }
+}
 
 /// Kira native handles stay private to this adapter. Capacity and all control
 /// allocations are established before real-time consumption starts.
@@ -358,11 +382,25 @@ pub(crate) struct MixerControl {
     queues: Vec<Option<StaticSoundQueue>>,
     pub manager: AudioManager<Bridge>,
 }
+impl MixerControl {
+    fn queue_for(&mut self, playback: &Playback) -> Result<&mut StaticSoundQueue, &'static str> {
+        if playback.is_stopping() || playback.is_stopped() {
+            return Err("audio has ended");
+        }
+        // A finished slot can be reused before the host retires the old handle.
+        self.queues
+            .get_mut(playback.queue_slot)
+            .and_then(Option::as_mut)
+            .filter(|queue| queue.owns(&playback.handle))
+            .ok_or("audio playback does not belong to this mixer")
+    }
+}
 pub struct KiraMixer {
     manager: DeferredManager,
     signal: Arc<RetirementSignal>,
     max_sounds: usize,
-    stream_cache_bytes: u64,
+    playback_slots: PlaybackSlots,
+    queue_bytes: u64,
     reclaim_cursor: usize,
 }
 /// A count of pure ownership transfers. Destruction/budget return is asynchronous.
@@ -376,14 +414,6 @@ pub struct ReclaimProgress {
     pub needs_maintenance: bool,
 }
 impl KiraMixer {
-    fn playback_slots(&self) -> PlaybackSlots {
-        let incoming = self.max_sounds;
-        PlaybackSlots {
-            incoming,
-            bounds: incoming + 1,
-        }
-    }
-
     fn has_sound_capacity(&self) -> bool {
         self.signal.shared.accepting()
             && self.manager.manager.as_ref().is_some_and(|control| {
@@ -432,15 +462,22 @@ impl KiraMixer {
         service: &AudioReclaimService,
     ) -> Result<Self, AudioError> {
         format.validate()?;
-        if limits.max_sounds == 0
-            || limits.internal_buffer_frames == 0
-            || std::alloc::Layout::array::<Frame>(limits.internal_buffer_frames).is_err()
-        {
-            return Err(AudioError::new(
+        let invalid_limits = || {
+            AudioError::new(
                 AudioErrorKind::InvalidRequest,
                 "invalid Kira resource/buffer limits",
-            ));
+            )
+        };
+        if limits.max_sounds == 0
+            || limits.max_queued_segments == 0
+            || limits.internal_buffer_frames == 0
+            || Layout::array::<Frame>(limits.internal_buffer_frames).is_err()
+            || Layout::array::<Option<StaticSoundQueue>>(limits.max_sounds).is_err()
+        {
+            return Err(invalid_limits());
         }
+        let playback_slots =
+            PlaybackSlots::new(limits.max_queued_segments).ok_or_else(invalid_limits)?;
         // Cache storage survives while a Sound is active, on any group's unused
         // queue, or in the shared normal queue/worker. Queued segments have no
         // voice cache until they replace the current source of that same Sound.
@@ -460,6 +497,11 @@ impl KiraMixer {
                     "voice cache accounting overflow",
                 )
             })?;
+        let queue_bytes = playback_slots
+            .storage_bytes()
+            .and_then(|bytes| bytes.checked_mul(limits.max_sounds as u64))
+            .and_then(|bytes| bytes.checked_add(stream_cache_bytes))
+            .ok_or_else(invalid_limits)?;
         let (signal, renderer_credit, manager_credit) = service.reserve_generation()?;
         let manager = AudioManager::<Bridge>::new(AudioManagerSettings {
             backend_settings: (format.sample_rate_hz, signal.clone(), renderer_credit),
@@ -506,7 +548,8 @@ impl KiraMixer {
             manager,
             signal,
             max_sounds: limits.max_sounds,
-            stream_cache_bytes,
+            playback_slots,
+            queue_bytes,
             reclaim_cursor: 0,
         })
     }
@@ -641,7 +684,6 @@ impl KiraMixer {
             return Err(reject(sound));
         };
         let bounds = PlaybackBounds::new(&sound);
-        let slots = self.playback_slots();
         let control = self.manager.manager.as_mut().expect("owned manager");
         let Some(queue_slot) = control.queues.iter().position(Option::is_none).or_else(|| {
             control
@@ -654,7 +696,7 @@ impl KiraMixer {
         let data = BudgetedData {
             data: sound.data.clone(),
             budget: sound.budget.clone(),
-            capacity: slots.incoming,
+            capacity: self.playback_slots.incoming,
         };
         match control.groups[group as usize].play(ObservedData(data, signal.clone())) {
             Ok((handle, queue)) => {
@@ -676,56 +718,60 @@ impl KiraMixer {
                     &signal,
                 )));
                 signal.shared.notify_control();
-                let mut history = std::collections::VecDeque::with_capacity(slots.bounds);
+                let mut history =
+                    std::collections::VecDeque::with_capacity(self.playback_slots.bounds);
                 history.push_back((0, bounds));
-                Ok(Playback {
+                let playback = Playback {
                     handle,
                     bounds: history,
                     queue_slot,
-                    started: std::sync::atomic::AtomicBool::new(!held),
+                    stop_request: None,
                     paused: false,
                     output_suspended: false,
-                }
-                .with_decode_mode())
+                };
+                playback.sync_decode();
+                Ok(playback)
             }
             Err(_) => Err(reject(sound)),
         }
     }
-    /// Announce before decoding so an exhausted segment holds its content clock.
-    pub fn start(&mut self, playback: &Playback) {
-        playback.started.store(true, Ordering::Release);
+    /// Release this playback's initial batch. Stopping, ended and foreign
+    /// playbacks return false without affecting any other queue.
+    pub fn start(&mut self, playback: &Playback) -> bool {
+        let control = self.manager.manager.as_mut().expect("owned manager");
+        let Ok(queue) = control.queue_for(playback) else {
+            return false;
+        };
+        queue.start();
         playback.sync_decode();
-        self.manager.manager.as_ref().unwrap().queues[playback.queue_slot]
-            .as_ref()
-            .expect("live playback queue")
-            .start();
+        true
     }
+    /// Announce before decoding so an exhausted segment holds its content clock.
     pub fn announce(&mut self, playback: &Playback, index: u64) -> Result<(), AudioError> {
-        if playback.is_stopped() {
-            return Err(AudioError::new(
-                AudioErrorKind::InvalidRequest,
-                "audio has ended",
-            ));
-        }
-        let queue = self.manager.manager.as_mut().unwrap().queues[playback.queue_slot]
-            .as_ref()
-            .expect("live playback queue");
-        queue
+        let control = self.manager.manager.as_mut().expect("owned manager");
+        control
+            .queue_for(playback)
+            .map_err(|message| AudioError::new(AudioErrorKind::InvalidRequest, message))?
             .announce(index)
             .map_err(|_| AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended"))
     }
+    /// Hand off a prepared segment to its live playback or return the original sound.
     pub fn queue(
         &mut self,
         playback: &mut Playback,
         index: u64,
         sound: DecodedSound,
     ) -> Result<(), Rejected<DecodedSound>> {
-        if playback.is_stopped() {
-            return Err(Rejected {
-                request: sound,
-                reason: RejectReason::new(RejectCode::InvalidRequest, "audio has ended"),
-            });
-        }
+        let control = self.manager.manager.as_mut().expect("owned manager");
+        let queue = match control.queue_for(playback) {
+            Ok(queue) => queue,
+            Err(message) => {
+                return Err(Rejected {
+                    request: sound,
+                    reason: RejectReason::new(RejectCode::InvalidRequest, message),
+                });
+            }
+        };
         let signal = self.signal.clone();
         let reject = |request| Rejected {
             request,
@@ -734,6 +780,19 @@ impl KiraMixer {
                 "audio queue or background ownership capacity exhausted",
             ),
         };
+        // The renderer can prefetch from the ring ahead of the audible cursor.
+        // Retain seek metadata for those segments until the cursor catches up.
+        let current = playback.handle.queue_cursor().0;
+        while playback
+            .bounds
+            .front()
+            .is_some_and(|(item, _)| *item < current)
+        {
+            playback.bounds.pop_front();
+        }
+        if playback.bounds.len() >= self.playback_slots.bounds {
+            return Err(reject(sound));
+        }
         if !sound.prepare_for(&signal.shared) {
             return Err(reject(sound));
         }
@@ -743,9 +802,6 @@ impl KiraMixer {
         let Ok(chunk) = producer.write_chunk_uninit(1) else {
             return Err(reject(sound));
         };
-        let queue = self.manager.manager.as_mut().unwrap().queues[playback.queue_slot]
-            .as_mut()
-            .expect("live playback queue");
         let item = QueuedStaticSound {
             index,
             data: sound.data.clone(),
@@ -754,14 +810,6 @@ impl KiraMixer {
         if let Err(item) = queue.push(item) {
             drop(item); // The unchanged request still owns both PCM and reservation.
             return Err(reject(sound));
-        }
-        let current = playback.queue_cursor().0;
-        while playback
-            .bounds
-            .front()
-            .is_some_and(|(item, _)| *item < current)
-        {
-            playback.bounds.pop_front();
         }
         playback
             .bounds
@@ -775,13 +823,7 @@ impl KiraMixer {
         Ok(())
     }
     pub(crate) fn queue_bytes(&self) -> u64 {
-        let voices = self.max_sounds as u64;
-        let slots = self.playback_slots();
-        let segment_bytes = StaticSoundQueue::segment_storage_bytes(slots.incoming);
-        let bounds_bytes = slots.bounds as u64
-            * (size_of::<(u64, PlaybackBounds)>() as u64 + stream::control::CONTROL_BYTES);
-        let endpoint_bytes = size_of::<Option<StaticSoundQueue>>() as u64;
-        voices * (segment_bytes + bounds_bytes + endpoint_bytes) + self.stream_cache_bytes
+        self.queue_bytes
     }
 }
 /// Small transport metadata; never retains a second PCM allocation.
@@ -842,35 +884,44 @@ impl PlaybackBounds {
         Duration::from_secs_f64(frame as f64 / f64::from(self.sample_rate))
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopRequest {
+    Fade,
+    Immediate,
+}
+
 /// Control wrapper; state/position describe content consumption, not device presentation.
 pub struct Playback {
     handle: StaticSoundHandle,
     bounds: std::collections::VecDeque<(u64, PlaybackBounds)>,
     queue_slot: usize,
-    started: std::sync::atomic::AtomicBool,
+    stop_request: Option<StopRequest>,
     paused: bool,
     output_suspended: bool,
 }
 impl Playback {
-    fn with_decode_mode(self) -> Self {
-        self.sync_decode();
-        self
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stop_request.is_some()
     }
     pub(crate) fn suspend_decode(&mut self, suspended: bool) {
         self.output_suspended = suspended;
         self.sync_decode();
     }
-    pub(crate) fn sync_decode(&self) {
-        let current = self.handle.queue_cursor().0;
-        let active = self.started.load(Ordering::Acquire)
-            && !self.paused
+    fn output_enabled(&self) -> bool {
+        !self.paused
             && !self.output_suspended
-            && !self.is_stopped();
+            && self.stop_request != Some(StopRequest::Immediate)
+            && self.handle.queue_started()
+    }
+    fn sync_decode(&self) -> (u64, f64) {
+        let cursor = self.handle.queue_cursor();
+        let active = self.output_enabled() && !self.is_stopped();
         for (index, bounds) in &self.bounds {
             if let Some(control) = bounds.control.as_ref().and_then(std::sync::Weak::upgrade) {
-                control.mode(active && *index == current, active && *index > current);
+                control.mode(active && *index == cursor.0, active && *index > cursor.0);
             }
         }
+        cursor
     }
     /// A worker error or interval invalidated when an unknown source reaches EOF.
     pub fn error(&self) -> Option<String> {
@@ -891,9 +942,9 @@ impl Playback {
         }
         None
     }
+    /// Synchronize streaming decoders and return their segment and source position.
     pub fn queue_cursor(&self) -> (u64, f64) {
-        self.sync_decode();
-        self.handle.queue_cursor()
+        self.sync_decode()
     }
     /// Coherent source cursor and rate ramp, including unapplied control commands.
     pub fn snapshot(&self) -> (u64, f64, AudioRate) {
@@ -914,7 +965,7 @@ impl Playback {
     /// Sample this transport's latest peak before bus mixing. Held, paused,
     /// suspended and stopped playbacks report silence immediately.
     pub fn level(&self) -> f32 {
-        if self.paused || self.output_suspended || !self.started.load(Ordering::Acquire) {
+        if !self.output_enabled() {
             return 0.;
         }
         self.handle.level()
@@ -968,21 +1019,36 @@ impl Playback {
         self.handle.set_playback_rate(rate, tween(duration));
         Ok(())
     }
+    /// Reject further segments while allowing accepted PCM to play through the fade.
     pub fn fade_out(&mut self, duration: Duration) {
-        self.handle.stop(tween(duration));
+        if !self.is_stopping() {
+            self.stop_request = Some(StopRequest::Fade);
+            self.handle.stop(tween(duration));
+        }
     }
     pub fn pause(&mut self) {
+        if self.is_stopping() {
+            self.stop();
+            return;
+        }
         self.paused = true;
         self.handle.pause(immediate());
         self.sync_decode();
     }
     pub fn resume(&mut self) {
+        if self.is_stopping() {
+            return;
+        }
         self.paused = false;
         self.handle.resume(immediate());
         self.sync_decode();
     }
+    /// Stop decoding immediately and override any pending fade on the renderer.
     pub fn stop(&mut self) {
-        self.started.store(false, Ordering::Release);
+        if self.stop_request == Some(StopRequest::Immediate) {
+            return;
+        }
+        self.stop_request = Some(StopRequest::Immediate);
         self.handle.stop(immediate());
         self.sync_decode();
     }
@@ -997,14 +1063,9 @@ fn validate_db(db: f32) -> Result<f32, AudioError> {
     Ok(db.max(Decibels::SILENCE.0))
 }
 fn validate_rate(rate: f64) -> Result<(), AudioError> {
-    if AudioRate::constant(rate).is_valid() {
-        Ok(())
-    } else {
-        Err(AudioError::new(
-            AudioErrorKind::InvalidRequest,
-            "audio rate must be finite and between 0.25 and 4",
-        ))
-    }
+    ContentRate::try_from(rate)
+        .map(|_| ())
+        .map_err(|error| AudioError::new(AudioErrorKind::InvalidRequest, error))
 }
 fn immediate() -> Tween {
     tween(Duration::ZERO)

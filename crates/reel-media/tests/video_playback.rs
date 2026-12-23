@@ -1,5 +1,6 @@
 #![cfg(feature = "video-software")]
 use reel_core::{
+    audio::ContentRate,
     budget::{BudgetCategory, BudgetPool, QueueLimits},
     clock::MonoTime,
     wake::WakeSignal,
@@ -188,7 +189,10 @@ fn silent_movie_uses_session_time_and_retains_its_first_frame_after_stop() {
             include_bytes!("fixtures/baseline-srgb.mp4").as_slice(),
         )),
         || {},
-        VideoOptions::default(),
+        VideoOptions {
+            rate: ContentRate::try_from(0.25).unwrap(),
+            ..Default::default()
+        },
         budget.clone(),
         WakeSignal::new(|| {}),
     )
@@ -201,7 +205,7 @@ fn silent_movie_uses_session_time_and_retains_its_first_frame_after_stop() {
     movie.tick(Duration::from_secs(2));
     assert_eq!(movie.position(), Duration::ZERO);
     movie.pause(false);
-    movie.tick(Duration::from_millis(125));
+    movie.tick(Duration::from_millis(500));
     assert_eq!(movie.position(), Duration::from_millis(125));
     assert!(movie.take_frame().unwrap().frame.pts > first.frame.pts);
     movie.stop();

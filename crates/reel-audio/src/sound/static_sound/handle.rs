@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
 	Decibels, Panning, PlaybackRate, StartTime, Tween,
@@ -18,6 +18,12 @@ pub struct StaticSoundHandle {
 }
 
 impl StaticSoundHandle {
+	/// Whether the host released the initial batch of this queued sound.
+	/// Always false for sounds created without a queue.
+	pub fn queue_started(&self) -> bool {
+		self.shared.queue_started.load(Ordering::Acquire)
+	}
+
 	/// Set the independent temporary gain on this playback.
 	pub fn set_ducking(&mut self, gain: Decibels, tween: Tween) {
 		self.command_writers.set_ducking.write(ValueChangeCommand {

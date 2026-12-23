@@ -53,10 +53,16 @@ impl VideoDecoder for Decoder {
         Ok(())
     }
     fn prepare_poster(&mut self, _: f64) -> Result<(), String> {
+        self.info.audio_sample_rate = None;
+        self.sent = true;
         Ok(())
     }
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
         self.factory.calls.fetch_add(1, Ordering::AcqRel);
+        if self.info.audio_sample_rate.is_none() {
+            // Simulate a decoder that cannot interrupt a picture already in flight.
+            wait(|| self.factory.release.load(Ordering::Acquire));
+        }
         if !self.factory.release.load(Ordering::Acquire) {
             return Ok(Poll::Pending);
         }
@@ -100,6 +106,46 @@ fn wait(mut ready: impl FnMut() -> bool) {
         assert!(Instant::now() < limit);
         thread::sleep(Duration::from_millis(1));
     }
+}
+#[test]
+fn cancelling_a_poster_rejects_a_late_picture_and_interrupts_the_source_once() {
+    let release = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let source = cancelled.clone();
+    let mut movie = VideoPlayback::start_with_decoder(
+        Box::new(Cursor::new(Vec::<u8>::new())),
+        move || {
+            source.fetch_add(1, Ordering::AcqRel);
+        },
+        VideoOptions {
+            poster: true,
+            ..Default::default()
+        },
+        BudgetPool::new(
+            BudgetCategory::CpuOutput,
+            QueueLimits {
+                max_requests: 2,
+                max_bytes: 1024,
+            },
+        ),
+        WakeSignal::new(|| {}),
+        Arc::new(Factory {
+            release: release.clone(),
+            calls: calls.clone(),
+            empty: false,
+        }),
+    )
+    .unwrap();
+    wait(|| calls.load(Ordering::Acquire) != 0);
+    movie.cancel();
+    release.store(true, Ordering::Release);
+    wait(|| movie.worker_finished());
+    assert_eq!(movie.terminal(), Some(VideoTerminal::Cancelled));
+    assert!(movie.take_frame().is_none());
+    movie.stop();
+    drop(movie);
+    assert_eq!(cancelled.load(Ordering::Acquire), 1);
 }
 #[test]
 fn metadata_does_not_admit_empty_ring_and_first_pcm_wakes_control_then_paused_worker_parks() {

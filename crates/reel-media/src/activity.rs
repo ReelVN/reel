@@ -91,7 +91,6 @@ struct Entry {
     group: AudioGroup,
     volume_db: f32,
     playback: Playback,
-    stopping: bool,
     terminal: Option<Settled>,
     // Last: native control handle/resource key must be gone before publication.
     _descriptor: DescriptorRelease,
@@ -101,13 +100,14 @@ struct OwnerSlot {
     cancellation_next: usize,
 }
 impl Entry {
+    fn active(entries: &mut [Option<Self>], id: MediaId) -> Option<&mut Self> {
+        entries
+            .iter_mut()
+            .flatten()
+            .find(|entry| entry.id == id && entry.terminal.is_none())
+    }
     fn for_queue(entries: &mut [Option<Self>], id: MediaId) -> Option<&mut Self> {
-        entries.iter_mut().flatten().find(|entry| {
-            entry.id == id
-                && entry.terminal.is_none()
-                && !entry.stopping
-                && entry._descriptor.0.admission_open()
-        })
+        Self::active(entries, id).filter(|entry| entry._descriptor.0.admission_open())
     }
     fn settle(&mut self, finish: impl FnOnce(f64) -> AudioActivityTerminal) -> bool {
         if self.terminal.is_some() {
@@ -159,8 +159,7 @@ pub struct AudioActivityService {
     owners: Vec<OwnerSlot>,
     evidence: Vec<Weak<ActivityState>>,
     identity: Arc<()>,
-    limits: QueueLimits,
-    fixed_bytes: u64,
+    descriptor_limit: u64,
     descriptor_bytes: u64,
     occupied: usize,
     active: usize,
@@ -194,7 +193,11 @@ impl AudioActivityService {
         wake: WakeSignal,
     ) -> Result<Self, Rejected<KiraMixer>> {
         let fixed_bytes = Self::slot_bytes(limits.max_requests, &mixer);
-        if epoch.0 == u64::MAX || limits.max_requests == 0 || fixed_bytes > limits.max_bytes {
+        if epoch.0 == u64::MAX
+            || limits.max_requests == 0
+            || fixed_bytes == u64::MAX
+            || fixed_bytes > limits.max_bytes
+        {
             return Err(Rejected {
                 request: mixer,
                 reason: RejectReason::new(RejectCode::InvalidRequest, "invalid activity limits"),
@@ -211,8 +214,7 @@ impl AudioActivityService {
                 .collect(),
             evidence: (0..limits.max_requests).map(|_| Weak::new()).collect(),
             identity: Arc::new(()),
-            limits,
-            fixed_bytes,
+            descriptor_limit: limits.max_bytes - fixed_bytes,
             descriptor_bytes: 0,
             occupied: 0,
             active: 0,
@@ -227,6 +229,8 @@ impl AudioActivityService {
             wake,
         })
     }
+    /// Fixed control storage, including the mixer's queues. An unrepresentable
+    /// total returns `u64::MAX` and cannot be admitted.
     pub fn slot_bytes(slots: u32, mixer: &KiraMixer) -> u64 {
         // Fixed vectors and maximum live Arc payloads/control blocks. Allocator
         // overhead is implementation-defined, as for the existing slot budget.
@@ -237,9 +241,8 @@ impl AudioActivityService {
             + std::mem::size_of::<ActivityState>()
             + std::mem::size_of::<Option<PhysicalRelease>>()
             + 4 * std::mem::size_of::<usize>();
-        u64::from(slots) * per_slot as u64
-            + 2 * std::mem::size_of::<usize>() as u64
-            + mixer.queue_bytes()
+        let bytes = u64::from(slots) * per_slot as u64 + 2 * std::mem::size_of::<usize>() as u64;
+        bytes.saturating_add(mixer.queue_bytes())
     }
     /// At most max_requests live owner registrations. Existing complete Scope
     /// matches return the same capability, including when closed. After ALL
@@ -362,7 +365,12 @@ impl AudioActivityService {
     ) -> Result<MediaId, Rejected<AudioActivityRequest>> {
         let bytes = request.resource.key.0.capacity() as u64;
         let full = (RejectCode::Busy, "activity/result capacity exhausted");
-        let admission = if self.failed.is_some() {
+        let admission = if bytes > self.descriptor_limit {
+            Err((
+                RejectCode::InvalidRequest,
+                "audio asset key exceeds activity byte limit",
+            ))
+        } else if self.failed.is_some() {
             Err((RejectCode::Unavailable, "output recovery is required"))
         } else if !Arc::ptr_eq(&request.owner.0.service, &self.identity)
             || request.owner.is_closed()
@@ -373,7 +381,7 @@ impl AudioActivityService {
         } else if self.next_id.is_none() {
             Err((RejectCode::ServiceFault, "media ID space exhausted"))
         } else if self.occupied == self.entries.len()
-            || bytes > self.limits.max_bytes - self.fixed_bytes - self.descriptor_bytes
+            || bytes > self.descriptor_limit - self.descriptor_bytes
         {
             Err(full)
         } else {
@@ -439,7 +447,6 @@ impl AudioActivityService {
             group,
             volume_db,
             playback,
-            stopping: false,
             terminal: None,
             _descriptor: descriptor,
         });
@@ -473,7 +480,10 @@ impl AudioActivityService {
             let terminal = if e.playback.error().is_some() {
                 Some(AudioActivityTerminal::Failed(AudioErrorKind::DecodeFailure))
             } else if stopped {
-                Some(AudioActivityTerminal::playback_end(e.stopping, cursor.1))
+                Some(AudioActivityTerminal::playback_end(
+                    e.playback.is_stopping(),
+                    cursor.1,
+                ))
             } else {
                 None
             };
@@ -506,8 +516,7 @@ impl AudioActivityService {
         let Some(entry) = Entry::for_queue(&mut self.entries, id) else {
             return false;
         };
-        self.mixer.start(&entry.playback);
-        true
+        self.mixer.start(&entry.playback)
     }
     pub fn queue(
         &mut self,
@@ -532,7 +541,7 @@ impl AudioActivityService {
     }
     /// False means absent or already settled; an existing terminal is immutable.
     pub fn stop(&mut self, id: MediaId) -> bool {
-        let Some(e) = self.entries.iter_mut().flatten().find(|e| e.id == id) else {
+        let Some(e) = Entry::active(&mut self.entries, id) else {
             return false;
         };
         let changed = e.settle(|position_seconds| match self.failed {
@@ -608,52 +617,28 @@ impl AudioActivityService {
                 "output recovery is required",
             ));
         }
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find(|e| e.id == id && e.terminal.is_none())
-            .ok_or_else(|| {
-                AudioError::new(AudioErrorKind::InvalidRequest, "no live audio activity")
-            })
+        Entry::active(&mut self.entries, id).ok_or_else(|| {
+            AudioError::new(AudioErrorKind::InvalidRequest, "no live audio activity")
+        })
     }
     pub fn fade_out(&mut self, id: MediaId, duration: Duration) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .flatten()
-            .find(|e| e.id == id && e.terminal.is_none() && !e.stopping)
-        {
-            entry.stopping = true;
+        if let Some(entry) = Entry::active(&mut self.entries, id) {
             entry.playback.fade_out(duration);
         }
     }
     pub fn pause(&mut self, id: MediaId) {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|e| e.id == id && e.stopping && e.terminal.is_none())
-        {
-            self.stop(id);
+        let Some(entry) = Entry::active(&mut self.entries, id) else {
             return;
-        }
-        if let Some(e) = self
-            .entries
-            .iter_mut()
-            .flatten()
-            .find(|e| e.id == id && e.terminal.is_none())
-        {
-            e.playback.pause();
+        };
+        if entry.playback.is_stopping() {
+            self.stop(id);
+        } else {
+            entry.playback.pause();
         }
     }
     pub fn resume(&mut self, id: MediaId) {
-        if let Some(e) = self
-            .entries
-            .iter_mut()
-            .flatten()
-            .find(|e| e.id == id && e.terminal.is_none() && !e.stopping)
-        {
-            e.playback.resume();
+        if let Some(entry) = Entry::active(&mut self.entries, id) {
+            entry.playback.resume();
         }
     }
     pub fn cancel_owner(
@@ -713,14 +698,12 @@ impl AudioActivityService {
             if let Some(e) = &mut self.entries[self.maintenance_cursor]
                 && e.terminal.is_none()
             {
-                e.playback.sync_decode();
                 let settled = if let Some(reason) = self.failed {
                     e.settle(|_| AudioActivityTerminal::Failed(reason))
                 } else if e.playback.error().is_some() {
-                    e.playback.stop();
                     e.settle(|_| AudioActivityTerminal::Failed(AudioErrorKind::DecodeFailure))
                 } else if e.playback.is_stopped() {
-                    let stopping = e.stopping;
+                    let stopping = e.playback.is_stopping();
                     e.settle(|position| AudioActivityTerminal::playback_end(stopping, position))
                 } else {
                     false
@@ -846,6 +829,7 @@ mod tests {
             &format,
             MixerLimits {
                 max_sounds: 1,
+                max_queued_segments: 1,
                 ..MixerLimits::default()
             },
             &reclaim,
@@ -855,6 +839,7 @@ mod tests {
             &format,
             MixerLimits {
                 max_sounds: 4,
+                max_queued_segments: 4,
                 ..MixerLimits::default()
             },
             &reclaim,
@@ -862,6 +847,18 @@ mod tests {
         .unwrap();
         let undercharged = AudioActivityService::slot_bytes(1, &small);
         let required = AudioActivityService::slot_bytes(1, &large);
+        let deep = KiraMixer::new(
+            &format,
+            MixerLimits {
+                max_sounds: 1,
+                max_queued_segments: 4,
+                ..MixerLimits::default()
+            },
+            &reclaim,
+        )
+        .unwrap();
+        let deeper_queue = AudioActivityService::slot_bytes(1, &deep);
+        assert!(undercharged < deeper_queue && deeper_queue < required);
         let rejected = AudioActivityService::new(
             large,
             QueueLimits {

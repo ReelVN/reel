@@ -9,13 +9,22 @@ pub(crate) trait RetiringStream: Send {
 enum Slot<S> {
     Available,
     Active(u64),
-    Closing(u64, S),
+    Closing {
+        id: u64,
+        stream: S,
+        release: Release,
+    },
+}
+enum Release {
+    Requested,
+    RequestFailed,
+    Retrying,
+    Failed(AudioError),
 }
 struct Inner<S> {
     slot: Slot<S>,
     next: u64,
     completed: u64,
-    error: Option<AudioError>,
 }
 pub(crate) struct NativePort<S>(Mutex<Inner<S>>);
 impl<S: RetiringStream> NativePort<S> {
@@ -24,32 +33,48 @@ impl<S: RetiringStream> NativePort<S> {
             slot: Slot::Available,
             next: 1,
             completed: 0,
-            error: None,
         }))
     }
-    fn poll(inner: &mut Inner<S>) {
-        if let Slot::Closing(id, stream) = &mut inner.slot {
-            match stream.poll_stop() {
-                Ok(true) => {
-                    inner.completed = *id;
-                    inner.slot = Slot::Available;
-                    inner.error = None;
-                }
-                Ok(false) => {}
-                Err(error) => inner.error = Some(error),
-            }
+    fn poll(inner: &mut Inner<S>) -> Result<(), AudioError> {
+        let Slot::Closing {
+            id,
+            stream,
+            release,
+        } = &mut inner.slot
+        else {
+            return Ok(());
+        };
+        if let Release::Failed(error) = release {
+            return Err(error.clone());
         }
+        // Vita keeps the port and both PCM blocks on release failure. Its
+        // worker waits for a new request. Ordinary pending drain needs none.
+        let result = match stream.poll_stop() {
+            Ok(true) => {
+                inner.completed = *id;
+                inner.slot = Slot::Available;
+                return Ok(());
+            }
+            Ok(false) if !matches!(release, Release::RequestFailed) => return Ok(()),
+            Err(error) if matches!(release, Release::Retrying) => Err(error),
+            _ => {
+                *release = Release::Retrying;
+                stream.begin_stop()
+            }
+        };
+        if let Err(error) = &result {
+            *release = Release::Failed(error.clone());
+        }
+        result
     }
     pub fn reserve(&self) -> Result<u64, AudioError> {
         let mut inner = self.0.lock().expect("native port poisoned");
-        Self::poll(&mut inner);
+        Self::poll(&mut inner)?;
         if !matches!(inner.slot, Slot::Available) {
-            return Err(inner.error.clone().unwrap_or_else(|| {
-                AudioError::new(
-                    AudioErrorKind::Busy,
-                    "previous native audio port has not closed",
-                )
-            }));
+            return Err(AudioError::new(
+                AudioErrorKind::Busy,
+                "previous native audio port has not closed",
+            ));
         }
         let next = inner.next.checked_add(1).ok_or_else(|| {
             AudioError::new(
@@ -72,24 +97,24 @@ impl<S: RetiringStream> NativePort<S> {
         let mut inner = self.0.lock().expect("native port poisoned");
         assert!(matches!(inner.slot, Slot::Active(active) if active == id));
         let result = stream.begin_stop();
-        inner.error = result.as_ref().err().cloned();
-        inner.slot = Slot::Closing(id, stream);
+        let release = if result.is_ok() {
+            Release::Requested
+        } else {
+            Release::RequestFailed
+        };
+        inner.slot = Slot::Closing {
+            id,
+            stream,
+            release,
+        };
         result
     }
-    pub fn closed(&self, id: u64) -> bool {
+    pub fn poll_close(&self, id: u64) -> Result<bool, AudioError> {
         let mut inner = self.0.lock().expect("native port poisoned");
-        Self::poll(&mut inner);
-        inner.completed >= id
-    }
-    pub fn retry(&self, id: u64) -> Result<(), AudioError> {
-        let mut inner = self.0.lock().expect("native port poisoned");
-        if let Slot::Closing(closing, stream) = &inner.slot
-            && *closing == id
-        {
-            stream.begin_stop()?;
-            inner.error = None;
+        if matches!(&inner.slot, Slot::Closing { id: closing, .. } if *closing == id) {
+            Self::poll(&mut inner)?;
         }
-        Ok(())
+        Ok(inner.completed >= id)
     }
 }
 
@@ -103,10 +128,12 @@ mod tests {
     struct Stream {
         ready: Arc<AtomicBool>,
         failure: Arc<AtomicBool>,
+        requests: Arc<AtomicUsize>,
         drops: Arc<AtomicUsize>,
     }
     impl RetiringStream for Stream {
         fn begin_stop(&self) -> Result<(), AudioError> {
+            self.requests.fetch_add(1, Ordering::Relaxed);
             self.failure.store(false, Ordering::Release);
             Ok(())
         }
@@ -132,41 +159,56 @@ mod tests {
     {
         let ready = Arc::new(AtomicBool::new(false));
         let failure = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
+        let stream = || Stream {
+            ready: ready.clone(),
+            failure: failure.clone(),
+            requests: requests.clone(),
+            drops: drops.clone(),
+        };
         let port = NativePort::new();
         let first = port.reserve().unwrap();
         assert_eq!(port.reserve().unwrap_err().kind, AudioErrorKind::Busy);
-        port.retire(
-            first,
-            Stream {
-                ready: ready.clone(),
-                failure: failure.clone(),
-                drops: drops.clone(),
-            },
-        )
-        .unwrap();
-        assert!(!port.closed(first));
+        port.retire(first, stream()).unwrap();
+        assert!(!port.poll_close(first).unwrap());
         assert_eq!(port.reserve().unwrap_err().kind, AudioErrorKind::Busy);
         assert_eq!(drops.load(Ordering::Acquire), 0);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
         failure.store(true, Ordering::Release);
-        assert!(!port.closed(first));
-        assert_eq!(
-            port.reserve().unwrap_err().kind,
-            AudioErrorKind::DeviceFailure
-        );
+        assert!(!port.poll_close(first).unwrap());
+        assert_eq!(port.reserve().unwrap_err().kind, AudioErrorKind::Busy);
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
         assert_eq!(drops.load(Ordering::Acquire), 0);
-        port.retry(first).unwrap();
         ready.store(true, Ordering::Release);
-        assert!(port.closed(first));
+        assert!(port.poll_close(first).unwrap());
         assert_eq!(drops.load(Ordering::Acquire), 1);
         let second = port.reserve().unwrap();
         assert_ne!(first, second);
         assert!(
-            port.closed(first),
+            port.poll_close(first).unwrap(),
             "older output receipt is independent of newer active port"
         );
-        assert!(!port.closed(second));
+        assert!(!port.poll_close(second).unwrap());
         port.reject_open(second);
-        assert!(port.closed(second));
+        assert!(port.poll_close(second).unwrap());
+
+        ready.store(false, Ordering::Release);
+        let third = port.reserve().unwrap();
+        port.retire(third, stream()).unwrap();
+        failure.store(true, Ordering::Release);
+        assert!(port.poll_close(first).unwrap());
+        assert_eq!(requests.load(Ordering::Relaxed), 3);
+        assert!(!port.poll_close(third).unwrap());
+        failure.store(true, Ordering::Release);
+        let error = port.poll_close(third).unwrap_err();
+        assert_eq!(error.kind, AudioErrorKind::DeviceFailure);
+        assert_eq!(port.reserve().unwrap_err(), error);
+        assert_eq!(port.poll_close(third).unwrap_err(), error);
+        assert!(port.poll_close(first).unwrap());
+        assert_eq!(requests.load(Ordering::Relaxed), 4);
+        assert_eq!(drops.load(Ordering::Acquire), 1);
+        // Allow the fake driver to release its storage at test teardown.
+        ready.store(true, Ordering::Release);
     }
 }

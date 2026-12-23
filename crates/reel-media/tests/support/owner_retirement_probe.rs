@@ -115,6 +115,7 @@ fn main() {
         &format,
         MixerLimits {
             max_sounds: 1,
+            max_queued_segments: 1,
             internal_buffer_frames: 128,
         },
         &reclaim,

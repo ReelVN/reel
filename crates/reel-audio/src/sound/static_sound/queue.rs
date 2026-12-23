@@ -1,9 +1,9 @@
 //! Bounded, preallocated ownership transfers for queued static PCM.
-use super::StaticSoundData;
+use super::{StaticSoundData, StaticSoundHandle, sound::Shared};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
 	Arc,
-	atomic::{AtomicBool, AtomicU64, Ordering},
+	atomic::{AtomicU64, Ordering},
 };
 
 // A seek can move the entire history back into the prefetched deque.
@@ -39,38 +39,30 @@ pub struct StaticSoundQueue {
 	incoming: Producer<QueuedStaticSound>,
 	retired: Consumer<QueuedStaticSound>,
 	tail: Arc<AtomicU64>,
-	finished: Arc<AtomicBool>,
-	started: Arc<AtomicBool>,
+	shared: Arc<Shared>,
 }
 
 pub(super) struct QueueRenderer {
 	pub incoming: Consumer<QueuedStaticSound>,
 	pub retired: Producer<QueuedStaticSound>,
 	pub tail: Arc<AtomicU64>,
-	pub finished: Arc<AtomicBool>,
-	pub started: Arc<AtomicBool>,
 }
 
-pub(super) fn channel(capacity: usize) -> (StaticSoundQueue, QueueRenderer) {
+pub(super) fn channel(capacity: usize, shared: Arc<Shared>) -> (StaticSoundQueue, QueueRenderer) {
 	let (incoming, consume) = RingBuffer::new(capacity);
 	let (retire, retired) = RingBuffer::new(capacity + EXTRA_RETIRE_SLOT);
 	let tail = Arc::new(AtomicU64::new(0));
-	let finished = Arc::new(AtomicBool::new(false));
-	let started = Arc::new(AtomicBool::new(false));
 	(
 		StaticSoundQueue {
 			incoming,
 			retired,
 			tail: tail.clone(),
-			finished: finished.clone(),
-			started: started.clone(),
+			shared,
 		},
 		QueueRenderer {
 			incoming: consume,
 			retired: retire,
 			tail,
-			finished,
-			started,
 		},
 	)
 }
@@ -89,11 +81,15 @@ impl StaticSoundQueue {
 
 	/// Release the finite initial preparation batch before the first PCM frame.
 	pub fn start(&self) {
-		self.started.store(true, Ordering::Release);
+		self.shared.queue_started.store(true, Ordering::Release);
+	}
+	/// Whether this queue and the handle were created for the same playback.
+	pub fn owns(&self, handle: &StaticSoundHandle) -> bool {
+		Arc::ptr_eq(&self.shared, &handle.shared)
 	}
 	/// The renderer has reached its unique terminal state.
 	pub fn is_finished(&self) -> bool {
-		self.finished.load(Ordering::Acquire)
+		self.shared.queue_finished.load(Ordering::Acquire)
 	}
 	/// Announce a submitted segment before its asynchronous decode finishes.
 	/// The caller reserves capacity before announcing; indices are consecutive.

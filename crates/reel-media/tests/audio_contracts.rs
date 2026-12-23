@@ -87,6 +87,7 @@ fn playback_end_matches_cropped_pcm_through_resampling_and_queued_loop_exit() {
             &format,
             MixerLimits {
                 max_sounds: 4,
+                max_queued_segments: 4,
                 internal_buffer_frames: 64,
             },
             &service,
@@ -233,6 +234,7 @@ fn group_buses_multiply_independently_and_share_one_admission_limit() {
         &format,
         MixerLimits {
             max_sounds: 4,
+            max_queued_segments: 4,
             internal_buffer_frames: 64,
         },
         &reclaimer,
@@ -266,7 +268,7 @@ fn group_buses_multiply_independently_and_share_one_admission_limit() {
         .play_in(AudioGroup::Ui, sound(&pool, vec![[0.1; 2]; 256]))
         .err()
         .unwrap();
-    assert!(rejected.reason.retryable());
+    assert_eq!(rejected.reason.code, reel_core::result::RejectCode::Busy);
     drop(rejected);
     assert!(output.start(mixer.take_fill().unwrap()).is_ok());
     for _ in 0..4 {
@@ -320,6 +322,7 @@ fn sound_and_bus_envelopes_pan_and_suspend_follow_consumed_frames() {
         &format,
         MixerLimits {
             max_sounds: 4,
+            max_queued_segments: 4,
             internal_buffer_frames: 64,
         },
         &reclaimer,
@@ -415,6 +418,7 @@ fn real_kira_mixes_stereo_then_maps_explicit_71_and_freezes_on_suspend() {
         &format,
         MixerLimits {
             max_sounds: 257,
+            max_queued_segments: 257,
             internal_buffer_frames: 4097,
         },
         &service,
@@ -626,6 +630,7 @@ fn kira_full_play_capacity_returns_original_budgeted_request_and_stop_commands_s
         &format,
         MixerLimits {
             max_sounds: 1,
+            max_queued_segments: 1,
             internal_buffer_frames: 8,
         },
         &service,

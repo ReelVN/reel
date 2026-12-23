@@ -161,6 +161,7 @@ fn pause_parks_resume_and_start_rearm_and_future_queue_progresses_without_contro
         &format,
         MixerLimits {
             max_sounds: 2,
+            max_queued_segments: 2,
             internal_buffer_frames: 128,
         },
         &reclaim,

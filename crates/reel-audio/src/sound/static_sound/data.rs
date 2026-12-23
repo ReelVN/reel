@@ -55,8 +55,7 @@ impl StaticSoundData {
 		retention: Arc<dyn Send + Sync>,
 	) -> (Box<dyn Sound>, StaticSoundHandle, super::StaticSoundQueue) {
 		let (mut sound, handle) = self.split();
-		let (control, renderer) = super::queue::channel(capacity);
-		sound.install_queue(renderer, retention);
+		let control = sound.install_queue(capacity, retention);
 		(Box::new(sound), handle, control)
 	}
 	/**

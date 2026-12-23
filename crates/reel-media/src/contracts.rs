@@ -168,7 +168,7 @@ pub struct AudioDeviceConfig {
 pub struct OutputEpoch(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioState {
-    /// Fill is disabled. Native retirement may still be pending; query close_complete.
+    /// Fill is disabled. Native retirement may still be pending; call poll_close.
     Stopped,
     /// Fill was accepted and is enabled; native startup may still be pending.
     Running,
@@ -278,15 +278,15 @@ pub trait AudioOutput {
     fn resume(&mut self) -> Result<(), AudioError>;
     fn status(&self) -> AudioStatus;
     fn clock_observation(&self) -> AudioClockObservation;
-    /// True after stop when the actual native output handle and buffers have
-    /// closed. Pending close retains native ownership; software Stopped alone
-    /// does not prove release. Default synchronous drivers complete in stop.
-    /// Control-side polling never waits for native drain or unfinished workers.
-    fn close_complete(&self) -> bool {
-        self.status().state == AudioState::Stopped
+    /// Advance native release once without waiting for drain or an unfinished
+    /// worker. Returns true only after the output handle and buffers are free.
+    /// An error ends polling and the native owner retains any borrowed storage.
+    /// Synchronous drivers complete in stop.
+    fn poll_close(&mut self) -> Result<bool, AudioError> {
+        Ok(self.status().state == AudioState::Stopped)
     }
     /// Even an error return guarantees no further fill invocation. Native release
-    /// may remain pending: retain the output until close_complete, or transfer it
+    /// may remain pending: retain the output until poll_close completes, or transfer it
     /// to the platform's bounded retirement owner. Never call inside fill.
     fn stop(&mut self) -> Result<(), AudioError>;
 }

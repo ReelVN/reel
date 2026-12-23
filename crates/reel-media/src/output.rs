@@ -488,14 +488,11 @@ pub(crate) trait Driver {
     fn play(&mut self, stream: &Self::Stream) -> Result<(), AudioError>;
     fn pause(&mut self, stream: &Self::Stream) -> Result<(), AudioError>;
     /// Transfer native ownership to closing after fill entry has closed. A
-    /// platform may retain a pending native owner until close_complete is true.
+    /// platform may retain a pending native owner until poll_close returns true.
     /// Failure still retains storage borrowed by the device.
     fn close(&mut self, stream: Self::Stream) -> Result<(), AudioError>;
-    fn close_complete(&self) -> bool {
-        true
-    }
-    fn retry_close(&mut self) -> Result<(), AudioError> {
-        Ok(())
+    fn poll_close(&mut self) -> Result<bool, AudioError> {
+        Ok(true)
     }
     fn verify(&self, format: &AudioFormat) -> Result<(), AudioError>;
 }
@@ -820,13 +817,13 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
             observation
         }
     }
-    fn close_complete(&self) -> bool {
-        self.stream.is_none() && self.prepared.is_none() && self.driver.close_complete()
+    fn poll_close(&mut self) -> Result<bool, AudioError> {
+        if self.stream.is_some() || self.prepared.is_some() {
+            return Ok(false);
+        }
+        self.driver.poll_close()
     }
     fn stop(&mut self) -> Result<(), AudioError> {
-        if self.stream.is_none() {
-            self.driver.retry_close()?;
-        }
         self.shared.close_and_wait();
         if let Some(slot) = self.fill_slot.take() {
             slot.discard();
@@ -1010,8 +1007,8 @@ macro_rules! output_methods {
         fn clock_observation(&self) -> AudioClockObservation {
             self.inner.clock_observation()
         }
-        fn close_complete(&self) -> bool {
-            self.inner.close_complete()
+        fn poll_close(&mut self) -> Result<bool, AudioError> {
+            self.inner.poll_close()
         }
         fn stop(&mut self) -> Result<(), AudioError> {
             self.inner.stop()

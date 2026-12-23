@@ -203,7 +203,7 @@ fn prepared_native_stream_stays_silent_and_first_start_reuses_it() {
     assert_eq!(data, [0.25; 6]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     output.stop().unwrap();
-    assert!(output.close_complete());
+    assert!(output.poll_close().unwrap());
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert_eq!(closes.load(Ordering::Relaxed), 1);
 }
@@ -224,7 +224,7 @@ fn unused_prepared_stream_retires_on_reconfigure_stop_and_drop() {
     output.stop().unwrap();
     output.configure(AudioRequest::default()).unwrap();
     output.stop().unwrap();
-    assert!(output.close_complete());
+    assert!(output.poll_close().unwrap());
     assert_eq!(closes.load(Ordering::Relaxed), 3);
     output.configure(AudioRequest::default()).unwrap();
     drop(output);
@@ -309,7 +309,7 @@ fn prepared_stream_play_rejection_returns_the_uncalled_fill() {
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(drops.load(Ordering::Relaxed), 0);
-    assert!(output.close_complete());
+    assert!(output.poll_close().unwrap());
     drop(rejected);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
@@ -703,6 +703,7 @@ fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
         output.format.as_ref().unwrap(),
         MixerLimits {
             max_sounds: 1,
+            max_queued_segments: 1,
             internal_buffer_frames: 64,
         },
         &service,

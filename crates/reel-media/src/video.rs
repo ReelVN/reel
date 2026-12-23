@@ -108,6 +108,8 @@ impl DecodeDemand {
 pub struct VideoInfo {
     pub width: u32,
     pub height: u32,
+    /// Exclusive endpoint in seconds on the source timeline, if known.
+    /// Seeking keeps the same origin. A segment limit may shorten the endpoint.
     pub duration: Option<f64>,
     pub audio_sample_rate: Option<u32>,
 }
