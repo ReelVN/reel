@@ -30,6 +30,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Type inference tracks the objects a bound method may change when passed as an argument, captured by a closure or selected in a branch. Dot access and equivalent literal subscripts now refer to the same field, including escaped string keys. Writes through dynamic keys clear stale field types.
 - When a compiled script requires a missing native function or a different ABI, the loader reports the symbol and requested version. If the host supplies another version, the error includes it.
 - The desktop player locates data relative to the exported game, even inside an author project. Build `reel-game` separately with `cargo build --locked --release -p reel-player --bin reel-game --features desktop-release`.
+- Prebuilt macOS tools are temporarily available for Intel Macs only. On Apple Silicon, [build the tools from source](README.md#build-from-source).
 
 ### Playback and resource use
 
