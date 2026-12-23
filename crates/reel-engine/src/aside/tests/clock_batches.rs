@@ -217,3 +217,30 @@ fn partial_activity_drain_blocks_publication_without_becoming_runnable_script_wo
     vm.particles.clear();
     assert!(!vm.particles.take_wake());
 }
+
+#[test]
+fn revoking_a_session_clears_narrative_and_scope_state() {
+    let source = r#"fn opening() {
+        let current = game.reading();
+        narrator("hello");
+    }"#;
+    let (mut session, mut vm) = models::prepared(source, true);
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.narratives.current.is_some());
+    assert!(vm.checkpoint_display().is_some());
+
+    vm.revoke(&mut session).unwrap();
+    assert!(vm.narratives.current.is_none());
+    assert!(vm.checkpoint_display().is_none());
+    vm.sync_reading(&session).unwrap();
+    while vm.cleanup_pending() {
+        vm.cleanup_step(
+            &mut session,
+            1,
+            SessionBudget::RetryMinimum(SliceBudget::default()),
+            || 0,
+        )
+        .unwrap();
+    }
+    assert_eq!(vm.vm.heap().stats().roots, 0);
+}

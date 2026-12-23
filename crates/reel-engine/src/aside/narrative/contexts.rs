@@ -58,6 +58,12 @@ pub(in crate::aside) struct Context {
 }
 
 impl Contexts {
+    pub(in crate::aside) fn clear(&mut self) {
+        // Session owner-root retirement releases the VM roots. Clearing drops
+        // stale RootTokens, retired skip_input NodeId, and queue storage now.
+        *self = Self::default();
+    }
+
     pub(in crate::aside) fn ensure_current(
         &mut self,
         heap: &mut Heap,

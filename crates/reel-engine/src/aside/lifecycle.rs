@@ -89,6 +89,8 @@ impl SessionVm {
         self.transitions = Default::default();
         self.window = Default::default();
         self.particles.clear();
+        self.narratives.clear();
+        self.scopes = Default::default();
         self.activities.revoke(self.vm.heap_mut())?;
         self.stage.revoke(self.vm.heap_mut())?;
         Ok(OwnerRetirementRequirements {
