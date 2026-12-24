@@ -1,6 +1,6 @@
 //! A service-owned, shareable counter; replacement adapters reuse the same stream.
 use crate::{
-    identity::{IoId, RequestId, WorkId},
+    identity::{IoId, WorkId},
     result::{RejectCode, RejectReason, Rejected},
 };
 use std::{
@@ -21,15 +21,9 @@ impl RequestIdentity for WorkId {
         Self(value)
     }
 }
-impl RequestIdentity for RequestId {
-    fn from_counter(value: u64) -> Self {
-        Self(value)
-    }
-}
 
 /// No wraparound, no 64-bit atomics, and no counter advancement on rejection.
-/// Share clones across adapters in one service/request domain. Independent process
-/// ledgers are additionally distinguished by `ProcessId`.
+/// Share clones across adapters in one service/request domain.
 #[derive(Clone, Debug)]
 pub struct RequestIds<I> {
     next: Arc<Mutex<Option<u64>>>,

@@ -1,6 +1,7 @@
 //! Platform-local guard ensuring only one Vita hardware video decoder is open.
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[derive(Debug)]
 pub(super) struct ActiveDecoderSlot(AtomicBool);
 
 impl ActiveDecoderSlot {

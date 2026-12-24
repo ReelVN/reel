@@ -18,7 +18,7 @@ use reel_core::{
     io::*,
     profile::{Phase, Scope},
     request_ids::RequestIds,
-    result::{RejectCode, RejectReason, Rejected, Terminal},
+    result::{RejectReason, Rejected, Terminal},
     wake::WakeSignal,
 };
 use reel_package::resource_target::ResourceDirectory;
@@ -415,7 +415,6 @@ impl FileIo {
                     Step::Complete(IoEvent {
                         id,
                         scope,
-                        process_request: None,
                         result: match result {
                             Ok(v) => Terminal::Completed(v),
                             Err(e) => Terminal::Failed(e),
@@ -467,11 +466,6 @@ impl AssetIo for FileIo {
         IoCaps {
             range_read: true,
             read_queue: self.limits,
-            save_queue: QueueLimits {
-                max_requests: 0,
-                max_bytes: 0,
-            },
-            save_levels: vec![],
         }
     }
     fn indexed_info(&self, source: &AssetSource) -> Option<AssetInfo> {
@@ -528,12 +522,6 @@ impl AssetIo for FileIo {
                 })
         })
     }
-    fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>> {
-        Err(Rejected {
-            request,
-            reason: RejectReason::new(RejectCode::Unsupported, "asset storage is read-only"),
-        })
-    }
     fn cancel(&mut self, id: IoId) {
         self.worker.cancel(id.0);
     }
@@ -569,9 +557,6 @@ macro_rules! forward_asset_io {
             }
             fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>> {
                 self.0.read(request)
-            }
-            fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>> {
-                self.0.replace_save(request)
             }
             fn cancel(&mut self, id: IoId) {
                 self.0.cancel(id);

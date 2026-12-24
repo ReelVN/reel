@@ -41,7 +41,7 @@ fn pending_asset_maintenance_reuses_request_storage() {
             max_bytes: 1 << 20,
         };
         let assets = Assets::with_io(AssetOptions::default(), |_, wake, _, _| {
-            Ok::<_, std::convert::Infallible>(Box::new(MemoryAssetIo::new(limits, limits, wake)))
+            Ok::<_, std::convert::Infallible>(Box::new(MemoryAssetIo::new(limits, wake)))
         })
         .unwrap();
         let requests = (0..count)

@@ -76,7 +76,7 @@ pub(crate) fn prepared_effect_assets(
             max_bytes: 64 << 20,
         };
         let input = BudgetPool::new(BudgetCategory::CpuInput, limits);
-        let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+        let mut io = MemoryAssetIo::new(limits, wake.clone());
         for definition in products.definitions() {
             {
                 let (language, format) = (Language::Wgsl, EffectShaderFormat::Wgsl);
@@ -1088,7 +1088,7 @@ fn memory_assets_with_description(version: Option<Option<ContentVersion>>) -> As
             max_bytes: 768 << 20,
         };
         let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
-        let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+        let mut io = MemoryAssetIo::new(limits, wake.clone());
         for (key, bytes) in [("assets/panels.png", PNG), ("assets/sun.jpg", JPEG)] {
             io.insert_asset(
                 ResourceVersion {
@@ -1282,7 +1282,7 @@ fn concurrent_font_requests_share_one_resident_allocation() {
                 max_bytes: 1 << 20,
             };
             let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
-            let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+            let mut io = MemoryAssetIo::new(limits, wake.clone());
             io.insert_asset(
                 ResourceVersion {
                     key: AssetKey("font.ttf".into()),

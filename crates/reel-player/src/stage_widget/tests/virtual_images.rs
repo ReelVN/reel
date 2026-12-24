@@ -132,9 +132,7 @@ fn fixture_with_overflow(descendant: Option<bool>) -> (Fixture, NodeId, NodeId, 
                 max_requests: 32,
                 max_bytes: 768 << 20,
             };
-            Box::new(reel_core::test_support::MemoryAssetIo::new(
-                limits, limits, wake,
-            ))
+            Box::new(reel_core::test_support::MemoryAssetIo::new(limits, wake))
         },
     ));
     // The host deliberately withholds this new cache row's image completion.

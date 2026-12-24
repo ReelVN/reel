@@ -383,11 +383,7 @@ mod tests {
                 max_requests: 8,
                 max_bytes: 1 << 20,
             };
-            let io = Rc::new(RefCell::new(MemoryAssetIo::new(
-                limits,
-                limits,
-                wake.clone(),
-            )));
+            let io = Rc::new(RefCell::new(MemoryAssetIo::new(limits, wake.clone())));
             controlled_io = Some(io.clone());
             Box::new(ControlledIo(io))
         });

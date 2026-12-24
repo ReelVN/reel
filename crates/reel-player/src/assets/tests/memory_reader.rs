@@ -1,7 +1,7 @@
 //! Shared manual-completion host; each reader drains only its own terminals.
 use reel_core::{
     identity::{ContentVersion, IoId},
-    io::{AssetIo, DescribeRequest, IoCaps, IoEvent, IoPayload, ReadRequest, SaveWrite},
+    io::{AssetIo, DescribeRequest, IoCaps, IoEvent, IoPayload, ReadRequest},
     result::{RejectCode, RejectReason, Rejected, Terminal},
     test_support::MemoryAssetIo,
     wake::WakeSignal,
@@ -129,11 +129,6 @@ impl AssetIo for MemoryReader {
             assert!(io.complete_next_read());
         }
         drop(io);
-        Ok(self.accepted(id))
-    }
-    fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>> {
-        let request = self.check(request)?;
-        let id = self.io.lock().unwrap().replace_save(request)?;
         Ok(self.accepted(id))
     }
     fn cancel(&mut self, id: IoId) {

@@ -610,7 +610,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
             max_requests: 32,
             max_bytes: 16 << 20,
         };
-        Box::new(MemoryAssetIo::new(limits, limits, wake))
+        Box::new(MemoryAssetIo::new(limits, wake))
     });
     let mut stage = Stage::default();
     let mut create_image = |x, y| {

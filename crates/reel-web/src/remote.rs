@@ -7,11 +7,11 @@ use reel_core::{
     identity::{AssetSource, ContentVersion, IoId, Scope},
     io::{
         AssetInfo, AssetIo, DescribeRequest, IoCaps, IoError, IoErrorCode, IoEvent, IoPayload,
-        ReadRequest, ReadResult, SaveWrite,
+        ReadRequest, ReadResult,
     },
     queue::{Entry, Queue},
     request_ids::RequestIds,
-    result::{RejectCode, RejectReason, Rejected, Terminal},
+    result::{Rejected, Terminal},
     wake::WakeSignal,
 };
 use reel_package::{
@@ -492,7 +492,6 @@ impl RemoteIo {
             IoEvent {
                 id: IoId(slot.id()),
                 scope,
-                process_request: None,
                 result,
                 completion,
             },
@@ -564,11 +563,6 @@ impl AssetIo for RemoteIo {
         IoCaps {
             range_read: true,
             read_queue: self.limits,
-            save_queue: QueueLimits {
-                max_requests: 0,
-                max_bytes: 0,
-            },
-            save_levels: Vec::new(),
         }
     }
 
@@ -626,13 +620,6 @@ impl AssetIo for RemoteIo {
         })?;
         self.wake.wake();
         Ok(id)
-    }
-
-    fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>> {
-        Err(Rejected {
-            request,
-            reason: RejectReason::new(RejectCode::Unsupported, "asset storage is read-only"),
-        })
     }
 
     fn cancel(&mut self, id: IoId) {

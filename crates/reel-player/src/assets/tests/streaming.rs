@@ -11,7 +11,7 @@ fn streams_reject_adapters_without_an_independent_background_reader() {
         max_bytes: 1 << 20,
     };
     let assets = with_reader(AssetOptions::default(), |wake| {
-        Box::new(MemoryAssetIo::new(limits, limits, wake))
+        Box::new(MemoryAssetIo::new(limits, wake))
     });
     let error = assets.stream("assets/panels.png").err().unwrap();
     assert!(error.contains("background reader"), "{error}");
@@ -67,7 +67,7 @@ fn cancel_and_close_release_in_flight_readers_without_a_host_pump() {
         let mut control = None;
         let assets = with_reader(AssetOptions::default(), |wake| {
             let io = MemoryReader::new(
-                MemoryAssetIo::new(limits, limits, wake.clone()),
+                MemoryAssetIo::new(limits, wake.clone()),
                 wake.clone(),
                 false,
                 None,
@@ -115,7 +115,7 @@ fn admitted_reader_reuses_its_completion_while_the_configurable_host_pool_is_ful
     };
     let assets = with_reader(AssetOptions::default(), |wake| {
         let input = BudgetPool::new(BudgetCategory::CpuInput, limits);
-        let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+        let mut io = MemoryAssetIo::new(limits, wake.clone());
         io.insert_asset(
             ResourceVersion {
                 key: AssetKey("asset".into()),

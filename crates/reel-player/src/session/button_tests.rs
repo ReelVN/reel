@@ -1199,7 +1199,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                     max_bytes: 768 << 20,
                 };
                 let storage = BudgetPool::new(BudgetCategory::CpuInput, limits);
-                let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+                let mut io = MemoryAssetIo::new(limits, wake.clone());
                 for (index, name) in ["off.png", "over.png", "down.png"].into_iter().enumerate() {
                     io.insert_asset(
                         ResourceVersion {
@@ -1460,9 +1460,7 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
                         max_requests: 32,
                         max_bytes: 768 << 20,
                     };
-                    Box::new(reel_core::test_support::MemoryAssetIo::new(
-                        limits, limits, wake,
-                    ))
+                    Box::new(reel_core::test_support::MemoryAssetIo::new(limits, wake))
                 },
             ));
         let (mut bridge, root) = mount(runtime.driver().ui());

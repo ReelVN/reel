@@ -216,7 +216,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
     let mut reads = None;
     let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
-        let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+        let mut io = MemoryAssetIo::new(limits, wake.clone());
         for path in ["body.ttf", "fallback.ttf"] {
             io.insert_asset(
                 ResourceVersion {

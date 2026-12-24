@@ -1,7 +1,7 @@
 //! Fast, owning IO submission. Adapters reserve a completion slot before accepting.
 use crate::{
     budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits, checked_bytes},
-    identity::{AssetSource, ContentVersion, IoId, Priority, ProcessRequestId, Scope},
+    identity::{AssetSource, ContentVersion, IoId, Priority, Scope},
     result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
 };
@@ -99,8 +99,6 @@ pub enum SaveDurability {
 pub struct IoCaps {
     pub range_read: bool,
     pub read_queue: QueueLimits,
-    pub save_queue: QueueLimits,
-    pub save_levels: Vec<SaveDurability>,
 }
 
 #[derive(Debug)]
@@ -170,23 +168,6 @@ impl ReadRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SaveSlot {
-    pub namespace: String,
-    pub slot: String,
-}
-
-/// Always process-owned; cancellation of a session does not cancel captured writes.
-#[derive(Debug)]
-pub struct SaveWrite {
-    pub identity: ProcessRequestId,
-    pub slot: SaveSlot,
-    pub commit_sequence: u64,
-    pub data: OwnedBytes,
-    pub minimum_durability: SaveDurability,
-    pub completion: BudgetTicket,
-}
-
 #[derive(Debug)]
 pub struct ReadResult {
     pub bytes: OwnedBytes,
@@ -194,18 +175,10 @@ pub struct ReadResult {
     pub version: ContentVersion,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SaveCommit {
-    pub identity: ProcessRequestId,
-    pub commit_sequence: u64,
-    pub durability: SaveDurability,
-}
-
 #[derive(Debug)]
 pub enum IoPayload {
     Described(AssetInfo),
     Read(ReadResult),
-    Saved(SaveCommit),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,8 +199,6 @@ pub struct IoError {
 pub struct IoEvent {
     pub id: IoId,
     pub scope: Scope,
-    /// Kept even for failed/cancelled writes, for exact process-ledger correlation.
-    pub process_request: Option<ProcessRequestId>,
     pub result: Terminal<IoPayload, IoError>,
     pub completion: BudgetTicket,
 }
@@ -236,8 +207,6 @@ pub struct IoEvent {
 /// Before cancellation, the business layer revokes its wait/subscription. The
 /// engine delivers a result only if that wait is still active and Scope matches.
 /// Cancelled events release/account resources without resuming cancelled business.
-/// Already settled events retain their real terminal result for resource and
-/// process-ledger accounting, including a save that actually committed.
 pub trait AssetIo {
     /// Creates an independently polled reader on this adapter's existing bounded
     /// IO lane. Submission, cancellation and completion delivery must progress
@@ -263,12 +232,10 @@ pub trait AssetIo {
     }
     fn describe(&mut self, request: DescribeRequest) -> Result<IoId, Rejected<DescribeRequest>>;
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>>;
-    fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>>;
     /// If unsettled, settle Cancelled once and suppress later business output.
     /// If already settled/queued, preserve that terminal; cancellation is a no-op.
     /// A caller must first revoke its business wait, even if the IO cannot abort.
     fn cancel(&mut self, id: IoId);
-    /// With a nonzero limit, ready read/save lanes must make progress under
-    /// continuing traffic in the other lane. Append at most `limit` total events.
+    /// Append at most `limit` ready events.
     fn poll(&mut self, out: &mut Vec<IoEvent>, limit: usize);
 }

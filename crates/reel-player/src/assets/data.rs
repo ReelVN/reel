@@ -224,7 +224,7 @@ mod tests {
         let storage = BudgetPool::new(BudgetCategory::CpuInput, limits);
         let mut host = None;
         let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
-            let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+            let mut io = MemoryAssetIo::new(limits, wake.clone());
             io.insert_asset(
                 ResourceVersion {
                     key: AssetKey("data/sample.bin".into()),

@@ -1,13 +1,9 @@
 //! Executable contract fixtures, enabled explicitly with `test-support`.
-//! No filesystem, device, VM, production codecs or durability simulation.
-mod cooperative;
+//! No filesystem, device, VM, or production codecs.
 mod memory_io;
-pub mod work;
 use crate::queue;
 
-pub use cooperative::CooperativeExecutor;
-pub use cooperative::DEFAULT_QUEUE_LIMITS as DEFAULT_COOPERATIVE_QUEUE_LIMITS;
-pub use memory_io::{MemoryAsset, MemoryAssetIo, StoredSave};
+pub use memory_io::{MemoryAsset, MemoryAssetIo};
 pub use queue::QueueUsage;
 
 use crate::clock::{Clock, MonoTime, UnixMillis};

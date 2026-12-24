@@ -15,18 +15,9 @@ id!(
     OwnerId,
     IoId,
     WorkId,
-    ProcessId,
-    RequestId,
     FrameId,
     SurfaceEpoch
 );
-
-/// Exact identity in the process service's request ledger, independent of IO IDs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ProcessRequestId {
-    pub process_id: ProcessId,
-    pub request_id: RequestId,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {

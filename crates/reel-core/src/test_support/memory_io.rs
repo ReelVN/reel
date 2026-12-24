@@ -1,10 +1,10 @@
 use super::queue::{Queue, QueueUsage};
 use crate::{
-    budget::{BudgetCategory, OwnedBytes, QueueLimits, checked_bytes},
-    identity::{AssetSource, IoId, Priority, ResourceVersion, Scope},
+    budget::{OwnedBytes, QueueLimits},
+    identity::{AssetSource, IoId, ResourceVersion},
     io::*,
     request_ids::RequestIds,
-    result::{RejectCode, RejectReason, Rejected, Terminal},
+    result::{RejectReason, Rejected, Terminal},
     wake::WakeSignal,
 };
 use std::collections::BTreeMap;
@@ -15,57 +15,36 @@ pub struct MemoryAsset {
     pub media_type: Option<String>,
 }
 
-#[derive(Debug)]
-pub struct StoredSave {
-    pub data: OwnedBytes,
-    pub commit: SaveCommit,
-}
-
 enum ReadOp {
     Describe(DescribeRequest),
     Read(ReadRequest),
 }
 
-/// Reads exact immutable versions; saves implement only in-process visible replacement.
+/// Reads exact immutable versions in memory.
 /// Driver methods perform memory operations; `poll` itself only drains completions.
 pub struct MemoryAssetIo {
     caps: IoCaps,
     assets: BTreeMap<ResourceVersion, MemoryAsset>,
-    saves: BTreeMap<SaveSlot, StoredSave>,
     reads: Queue<ReadOp, IoEvent>,
-    writes: Queue<SaveWrite, IoEvent>,
     ids: RequestIds<IoId>,
     wake: WakeSignal,
-    fail_next_save: bool,
-    poll_save_next: bool,
 }
 
 impl MemoryAssetIo {
-    pub fn new(read_queue: QueueLimits, save_queue: QueueLimits, wake: WakeSignal) -> Self {
-        Self::with_ids(read_queue, save_queue, wake, RequestIds::default())
+    pub fn new(read_queue: QueueLimits, wake: WakeSignal) -> Self {
+        Self::with_ids(read_queue, wake, RequestIds::default())
     }
     /// Reuse the service's stream when replacing an adapter with requests still alive.
-    pub fn with_ids(
-        read_queue: QueueLimits,
-        save_queue: QueueLimits,
-        wake: WakeSignal,
-        ids: RequestIds<IoId>,
-    ) -> Self {
+    pub fn with_ids(read_queue: QueueLimits, wake: WakeSignal, ids: RequestIds<IoId>) -> Self {
         Self {
             caps: IoCaps {
                 range_read: true,
                 read_queue,
-                save_queue,
-                save_levels: vec![SaveDurability::Visible],
             },
             assets: BTreeMap::new(),
-            saves: BTreeMap::new(),
             reads: Queue::new(read_queue),
-            writes: Queue::new(save_queue),
             ids,
             wake,
-            fail_next_save: false,
-            poll_save_next: false,
         }
     }
     pub fn insert_asset(
@@ -89,17 +68,8 @@ impl MemoryAssetIo {
         self.assets.insert(version, asset);
         Ok(())
     }
-    pub fn saved(&self, slot: &SaveSlot) -> Option<&StoredSave> {
-        self.saves.get(slot)
-    }
-    pub fn fail_next_save(&mut self) {
-        self.fail_next_save = true;
-    }
     pub fn read_usage(&self) -> QueueUsage {
         self.reads.usage()
-    }
-    pub fn save_usage(&self) -> QueueUsage {
-        self.writes.usage()
     }
     /// Installs the notifier used by a fixture's independently polled readers.
     pub fn set_waker(&mut self, wake: WakeSignal) {
@@ -115,19 +85,9 @@ impl MemoryAssetIo {
     ) {
         self.wake.acknowledge();
         for _ in 0..limit {
-            let event = if self.poll_save_next {
-                self.writes
-                    .take_finished(|event| owns(event.id))
-                    .or_else(|| self.reads.take_finished(|event| owns(event.id)))
-            } else {
-                self.reads
-                    .take_finished(|event| owns(event.id))
-                    .or_else(|| self.writes.take_finished(|event| owns(event.id)))
-            };
-            let Some(event) = event else {
+            let Some(event) = self.reads.take_finished(|event| owns(event.id)) else {
                 break;
             };
-            self.poll_save_next = !self.poll_save_next;
             out.push(event);
         }
     }
@@ -179,48 +139,8 @@ impl MemoryAssetIo {
             IoEvent {
                 id: IoId(entry.slot.id()),
                 scope,
-                process_request: None,
                 result,
                 completion,
-            },
-            entry.slot,
-        );
-        self.wake.wake();
-        true
-    }
-
-    pub fn complete_next_save(&mut self) -> bool {
-        let Some(entry) = self.writes.pop() else {
-            return false;
-        };
-        let r = entry.request;
-        let result = if std::mem::take(&mut self.fail_next_save) {
-            Terminal::Failed(IoError {
-                code: IoErrorCode::StorageFailure,
-                message: "injected failure before replacement".into(),
-            })
-        } else {
-            let commit = SaveCommit {
-                identity: r.identity,
-                commit_sequence: r.commit_sequence,
-                durability: SaveDurability::Visible,
-            };
-            self.saves.insert(
-                r.slot,
-                StoredSave {
-                    data: r.data,
-                    commit,
-                },
-            );
-            Terminal::Completed(IoPayload::Saved(commit))
-        };
-        self.writes.finish(
-            IoEvent {
-                id: IoId(entry.slot.id()),
-                scope: Scope::Process,
-                process_request: Some(r.identity),
-                result,
-                completion: r.completion,
             },
             entry.slot,
         );
@@ -315,50 +235,6 @@ impl AssetIo for MemoryAssetIo {
             }
         }
     }
-    fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>> {
-        if !self.caps.save_levels.contains(&request.minimum_durability) {
-            return Err(Rejected {
-                request,
-                reason: RejectReason::new(
-                    RejectCode::Unsupported,
-                    "memory IO provides visible replacement only",
-                ),
-            });
-        }
-        let last = self
-            .saves
-            .get(&request.slot)
-            .map(|s| s.commit.commit_sequence)
-            .into_iter()
-            .chain(
-                self.writes
-                    .pending()
-                    .filter(|e| e.request.slot == request.slot)
-                    .map(|e| e.request.commit_sequence),
-            )
-            .max();
-        let checks = request.completion.check_completion().and_then(|_| {
-            if request.data.ticket().category() != BudgetCategory::CpuInput
-                || last.is_some_and(|n| request.commit_sequence <= n)
-            {
-                return Err(RejectReason::invalid("save input or commit order invalid"));
-            }
-            checked_bytes(&[
-                request.data.ticket().bytes(),
-                request.completion.bytes(),
-                request.slot.namespace.capacity() as u64,
-                request.slot.slot.capacity() as u64,
-                size_of::<SaveWrite>() as u64,
-            ])
-        });
-        let bytes = match checks {
-            Ok(n) => n,
-            Err(reason) => return Err(Rejected { request, reason }),
-        };
-        self.ids.accept(request, |id, r| {
-            self.writes.accept(id.0, r, bytes, Priority::Normal)
-        })
-    }
     fn cancel(&mut self, id: IoId) {
         if let Some(entry) = self.reads.take(id.0) {
             let (scope, completion) = match entry.request {
@@ -369,22 +245,8 @@ impl AssetIo for MemoryAssetIo {
                 IoEvent {
                     id,
                     scope,
-                    process_request: None,
                     result: Terminal::Cancelled,
                     completion,
-                },
-                entry.slot,
-            );
-            self.wake.wake();
-        } else if let Some(entry) = self.writes.take(id.0) {
-            let r = entry.request;
-            self.writes.finish(
-                IoEvent {
-                    id,
-                    scope: Scope::Process,
-                    process_request: Some(r.identity),
-                    result: Terminal::Cancelled,
-                    completion: r.completion,
                 },
                 entry.slot,
             );
@@ -392,19 +254,6 @@ impl AssetIo for MemoryAssetIo {
         }
     }
     fn poll(&mut self, out: &mut Vec<IoEvent>, limit: usize) {
-        for _ in 0..limit {
-            let read_ready = self.reads.usage().completed > 0;
-            let save_ready = self.writes.usage().completed > 0;
-            if !read_ready && !save_ready {
-                break;
-            }
-            if save_ready && (self.poll_save_next || !read_ready) {
-                self.writes.drain(out, 1);
-                self.poll_save_next = false;
-            } else {
-                self.reads.drain(out, 1);
-                self.poll_save_next = true;
-            }
-        }
+        self.reads.drain(out, limit);
     }
 }

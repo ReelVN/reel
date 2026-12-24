@@ -182,7 +182,7 @@ mod tests {
                 max_bytes: 1 << 20,
             };
             let input = BudgetPool::new(BudgetCategory::CpuInput, limits);
-            let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+            let mut io = MemoryAssetIo::new(limits, wake.clone());
             let page = "__reel/atlas/key/page.reel-texture";
             let descriptor = TextureDescriptor {
                 storage_layout: Default::default(),

@@ -181,7 +181,7 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
             max_bytes: 8 << 20,
         };
         let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
-        let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+        let mut io = MemoryAssetIo::new(limits, wake.clone());
         let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav");
         for source in ["assets/chime.wav", "slow.wav"] {
             io.insert_asset(

@@ -455,13 +455,6 @@ impl reel_core::io::AssetIo for ControlledIo {
     {
         self.0.borrow_mut().read(request)
     }
-    fn replace_save(
-        &mut self,
-        request: reel_core::io::SaveWrite,
-    ) -> Result<reel_core::identity::IoId, reel_core::result::Rejected<reel_core::io::SaveWrite>>
-    {
-        self.0.borrow_mut().replace_save(request)
-    }
     fn cancel(&mut self, id: reel_core::identity::IoId) {
         self.0.borrow_mut().cancel(id);
     }
@@ -498,7 +491,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
                         ..limits
                     },
                 );
-                let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
+                let mut io = MemoryAssetIo::new(limits, wake.clone());
                 for index in 0..40 {
                     io.insert_asset(
                         ResourceVersion {
