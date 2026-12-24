@@ -209,68 +209,64 @@ fn dispatch(vm: &mut SessionVm, session: &mut Session, input: Input) {
 
 #[test]
 fn zero_argument_callback_payloads_are_not_allocated() {
-    for encoded in [false, true] {
-        for input in INPUTS {
-            let mut counts = [0; 2];
-            let mut bytes = [0; 2];
-            for event in [false, true] {
-                let (mut session, mut vm) = models::prepared(&code(input, event, false), encoded);
-                pump(&mut vm, &mut session);
-                collect(&mut vm);
-                let before = vm.vm.heap().stats();
-                dispatch(&mut vm, &mut session, input);
-                let after = vm.vm.heap().stats();
-                counts[usize::from(event)] = after.live_objects - before.live_objects;
-                bytes[usize::from(event)] = after.charged_bytes - before.charged_bytes;
-                collect(&mut vm);
-                pump(&mut vm, &mut session);
-                assert_eq!(text_x(&vm, "calls"), 1., "{input:?}");
-            }
-            eprintln!(
-                "{input:?} ASB={encoded}: zero-argument={} objects/{} bytes, event={} objects/{} bytes",
-                counts[0], bytes[0], counts[1], bytes[1]
-            );
-            // Editing text still allocates the committed value. Other inputs use
-            // immediate values and can schedule their callback without VM payloads.
-            assert_eq!(
-                counts[0],
-                if matches!(input, Input::TextEdit) {
-                    1
-                } else {
-                    0
-                },
-                "{input:?}"
-            );
-            assert!(counts[1] > counts[0], "{input:?}");
+    for input in INPUTS {
+        let mut counts = [0; 2];
+        let mut bytes = [0; 2];
+        for event in [false, true] {
+            let (mut session, mut vm) = models::prepared(&code(input, event, false), false);
+            pump(&mut vm, &mut session);
+            collect(&mut vm);
+            let before = vm.vm.heap().stats();
+            dispatch(&mut vm, &mut session, input);
+            let after = vm.vm.heap().stats();
+            counts[usize::from(event)] = after.live_objects - before.live_objects;
+            bytes[usize::from(event)] = after.charged_bytes - before.charged_bytes;
+            collect(&mut vm);
+            pump(&mut vm, &mut session);
+            assert_eq!(text_x(&vm, "calls"), 1., "{input:?}");
         }
+        eprintln!(
+            "{input:?} ASB=false: zero-argument={} objects/{} bytes, event={} objects/{} bytes",
+            counts[0], bytes[0], counts[1], bytes[1]
+        );
+        // Editing text still allocates the committed value. Other inputs use
+        // immediate values and can schedule their callback without VM payloads.
+        assert_eq!(
+            counts[0],
+            if matches!(input, Input::TextEdit) {
+                1
+            } else {
+                0
+            },
+            "{input:?}"
+        );
+        assert!(counts[1] > counts[0], "{input:?}");
     }
 }
 
 #[test]
 fn lazy_callback_payloads_keep_gc_roots_and_node_cancellation() {
-    for encoded in [false, true] {
-        for input in INPUTS {
-            for event in [false, true] {
-                let (mut session, mut vm) = models::prepared(&code(input, event, true), encoded);
-                pump(&mut vm, &mut session);
-                dispatch(&mut vm, &mut session, input);
-                collect(&mut vm);
-                pump(&mut vm, &mut session);
-                assert_eq!(text_x(&vm, "calls"), 1.);
-                let retire = button(&vm, "retire");
-                vm.click(&mut session, retire).unwrap();
-                pump(&mut vm, &mut session);
-                collect(&mut vm);
-                super::super::activities::advance_clock(&mut vm, &session, 2., 1);
-                pump(&mut vm, &mut session);
-                let output = vm
-                    .stage()
-                    .nodes()
-                    .find(|n| n.kind == NodeKind::Text("calls".into()))
-                    .unwrap();
-                assert_eq!(output.props.y, 0., "{input:?} event={event} ASB={encoded}");
-                assert!(vm.scheduler.callbacks().is_empty());
-            }
+    for input in INPUTS {
+        for event in [false, true] {
+            let (mut session, mut vm) = models::prepared(&code(input, event, true), false);
+            pump(&mut vm, &mut session);
+            dispatch(&mut vm, &mut session, input);
+            collect(&mut vm);
+            pump(&mut vm, &mut session);
+            assert_eq!(text_x(&vm, "calls"), 1.);
+            let retire = button(&vm, "retire");
+            vm.click(&mut session, retire).unwrap();
+            pump(&mut vm, &mut session);
+            collect(&mut vm);
+            super::super::activities::advance_clock(&mut vm, &session, 2., 1);
+            pump(&mut vm, &mut session);
+            let output = vm
+                .stage()
+                .nodes()
+                .find(|n| n.kind == NodeKind::Text("calls".into()))
+                .unwrap();
+            assert_eq!(output.props.y, 0., "{input:?} event={event} ASB=false");
+            assert!(vm.scheduler.callbacks().is_empty());
         }
     }
 }

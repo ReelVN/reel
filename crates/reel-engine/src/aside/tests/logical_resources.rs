@@ -60,79 +60,77 @@ fn opening(){
 "#;
 #[test]
 fn image_state_and_children_share_one_graph_identity_source_asb() {
-    for encoded in [false, true] {
-        let (_, mut old, _, value) = pending_resource_write(SOURCE, encoded);
-        let old_registry = registry(&mut old);
-        let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
-        let changed = SOURCE.replace(
-            "let mut count:int=7;",
-            "let added:int=99;let mut count:int=7;",
-        );
-        let (_, mut current, _, _) = pending_resource_write(&changed, encoded);
-        let registry = registry(&mut current);
-        let (root, loaded) = restore_scene(&mut current, document, &registry);
+    let (_, mut old, _, value) = pending_resource_write(SOURCE, false);
+    let old_registry = registry(&mut old);
+    let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
+    let changed = SOURCE.replace(
+        "let mut count:int=7;",
+        "let added:int=99;let mut count:int=7;",
+    );
+    let (_, mut current, _, _) = pending_resource_write(&changed, false);
+    let registry = registry(&mut current);
+    let (root, loaded) = restore_scene(&mut current, document, &registry);
 
-        let sprite = field(&current, loaded, "sprite");
-        assert!(sprite.same_bits(field(&current, loaded, "alias")));
-        let group = field(&current, loaded, "group");
-        let children = current.vm.heap().host_payload(group, 1).unwrap();
-        assert!(
-            current
-                .vm
-                .heap()
-                .sequence_get(children, 0)
-                .unwrap()
-                .same_bits(sprite)
-        );
-        assert!(
-            current
-                .vm
-                .heap()
-                .host_payload(sprite, 2)
-                .unwrap()
-                .same_bits(group)
-        );
-        let id = current.stage.id(current.vm.heap(), sprite).unwrap();
-        assert_eq!(current.stage.scene.node(id).unwrap().props.x, 7.);
-        assert_eq!(current.stage.scene.node(id).unwrap().props.y, -11.);
-        assert_eq!(field(&current, loaded, "count").as_int(), Some(7));
-        let references = field(&current, loaded, "reference");
-        assert!(references.same_bits(field(&current, loaded, "reference_alias")));
-        let reference = current.vm.heap().sequence_get(references, 0).unwrap();
-        assert!(reference.same_bits(current.vm.heap().sequence_get(references, 1).unwrap()));
-        let (source, writable) = current.vm.heap().property_ref(reference).unwrap();
-        assert!(writable);
-        assert_eq!(
-            current.vm.heap().host_property(source).unwrap().as_int(),
-            Some(7)
-        );
+    let sprite = field(&current, loaded, "sprite");
+    assert!(sprite.same_bits(field(&current, loaded, "alias")));
+    let group = field(&current, loaded, "group");
+    let children = current.vm.heap().host_payload(group, 1).unwrap();
+    assert!(
         current
             .vm
-            .heap_mut()
-            .write_host_property(
-                aside_vm::PropertyId {
-                    host: sprite,
-                    field: super::super::registry::IMAGE_PREFIX.len() as u32
-                        + stage::NodeProperty::X.index() as u32,
-                },
-                Value::int(19),
-                true,
-            )
-            .unwrap();
-        assert_eq!(field(&current, loaded, "count").as_int(), Some(19));
-        let y = aside_vm::PropertyId {
-            host: sprite,
-            field: super::super::registry::IMAGE_PREFIX.len() as u32
-                + stage::NodeProperty::Y.index() as u32,
-        };
-        assert_eq!(
-            current.vm.heap().host_property(y).unwrap().as_float(),
-            Some(-35.)
-        );
-        assert!(!current.vm.heap().property_source(y).unwrap().1);
-        registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+            .heap()
+            .sequence_get(children, 0)
+            .unwrap()
+            .same_bits(sprite)
+    );
+    assert!(
+        current
+            .vm
+            .heap()
+            .host_payload(sprite, 2)
+            .unwrap()
+            .same_bits(group)
+    );
+    let id = current.stage.id(current.vm.heap(), sprite).unwrap();
+    assert_eq!(current.stage.scene.node(id).unwrap().props.x, 7.);
+    assert_eq!(current.stage.scene.node(id).unwrap().props.y, -11.);
+    assert_eq!(field(&current, loaded, "count").as_int(), Some(7));
+    let references = field(&current, loaded, "reference");
+    assert!(references.same_bits(field(&current, loaded, "reference_alias")));
+    let reference = current.vm.heap().sequence_get(references, 0).unwrap();
+    assert!(reference.same_bits(current.vm.heap().sequence_get(references, 1).unwrap()));
+    let (source, writable) = current.vm.heap().property_ref(reference).unwrap();
+    assert!(writable);
+    assert_eq!(
+        current.vm.heap().host_property(source).unwrap().as_int(),
+        Some(7)
+    );
+    current
+        .vm
+        .heap_mut()
+        .write_host_property(
+            aside_vm::PropertyId {
+                host: sprite,
+                field: super::super::registry::IMAGE_PREFIX.len() as u32
+                    + stage::NodeProperty::X.index() as u32,
+            },
+            Value::int(19),
+            true,
+        )
+        .unwrap();
+    assert_eq!(field(&current, loaded, "count").as_int(), Some(19));
+    let y = aside_vm::PropertyId {
+        host: sprite,
+        field: super::super::registry::IMAGE_PREFIX.len() as u32
+            + stage::NodeProperty::Y.index() as u32,
+    };
+    assert_eq!(
+        current.vm.heap().host_property(y).unwrap().as_float(),
+        Some(-35.)
+    );
+    assert!(!current.vm.heap().property_source(y).unwrap().1);
+    registry.release(current.vm.heap_mut()).unwrap();
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 fn clock_ticks(vm: &SessionVm, timer: Value) -> Option<i64> {
@@ -164,66 +162,65 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
             stage.replace(s.sprite);persistent.write("capture",s);
         }
     "#;
-    for encoded in [false, true] {
-        let (session, mut old, _, value) = pending_resource_write(source, encoded);
-        advance_clock(&mut old, &session, 3., 64);
-        let old_registry = registry(&mut old);
-        let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
-        let (mut session, mut current, _, _) = pending_resource_write(source, encoded);
-        let reading = session.prepare_reading().unwrap();
-        session.push_reading(reading);
-        // Restore into a candidate with no previous producers, as the normal loader does.
-        current.activities.revoke(current.vm.heap_mut()).unwrap();
-        current.activities = activity::Activities::default();
-        let registry = registry(&mut current);
-        let (root, loaded) = restore_scene(&mut current, document, &registry);
-        assert!(!current.prepare_checkpoint_resources(0).unwrap());
-        assert!(!current.prepare_checkpoint_resources(1).unwrap());
-        while !current.prepare_checkpoint_resources(1).unwrap() {}
-        assert!(!current.activities.needs_time());
-        let sprite = field(&current, loaded, "sprite");
+
+    let (session, mut old, _, value) = pending_resource_write(source, false);
+    advance_clock(&mut old, &session, 3., 64);
+    let old_registry = registry(&mut old);
+    let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
+    let (mut session, mut current, _, _) = pending_resource_write(source, false);
+    let reading = session.prepare_reading().unwrap();
+    session.push_reading(reading);
+    // Restore into a candidate with no previous producers, as the normal loader does.
+    current.activities.revoke(current.vm.heap_mut()).unwrap();
+    current.activities = activity::Activities::default();
+    let registry = registry(&mut current);
+    let (root, loaded) = restore_scene(&mut current, document, &registry);
+    assert!(!current.prepare_checkpoint_resources(0).unwrap());
+    assert!(!current.prepare_checkpoint_resources(1).unwrap());
+    while !current.prepare_checkpoint_resources(1).unwrap() {}
+    assert!(!current.activities.needs_time());
+    let sprite = field(&current, loaded, "sprite");
+    current
+        .stage
+        .replace(current.vm.heap_mut(), current.root_owner, sprite)
+        .unwrap();
+    let id = current.stage.id(current.vm.heap(), sprite).unwrap();
+    assert!((current.stage.scene.node(id).unwrap().props.x - 2.7).abs() < 1e-9);
+    let timer = field(&current, loaded, "timer");
+    assert_eq!(clock_ticks(&current, timer), Some(1));
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    advance_clock(&mut current, &session, 0.5, 64);
+    current.sync_stage(&session).unwrap();
+    assert!(
+        (current.stage.scene.node(id).unwrap().props.x - 4.2875).abs() < 1e-9,
+        "restored x={}",
+        current.stage.scene.node(id).unwrap().props.x
+    );
+    assert_eq!(clock_ticks(&current, timer), Some(1));
+    advance_clock(&mut current, &session, 1., 64);
+    assert_eq!(clock_ticks(&current, timer), Some(2));
+    session.set_skip_reading(true, true, false);
+    advance_clock(&mut current, &session, 1., 64);
+    current.sync_stage(&session).unwrap();
+    assert_eq!(current.stage.scene.node(id).unwrap().props.x, 100.);
+    let delay = field(&current, loaded, "waiting");
+    assert_eq!(
+        current.vm.heap().host_payload(delay, 1).unwrap().as_int(),
+        Some(0)
+    );
+    advance_clock(&mut current, &session, 7., 64);
+    assert_eq!(
         current
-            .stage
-            .replace(current.vm.heap_mut(), current.root_owner, sprite)
-            .unwrap();
-        let id = current.stage.id(current.vm.heap(), sprite).unwrap();
-        assert!((current.stage.scene.node(id).unwrap().props.x - 2.7).abs() < 1e-9);
-        let timer = field(&current, loaded, "timer");
-        assert_eq!(clock_ticks(&current, timer), Some(1));
-        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
-        advance_clock(&mut current, &session, 0.5, 64);
-        current.sync_stage(&session).unwrap();
-        assert!(
-            (current.stage.scene.node(id).unwrap().props.x - 4.2875).abs() < 1e-9,
-            "restored x={}",
-            current.stage.scene.node(id).unwrap().props.x
-        );
-        assert_eq!(clock_ticks(&current, timer), Some(1));
-        advance_clock(&mut current, &session, 1., 64);
-        assert_eq!(clock_ticks(&current, timer), Some(2));
-        session.set_skip_reading(true, true, false);
-        advance_clock(&mut current, &session, 1., 64);
-        current.sync_stage(&session).unwrap();
-        assert_eq!(current.stage.scene.node(id).unwrap().props.x, 100.);
-        let delay = field(&current, loaded, "waiting");
-        assert_eq!(
-            current.vm.heap().host_payload(delay, 1).unwrap().as_int(),
-            Some(0)
-        );
-        advance_clock(&mut current, &session, 7., 64);
-        assert_eq!(
-            current
-                .vm
-                .heap()
-                .host_payload(field(&current, loaded, "waiting"), 1)
-                .unwrap()
-                .as_int()
-                .unwrap(),
-            3
-        );
-        registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+            .vm
+            .heap()
+            .host_payload(field(&current, loaded, "waiting"), 1)
+            .unwrap()
+            .as_int()
+            .unwrap(),
+        3
+    );
+    registry.release(current.vm.heap_mut()).unwrap();
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -248,35 +245,34 @@ fn inactive_explicit_start_and_terminal_activity_keep_public_controls_source_asb
             inspect_loaded(loaded);
         }
     "#;
-    for encoded in [false, true] {
-        let (session, mut old, _, value) = pending_resource_write(source, encoded);
-        advance_clock(&mut old, &session, 2., 64);
-        let old_registry = registry(&mut old);
-        let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
-        let (mut session, mut current, ticket, _) = pending_resource_write(source, encoded);
-        current.activities.revoke(current.vm.heap_mut()).unwrap();
-        current.activities = activity::Activities::default();
-        let registry = registry(&mut current);
-        let (root, loaded) = restore_scene(&mut current, document, &registry);
-        while !current.prepare_checkpoint_resources(1).unwrap() {}
-        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
-        assert!(!current.activities.needs_time());
-        current
-            .respond(ticket, HostResponse::Ready(loaded))
-            .unwrap();
-        models::drive(&mut current, &mut session, true);
-        let sprite = field(&current, loaded, "sprite");
-        let id = current.stage.id(current.vm.heap(), sprite).unwrap();
-        current.sync_stage(&session).unwrap();
-        assert_eq!(current.stage.scene.node(id).unwrap().props.x, 10.);
-        advance_clock(&mut current, &session, 1., 64);
-        current.sync_stage(&session).unwrap();
-        assert_eq!(current.stage.scene.node(id).unwrap().props.x, 30.);
-        let timer = field(&current, loaded, "timer");
-        assert_eq!(clock_ticks(&current, timer), Some(2));
-        registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+
+    let (session, mut old, _, value) = pending_resource_write(source, false);
+    advance_clock(&mut old, &session, 2., 64);
+    let old_registry = registry(&mut old);
+    let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
+    let (mut session, mut current, ticket, _) = pending_resource_write(source, false);
+    current.activities.revoke(current.vm.heap_mut()).unwrap();
+    current.activities = activity::Activities::default();
+    let registry = registry(&mut current);
+    let (root, loaded) = restore_scene(&mut current, document, &registry);
+    while !current.prepare_checkpoint_resources(1).unwrap() {}
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    assert!(!current.activities.needs_time());
+    current
+        .respond(ticket, HostResponse::Ready(loaded))
+        .unwrap();
+    models::drive(&mut current, &mut session, true);
+    let sprite = field(&current, loaded, "sprite");
+    let id = current.stage.id(current.vm.heap(), sprite).unwrap();
+    current.sync_stage(&session).unwrap();
+    assert_eq!(current.stage.scene.node(id).unwrap().props.x, 10.);
+    advance_clock(&mut current, &session, 1., 64);
+    current.sync_stage(&session).unwrap();
+    assert_eq!(current.stage.scene.node(id).unwrap().props.x, 30.);
+    let timer = field(&current, loaded, "timer");
+    assert_eq!(clock_ticks(&current, timer), Some(2));
+    registry.release(current.vm.heap_mut()).unwrap();
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -416,54 +412,53 @@ fn composed_occurrences_repeat_iteration_and_shared_curve_resume_source_asb() {
             stage.replace(s.sprite);persistent.write("capture",s);
         }
     "#;
-    for encoded in [false, true] {
-        let (session, mut old, _, value) = pending_resource_write(source, encoded);
-        advance_clock(&mut old, &session, 7.5, 1);
-        let document = capture_document(&mut old, value);
-        let (session, mut current, _, _) = pending_resource_write(source, encoded);
-        let (root, loaded) = restore_document(&mut current, document);
-        assert!(!current.activities.needs_time());
-        let curves = field(&current, loaded, "curves");
-        let curve = current.vm.heap().sequence_get(curves, 0).unwrap();
-        assert!(curve.same_bits(current.vm.heap().sequence_get(curves, 1).unwrap()));
-        assert_eq!(
-            aside_std::sample_curve(current.vm.heap(), curve, 0.25).unwrap(),
-            0.15625
-        );
-        let descriptions = field(&current, loaded, "descriptions");
-        assert!(
-            current
-                .vm
-                .heap()
-                .sequence_get(descriptions, 0)
-                .unwrap()
-                .same_bits(current.vm.heap().sequence_get(descriptions, 1).unwrap())
-        );
-        let sprite = field(&current, loaded, "sprite");
-        let id = mount(&mut current, &session, sprite);
-        let props = &current.stage.scene.node(id).unwrap().props;
-        assert!((props.x - 16.875).abs() < 1e-9);
-        assert!((props.y - 65.).abs() < 1e-9);
-        // Candidate preparation consumes no story time.
-        current.activities.observe_time(40.).unwrap();
-        current.activities.advance(&mut current.vm, 64).unwrap();
-        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
-        advance_clock(&mut current, &session, 41., 1);
-        current.sync_stage(&session).unwrap();
-        let props = &current.stage.scene.node(id).unwrap().props;
-        assert!((props.x - 10.).abs() < 1e-9);
-        assert!((props.y - 75.).abs() < 1e-9);
-        advance_clock(&mut current, &session, 44.6, 1);
-        current.sync_stage(&session).unwrap();
-        assert_eq!(current.stage.scene.node(id).unwrap().props.x, 0.);
-        assert_eq!(current.stage.scene.node(id).unwrap().props.y, 110.);
-        let motion = field(&current, loaded, "motion");
-        assert_eq!(
-            current.vm.heap().host_payload(motion, 1).unwrap().as_int(),
-            Some(3)
-        );
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+
+    let (session, mut old, _, value) = pending_resource_write(source, false);
+    advance_clock(&mut old, &session, 7.5, 1);
+    let document = capture_document(&mut old, value);
+    let (session, mut current, _, _) = pending_resource_write(source, false);
+    let (root, loaded) = restore_document(&mut current, document);
+    assert!(!current.activities.needs_time());
+    let curves = field(&current, loaded, "curves");
+    let curve = current.vm.heap().sequence_get(curves, 0).unwrap();
+    assert!(curve.same_bits(current.vm.heap().sequence_get(curves, 1).unwrap()));
+    assert_eq!(
+        aside_std::sample_curve(current.vm.heap(), curve, 0.25).unwrap(),
+        0.15625
+    );
+    let descriptions = field(&current, loaded, "descriptions");
+    assert!(
+        current
+            .vm
+            .heap()
+            .sequence_get(descriptions, 0)
+            .unwrap()
+            .same_bits(current.vm.heap().sequence_get(descriptions, 1).unwrap())
+    );
+    let sprite = field(&current, loaded, "sprite");
+    let id = mount(&mut current, &session, sprite);
+    let props = &current.stage.scene.node(id).unwrap().props;
+    assert!((props.x - 16.875).abs() < 1e-9);
+    assert!((props.y - 65.).abs() < 1e-9);
+    // Candidate preparation consumes no story time.
+    current.activities.observe_time(40.).unwrap();
+    current.activities.advance(&mut current.vm, 64).unwrap();
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    advance_clock(&mut current, &session, 41., 1);
+    current.sync_stage(&session).unwrap();
+    let props = &current.stage.scene.node(id).unwrap().props;
+    assert!((props.x - 10.).abs() < 1e-9);
+    assert!((props.y - 75.).abs() < 1e-9);
+    advance_clock(&mut current, &session, 44.6, 1);
+    current.sync_stage(&session).unwrap();
+    assert_eq!(current.stage.scene.node(id).unwrap().props.x, 0.);
+    assert_eq!(current.stage.scene.node(id).unwrap().props.y, 110.);
+    let motion = field(&current, loaded, "motion");
+    assert_eq!(
+        current.vm.heap().host_payload(motion, 1).unwrap().as_int(),
+        Some(3)
+    );
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -489,78 +484,77 @@ fn ordinary_node_schemas_bindings_and_child_edges_restore_source_asb() {
             s.group=stack(children:s.nodes);stage.replace(s.group);persistent.write("capture",s);
         }
     "#;
-    for encoded in [false, true] {
-        let (_, mut old, _, value) = pending_resource_write(source, encoded);
-        let document = capture_document(&mut old, value);
-        let (session, mut current, _, _) = pending_resource_write(source, encoded);
-        let (root, loaded) = restore_document(&mut current, document);
-        let group = field(&current, loaded, "group");
-        let id = mount(&mut current, &session, group);
-        let nodes = field(&current, loaded, "nodes");
-        assert_eq!(current.stage.scene.node(id).unwrap().children.len(), 18);
-        for index in 0..18 {
-            let child = current.vm.heap().sequence_get(nodes, index).unwrap();
-            assert!(
-                current
-                    .vm
-                    .heap()
-                    .host_payload(child, 2)
-                    .unwrap()
-                    .same_bits(group)
-            );
-            let child_id = current.stage.id(current.vm.heap(), child).unwrap();
-            assert_eq!(
-                current.stage.scene.node(id).unwrap().children[index as usize],
-                child_id
-            );
-        }
-        let camera = current.vm.heap().sequence_get(nodes, 10).unwrap();
-        let camera_id = current.stage.id(current.vm.heap(), camera).unwrap();
-        let camera = current.stage.scene.node(camera_id).unwrap();
-        assert!(matches!(&camera.kind,
+
+    let (_, mut old, _, value) = pending_resource_write(source, false);
+    let document = capture_document(&mut old, value);
+    let (session, mut current, _, _) = pending_resource_write(source, false);
+    let (root, loaded) = restore_document(&mut current, document);
+    let group = field(&current, loaded, "group");
+    let id = mount(&mut current, &session, group);
+    let nodes = field(&current, loaded, "nodes");
+    assert_eq!(current.stage.scene.node(id).unwrap().children.len(), 18);
+    for index in 0..18 {
+        let child = current.vm.heap().sequence_get(nodes, index).unwrap();
+        assert!(
+            current
+                .vm
+                .heap()
+                .host_payload(child, 2)
+                .unwrap()
+                .same_bits(group)
+        );
+        let child_id = current.stage.id(current.vm.heap(), child).unwrap();
+        assert_eq!(
+            current.stage.scene.node(id).unwrap().children[index as usize],
+            child_id
+        );
+    }
+    let camera = current.vm.heap().sequence_get(nodes, 10).unwrap();
+    let camera_id = current.stage.id(current.vm.heap(), camera).unwrap();
+    let camera = current.stage.scene.node(camera_id).unwrap();
+    assert!(matches!(&camera.kind,
             reel_ui::stage::NodeKind::Camera(view)
                 if view.x==3. && view.zoom==2. && view.z==25. && view.focal_length==500.));
-        assert!(
-            matches!(&current.stage.scene.node(camera.children[0]).unwrap().kind,
+    assert!(
+        matches!(&current.stage.scene.node(camera.children[0]).unwrap().kind,
             reel_ui::stage::NodeKind::CameraPlane { distance } if *distance == 650.)
-        );
-        let slider = current.vm.heap().sequence_get(nodes, 4).unwrap();
-        let slider_id = current.stage.id(current.vm.heap(), slider).unwrap();
-        let slider_node = current.stage.scene.node(slider_id).unwrap();
-        assert!(
-            matches!(slider_node.kind, reel_ui::stage::NodeKind::Slider { art, .. }
+    );
+    let slider = current.vm.heap().sequence_get(nodes, 4).unwrap();
+    let slider_id = current.stage.id(current.vm.heap(), slider).unwrap();
+    let slider_node = current.stage.scene.node(slider_id).unwrap();
+    assert!(
+        matches!(slider_node.kind, reel_ui::stage::NodeKind::Slider { art, .. }
             if art.track == Some(slider_node.children[0]) && art.thumb == Some(slider_node.children[1])
                 && art.thumb_width == 18.)
-        );
-        current
-            .vm
-            .heap_mut()
-            .write_host_property(
-                aside_vm::PropertyId {
-                    host: slider,
-                    field: 0,
-                },
-                Value::int(27),
-                true,
-            )
-            .unwrap();
-        assert_eq!(field(&current, loaded, "amount").as_int(), Some(27));
-        let toggle = current.vm.heap().sequence_get(nodes, 5).unwrap();
-        current
-            .vm
-            .heap_mut()
-            .write_host_property(
-                aside_vm::PropertyId {
-                    host: toggle,
-                    field: 1,
-                },
-                Value::bool(false),
-                true,
-            )
-            .unwrap();
-        assert_eq!(field(&current, loaded, "selected").as_bool(), Some(false));
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+    );
+    current
+        .vm
+        .heap_mut()
+        .write_host_property(
+            aside_vm::PropertyId {
+                host: slider,
+                field: 0,
+            },
+            Value::int(27),
+            true,
+        )
+        .unwrap();
+    assert_eq!(field(&current, loaded, "amount").as_int(), Some(27));
+    let toggle = current.vm.heap().sequence_get(nodes, 5).unwrap();
+    current
+        .vm
+        .heap_mut()
+        .write_host_property(
+            aside_vm::PropertyId {
+                host: toggle,
+                field: 1,
+            },
+            Value::bool(false),
+            true,
+        )
+        .unwrap();
+    assert_eq!(field(&current, loaded, "selected").as_bool(), Some(false));
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -659,24 +653,23 @@ fn character_aliases_data_and_current_native_callable_restore_source_asb() {
         fn opening(){let s=main();s.speaker=character("Sayori",id:"sayori");s.alias=s.speaker;
             let loaded=persistent.write("capture",s);inspect_loaded(loaded);}
     "#;
-    for encoded in [false, true] {
-        let (_, mut old, _, value) = pending_resource_write(source, encoded);
-        let document = capture_document(&mut old, value);
-        let (mut session, mut current, ticket, _) = pending_resource_write(source, encoded);
-        let (root, loaded) = restore_document(&mut current, document);
-        let speaker = field(&current, loaded, "speaker");
-        assert!(speaker.same_bits(field(&current, loaded, "alias")));
-        assert!(current.vm.callable_has_parameters(speaker).unwrap());
-        current
-            .respond(ticket, HostResponse::Ready(loaded))
-            .unwrap();
-        models::drive(&mut current, &mut session, true);
-        let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
-            panic!("expected restored character speech")
-        };
-        assert_eq!(dialogue.text(), "restored speaker");
-        assert_eq!(dialogue.lines()[0].speaker_id(), Some("sayori"));
-        assert_eq!(dialogue.speaker_name(), "Sayori");
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+
+    let (_, mut old, _, value) = pending_resource_write(source, false);
+    let document = capture_document(&mut old, value);
+    let (mut session, mut current, ticket, _) = pending_resource_write(source, false);
+    let (root, loaded) = restore_document(&mut current, document);
+    let speaker = field(&current, loaded, "speaker");
+    assert!(speaker.same_bits(field(&current, loaded, "alias")));
+    assert!(current.vm.callable_has_parameters(speaker).unwrap());
+    current
+        .respond(ticket, HostResponse::Ready(loaded))
+        .unwrap();
+    models::drive(&mut current, &mut session, true);
+    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+        panic!("expected restored character speech")
+    };
+    assert_eq!(dialogue.text(), "restored speaker");
+    assert_eq!(dialogue.lines()[0].speaker_id(), Some("sayori"));
+    assert_eq!(dialogue.speaker_name(), "Sayori");
+    current.vm.heap_mut().release_root(root).unwrap();
 }

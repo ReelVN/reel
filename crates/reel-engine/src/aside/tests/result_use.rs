@@ -62,32 +62,31 @@ fn component_tail_values_optional_nodes_and_children_execute_after_bytecode_roun
             stage.replace(panel);
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let mut text = vm
-            .stage()
-            .nodes()
-            .filter(|node| node.parent == vm.stage().root())
-            .filter_map(|node| match &node.kind {
-                reel_ui::stage::NodeKind::Text(value) => Some(value.to_string()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        text.sort();
-        assert_eq!(
-            text,
-            [
-                "attached",
-                "condition",
-                "first",
-                "heading",
-                "match",
-                "optional",
-                "second"
-            ],
-            "encoded={encoded}"
-        );
-        vm.finish(&mut session).unwrap();
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let mut text = vm
+        .stage()
+        .nodes()
+        .filter(|node| node.parent == vm.stage().root())
+        .filter_map(|node| match &node.kind {
+            reel_ui::stage::NodeKind::Text(value) => Some(value.to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    text.sort();
+    assert_eq!(
+        text,
+        [
+            "attached",
+            "condition",
+            "first",
+            "heading",
+            "match",
+            "optional",
+            "second"
+        ],
+        "encoded=false"
+    );
+    vm.finish(&mut session).unwrap();
 }

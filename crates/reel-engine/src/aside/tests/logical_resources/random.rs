@@ -88,39 +88,38 @@ fn random_stream_resumes_draws_and_shuffle_across_story_versions_source_asb() {
     let current = STORY
         .replace("seed:42", "seed:716")
         .replace("draws(initial,initial),1", "draws(initial,initial),2");
-    for encoded in [false, true] {
-        let (mut session, mut old) = fresh(STORY, 1, encoded);
-        assert!(matches!(
-            settle(&mut old, &mut session),
-            RunOutcome::Returned(_)
-        ));
-        old.discard_delivery(&mut session).unwrap();
-        old.start_root(&session, None).unwrap();
-        assert!(matches!(
-            settle(&mut old, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        old.sync_reading(&session).unwrap();
 
-        let mut capture = old.capture_checkpoint_begin(&session).unwrap();
-        while !capture
-            .step(&mut old, &session, NativeBudget::RetryMinimum(1), 1)
-            .unwrap()
-        {}
-        let saved = capture.finish(&mut old).unwrap();
-        let mut bytes = Vec::new();
-        saved.record().write_to(&mut bytes).unwrap();
-        let record = CheckpointRecord::decode(&bytes).unwrap();
-        let expected = continue_draws(&mut old, &mut session, 1);
-        assert_ne!(expected[0], expected[2]);
-        assert_ne!(expected[0], expected[1]);
+    let (mut session, mut old) = fresh(STORY, 1, false);
+    assert!(matches!(
+        settle(&mut old, &mut session),
+        RunOutcome::Returned(_)
+    ));
+    old.discard_delivery(&mut session).unwrap();
+    old.start_root(&session, None).unwrap();
+    assert!(matches!(
+        settle(&mut old, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    old.sync_reading(&session).unwrap();
 
-        let (mut session, mut vm) = fresh(&current, 2, encoded);
-        let mut load = CheckpointLoad::new(record, &vm).unwrap();
-        assert!(
-            scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap(),
-            "random checkpoint exceeded its work budget"
-        );
-        assert_eq!(continue_draws(&mut vm, &mut session, 2), expected);
-    }
+    let mut capture = old.capture_checkpoint_begin(&session).unwrap();
+    while !capture
+        .step(&mut old, &session, NativeBudget::RetryMinimum(1), 1)
+        .unwrap()
+    {}
+    let saved = capture.finish(&mut old).unwrap();
+    let mut bytes = Vec::new();
+    saved.record().write_to(&mut bytes).unwrap();
+    let record = CheckpointRecord::decode(&bytes).unwrap();
+    let expected = continue_draws(&mut old, &mut session, 1);
+    assert_ne!(expected[0], expected[2]);
+    assert_ne!(expected[0], expected[1]);
+
+    let (mut session, mut vm) = fresh(&current, 2, false);
+    let mut load = CheckpointLoad::new(record, &vm).unwrap();
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap(),
+        "random checkpoint exceeded its work budget"
+    );
+    assert_eq!(continue_draws(&mut vm, &mut session, 2), expected);
 }

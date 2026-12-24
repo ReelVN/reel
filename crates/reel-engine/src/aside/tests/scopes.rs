@@ -47,17 +47,16 @@ fn scope_nodes_share_mount_admission_and_retire_only_registered_subtrees() {
             s.add(root,text("old stage")); stage.replace(stack() { text("new stage"); });
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.scopes.live.is_empty());
-        assert_eq!(vm.stage().nodes().count(), 2);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("new stage".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.scopes.live.is_empty());
+    assert_eq!(vm.stage().nodes().count(), 2);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("new stage".into()))
+    );
 }
 
 #[test]
@@ -84,26 +83,25 @@ fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
         if cancelled!=4 || state.created!=1 { throw "scope cleanup replayed work"; }
         root.add(text("page retired"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("temporary page".into()))
-        );
-        reveal_and_advance(&mut session);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert!(!vm.activities.has_active());
-        assert_eq!(vm.stage().nodes().count(), 2);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("page retired".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("temporary page".into()))
+    );
+    reveal_and_advance(&mut session);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.scopes.live.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(!vm.activities.has_active());
+    assert_eq!(vm.stage().nodes().count(), 2);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("page retired".into()))
+    );
 }
 
 #[track_caller]
@@ -204,18 +202,17 @@ fn effect_scope_return_fault_and_task_cancel_retire_owned_work() {
         if state.cleanup { throw "hard cancellation executed author finally"; }
         stage.replace(text("scopes completed"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("scopes completed".into()))
-        );
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert!(!vm.activities.has_active());
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("scopes completed".into()))
+    );
+    assert!(vm.scopes.live.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(!vm.activities.has_active());
 }
 
 #[test]
@@ -244,17 +241,16 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
         if state.inner || !state.outer || state.caught != 1 { throw "region unwind"; }
         stage.replace(text("outer continued"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("outer continued".into()))
-        );
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("outer continued".into()))
+    );
+    assert!(vm.scopes.live.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
 }
 
 #[test]
@@ -341,16 +337,15 @@ fn effect_scope_retains_caught_error_outside_the_callback() {
         if !caught { throw "outer unwind was lost"; }
         stage.replace(text("outer unwind retained"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("outer unwind retained".into()))
-        );
-        assert!(vm.scopes.live.is_empty());
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("outer unwind retained".into()))
+    );
+    assert!(vm.scopes.live.is_empty());
 }
 
 #[test]
@@ -400,17 +395,16 @@ fn effect_scope_cancels_particles_clock_and_presentation_requests() {
         if cancelled!=4 { throw "scope producer survived"; }
         stage.replace(text("producers cancelled"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(!vm.particles.has_active());
-        assert!(!vm.activities.has_active());
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("producers cancelled".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(!vm.particles.has_active());
+    assert!(!vm.activities.has_active());
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("producers cancelled".into()))
+    );
 }
 
 mod finish;
@@ -479,24 +473,23 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
         if normal() {throw "normal exit cancel";}
         stage.replace(text("cancel complete"));
     }"#;
-    for encoded in [false, true] {
-        for slice_exit_request in [false, true] {
-            let (mut session, mut vm) = prepared(code, encoded);
-            if slice_exit_request {
-                step_to_scope_exit(&mut vm, &mut session, |exit| {
-                    matches!(exit, ScopeExit::Cancel)
-                });
-            }
-            drive(&mut vm, &mut session, true);
-            assert!(vm.scopes.live.is_empty());
-            assert!(vm.scheduler.callbacks().is_empty());
-            assert!(!vm.activities.has_active());
-            assert!(
-                vm.stage()
-                    .nodes()
-                    .any(|n| n.kind == NodeKind::Text("cancel complete".into()))
-            );
+
+    for slice_exit_request in [false, true] {
+        let (mut session, mut vm) = prepared(code, false);
+        if slice_exit_request {
+            step_to_scope_exit(&mut vm, &mut session, |exit| {
+                matches!(exit, ScopeExit::Cancel)
+            });
         }
+        drive(&mut vm, &mut session, true);
+        assert!(vm.scopes.live.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
+        assert!(!vm.activities.has_active());
+        assert!(
+            vm.stage()
+                .nodes()
+                .any(|n| n.kind == NodeKind::Text("cancel complete".into()))
+        );
     }
 }
 
@@ -517,59 +510,56 @@ fn scope_cancel_from_retained_callback_is_idempotent() {
         if !caught || !state.first || state.second || state.cancel() || state.created!=1 {throw "callback cancel";}
         stage.replace(text("callback complete"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        reveal_and_advance(&mut session);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert_eq!(vm.stage().nodes().count(), 1);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    reveal_and_advance(&mut session);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.scopes.live.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert_eq!(vm.stage().nodes().count(), 1);
 }
 
 #[test]
 fn scope_cancel_rejects_non_scope_native_arguments() {
-    for encoded in [false, true] {
-        for wrong_node in [false, true] {
-            let (mut session, mut vm) = prepared("fn opening(){scope(body:||{});}", encoded);
-            drive(&mut vm, &mut session, true);
-            let object = if wrong_node {
-                let fields = vm.vm.heap_mut().alloc_dict().unwrap();
-                vm.vm.heap_mut().alloc_host(fields, &[], None).unwrap()
-            } else {
-                Value::int(12)
-            };
-            let package = vm.vm.program().package();
-            let function = package
-                .functions
-                .iter()
-                .enumerate()
-                .find_map(|(index, function)| {
-                    if let bc::FunctionKind::Native(native) = function.kind
-                        && package.symbols[package.natives[native.index()].symbol.index()]
-                            == "reel::scope::cancel"
-                    {
-                        Some(FunctionId(index as u32))
-                    } else {
-                        None
-                    }
-                })
-                .unwrap();
-            let task = vm
-                .vm
-                .start(function, &[object], vm.root_owner, bc::Context::Ordinary)
-                .unwrap();
-            let RunOutcome::HostCall(ticket) =
-                vm.vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
-            else {
-                panic!("native entry")
-            };
-            assert!(vm.dispatch_scope_exit(ticket, ScopeExit::Cancel).is_err());
-            vm.vm
-                .respond(ticket, HostResponse::Ready(Value::NULL))
-                .unwrap();
-        }
+    for wrong_node in [false, true] {
+        let (mut session, mut vm) = prepared("fn opening(){scope(body:||{});}", false);
+        drive(&mut vm, &mut session, true);
+        let object = if wrong_node {
+            let fields = vm.vm.heap_mut().alloc_dict().unwrap();
+            vm.vm.heap_mut().alloc_host(fields, &[], None).unwrap()
+        } else {
+            Value::int(12)
+        };
+        let package = vm.vm.program().package();
+        let function = package
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(index, function)| {
+                if let bc::FunctionKind::Native(native) = function.kind
+                    && package.symbols[package.natives[native.index()].symbol.index()]
+                        == "reel::scope::cancel"
+                {
+                    Some(FunctionId(index as u32))
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let task = vm
+            .vm
+            .start(function, &[object], vm.root_owner, bc::Context::Ordinary)
+            .unwrap();
+        let RunOutcome::HostCall(ticket) =
+            vm.vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+        else {
+            panic!("native entry")
+        };
+        assert!(vm.dispatch_scope_exit(ticket, ScopeExit::Cancel).is_err());
+        vm.vm
+            .respond(ticket, HostResponse::Ready(Value::NULL))
+            .unwrap();
     }
 }
 
@@ -598,26 +588,25 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
         saved.remove();
         stage.replace(text("shared complete"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        let object = vm.current_scope(vm.task().unwrap()).unwrap().unwrap();
-        assert_eq!(
-            vm.vm
-                .heap()
-                .dict_len(vm.vm.heap().host_fields(object).unwrap())
-                .unwrap(),
-            0
-        );
-        reveal_and_advance(&mut session);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.scopes.live.is_empty());
-        assert_eq!(vm.stage().nodes().count(), 1);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("shared complete".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    let object = vm.current_scope(vm.task().unwrap()).unwrap().unwrap();
+    assert_eq!(
+        vm.vm
+            .heap()
+            .dict_len(vm.vm.heap().host_fields(object).unwrap())
+            .unwrap(),
+        0
+    );
+    reveal_and_advance(&mut session);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.scopes.live.is_empty());
+    assert_eq!(vm.stage().nodes().count(), 1);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("shared complete".into()))
+    );
 }

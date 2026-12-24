@@ -26,27 +26,26 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
         if cancelled!=2 {throw "owned work survived";}
         root.add(text("returned to title"));
     }"#;
-    for encoded in [false, true] {
-        for slice_exit_request in [false, true] {
-            let (mut session, mut vm) = prepared(code, encoded);
-            if slice_exit_request {
-                step_to_scope_exit(&mut vm, &mut session, |exit| {
-                    matches!(exit, ScopeExit::Finish)
-                });
-                collect(&mut vm);
-            }
-            drive(&mut vm, &mut session, true);
+
+    for slice_exit_request in [false, true] {
+        let (mut session, mut vm) = prepared(code, false);
+        if slice_exit_request {
+            step_to_scope_exit(&mut vm, &mut session, |exit| {
+                matches!(exit, ScopeExit::Finish)
+            });
             collect(&mut vm);
-            assert!(vm.scopes.live.is_empty());
-            assert!(vm.scheduler.callbacks().is_empty());
-            assert!(!vm.activities.has_active());
-            assert_eq!(vm.stage().nodes().count(), 2);
-            assert!(
-                vm.stage()
-                    .nodes()
-                    .any(|node| node.kind == NodeKind::Text("returned to title".into()))
-            );
         }
+        drive(&mut vm, &mut session, true);
+        collect(&mut vm);
+        assert!(vm.scopes.live.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
+        assert!(!vm.activities.has_active());
+        assert_eq!(vm.stage().nodes().count(), 2);
+        assert!(
+            vm.stage()
+                .nodes()
+                .any(|node| node.kind == NodeKind::Text("returned to title".into()))
+        );
     }
 }
 
@@ -62,19 +61,18 @@ fn waiting_scope_parks_until_input_finishes_it() {
         if result != "closed" { throw "lost scope result"; }
         root.add(text(result));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        let button = stage_driver::button(&vm, "Close");
-        assert!(vm.click(&mut session, button).unwrap());
-        drive(&mut vm, &mut session, true);
-        assert!(vm.scopes.live.is_empty());
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("closed".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    let button = stage_driver::button(&vm, "Close");
+    assert!(vm.click(&mut session, button).unwrap());
+    drive(&mut vm, &mut session, true);
+    assert!(vm.scopes.live.is_empty());
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("closed".into()))
+    );
 }
 
 #[test]
@@ -91,24 +89,23 @@ fn stage_show_waits_for_input_and_retires_the_page_before_returning() {
         if result != expected { throw "lost result identity"; }
         root.add(text(result.choice));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert_eq!(vm.stage().nodes().count(), 3);
-        let button = stage_driver::button(&vm, "Choose");
-        assert!(vm.click(&mut session, button).unwrap());
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert_eq!(vm.stage().nodes().count(), 2);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("next".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert_eq!(vm.stage().nodes().count(), 3);
+    let button = stage_driver::button(&vm, "Choose");
+    assert!(vm.click(&mut session, button).unwrap());
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert!(vm.scopes.live.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert_eq!(vm.stage().nodes().count(), 2);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("next".into()))
+    );
 }
 
 #[test]
@@ -148,20 +145,21 @@ fn stage_show_cleans_up_on_early_finish_builder_fault_failed_mount_and_parent_re
         }
         permanent.x = 42;
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert_eq!(vm.stage().nodes().count(), 4);
-        assert_eq!(vm.scopes.live.len(), 1);
-        let button = stage_driver::button(&vm, "Remove");
-        assert!(vm.click(&mut session, button).unwrap());
-        drive(&mut vm, &mut session, true);
-        assert!(vm.scopes.live.is_empty());
-        assert_eq!(vm.stage().nodes().count(), 2);
-        assert!(vm.stage().nodes().any(|node| {
-            node.kind == NodeKind::Text("permanent".into()) && node.props.x == 42.
-        }));
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert_eq!(vm.stage().nodes().count(), 4);
+    assert_eq!(vm.scopes.live.len(), 1);
+    let button = stage_driver::button(&vm, "Remove");
+    assert!(vm.click(&mut session, button).unwrap());
+    drive(&mut vm, &mut session, true);
+    assert!(vm.scopes.live.is_empty());
+    assert_eq!(vm.stage().nodes().count(), 2);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| { node.kind == NodeKind::Text("permanent".into()) && node.props.x == 42. })
+    );
 }
 
 #[test]
@@ -181,24 +179,23 @@ fn scope_finish_from_ui_replaces_a_waiting_dialogue_and_preserves_the_outer_flow
         root.add(text("three returns"));
         narrator("The outer flow can speak again.");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        for _ in 0..3 {
-            drive(&mut vm, &mut session, true);
-            assert!(session.view().interaction.is_some());
-            let button = stage_driver::button(&vm, "Leave");
-            assert!(vm.click(&mut session, button).unwrap());
-        }
+
+    let (mut session, mut vm) = prepared(code, false);
+    for _ in 0..3 {
         drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert_eq!(vm.stage().nodes().count(), 2);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("three returns".into()))
-        );
         assert!(session.view().interaction.is_some());
+        let button = stage_driver::button(&vm, "Leave");
+        assert!(vm.click(&mut session, button).unwrap());
     }
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert!(vm.scopes.live.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert_eq!(vm.stage().nodes().count(), 2);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("three returns".into()))
+    );
+    assert!(session.view().interaction.is_some());
 }

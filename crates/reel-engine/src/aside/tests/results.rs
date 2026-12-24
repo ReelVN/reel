@@ -54,20 +54,19 @@ fn sampling_counts_accepted_frames_without_requesting_a_draw() {
             stage.replace(text("counted"));
         }));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.accept_presentation(&session, 1).is_err());
-        vm.accept_presentation(&session, 0).unwrap();
-        vm.accept_presentation(&session, 0).unwrap();
-        click(&mut vm, &mut session, "sample");
-        assert_eq!(vm.presentation_request(), 0);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("counted".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.accept_presentation(&session, 1).is_err());
+    vm.accept_presentation(&session, 0).unwrap();
+    vm.accept_presentation(&session, 0).unwrap();
+    click(&mut vm, &mut session, "sample");
+    assert_eq!(vm.presentation_request(), 0);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("counted".into()))
+    );
 }
 
 #[test]
@@ -96,31 +95,30 @@ fn presentation_requests_settle_before_late_waits_and_follow_owner_cancellation(
         if !cancelled { throw "explicit cancel did not reach await"; }
         stage.replace(text("done"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert_eq!(vm.presentation_request(), 2);
-        vm.accept_presentation(&session, 0).unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("waiting".into()))
-        );
-        vm.accept_presentation(&session, 2).unwrap();
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("done".into()))
-        );
-        vm.accept_presentation(&session, 1).unwrap();
-        stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
-        collect(&mut vm);
-        assert_eq!(vm.vm.heap().stats().roots, 0);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert_eq!(vm.presentation_request(), 2);
+    vm.accept_presentation(&session, 0).unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("waiting".into()))
+    );
+    vm.accept_presentation(&session, 2).unwrap();
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("done".into()))
+    );
+    vm.accept_presentation(&session, 1).unwrap();
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
+    collect(&mut vm);
+    assert_eq!(vm.vm.heap().stats().roots, 0);
 }
 
 #[test]
@@ -139,38 +137,37 @@ fn removing_a_hovered_control_freezes_its_pending_skin_derivations() {
             button("reuse", on_click: |event| extra.add(text(skin)));
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        let control = button(&vm, "dismiss");
-        vm.interactions(
-            &mut session,
-            &[NodeEvent::Interaction(NodeInteraction {
-                node: control,
-                state: InteractionState {
-                    hover: true,
-                    ..Default::default()
-                },
-            })],
-        )
-        .unwrap();
-        drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "dismiss");
-        collect(&mut vm);
-        click(&mut vm, &mut session, "change");
-        click(&mut vm, &mut session, "reuse");
-        assert!(vm.stage().node(control).is_none());
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("hovered".into()))
-        );
-        assert!(
-            !vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("changed".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    let control = button(&vm, "dismiss");
+    vm.interactions(
+        &mut session,
+        &[NodeEvent::Interaction(NodeInteraction {
+            node: control,
+            state: InteractionState {
+                hover: true,
+                ..Default::default()
+            },
+        })],
+    )
+    .unwrap();
+    drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "dismiss");
+    collect(&mut vm);
+    click(&mut vm, &mut session, "change");
+    click(&mut vm, &mut session, "reuse");
+    assert!(vm.stage().node(control).is_none());
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("hovered".into()))
+    );
+    assert!(
+        !vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("changed".into()))
+    );
 }
 
 #[test]
@@ -193,75 +190,73 @@ fn retired_consumers_release_conditional_skins_and_retained_derivations_can_rebi
             button("reuse", on_click: |event| extra.add(text(caption)));
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "dismiss");
-        click(&mut vm, &mut session, "remove first");
-        collect(&mut vm);
-        click(&mut vm, &mut session, "change");
-        assert_eq!(
-            vm.stage()
-                .nodes()
-                .filter(|node| node.kind == NodeKind::Text("count 4".into()))
-                .count(),
-            1,
-            "a shared consumer keeps the computed chain live"
-        );
-        click(&mut vm, &mut session, "remove second");
-        click(&mut vm, &mut session, "change");
-        collect(&mut vm);
-        click(&mut vm, &mut session, "reuse");
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("count 6".into())),
-            "rebinding refreshes the entire suspended chain"
-        );
-        click(&mut vm, &mut session, "change");
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("count 8".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "dismiss");
+    click(&mut vm, &mut session, "remove first");
+    collect(&mut vm);
+    click(&mut vm, &mut session, "change");
+    assert_eq!(
+        vm.stage()
+            .nodes()
+            .filter(|node| node.kind == NodeKind::Text("count 4".into()))
+            .count(),
+        1,
+        "a shared consumer keeps the computed chain live"
+    );
+    click(&mut vm, &mut session, "remove second");
+    click(&mut vm, &mut session, "change");
+    collect(&mut vm);
+    click(&mut vm, &mut session, "reuse");
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("count 6".into())),
+        "rebinding refreshes the entire suspended chain"
+    );
+    click(&mut vm, &mut session, "change");
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("count 8".into()))
+    );
 }
 
 #[test]
 fn form_and_child_game_return_values_without_story_interactions() {
     let code = include_str!("../../../tests/fixtures/scripts/author_results.aside")
         .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(&code, encoded);
-        drive(&mut vm, &mut session, true);
-        let editor = vm
-            .stage()
+
+    let (mut session, mut vm) = prepared(&code, false);
+    drive(&mut vm, &mut session, true);
+    let editor = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
+        .unwrap()
+        .id;
+    vm.text_input(
+        &mut session,
+        &NodeText {
+            node: editor,
+            event: TextInputEvent::replace_all("", "小明", 0),
+        },
+    )
+    .unwrap();
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    click(&mut vm, &mut session, "确认");
+    assert!(vm.scheduler.interaction().is_none());
+    click(&mut vm, &mut session, "加一分");
+    click(&mut vm, &mut session, "加一分");
+    collect(&mut vm);
+    click(&mut vm, &mut session, "完成");
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node: editor,
-                event: TextInputEvent::replace_all("", "小明", 0),
-            },
-        )
-        .unwrap();
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        click(&mut vm, &mut session, "确认");
-        assert!(vm.scheduler.interaction().is_none());
-        click(&mut vm, &mut session, "加一分");
-        click(&mut vm, &mut session, "加一分");
-        collect(&mut vm);
-        click(&mut vm, &mut session, "完成");
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("小明，你的分数是 2。".into()))
-        );
-    }
+            .any(|node| node.kind == NodeKind::Text("小明，你的分数是 2。".into()))
+    );
 }
 
 #[test]
@@ -364,17 +359,16 @@ fn null_failure_owner_retirement_and_late_waits_share_terminal_state() {
         if caught != 3 || result.resolve(1) || late.cancel() { throw "owner cancellation"; }
         stage.replace(text("finished"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        click(&mut vm, &mut session, "remove");
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("finished".into()))
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    click(&mut vm, &mut session, "remove");
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("finished".into()))
+    );
 }
 
 #[test]

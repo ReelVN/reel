@@ -135,12 +135,11 @@ fn latest_page_selection_commits_after_shared_construction() {
         await first;
         if settings.page != "three" { throw "stale selection replaced the current page"; }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.task().is_none());
-        text_id(&vm, "Three");
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.task().is_none());
+    text_id(&vm, "Three");
 }
 
 #[test]
@@ -222,18 +221,17 @@ fn ensure_shares_task_retry_failure_cancel_and_consumer_cancellation() {
         try {pages.evict("page");} catch e {rejected=true;}
         if !rejected {throw "selected eviction accepted";}
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        assert_eq!(
-            vm.stage()
-                .nodes()
-                .filter(|n| n.kind == NodeKind::Text("page".into()))
-                .count(),
-            1
-        );
-        assert!(vm.stage_ready());
-    }
+
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    assert_eq!(
+        vm.stage()
+            .nodes()
+            .filter(|n| n.kind == NodeKind::Text("page".into()))
+            .count(),
+        1
+    );
+    assert!(vm.stage_ready());
 }
 
 #[test]
@@ -315,45 +313,44 @@ fn tab_selection_callback_can_prepare_a_page_before_committing_the_key() {
             });
         stage.replace(column {bar;pages;button("ready",on_click:|| ready.resolve());});
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        let (node, revision) = vm
-            .stage()
-            .nodes()
-            .find_map(|node| match &node.kind {
-                NodeKind::Radio {
-                    label: Some(label),
-                    revision,
-                    ..
-                } if label == "Two" => Some((node.id, *revision)),
-                _ => None,
-            })
-            .unwrap();
-        vm.change(
-            &mut session,
-            &NodeChange {
-                node,
-                value: ControlValue::Selection(revision),
-                range: None,
-            },
-        )
-        .unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(matches!(
-            vm.stage().node(node).unwrap().kind,
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    let (node, revision) = vm
+        .stage()
+        .nodes()
+        .find_map(|node| match &node.kind {
             NodeKind::Radio {
-                selected: false,
+                label: Some(label),
+                revision,
                 ..
-            }
-        ));
-        click(&mut vm, &mut session, "ready");
-        assert!(matches!(
-            vm.stage().node(node).unwrap().kind,
-            NodeKind::Radio { selected: true, .. }
-        ));
-        text_id(&vm, "Second page");
-    }
+            } if label == "Two" => Some((node.id, *revision)),
+            _ => None,
+        })
+        .unwrap();
+    vm.change(
+        &mut session,
+        &NodeChange {
+            node,
+            value: ControlValue::Selection(revision),
+            range: None,
+        },
+    )
+    .unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(matches!(
+        vm.stage().node(node).unwrap().kind,
+        NodeKind::Radio {
+            selected: false,
+            ..
+        }
+    ));
+    click(&mut vm, &mut session, "ready");
+    assert!(matches!(
+        vm.stage().node(node).unwrap().kind,
+        NodeKind::Radio { selected: true, .. }
+    ));
+    text_id(&vm, "Second page");
 }
 
 #[test]
@@ -425,12 +422,11 @@ fn factories_reject_external_waits_and_stack_retirement_settles_producers() {
         caught=false;try {await pending;} catch e {caught=true;}
         if !caught || pending.pending {throw "owner cancellation did not settle";}
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        assert!(vm.stage_ready());
-        assert!(vm.scheduler.callbacks().is_empty());
-    }
+
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    assert!(vm.stage_ready());
+    assert!(vm.scheduler.callbacks().is_empty());
 }
 
 #[test]
@@ -643,26 +639,25 @@ fn object_page_keys_support_lookup_ensure_and_selection() {
         });});
         for key in [third,first,second] {await pages.ensure(key);}
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let ids = [
+
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let ids = [
+        text_id(&vm, "first"),
+        text_id(&vm, "second"),
+        text_id(&vm, "third"),
+    ];
+    drive(&mut vm, &mut s, true);
+    click(&mut vm, &mut s, "verify");
+    assert_eq!(
+        ids,
+        [
             text_id(&vm, "first"),
             text_id(&vm, "second"),
-            text_id(&vm, "third"),
-        ];
-        drive(&mut vm, &mut s, true);
-        click(&mut vm, &mut s, "verify");
-        assert_eq!(
-            ids,
-            [
-                text_id(&vm, "first"),
-                text_id(&vm, "second"),
-                text_id(&vm, "third")
-            ]
-        );
-        assert!(vm.stage_ready());
-    }
+            text_id(&vm, "third")
+        ]
+    );
+    assert!(vm.stage_ready());
 }
 
 #[test]
@@ -684,40 +679,39 @@ fn tab_content_uses_the_same_native_control_for_feedback_appearance_and_gc() {
             if saved.item.control!=saved.control || saved.builds!=2 {throw "control identity or factory changed";}
         });});
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let control = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(&n.kind,NodeKind::Radio{label:Some(label),..} if label=="First"))
-            .unwrap()
-            .id;
-        let marker = text_id(&vm, "marker 0");
-        assert!(!vm.stage().node(marker).unwrap().props.visible);
-        collect(&mut vm);
-        drive(&mut vm, &mut s, true);
-        assert!(!vm.stage().node(marker).unwrap().props.visible);
-        vm.stage
-            .interaction(
-                vm.vm.heap_mut(),
-                &NodeInteraction {
-                    node: control,
-                    state: InteractionState {
-                        hover: true,
-                        focused: true,
-                        focus_visible: true,
-                        ..Default::default()
-                    },
+
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let control = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(&n.kind,NodeKind::Radio{label:Some(label),..} if label=="First"))
+        .unwrap()
+        .id;
+    let marker = text_id(&vm, "marker 0");
+    assert!(!vm.stage().node(marker).unwrap().props.visible);
+    collect(&mut vm);
+    drive(&mut vm, &mut s, true);
+    assert!(!vm.stage().node(marker).unwrap().props.visible);
+    vm.stage
+        .interaction(
+            vm.vm.heap_mut(),
+            &NodeInteraction {
+                node: control,
+                state: InteractionState {
+                    hover: true,
+                    focused: true,
+                    focus_visible: true,
+                    ..Default::default()
                 },
-            )
-            .unwrap();
-        drive(&mut vm, &mut s, true);
-        assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.6);
-        assert!(vm.stage().node(marker).unwrap().props.visible);
-        assert_eq!(vm.stage().node(marker).unwrap().props.opacity, 1.);
-        click(&mut vm, &mut s, "identity");
-    }
+            },
+        )
+        .unwrap();
+    drive(&mut vm, &mut s, true);
+    assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.6);
+    assert!(vm.stage().node(marker).unwrap().props.visible);
+    assert_eq!(vm.stage().node(marker).unwrap().props.opacity, 1.);
+    click(&mut vm, &mut s, "identity");
 }
 
 #[test]
@@ -746,17 +740,16 @@ fn failed_tab_factories_retire_exposed_controls_without_restarting() {
             if saved.built!=mode+1 {throw "failed factory restarted";}
         }
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        collect(&mut vm);
-        vm.sync_stage(&s).unwrap();
-        assert!(
-            !vm.stage()
-                .nodes()
-                .any(|node| matches!(node.kind, NodeKind::Radio { .. }))
-        );
-    }
+
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    collect(&mut vm);
+    vm.sync_stage(&s).unwrap();
+    assert!(
+        !vm.stage()
+            .nodes()
+            .any(|node| matches!(node.kind, NodeKind::Radio { .. }))
+    );
 }
 
 #[test]

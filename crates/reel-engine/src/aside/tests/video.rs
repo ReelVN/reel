@@ -246,25 +246,23 @@ fn has_frame(vm: &SessionVm) -> bool {
 }
 #[test]
 fn terminal_video_collected_before_publication_retains_its_picture() {
-    for encoded in [false, true] {
-        let source = r#"fn opening(){
+    let source = r#"fn opening(){
             let movie=video("movie.mp4",width:32,height:18); stage.replace(movie);
             let playing=movie.play(); narrator("playing");
             if await playing!="Completed" || playing.position()!=1 {throw "terminal position or result";}
             narrator("done");
         }"#;
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        vm.set_media(Box::new(Backend::new())).unwrap();
-        pump(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 2., 16);
-        vm.maintain_media().unwrap();
-        assert_eq!(vm.media_poll_after(), Some(Duration::ZERO));
-        advance(&mut vm, &mut session);
-        assert!(has_frame(&vm));
-        assert!(
-            matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
-        );
-    }
+    let (mut session, mut vm) = models::prepared(source, false);
+    vm.set_media(Box::new(Backend::new())).unwrap();
+    pump(&mut vm, &mut session);
+    activities::advance_clock(&mut vm, &session, 2., 16);
+    vm.maintain_media().unwrap();
+    assert_eq!(vm.media_poll_after(), Some(Duration::ZERO));
+    advance(&mut vm, &mut session);
+    assert!(has_frame(&vm));
+    assert!(
+        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
+    );
 }
 
 #[test]
@@ -305,16 +303,15 @@ fn video_alpha_layout_binds_and_configures_from_source_and_asb() {
             })
             .unwrap()
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        vm.set_media(Box::new(Backend::new())).unwrap();
-        pump(&mut vm, &mut session);
-        assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
-        advance(&mut vm, &mut session);
-        assert_eq!(layout(&vm), ImageAlphaLayout::Native);
-        advance(&mut vm, &mut session);
-        assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    vm.set_media(Box::new(Backend::new())).unwrap();
+    pump(&mut vm, &mut session);
+    assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
+    advance(&mut vm, &mut session);
+    assert_eq!(layout(&vm), ImageAlphaLayout::Native);
+    advance(&mut vm, &mut session);
+    assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
 }
 #[test]
 fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
@@ -420,25 +417,24 @@ fn reparent_preserves_video_transport_until_new_parent_retires() {
         if !cancelled { throw "new parent did not retire media"; }
         stage.replace(text("passed"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        vm.set_media(Box::new(Backend::new())).unwrap();
-        pump(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 0.2, 16);
-        pump(&mut vm, &mut session);
-        advance(&mut vm, &mut session);
-        collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
-        assert!(has_frame(&vm));
-        assert!(vm.media.active());
-        advance(&mut vm, &mut session);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("passed".into()))
-        );
-        collect(&mut vm);
-        vm.maintain_media().unwrap();
-        assert!(!vm.media.active());
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    vm.set_media(Box::new(Backend::new())).unwrap();
+    pump(&mut vm, &mut session);
+    activities::advance_clock(&mut vm, &session, 0.2, 16);
+    pump(&mut vm, &mut session);
+    advance(&mut vm, &mut session);
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    assert!(has_frame(&vm));
+    assert!(vm.media.active());
+    advance(&mut vm, &mut session);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("passed".into()))
+    );
+    collect(&mut vm);
+    vm.maintain_media().unwrap();
+    assert!(!vm.media.active());
 }

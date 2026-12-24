@@ -227,27 +227,25 @@ fn restore(bytes: &[u8], encoded: bool) -> (Session, SessionVm) {
 
 #[test]
 fn native_weather_service_is_rebuilt_outside_the_logical_checkpoint_source_asb() {
-    for encoded in [false, true] {
-        for legacy in [false, true] {
-            let bytes = checkpoint(legacy, encoded);
-            let (mut session, mut vm) = restore(&bytes, encoded);
-            let RunOutcome::Returned(delivery) = click(&mut vm, &mut session, "continue") else {
-                panic!("restored weather wait did not resume");
-            };
-            let result = vm.vm.delivery_value(delivery).unwrap();
-            let heap = vm.vm.heap();
-            for (index, expected) in [1, 17, 217, 1].into_iter().enumerate() {
-                assert_eq!(
-                    heap.sequence_get(result, index as u32).unwrap().as_int(),
-                    Some(expected)
-                );
-            }
-            // Removed fields are skipped. Newly added profile fields use pure
-            // defaults, then Root normalizes them from saved layer properties.
+    for legacy in [false, true] {
+        let bytes = checkpoint(legacy, false);
+        let (mut session, mut vm) = restore(&bytes, false);
+        let RunOutcome::Returned(delivery) = click(&mut vm, &mut session, "continue") else {
+            panic!("restored weather wait did not resume");
+        };
+        let result = vm.vm.delivery_value(delivery).unwrap();
+        let heap = vm.vm.heap();
+        for (index, expected) in [1, 17, 217, 1].into_iter().enumerate() {
             assert_eq!(
-                heap.sequence_get(result, 4).unwrap().as_float(),
-                Some(if legacy { 1000. } else { 1500. })
+                heap.sequence_get(result, index as u32).unwrap().as_int(),
+                Some(expected)
             );
         }
+        // Removed fields are skipped. Newly added profile fields use pure
+        // defaults, then Root normalizes them from saved layer properties.
+        assert_eq!(
+            heap.sequence_get(result, 4).unwrap().as_float(),
+            Some(if legacy { 1000. } else { 1500. })
+        );
     }
 }

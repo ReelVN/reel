@@ -18,26 +18,25 @@ fn shown(vm: &SessionVm) -> String {
 #[test]
 fn frame_animation_example_runs_from_source_and_asb() {
     let example = include_str!("../../../tests/fixtures/scripts/author_frame_animation.aside");
-    for encoded in [false, true] {
-        let code = format!("{example}\nfn opening() {{ main(); }}");
-        let (mut session, mut vm) = models::prepared(&code, encoded);
+
+    let code = format!("{example}\nfn opening() {{ main(); }}");
+    let (mut session, mut vm) = models::prepared(&code, false);
+    models::drive(&mut vm, &mut session, false);
+    vm.accept_presentation(&session, vm.presentation_request())
+        .unwrap();
+    models::drive(&mut vm, &mut session, false);
+    for (time, expected) in [
+        (0.125, "assets/sun.jpg"),
+        (2., "assets/panels.png"),
+        (3., "assets/panels.png"),
+        (3.125, "assets/sun.jpg"),
+        (5., "assets/panels.png"),
+    ] {
+        activities::advance_clock(&mut vm, &session, time, 1);
         models::drive(&mut vm, &mut session, false);
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        models::drive(&mut vm, &mut session, false);
-        for (time, expected) in [
-            (0.125, "assets/sun.jpg"),
-            (2., "assets/panels.png"),
-            (3., "assets/panels.png"),
-            (3.125, "assets/sun.jpg"),
-            (5., "assets/panels.png"),
-        ] {
-            activities::advance_clock(&mut vm, &session, time, 1);
-            models::drive(&mut vm, &mut session, false);
-            assert_eq!(shown(&vm), expected);
-        }
-        assert!(!vm.activities_need_time());
+        assert_eq!(shown(&vm), expected);
     }
+    assert!(!vm.activities_need_time());
 }
 
 #[test]

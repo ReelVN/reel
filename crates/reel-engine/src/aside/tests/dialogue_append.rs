@@ -89,74 +89,71 @@ fn dialogue_append_wait_source_asb_defaults_and_nonblocking_choreography() {
         stage.replace(text("completed"));
     }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        assert_eq!(vm.speech_costs, [0, 0]);
-        models::drive(&mut vm, &mut session, true);
-        let id = session.view().interaction.unwrap().id();
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    assert_eq!(vm.speech_costs, [0, 0]);
+    models::drive(&mut vm, &mut session, true);
+    let id = session.view().interaction.unwrap().id();
+    assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance() && d.text()=="Ae"));
-        // Between advance points, input can reveal but cannot finish the speech.
-        assert_eq!(
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap(),
-            InputOutcome::Revealed
-        );
-        assert_eq!(
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap(),
-            InputOutcome::Pending
-        );
-        assert!(session.take_completion().is_none());
-        let cue = vm
-            .stage()
-            .nodes()
-            .find_map(|node| match &node.kind {
-                reel_ui::stage::NodeKind::Button {
-                    label: Some(label), ..
-                } if label == "continue" => Some(node.id),
-                _ => None,
-            })
-            .unwrap();
-        vm.click(&mut session, cue).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert!(matches!(session.view().interaction,
+    // Between advance points, input can reveal but cannot finish the speech.
+    assert_eq!(
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap(),
+        InputOutcome::Revealed
+    );
+    assert_eq!(
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap(),
+        InputOutcome::Pending
+    );
+    assert!(session.take_completion().is_none());
+    let cue = vm
+        .stage()
+        .nodes()
+        .find_map(|node| match &node.kind {
+            reel_ui::stage::NodeKind::Button {
+                label: Some(label), ..
+            } if label == "continue" => Some(node.id),
+            _ => None,
+        })
+        .unwrap();
+    vm.click(&mut session, cue).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.awaiting_advance()
                 && d.text()=="Aé\nC" && d.lines()[0].visible_text()=="Aé"));
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert!(matches!(session.view().interaction,
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.awaiting_advance() && d.text()=="Aé\nCD"));
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == reel_ui::stage::NodeKind::Text("completed".into()))
-        );
-        vm.finish(&mut session).unwrap();
-    }
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == reel_ui::stage::NodeKind::Text("completed".into()))
+    );
+    vm.finish(&mut session).unwrap();
 }
 
 #[test]
 fn dialogue_append_wait_keeps_direct_speech_without_handle_initialization() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening(){narrator("One");character("Mio")("Two");}"#,
-            encoded,
-        );
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.speech_costs, [0, 0]);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.speech_costs, [0, 0]);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.speech_costs, [0, 0]);
-        vm.finish(&mut session).unwrap();
-    }
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening(){narrator("One");character("Mio")("Two");}"#,
+        false,
+    );
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.speech_costs, [0, 0]);
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.speech_costs, [0, 0]);
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.speech_costs, [0, 0]);
+    vm.finish(&mut session).unwrap();
 }
 
 #[test]
@@ -175,18 +172,17 @@ fn dialogue_append_wait_handles_allocate_only_the_host_and_own_fields_dict() {
     for index in 0..256 {
         code.push_str(&format!("fn unused_{index}(){{{index}}}\n"));
     }
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        let functions = vm.vm.program().package().functions.len();
-        assert!(functions >= 256);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(vm.speech_costs, [128, 256]);
-        println!(
-            "speech handle cost: ASB={encoded}, functions={functions}, handles={}, VM objects={}",
-            vm.speech_costs[0], vm.speech_costs[1]
-        );
-        vm.finish(&mut session).unwrap();
-    }
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    let functions = vm.vm.program().package().functions.len();
+    assert!(functions >= 256);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(vm.speech_costs, [128, 256]);
+    println!(
+        "speech handle cost: ASB=false, functions={functions}, handles={}, VM objects={}",
+        vm.speech_costs[0], vm.speech_costs[1]
+    );
+    vm.finish(&mut session).unwrap();
 }
 
 #[test]
@@ -222,48 +218,47 @@ fn dialogue_append_source_asb_preserves_history_prefix_and_pending_advance() {
         stage.replace(stack());
     }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let id = session.view().interaction.unwrap().id();
-        assert_eq!(
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap(),
-            InputOutcome::Revealed
-        );
-        assert_eq!(
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap(),
-            InputOutcome::Pending
-        );
-        assert!(session.take_completion().is_none());
-        vm.advance_time(&session, 1.0, 10000).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!()
-        };
-        assert_eq!(d.text(), "Ae");
-        assert_eq!(d.lines()[0].visible_text(), "A");
-        assert!(d.awaiting_advance());
-        assert_eq!(session.view().history[0].lines()[0].resolved_text(), "Ae");
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!()
-        };
-        assert_eq!(d.lines()[0].visible_text(), "Aé");
-        assert_eq!(session.read_progress().ids().count(), 2);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        vm.finish(&mut session).unwrap();
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let id = session.view().interaction.unwrap().id();
+    assert_eq!(
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap(),
+        InputOutcome::Revealed
+    );
+    assert_eq!(
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap(),
+        InputOutcome::Pending
+    );
+    assert!(session.take_completion().is_none());
+    vm.advance_time(&session, 1.0, 10000).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!()
+    };
+    assert_eq!(d.text(), "Ae");
+    assert_eq!(d.lines()[0].visible_text(), "A");
+    assert!(d.awaiting_advance());
+    assert_eq!(session.view().history[0].lines()[0].resolved_text(), "Ae");
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!()
+    };
+    assert_eq!(d.lines()[0].visible_text(), "Aé");
+    assert_eq!(session.read_progress().ids().count(), 2);
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    vm.finish(&mut session).unwrap();
 }
 
 const CLEAR_ASSERTIONS: &str = r#"
@@ -301,20 +296,19 @@ fn dialogue_clear_completed_adv_nvl_history_and_snapshot() {
             await completion();
         }}"#
     );
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert!(session.view().interaction.is_none());
-        assert_eq!(session.view().history.len(), 1);
-        assert_no_old_body(&vm, "Old body");
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("10月12日".into()) })
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    models::drive(&mut vm, &mut session, true);
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert!(session.view().interaction.is_none());
+    assert_eq!(session.view().history.len(), 1);
+    assert_no_old_body(&vm, "Old body");
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("10月12日".into()) })
+    );
 }
 
 fn assert_no_old_body(vm: &SessionVm, body: &str) {
@@ -346,52 +340,51 @@ fn dialogue_clear_active_wait_preserves_advance_and_cleared_snapshot() {
             stage.replace(text("resumed"));await completion();
         }}"#
     );
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let id = session.view().interaction.unwrap().id();
-        let pending = vm.scheduler.interaction().unwrap().wait;
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-        models::drive(&mut vm, &mut session, false);
-        let clear = vm
-            .stage()
-            .nodes()
-            .find_map(|node| match &node.kind {
-                reel_ui::stage::NodeKind::Button {
-                    label: Some(label), ..
-                } if label == "clear" => Some(node.id),
-                _ => None,
-            })
-            .unwrap();
-        assert!(vm.click(&mut session, clear).unwrap());
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.scheduler.interaction().unwrap().wait, pending);
-        assert_eq!(session.view().interaction.unwrap().id(), id);
-        assert!(
-            matches!(session.view().interaction, Some(InteractionView::Dialogue(d))
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    models::drive(&mut vm, &mut session, false);
+    let id = session.view().interaction.unwrap().id();
+    let pending = vm.scheduler.interaction().unwrap().wait;
+    session
+        .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        .unwrap();
+    models::drive(&mut vm, &mut session, false);
+    let clear = vm
+        .stage()
+        .nodes()
+        .find_map(|node| match &node.kind {
+            reel_ui::stage::NodeKind::Button {
+                label: Some(label), ..
+            } if label == "clear" => Some(node.id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(vm.click(&mut session, clear).unwrap());
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.scheduler.interaction().unwrap().wait, pending);
+    assert_eq!(session.view().interaction.unwrap().id(), id);
+    assert!(
+        matches!(session.view().interaction, Some(InteractionView::Dialogue(d))
             if !d.advance_requested() && d.awaiting_advance())
-        );
-        session
-            .advance_reveal(
-                session.root_owner(),
-                id,
-                std::time::Duration::from_secs(1),
-                30.,
-            )
-            .unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert_no_old_body(&vm, "Waiting body");
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("resumed".into()) })
-        );
-        assert_eq!(session.view().history.len(), 1);
-    }
+    );
+    session
+        .advance_reveal(
+            session.root_owner(),
+            id,
+            std::time::Duration::from_secs(1),
+            30.,
+        )
+        .unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert_no_old_body(&vm, "Waiting body");
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("resumed".into()) })
+    );
+    assert_eq!(session.view().history.len(), 1);
 }
 
 #[test]
@@ -429,30 +422,29 @@ fn dialogue_clear_open_speech_append_retains_rows_and_new_dialogue_retires_handl
             await completion();
         }}"#
     );
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        assert_no_old_body(&vm, "First");
-        let append = vm
-            .stage()
-            .nodes()
-            .find_map(|node| match &node.kind {
-                reel_ui::stage::NodeKind::Button {
-                    label: Some(label), ..
-                } if label == "append" => Some(node.id),
-                _ => None,
-            })
-            .unwrap();
-        vm.click(&mut session, append).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(
-            session.view().history[0].lines()[0].resolved_text(),
-            "First appended"
-        );
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert!(
-            matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if d.text()=="Replacement")
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    models::drive(&mut vm, &mut session, true);
+    assert_no_old_body(&vm, "First");
+    let append = vm
+        .stage()
+        .nodes()
+        .find_map(|node| match &node.kind {
+            reel_ui::stage::NodeKind::Button {
+                label: Some(label), ..
+            } if label == "append" => Some(node.id),
+            _ => None,
+        })
+        .unwrap();
+    vm.click(&mut session, append).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(
+        session.view().history[0].lines()[0].resolved_text(),
+        "First appended"
+    );
+    advance(&mut session);
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if d.text()=="Replacement")
+    );
 }

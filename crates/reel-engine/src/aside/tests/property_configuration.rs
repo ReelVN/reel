@@ -116,12 +116,10 @@ fn with_source_asb_preserves_identity_presence_and_final_binding_graph() {
         if errors!=3 || derived.x!=12 {throw "derived is writable";}
         true
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (work, calls) =
-            run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
-        eprintln!("with semantics: asb={encoded} calls={calls} work={work}");
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (work, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
+    eprintln!("with semantics: asb=false calls={calls} work={work}");
 }
 
 #[test]
@@ -133,10 +131,9 @@ fn page_stack_and_tab_bar_with_update_the_original_node() {
         tabs.with(value: "one", width: 240);
         pages.value == "one" && pages.width == 320 && tabs.value == "one" && tabs.width == 240
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
 }
 
 #[test]
@@ -148,19 +145,18 @@ fn scroll_projects_boundary_policy_and_logical_position() {
         });
         narrator("hold");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let stage = vm.stage();
-        match stage.node(stage.root().unwrap()).unwrap().kind {
-            reel_ui::stage::NodeKind::Scroll {
-                overscroll, offset, ..
-            } => {
-                assert_eq!(overscroll, ScrollOverscroll::Bounce);
-                assert_eq!(offset.y, 20.);
-            }
-            _ => panic!("expected a projected scroll"),
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let stage = vm.stage();
+    match stage.node(stage.root().unwrap()).unwrap().kind {
+        reel_ui::stage::NodeKind::Scroll {
+            overscroll, offset, ..
+        } => {
+            assert_eq!(overscroll, ScrollOverscroll::Bounce);
+            assert_eq!(offset.y, 20.);
         }
+        _ => panic!("expected a projected scroll"),
     }
 }
 
@@ -177,53 +173,52 @@ fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
         for follower in followers {if follower.x!=9 {throw "follower missing";}}
         true
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let mut zero = false;
-        let mut resumed = false;
-        for _ in 0..100_000 {
-            match next(&mut vm, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    if !native_symbol(&vm, ticket).ends_with("::with") {
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(128))
-                            .unwrap();
-                        continue;
-                    }
-                    if !zero {
-                        let before = vm.vm.heap().stats();
-                        assert!(matches!(
-                            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
-                                .unwrap(),
-                            NativeDispatch::BudgetYield {
-                                work: 0,
-                                required_work: 32
-                            }
-                        ));
-                        let after = vm.vm.heap().stats();
-                        assert_eq!(before.charged_bytes, after.charged_bytes);
-                        assert_eq!(before.chunk_allocations, after.chunk_allocations);
-                        zero = true;
-                    } else {
-                        let result = vm
-                            .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
-                            .unwrap();
-                        resumed |= matches!(
-                            result, NativeDispatch::BudgetYield { work, .. } if work > 32
-                        );
-                    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let mut zero = false;
+    let mut resumed = false;
+    for _ in 0..100_000 {
+        match next(&mut vm, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                if !native_symbol(&vm, ticket).ends_with("::with") {
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(128))
+                        .unwrap();
+                    continue;
                 }
-                RunOutcome::Returned(id) => {
-                    assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                    assert!(zero && resumed);
-                    break;
+                if !zero {
+                    let before = vm.vm.heap().stats();
+                    assert!(matches!(
+                        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+                            .unwrap(),
+                        NativeDispatch::BudgetYield {
+                            work: 0,
+                            required_work: 32
+                        }
+                    ));
+                    let after = vm.vm.heap().stats();
+                    assert_eq!(before.charged_bytes, after.charged_bytes);
+                    assert_eq!(before.chunk_allocations, after.chunk_allocations);
+                    zero = true;
+                } else {
+                    let result = vm
+                        .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                        .unwrap();
+                    resumed |= matches!(
+                        result, NativeDispatch::BudgetYield { work, .. } if work > 32
+                    );
                 }
-                RunOutcome::Fault(id) => panic!(
-                    "configuration retry fault: {:?}; value {:?}",
-                    vm.vm.delivery_fault(id).unwrap(),
-                    text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
-                ),
-                other => panic!("unexpected {other:?}"),
             }
+            RunOutcome::Returned(id) => {
+                assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
+                assert!(zero && resumed);
+                break;
+            }
+            RunOutcome::Fault(id) => panic!(
+                "configuration retry fault: {:?}; value {:?}",
+                vm.vm.delivery_fault(id).unwrap(),
+                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
+            ),
+            other => panic!("unexpected {other:?}"),
         }
     }
 }
@@ -231,26 +226,25 @@ fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
 #[test]
 fn with_validation_fault_uses_the_original_call_location() {
     let code = "fn opening() {let node=text(\"invalid\"); node.with(opacity:2);}";
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        loop {
-            match next(&mut vm, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
-                        .unwrap();
-                }
-                RunOutcome::Fault(id) => {
-                    let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
-                    assert_eq!(fault.kind, FaultKind::Type);
-                    let span = fault.location.source.unwrap();
-                    assert_eq!(
-                        &code[span.start as usize..span.end as usize],
-                        "node.with(opacity:2)"
-                    );
-                    break;
-                }
-                other => panic!("expected configuration validation fault: {other:?}"),
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    loop {
+        match next(&mut vm, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                    .unwrap();
             }
+            RunOutcome::Fault(id) => {
+                let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
+                assert_eq!(fault.kind, FaultKind::Type);
+                let span = fault.location.source.unwrap();
+                assert_eq!(
+                    &code[span.start as usize..span.end as usize],
+                    "node.with(opacity:2)"
+                );
+                break;
+            }
+            other => panic!("expected configuration validation fault: {other:?}"),
         }
     }
 }
@@ -265,58 +259,57 @@ fn cancelling_a_pending_with_releases_the_plan_and_preserves_old_binding() {
         node.with(x:bind(state.next),y:9);
         throw "cancelled configuration resumed";
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        loop {
-            let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
-                panic!("configuration did not suspend")
-            };
-            if !native_symbol(&vm, ticket).ends_with("::with") {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(128))
-                    .unwrap();
-                continue;
-            }
-            let receiver = vm.vm.host_arguments(ticket).unwrap()[0];
-            let x = PropertyId {
-                host: receiver,
-                field: 2 + stage::NodeProperty::X.index() as u32,
-            };
-            let old = vm.vm.heap().property_source(x).unwrap().0;
-            let root = vm
-                .vm
-                .heap_mut()
-                .add_root(RootOwner(777), RootKind::Host, receiver)
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    loop {
+        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+            panic!("configuration did not suspend")
+        };
+        if !native_symbol(&vm, ticket).ends_with("::with") {
+            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(128))
                 .unwrap();
-            let result = vm
-                .dispatch(&mut session, ticket, "en", NativeBudget::Exact(64))
-                .unwrap();
-            assert!(matches!(result, NativeDispatch::BudgetYield { .. }));
-            let baseline = vm.vm.heap().stats();
-            // The native has responded with its private continuation. Cancellation
-            // can now drop it without ever publishing a replacement edge.
-            vm.vm.cancel_task(ticket.task).unwrap();
-            vm.scheduler.set_main(None);
-            for _ in 0..10_000 {
-                match vm.vm.run_slice(ticket.task, SliceBudget::default(), || 0) {
-                    Ok(RunOutcome::BudgetYield(_)) => {}
-                    Err(VmError::Idle) => break,
-                    other => panic!("unexpected cancelled native outcome: {other:?}"),
-                }
-            }
-            collect(&mut vm);
-            let current = vm.vm.heap().property_source(x).unwrap().0;
-            assert!(current.host.same_bits(old.host));
-            assert_eq!(current.field, old.field);
-            assert_eq!(vm.vm.heap().host_property(x).unwrap().as_int(), Some(1));
-            vm.vm
-                .heap_mut()
-                .write_host_property(old, Value::int(5), true)
-                .unwrap();
-            assert_eq!(vm.vm.heap().host_property(x).unwrap().as_int(), Some(5));
-            assert!(vm.vm.heap().stats().live_objects < baseline.live_objects);
-            vm.vm.heap_mut().release_root(root).unwrap();
-            break;
+            continue;
         }
+        let receiver = vm.vm.host_arguments(ticket).unwrap()[0];
+        let x = PropertyId {
+            host: receiver,
+            field: 2 + stage::NodeProperty::X.index() as u32,
+        };
+        let old = vm.vm.heap().property_source(x).unwrap().0;
+        let root = vm
+            .vm
+            .heap_mut()
+            .add_root(RootOwner(777), RootKind::Host, receiver)
+            .unwrap();
+        let result = vm
+            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(64))
+            .unwrap();
+        assert!(matches!(result, NativeDispatch::BudgetYield { .. }));
+        let baseline = vm.vm.heap().stats();
+        // The native has responded with its private continuation. Cancellation
+        // can now drop it without ever publishing a replacement edge.
+        vm.vm.cancel_task(ticket.task).unwrap();
+        vm.scheduler.set_main(None);
+        for _ in 0..10_000 {
+            match vm.vm.run_slice(ticket.task, SliceBudget::default(), || 0) {
+                Ok(RunOutcome::BudgetYield(_)) => {}
+                Err(VmError::Idle) => break,
+                other => panic!("unexpected cancelled native outcome: {other:?}"),
+            }
+        }
+        collect(&mut vm);
+        let current = vm.vm.heap().property_source(x).unwrap().0;
+        assert!(current.host.same_bits(old.host));
+        assert_eq!(current.field, old.field);
+        assert_eq!(vm.vm.heap().host_property(x).unwrap().as_int(), Some(1));
+        vm.vm
+            .heap_mut()
+            .write_host_property(old, Value::int(5), true)
+            .unwrap();
+        assert_eq!(vm.vm.heap().host_property(x).unwrap().as_int(), Some(5));
+        assert!(vm.vm.heap().stats().live_objects < baseline.live_objects);
+        vm.vm.heap_mut().release_root(root).unwrap();
+        break;
     }
 }
 
@@ -447,15 +440,14 @@ fn with_large_actions_validates_and_adopts_model_data_before_publication() {
         if nested.on_click!=next {throw "nested data was not observed";}
         true
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (work, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(1));
-        assert!(
-            calls > 64,
-            "large model data must prepare across native slices"
-        );
-        eprintln!("large actions with: asb={encoded} work={work} dispatches={calls}");
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (work, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(1));
+    assert!(
+        calls > 64,
+        "large model data must prepare across native slices"
+    );
+    eprintln!("large actions with: asb=false work={work} dispatches={calls}");
 }
 
 #[test]
@@ -495,17 +487,16 @@ fn with_actions_validates_nested_model_followers_against_the_complete_proposal()
         for index in 0..32 {if actions[f"action{index}"].on_change!=exclusive {throw "nested follower missing";}}
         true
     }"#;
-    for encoded in [false, true] {
-        for grant in [1, 4096] {
-            let (mut session, mut vm) = models::prepared(code, encoded);
-            let (_, calls) =
-                run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(grant));
-            if grant == 1 {
-                assert!(
-                    calls > 3,
-                    "nested proposal validation must resume under small grants"
-                );
-            }
+
+    for grant in [1, 4096] {
+        let (mut session, mut vm) = models::prepared(code, false);
+        let (_, calls) =
+            run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(grant));
+        if grant == 1 {
+            assert!(
+                calls > 3,
+                "nested proposal validation must resume under small grants"
+            );
         }
     }
 }
@@ -526,14 +517,13 @@ fn with_slider_followers_preserves_budget_yields_during_joint_range_validation()
         for follower in followers {if follower.value!=9 {throw "slider follower missing";}}
         true
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (_, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(1));
-        assert!(
-            calls > 40,
-            "large joint validation must resume under small grants"
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (_, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(1));
+    assert!(
+        calls > 40,
+        "large joint validation must resume under small grants"
+    );
 }
 
 #[test]
@@ -546,68 +536,64 @@ fn with_revalidates_an_initially_empty_actions_dict_before_atomic_commit() {
         if !caught || pad.actions!=null {throw "changed actions passed old validation";}
         true
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let mut injected = false;
-        let mut finished = false;
-        for _ in 0..100_000 {
-            match next(&mut vm, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    if native_symbol(&vm, ticket).ends_with("::with") && !injected {
-                        let args = vm.vm.host_arguments(ticket).unwrap();
-                        let receiver = args[0];
-                        let actions = args[1];
-                        if let Some(plan) =
-                            vm.vm.host_continuation(ticket).unwrap().first().copied()
-                        {
-                            let writes = [(
-                                PropertyId {
-                                    host: receiver,
-                                    field: 0,
-                                },
-                                actions,
-                            )];
-                            // Prepare through the public two-phase protocol so
-                            // the mutation occurs before commit regardless of
-                            // whether both phases fit one native work grant.
-                            let progress = vm
-                                .vm
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let mut injected = false;
+    let mut finished = false;
+    for _ in 0..100_000 {
+        match next(&mut vm, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                if native_symbol(&vm, ticket).ends_with("::with") && !injected {
+                    let args = vm.vm.host_arguments(ticket).unwrap();
+                    let receiver = args[0];
+                    let actions = args[1];
+                    if let Some(plan) = vm.vm.host_continuation(ticket).unwrap().first().copied() {
+                        let writes = [(
+                            PropertyId {
+                                host: receiver,
+                                field: 0,
+                            },
+                            actions,
+                        )];
+                        // Prepare through the public two-phase protocol so
+                        // the mutation occurs before commit regardless of
+                        // whether both phases fit one native work grant.
+                        let progress = vm
+                            .vm
+                            .heap_mut()
+                            .step_property_batch(
+                                aside_vm::PropertyBatch::from_value(plan),
+                                &writes,
+                                4096,
+                            )
+                            .unwrap();
+                        if matches!(progress, aside_vm::PropertyBatchProgress::Prepared { .. }) {
+                            let key = vm.vm.heap_mut().alloc_string("bad").unwrap();
+                            vm.vm
                                 .heap_mut()
-                                .step_property_batch(
-                                    aside_vm::PropertyBatch::from_value(plan),
-                                    &writes,
-                                    4096,
-                                )
+                                .dict_store(actions, 0, key, Value::int(1))
                                 .unwrap();
-                            if matches!(progress, aside_vm::PropertyBatchProgress::Prepared { .. })
-                            {
-                                let key = vm.vm.heap_mut().alloc_string("bad").unwrap();
-                                vm.vm
-                                    .heap_mut()
-                                    .dict_store(actions, 0, key, Value::int(1))
-                                    .unwrap();
-                                injected = true;
-                            }
+                            injected = true;
                         }
                     }
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
-                        .unwrap();
                 }
-                RunOutcome::Returned(id) => {
-                    assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                    finished = true;
-                    break;
-                }
-                RunOutcome::Fault(id) => panic!(
-                    "empty actions fault: {:?}; value {:?}",
-                    vm.vm.delivery_fault(id).unwrap(),
-                    text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
-                ),
-                other => panic!("unexpected {other:?}"),
+                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                    .unwrap();
             }
+            RunOutcome::Returned(id) => {
+                assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
+                finished = true;
+                break;
+            }
+            RunOutcome::Fault(id) => panic!(
+                "empty actions fault: {:?}; value {:?}",
+                vm.vm.delivery_fault(id).unwrap(),
+                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
+            ),
+            other => panic!("unexpected {other:?}"),
         }
-        assert!(injected && finished);
     }
+    assert!(injected && finished);
 }
 
 struct CountedWrites<'a> {

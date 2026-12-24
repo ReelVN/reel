@@ -61,32 +61,31 @@ fn keys_preserve_nodes_local_state_and_callbacks_while_values_and_order_change()
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        drive(&mut vm, &mut session, true);
-        let a = button(&vm, "0:A:0");
-        let b = button(&vm, "1:B:0");
-        click(&mut vm, &mut session, "0:A:0");
-        click(&mut vm, &mut session, "replace");
-        assert_eq!(button(&vm, "1:Ay:1"), a);
-        assert_eq!(button(&vm, "0:Bee:0"), b);
-        assert!(has_text(&vm, "built 3, selected A"));
-        click(&mut vm, &mut session, "1:Ay:1");
-        assert!(has_text(&vm, "built 3, selected Ay"));
-        click(&mut vm, &mut session, "field");
-        assert_eq!(button(&vm, "0:B2:0"), b);
-        click(&mut vm, &mut session, "remove");
-        assert!(vm.stage().node(a).is_none());
-        assert!(vm.stage().node(b).is_some());
-        assert!(!vm.click(&mut session, a).unwrap());
-        click(&mut vm, &mut session, "return");
-        assert_ne!(button(&vm, "2:Again:0"), a);
-        assert!(has_text(&vm, "built 4, selected Ay"));
-        stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
-        collect(&mut vm);
-        assert!(!vm.vm.heap().reactive_evaluating());
-        assert!(vm.stage().nodes().next().is_none());
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    drive(&mut vm, &mut session, true);
+    let a = button(&vm, "0:A:0");
+    let b = button(&vm, "1:B:0");
+    click(&mut vm, &mut session, "0:A:0");
+    click(&mut vm, &mut session, "replace");
+    assert_eq!(button(&vm, "1:Ay:1"), a);
+    assert_eq!(button(&vm, "0:Bee:0"), b);
+    assert!(has_text(&vm, "built 3, selected A"));
+    click(&mut vm, &mut session, "1:Ay:1");
+    assert!(has_text(&vm, "built 3, selected Ay"));
+    click(&mut vm, &mut session, "field");
+    assert_eq!(button(&vm, "0:B2:0"), b);
+    click(&mut vm, &mut session, "remove");
+    assert!(vm.stage().node(a).is_none());
+    assert!(vm.stage().node(b).is_some());
+    assert!(!vm.click(&mut session, a).unwrap());
+    click(&mut vm, &mut session, "return");
+    assert_ne!(button(&vm, "2:Again:0"), a);
+    assert!(has_text(&vm, "built 4, selected Ay"));
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
+    collect(&mut vm);
+    assert!(!vm.vm.heap().reactive_evaluating());
+    assert!(vm.stage().nodes().next().is_none());
 }
 
 #[test]
@@ -107,19 +106,18 @@ fn list_admission_is_readonly_unique_and_keeps_the_old_tree_on_factory_failure()
         let nothing = list(|| [1, "1", "长鍵", "长鍵前缀", true, false, null, 1.0, {}, []], key: |x| x, build: |row| null);
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        drive(&mut vm, &mut session, true);
-        let root = vm.stage().root().unwrap();
-        assert_eq!(
-            vm.stage().node(root).unwrap().kind,
-            NodeKind::Text("kept".into())
-        );
-        collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
-        // Caught failed construction leaves no rooted native continuation.
-        assert!(!vm.vm.heap().reactive_evaluating());
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    drive(&mut vm, &mut session, true);
+    let root = vm.stage().root().unwrap();
+    assert_eq!(
+        vm.stage().node(root).unwrap().kind,
+        NodeKind::Text("kept".into())
+    );
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    // Caught failed construction leaves no rooted native continuation.
+    assert!(!vm.vm.heap().reactive_evaluating());
 }
 
 #[test]

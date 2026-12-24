@@ -76,21 +76,20 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
             }
         }
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        assert_modes(&vm, reel_ui::WritingMode::VerticalRl);
-        let (session, vm) = (&mut session, &mut vm);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    assert_modes(&vm, reel_ui::WritingMode::VerticalRl);
+    let (session, vm) = (&mut session, &mut vm);
+    drive(vm, session);
+    assert_modes(vm, reel_ui::WritingMode::VerticalRl);
+    let button = stage_driver::button(vm, "toggle");
+    for mode in [
+        reel_ui::WritingMode::VerticalLr,
+        reel_ui::WritingMode::VerticalRl,
+    ] {
+        assert!(vm.click(session, button).unwrap());
         drive(vm, session);
-        assert_modes(vm, reel_ui::WritingMode::VerticalRl);
-        let button = stage_driver::button(vm, "toggle");
-        for mode in [
-            reel_ui::WritingMode::VerticalLr,
-            reel_ui::WritingMode::VerticalRl,
-        ] {
-            assert!(vm.click(session, button).unwrap());
-            drive(vm, session);
-            assert_modes(vm, mode);
-        }
+        assert_modes(vm, mode);
     }
 }

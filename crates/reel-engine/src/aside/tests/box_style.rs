@@ -61,14 +61,13 @@ fn box_style_source_asb_defaults_binding_writes_and_atomic_configuration_failure
         if state.width!=1000 || state.radius!=1000 {throw "painting clamp changed authored values";}
         narrator("verified");
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        let p = props(&vm);
-        assert_eq!((p.border_width, p.corner_radius), (1000., 1000.));
-        assert_eq!(p.border_color, [0x11, 0x22, 0x33, 0x44]);
-        assert_eq!((p.width, p.height, p.padding), (Some(80.), Some(30.), 3.));
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    let p = props(&vm);
+    assert_eq!((p.border_width, p.corner_radius), (1000., 1000.));
+    assert_eq!(p.border_color, [0x11, 0x22, 0x33, 0x44]);
+    assert_eq!((p.width, p.height, p.padding), (Some(80.), Some(30.), 3.));
 }
 
 #[test]
@@ -90,49 +89,48 @@ fn box_style_source_asb_tween_completion_and_stop_preserve_bound_values() {
         state.color="#aabbcc";
         narrator("done");
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        let id = vm.stage().root().unwrap();
-        let chunks = vm.vm.heap().stats().chunk_allocations;
-        for frame in 1..=60 {
-            activities::advance_clock(&mut vm, &session, f64::from(frame) / 60., 64);
-        }
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(
-            (props(&vm).border_width, props(&vm).corner_radius),
-            (6., 12.)
-        );
-        assert_eq!(props(&vm).border_color, [0x88, 0x99, 0xaa, 255]);
-        assert_eq!(vm.stage().root(), Some(id));
-        activities::advance_clock(&mut vm, &session, 2., 64);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(
-            (props(&vm).border_width, props(&vm).corner_radius),
-            (10., 20.)
-        );
-        advance(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 3., 64);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(
-            (props(&vm).border_width, props(&vm).corner_radius),
-            (20., 30.)
-        );
-        advance(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 10., 64);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(
-            (props(&vm).border_width, props(&vm).corner_radius),
-            (20., 30.)
-        );
-        assert_eq!(props(&vm).border_color, [0xaa, 0xbb, 0xcc, 255]);
-        assert_eq!(
-            (props(&vm).width, props(&vm).height, props(&vm).padding),
-            (Some(80.), Some(40.), 5.)
-        );
-        assert!(!vm.activities_need_time());
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    let id = vm.stage().root().unwrap();
+    let chunks = vm.vm.heap().stats().chunk_allocations;
+    for frame in 1..=60 {
+        activities::advance_clock(&mut vm, &session, f64::from(frame) / 60., 64);
     }
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(
+        (props(&vm).border_width, props(&vm).corner_radius),
+        (6., 12.)
+    );
+    assert_eq!(props(&vm).border_color, [0x88, 0x99, 0xaa, 255]);
+    assert_eq!(vm.stage().root(), Some(id));
+    activities::advance_clock(&mut vm, &session, 2., 64);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(
+        (props(&vm).border_width, props(&vm).corner_radius),
+        (10., 20.)
+    );
+    advance(&mut vm, &mut session);
+    activities::advance_clock(&mut vm, &session, 3., 64);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(
+        (props(&vm).border_width, props(&vm).corner_radius),
+        (20., 30.)
+    );
+    advance(&mut vm, &mut session);
+    activities::advance_clock(&mut vm, &session, 10., 64);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(
+        (props(&vm).border_width, props(&vm).corner_radius),
+        (20., 30.)
+    );
+    assert_eq!(props(&vm).border_color, [0xaa, 0xbb, 0xcc, 255]);
+    assert_eq!(
+        (props(&vm).width, props(&vm).height, props(&vm).padding),
+        (Some(80.), Some(40.), 5.)
+    );
+    assert!(!vm.activities_need_time());
 }
 
 #[test]

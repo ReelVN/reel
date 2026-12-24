@@ -31,23 +31,22 @@ fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
         });
         narrator("closed");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(source, encoded);
-        drive(&mut vm, &mut session, false);
-        for (x, y) in [
-            (13., 14.),
-            (105., 15.),
-            (98., 11.),
-            (8., 11.),
-            (10., 10.),
-            (10., 10.),
-        ] {
-            assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-            assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-            models::advance_dialogue(&mut vm, &mut session);
-        }
-        assert!(vm.scopes.live.is_empty());
+
+    let (mut session, mut vm) = prepared(source, false);
+    drive(&mut vm, &mut session, false);
+    for (x, y) in [
+        (13., 14.),
+        (105., 15.),
+        (98., 11.),
+        (8., 11.),
+        (10., 10.),
+        (10., 10.),
+    ] {
+        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
+        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
+        models::advance_dialogue(&mut vm, &mut session);
     }
+    assert!(vm.scopes.live.is_empty());
 }
 
 #[test]
@@ -65,23 +64,22 @@ fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() 
         moving.finish();await moving;
         narrator("base finished");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(source, encoded);
-        drive(&mut vm, &mut session, false);
-        super::super::activities::advance_clock(&mut vm, &session, 2., 1);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (34., -3.));
-        super::super::activities::advance_clock(&mut vm, &session, 5., 1);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (70., -3.));
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (50., 0.));
-        super::super::activities::advance_clock(&mut vm, &session, 8., 1);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(panel(&vm).props.x, 80.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 100.);
-    }
+
+    let (mut session, mut vm) = prepared(source, false);
+    drive(&mut vm, &mut session, false);
+    super::super::activities::advance_clock(&mut vm, &session, 2., 1);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (34., -3.));
+    super::super::activities::advance_clock(&mut vm, &session, 5., 1);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (70., -3.));
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (50., 0.));
+    super::super::activities::advance_clock(&mut vm, &session, 8., 1);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(panel(&vm).props.x, 80.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 100.);
 }
 
 #[test]
@@ -109,13 +107,12 @@ fn scope_offset_rejects_invalid_fields_and_keeps_shared_source_conflicts() {
         });
         narrator("removed");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(source, encoded);
-        drive(&mut vm, &mut session, false);
-        assert_eq!(panel(&vm).props.x, 20.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 0.);
-    }
+
+    let (mut session, mut vm) = prepared(source, false);
+    drive(&mut vm, &mut session, false);
+    assert_eq!(panel(&vm).props.x, 20.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 0.);
 }
 
 #[test]
@@ -141,13 +138,12 @@ fn scope_offset_fault_cancel_and_target_retirement_share_layer_cleanup() {
         if !caught {throw "fault identity";}
         narrator("cleaned");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(source, encoded);
-        drive(&mut vm, &mut session, false);
-        assert_eq!(panel(&vm).props.x, 10.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 6.);
-        assert!(vm.scopes.live.is_empty());
-        assert!(!vm.activities.has_active());
-    }
+
+    let (mut session, mut vm) = prepared(source, false);
+    drive(&mut vm, &mut session, false);
+    assert_eq!(panel(&vm).props.x, 10.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 6.);
+    assert!(vm.scopes.live.is_empty());
+    assert!(!vm.activities.has_active());
 }

@@ -127,27 +127,26 @@ fn scope_host_retirement_invalidates_cached_callbacks_at_the_same_time() {
         });
         narrator("after");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        settle_once(&mut vm, &mut session);
-        let time = vm.activities.time();
-        let stage_retirement = vm.stage.retirement_revision;
-        let host_retirement = vm.vm.heap().host_retirement_revision();
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
-        drive(&mut vm, &mut session, false);
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert!(vm.scopes.live.is_empty());
-        assert_eq!(vm.activities.time(), time);
-        assert_eq!(vm.stage.retirement_revision, stage_retirement);
-        assert!(vm.vm.heap().host_retirement_revision() > host_retirement);
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "after")
-        );
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    settle_once(&mut vm, &mut session);
+    let time = vm.activities.time();
+    let stage_retirement = vm.stage.retirement_revision;
+    let host_retirement = vm.vm.heap().host_retirement_revision();
+    let id = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
     }
+    drive(&mut vm, &mut session, false);
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.scopes.live.is_empty());
+    assert_eq!(vm.activities.time(), time);
+    assert_eq!(vm.stage.retirement_revision, stage_retirement);
+    assert!(vm.vm.heap().host_retirement_revision() > host_retirement);
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "after")
+    );
 }

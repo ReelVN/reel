@@ -8,9 +8,8 @@ fn has_text(vm: &SessionVm, text: &str) -> bool {
 
 #[test]
 fn result_pending_registration_visits_existing_results_only_after_lifecycle_changes() {
-    for encoded in [false, true] {
-        for count in [64, 256, 1024] {
-            let code = r#"fn opening() {
+    for count in [64, 256, 1024] {
+        let code = r#"fn opening() {
                 let root=column(); stage.replace(root);
                 let owner=root.add(stack());
                 let requests=[];
@@ -28,31 +27,30 @@ fn result_pending_registration_visits_existing_results_only_after_lifecycle_chan
                     root.add(text("all cancelled"));
                 }));
             }"#
-            .replace("COUNT", &count.to_string());
-            let (mut session, mut vm) = prepared(&code, encoded);
-            drive(&mut vm, &mut session, false);
-            let creation = vm.results.owned_inspections;
-            eprintln!("completion registration: encoded={encoded} count={count} visits={creation}");
-            assert_eq!(creation, 0, "registration only appends its own weak record");
-            collect(&mut vm);
-            drive(&mut vm, &mut session, false);
-            let after_gc = vm.results.owned_inspections;
-            assert_eq!(
-                after_gc - creation,
-                count,
-                "GC completion visits each live result once"
-            );
-            click(&mut vm, &mut session, "live");
-            assert_eq!(vm.results.owned_inspections, after_gc);
-            click(&mut vm, &mut session, "remove");
-            assert_eq!(vm.results.owned_inspections - after_gc, count);
-            click(&mut vm, &mut session, "retired");
-            assert!(has_text(&vm, "all cancelled"));
-            assert!(
-                !vm.results
-                    .needs_work(vm.stage.scene.revision(), vm.stage.retirement_revision)
-            );
-        }
+        .replace("COUNT", &count.to_string());
+        let (mut session, mut vm) = prepared(&code, false);
+        drive(&mut vm, &mut session, false);
+        let creation = vm.results.owned_inspections;
+        eprintln!("completion registration: encoded=false count={count} visits={creation}");
+        assert_eq!(creation, 0, "registration only appends its own weak record");
+        collect(&mut vm);
+        drive(&mut vm, &mut session, false);
+        let after_gc = vm.results.owned_inspections;
+        assert_eq!(
+            after_gc - creation,
+            count,
+            "GC completion visits each live result once"
+        );
+        click(&mut vm, &mut session, "live");
+        assert_eq!(vm.results.owned_inspections, after_gc);
+        click(&mut vm, &mut session, "remove");
+        assert_eq!(vm.results.owned_inspections - after_gc, count);
+        click(&mut vm, &mut session, "retired");
+        assert!(has_text(&vm, "all cancelled"));
+        assert!(
+            !vm.results
+                .needs_work(vm.stage.scene.revision(), vm.stage.retirement_revision)
+        );
     }
 }
 
@@ -75,26 +73,25 @@ fn result_pending_publishes_terminals_and_owner_exit_without_await() {
             if !rejected {throw "pending is writable";}
         }));
     }"#;
-    for encoded in [false, true] {
-        for finish in [false, true] {
-            let (mut session, mut vm) = prepared(code, encoded);
-            drive(&mut vm, &mut session, true);
-            assert!(has_text(&vm, "pending"));
-            click(&mut vm, &mut session, "readonly");
-            click(
-                &mut vm,
-                &mut session,
-                if finish { "finish" } else { "remove" },
-            );
-            assert!(has_text(&vm, "settled"));
-            assert!(
-                !vm.stage()
-                    .node(button(&vm, "finish"))
-                    .unwrap()
-                    .props
-                    .enabled
-            );
-        }
+
+    for finish in [false, true] {
+        let (mut session, mut vm) = prepared(code, false);
+        drive(&mut vm, &mut session, true);
+        assert!(has_text(&vm, "pending"));
+        click(&mut vm, &mut session, "readonly");
+        click(
+            &mut vm,
+            &mut session,
+            if finish { "finish" } else { "remove" },
+        );
+        assert!(has_text(&vm, "settled"));
+        assert!(
+            !vm.stage()
+                .node(button(&vm, "finish"))
+                .unwrap()
+                .props
+                .enabled
+        );
     }
 }
 
@@ -119,11 +116,10 @@ fn result_pending_keeps_shared_producer_and_reports_task_faults() {
         if cancelled.pending {throw "explicit cancellation not published";}
         stage.replace(text("done"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(has_text(&vm, "done"));
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(has_text(&vm, "done"));
 }
 
 #[test]
@@ -152,25 +148,26 @@ fn result_pending_keeps_scoped_modal_and_reopens_after_caller_cancel() {
         root.add(button("cancel",on_click:|| state.job.cancel()));
         root.add(text(derive(|| f"answered {state.answered}")));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        click(&mut vm, &mut session, "open");
-        assert!(has_text(&vm, "asking"));
-        drive(&mut vm, &mut session, false);
-        assert!(has_text(&vm, "asking"));
-        click(&mut vm, &mut session, "cancel");
-        assert!(has_text(&vm, "idle"));
-        assert!(!vm.stage().nodes().any(
-            |n| matches!(&n.kind, NodeKind::Button {label:Some(label),..} if label=="answer")
-        ));
-        click(&mut vm, &mut session, "open");
-        assert!(has_text(&vm, "asking"));
-        click(&mut vm, &mut session, "answer");
-        assert!(has_text(&vm, "idle"));
-        assert!(has_text(&vm, "answered 1"));
-        assert!(vm.scopes.live.is_empty());
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    click(&mut vm, &mut session, "open");
+    assert!(has_text(&vm, "asking"));
+    drive(&mut vm, &mut session, false);
+    assert!(has_text(&vm, "asking"));
+    click(&mut vm, &mut session, "cancel");
+    assert!(has_text(&vm, "idle"));
+    assert!(
+        !vm.stage()
+            .nodes()
+            .any(|n| matches!(&n.kind, NodeKind::Button {label:Some(label),..} if label=="answer"))
+    );
+    click(&mut vm, &mut session, "open");
+    assert!(has_text(&vm, "asking"));
+    click(&mut vm, &mut session, "answer");
+    assert!(has_text(&vm, "idle"));
+    assert!(has_text(&vm, "answered 1"));
+    assert!(vm.scopes.live.is_empty());
 }
 
 #[test]

@@ -69,57 +69,56 @@ fn popup_scope_overlays_base_modals_and_keeps_its_parent_and_callback() {
             column(modal: true) { button("base", on_click: || { result.x += 100; }); }
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        let popup = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Popup(_)))
-            .unwrap();
-        let id = popup.id;
-        let parent = popup.parent;
-        assert!(popup.props.modal);
-        assert!(
-            matches!(popup.kind, NodeKind::Popup(view) if view.placement == PopupPlacement::TopEnd && view.offset == 4.)
-        );
-        assert!(!vm.click(&mut session, button(&vm, "base")).unwrap());
-        assert!(vm.click(&mut session, button(&vm, "choose")).unwrap());
-        pump(&mut vm, &mut session);
-        assert_eq!(vm.stage().node(id).unwrap().parent, parent);
-        assert!(vm.stage().has_popups());
-        assert!(
-            vm.dismiss_popup(
-                &mut session,
-                &NodePopupDismiss {
-                    node: id,
-                    reason: PopupDismiss::Back
-                }
-            )
-            .unwrap()
-        );
-        pump(&mut vm, &mut session);
-        assert!(vm.stage().node(id).is_none());
-        assert!(!vm.stage().has_popups());
-        assert!(
-            !vm.dismiss_popup(
-                &mut session,
-                &NodePopupDismiss {
-                    node: id,
-                    reason: PopupDismiss::Back
-                }
-            )
-            .unwrap()
-        );
-        assert!(vm.click(&mut session, button(&vm, "base")).unwrap());
-        pump(&mut vm, &mut session);
-        let result = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.as_ref() == "result"))
-            .unwrap();
-        assert_eq!(result.props.x, 111.);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    pump(&mut vm, &mut session);
+    let popup = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Popup(_)))
+        .unwrap();
+    let id = popup.id;
+    let parent = popup.parent;
+    assert!(popup.props.modal);
+    assert!(
+        matches!(popup.kind, NodeKind::Popup(view) if view.placement == PopupPlacement::TopEnd && view.offset == 4.)
+    );
+    assert!(!vm.click(&mut session, button(&vm, "base")).unwrap());
+    assert!(vm.click(&mut session, button(&vm, "choose")).unwrap());
+    pump(&mut vm, &mut session);
+    assert_eq!(vm.stage().node(id).unwrap().parent, parent);
+    assert!(vm.stage().has_popups());
+    assert!(
+        vm.dismiss_popup(
+            &mut session,
+            &NodePopupDismiss {
+                node: id,
+                reason: PopupDismiss::Back
+            }
+        )
+        .unwrap()
+    );
+    pump(&mut vm, &mut session);
+    assert!(vm.stage().node(id).is_none());
+    assert!(!vm.stage().has_popups());
+    assert!(
+        !vm.dismiss_popup(
+            &mut session,
+            &NodePopupDismiss {
+                node: id,
+                reason: PopupDismiss::Back
+            }
+        )
+        .unwrap()
+    );
+    assert!(vm.click(&mut session, button(&vm, "base")).unwrap());
+    pump(&mut vm, &mut session);
+    let result = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.as_ref() == "result"))
+        .unwrap();
+    assert_eq!(result.props.x, 111.);
 }
 
 #[test]

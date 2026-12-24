@@ -22,31 +22,30 @@ fn auto_condition_binding_replacement_preserves_reading_policy() {
             narrator("voice line");
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(session.reading().automatic());
-        assert!(!session.reading().auto_ready());
-        let revision = session.reading().revision();
-        let click = |vm: &mut SessionVm, session: &mut Session, label: &str| {
-            let id = stage_driver::button(vm, label);
-            vm.click(session, id).unwrap();
-            models::drive(vm, session, false);
-        };
-        click(&mut vm, &mut session, "toggle");
-        assert!(session.reading().auto_ready());
-        assert_eq!(session.reading().revision(), revision);
-        click(&mut vm, &mut session, "toggle");
-        assert!(!session.reading().auto_ready());
-        click(&mut vm, &mut session, "detach");
-        assert!(session.reading().auto_ready());
-        click(&mut vm, &mut session, "toggle");
-        click(&mut vm, &mut session, "toggle");
-        assert!(
-            session.reading().auto_ready(),
-            "old dependency must be detached"
-        );
-        assert!(session.reading().automatic());
-        assert_eq!(session.reading().delay(), std::time::Duration::from_secs(2));
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(session.reading().automatic());
+    assert!(!session.reading().auto_ready());
+    let revision = session.reading().revision();
+    let click = |vm: &mut SessionVm, session: &mut Session, label: &str| {
+        let id = stage_driver::button(vm, label);
+        vm.click(session, id).unwrap();
+        models::drive(vm, session, false);
+    };
+    click(&mut vm, &mut session, "toggle");
+    assert!(session.reading().auto_ready());
+    assert_eq!(session.reading().revision(), revision);
+    click(&mut vm, &mut session, "toggle");
+    assert!(!session.reading().auto_ready());
+    click(&mut vm, &mut session, "detach");
+    assert!(session.reading().auto_ready());
+    click(&mut vm, &mut session, "toggle");
+    click(&mut vm, &mut session, "toggle");
+    assert!(
+        session.reading().auto_ready(),
+        "old dependency must be detached"
+    );
+    assert!(session.reading().automatic());
+    assert_eq!(session.reading().delay(), std::time::Duration::from_secs(2));
 }

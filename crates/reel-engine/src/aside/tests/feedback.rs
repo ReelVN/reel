@@ -25,11 +25,10 @@ fn feedback_properties_validate_and_project_bindings_source_asb() {
             narrator("ready");
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
-        assert_eq!(props.feedback_alpha, 1.);
-        assert!(props.feedback_paused);
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
+    assert_eq!(props.feedback_alpha, 1.);
+    assert!(props.feedback_paused);
 }

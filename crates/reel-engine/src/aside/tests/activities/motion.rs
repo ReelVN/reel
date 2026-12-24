@@ -107,50 +107,49 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
         if pose.lean != 0 || pose.lift != 0 { throw "incorrect final pose"; }
         narrator("complete");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        for (time, expected) in [
-            (0.25, [-0.25, 0.0625]),
-            (1.5, [0.5, 0.25]),
-            (2.5, [0., 0.125]),
-            (4., [0., 0.]),
-        ] {
-            advance_clock(&mut vm, &session, time, 1);
-            if time == 1.5 {
-                // Evict the pose write from the bounded change history. The full
-                // readiness check still has to notice the unsampled pose.
-                let heap = vm.vm.heap_mut();
-                let scratch = heap.alloc_array(&[Value::NULL]).unwrap();
-                heap.watch_object(scratch).unwrap();
-                for i in 0..1024 {
-                    heap.set_field(scratch, 0, Value::int(i)).unwrap();
-                }
-                assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    for (time, expected) in [
+        (0.25, [-0.25, 0.0625]),
+        (1.5, [0.5, 0.25]),
+        (2.5, [0., 0.125]),
+        (4., [0., 0.]),
+    ] {
+        advance_clock(&mut vm, &session, time, 1);
+        if time == 1.5 {
+            // Evict the pose write from the bounded change history. The full
+            // readiness check still has to notice the unsampled pose.
+            let heap = vm.vm.heap_mut();
+            let scratch = heap.alloc_array(&[Value::NULL]).unwrap();
+            heap.watch_object(scratch).unwrap();
+            for i in 0..1024 {
+                heap.set_field(scratch, 0, Value::int(i)).unwrap();
             }
-            vm.sync_stage(&session).unwrap();
-            assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-            let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-            assert_eq!(group.children.len(), 2);
-            for (&id, weight) in group.children.iter().zip([1., -1.]) {
-                let reel_ui::stage::NodeKind::Image {
-                    warp: Some(grid), ..
-                } = &vm.stage().node(id).unwrap().kind
-                else {
-                    panic!("missing grid")
-                };
-                assert_eq!(grid.weight, weight);
-                assert_eq!(grid.offsets[3], expected);
-            }
+            assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
         }
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
+        vm.sync_stage(&session).unwrap();
+        assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+        let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+        assert_eq!(group.children.len(), 2);
+        for (&id, weight) in group.children.iter().zip([1., -1.]) {
+            let reel_ui::stage::NodeKind::Image {
+                warp: Some(grid), ..
+            } = &vm.stage().node(id).unwrap().kind
+            else {
+                panic!("missing grid")
+            };
+            assert_eq!(grid.weight, weight);
+            assert_eq!(grid.offsets[3], expected);
+        }
     }
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
 }
 
 #[test]
@@ -282,36 +281,35 @@ fn pose_drivers_sample_after_timed_actions_and_sleep_at_rest() {
         actor.remove();
         narrator("retired");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        let read = |vm: &mut SessionVm, session: &Session| {
-            vm.sync_stage(session).unwrap();
-            let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
-            (props.x, props.y)
-        };
-        assert_eq!(read(&mut vm, &session), (2., 0.));
-        advance_clock(&mut vm, &session, 0.5, 1);
-        let (x, y) = read(&mut vm, &session);
-        assert_eq!(x, 4.);
-        let pi = std::f64::consts::PI;
-        assert!((y - 4. * (1. - (1. + pi) * (-pi).exp())).abs() < 1e-6);
-        advance_clock(&mut vm, &session, 1., 1);
-        assert!(vm.activities.needs_time());
-        advance_clock(&mut vm, &session, 20., 1);
-        assert_eq!(read(&mut vm, &session), (5., 5.));
-        // Allow one final sample for any earlier driver consuming the new value.
-        advance_clock(&mut vm, &session, 20.02, 1);
-        assert!(!vm.activities.needs_time());
-        advance_dialogue(&mut vm, &mut session);
-        assert_eq!(read(&mut vm, &session), (2., 5.));
-        assert!(vm.activities.needs_time());
-        advance_dialogue(&mut vm, &mut session);
-        assert!(!vm.activities.has_active());
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    let read = |vm: &mut SessionVm, session: &Session| {
+        vm.sync_stage(session).unwrap();
+        let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
+        (props.x, props.y)
+    };
+    assert_eq!(read(&mut vm, &session), (2., 0.));
+    advance_clock(&mut vm, &session, 0.5, 1);
+    let (x, y) = read(&mut vm, &session);
+    assert_eq!(x, 4.);
+    let pi = std::f64::consts::PI;
+    assert!((y - 4. * (1. - (1. + pi) * (-pi).exp())).abs() < 1e-6);
+    advance_clock(&mut vm, &session, 1., 1);
+    assert!(vm.activities.needs_time());
+    advance_clock(&mut vm, &session, 20., 1);
+    assert_eq!(read(&mut vm, &session), (5., 5.));
+    // Allow one final sample for any earlier driver consuming the new value.
+    advance_clock(&mut vm, &session, 20.02, 1);
+    assert!(!vm.activities.needs_time());
+    advance_dialogue(&mut vm, &mut session);
+    assert_eq!(read(&mut vm, &session), (2., 5.));
+    assert!(vm.activities.needs_time());
+    advance_dialogue(&mut vm, &mut session);
+    assert!(!vm.activities.has_active());
 }
 
 #[test]

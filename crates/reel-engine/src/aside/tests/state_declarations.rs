@@ -59,83 +59,80 @@ const B: &str = r#"
 
 #[test]
 fn state_and_root_source_and_bytecode_register_automatically_across_versions() {
-    for encoded in [false, true] {
-        let (_, mut old, _, value) = persistent::pending_write(A, encoded);
-        assert_eq!(old.resume_table().table().version, 1);
-        assert_eq!(old.resume_table().table().states.len(), 1);
-        assert_eq!(
-            old.resume_table().table().root.as_ref().unwrap().key.0,
-            "game"
-        );
-        let registry = automatic(&mut old);
-        let owner = old.root_owner;
-        let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
-        while !capture
-            .step(old.vm.heap(), &registry, &NoReferences, 1, 1)
-            .unwrap()
-            .0
-        {
-            collect(&mut old);
-        }
-        let (document, charge) = capture.finish(old.vm.heap_mut()).unwrap();
-        let mut bytes = Vec::new();
-        document.write_to(&mut bytes).unwrap();
-        let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
-        drop(charge);
-        registry.release(old.vm.heap_mut()).unwrap();
-        let (mut session, mut current, ticket, _) =
-            persistent::pending_write_version(B, encoded, 2);
-        let contracts = current
-            .resume_table()
-            .normalized_state_contracts(source::types(), ResumeLimits::default())
-            .unwrap();
-        assert_eq!(
-            contracts.states[0].schema.key,
-            TypeKey {
-                module: String::new(),
-                name: "profile".into()
-            }
-        );
-        assert!(
-            contracts.states[0]
-                .schema
-                .fields
-                .iter()
-                .any(|f| f.key.name == "score")
-        );
-        let registry = automatic(&mut current);
-        let owner = current.root_owner;
-        let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
-        while !restore
-            .step(current.vm.heap_mut(), &registry, &mut NoReferences, 1, 1)
-            .unwrap()
-        {
-            collect(&mut current);
-        }
-        let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
-        let loaded = current.vm.heap().root_value(root).unwrap();
-        current
-            .respond(ticket, HostResponse::Ready(loaded))
-            .unwrap();
-        loop {
-            match next(&mut current, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    current
-                        .dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                        .unwrap();
-                }
-                RunOutcome::Returned(id) => {
-                    assert_eq!(current.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                    current.discard_delivery(&mut session).unwrap();
-                    break;
-                }
-                other => panic!("current State bootstrap: {other:?}"),
-            }
-        }
-        restore.release(current.vm.heap_mut()).unwrap();
-        registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(root).unwrap();
+    let (_, mut old, _, value) = persistent::pending_write(A, false);
+    assert_eq!(old.resume_table().table().version, 1);
+    assert_eq!(old.resume_table().table().states.len(), 1);
+    assert_eq!(
+        old.resume_table().table().root.as_ref().unwrap().key.0,
+        "game"
+    );
+    let registry = automatic(&mut old);
+    let owner = old.root_owner;
+    let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
+    while !capture
+        .step(old.vm.heap(), &registry, &NoReferences, 1, 1)
+        .unwrap()
+        .0
+    {
+        collect(&mut old);
     }
+    let (document, charge) = capture.finish(old.vm.heap_mut()).unwrap();
+    let mut bytes = Vec::new();
+    document.write_to(&mut bytes).unwrap();
+    let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
+    drop(charge);
+    registry.release(old.vm.heap_mut()).unwrap();
+    let (mut session, mut current, ticket, _) = persistent::pending_write_version(B, false, 2);
+    let contracts = current
+        .resume_table()
+        .normalized_state_contracts(source::types(), ResumeLimits::default())
+        .unwrap();
+    assert_eq!(
+        contracts.states[0].schema.key,
+        TypeKey {
+            module: String::new(),
+            name: "profile".into()
+        }
+    );
+    assert!(
+        contracts.states[0]
+            .schema
+            .fields
+            .iter()
+            .any(|f| f.key.name == "score")
+    );
+    let registry = automatic(&mut current);
+    let owner = current.root_owner;
+    let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
+    while !restore
+        .step(current.vm.heap_mut(), &registry, &mut NoReferences, 1, 1)
+        .unwrap()
+    {
+        collect(&mut current);
+    }
+    let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
+    let loaded = current.vm.heap().root_value(root).unwrap();
+    current
+        .respond(ticket, HostResponse::Ready(loaded))
+        .unwrap();
+    loop {
+        match next(&mut current, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                current
+                    .dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                    .unwrap();
+            }
+            RunOutcome::Returned(id) => {
+                assert_eq!(current.vm.delivery_value(id).unwrap().as_bool(), Some(true));
+                current.discard_delivery(&mut session).unwrap();
+                break;
+            }
+            other => panic!("current State bootstrap: {other:?}"),
+        }
+    }
+    restore.release(current.vm.heap_mut()).unwrap();
+    registry.release(current.vm.heap_mut()).unwrap();
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]

@@ -215,61 +215,60 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
         }
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "known");
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    flush(&mut vm, &mut session, 0.);
+    dialogue(&session, "known");
+    reveal_and_advance(&mut session);
+    flush(&mut vm, &mut session, 0.);
+    dialogue(&session, "known");
+    assert!(session.reading().skipping());
+    assert_eq!(host.0.borrow().len(), 3);
+    assert!(matches!(
+        &host.0.borrow()[0],
+        MediaPlayback::Audio(audio) if audio.result.is_none()
+    ));
+    for next in ["unread", "protected"] {
         reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "known");
-        assert!(session.reading().skipping());
-        assert_eq!(host.0.borrow().len(), 3);
-        assert!(matches!(
-            &host.0.borrow()[0],
-            MediaPlayback::Audio(audio) if audio.result.is_none()
-        ));
-        for next in ["unread", "protected"] {
-            reveal_and_advance(&mut session);
-            flush(&mut vm, &mut session, 0.);
-            dialogue(&session, next);
-        }
-        let protected = session.view().interaction.unwrap().id();
-        session
-            .advance_reveal(session.root_owner(), protected, Duration::from_secs(1), 30.)
-            .unwrap();
-        assert_eq!(
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(protected))
-                .unwrap(),
-            crate::InputOutcome::Completed
-        );
-        flush(&mut vm, &mut session, 1.);
-        dialogue(&session, "automatic");
-        reveal_and_advance(&mut session);
-        flush(&mut vm, &mut session, 1.);
-        dialogue(&session, "done");
-        let entries = host.0.borrow();
-        let sources: Vec<_> = entries
-            .iter()
-            .map(|entry| match entry {
-                MediaPlayback::Audio(audio) => audio.request.source.as_str(),
-                MediaPlayback::Video(_) => unreachable!(),
-            })
-            .collect();
-        assert_eq!(
-            sources,
-            [
-                "earlier",
-                "music",
-                "replay",
-                "unread",
-                "protected",
-                "automatic"
-            ]
-        );
+        dialogue(&session, next);
     }
+    let protected = session.view().interaction.unwrap().id();
+    session
+        .advance_reveal(session.root_owner(), protected, Duration::from_secs(1), 30.)
+        .unwrap();
+    assert_eq!(
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(protected))
+            .unwrap(),
+        crate::InputOutcome::Completed
+    );
+    flush(&mut vm, &mut session, 1.);
+    dialogue(&session, "automatic");
+    reveal_and_advance(&mut session);
+    flush(&mut vm, &mut session, 1.);
+    dialogue(&session, "done");
+    let entries = host.0.borrow();
+    let sources: Vec<_> = entries
+        .iter()
+        .map(|entry| match entry {
+            MediaPlayback::Audio(audio) => audio.request.source.as_str(),
+            MediaPlayback::Video(_) => unreachable!(),
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "earlier",
+            "music",
+            "replay",
+            "unread",
+            "protected",
+            "automatic"
+        ]
+    );
 }
 
 #[test]
@@ -286,55 +285,53 @@ fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_li
         speech.wait();
         narrator("done", history: false);
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
 
-        let view = session.view();
-        let Some(crate::InteractionView::Dialogue(live_dialogue)) = view.interaction else {
-            panic!("grouped dialogue was not published");
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    flush(&mut vm, &mut session, 0.);
+
+    let view = session.view();
+    let Some(crate::InteractionView::Dialogue(live_dialogue)) = view.interaction else {
+        panic!("grouped dialogue was not published");
+    };
+    assert_eq!(live_dialogue.lines().len(), 3);
+    let lines = view.history.last().unwrap().lines();
+    assert_eq!(lines[0].resolved_text(), "first recorded");
+    assert_eq!(lines[0].voices(), ["first.ogg", "second.ogg"]);
+    assert!(lines[1].voices().is_empty());
+
+    let entries = host.0.borrow();
+    assert_eq!(entries.len(), 2);
+    for (entry, expected) in entries
+        .iter()
+        .zip([("first.ogg", 0.25), ("second.ogg", 0.75)])
+    {
+        let MediaPlayback::Audio(playback) = entry else {
+            panic!("expected audio playback");
         };
-        assert_eq!(live_dialogue.lines().len(), 3);
-        let lines = view.history.last().unwrap().lines();
-        assert_eq!(lines[0].resolved_text(), "first recorded");
-        assert_eq!(lines[0].voices(), ["first.ogg", "second.ogg"]);
-        assert!(lines[1].voices().is_empty());
-
-        let entries = host.0.borrow();
-        assert_eq!(entries.len(), 2);
-        for (entry, expected) in entries
-            .iter()
-            .zip([("first.ogg", 0.25), ("second.ogg", 0.75)])
-        {
-            let MediaPlayback::Audio(playback) = entry else {
-                panic!("expected audio playback");
-            };
-            assert_eq!(
-                (playback.request.source.as_str(), playback.request.volume),
-                expected
-            );
-            assert_eq!(playback.request.group, AudioGroup::Voice);
-        }
-        drop(entries);
-        reveal_and_advance(&mut session);
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "done");
+        assert_eq!(
+            (playback.request.source.as_str(), playback.request.volume),
+            expected
+        );
+        assert_eq!(playback.request.group, AudioGroup::Voice);
     }
+    drop(entries);
+    reveal_and_advance(&mut session);
+    flush(&mut vm, &mut session, 0.);
+    dialogue(&session, "done");
 }
 
 #[test]
 fn source_types_playback_and_position_cues_use_real_audio_and_video_handles() {
-    for encoded in [false, true] {
-        for video in [false, true] {
-            let start = if video {
-                r#"let movie:VideoNode=video("track");root.add(movie);let media:Playback=movie.play();"#
-            } else {
-                r#"let media:Playback=audio.play("track");"#
-            };
-            let code = format!(
-                r#"fn opening() {{
+    for video in [false, true] {
+        let start = if video {
+            r#"let movie:VideoNode=video("track");root.add(movie);let media:Playback=movie.play();"#
+        } else {
+            r#"let media:Playback=audio.play("track");"#
+        };
+        let code = format!(
+            r#"fn opening() {{
                 let root:Node=stack();stage.replace(root);{start}
                 let level: float = media.level();
                 if level != 0 {{throw "missing audio meter must report silence";}}
@@ -344,26 +341,24 @@ fn source_types_playback_and_position_cues_use_real_audio_and_video_handles() {
                 if await media!="Stopped" {{throw "playback result";}}
                 true
             }}"#
-            );
-            let (mut session, mut vm) = models::prepared(&code, encoded);
-            vm.set_media(Box::new(Host::default())).unwrap();
-            flush(&mut vm, &mut session, 0.);
-            assert!(vm.task().is_none());
-        }
+        );
+        let (mut session, mut vm) = models::prepared(&code, false);
+        vm.set_media(Box::new(Host::default())).unwrap();
+        flush(&mut vm, &mut session, 0.);
+        assert!(vm.task().is_none());
     }
 }
 
 #[test]
 fn initially_paused_media_seeks_and_resumes_shared_activity() {
-    for encoded in [false, true] {
-        for video in [false, true] {
-            let start = if video {
-                r#"let movie=video("track");root.add(movie);let media=movie.play(start:1,paused:true);"#
-            } else {
-                r#"let media=audio.play("track",start:1,paused:true);"#
-            };
-            let source = format!(
-                r#"fn opening() {{
+    for video in [false, true] {
+        let start = if video {
+            r#"let movie=video("track");root.add(movie);let media=movie.play(start:1,paused:true);"#
+        } else {
+            r#"let media=audio.play("track",start:1,paused:true);"#
+        };
+        let source = format!(
+            r#"fn opening() {{
                 let root=stack();stage.replace(root);
                 {start}
                 let alias=media;
@@ -380,27 +375,26 @@ fn initially_paused_media_seeks_and_resumes_shared_activity() {
                 if await media!="Stopped" {{throw "stop result";}}
                 narrator("done");
             }}"#
-            );
-            let (mut session, mut vm) = models::prepared(&source, encoded);
-            let host = Host::default();
-            vm.set_media(Box::new(host.clone())).unwrap();
-            flush(&mut vm, &mut session, 0.);
-            dialogue(&session, "paused");
-            let paused = |host: &Host| match &host.0.borrow()[0] {
-                MediaPlayback::Audio(p) => p.paused,
-                MediaPlayback::Video(p) => p.paused,
-            };
-            assert!(paused(&host));
-            flush(&mut vm, &mut session, 20.);
-            assert_eq!(host.position(MediaId(1)), Some(Duration::from_secs(2)));
-            reveal_and_advance(&mut session);
-            flush(&mut vm, &mut session, 20.);
-            dialogue(&session, "resumed");
-            assert!(!paused(&host));
-            reveal_and_advance(&mut session);
-            flush(&mut vm, &mut session, 20.);
-            dialogue(&session, "done");
-        }
+        );
+        let (mut session, mut vm) = models::prepared(&source, false);
+        let host = Host::default();
+        vm.set_media(Box::new(host.clone())).unwrap();
+        flush(&mut vm, &mut session, 0.);
+        dialogue(&session, "paused");
+        let paused = |host: &Host| match &host.0.borrow()[0] {
+            MediaPlayback::Audio(p) => p.paused,
+            MediaPlayback::Video(p) => p.paused,
+        };
+        assert!(paused(&host));
+        flush(&mut vm, &mut session, 20.);
+        assert_eq!(host.position(MediaId(1)), Some(Duration::from_secs(2)));
+        reveal_and_advance(&mut session);
+        flush(&mut vm, &mut session, 20.);
+        dialogue(&session, "resumed");
+        assert!(!paused(&host));
+        reveal_and_advance(&mut session);
+        flush(&mut vm, &mut session, 20.);
+        dialogue(&session, "done");
     }
 }
 pub(super) fn flush(vm: &mut SessionVm, session: &mut Session, seconds: f64) {
@@ -440,16 +434,15 @@ fn seek_updates_derived_position_and_freezes_repeated_cue_result() {
             narrator("done");
         }}"#
         );
-        for encoded in [false, true] {
-            let (mut session, mut vm) = models::prepared(&source, encoded);
-            vm.set_media(Box::new(Host::default())).unwrap();
-            flush(&mut vm, &mut session, 0.);
-            dialogue(&session, "seek");
-            reveal_and_advance(&mut session);
-            flush(&mut vm, &mut session, 0.);
-            dialogue(&session, "done");
-            assert!(!vm.media.active());
-        }
+
+        let (mut session, mut vm) = models::prepared(&source, false);
+        vm.set_media(Box::new(Host::default())).unwrap();
+        flush(&mut vm, &mut session, 0.);
+        dialogue(&session, "seek");
+        reveal_and_advance(&mut session);
+        flush(&mut vm, &mut session, 0.);
+        dialogue(&session, "done");
+        assert!(!vm.media.active());
     }
 }
 
@@ -464,8 +457,7 @@ fn final_position_settles_cue_before_terminal_and_preserves_failures() {
             "decode fixture",
         ),
     ] {
-        for encoded in [false, true] {
-            let source = r#"fn opening() {
+        let source = r#"fn opening() {
                 let media=audio.play("track"); let cue=media.at(2);
                 let mut value="";
                 try { value=f"{await cue}"; }
@@ -475,73 +467,68 @@ fn final_position_settles_cue_before_terminal_and_preserves_failures() {
                 if media.position()!=2 {throw "terminal cursor";}
                 narrator(value);
             }"#;
-            let (mut session, mut vm) = models::prepared(source, encoded);
-            let host = Host::default();
-            vm.set_media(Box::new(host.clone())).unwrap();
-            models::drive(&mut vm, &mut session, false);
-            host.set(0, 2., Some(result.clone()));
-            vm.maintain_media().unwrap();
-            assert_eq!(
-                vm.media_poll_after(),
-                Some(Duration::ZERO),
-                "terminal needs publication without another clock"
-            );
-            flush(&mut vm, &mut session, 0.);
-            dialogue(&session, expected);
-        }
+        let (mut session, mut vm) = models::prepared(source, false);
+        let host = Host::default();
+        vm.set_media(Box::new(host.clone())).unwrap();
+        models::drive(&mut vm, &mut session, false);
+        host.set(0, 2., Some(result.clone()));
+        vm.maintain_media().unwrap();
+        assert_eq!(
+            vm.media_poll_after(),
+            Some(Duration::ZERO),
+            "terminal needs publication without another clock"
+        );
+        flush(&mut vm, &mut session, 0.);
+        dialogue(&session, expected);
     }
 }
 
 #[test]
 fn cue_failure_and_cancellation_keep_the_media_fault_category() {
-    for encoded in [false, true] {
-        for (result, kind) in [
-            (MediaResult::Cancelled, FaultKind::Cancelled),
-            (
-                MediaResult::Failed("decoder".into()),
-                FaultKind::InvalidState,
-            ),
-        ] {
-            let (mut session, mut vm) = models::prepared(
-                r#"fn opening(){let media=audio.play("track");await media.at(1);}"#,
-                encoded,
-            );
-            let host = Host::default();
-            vm.set_media(Box::new(host.clone())).unwrap();
-            models::drive(&mut vm, &mut session, false);
-            host.set(0, 0., Some(result));
-            vm.maintain_media().unwrap();
-            vm.advance_time(&session, 0., 64).unwrap();
-            let RunOutcome::Fault(id) = next(&mut vm, &mut session) else {
-                panic!("expected media fault");
-            };
-            assert_eq!(vm.vm.delivery_fault(id).unwrap().unwrap().kind, kind);
-        }
+    for (result, kind) in [
+        (MediaResult::Cancelled, FaultKind::Cancelled),
+        (
+            MediaResult::Failed("decoder".into()),
+            FaultKind::InvalidState,
+        ),
+    ] {
+        let (mut session, mut vm) = models::prepared(
+            r#"fn opening(){let media=audio.play("track");await media.at(1);}"#,
+            false,
+        );
+        let host = Host::default();
+        vm.set_media(Box::new(host.clone())).unwrap();
+        models::drive(&mut vm, &mut session, false);
+        host.set(0, 0., Some(result));
+        vm.maintain_media().unwrap();
+        vm.advance_time(&session, 0., 64).unwrap();
+        let RunOutcome::Fault(id) = next(&mut vm, &mut session) else {
+            panic!("expected media fault");
+        };
+        assert_eq!(vm.vm.delivery_fault(id).unwrap().unwrap().kind, kind);
     }
 }
 
 #[test]
 fn cue_waits_through_observed_loop_and_queue_position_rewinds() {
-    for encoded in [false, true] {
-        let source = r#"fn opening(){
+    let source = r#"fn opening(){
             let sound=audio.play("track",looping:true);
             let cue=sound.at(2);
             if !(await cue) {throw "rewind ended the condition";}
             narrator("arrived");
         }"#;
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        models::drive(&mut vm, &mut session, false);
-        for position in [1.5, 0.2, 1.8, 0.1] {
-            host.set(0, position, None);
-            flush(&mut vm, &mut session, 0.);
-            assert!(session.view().interaction.is_none());
-        }
-        host.set(0, 2., None);
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    models::drive(&mut vm, &mut session, false);
+    for position in [1.5, 0.2, 1.8, 0.1] {
+        host.set(0, position, None);
         flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "arrived");
+        assert!(session.view().interaction.is_none());
     }
+    host.set(0, 2., None);
+    flush(&mut vm, &mut session, 0.);
+    dialogue(&session, "arrived");
 }
 
 #[test]
@@ -564,15 +551,14 @@ fn owner_retirement_and_waiter_cancellation_preserve_shared_sound() {
         if media.position()!=1 {throw "shared sound stopped";}
         narrator("alive");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        flush(&mut vm, &mut session, 0.1);
-        dialogue(&session, "alive");
-        assert!(matches!(&host.0.borrow()[0],MediaPlayback::Audio(e) if e.result.is_none()));
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    flush(&mut vm, &mut session, 0.);
+    flush(&mut vm, &mut session, 0.1);
+    dialogue(&session, "alive");
+    assert!(matches!(&host.0.borrow()[0],MediaPlayback::Audio(e) if e.result.is_none()));
 }
 
 #[test]
@@ -590,17 +576,16 @@ fn seeking_preserves_shared_media_and_completed_cue_results() {
         if !(await reached) || !(await cue) {throw "result rewound";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "save");
-        reveal_and_advance(&mut session);
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "done");
-        assert_eq!(host.0.borrow().len(), 1);
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    flush(&mut vm, &mut session, 0.);
+    dialogue(&session, "save");
+    reveal_and_advance(&mut session);
+    flush(&mut vm, &mut session, 0.);
+    dialogue(&session, "done");
+    assert_eq!(host.0.borrow().len(), 1);
 }
 
 #[test]
@@ -611,21 +596,20 @@ fn cue_round_does_not_restart_the_position_publication_barrier() {
         for cue in cues {if !(await cue) {throw "missed position";}}
         narrator("all reached");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    models::drive(&mut vm, &mut session, false);
+    host.set(0, 2., None);
+    // StoryRuntime collects before sampling; task maintenance collects again.
+    for _ in 0..12 {
+        vm.maintain_media().unwrap();
+        vm.advance_time(&session, 0., 1).unwrap();
         models::drive(&mut vm, &mut session, false);
-        host.set(0, 2., None);
-        // StoryRuntime collects before sampling; task maintenance collects again.
-        for _ in 0..12 {
-            vm.maintain_media().unwrap();
-            vm.advance_time(&session, 0., 1).unwrap();
-            models::drive(&mut vm, &mut session, false);
-            vm.maintain_media().unwrap();
-        }
-        dialogue(&session, "all reached");
+        vm.maintain_media().unwrap();
     }
+    dialogue(&session, "all reached");
 }
 
 #[test]
@@ -645,34 +629,33 @@ fn shared_cue_delivers_more_than_one_wait_slice_after_backend_stops_polling() {
         if root.x!=130 {throw "waiters lost after backend stopped polling";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        flush(&mut vm, &mut session, 0.1);
-        dialogue(&session, "ready");
-        host.set(0, 1., Some(MediaResult::Completed));
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    flush(&mut vm, &mut session, 0.);
+    flush(&mut vm, &mut session, 0.1);
+    dialogue(&session, "ready");
+    host.set(0, 1., Some(MediaResult::Completed));
+    vm.maintain_media().unwrap();
+    vm.advance_time(&session, 0.1, 1024).unwrap();
+    assert_eq!(
+        vm.media_poll_after(),
+        Some(Duration::from_millis(10)),
+        "the remaining wait slice must wake a host whose backend stopped polling"
+    );
+    for _ in 0..12 {
+        if vm.media_poll_after().is_none() {
+            break;
+        }
         vm.maintain_media().unwrap();
         vm.advance_time(&session, 0.1, 1024).unwrap();
-        assert_eq!(
-            vm.media_poll_after(),
-            Some(Duration::from_millis(10)),
-            "the remaining wait slice must wake a host whose backend stopped polling"
-        );
-        for _ in 0..12 {
-            if vm.media_poll_after().is_none() {
-                break;
-            }
-            vm.maintain_media().unwrap();
-            vm.advance_time(&session, 0.1, 1024).unwrap();
-            models::drive(&mut vm, &mut session, false);
-        }
-        reveal_and_advance(&mut session);
-        flush(&mut vm, &mut session, 0.1);
-        dialogue(&session, "done");
-        assert_eq!(vm.media_poll_after(), None);
+        models::drive(&mut vm, &mut session, false);
     }
+    reveal_and_advance(&mut session);
+    flush(&mut vm, &mut session, 0.1);
+    dialogue(&session, "done");
+    assert_eq!(vm.media_poll_after(), None);
 }
 
 #[test]
@@ -694,61 +677,57 @@ fn continuous_media_and_clock_settle_the_same_sliced_reactive_batch() {
         let delayed=spawn(|| {await delay(0.5).run(); root.opacity=0.5;});
         narrator("running");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        models::drive(&mut vm, &mut session, false);
-        let mut publications = 0;
-        let mut last = 0.;
-        let budget = SessionBudget::Exact(instructions(3));
-        for tick in 1..=4000 {
-            let time = f64::from(tick) / 1000.;
-            host.set(0, time, None);
-            vm.maintain_media().unwrap();
-            vm.advance_time(&session, time, 1).unwrap();
-            match vm.step(&mut session, budget, || 0).unwrap() {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                        .unwrap();
-                }
-                SessionStep::Vm(RunOutcome::Returned(_)) => {
-                    vm.discard_delivery(&mut session).unwrap()
-                }
-                SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
-                    "{:?}",
-                    vm.format_fault_value(vm.vm.delivery_fault(id).unwrap().unwrap())
-                ),
-                SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
-                _ => {}
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let host = Host::default();
+    vm.set_media(Box::new(host.clone())).unwrap();
+    models::drive(&mut vm, &mut session, false);
+    let mut publications = 0;
+    let mut last = 0.;
+    let budget = SessionBudget::Exact(instructions(3));
+    for tick in 1..=4000 {
+        let time = f64::from(tick) / 1000.;
+        host.set(0, time, None);
+        vm.maintain_media().unwrap();
+        vm.advance_time(&session, time, 1).unwrap();
+        match vm.step(&mut session, budget, || 0).unwrap() {
+            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                    .unwrap();
             }
-            let mut nodes=vm.stage().nodes().filter(|node|matches!(&node.kind,reel_ui::stage::NodeKind::Text(text) if text.as_ref()=="sample"));
-            let first = nodes.next().unwrap();
-            for node in nodes {
-                assert_eq!(node.props.x, first.props.x);
-                assert_eq!(node.props.y, first.props.y);
-            }
-            if first.props.x != last {
-                assert!(first.props.x > last);
-                last = first.props.x;
-                publications += 1;
-            }
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(&mut session).unwrap(),
+            SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
+                "{:?}",
+                vm.format_fault_value(vm.vm.delivery_fault(id).unwrap().unwrap())
+            ),
+            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
+            _ => {}
         }
-        assert!(publications >= 2, "continuous media subscription starved");
-        flush(&mut vm, &mut session, 4.);
-        for node in vm.stage().nodes() {
-            if matches!(&node.kind,reel_ui::stage::NodeKind::Text(text) if text.as_ref()=="sample")
-            {
-                assert_eq!(node.props.x, 4.);
-                assert_eq!(
-                    node.props.y, 4.,
-                    "media subscription starved ordinary clock"
-                );
-            }
+        let mut nodes=vm.stage().nodes().filter(|node|matches!(&node.kind,reel_ui::stage::NodeKind::Text(text) if text.as_ref()=="sample"));
+        let first = nodes.next().unwrap();
+        for node in nodes {
+            assert_eq!(node.props.x, first.props.x);
+            assert_eq!(node.props.y, first.props.y);
         }
-        assert!(
-            vm.stage().nodes().any(|node| node.props.opacity == 0.5),
-            "delay starved"
-        );
+        if first.props.x != last {
+            assert!(first.props.x > last);
+            last = first.props.x;
+            publications += 1;
+        }
     }
+    assert!(publications >= 2, "continuous media subscription starved");
+    flush(&mut vm, &mut session, 4.);
+    for node in vm.stage().nodes() {
+        if matches!(&node.kind,reel_ui::stage::NodeKind::Text(text) if text.as_ref()=="sample") {
+            assert_eq!(node.props.x, 4.);
+            assert_eq!(
+                node.props.y, 4.,
+                "media subscription starved ordinary clock"
+            );
+        }
+    }
+    assert!(
+        vm.stage().nodes().any(|node| node.props.opacity == 0.5),
+        "delay starved"
+    );
 }

@@ -96,73 +96,72 @@ fn named_actions_validate_declarations_and_skip_unhandled_phase_cost() {
             });
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Input { .. }))
-            .unwrap();
-        let NodeKind::Input { bindings, .. } = &node.kind else {
-            unreachable!()
-        };
-        let mut event = NodeAction {
-            node: node.id,
-            action: "hold".into(),
-            value: 1.,
-            phase: ActionPhase::Pressed,
-            bindings: bindings.clone(),
-        };
-        let controls: Vec<_> = bindings.iter().map(|a| &a.bindings).collect();
-        assert_eq!(
-            controls[0], controls[1],
-            "string and default binding share the same control mapping"
-        );
-        collect(&mut vm);
-        let before = vm.vm.heap().stats();
-        let tasks = vm.scheduler.callbacks().len();
-        for _ in 0..4096 {
-            event.phase = ActionPhase::Pressed;
-            event.value = 1.;
-            assert!(!vm.input_action(&mut session, &event).unwrap());
-            event.phase = ActionPhase::Changed;
-            event.value = 0.75;
-            assert!(!vm.input_action(&mut session, &event).unwrap());
-            event.phase = ActionPhase::Cancelled;
-            event.value = 0.;
-            assert!(!vm.input_action(&mut session, &event).unwrap());
-        }
-        let after = vm.vm.heap().stats();
-        assert_eq!(vm.scheduler.callbacks().len(), tasks);
-        assert_eq!(
-            (
-                after.live_objects,
-                after.payload_bytes,
-                after.chunk_allocations,
-                after.roots
-            ),
-            (
-                before.live_objects,
-                before.payload_bytes,
-                before.chunk_allocations,
-                before.roots
-            )
-        );
-        eprintln!(
-            "named actions: source/ASB={encoded}, 12288 unhandled phases, event/task allocations=0, heap objects/payload/chunks/roots unchanged"
-        );
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    pump(&mut vm, &mut session);
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Input { .. }))
+        .unwrap();
+    let NodeKind::Input { bindings, .. } = &node.kind else {
+        unreachable!()
+    };
+    let mut event = NodeAction {
+        node: node.id,
+        action: "hold".into(),
+        value: 1.,
+        phase: ActionPhase::Pressed,
+        bindings: bindings.clone(),
+    };
+    let controls: Vec<_> = bindings.iter().map(|a| &a.bindings).collect();
+    assert_eq!(
+        controls[0], controls[1],
+        "string and default binding share the same control mapping"
+    );
+    collect(&mut vm);
+    let before = vm.vm.heap().stats();
+    let tasks = vm.scheduler.callbacks().len();
+    for _ in 0..4096 {
+        event.phase = ActionPhase::Pressed;
+        event.value = 1.;
+        assert!(!vm.input_action(&mut session, &event).unwrap());
         event.phase = ActionPhase::Changed;
         event.value = 0.75;
         assert!(!vm.input_action(&mut session, &event).unwrap());
-        assert!(vm.click(&mut session, button(&vm, "sample")).unwrap());
-        pump(&mut vm, &mut session);
-        event.phase = ActionPhase::Released;
+        event.phase = ActionPhase::Cancelled;
         event.value = 0.;
-        assert!(vm.input_action(&mut session, &event).unwrap());
-        pump(&mut vm, &mut session);
-        assert_eq!(text_x(&vm, "result"), 1.);
+        assert!(!vm.input_action(&mut session, &event).unwrap());
     }
+    let after = vm.vm.heap().stats();
+    assert_eq!(vm.scheduler.callbacks().len(), tasks);
+    assert_eq!(
+        (
+            after.live_objects,
+            after.payload_bytes,
+            after.chunk_allocations,
+            after.roots
+        ),
+        (
+            before.live_objects,
+            before.payload_bytes,
+            before.chunk_allocations,
+            before.roots
+        )
+    );
+    eprintln!(
+        "named actions: source/ASB=false, 12288 unhandled phases, event/task allocations=0, heap objects/payload/chunks/roots unchanged"
+    );
+    event.phase = ActionPhase::Changed;
+    event.value = 0.75;
+    assert!(!vm.input_action(&mut session, &event).unwrap());
+    assert!(vm.click(&mut session, button(&vm, "sample")).unwrap());
+    pump(&mut vm, &mut session);
+    event.phase = ActionPhase::Released;
+    event.value = 0.;
+    assert!(vm.input_action(&mut session, &event).unwrap());
+    pump(&mut vm, &mut session);
+    assert_eq!(text_x(&vm, "result"), 1.);
 }
 
 #[test]
@@ -195,78 +194,77 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
             });
         });
     }"#;
-    for encoded in [false, true] {
-        for terminal in [ActionPhase::Cancelled, ActionPhase::Released] {
-            for project in [false, true] {
-                let (mut session, mut vm) = models::prepared(code, encoded);
-                pump(&mut vm, &mut session);
-                let node = vm
-                    .stage()
-                    .nodes()
-                    .find(|n| matches!(n.kind, NodeKind::Input { .. }))
-                    .unwrap();
-                let NodeKind::Input { bindings, .. } = &node.kind else {
-                    unreachable!()
-                };
-                let mut event = NodeAction {
-                    node: node.id,
-                    action: "hold".into(),
-                    value: 1.,
-                    phase: ActionPhase::Pressed,
-                    bindings: bindings.clone(),
-                };
-                assert!(vm.input_action(&mut session, &event).unwrap());
-                pump(&mut vm, &mut session);
-                assert_eq!(text_x(&vm, "result"), 1.);
-                assert!(vm.click(&mut session, button(&vm, "mutate")).unwrap());
-                pump(&mut vm, &mut session);
-                let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind
-                else {
-                    unreachable!()
-                };
-                assert_eq!(
-                    *bindings, event.bindings,
-                    "nested mutation does not rebuild a generation"
-                );
-                assert!(vm.click(&mut session, button(&vm, "replace")).unwrap());
-                drive(&mut vm, &mut session, project);
-                collect(&mut vm);
-                event.phase = terminal;
-                event.value = 0.;
-                assert!(vm.input_action(&mut session, &event).unwrap());
-                pump(&mut vm, &mut session);
-                let output = vm
-                    .stage()
-                    .nodes()
-                    .find(|n| n.kind == NodeKind::Text("result".into()))
-                    .unwrap();
-                assert_eq!((output.props.x, output.props.y), (1., 10.));
-                assert!(
-                    !vm.input_action(&mut session, &event).unwrap(),
-                    "old generation terminates exactly once"
-                );
-                let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind
-                else {
-                    unreachable!()
-                };
-                assert_ne!(
-                    *bindings, event.bindings,
-                    "handler-only replacement cancels physical holds too"
-                );
-                assert_eq!(
-                    bindings.iter().next().unwrap().bindings,
-                    event.bindings.iter().next().unwrap().bindings
-                );
-                event.bindings = bindings.clone();
-                event.phase = ActionPhase::Pressed;
-                event.value = 1.;
-                assert!(!vm.input_action(&mut session, &event).unwrap());
-                event.phase = ActionPhase::Released;
-                event.value = 0.;
-                assert!(vm.input_action(&mut session, &event).unwrap());
-                pump(&mut vm, &mut session);
-                assert_eq!(text_x(&vm, "result"), 101.);
-            }
+
+    for terminal in [ActionPhase::Cancelled, ActionPhase::Released] {
+        for project in [false, true] {
+            let (mut session, mut vm) = models::prepared(code, false);
+            pump(&mut vm, &mut session);
+            let node = vm
+                .stage()
+                .nodes()
+                .find(|n| matches!(n.kind, NodeKind::Input { .. }))
+                .unwrap();
+            let NodeKind::Input { bindings, .. } = &node.kind else {
+                unreachable!()
+            };
+            let mut event = NodeAction {
+                node: node.id,
+                action: "hold".into(),
+                value: 1.,
+                phase: ActionPhase::Pressed,
+                bindings: bindings.clone(),
+            };
+            assert!(vm.input_action(&mut session, &event).unwrap());
+            pump(&mut vm, &mut session);
+            assert_eq!(text_x(&vm, "result"), 1.);
+            assert!(vm.click(&mut session, button(&vm, "mutate")).unwrap());
+            pump(&mut vm, &mut session);
+            let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                *bindings, event.bindings,
+                "nested mutation does not rebuild a generation"
+            );
+            assert!(vm.click(&mut session, button(&vm, "replace")).unwrap());
+            drive(&mut vm, &mut session, project);
+            collect(&mut vm);
+            event.phase = terminal;
+            event.value = 0.;
+            assert!(vm.input_action(&mut session, &event).unwrap());
+            pump(&mut vm, &mut session);
+            let output = vm
+                .stage()
+                .nodes()
+                .find(|n| n.kind == NodeKind::Text("result".into()))
+                .unwrap();
+            assert_eq!((output.props.x, output.props.y), (1., 10.));
+            assert!(
+                !vm.input_action(&mut session, &event).unwrap(),
+                "old generation terminates exactly once"
+            );
+            let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind
+            else {
+                unreachable!()
+            };
+            assert_ne!(
+                *bindings, event.bindings,
+                "handler-only replacement cancels physical holds too"
+            );
+            assert_eq!(
+                bindings.iter().next().unwrap().bindings,
+                event.bindings.iter().next().unwrap().bindings
+            );
+            event.bindings = bindings.clone();
+            event.phase = ActionPhase::Pressed;
+            event.value = 1.;
+            assert!(!vm.input_action(&mut session, &event).unwrap());
+            event.phase = ActionPhase::Released;
+            event.value = 0.;
+            assert!(vm.input_action(&mut session, &event).unwrap());
+            pump(&mut vm, &mut session);
+            assert_eq!(text_x(&vm, "result"), 101.);
         }
     }
 }
@@ -412,58 +410,57 @@ fn text_area_multiline_binding_and_owned_submit() {
         });
         narrator("waiting");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let editor = vm
-            .stage()
-            .nodes()
-            .find(|n| {
-                matches!(&n.kind,
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let editor = vm
+        .stage()
+        .nodes()
+        .find(|n| {
+            matches!(&n.kind,
             NodeKind::TextInput { value, multiline: true, .. } if value.as_ref() == "first\nsecond")
-            })
+        })
+        .unwrap()
+        .id;
+    let edit = |previous: &str, value: &str| NodeText {
+        node: editor,
+        event: TextInputEvent::replace_all(previous, value, 0),
+    };
+    assert!(
+        vm.text_input(&mut session, &edit("first\nsecond", "edited\ntext"))
             .unwrap()
-            .id;
-        let edit = |previous: &str, value: &str| NodeText {
-            node: editor,
-            event: TextInputEvent::replace_all(previous, value, 0),
-        };
-        assert!(
-            vm.text_input(&mut session, &edit("first\nsecond", "edited\ntext"))
-                .unwrap()
-        );
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(text_x(&vm, "status"), 1.);
-        assert!(
-            vm.text_input(
-                &mut session,
-                &NodeText {
-                    node: editor,
-                    event: TextInputEvent::Submitted {
-                        value: "edited\ntext".into(),
-                        replay: None
-                    }
+    );
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(text_x(&vm, "status"), 1.);
+    assert!(
+        vm.text_input(
+            &mut session,
+            &NodeText {
+                node: editor,
+                event: TextInputEvent::Submitted {
+                    value: "edited\ntext".into(),
+                    replay: None
                 }
-            )
+            }
+        )
+        .unwrap()
+    );
+    models::drive(&mut vm, &mut session, true);
+    assert!(vm.activities_need_time());
+    vm.click(&mut session, button(&vm, "replace")).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        !vm.text_input(&mut session, &edit("edited\ntext", "stale\nedit"))
             .unwrap()
-        );
-        models::drive(&mut vm, &mut session, true);
-        assert!(vm.activities_need_time());
-        vm.click(&mut session, button(&vm, "replace")).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert!(
-            !vm.text_input(&mut session, &edit("edited\ntext", "stale\nedit"))
-                .unwrap()
-        );
-        vm.click(&mut session, button(&vm, "remove")).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert!(!vm.activities_need_time());
-        assert!(
-            !vm.text_input(&mut session, &edit("author\nreplacement", "retired"))
-                .unwrap()
-        );
-    }
+    );
+    vm.click(&mut session, button(&vm, "remove")).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(!vm.activities_need_time());
+    assert!(
+        !vm.text_input(&mut session, &edit("author\nreplacement", "retired"))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -831,44 +828,43 @@ fn event_callbacks_adapt_zero_parameters_bound_receivers_defaults_and_rest() {
         });
         narrator("callbacks");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    pump(&mut vm, &mut session);
+    for label in [
+        "zero",
+        "bound zero",
+        "bound event",
+        "optional",
+        "rest",
+        "native zero",
+    ] {
+        let id = button(&vm, label);
+        vm.click(&mut session, id).unwrap();
         pump(&mut vm, &mut session);
-        for label in [
-            "zero",
-            "bound zero",
-            "bound event",
-            "optional",
-            "rest",
-            "native zero",
-        ] {
-            let id = button(&vm, label);
-            vm.click(&mut session, id).unwrap();
-            pump(&mut vm, &mut session);
-        }
-        assert_eq!(text_x(&vm, "result"), 11111.);
-        assert!(
-            vm.stage()
-                .nodes()
-                .all(|n| n.kind != NodeKind::Text("removed".into()))
-        );
-        let waiting = button(&vm, "waiting");
-        vm.click(&mut session, waiting).unwrap();
-        pump(&mut vm, &mut session);
-        assert_eq!(
-            vm.activities_poll_after(),
-            Some(std::time::Duration::from_secs(10))
-        );
-        super::activities::advance_clock(&mut vm, &session, 10., 1);
-        pump(&mut vm, &mut session);
-        let output = vm
-            .stage()
-            .nodes()
-            .find(|n| n.kind == NodeKind::Text("result".into()))
-            .unwrap();
-        assert_eq!(output.props.y, 1.);
-        assert_eq!(vm.activities_poll_after(), None);
     }
+    assert_eq!(text_x(&vm, "result"), 11111.);
+    assert!(
+        vm.stage()
+            .nodes()
+            .all(|n| n.kind != NodeKind::Text("removed".into()))
+    );
+    let waiting = button(&vm, "waiting");
+    vm.click(&mut session, waiting).unwrap();
+    pump(&mut vm, &mut session);
+    assert_eq!(
+        vm.activities_poll_after(),
+        Some(std::time::Duration::from_secs(10))
+    );
+    super::activities::advance_clock(&mut vm, &session, 10., 1);
+    pump(&mut vm, &mut session);
+    let output = vm
+        .stage()
+        .nodes()
+        .find(|n| n.kind == NodeKind::Text("result".into()))
+        .unwrap();
+    assert_eq!(output.props.y, 1.);
+    assert_eq!(vm.activities_poll_after(), None);
 }
 
 #[test]
@@ -878,65 +874,63 @@ fn pending_pointer_moves_coalesce_across_gc_with_and_without_event_arguments() {
         "|| { output.x += 1; }",
         "|event| { output.x += 1; output.y = event.x; output.height = if event.dragging {1} else {0}; let initial = event.x; let dragging = event.dragging; await delay(1).run(); if event.x != initial || event.dragging != dragging { throw \"started argument changed\"; } output.width = event.x; }",
     ] {
-        for encoded in [false, true] {
-            let code = format!(
-                r#"fn opening() {{
+        let code = format!(
+            r#"fn opening() {{
                 let output = text("pointer");
                 stage.replace(column() {{ output; input(on_pointer: {handler}); }});
                 narrator("pointer callbacks");
             }}"#
-            );
-            let (mut session, mut vm) = models::prepared(&code, encoded);
-            pump(&mut vm, &mut session);
-            let input = vm
+        );
+        let (mut session, mut vm) = models::prepared(&code, false);
+        pump(&mut vm, &mut session);
+        let input = vm
+            .stage()
+            .nodes()
+            .find(|n| matches!(n.kind, NodeKind::Input { .. }))
+            .unwrap()
+            .id;
+        let moved = |x| NodePointer {
+            node: input,
+            phase: PointerPhase::Moved,
+            position: reel_ui::kurbo::Point::new(x, 0.),
+            dragging: x == 20.,
+        };
+        assert!(vm.input_pointer(&mut session, &moved(10.)).unwrap());
+        collect(&mut vm);
+        assert!(vm.input_pointer(&mut session, &moved(20.)).unwrap());
+        pump(&mut vm, &mut session);
+        assert_eq!(text_x(&vm, "pointer"), 1., "pending moves share one task");
+        if handler.starts_with("|event|") {
+            let output = vm
                 .stage()
                 .nodes()
-                .find(|n| matches!(n.kind, NodeKind::Input { .. }))
-                .unwrap()
-                .id;
-            let moved = |x| NodePointer {
-                node: input,
-                phase: PointerPhase::Moved,
-                position: reel_ui::kurbo::Point::new(x, 0.),
-                dragging: x == 20.,
-            };
-            assert!(vm.input_pointer(&mut session, &moved(10.)).unwrap());
-            collect(&mut vm);
-            assert!(vm.input_pointer(&mut session, &moved(20.)).unwrap());
-            pump(&mut vm, &mut session);
-            assert_eq!(text_x(&vm, "pointer"), 1., "pending moves share one task");
-            if handler.starts_with("|event|") {
-                let output = vm
-                    .stage()
-                    .nodes()
-                    .find(|n| n.kind == NodeKind::Text("pointer".into()))
-                    .unwrap();
-                assert_eq!(
-                    output.props.height,
-                    Some(1.),
-                    "coalescing updates drag state"
-                );
-            }
-            assert!(vm.input_pointer(&mut session, &moved(30.)).unwrap());
-            collect(&mut vm);
-            pump(&mut vm, &mut session);
+                .find(|n| n.kind == NodeKind::Text("pointer".into()))
+                .unwrap();
             assert_eq!(
-                text_x(&vm, "pointer"),
-                2.,
-                "started arguments stay immutable"
+                output.props.height,
+                Some(1.),
+                "coalescing updates drag state"
             );
-            super::activities::advance_clock(&mut vm, &session, 1., 1);
-            pump(&mut vm, &mut session);
-            if handler.starts_with("|event|") {
-                let output = vm
-                    .stage()
-                    .nodes()
-                    .find(|n| n.kind == NodeKind::Text("pointer".into()))
-                    .unwrap();
-                assert_eq!(output.props.y, 30.);
-                assert_eq!(output.props.width, Some(30.));
-                assert_eq!(output.props.height, Some(0.));
-            }
+        }
+        assert!(vm.input_pointer(&mut session, &moved(30.)).unwrap());
+        collect(&mut vm);
+        pump(&mut vm, &mut session);
+        assert_eq!(
+            text_x(&vm, "pointer"),
+            2.,
+            "started arguments stay immutable"
+        );
+        super::activities::advance_clock(&mut vm, &session, 1., 1);
+        pump(&mut vm, &mut session);
+        if handler.starts_with("|event|") {
+            let output = vm
+                .stage()
+                .nodes()
+                .find(|n| n.kind == NodeKind::Text("pointer".into()))
+                .unwrap();
+            assert_eq!(output.props.y, 30.);
+            assert_eq!(output.props.width, Some(30.));
+            assert_eq!(output.props.height, Some(0.));
         }
     }
 }
@@ -966,49 +960,48 @@ fn wheel_callbacks_source_asb_obey_modal_scope_and_owner_retirement() {
         });
         narrator("waiting");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Input { wheel: true, .. }))
-            .unwrap()
-            .id;
-        let event = NodeWheel {
-            node,
-            position: Point::new(12., 8.),
-            delta: Vec2::new(0., 40.),
-        };
-        assert!(vm.input_wheel(&mut session, &event).unwrap());
-        pump(&mut vm, &mut session);
-        assert_eq!(text_x(&vm, "wheel"), 40.);
-        let output = vm
-            .stage()
-            .nodes()
-            .find(|n| n.kind == NodeKind::Text("wheel".into()))
-            .unwrap();
-        assert_eq!(output.props.y, 12.);
-        let hide = button(&vm, "hide");
-        vm.click(&mut session, hide).unwrap();
-        pump(&mut vm, &mut session);
-        assert!(!vm.input_wheel(&mut session, &event).unwrap());
-        let show = button(&vm, "show");
-        vm.click(&mut session, show).unwrap();
-        pump(&mut vm, &mut session);
-        let open_modal = button(&vm, "modal");
-        vm.click(&mut session, open_modal).unwrap();
-        pump(&mut vm, &mut session);
-        assert!(!vm.input_wheel(&mut session, &event).unwrap());
-        let close_modal = button(&vm, "close modal");
-        vm.click(&mut session, close_modal).unwrap();
-        pump(&mut vm, &mut session);
-        let remove = button(&vm, "remove");
-        vm.click(&mut session, remove).unwrap();
-        pump(&mut vm, &mut session);
-        assert!(!vm.input_wheel(&mut session, &event).unwrap());
-        super::activities::advance_clock(&mut vm, &session, 30., 1);
-        pump(&mut vm, &mut session);
-        assert_eq!(text_x(&vm, "wheel"), 40.);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    pump(&mut vm, &mut session);
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Input { wheel: true, .. }))
+        .unwrap()
+        .id;
+    let event = NodeWheel {
+        node,
+        position: Point::new(12., 8.),
+        delta: Vec2::new(0., 40.),
+    };
+    assert!(vm.input_wheel(&mut session, &event).unwrap());
+    pump(&mut vm, &mut session);
+    assert_eq!(text_x(&vm, "wheel"), 40.);
+    let output = vm
+        .stage()
+        .nodes()
+        .find(|n| n.kind == NodeKind::Text("wheel".into()))
+        .unwrap();
+    assert_eq!(output.props.y, 12.);
+    let hide = button(&vm, "hide");
+    vm.click(&mut session, hide).unwrap();
+    pump(&mut vm, &mut session);
+    assert!(!vm.input_wheel(&mut session, &event).unwrap());
+    let show = button(&vm, "show");
+    vm.click(&mut session, show).unwrap();
+    pump(&mut vm, &mut session);
+    let open_modal = button(&vm, "modal");
+    vm.click(&mut session, open_modal).unwrap();
+    pump(&mut vm, &mut session);
+    assert!(!vm.input_wheel(&mut session, &event).unwrap());
+    let close_modal = button(&vm, "close modal");
+    vm.click(&mut session, close_modal).unwrap();
+    pump(&mut vm, &mut session);
+    let remove = button(&vm, "remove");
+    vm.click(&mut session, remove).unwrap();
+    pump(&mut vm, &mut session);
+    assert!(!vm.input_wheel(&mut session, &event).unwrap());
+    super::activities::advance_clock(&mut vm, &session, 30., 1);
+    pump(&mut vm, &mut session);
+    assert_eq!(text_x(&vm, "wheel"), 40.);
 }

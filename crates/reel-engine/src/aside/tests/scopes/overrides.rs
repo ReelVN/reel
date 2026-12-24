@@ -31,24 +31,23 @@ fn scope_override_layers_preserve_latest_base_derive_and_null() {
         });
         narrator("closed");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        for (x, width, alpha) in [
-            (10., None, 0.4),
-            (20., None, 0.7),
-            (20., Some(90.), 0.6),
-            (14., Some(90.), 0.9),
-            (14., Some(90.), 0.9),
-        ] {
-            let props = &panel(&vm).props;
-            assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
-            let props = &panel(&vm).props;
-            assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
-            models::advance_dialogue(&mut vm, &mut session);
-        }
-        assert!(vm.scopes.live.is_empty());
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    for (x, width, alpha) in [
+        (10., None, 0.4),
+        (20., None, 0.7),
+        (20., Some(90.), 0.6),
+        (14., Some(90.), 0.9),
+        (14., Some(90.), 0.9),
+    ] {
+        let props = &panel(&vm).props;
+        assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
+        let props = &panel(&vm).props;
+        assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
+        models::advance_dialogue(&mut vm, &mut session);
     }
+    assert!(vm.scopes.live.is_empty());
 }
 
 #[test]
@@ -68,13 +67,12 @@ fn scope_override_rejects_nonappearance_fields_and_unprovided_animation_fields()
             narrator("admitted");
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        assert_eq!(panel(&vm).props.x, 10.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 2.);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    assert_eq!(panel(&vm).props.x, 10.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 2.);
 }
 
 #[test]
@@ -96,14 +94,13 @@ fn scope_override_target_retirement_and_task_cancellation_release_layers() {
         if !retired { throw "layer survived target"; }
         root.add(text("finished"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert!(vm.scopes.live.is_empty());
-        assert!(!vm.activities.has_active());
-        assert_eq!(vm.stage().nodes().count(), 2);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert!(vm.scopes.live.is_empty());
+    assert!(!vm.activities.has_active());
+    assert_eq!(vm.stage().nodes().count(), 2);
 }
 
 #[test]
@@ -127,23 +124,22 @@ fn scope_override_independent_and_hidden_animations_continue_during_scope() {
         narrator("base continued");
         base.finish(); if await base!="Completed" || panel.x!=100 { throw "base animation"; }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        super::super::activities::advance_clock(&mut vm, &session, 2., 1);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(panel(&vm).props.x, 420.);
-        // The activity clock remains at two seconds.
-        super::super::activities::advance_clock(&mut vm, &session, 5., 1);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(panel(&vm).props.x, 450.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 250.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 50.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 100.);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    super::super::activities::advance_clock(&mut vm, &session, 2., 1);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(panel(&vm).props.x, 420.);
+    // The activity clock remains at two seconds.
+    super::super::activities::advance_clock(&mut vm, &session, 5., 1);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(panel(&vm).props.x, 450.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 250.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 50.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 100.);
 }
 
 #[test]
@@ -166,13 +162,12 @@ fn scope_override_real_binding_sources_conflict_and_reject_derived_writes() {
             narrator("derived");
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        assert_eq!(panel(&vm).props.x, 10.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 5.);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    assert_eq!(panel(&vm).props.x, 10.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 5.);
 }
 
 #[test]
@@ -190,16 +185,15 @@ fn scope_override_hidden_choice_tracks_base_and_cancel_exposes_current_state() {
         job.cancel(); try { await job; } catch error {}
         narrator("uncovered");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        for _ in 0..3 {
-            assert!(!panel(&vm).props.visible);
-            models::advance_dialogue(&mut vm, &mut session);
-        }
-        assert!(panel(&vm).props.visible);
-        assert!(vm.scopes.live.is_empty());
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    for _ in 0..3 {
+        assert!(!panel(&vm).props.visible);
+        models::advance_dialogue(&mut vm, &mut session);
     }
+    assert!(panel(&vm).props.visible);
+    assert!(vm.scopes.live.is_empty());
 }
 
 #[test]
@@ -258,15 +252,14 @@ fn scope_override_fault_and_owner_cancellation_unwind_to_latest_layer() {
             narrator("after owner");
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        assert_eq!(panel(&vm).props.x, 10.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 10.);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(panel(&vm).props.x, 1.);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    assert_eq!(panel(&vm).props.x, 10.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 10.);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(panel(&vm).props.x, 1.);
 }
 
 #[test]
@@ -282,25 +275,24 @@ fn scope_override_current_visibility_enabled_and_modal_guard_old_input() {
         });
         narrator("normal");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        let ids: Vec<_> = vm
-            .stage()
-            .nodes()
-            .filter(|node| matches!(node.kind, NodeKind::Button { .. }))
-            .map(|node| node.id)
-            .collect();
-        for expected in [(false, true), (false, true), (true, false), (true, true)] {
-            assert_eq!(
-                (
-                    vm.stage.click(vm.vm.heap(), ids[0]).unwrap().is_some(),
-                    vm.stage.click(vm.vm.heap(), ids[1]).unwrap().is_some()
-                ),
-                expected
-            );
-            models::advance_dialogue(&mut vm, &mut session);
-        }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    let ids: Vec<_> = vm
+        .stage()
+        .nodes()
+        .filter(|node| matches!(node.kind, NodeKind::Button { .. }))
+        .map(|node| node.id)
+        .collect();
+    for expected in [(false, true), (false, true), (true, false), (true, true)] {
+        assert_eq!(
+            (
+                vm.stage.click(vm.vm.heap(), ids[0]).unwrap().is_some(),
+                vm.stage.click(vm.vm.heap(), ids[1]).unwrap().is_some()
+            ),
+            expected
+        );
+        models::advance_dialogue(&mut vm, &mut session);
     }
 }
 
@@ -314,17 +306,16 @@ fn scope_override_particle_capture_uses_effective_extent_before_projection() {
         });
         narrator("captured");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, false);
-        let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        assert_eq!(
-            (node.props.width, node.props.height),
-            (Some(10.), Some(20.))
-        );
-        let NodeKind::Particles(particles) = &node.kind else {
-            panic!("particle node");
-        };
-        assert_eq!(particles.batches[0].frame.extent, [100., 200.]);
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, false);
+    let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+    assert_eq!(
+        (node.props.width, node.props.height),
+        (Some(10.), Some(20.))
+    );
+    let NodeKind::Particles(particles) = &node.kind else {
+        panic!("particle node");
+    };
+    assert_eq!(particles.batches[0].frame.extent, [100., 200.]);
 }

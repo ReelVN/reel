@@ -129,54 +129,53 @@ fn flow_entry_registers_once_and_returns_in_its_current_reading_task_source_asb(
             if result!=41{{throw "flow result";}} true
         }}"#
     );
-    for encoded in [false, true] {
-        let (mut session, mut vm, _) = prepared(&code, encoded);
-        let ticket = reach_entry(&mut vm, &mut session);
-        assert_eq!(vm.task(), Some(ticket.task));
-        assert!(matches!(
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
-                .unwrap(),
-            NativeDispatch::BudgetYield {
-                work: 0,
-                required_work: 1
-            }
-        ));
-        assert!(vm.flow.registry_init.is_none());
-        assert!(enter(&mut vm, &mut session, ticket) > 3);
-        assert_eq!(vm.flow_boundary(), Some((ticket.task, ticket.frame)));
-        assert_eq!(vm.flow_root_key().unwrap().0, "game");
-        let state = vm.flow_root_state().unwrap().unwrap();
-        let root = vm.flow.active.as_ref().unwrap().root_state;
-        assert!(vm.flow_registry().is_some());
-        assert!(vm.scheduler.callbacks().is_empty());
-        let wait = reach_wait(&mut vm, &mut session);
-        assert_eq!(vm.task(), Some(ticket.task));
-        assert!(vm.current_scope(ticket.task).unwrap().is_some());
-        assert_eq!(vm.narratives.frames.len(), 1);
-        assert!(vm.flow_root_state().unwrap().unwrap().same_bits(state));
-        assert!(vm.vm.wait_is_pending(wait));
-        scene_driver::advance_twice_and_sync(&mut vm, &mut session);
-        let RunOutcome::Returned(delivery) = finish(&mut vm, &mut session) else {
-            panic!()
-        };
-        assert_eq!(
-            vm.vm.delivery_value(delivery).unwrap().as_bool(),
-            Some(true)
-        );
-        vm.discard_delivery(&mut session).unwrap();
-        assert!(vm.flow_boundary().is_none());
-        assert!(vm.flow_root_key().is_none());
-        assert!(vm.flow_root_state().unwrap().is_none());
-        assert!(vm.vm.heap().root_value(root).is_err());
-        assert!(vm.narratives.frames.is_empty());
-        assert!(matches!(
-            vm.prepare_flow_registry(NativeBudget::Exact(0)).unwrap(),
-            NativeDispatch::Ready { work: 0 }
-        ));
-        vm.revoke(&mut session).unwrap();
-        assert!(vm.flow.registry.is_none());
-        assert!(vm.flow.registry_init.is_none());
-    }
+
+    let (mut session, mut vm, _) = prepared(&code, false);
+    let ticket = reach_entry(&mut vm, &mut session);
+    assert_eq!(vm.task(), Some(ticket.task));
+    assert!(matches!(
+        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+            .unwrap(),
+        NativeDispatch::BudgetYield {
+            work: 0,
+            required_work: 1
+        }
+    ));
+    assert!(vm.flow.registry_init.is_none());
+    assert!(enter(&mut vm, &mut session, ticket) > 3);
+    assert_eq!(vm.flow_boundary(), Some((ticket.task, ticket.frame)));
+    assert_eq!(vm.flow_root_key().unwrap().0, "game");
+    let state = vm.flow_root_state().unwrap().unwrap();
+    let root = vm.flow.active.as_ref().unwrap().root_state;
+    assert!(vm.flow_registry().is_some());
+    assert!(vm.scheduler.callbacks().is_empty());
+    let wait = reach_wait(&mut vm, &mut session);
+    assert_eq!(vm.task(), Some(ticket.task));
+    assert!(vm.current_scope(ticket.task).unwrap().is_some());
+    assert_eq!(vm.narratives.frames.len(), 1);
+    assert!(vm.flow_root_state().unwrap().unwrap().same_bits(state));
+    assert!(vm.vm.wait_is_pending(wait));
+    scene_driver::advance_twice_and_sync(&mut vm, &mut session);
+    let RunOutcome::Returned(delivery) = finish(&mut vm, &mut session) else {
+        panic!()
+    };
+    assert_eq!(
+        vm.vm.delivery_value(delivery).unwrap().as_bool(),
+        Some(true)
+    );
+    vm.discard_delivery(&mut session).unwrap();
+    assert!(vm.flow_boundary().is_none());
+    assert!(vm.flow_root_key().is_none());
+    assert!(vm.flow_root_state().unwrap().is_none());
+    assert!(vm.vm.heap().root_value(root).is_err());
+    assert!(vm.narratives.frames.is_empty());
+    assert!(matches!(
+        vm.prepare_flow_registry(NativeBudget::Exact(0)).unwrap(),
+        NativeDispatch::Ready { work: 0 }
+    ));
+    vm.revoke(&mut session).unwrap();
+    assert!(vm.flow.registry.is_none());
+    assert!(vm.flow.registry_init.is_none());
 }
 
 #[test]

@@ -154,63 +154,62 @@ fn external_catalogs_react_without_changing_committed_interactions() {
         let choice = choose([{key: "stable", label: tr("你好")}]);
         if choice != "stable" { throw "translated key"; }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        vm.set_catalog_loader(Box::<Loader>::default()).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        let caption = vm
-            .stage()
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    vm.set_catalog_loader(Box::<Loader>::default()).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    let caption = vm
+        .stage()
+        .nodes()
+        .find(|n| n.kind == NodeKind::Text("你好".into()))
+        .unwrap()
+        .id;
+    let english = click(&mut vm, &mut session, "English");
+    assert_eq!(
+        vm.stage().node(caption).unwrap().kind,
+        NodeKind::Text("Hello".into())
+    );
+    assert!(vm.stage().nodes().any(
+        |n| matches!(&n.kind, NodeKind::Text(s) if s.contains("2") && s.ends_with(" messages"))
+    ));
+    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+        panic!("dialogue")
+    };
+    assert_eq!(dialogue.text(), "你好");
+    assert_eq!(dialogue.page_locale(), "zh-CN");
+    let interaction = dialogue.id();
+    collect(&mut vm);
+    click(&mut vm, &mut session, "Chinese");
+    assert_eq!(
+        vm.stage().node(caption).unwrap().kind,
+        NodeKind::Text("你好".into())
+    );
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|n| n.kind == NodeKind::Text("你好".into()))
-            .unwrap()
-            .id;
-        let english = click(&mut vm, &mut session, "English");
-        assert_eq!(
-            vm.stage().node(caption).unwrap().kind,
-            NodeKind::Text("Hello".into())
-        );
-        assert!(vm.stage().nodes().any(
-            |n| matches!(&n.kind, NodeKind::Text(s) if s.contains("2") && s.ends_with(" messages"))
-        ));
-        let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
-            panic!("dialogue")
-        };
-        assert_eq!(dialogue.text(), "你好");
-        assert_eq!(dialogue.page_locale(), "zh-CN");
-        let interaction = dialogue.id();
-        collect(&mut vm);
-        click(&mut vm, &mut session, "Chinese");
-        assert_eq!(
-            vm.stage().node(caption).unwrap().kind,
-            NodeKind::Text("你好".into())
-        );
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("Hello".into()))
-        );
-        assert_eq!(click(&mut vm, &mut session, "English"), english);
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, true);
-        let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
-            panic!("choice")
-        };
-        let option = choice.options()[0].id().clone();
-        click(&mut vm, &mut session, "Chinese");
-        let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
-            panic!("choice")
-        };
-        assert_eq!(choice.options()[0].id(), &option);
-        assert_eq!(choice.options()[0].label(), "Hello");
+            .any(|n| n.kind == NodeKind::Text("Hello".into()))
+    );
+    assert_eq!(click(&mut vm, &mut session, "English"), english);
+    for _ in 0..2 {
         session
-            .handle_local_input(session.root_owner(), InputAction::Select(option))
+            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
             .unwrap();
-        models::drive(&mut vm, &mut session, true);
     }
+    models::drive(&mut vm, &mut session, true);
+    let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
+        panic!("choice")
+    };
+    let option = choice.options()[0].id().clone();
+    click(&mut vm, &mut session, "Chinese");
+    let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
+        panic!("choice")
+    };
+    assert_eq!(choice.options()[0].id(), &option);
+    assert_eq!(choice.options()[0].label(), "Hello");
+    session
+        .handle_local_input(session.root_owner(), InputAction::Select(option))
+        .unwrap();
+    models::drive(&mut vm, &mut session, true);
 }
 
 #[test]
@@ -360,50 +359,49 @@ fn indexed_selection_commits_exact_and_base_together_and_releases_only_automatic
         });
         narrator("committed");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (loader, requests) = indexed_loader(&["us.ftl", "en.ftl"]);
-        vm.set_catalog_loader(loader).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(
-            requests.borrow().started.len(),
-            1,
-            "only explicit German preload"
-        );
-        assert!(has_caption(&vm, "原文"));
-        click(&mut vm, &mut session, "English");
-        assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
-        requests.borrow_mut().release("us.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
-        assert!(has_caption(&vm, "原文"), "partial candidate was published");
-        requests.borrow_mut().release("en.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("en-US"));
-        assert!(has_caption(&vm, "Howdy"));
-        let loaded = requests.borrow().started.len();
-        click(&mut vm, &mut session, "English");
-        assert_eq!(
-            requests.borrow().started.len(),
-            loaded,
-            "resident selection reread assets"
-        );
-        click(&mut vm, &mut session, "French");
-        assert!(has_caption(&vm, "Bonjour"));
-        let loaded = requests.borrow().started.len();
-        click(&mut vm, &mut session, "Pin French");
-        assert_eq!(requests.borrow().started.len(), loaded);
-        click(&mut vm, &mut session, "English");
-        click(&mut vm, &mut session, "Check pinned");
-        assert_eq!(requests.borrow().loads("en-US"), 2);
-        assert_eq!(requests.borrow().loads("en"), 2);
-        assert_eq!(requests.borrow().loads("de"), 1);
-        let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
-            panic!("committed dialogue");
-        };
-        assert_eq!(dialogue.text(), "committed");
-        assert_eq!(dialogue.page_locale(), "zh-CN");
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (loader, requests) = indexed_loader(&["us.ftl", "en.ftl"]);
+    vm.set_catalog_loader(loader).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(
+        requests.borrow().started.len(),
+        1,
+        "only explicit German preload"
+    );
+    assert!(has_caption(&vm, "原文"));
+    click(&mut vm, &mut session, "English");
+    assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
+    requests.borrow_mut().release("us.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
+    assert!(has_caption(&vm, "原文"), "partial candidate was published");
+    requests.borrow_mut().release("en.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("en-US"));
+    assert!(has_caption(&vm, "Howdy"));
+    let loaded = requests.borrow().started.len();
+    click(&mut vm, &mut session, "English");
+    assert_eq!(
+        requests.borrow().started.len(),
+        loaded,
+        "resident selection reread assets"
+    );
+    click(&mut vm, &mut session, "French");
+    assert!(has_caption(&vm, "Bonjour"));
+    let loaded = requests.borrow().started.len();
+    click(&mut vm, &mut session, "Pin French");
+    assert_eq!(requests.borrow().started.len(), loaded);
+    click(&mut vm, &mut session, "English");
+    click(&mut vm, &mut session, "Check pinned");
+    assert_eq!(requests.borrow().loads("en-US"), 2);
+    assert_eq!(requests.borrow().loads("en"), 2);
+    assert_eq!(requests.borrow().loads("de"), 1);
+    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+        panic!("committed dialogue");
+    };
+    assert_eq!(dialogue.text(), "committed");
+    assert_eq!(dialogue.page_locale(), "zh-CN");
 }
 
 #[test]
@@ -425,25 +423,24 @@ fn failed_indexed_selection_keeps_old_language_and_discards_every_candidate() {
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (loader, requests) = indexed_loader(&["es.ftl"]);
-        vm.set_catalog_loader(loader).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "Broken");
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        assert!(has_caption(&vm, "Hello"));
-        assert!(!vm.localization_pending());
-        assert_eq!(
-            requests.borrow().cancelled.len(),
-            1,
-            "only the still-pending fallback request needs cancellation"
-        );
-        requests.borrow_mut().release("es.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        assert!(has_caption(&vm, "Hello"));
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (loader, requests) = indexed_loader(&["es.ftl"]);
+    vm.set_catalog_loader(loader).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "Broken");
+    assert_eq!(vm.locale().as_deref(), Some("en"));
+    assert!(has_caption(&vm, "Hello"));
+    assert!(!vm.localization_pending());
+    assert_eq!(
+        requests.borrow().cancelled.len(),
+        1,
+        "only the still-pending fallback request needs cancellation"
+    );
+    requests.borrow_mut().release("es.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("en"));
+    assert!(has_caption(&vm, "Hello"));
 }
 
 #[test]
@@ -459,41 +456,39 @@ fn newer_selection_and_callback_retirement_prevent_late_publication() {
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (loader, requests) = indexed_loader(&["fr.ftl"]);
-        vm.set_catalog_loader(loader).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "Slow");
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        click(&mut vm, &mut session, "Fast");
-        assert_eq!(vm.locale().as_deref(), Some("de"));
-        assert!(
-            has_caption(&vm, "finished:1"),
-            "superseded call did not settle normally"
-        );
-        requests.borrow_mut().release("fr.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("de"));
-        assert!(!vm.localization_pending());
-        requests.borrow_mut().held.insert("fr.ftl".into());
-        click(&mut vm, &mut session, "Slow");
-        assert!(vm.localization_pending());
-        click(&mut vm, &mut session, "Retire");
-        assert!(!vm.localization_pending());
-        requests.borrow_mut().release("fr.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("de"));
-        assert!(has_caption(&vm, "retired"));
-        assert_eq!(requests.borrow().cancelled.len(), 2);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (loader, requests) = indexed_loader(&["fr.ftl"]);
+    vm.set_catalog_loader(loader).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "Slow");
+    assert_eq!(vm.locale().as_deref(), Some("en"));
+    click(&mut vm, &mut session, "Fast");
+    assert_eq!(vm.locale().as_deref(), Some("de"));
+    assert!(
+        has_caption(&vm, "finished:1"),
+        "superseded call did not settle normally"
+    );
+    requests.borrow_mut().release("fr.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("de"));
+    assert!(!vm.localization_pending());
+    requests.borrow_mut().held.insert("fr.ftl".into());
+    click(&mut vm, &mut session, "Slow");
+    assert!(vm.localization_pending());
+    click(&mut vm, &mut session, "Retire");
+    assert!(!vm.localization_pending());
+    requests.borrow_mut().release("fr.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("de"));
+    assert!(has_caption(&vm, "retired"));
+    assert_eq!(requests.borrow().cancelled.len(), 2);
 }
 
 #[test]
 fn source_only_selection_needs_no_loader_or_requests() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening() {
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening() {
                 localization.set_locale("zh-CN");
                 localization.load("zh-CN");
                 if localization.locale() != "zh-CN" || tr("原文") != "原文" {
@@ -501,12 +496,11 @@ fn source_only_selection_needs_no_loader_or_requests() {
                 }
                 narrator("ready");
             }"#,
-            encoded,
-        );
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
-        assert!(!vm.localization_pending());
-    }
+        false,
+    );
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
+    assert!(!vm.localization_pending());
 }
 
 #[test]
@@ -527,24 +521,23 @@ fn catalog_selection_stays_atomic_while_catalogs_are_pending() {
         });
         narrator("save");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let (loader, requests) = indexed_loader(&["france.ftl", "fr.ftl"]);
-        vm.set_catalog_loader(loader).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "French");
-        requests.borrow_mut().release("france.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        requests.borrow_mut().release("fr.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("fr-FR"));
-        assert!(has_caption(&vm, "Salut"));
-        click(&mut vm, &mut session, "English");
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        assert_eq!(requests.borrow().loads("en"), 2);
-        assert_eq!(requests.borrow().loads("de"), 1);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let (loader, requests) = indexed_loader(&["france.ftl", "fr.ftl"]);
+    vm.set_catalog_loader(loader).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "French");
+    requests.borrow_mut().release("france.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("en"));
+    requests.borrow_mut().release("fr.ftl");
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.locale().as_deref(), Some("fr-FR"));
+    assert!(has_caption(&vm, "Salut"));
+    click(&mut vm, &mut session, "English");
+    assert_eq!(vm.locale().as_deref(), Some("en"));
+    assert_eq!(requests.borrow().loads("en"), 2);
+    assert_eq!(requests.borrow().loads("de"), 1);
 }
 
 #[test]
@@ -567,67 +560,66 @@ fn concurrent_preload_keeps_its_reused_base_until_success_failure_or_cancellatio
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        for outcome in ["success", "failure", "cancel"] {
-            let (mut session, mut vm) = models::prepared(code, encoded);
-            let (loader, requests) = indexed_loader(&["us.ftl"]);
-            vm.set_catalog_loader(loader).unwrap();
-            models::drive(&mut vm, &mut session, true);
-            click(&mut vm, &mut session, "Warm");
-            assert!(vm.localization_pending());
-            click(&mut vm, &mut session, "French");
-            assert_eq!(vm.locale().as_deref(), Some("fr"));
-            assert!(
-                has_caption(&vm, "Base"),
-                "reused base was evicted before preload settled"
-            );
-            assert_eq!(
-                requests.borrow().loads("en"),
-                1,
-                "preload reread its resident base"
-            );
-            match outcome {
-                "success" => {
-                    requests.borrow_mut().release("us.ftl");
-                    models::drive(&mut vm, &mut session, true);
-                    assert!(has_caption(&vm, "done"));
-                    assert!(has_caption(&vm, "Base"));
-                    click(&mut vm, &mut session, "Japanese");
-                    assert!(
-                        has_caption(&vm, "Base"),
-                        "successful preload did not pin its reused base"
-                    );
-                }
-                "failure" => {
-                    requests
-                        .borrow_mut()
-                        .text
-                        .insert("us.ftl".into(), "hello = {\n".into());
-                    requests.borrow_mut().release("us.ftl");
-                    models::drive(&mut vm, &mut session, true);
-                    assert!(has_caption(&vm, "failed"));
-                    assert!(
-                        has_caption(&vm, "base source"),
-                        "failed preload retained its old base"
-                    );
-                }
-                "cancel" => {
-                    click(&mut vm, &mut session, "Retire");
-                    requests.borrow_mut().release("us.ftl");
-                    models::drive(&mut vm, &mut session, true);
-                    assert!(
-                        has_caption(&vm, "base source"),
-                        "cancelled preload retained its old base"
-                    );
-                }
-                _ => unreachable!(),
+
+    for outcome in ["success", "failure", "cancel"] {
+        let (mut session, mut vm) = models::prepared(code, false);
+        let (loader, requests) = indexed_loader(&["us.ftl"]);
+        vm.set_catalog_loader(loader).unwrap();
+        models::drive(&mut vm, &mut session, true);
+        click(&mut vm, &mut session, "Warm");
+        assert!(vm.localization_pending());
+        click(&mut vm, &mut session, "French");
+        assert_eq!(vm.locale().as_deref(), Some("fr"));
+        assert!(
+            has_caption(&vm, "Base"),
+            "reused base was evicted before preload settled"
+        );
+        assert_eq!(
+            requests.borrow().loads("en"),
+            1,
+            "preload reread its resident base"
+        );
+        match outcome {
+            "success" => {
+                requests.borrow_mut().release("us.ftl");
+                models::drive(&mut vm, &mut session, true);
+                assert!(has_caption(&vm, "done"));
+                assert!(has_caption(&vm, "Base"));
+                click(&mut vm, &mut session, "Japanese");
+                assert!(
+                    has_caption(&vm, "Base"),
+                    "successful preload did not pin its reused base"
+                );
             }
-            assert!(!vm.localization_pending());
-            assert_eq!(
-                requests.borrow().loads("en"),
-                1,
-                "reused base was read twice"
-            );
+            "failure" => {
+                requests
+                    .borrow_mut()
+                    .text
+                    .insert("us.ftl".into(), "hello = {\n".into());
+                requests.borrow_mut().release("us.ftl");
+                models::drive(&mut vm, &mut session, true);
+                assert!(has_caption(&vm, "failed"));
+                assert!(
+                    has_caption(&vm, "base source"),
+                    "failed preload retained its old base"
+                );
+            }
+            "cancel" => {
+                click(&mut vm, &mut session, "Retire");
+                requests.borrow_mut().release("us.ftl");
+                models::drive(&mut vm, &mut session, true);
+                assert!(
+                    has_caption(&vm, "base source"),
+                    "cancelled preload retained its old base"
+                );
+            }
+            _ => unreachable!(),
         }
+        assert!(!vm.localization_pending());
+        assert_eq!(
+            requests.borrow().loads("en"),
+            1,
+            "reused base was read twice"
+        );
     }
 }

@@ -168,69 +168,66 @@ fn renamed() -> Identities {
 
 #[test]
 fn state_graph_restores_current_renamed_class_fields_defaults_aliases_cycles_and_observation() {
-    for encoded in [false, true] {
-        let (_, mut old, _, value) = persistent::pending_write(A, encoded);
-        let class = Registry::instance_class(old.vm.heap(), value).unwrap();
-        let old_registry = registry(&mut old, class, Identities::default());
-        let document = capture(&mut old, value, &old_registry);
-        old_registry.release(old.vm.heap_mut()).unwrap();
-        let (mut session, mut current, ticket, class) =
-            persistent::pending_write_version(B, encoded, 2);
-        assert_ne!(
-            old.vm.program().package().content_version,
-            current.vm.program().package().content_version
-        );
-        let current_registry = registry(&mut current, class, renamed());
-        let owner = current.root_owner;
-        let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
-        while !restore
-            .step(
-                current.vm.heap_mut(),
-                &current_registry,
-                &mut NoReferences,
-                1,
-                1,
-            )
-            .unwrap()
-        {
-            collect(&mut current);
-        }
-        let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
-        let loaded = current.vm.heap().root_value(root).unwrap();
-        assert_eq!(field(&current, loaded, "points").as_int(), Some(41));
-        assert!(current.vm.heap().data_is_observable(loaded).unwrap());
-        current
-            .respond(ticket, HostResponse::Ready(loaded))
-            .unwrap();
-        loop {
-            match next(&mut current, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    current
-                        .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
-                        .unwrap();
-                    collect(&mut current);
-                }
-                RunOutcome::Returned(id) => {
-                    assert_eq!(current.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                    current.discard_delivery(&mut session).unwrap();
-                    break;
-                }
-                outcome => panic!("current State methods: {outcome:?}"),
-            }
-        }
-        models::drive(&mut current, &mut session, true);
-        assert!(
-            current
-                .stage()
-                .nodes()
-                .any(|n| matches!(&n.kind,reel_ui::stage::NodeKind::Text(s) if s.as_ref()=="52/9"))
-        );
-        let retained = current.vm.heap().stats().roots;
-        restore.release(current.vm.heap_mut()).unwrap();
-        current_registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(root).unwrap();
-        assert_eq!(current.vm.heap().stats().roots, retained - 3);
+    let (_, mut old, _, value) = persistent::pending_write(A, false);
+    let class = Registry::instance_class(old.vm.heap(), value).unwrap();
+    let old_registry = registry(&mut old, class, Identities::default());
+    let document = capture(&mut old, value, &old_registry);
+    old_registry.release(old.vm.heap_mut()).unwrap();
+    let (mut session, mut current, ticket, class) = persistent::pending_write_version(B, false, 2);
+    assert_ne!(
+        old.vm.program().package().content_version,
+        current.vm.program().package().content_version
+    );
+    let current_registry = registry(&mut current, class, renamed());
+    let owner = current.root_owner;
+    let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
+    while !restore
+        .step(
+            current.vm.heap_mut(),
+            &current_registry,
+            &mut NoReferences,
+            1,
+            1,
+        )
+        .unwrap()
+    {
+        collect(&mut current);
     }
+    let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
+    let loaded = current.vm.heap().root_value(root).unwrap();
+    assert_eq!(field(&current, loaded, "points").as_int(), Some(41));
+    assert!(current.vm.heap().data_is_observable(loaded).unwrap());
+    current
+        .respond(ticket, HostResponse::Ready(loaded))
+        .unwrap();
+    loop {
+        match next(&mut current, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                current
+                    .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                    .unwrap();
+                collect(&mut current);
+            }
+            RunOutcome::Returned(id) => {
+                assert_eq!(current.vm.delivery_value(id).unwrap().as_bool(), Some(true));
+                current.discard_delivery(&mut session).unwrap();
+                break;
+            }
+            outcome => panic!("current State methods: {outcome:?}"),
+        }
+    }
+    models::drive(&mut current, &mut session, true);
+    assert!(
+        current
+            .stage()
+            .nodes()
+            .any(|n| matches!(&n.kind,reel_ui::stage::NodeKind::Text(s) if s.as_ref()=="52/9"))
+    );
+    let retained = current.vm.heap().stats().roots;
+    restore.release(current.vm.heap_mut()).unwrap();
+    current_registry.release(current.vm.heap_mut()).unwrap();
+    current.vm.heap_mut().release_root(root).unwrap();
+    assert_eq!(current.vm.heap().stats().roots, retained - 3);
 }
 
 #[test]

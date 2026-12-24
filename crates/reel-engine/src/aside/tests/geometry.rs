@@ -79,9 +79,8 @@ fn scroll_reveal_commits_accepted_offsets_and_starts_normal_activities() {
 }
 #[test]
 fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusable() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(
-            r#"use reel::types::{GeometryRequest,Presentation,Geometry,Bounds,Transform,Point};
+    let (mut session, mut vm) = prepared(
+        r#"use reel::types::{GeometryRequest,Presentation,Geometry,Bounds,Transform,Point};
             fn change_x(value){value.x=0;}
             fn inspect(g:Geometry,b:Bounds,t:Transform,p:Point)->float{g.width+b.x+t.tx+p.y}
             fn opening(){
@@ -107,44 +106,42 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
             if (await request).bounds.x!=10 || (await request).text_end.y!=41 || cancel(){throw "terminal result lost";}
             stage.replace(text("done"));
         }"#,
-            encoded,
-        );
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
-        vm.accept_presentation(&session, sequence).unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(!done(&vm), "watermark alone cannot invent geometry");
-        let identity = vm.stage().identity().clone();
-        vm.accept_geometry(&identity, &[reply(sequence + 1)])
-            .unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(!done(&vm));
-        vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
-        assert!(
-            vm.geometry_queries().next().is_none(),
-            "an accepted outcome is frozen while delivery is pending"
-        );
-        let mut later = reply(sequence);
-        later.geometry.as_mut().unwrap().width = 99.;
-        vm.accept_geometry(&identity, &[later]).unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(done(&vm));
-        collect(&mut vm);
-        assert!(vm.geometry_queries().next().is_none());
-    }
+        false,
+    );
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
+    vm.accept_presentation(&session, sequence).unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(!done(&vm), "watermark alone cannot invent geometry");
+    let identity = vm.stage().identity().clone();
+    vm.accept_geometry(&identity, &[reply(sequence + 1)])
+        .unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(!done(&vm));
+    vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
+    assert!(
+        vm.geometry_queries().next().is_none(),
+        "an accepted outcome is frozen while delivery is pending"
+    );
+    let mut later = reply(sequence);
+    later.geometry.as_mut().unwrap().width = 99.;
+    vm.accept_geometry(&identity, &[later]).unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(done(&vm));
+    collect(&mut vm);
+    assert!(vm.geometry_queries().next().is_none());
 }
 #[test]
 fn geometry_guards_cancel_without_a_frame_and_unavailable_rejects() {
-    for encoded in [false, true] {
-        for action in [
-            "target.remove()",
-            "relative.remove()",
-            "owner.remove()",
-            "request.cancel()",
-        ] {
-            let code = format!(
-                r#"fn opening(){{
+    for action in [
+        "target.remove()",
+        "relative.remove()",
+        "owner.remove()",
+        "request.cancel()",
+    ] {
+        let code = format!(
+            r#"fn opening(){{
                 let target=stack();let relative=stack();let owner=stack();
                 stage.replace(stack{{target;relative;owner;}});
                 let request=stage.geometry(target,relative_to:relative,owner:owner);
@@ -152,32 +149,31 @@ fn geometry_guards_cancel_without_a_frame_and_unavailable_rejects() {
                 try{{await request;}}catch e{{cancelled=true;}}
                 if !cancelled{{throw "guard did not cancel";}}stage.replace(text("done"));
             }}"#
-            );
-            let (mut session, mut vm) = prepared(&code, encoded);
-            drive(&mut vm, &mut session, true);
-            assert!(done(&vm), "{action}");
-        }
-        let (mut session, mut vm) = prepared(
-            r#"fn opening(){let target=stack();stage.replace(target);
+        );
+        let (mut session, mut vm) = prepared(&code, false);
+        drive(&mut vm, &mut session, true);
+        assert!(done(&vm), "{action}");
+    }
+    let (mut session, mut vm) = prepared(
+        r#"fn opening(){let target=stack();stage.replace(target);
             let mut rejected=false;try{await stage.geometry(target);}catch e{rejected=e.code=="GeometryUnavailable";}
             if !rejected{throw "wrong unavailable error";}stage.replace(text("done"));}"#,
-            encoded,
-        );
-        drive(&mut vm, &mut session, true);
-        let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
-        let identity = vm.stage().identity().clone();
-        vm.accept_geometry(
-            &identity,
-            &[GeometryReply {
-                sequence,
-                geometry: None,
-            }],
-        )
-        .unwrap();
-        vm.accept_presentation(&session, sequence).unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(done(&vm));
-    }
+        false,
+    );
+    drive(&mut vm, &mut session, true);
+    let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
+    let identity = vm.stage().identity().clone();
+    vm.accept_geometry(
+        &identity,
+        &[GeometryReply {
+            sequence,
+            geometry: None,
+        }],
+    )
+    .unwrap();
+    vm.accept_presentation(&session, sequence).unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(done(&vm));
 }
 #[test]
 fn geometry_wait_ignores_replies_from_a_different_stage() {

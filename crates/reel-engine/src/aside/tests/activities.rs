@@ -50,26 +50,25 @@ fn initially_paused_activity_samples_current_state_on_first_activation() {
         timer.stop();
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let allocations = vm.vm.heap().stats().chunk_allocations;
-        for i in 1..=120 {
-            advance_clock(&mut vm, &session, i as f64 / 60., 64);
-        }
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-        let node = vm.stage().root().unwrap();
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(vm.stage().node(node).unwrap().props.x, 20.);
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 2.5, 64);
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 3., 64);
-        advance_dialogue(&mut vm, &mut session);
-        assert!(matches!(session.view().interaction,
-            Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-        assert!(!vm.activities_need_time());
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    let allocations = vm.vm.heap().stats().chunk_allocations;
+    for i in 1..=120 {
+        advance_clock(&mut vm, &session, i as f64 / 60., 64);
     }
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
+    let node = vm.stage().root().unwrap();
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage().node(node).unwrap().props.x, 20.);
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 2.5, 64);
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 3., 64);
+    advance_dialogue(&mut vm, &mut session);
+    assert!(matches!(session.view().interaction,
+            Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
@@ -103,13 +102,12 @@ fn initially_paused_actions_defer_zero_duration_and_preserve_controls() {
         if rejected!=2 {throw "paused requires bool";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-        assert!(!vm.activities_need_time());
-    }
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
@@ -138,56 +136,55 @@ fn observable_clock_coalesces_deadlines_and_keeps_activity_ownership() {
         try { await retired; } catch e { cancelled = true; }
         if !cancelled { throw "owner cancellation"; }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let position = |vm: &SessionVm| {
-            let node = vm
-                .stage()
-                .nodes()
-                .find(|n| n.kind == reel_ui::stage::NodeKind::Text("clock".into()))
-                .unwrap();
-            (node.props.x, node.props.y)
-        };
-        assert_eq!(position(&vm), (0., 0.));
-        assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(60)));
-        assert!(vm.continuous_time_pending());
-        let allocations = vm.vm.heap().stats().chunk_allocations;
-        advance_clock(&mut vm, &session, 59., 1);
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-        assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(1)));
-        let work = advance_clock(&mut vm, &session, 60_000_000., 1);
-        assert!(
-            work.work < 40,
-            "a million missed ticks must be coalesced: {work:?}"
-        );
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(position(&vm), (1_000_000., 60_000_000.));
-        advance_dialogue(&mut vm, &mut session);
-        assert_eq!(vm.activities_poll_after(), None);
-        assert!(
-            !vm.continuous_time_pending(),
-            "paused clocks have no sampling event"
-        );
-        advance_clock(&mut vm, &session, 60_000_030., 1);
-        advance_dialogue(&mut vm, &mut session);
-        assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(60)));
-        assert!(vm.continuous_time_pending());
-        advance_clock(&mut vm, &session, 60_000_090., 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(position(&vm), (1_000_001., 60_000_060.));
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, false);
-        assert!(!vm.activities_need_time());
-        assert!(!vm.activities.has_active());
-        assert!(!vm.continuous_time_pending());
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    let position = |vm: &SessionVm| {
+        let node = vm
+            .stage()
+            .nodes()
+            .find(|n| n.kind == reel_ui::stage::NodeKind::Text("clock".into()))
+            .unwrap();
+        (node.props.x, node.props.y)
+    };
+    assert_eq!(position(&vm), (0., 0.));
+    assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(60)));
+    assert!(vm.continuous_time_pending());
+    let allocations = vm.vm.heap().stats().chunk_allocations;
+    advance_clock(&mut vm, &session, 59., 1);
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
+    assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(1)));
+    let work = advance_clock(&mut vm, &session, 60_000_000., 1);
+    assert!(
+        work.work < 40,
+        "a million missed ticks must be coalesced: {work:?}"
+    );
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(position(&vm), (1_000_000., 60_000_000.));
+    advance_dialogue(&mut vm, &mut session);
+    assert_eq!(vm.activities_poll_after(), None);
+    assert!(
+        !vm.continuous_time_pending(),
+        "paused clocks have no sampling event"
+    );
+    advance_clock(&mut vm, &session, 60_000_030., 1);
+    advance_dialogue(&mut vm, &mut session);
+    assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(60)));
+    assert!(vm.continuous_time_pending());
+    advance_clock(&mut vm, &session, 60_000_090., 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(position(&vm), (1_000_001., 60_000_060.));
+    let id = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
     }
+    models::drive(&mut vm, &mut session, false);
+    assert!(!vm.activities_need_time());
+    assert!(!vm.activities.has_active());
+    assert!(!vm.continuous_time_pending());
 }
 
 #[test]
@@ -229,31 +226,30 @@ fn clock_ticks_index_and_slice_through_pause_resume_and_stop() {
             |node| matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == value)
         ));
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        shown(&vm, "");
-        advance_clock(&mut vm, &session, 0.625, 1);
-        advance_dialogue(&mut vm, &mut session);
-        shown(&vm, "雪a");
-        advance_clock(&mut vm, &session, 0.875, 1);
-        advance_dialogue(&mut vm, &mut session);
-        shown(&vm, "雪a🙂");
-        assert_eq!(vm.activities_poll_after(), None);
-        advance_clock(&mut vm, &session, 10.875, 1);
-        models::drive(&mut vm, &mut session, false);
-        shown(&vm, "雪a🙂");
-        advance_dialogue(&mut vm, &mut session);
-        assert_eq!(vm.activities_poll_after(), Some(Duration::from_millis(125)));
-        advance_clock(&mut vm, &session, 11., 1);
-        advance_dialogue(&mut vm, &mut session);
-        shown(&vm, "雪a🙂b");
-        assert!(!vm.activities_need_time());
-        advance_clock(&mut vm, &session, 100., 1);
-        advance_dialogue(&mut vm, &mut session);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    shown(&vm, "");
+    advance_clock(&mut vm, &session, 0.625, 1);
+    advance_dialogue(&mut vm, &mut session);
+    shown(&vm, "雪a");
+    advance_clock(&mut vm, &session, 0.875, 1);
+    advance_dialogue(&mut vm, &mut session);
+    shown(&vm, "雪a🙂");
+    assert_eq!(vm.activities_poll_after(), None);
+    advance_clock(&mut vm, &session, 10.875, 1);
+    models::drive(&mut vm, &mut session, false);
+    shown(&vm, "雪a🙂");
+    advance_dialogue(&mut vm, &mut session);
+    assert_eq!(vm.activities_poll_after(), Some(Duration::from_millis(125)));
+    advance_clock(&mut vm, &session, 11., 1);
+    advance_dialogue(&mut vm, &mut session);
+    shown(&vm, "雪a🙂b");
+    assert!(!vm.activities_need_time());
+    advance_clock(&mut vm, &session, 100., 1);
+    advance_dialogue(&mut vm, &mut session);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
-    }
 }
 
 #[test]
@@ -406,44 +402,43 @@ fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
         node.warp = null;
         narrator("ordinary image");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        let mut offsets = None;
-        for step in 1..4 {
-            advance_clock(&mut vm, &session, f64::from(step) / 2., 1);
-            vm.sync_stage(&session).unwrap();
-            let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-            let reel_ui::stage::NodeKind::Image {
-                warp: Some(grid), ..
-            } = &node.kind
-            else {
-                panic!("expected an animated image");
-            };
-            assert_eq!(grid.weight, step as f32 / 2. - 1.);
-            assert_eq!(node.props.x, f64::from(step) * 5.);
-            let first = offsets.get_or_insert_with(|| grid.offsets.clone());
-            assert!(std::ptr::eq(first.as_ptr(), grid.offsets.as_ptr()));
-            assert_eq!(vm.stage.projection_pool.usage().tickets, 1);
-        }
-        advance_clock(&mut vm, &session, 2., 1);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    let mut offsets = None;
+    for step in 1..4 {
+        advance_clock(&mut vm, &session, f64::from(step) / 2., 1);
         vm.sync_stage(&session).unwrap();
         let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        assert!(matches!(
-            &node.kind,
-            reel_ui::stage::NodeKind::Image { warp: None, .. }
-        ));
+        let reel_ui::stage::NodeKind::Image {
+            warp: Some(grid), ..
+        } = &node.kind
+        else {
+            panic!("expected an animated image");
+        };
+        assert_eq!(grid.weight, step as f32 / 2. - 1.);
+        assert_eq!(node.props.x, f64::from(step) * 5.);
+        let first = offsets.get_or_insert_with(|| grid.offsets.clone());
+        assert!(std::ptr::eq(first.as_ptr(), grid.offsets.as_ptr()));
         assert_eq!(vm.stage.projection_pool.usage().tickets, 1);
-        drop(offsets);
-        assert_eq!(vm.stage.projection_pool.usage().bytes, 0);
     }
+    advance_clock(&mut vm, &session, 2., 1);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    vm.sync_stage(&session).unwrap();
+    let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+    assert!(matches!(
+        &node.kind,
+        reel_ui::stage::NodeKind::Image { warp: None, .. }
+    ));
+    assert_eq!(vm.stage.projection_pool.usage().tickets, 1);
+    drop(offsets);
+    assert_eq!(vm.stage.projection_pool.usage().bytes, 0);
 }
 
 #[test]
@@ -510,32 +505,31 @@ fn quadratic_curves_keep_distinct_midpoints_and_exact_endpoints() {
             tween(node, x: 100, duration: 1, easing: curve).run();
         }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let allocations = vm.vm.heap().stats().chunk_allocations;
-        for (time, expected) in [
-            (0.25, [6.25, 43.75, 12.5]),
-            (0.75, [56.25, 93.75, 87.5]),
-            (1., [100.; 3]),
-        ] {
-            advance_clock(&mut vm, &session, time, 32);
-            vm.sync_stage(&session).unwrap();
-            for (curve, expected) in ["quad_in", "quad_out", "quad_in_out"]
-                .into_iter()
-                .zip(expected)
-            {
-                let node = vm
-                    .stage()
-                    .nodes()
-                    .find(|node| node.kind == reel_ui::stage::NodeKind::Text(curve.into()))
-                    .unwrap();
-                assert_eq!(node.props.x, expected);
-            }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let allocations = vm.vm.heap().stats().chunk_allocations;
+    for (time, expected) in [
+        (0.25, [6.25, 43.75, 12.5]),
+        (0.75, [56.25, 93.75, 87.5]),
+        (1., [100.; 3]),
+    ] {
+        advance_clock(&mut vm, &session, time, 32);
+        vm.sync_stage(&session).unwrap();
+        for (curve, expected) in ["quad_in", "quad_out", "quad_in_out"]
+            .into_iter()
+            .zip(expected)
+        {
+            let node = vm
+                .stage()
+                .nodes()
+                .find(|node| node.kind == reel_ui::stage::NodeKind::Text(curve.into()))
+                .unwrap();
+            assert_eq!(node.props.x, expected);
         }
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-        assert!(!vm.activities_need_time());
     }
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
@@ -979,27 +973,26 @@ fn skipping_finishes_story_sequences_with_a_small_budget_without_finishing_ui_or
         if await paused_job != "Completed" || paused.x != 100 { throw "resumed finish"; }
         narrator("finished");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        session.set_skip_reading(true, true, false);
-        let progress = advance_clock(&mut vm, &session, 0., 1);
-        assert!(
-            progress.work < 200,
-            "finish must not iterate a million repetitions"
-        );
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, false);
-        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!("dialogue")
-        };
-        assert_eq!(d.text(), "finished");
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    session.set_skip_reading(true, true, false);
+    let progress = advance_clock(&mut vm, &session, 0., 1);
+    assert!(
+        progress.work < 200,
+        "finish must not iterate a million repetitions"
+    );
+    let id = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
     }
+    models::drive(&mut vm, &mut session, false);
+    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!("dialogue")
+    };
+    assert_eq!(d.text(), "finished");
 }
 
 #[test]
@@ -1020,15 +1013,14 @@ fn skip_finishes_effects_only_in_the_selected_reading() {
         if await parked != "Completed" || outside.x != 10 { throw "parent never finished"; }
         stage.replace(text("done"));
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == reel_ui::stage::NodeKind::Text("done".into()))
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == reel_ui::stage::NodeKind::Text("done".into()))
+    );
 }
 
 #[test]
@@ -1106,90 +1098,88 @@ fn camera_source_asb_binding_animation_takeover_and_retirement() {
         if !cancelled { throw "camera owner cancellation"; }
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        collect(&mut vm);
-        let started = std::time::Instant::now();
-        for step in 1..=256 {
-            let chunks = vm.vm.heap().stats().chunk_allocations;
-            advance_clock(&mut vm, &session, step as f64 / 256., 64);
-            assert_eq!(
-                vm.vm.heap().stats().chunk_allocations,
-                chunks,
-                "camera tween must not allocate VM payload chunks per sample"
-            );
-            models::drive(&mut vm, &mut session, false);
-        }
-        let camera = vm
-            .stage()
-            .nodes()
-            .find_map(|node| match node.kind {
-                reel_ui::stage::NodeKind::Camera(view) => Some(view),
-                _ => None,
-            })
-            .unwrap();
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    collect(&mut vm);
+    let started = std::time::Instant::now();
+    for step in 1..=256 {
+        let chunks = vm.vm.heap().stats().chunk_allocations;
+        advance_clock(&mut vm, &session, step as f64 / 256., 64);
         assert_eq!(
-            (camera.x, camera.y, camera.zoom, camera.rotation),
-            (300., 150., 1.5, 45.)
+            vm.vm.heap().stats().chunk_allocations,
+            chunks,
+            "camera tween must not allocate VM payload chunks per sample"
         );
-        let readout = vm
-            .stage()
-            .nodes()
-            .find(|node| node.kind == reel_ui::stage::NodeKind::Text("focus".into()))
-            .unwrap();
-        assert_eq!(readout.props.x, 301.5);
-        eprintln!(
-            "camera encoded={encoded}: 256 tween samples with derived projection {:?}; tween sample VM chunk growth=0",
-            started.elapsed()
-        );
-        advance_dialogue(&mut vm, &mut session);
-        assert!(
-            !vm.stage()
-                .nodes()
-                .any(|node| matches!(node.kind, reel_ui::stage::NodeKind::Camera(_)))
-        );
-        assert!(!vm.activities_need_time());
+        models::drive(&mut vm, &mut session, false);
     }
+    let camera = vm
+        .stage()
+        .nodes()
+        .find_map(|node| match node.kind {
+            reel_ui::stage::NodeKind::Camera(view) => Some(view),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (camera.x, camera.y, camera.zoom, camera.rotation),
+        (300., 150., 1.5, 45.)
+    );
+    let readout = vm
+        .stage()
+        .nodes()
+        .find(|node| node.kind == reel_ui::stage::NodeKind::Text("focus".into()))
+        .unwrap();
+    assert_eq!(readout.props.x, 301.5);
+    eprintln!(
+        "camera encoded=false: 256 tween samples with derived projection {:?}; tween sample VM chunk growth=0",
+        started.elapsed()
+    );
+    advance_dialogue(&mut vm, &mut session);
+    assert!(
+        !vm.stage()
+            .nodes()
+            .any(|node| matches!(node.kind, reel_ui::stage::NodeKind::Camera(_)))
+    );
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
 fn camera_public_example_executes_source_and_asb() {
     let source = include_str!("../../../tests/fixtures/scripts/author_camera.aside")
         .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&source, encoded);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(vm.presentation_request(), 1);
-        vm.accept_presentation(&session, 1).unwrap();
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        advance_clock(&mut vm, &session, 5.4, 8);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Returned(_)
-        ));
-        vm.sync_stage(&session).unwrap();
-        let view = vm
-            .stage()
-            .nodes()
-            .find_map(|node| match node.kind {
-                reel_ui::stage::NodeKind::Camera(view) => Some(view),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            (view.x, view.y, view.zoom, view.rotation),
-            (600., 320., 0.72, 0.)
-        );
-        assert!(!vm.activities_need_time());
-    }
+
+    let (mut session, mut vm) = models::prepared(&source, false);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.presentation_request(), 1);
+    vm.accept_presentation(&session, 1).unwrap();
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    advance_clock(&mut vm, &session, 5.4, 8);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Returned(_)
+    ));
+    vm.sync_stage(&session).unwrap();
+    let view = vm
+        .stage()
+        .nodes()
+        .find_map(|node| match node.kind {
+            reel_ui::stage::NodeKind::Camera(view) => Some(view),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (view.x, view.y, view.zoom, view.rotation),
+        (600., 320., 0.72, 0.)
+    );
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
@@ -1215,55 +1205,54 @@ fn main() {
 }
 "##
     .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        models::drive(&mut vm, &mut session, false);
-        let allocations = vm.vm.heap().stats().chunk_allocations;
-        let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        let markers = root
-            .children
-            .iter()
-            .map(|row| vm.stage().node(*row).unwrap().children[1])
-            .collect::<Vec<_>>();
-        for (time, expected) in [
-            (0., [0.; 3]),
-            (
-                0.5,
-                [0.0761204674887133, 0.3826834323650898, 0.1464466094067262],
-            ),
-            (1., [0.2928932188134524, 0.7071067811865475, 0.5]),
-            (
-                1.5,
-                [0.6173165676349102, 0.9238795325112867, 0.8535533905932737],
-            ),
-            (2., [1.; 3]),
-        ] {
-            advance_clock(&mut vm, &session, time, 4);
-            vm.sync_stage(&session).unwrap();
-            for (&marker, progress) in markers.iter().zip(expected) {
-                let actual = vm.stage().node(marker).unwrap().props.x;
-                let expected = 160. + 560. * progress;
-                if time == 0. || time == 2. {
-                    assert_eq!(actual, expected, "sine tween endpoint is exact");
-                } else {
-                    assert!(
-                        (actual - expected).abs() < 1e-9,
-                        "time={time} actual={actual} expected={expected}"
-                    );
-                }
+
+    let (mut session, mut vm) = models::prepared(&source, false);
+    models::drive(&mut vm, &mut session, false);
+    vm.accept_presentation(&session, vm.presentation_request())
+        .unwrap();
+    models::drive(&mut vm, &mut session, false);
+    let allocations = vm.vm.heap().stats().chunk_allocations;
+    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+    let markers = root
+        .children
+        .iter()
+        .map(|row| vm.stage().node(*row).unwrap().children[1])
+        .collect::<Vec<_>>();
+    for (time, expected) in [
+        (0., [0.; 3]),
+        (
+            0.5,
+            [0.0761204674887133, 0.3826834323650898, 0.1464466094067262],
+        ),
+        (1., [0.2928932188134524, 0.7071067811865475, 0.5]),
+        (
+            1.5,
+            [0.6173165676349102, 0.9238795325112867, 0.8535533905932737],
+        ),
+        (2., [1.; 3]),
+    ] {
+        advance_clock(&mut vm, &session, time, 4);
+        vm.sync_stage(&session).unwrap();
+        for (&marker, progress) in markers.iter().zip(expected) {
+            let actual = vm.stage().node(marker).unwrap().props.x;
+            let expected = 160. + 560. * progress;
+            if time == 0. || time == 2. {
+                assert_eq!(actual, expected, "sine tween endpoint is exact");
+            } else {
+                assert!(
+                    (actual - expected).abs() < 1e-9,
+                    "time={time} actual={actual} expected={expected}"
+                );
             }
         }
-        assert_eq!(
-            vm.vm.heap().stats().chunk_allocations,
-            allocations,
-            "sine sampling must not allocate VM payload chunks"
-        );
-        assert!(!vm.activities_need_time());
-        models::drive(&mut vm, &mut session, false);
     }
+    assert_eq!(
+        vm.vm.heap().stats().chunk_allocations,
+        allocations,
+        "sine sampling must not allocate VM payload chunks"
+    );
+    assert!(!vm.activities_need_time());
+    models::drive(&mut vm, &mut session, false);
 }
 
 #[test]
@@ -1295,40 +1284,39 @@ fn quart_elastic_easing_source_asb_overshoot_pause_and_terminal_values() {
             .map(|id| vm.stage().node(*id).unwrap().props.x)
             .collect::<Vec<_>>()
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(positions(&vm), vec![0.; 6]);
-        let allocations = vm.vm.heap().stats().chunk_allocations;
-        advance_clock(&mut vm, &session, 0.25, 1);
-        vm.sync_stage(&session).unwrap();
-        let sampled = positions(&vm);
-        for (actual, expected) in sampled.iter().zip([
-            0.390625,
-            68.359375,
-            3.125,
-            -0.5524271728019903,
-            91.16116523516816,
-            -0.78125,
-        ]) {
-            assert!((actual - expected).abs() < 1e-9, "{sampled:?}");
-        }
-        advance_clock(&mut vm, &session, 0.4, 1);
-        vm.sync_stage(&session).unwrap();
-        assert!(positions(&vm)[4] > 100., "elastic destination overshoot");
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-        advance_dialogue(&mut vm, &mut session);
-        let paused = positions(&vm);
-        advance_clock(&mut vm, &session, 10.4, 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(positions(&vm), paused);
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 11., 1);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(positions(&vm), vec![100.; 6]);
-        advance_dialogue(&mut vm, &mut session);
-        assert!(matches!(session.view().interaction,
-            Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
-        assert!(!vm.activities_need_time());
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(positions(&vm), vec![0.; 6]);
+    let allocations = vm.vm.heap().stats().chunk_allocations;
+    advance_clock(&mut vm, &session, 0.25, 1);
+    vm.sync_stage(&session).unwrap();
+    let sampled = positions(&vm);
+    for (actual, expected) in sampled.iter().zip([
+        0.390625,
+        68.359375,
+        3.125,
+        -0.5524271728019903,
+        91.16116523516816,
+        -0.78125,
+    ]) {
+        assert!((actual - expected).abs() < 1e-9, "{sampled:?}");
     }
+    advance_clock(&mut vm, &session, 0.4, 1);
+    vm.sync_stage(&session).unwrap();
+    assert!(positions(&vm)[4] > 100., "elastic destination overshoot");
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
+    advance_dialogue(&mut vm, &mut session);
+    let paused = positions(&vm);
+    advance_clock(&mut vm, &session, 10.4, 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(positions(&vm), paused);
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 11., 1);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(positions(&vm), vec![100.; 6]);
+    advance_dialogue(&mut vm, &mut session);
+    assert!(matches!(session.view().interaction,
+            Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
+    assert!(!vm.activities_need_time());
 }

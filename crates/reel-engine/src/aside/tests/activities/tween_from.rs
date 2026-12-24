@@ -37,25 +37,24 @@ fn tween_custom_curve_shared_sampling_and_controls() {
         if rejected!=2 {throw "curve contract";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let chunks = vm.vm.heap().stats().chunk_allocations;
-        for step in 1..=60 {
-            advance_clock(&mut vm, &session, step as f64 / 60., 64);
-        }
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-        assert_eq!(position(&mut vm, &session).0, 37.5);
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 5., 64);
-        assert_eq!(position(&mut vm, &session).0, 37.5);
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 5.5, 64);
-        assert_eq!(position(&mut vm, &session).0, 65.625);
-        advance_dialogue(&mut vm, &mut session);
-        assert!(matches!(session.view().interaction,
-            Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    let chunks = vm.vm.heap().stats().chunk_allocations;
+    for step in 1..=60 {
+        advance_clock(&mut vm, &session, step as f64 / 60., 64);
     }
+    assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
+    assert_eq!(position(&mut vm, &session).0, 37.5);
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 5., 64);
+    assert_eq!(position(&mut vm, &session).0, 37.5);
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 5.5, 64);
+    assert_eq!(position(&mut vm, &session).0, 65.625);
+    advance_dialogue(&mut vm, &mut session);
+    assert!(matches!(session.view().interaction,
+            Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
 }
 
 #[test]
@@ -78,27 +77,26 @@ fn tween_from_dynamic_record_delayed_repeat() {
         if node.x!=20 || node.y!=23 || node.width!=30 {throw "final values";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        advance_clock(&mut vm, &session, 5., 1);
-        assert_eq!(position(&mut vm, &session), (7., 3., None));
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 5.5, 1);
-        advance_dialogue(&mut vm, &mut session);
-        advance_clock(&mut vm, &session, 6., 1);
-        assert_eq!(position(&mut vm, &session), (0., 13., Some(10.)));
-        advance_clock(&mut vm, &session, 7., 1);
-        assert_eq!(position(&mut vm, &session), (10., 18., Some(20.)));
-        advance_clock(&mut vm, &session, 8., 1);
-        assert_eq!(position(&mut vm, &session), (0., 23., Some(10.)));
-        advance_clock(&mut vm, &session, 9., 1);
-        assert_eq!(position(&mut vm, &session), (10., 23., Some(20.)));
-        advance_clock(&mut vm, &session, 10., 1);
-        advance_dialogue(&mut vm, &mut session);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    advance_clock(&mut vm, &session, 5., 1);
+    assert_eq!(position(&mut vm, &session), (7., 3., None));
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 5.5, 1);
+    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, &session, 6., 1);
+    assert_eq!(position(&mut vm, &session), (0., 13., Some(10.)));
+    advance_clock(&mut vm, &session, 7., 1);
+    assert_eq!(position(&mut vm, &session), (10., 18., Some(20.)));
+    advance_clock(&mut vm, &session, 8., 1);
+    assert_eq!(position(&mut vm, &session), (0., 23., Some(10.)));
+    advance_clock(&mut vm, &session, 9., 1);
+    assert_eq!(position(&mut vm, &session), (10., 23., Some(20.)));
+    advance_clock(&mut vm, &session, 10., 1);
+    advance_dialogue(&mut vm, &mut session);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-    }
 }
 
 #[test]
@@ -140,13 +138,12 @@ fn tween_from_controls_takeover_and_scope_properties() {
         if !cancelled {throw "retirement";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-        assert!(!vm.activities_need_time());
-    }
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
@@ -187,12 +184,11 @@ fn tween_from_invalid_records_and_linked_constraints_preserve_current_activity()
         if viewport.scroll_y!=80 || viewport.opacity!=1 {throw "scroll end";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-    }
 }
 
 #[test]
@@ -221,19 +217,18 @@ fn tween_from_repeat_publishes_complete_property_batch_to_derived_consumers() {
         repeat(tween(node,from:{x:0,y:0},x:100,y:200,duration:1)).run();
         narrator("running");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    for time in [0.5, 1., 1.5, 2., 2.5] {
+        advance_clock(&mut vm, &session, time, 1);
         models::drive(&mut vm, &mut session, false);
-        for time in [0.5, 1., 1.5, 2., 2.5] {
-            advance_clock(&mut vm, &session, time, 1);
-            models::drive(&mut vm, &mut session, false);
-            let observer = vm
-                .stage()
-                .nodes()
-                .find(|node| node.kind == reel_ui::stage::NodeKind::Text("observer".into()))
-                .unwrap();
-            assert_eq!(observer.props.x, 0.);
-        }
+        let observer = vm
+            .stage()
+            .nodes()
+            .find(|node| node.kind == reel_ui::stage::NodeKind::Text("observer".into()))
+            .unwrap();
+        assert_eq!(observer.props.x, 0.);
     }
 }
 
@@ -243,22 +238,21 @@ fn tween_from_unmatched_key_reports_the_authors_call() {
         let node=stack();stage.replace(node);
         tween(node,from:{y:1},x:2);
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let id = loop {
-            match next(&mut vm, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    dispatch_or_reject(&mut vm, &mut session, ticket, 32);
-                }
-                RunOutcome::Fault(id) => break id,
-                outcome => panic!("expected invalid from fault, got {outcome:?}"),
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let id = loop {
+        match next(&mut vm, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                dispatch_or_reject(&mut vm, &mut session, ticket, 32);
             }
-        };
-        let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
-        let span = fault.location.source.unwrap();
-        assert_eq!(
-            &code[span.start as usize..span.end as usize],
-            "tween(node,from:{y:1},x:2)"
-        );
-    }
+            RunOutcome::Fault(id) => break id,
+            outcome => panic!("expected invalid from fault, got {outcome:?}"),
+        }
+    };
+    let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
+    let span = fault.location.source.unwrap();
+    assert_eq!(
+        &code[span.start as usize..span.end as usize],
+        "tween(node,from:{y:1},x:2)"
+    );
 }

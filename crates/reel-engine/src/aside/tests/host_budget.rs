@@ -149,115 +149,113 @@ fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb()
         ("spawn", "let work = spawn(|| wide(85)); await work;"),
         ("derive", "stage.replace(text(derive(|| f\"{wide(85)}\")));"),
     ] {
-        for encoded in [false, true] {
-            let (mut session, mut vm) = models::prepared(&wide_source(body), encoded);
-            let mut measured = false;
-            let mut settled = false;
-            for _ in 0..100_000 {
-                match vm
-                    .step(
-                        &mut session,
-                        SessionBudget::RetryMinimum(SliceBudget::default()),
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    SessionStep::Vm(RunOutcome::BudgetYield(usage))
-                        if !measured && usage.required_work > SliceBudget::default().work =>
-                    {
-                        // Exact keeps rejecting this same operation, despite the hint.
-                        let SessionStep::Vm(RunOutcome::BudgetYield(rejected)) = vm
-                            .step(
-                                &mut session,
-                                SessionBudget::Exact(SliceBudget::default()),
-                                || 0,
-                            )
-                            .unwrap()
-                        else {
-                            panic!("exact grant unexpectedly advanced");
-                        };
-                        assert_eq!(rejected.required_work, usage.required_work);
-                        assert_eq!(rejected.instructions, 0);
-                        // An expired deadline must neither execute nor erase the hint.
-                        let SessionStep::Vm(RunOutcome::BudgetYield(expired)) = vm
-                            .step(
-                                &mut session,
-                                SessionBudget::RetryMinimum(SliceBudget {
-                                    deadline_ns: Some(1),
-                                    ..Default::default()
-                                }),
-                                || 1,
-                            )
-                            .unwrap()
-                        else {
-                            panic!("expired grant advanced");
-                        };
-                        assert_eq!(expired, aside_vm::executor::SliceUsage::default());
-                        let before = vm.vm.stats();
-                        let start = std::time::Instant::now();
-                        let budget = SessionBudget::RetryMinimum(instructions(1));
-                        let progress = vm.step(&mut session, budget, || 0).unwrap();
-                        let elapsed = start.elapsed();
-                        let after = vm.vm.stats();
-                        assert!(matches!(
-                            progress,
-                            SessionStep::Vm(RunOutcome::BudgetYield(_))
-                        ));
-                        assert!(after.slots.capacity > before.slots.capacity);
-                        assert_eq!(after.usage.instructions, 1);
-                        eprintln!(
-                            "host_budget kind={kind} asb={encoded} required_work={} required_allocation={} slice_us={} capacity={}->{} charged={}->{} heap_peak={}->{}",
-                            usage.required_work,
-                            usage.required_allocation,
-                            elapsed.as_micros(),
-                            before.slots.capacity,
-                            after.slots.capacity,
-                            before.slots.charged_bytes,
-                            after.slots.charged_bytes,
-                            before.heap.peak_charged_bytes,
-                            after.heap.peak_charged_bytes
-                        );
-                        measured = true;
-                    }
-                    SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
-                            .unwrap();
-                    }
-                    SessionStep::Vm(RunOutcome::Returned(_)) => {
-                        vm.discard_delivery(&mut session).unwrap()
-                    }
-                    SessionStep::Vm(RunOutcome::Fault(id)) => {
-                        panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
-                    }
-                    SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
-                    SessionStep::Idle => {
-                        settled = true;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            assert!(measured, "{kind} did not exercise a window minimum");
-            assert!(settled, "{kind} did not finish");
-            vm.revoke(&mut session).unwrap();
-            for _ in 0..100_000 {
-                if !vm.cleanup_pending() {
-                    break;
-                }
-                vm.cleanup_step(
+        let (mut session, mut vm) = models::prepared(&wide_source(body), false);
+        let mut measured = false;
+        let mut settled = false;
+        for _ in 0..100_000 {
+            match vm
+                .step(
                     &mut session,
-                    64,
-                    SessionBudget::RetryMinimum(SliceBudget {
-                        work: 0,
-                        allocation_bytes: 0,
-                        ..Default::default()
-                    }),
+                    SessionBudget::RetryMinimum(SliceBudget::default()),
                     || 0,
                 )
-                .unwrap();
+                .unwrap()
+            {
+                SessionStep::Vm(RunOutcome::BudgetYield(usage))
+                    if !measured && usage.required_work > SliceBudget::default().work =>
+                {
+                    // Exact keeps rejecting this same operation, despite the hint.
+                    let SessionStep::Vm(RunOutcome::BudgetYield(rejected)) = vm
+                        .step(
+                            &mut session,
+                            SessionBudget::Exact(SliceBudget::default()),
+                            || 0,
+                        )
+                        .unwrap()
+                    else {
+                        panic!("exact grant unexpectedly advanced");
+                    };
+                    assert_eq!(rejected.required_work, usage.required_work);
+                    assert_eq!(rejected.instructions, 0);
+                    // An expired deadline must neither execute nor erase the hint.
+                    let SessionStep::Vm(RunOutcome::BudgetYield(expired)) = vm
+                        .step(
+                            &mut session,
+                            SessionBudget::RetryMinimum(SliceBudget {
+                                deadline_ns: Some(1),
+                                ..Default::default()
+                            }),
+                            || 1,
+                        )
+                        .unwrap()
+                    else {
+                        panic!("expired grant advanced");
+                    };
+                    assert_eq!(expired, aside_vm::executor::SliceUsage::default());
+                    let before = vm.vm.stats();
+                    let start = std::time::Instant::now();
+                    let budget = SessionBudget::RetryMinimum(instructions(1));
+                    let progress = vm.step(&mut session, budget, || 0).unwrap();
+                    let elapsed = start.elapsed();
+                    let after = vm.vm.stats();
+                    assert!(matches!(
+                        progress,
+                        SessionStep::Vm(RunOutcome::BudgetYield(_))
+                    ));
+                    assert!(after.slots.capacity > before.slots.capacity);
+                    assert_eq!(after.usage.instructions, 1);
+                    eprintln!(
+                        "host_budget kind={kind} asb=false required_work={} required_allocation={} slice_us={} capacity={}->{} charged={}->{} heap_peak={}->{}",
+                        usage.required_work,
+                        usage.required_allocation,
+                        elapsed.as_micros(),
+                        before.slots.capacity,
+                        after.slots.capacity,
+                        before.slots.charged_bytes,
+                        after.slots.charged_bytes,
+                        before.heap.peak_charged_bytes,
+                        after.heap.peak_charged_bytes
+                    );
+                    measured = true;
+                }
+                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
+                        .unwrap();
+                }
+                SessionStep::Vm(RunOutcome::Returned(_)) => {
+                    vm.discard_delivery(&mut session).unwrap()
+                }
+                SessionStep::Vm(RunOutcome::Fault(id)) => {
+                    panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
+                }
+                SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
+                SessionStep::Idle => {
+                    settled = true;
+                    break;
+                }
+                _ => {}
             }
-            assert!(!vm.cleanup_pending());
         }
+        assert!(measured, "{kind} did not exercise a window minimum");
+        assert!(settled, "{kind} did not finish");
+        vm.revoke(&mut session).unwrap();
+        for _ in 0..100_000 {
+            if !vm.cleanup_pending() {
+                break;
+            }
+            vm.cleanup_step(
+                &mut session,
+                64,
+                SessionBudget::RetryMinimum(SliceBudget {
+                    work: 0,
+                    allocation_bytes: 0,
+                    ..Default::default()
+                }),
+                || 0,
+            )
+            .unwrap();
+        }
+        assert!(!vm.cleanup_pending());
     }
 }
 

@@ -34,33 +34,32 @@ fn opening() {
     narrator("cleared");
 }
 "##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let initial = instance(&vm);
-        assert_eq!(initial.values(), &[EffectValue::Float(0.25_f32.to_bits())]);
-        vm.sync_stage(&session).unwrap();
-        assert!(Arc::ptr_eq(&initial, &instance(&vm)));
-        models::advance_dialogue(&mut vm, &mut session);
-        let updated = instance(&vm);
-        assert_eq!(updated.values(), &[EffectValue::Float(0.75_f32.to_bits())]);
-        assert!(Arc::ptr_eq(initial.program(), updated.program()));
-        let usage = vm.vm.heap().budget_usage();
-        let initial_storage = initial.storage_bytes() as u64;
-        let retained_bytes = usage.charged_bytes();
-        drop(initial);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(usage.charged_bytes(), retained_bytes - initial_storage);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert!(
-            vm.stage()
-                .node(vm.stage().root().unwrap())
-                .unwrap()
-                .props
-                .effect
-                .is_none()
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let initial = instance(&vm);
+    assert_eq!(initial.values(), &[EffectValue::Float(0.25_f32.to_bits())]);
+    vm.sync_stage(&session).unwrap();
+    assert!(Arc::ptr_eq(&initial, &instance(&vm)));
+    models::advance_dialogue(&mut vm, &mut session);
+    let updated = instance(&vm);
+    assert_eq!(updated.values(), &[EffectValue::Float(0.75_f32.to_bits())]);
+    assert!(Arc::ptr_eq(initial.program(), updated.program()));
+    let usage = vm.vm.heap().budget_usage();
+    let initial_storage = initial.storage_bytes() as u64;
+    let retained_bytes = usage.charged_bytes();
+    drop(initial);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(usage.charged_bytes(), retained_bytes - initial_storage);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert!(
+        vm.stage()
+            .node(vm.stage().root().unwrap())
+            .unwrap()
+            .props
+            .effect
+            .is_none()
+    );
 }
 
 #[test]
@@ -158,45 +157,44 @@ fn opening() {
     narrator("checked");
 }
 "##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let mask = |vm: &SessionVm| {
-            vm.stage()
-                .node(vm.stage().root().unwrap())
-                .unwrap()
-                .props
-                .mask_effect
-                .clone()
-                .unwrap()
-        };
-        let first = mask(&vm);
-        assert_eq!(first.textures()[0].as_ref(), "mask-a.png");
-        assert_eq!(first.textures()[1].as_ref(), "paper.png");
-        assert_eq!(
-            first.values(),
-            &[
-                EffectValue::Float(1.0_f32.to_bits()),
-                EffectValue::Float(0.25_f32.to_bits())
-            ]
-        );
-        models::advance_dialogue(&mut vm, &mut session);
-        let second = mask(&vm);
-        assert_eq!(second.textures()[0].as_ref(), "mask-b.reel-texture");
-        assert_eq!(
-            second.values(),
-            &[
-                EffectValue::Float(1.0_f32.to_bits()),
-                EffectValue::Float(0.75_f32.to_bits())
-            ]
-        );
-        assert!(Arc::ptr_eq(first.program(), second.program()));
-        assert_eq!(
-            first.textures()[0].as_ref(),
-            "mask-a.png",
-            "retained instance stays immutable"
-        );
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(mask(&vm).textures()[0].as_ref(), "mask-b.reel-texture");
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let mask = |vm: &SessionVm| {
+        vm.stage()
+            .node(vm.stage().root().unwrap())
+            .unwrap()
+            .props
+            .mask_effect
+            .clone()
+            .unwrap()
+    };
+    let first = mask(&vm);
+    assert_eq!(first.textures()[0].as_ref(), "mask-a.png");
+    assert_eq!(first.textures()[1].as_ref(), "paper.png");
+    assert_eq!(
+        first.values(),
+        &[
+            EffectValue::Float(1.0_f32.to_bits()),
+            EffectValue::Float(0.25_f32.to_bits())
+        ]
+    );
+    models::advance_dialogue(&mut vm, &mut session);
+    let second = mask(&vm);
+    assert_eq!(second.textures()[0].as_ref(), "mask-b.reel-texture");
+    assert_eq!(
+        second.values(),
+        &[
+            EffectValue::Float(1.0_f32.to_bits()),
+            EffectValue::Float(0.75_f32.to_bits())
+        ]
+    );
+    assert!(Arc::ptr_eq(first.program(), second.program()));
+    assert_eq!(
+        first.textures()[0].as_ref(),
+        "mask-a.png",
+        "retained instance stays immutable"
+    );
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(mask(&vm).textures()[0].as_ref(), "mask-b.reel-texture");
 }

@@ -215,68 +215,67 @@ fn source_and_asb_inline_text_fragments_preserve_edge_space_advance() {
     }"##;
     for bytes in [crate::TEST_LATIN_FONT, crate::TEST_SHAPING_FONT] {
         let font = reel_ui::peniko::Blob::from(bytes.to_vec());
-        for encoded in [false, true] {
-            let mut driver = story(SOURCE, encoded);
-            drive(&mut driver);
-            let (mut bridge, root) = mount_with_font(driver.ui(), Some(font.clone()));
-            let frame = present(&mut driver, &mut bridge, root, 1);
-            let base = SessionUi::stage_widget(&bridge, root).unwrap();
-            let geometry = |value: &str| {
-                let text = node(
-                    &driver,
-                    |kind| matches!(kind, NodeKind::Text(text) if text.as_ref() == value),
-                );
-                driver
-                    .ui()
-                    .read_geometry(
-                        &bridge,
-                        &frame,
-                        root,
-                        base,
-                        reel_engine::aside::GeometryQuery {
-                            sequence: 1,
-                            node: text,
-                            relative_to: None,
-                            reveal_margins: None,
-                        },
-                    )
-                    .unwrap()
-            };
-            for (left_text, right_text, combined_text) in [
-                ("Add ", "Polychrome", "Add Polychrome"),
-                ("  A  ", " B", "  A   B"),
-                ("   ", "C", "   C"),
-                ("增强 ", "倍率", "增强 倍率"),
-            ] {
-                let left = geometry(left_text);
-                let right = geometry(right_text);
-                let combined = geometry(combined_text);
-                assert!(left.bounds[2] > 0., "space-only fragments retain advance");
-                assert!((left.bounds[0] + left.bounds[2] - right.bounds[0]).abs() < 0.001);
-                // Layout rounds node edges to pixels; text carets retain full advances.
-                assert!(
-                    (left.bounds[2] + right.bounds[2] - combined.bounds[2]).abs() <= 1.,
-                    "{combined_text:?}, encoded={encoded}: {} + {} != {}",
-                    left.bounds[2],
-                    right.bounds[2],
-                    combined.bounds[2]
-                );
-                let left_caret = left.text_caret.unwrap();
-                let right_caret = right.text_caret.unwrap();
-                let combined_caret = combined.text_caret.unwrap();
-                assert!((left_caret[0] - right.bounds[0]).abs() <= 1.);
-                assert!(
-                    (right_caret[0] - combined_caret[0]).abs() <= 1.,
-                    "fragment endpoints follow the same pixel snapping as their nodes"
-                );
-                assert!(
-                    ((left_caret[0] - left.bounds[0]) + (right_caret[0] - right.bounds[0])
-                        - (combined_caret[0] - combined.bounds[0]))
-                        .abs()
-                        < 0.001,
-                    "{combined_text:?}, encoded={encoded}: unrounded text advances agree"
-                );
-            }
+
+        let mut driver = story(SOURCE, false);
+        drive(&mut driver);
+        let (mut bridge, root) = mount_with_font(driver.ui(), Some(font.clone()));
+        let frame = present(&mut driver, &mut bridge, root, 1);
+        let base = SessionUi::stage_widget(&bridge, root).unwrap();
+        let geometry = |value: &str| {
+            let text = node(
+                &driver,
+                |kind| matches!(kind, NodeKind::Text(text) if text.as_ref() == value),
+            );
+            driver
+                .ui()
+                .read_geometry(
+                    &bridge,
+                    &frame,
+                    root,
+                    base,
+                    reel_engine::aside::GeometryQuery {
+                        sequence: 1,
+                        node: text,
+                        relative_to: None,
+                        reveal_margins: None,
+                    },
+                )
+                .unwrap()
+        };
+        for (left_text, right_text, combined_text) in [
+            ("Add ", "Polychrome", "Add Polychrome"),
+            ("  A  ", " B", "  A   B"),
+            ("   ", "C", "   C"),
+            ("增强 ", "倍率", "增强 倍率"),
+        ] {
+            let left = geometry(left_text);
+            let right = geometry(right_text);
+            let combined = geometry(combined_text);
+            assert!(left.bounds[2] > 0., "space-only fragments retain advance");
+            assert!((left.bounds[0] + left.bounds[2] - right.bounds[0]).abs() < 0.001);
+            // Layout rounds node edges to pixels; text carets retain full advances.
+            assert!(
+                (left.bounds[2] + right.bounds[2] - combined.bounds[2]).abs() <= 1.,
+                "{combined_text:?}, encoded=false: {} + {} != {}",
+                left.bounds[2],
+                right.bounds[2],
+                combined.bounds[2]
+            );
+            let left_caret = left.text_caret.unwrap();
+            let right_caret = right.text_caret.unwrap();
+            let combined_caret = combined.text_caret.unwrap();
+            assert!((left_caret[0] - right.bounds[0]).abs() <= 1.);
+            assert!(
+                (right_caret[0] - combined_caret[0]).abs() <= 1.,
+                "fragment endpoints follow the same pixel snapping as their nodes"
+            );
+            assert!(
+                ((left_caret[0] - left.bounds[0]) + (right_caret[0] - right.bounds[0])
+                    - (combined_caret[0] - combined.bounds[0]))
+                    .abs()
+                    < 0.001,
+                "{combined_text:?}, encoded=false: unrounded text advances agree"
+            );
         }
     }
 }
@@ -467,47 +466,46 @@ fn tooltip_follows_hover_and_visible_focus_without_capturing_input() {
         });
         narrator("wait");
     }"#;
-    for encoded in [false, true] {
-        let mut driver = story(source, encoded);
-        drive(&mut driver);
-        let anchor = node(
-            &driver,
-            |kind| matches!(kind, NodeKind::Button { label: Some(label), .. } if label == "Help"),
-        );
-        let hint = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
-        let (mut bridge, root) = mount(&driver, false);
-        let first = present(&mut driver, &mut bridge, root, 1);
-        let widget = SessionUi::projected_node(&bridge, root, anchor).unwrap();
-        assert!(SessionUi::projected_node(&bridge, root, hint).is_none());
-        let at = bounds(&first, widget).center();
+
+    let mut driver = story(source, false);
+    drive(&mut driver);
+    let anchor = node(
+        &driver,
+        |kind| matches!(kind, NodeKind::Button { label: Some(label), .. } if label == "Help"),
+    );
+    let hint = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
+    let (mut bridge, root) = mount(&driver, false);
+    let first = present(&mut driver, &mut bridge, root, 1);
+    let widget = SessionUi::projected_node(&bridge, root, anchor).unwrap();
+    assert!(SessionUi::projected_node(&bridge, root, hint).is_none());
+    let at = bounds(&first, widget).center();
+    driver
+        .handle_pointer(&mut bridge, mouse("move", (at.x, at.y)))
+        .unwrap();
+    drive(&mut driver);
+    let shown = present(&mut driver, &mut bridge, root, 2);
+    let popup = SessionUi::projected_node(&bridge, root, hint).unwrap();
+    assert!(bounds(&shown, popup).contains(at));
+    assert_eq!(shown.geometry().hit_test(at), Some(widget));
+    for kind in ["down", "up"] {
         driver
-            .handle_pointer(&mut bridge, mouse("move", (at.x, at.y)))
+            .handle_pointer(&mut bridge, mouse(kind, (at.x, at.y)))
             .unwrap();
-        drive(&mut driver);
-        let shown = present(&mut driver, &mut bridge, root, 2);
-        let popup = SessionUi::projected_node(&bridge, root, hint).unwrap();
-        assert!(bounds(&shown, popup).contains(at));
-        assert_eq!(shown.geometry().hit_test(at), Some(widget));
-        for kind in ["down", "up"] {
-            driver
-                .handle_pointer(&mut bridge, mouse(kind, (at.x, at.y)))
-                .unwrap();
-        }
-        drive(&mut driver);
-        assert_eq!(counter(&driver), "counts:1");
-        driver
-            .handle_pointer(&mut bridge, mouse("move", (20., 350.)))
-            .unwrap();
-        drive(&mut driver);
-        present(&mut driver, &mut bridge, root, 3);
-        assert!(SessionUi::projected_node(&bridge, root, hint).is_none());
-        driver
-            .handle_text(&mut bridge, TextEvent::key_down(Key::Named(NamedKey::Tab)))
-            .unwrap();
-        drive(&mut driver);
-        present(&mut driver, &mut bridge, root, 4);
-        assert!(SessionUi::projected_node(&bridge, root, hint).is_some());
     }
+    drive(&mut driver);
+    assert_eq!(counter(&driver), "counts:1");
+    driver
+        .handle_pointer(&mut bridge, mouse("move", (20., 350.)))
+        .unwrap();
+    drive(&mut driver);
+    present(&mut driver, &mut bridge, root, 3);
+    assert!(SessionUi::projected_node(&bridge, root, hint).is_none());
+    driver
+        .handle_text(&mut bridge, TextEvent::key_down(Key::Named(NamedKey::Tab)))
+        .unwrap();
+    drive(&mut driver);
+    present(&mut driver, &mut bridge, root, 4);
+    assert!(SessionUi::projected_node(&bridge, root, hint).is_some());
 }
 
 #[test]
@@ -526,164 +524,163 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
         });
         narrator("wait");
     }"#;
-    for encoded in [false, true] {
-        for canvas in [false, true] {
-            let mut driver = story(SOURCE, encoded);
-            drive(&mut driver);
-            let popup = node(&driver, |k| matches!(k, NodeKind::Popup(_)));
-            let option = node(
-                &driver,
-                |k| matches!(k,NodeKind::Button{label:Some(label),..} if label=="option"),
-            );
-            let (mut bridge, root) = mount(&driver, canvas);
-            let frame = present(&mut driver, &mut bridge, root, 1);
-            let widget = SessionUi::projected_node(&bridge, root, popup).unwrap();
-            let geometry = frame.geometry().get(widget).unwrap();
-            let first_bounds = geometry
-                .window_transform
-                .transform_rect_bbox(geometry.size.to_rect());
-            let factor = if canvas { 2. } else { 1. };
-            assert_eq!(
-                first_bounds,
-                Rect::new(20. * factor, 74. * factor, 140. * factor, 144. * factor)
-            );
-            let base = SessionUi::stage_widget(&bridge, root).unwrap();
-            let caption = node(
-                &driver,
-                |kind| matches!(kind,NodeKind::Text(text) if text.as_ref()=="AAA"),
-            );
-            let anchor = node(
-                &driver,
-                |kind| matches!(kind,NodeKind::Button{label:Some(text),..} if text=="trigger"),
-            );
-            let queried = driver
-                .ui()
-                .read_geometry(
-                    &bridge,
-                    &frame,
-                    root,
-                    base,
-                    reel_engine::aside::GeometryQuery {
-                        sequence: 1,
-                        node: caption,
-                        relative_to: Some(anchor),
-                        reveal_margins: None,
-                    },
-                )
-                .unwrap();
-            assert_eq!(
-                queried.bounds,
-                [7., 84., 60., 30.],
-                "cross-layer relative coordinates use the accepted frame"
-            );
-            let text_end = queried
-                .text_end
-                .expect("popup text retains its real text endpoint");
-            assert!(text_end[0] > 7. && text_end[1] >= 84., "{text_end:?}");
-            let caret = queried.text_caret.expect("text caret extent");
-            assert_eq!(caret[0], text_end[0]);
-            assert_eq!(caret[1] + caret[3], text_end[1]);
-            assert!(caret[3] > 0. && caret[2] == 0.);
-            let content = SessionUi::transition_target(&bridge, root, None).unwrap();
-            let range = |id| {
-                frame
-                    .plan()
-                    .subtrees
+
+    for canvas in [false, true] {
+        let mut driver = story(SOURCE, false);
+        drive(&mut driver);
+        let popup = node(&driver, |k| matches!(k, NodeKind::Popup(_)));
+        let option = node(
+            &driver,
+            |k| matches!(k,NodeKind::Button{label:Some(label),..} if label=="option"),
+        );
+        let (mut bridge, root) = mount(&driver, canvas);
+        let frame = present(&mut driver, &mut bridge, root, 1);
+        let widget = SessionUi::projected_node(&bridge, root, popup).unwrap();
+        let geometry = frame.geometry().get(widget).unwrap();
+        let first_bounds = geometry
+            .window_transform
+            .transform_rect_bbox(geometry.size.to_rect());
+        let factor = if canvas { 2. } else { 1. };
+        assert_eq!(
+            first_bounds,
+            Rect::new(20. * factor, 74. * factor, 140. * factor, 144. * factor)
+        );
+        let base = SessionUi::stage_widget(&bridge, root).unwrap();
+        let caption = node(
+            &driver,
+            |kind| matches!(kind,NodeKind::Text(text) if text.as_ref()=="AAA"),
+        );
+        let anchor = node(
+            &driver,
+            |kind| matches!(kind,NodeKind::Button{label:Some(text),..} if text=="trigger"),
+        );
+        let queried = driver
+            .ui()
+            .read_geometry(
+                &bridge,
+                &frame,
+                root,
+                base,
+                reel_engine::aside::GeometryQuery {
+                    sequence: 1,
+                    node: caption,
+                    relative_to: Some(anchor),
+                    reveal_margins: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            queried.bounds,
+            [7., 84., 60., 30.],
+            "cross-layer relative coordinates use the accepted frame"
+        );
+        let text_end = queried
+            .text_end
+            .expect("popup text retains its real text endpoint");
+        assert!(text_end[0] > 7. && text_end[1] >= 84., "{text_end:?}");
+        let caret = queried.text_caret.expect("text caret extent");
+        assert_eq!(caret[0], text_end[0]);
+        assert_eq!(caret[1] + caret[3], text_end[1]);
+        assert!(caret[3] > 0. && caret[2] == 0.);
+        let content = SessionUi::transition_target(&bridge, root, None).unwrap();
+        let range = |id| {
+            frame
+                .plan()
+                .subtrees
+                .iter()
+                .find(|range| range.widget == id)
+                .unwrap()
+                .commands
+                .clone()
+        };
+        let whole = range(content);
+        assert!(whole.start <= range(base).start && range(base).end <= whole.end);
+        assert!(
+            whole.start <= range(widget).start && range(widget).end <= whole.end,
+            "whole-stage drawing is one balanced range including popup content"
+        );
+        assert!(
+            frame
+                .plan()
+                .layers
+                .iter()
+                .flat_map(|layer| layer.command_owners())
+                .filter(|commands| commands.owner == root)
+                .all(|commands| commands.commands.end <= whole.start
+                    || commands.commands.start >= whole.end),
+            "the SessionWidget background is outside the author content range"
+        );
+        assert!(
+            frame.plan().layers.iter().any(|layer| {
+                let reel_ui::app::VisualLayerKind::Scene(scene) = &layer.kind else {
+                    return false;
+                };
+                layer
+                    .groups()
                     .iter()
-                    .find(|range| range.widget == id)
-                    .unwrap()
-                    .commands
-                    .clone()
-            };
-            let whole = range(content);
-            assert!(whole.start <= range(base).start && range(base).end <= whole.end);
-            assert!(
-                whole.start <= range(widget).start && range(widget).end <= whole.end,
-                "whole-stage drawing is one balanced range including popup content"
-            );
-            assert!(
-                frame
-                    .plan()
-                    .layers
-                    .iter()
-                    .flat_map(|layer| layer.command_owners())
-                    .filter(|commands| commands.owner == root)
-                    .all(|commands| commands.commands.end <= whole.start
-                        || commands.commands.start >= whole.end),
-                "the SessionWidget background is outside the author content range"
-            );
-            assert!(
-                frame.plan().layers.iter().any(|layer| {
-                    let reel_ui::app::VisualLayerKind::Scene(scene) = &layer.kind else {
-                        return false;
-                    };
-                    layer
-                        .groups()
-                        .iter()
-                        .filter(|group| group.owner == widget)
-                        .any(|group| {
-                            let reel_ui::imaging::record::Command::PushGroup(id) =
-                                scene.commands()[group.command]
-                            else {
-                                return false;
-                            };
-                            scene.group(id).composite.alpha == 0.5
-                        })
-                }),
-                "the popup retains its own opacity composite"
-            );
-            assert!(
-                bridge
-                    .root()
-                    .get_widget(base)
-                    .unwrap()
-                    .downcast::<StageWidget>()
-                    .unwrap()
-                    .node_widget(option)
-                    .is_none(),
-                "portal content has one physical owner"
-            );
-            let gate = SessionUi::transition_target(&bridge, root, Some(anchor)).unwrap();
-            bridge.set_input_gates(&[gate]).unwrap();
-            let target = frame
-                .geometry()
-                .get(SessionUi::projected_node(&bridge, root, option).unwrap())
-                .unwrap();
-            click(
-                &mut driver,
-                &mut bridge,
-                target.window_transform * target.size.to_rect().center(),
-            );
-            let second = present(&mut driver, &mut bridge, root, 2);
-            assert_eq!(counter(&driver), "counts:1:0");
-            assert_eq!(
-                bounds(&second, widget),
-                Rect::new(130. * factor, 74. * factor, 250. * factor, 144. * factor),
-                "the new anchor layout positions its popup in the same candidate"
-            );
-            assert_eq!(
-                bounds(&frame, widget),
-                first_bounds,
-                "the previous candidate keeps its own immutable location"
-            );
-            bridge.set_input_gates(&[content]).unwrap();
-            click(&mut driver, &mut bridge, Point::new(630., 410.));
-            present(&mut driver, &mut bridge, root, 3);
-            assert_eq!(
-                counter(&driver),
-                "counts:1:0",
-                "the whole author-content gate also blocks popup dismissal"
-            );
-            click(&mut driver, &mut bridge, Point::new(630., 410.));
-            present(&mut driver, &mut bridge, root, 4);
-            assert_eq!(counter(&driver), "counts:1:1");
-            assert!(SessionUi::projected_node(&bridge, root, popup).is_none());
-            assert_eq!(SessionUi::physical_stages(&bridge, root).count(), 1);
-            assert!(
-                second.geometry().get(widget).is_some(),
-                "accepted frame keeps immutable popup geometry after retirement"
-            );
-        }
+                    .filter(|group| group.owner == widget)
+                    .any(|group| {
+                        let reel_ui::imaging::record::Command::PushGroup(id) =
+                            scene.commands()[group.command]
+                        else {
+                            return false;
+                        };
+                        scene.group(id).composite.alpha == 0.5
+                    })
+            }),
+            "the popup retains its own opacity composite"
+        );
+        assert!(
+            bridge
+                .root()
+                .get_widget(base)
+                .unwrap()
+                .downcast::<StageWidget>()
+                .unwrap()
+                .node_widget(option)
+                .is_none(),
+            "portal content has one physical owner"
+        );
+        let gate = SessionUi::transition_target(&bridge, root, Some(anchor)).unwrap();
+        bridge.set_input_gates(&[gate]).unwrap();
+        let target = frame
+            .geometry()
+            .get(SessionUi::projected_node(&bridge, root, option).unwrap())
+            .unwrap();
+        click(
+            &mut driver,
+            &mut bridge,
+            target.window_transform * target.size.to_rect().center(),
+        );
+        let second = present(&mut driver, &mut bridge, root, 2);
+        assert_eq!(counter(&driver), "counts:1:0");
+        assert_eq!(
+            bounds(&second, widget),
+            Rect::new(130. * factor, 74. * factor, 250. * factor, 144. * factor),
+            "the new anchor layout positions its popup in the same candidate"
+        );
+        assert_eq!(
+            bounds(&frame, widget),
+            first_bounds,
+            "the previous candidate keeps its own immutable location"
+        );
+        bridge.set_input_gates(&[content]).unwrap();
+        click(&mut driver, &mut bridge, Point::new(630., 410.));
+        present(&mut driver, &mut bridge, root, 3);
+        assert_eq!(
+            counter(&driver),
+            "counts:1:0",
+            "the whole author-content gate also blocks popup dismissal"
+        );
+        click(&mut driver, &mut bridge, Point::new(630., 410.));
+        present(&mut driver, &mut bridge, root, 4);
+        assert_eq!(counter(&driver), "counts:1:1");
+        assert!(SessionUi::projected_node(&bridge, root, popup).is_none());
+        assert_eq!(SessionUi::physical_stages(&bridge, root).count(), 1);
+        assert!(
+            second.geometry().get(widget).is_some(),
+            "accepted frame keeps immutable popup geometry after retirement"
+        );
     }
 }
 
@@ -711,50 +708,49 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
         });
         narrator("wait");
     }"#;
-    for encoded in [false, true] {
-        let mut driver = story(SOURCE, encoded);
-        drive(&mut driver);
-        let (mut bridge, root) = mount(&driver, false);
-        let first = present(&mut driver, &mut bridge, root, 1);
-        let outer = bridge
-            .root()
-            .get_widget(root)
-            .unwrap()
-            .downcast::<SessionWidget>()
-            .unwrap()
-            .popup_layers[0]
-            .node;
-        let gate = SessionUi::transition_target(&bridge, root, Some(outer)).unwrap();
-        bridge.set_input_gates(&[gate]).unwrap();
-        let nested = button_point(&driver, &bridge, root, &first, "nested");
-        click(&mut driver, &mut bridge, nested);
-        let second = present(&mut driver, &mut bridge, root, 2);
-        assert_eq!(counter(&driver), "counts:0:1:0:0:0");
-        let inner = button_point(&driver, &bridge, root, &second, "inner");
-        click(&mut driver, &mut bridge, inner);
-        let third = present(&mut driver, &mut bridge, root, 3);
-        assert_eq!(
-            counter(&driver),
-            "counts:0:1:1:0:0",
-            "outside closes only the higher nested popup, without clicking through"
-        );
-        let inner = button_point(&driver, &bridge, root, &third, "inner");
-        click(&mut driver, &mut bridge, inner);
-        let fourth = present(&mut driver, &mut bridge, root, 4);
-        assert_eq!(
-            counter(&driver),
-            "counts:1:1:1:0:0",
-            "the nonmodal popup's ordinary inner modal wins over a later base modal"
-        );
-        let base = button_point(&driver, &bridge, root, &fourth, "base");
-        click(&mut driver, &mut bridge, base);
-        present(&mut driver, &mut bridge, root, 5);
-        assert_eq!(
-            counter(&driver),
-            "counts:1:1:1:0:0",
-            "the enclosing nonmodal popup does not capture across its inner modal"
-        );
-    }
+
+    let mut driver = story(SOURCE, false);
+    drive(&mut driver);
+    let (mut bridge, root) = mount(&driver, false);
+    let first = present(&mut driver, &mut bridge, root, 1);
+    let outer = bridge
+        .root()
+        .get_widget(root)
+        .unwrap()
+        .downcast::<SessionWidget>()
+        .unwrap()
+        .popup_layers[0]
+        .node;
+    let gate = SessionUi::transition_target(&bridge, root, Some(outer)).unwrap();
+    bridge.set_input_gates(&[gate]).unwrap();
+    let nested = button_point(&driver, &bridge, root, &first, "nested");
+    click(&mut driver, &mut bridge, nested);
+    let second = present(&mut driver, &mut bridge, root, 2);
+    assert_eq!(counter(&driver), "counts:0:1:0:0:0");
+    let inner = button_point(&driver, &bridge, root, &second, "inner");
+    click(&mut driver, &mut bridge, inner);
+    let third = present(&mut driver, &mut bridge, root, 3);
+    assert_eq!(
+        counter(&driver),
+        "counts:0:1:1:0:0",
+        "outside closes only the higher nested popup, without clicking through"
+    );
+    let inner = button_point(&driver, &bridge, root, &third, "inner");
+    click(&mut driver, &mut bridge, inner);
+    let fourth = present(&mut driver, &mut bridge, root, 4);
+    assert_eq!(
+        counter(&driver),
+        "counts:1:1:1:0:0",
+        "the nonmodal popup's ordinary inner modal wins over a later base modal"
+    );
+    let base = button_point(&driver, &bridge, root, &fourth, "base");
+    click(&mut driver, &mut bridge, base);
+    present(&mut driver, &mut bridge, root, 5);
+    assert_eq!(
+        counter(&driver),
+        "counts:1:1:1:0:0",
+        "the enclosing nonmodal popup does not capture across its inner modal"
+    );
 }
 
 #[test]

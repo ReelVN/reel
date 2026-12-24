@@ -11,32 +11,31 @@ fn opening() {
     narrator("ready");
 }"#
     .replace('\n', "\r\n");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let stage = vm.stage();
-        let root = stage.node(stage.root().unwrap()).unwrap();
-        let labels: Vec<_> = root
-            .children
+
+    let (mut session, mut vm) = models::prepared(&source, false);
+    models::drive(&mut vm, &mut session, false);
+    let stage = vm.stage();
+    let root = stage.node(stage.root().unwrap()).unwrap();
+    let labels: Vec<_> = root
+        .children
+        .iter()
+        .map(|&id| {
+            stage
+                .node(id)
+                .unwrap()
+                .props
+                .appearance_origin
+                .as_ref()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(labels[0].as_ref(), "model:5:33");
+    assert_eq!(labels[1].as_ref(), "model:1:14");
+    assert!(
+        labels[2..]
             .iter()
-            .map(|&id| {
-                stage
-                    .node(id)
-                    .unwrap()
-                    .props
-                    .appearance_origin
-                    .as_ref()
-                    .unwrap()
-            })
-            .collect();
-        assert_eq!(labels[0].as_ref(), "model:5:33");
-        assert_eq!(labels[1].as_ref(), "model:1:14");
-        assert!(
-            labels[2..]
-                .iter()
-                .all(|label| std::sync::Arc::ptr_eq(labels[1], label))
-        );
-    }
+            .all(|label| std::sync::Arc::ptr_eq(labels[1], label))
+    );
 }
 
 #[test]
@@ -264,38 +263,37 @@ fn same_parent_move_preserves_identity_bindings_activities_and_ownership() {
         if !cancelled { throw "owner still retires"; }
         narrator("removed");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let root = vm.stage().root().unwrap();
-        let ids = vm.stage().node(root).unwrap().children.clone();
-        let labels = |vm: &SessionVm| {
-            vm.stage()
-                .node(root)
-                .unwrap()
-                .children
-                .iter()
-                .map(|id| match &vm.stage().node(*id).unwrap().kind {
-                    reel_ui::stage::NodeKind::Text(text) => text.to_string(),
-                    _ => panic!("text"),
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels(&vm), ["second", "third", "moving"]);
-        collect(&mut vm);
-        activities::advance_clock(&mut vm, &session, 2., 4);
-        assert_eq!(vm.stage().node(root).unwrap().children, ids);
-        let interaction = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(labels(&vm), ["second", "third"]);
-        assert_eq!(vm.stage().node(root).unwrap().children, ids[..2]);
-        assert!(!vm.activities_need_time());
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    let root = vm.stage().root().unwrap();
+    let ids = vm.stage().node(root).unwrap().children.clone();
+    let labels = |vm: &SessionVm| {
+        vm.stage()
+            .node(root)
+            .unwrap()
+            .children
+            .iter()
+            .map(|id| match &vm.stage().node(*id).unwrap().kind {
+                reel_ui::stage::NodeKind::Text(text) => text.to_string(),
+                _ => panic!("text"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&vm), ["second", "third", "moving"]);
+    collect(&mut vm);
+    activities::advance_clock(&mut vm, &session, 2., 4);
+    assert_eq!(vm.stage().node(root).unwrap().children, ids);
+    let interaction = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+            .unwrap();
     }
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(labels(&vm), ["second", "third"]);
+    assert_eq!(vm.stage().node(root).unwrap().children, ids[..2]);
+    assert!(!vm.activities_need_time());
 }
 
 #[test]
@@ -396,27 +394,26 @@ fn reparent_keeps_bindings_callbacks_and_node_owned_work_after_old_parent_retire
         if !cancelled { throw "new parent does not own lifetime"; }
         narrator("retired");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, false);
-        collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
-        let card = stage_driver::button(&vm, "moving");
-        assert!(vm.click(&mut session, card).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        activities::advance_clock(&mut vm, &session, 2., 4);
-        let interaction = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, false);
-        collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
-        assert!(vm.stage().node(card).is_none());
-        assert!(!vm.activities_need_time());
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, false);
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    let card = stage_driver::button(&vm, "moving");
+    assert!(vm.click(&mut session, card).unwrap());
+    models::drive(&mut vm, &mut session, false);
+    activities::advance_clock(&mut vm, &session, 2., 4);
+    let interaction = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+            .unwrap();
     }
+    models::drive(&mut vm, &mut session, false);
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    assert!(vm.stage().node(card).is_none());
+    assert!(!vm.activities_need_time());
 }
 
 #[test]

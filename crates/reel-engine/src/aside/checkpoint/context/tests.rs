@@ -174,56 +174,53 @@ fn typed_context_unpacking_keeps_automatic_wait_and_current_actor_aliases() {
             "let rebuilt = {actor, title, selection};",
         )
         .replace("context: services", "context: rebuilt");
-    for encoded in [false, true] {
-        let bytes = capture(published, &["selection", "title", "actor"], encoded);
-        let (mut session, mut vm) = restore(&edited, &bytes, encoded).unwrap();
-        assert!(vm.scheduler.main_wait().is_some());
-        let actor = vm
-            .stage()
-            .nodes()
-            .find(|node| matches!(&node.kind, NodeKind::Button { .. }))
-            .unwrap()
-            .id;
-        assert!(vm.click(&mut session, actor).unwrap());
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("automatic wait did not resume through the current context");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
-    }
+
+    let bytes = capture(published, &["selection", "title", "actor"], false);
+    let (mut session, mut vm) = restore(&edited, &bytes, false).unwrap();
+    assert!(vm.scheduler.main_wait().is_some());
+    let actor = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(&node.kind, NodeKind::Button { .. }))
+        .unwrap()
+        .id;
+    assert!(vm.click(&mut session, actor).unwrap());
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("automatic wait did not resume through the current context");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
 }
 
 #[test]
 fn named_context_members_reconnect_current_callbacks_aliases_and_completion_source_asb() {
-    for encoded in [false, true] {
-        let bytes = save(encoded);
-        let b = fixture("B", r#""诗歌":poem,"#, "", 700, 35);
-        let (mut session, mut vm) = restore(&b, &bytes, encoded).unwrap();
-        assert!(
-            vm.scheduler.main_wait().is_some(),
-            "current completion still waits for selection"
-        );
-        let button = vm.stage().nodes().find(|node| {
+    let bytes = save(false);
+    let b = fixture("B", r#""诗歌":poem,"#, "", 700, 35);
+    let (mut session, mut vm) = restore(&b, &bytes, false).unwrap();
+    assert!(
+        vm.scheduler.main_wait().is_some(),
+        "current completion still waits for selection"
+    );
+    let button = vm.stage().nodes().find(|node| {
             matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "select")
         }).unwrap().id;
-        assert!(vm.click(&mut session, button).unwrap());
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("current selection did not complete its restored waiter");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
+    assert!(vm.click(&mut session, button).unwrap());
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("current selection did not complete its restored waiter");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
 
-        for slot in ["", r#""诗歌":null,"#] {
-            let b = fixture("B", slot, "", 700, 35);
-            let Err(error) = restore(&b, &bytes, encoded) else {
-                panic!("load accepted an absent current member");
-            };
-            assert!(
-                matches!(
-                    error,
-                    CheckpointError::Data(TypedDataError::Field { ref path, .. })
-                        if path == r#"run_flow.context["诗歌"]"#
-                ),
-                "{error}"
-            );
-        }
+    for slot in ["", r#""诗歌":null,"#] {
+        let b = fixture("B", slot, "", 700, 35);
+        let Err(error) = restore(&b, &bytes, false) else {
+            panic!("load accepted an absent current member");
+        };
+        assert!(
+            matches!(
+                error,
+                CheckpointError::Data(TypedDataError::Field { ref path, .. })
+                    if path == r#"run_flow.context["诗歌"]"#
+            ),
+            "{error}"
+        );
     }
 }

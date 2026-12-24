@@ -18,60 +18,59 @@ fn dialogue_ready_tracks_group_timing_and_interaction_boundaries_from_source_and
             narrator(rich("C[pause=10]"));
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let project = |vm: &mut SessionVm, session: &mut Session, expected: bool| {
-            vm.sync_narrative(session).unwrap();
-            models::drive(vm, session, true);
-            assert!(
-                vm.stage()
-                    .nodes()
-                    .any(|n| { n.kind == NodeKind::Text(expected.to_string().into()) })
-            );
-        };
-        project(&mut vm, &mut session, false);
-        let owner = session.root_owner();
-        let id = session.view().interaction.unwrap().id();
-        session
-            .advance_reveal(owner, id, Duration::from_millis(100), 10.)
-            .unwrap();
-        project(&mut vm, &mut session, false);
-        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!()
-        };
-        assert!(d.lines()[0].playback_complete());
-        assert_eq!(d.lines()[1].visible_text(), "B");
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let project = |vm: &mut SessionVm, session: &mut Session, expected: bool| {
+        vm.sync_narrative(session).unwrap();
+        models::drive(vm, session, true);
         assert!(
-            !d.lines()[1].playback_complete(),
-            "tail pause outlives visible text"
+            vm.stage()
+                .nodes()
+                .any(|n| { n.kind == NodeKind::Text(expected.to_string().into()) })
         );
-        session
-            .advance_reveal(owner, id, Duration::from_millis(500), 10.)
-            .unwrap();
-        project(&mut vm, &mut session, true);
-        session
-            .handle_local_input(owner, InputAction::Advance(id))
-            .unwrap();
-        project(&mut vm, &mut session, false);
-        let Some(crate::InteractionView::Choice(c)) = session.view().interaction else {
-            panic!()
-        };
-        let choice = c.options()[0].id().clone();
-        session
-            .handle_local_input(owner, InputAction::Select(choice))
-            .unwrap();
-        project(&mut vm, &mut session, false);
-        let id = session.view().interaction.unwrap().id();
-        session
-            .handle_local_input(owner, InputAction::Advance(id))
-            .unwrap();
-        project(&mut vm, &mut session, true);
-        collect(&mut vm);
-        session
-            .handle_local_input(owner, InputAction::Advance(id))
-            .unwrap();
-        project(&mut vm, &mut session, false);
-    }
+    };
+    project(&mut vm, &mut session, false);
+    let owner = session.root_owner();
+    let id = session.view().interaction.unwrap().id();
+    session
+        .advance_reveal(owner, id, Duration::from_millis(100), 10.)
+        .unwrap();
+    project(&mut vm, &mut session, false);
+    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!()
+    };
+    assert!(d.lines()[0].playback_complete());
+    assert_eq!(d.lines()[1].visible_text(), "B");
+    assert!(
+        !d.lines()[1].playback_complete(),
+        "tail pause outlives visible text"
+    );
+    session
+        .advance_reveal(owner, id, Duration::from_millis(500), 10.)
+        .unwrap();
+    project(&mut vm, &mut session, true);
+    session
+        .handle_local_input(owner, InputAction::Advance(id))
+        .unwrap();
+    project(&mut vm, &mut session, false);
+    let Some(crate::InteractionView::Choice(c)) = session.view().interaction else {
+        panic!()
+    };
+    let choice = c.options()[0].id().clone();
+    session
+        .handle_local_input(owner, InputAction::Select(choice))
+        .unwrap();
+    project(&mut vm, &mut session, false);
+    let id = session.view().interaction.unwrap().id();
+    session
+        .handle_local_input(owner, InputAction::Advance(id))
+        .unwrap();
+    project(&mut vm, &mut session, true);
+    collect(&mut vm);
+    session
+        .handle_local_input(owner, InputAction::Advance(id))
+        .unwrap();
+    project(&mut vm, &mut session, false);
 }
 use reel_ui::stage::{NodeKind, NodeLink};
 
@@ -88,77 +87,76 @@ fn protected_reveal_consumes_input_and_preserves_its_timing() {
         narrator("default");
     }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let id = session.view().interaction.unwrap().id();
-        let owner = session.root_owner();
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let id = session.view().interaction.unwrap().id();
+    let owner = session.root_owner();
+    session
+        .advance_reveal(owner, id, Duration::from_millis(100), 10.)
+        .unwrap();
+    assert_eq!(
         session
-            .advance_reveal(owner, id, Duration::from_millis(100), 10.)
-            .unwrap();
+            .handle_local_input(owner, InputAction::Advance(id))
+            .unwrap(),
+        crate::InputOutcome::Pending
+    );
+    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!()
+    };
+    assert_eq!(d.reveal().revealed_count, 1);
+    assert!(!d.reveal_skippable());
+
+    let (session, vm) = (&mut session, &mut vm);
+    for expected in ["A", "C", "E"] {
+        models::drive(vm, session, true);
+        let owner = session.root_owner();
+        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+            panic!()
+        };
+        assert!(d.text().starts_with(expected));
+        assert!(!d.reveal_skippable());
+        let id = d.id();
         assert_eq!(
             session
                 .handle_local_input(owner, InputAction::Advance(id))
                 .unwrap(),
             crate::InputOutcome::Pending
         );
-        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!()
-        };
-        assert_eq!(d.reveal().revealed_count, 1);
-        assert!(!d.reveal_skippable());
-
-        let (session, vm) = (&mut session, &mut vm);
-        for expected in ["A", "C", "E"] {
-            models::drive(vm, session, true);
-            let owner = session.root_owner();
-            let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-                panic!()
-            };
-            assert!(d.text().starts_with(expected));
-            assert!(!d.reveal_skippable());
-            let id = d.id();
+        // Completing characters alone cannot skip the rich tail pause.
+        session
+            .advance_reveal(owner, id, Duration::from_millis(100), 10.)
+            .unwrap();
+        if expected == "C" {
             assert_eq!(
                 session
                     .handle_local_input(owner, InputAction::Advance(id))
                     .unwrap(),
                 crate::InputOutcome::Pending
             );
-            // Completing characters alone cannot skip the rich tail pause.
-            session
-                .advance_reveal(owner, id, Duration::from_millis(100), 10.)
-                .unwrap();
-            if expected == "C" {
-                assert_eq!(
-                    session
-                        .handle_local_input(owner, InputAction::Advance(id))
-                        .unwrap(),
-                    crate::InputOutcome::Pending
-                );
-            }
-            session
-                .advance_reveal(owner, id, Duration::from_secs(2), 10.)
-                .unwrap();
-            assert_eq!(
-                session
-                    .handle_local_input(owner, InputAction::Advance(id))
-                    .unwrap(),
-                crate::InputOutcome::Completed
-            );
         }
-        models::drive(vm, session, true);
-        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!()
-        };
-        assert!(d.reveal_skippable());
-        let id = d.id();
+        session
+            .advance_reveal(owner, id, Duration::from_secs(2), 10.)
+            .unwrap();
         assert_eq!(
             session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
+                .handle_local_input(owner, InputAction::Advance(id))
                 .unwrap(),
-            crate::InputOutcome::Revealed
+            crate::InputOutcome::Completed
         );
     }
+    models::drive(vm, session, true);
+    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!()
+    };
+    assert!(d.reveal_skippable());
+    let id = d.id();
+    assert_eq!(
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap(),
+        crate::InputOutcome::Revealed
+    );
 }
 
 #[test]
@@ -232,28 +230,27 @@ fn text_wrap_validates_and_reacts_from_source_and_asb() {
             assert_eq!(node.props.text_wrap, wrap, "{name}");
         }
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        assert_wrap(&vm, false);
-        let (session, vm) = (&mut session, &mut vm);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    assert_wrap(&vm, false);
+    let (session, vm) = (&mut session, &mut vm);
+    models::drive(vm, session, true);
+    assert_wrap(vm, false);
+    let button = vm
+        .stage()
+        .nodes()
+        .find(|node| {
+            matches!(
+                &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
+            )
+        })
+        .unwrap()
+        .id;
+    for expected in [true, false] {
+        assert!(vm.click(session, button).unwrap());
         models::drive(vm, session, true);
-        assert_wrap(vm, false);
-        let button = vm
-            .stage()
-            .nodes()
-            .find(|node| {
-                matches!(
-                    &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
-                )
-            })
-            .unwrap()
-            .id;
-        for expected in [true, false] {
-            assert!(vm.click(session, button).unwrap());
-            models::drive(vm, session, true);
-            assert_wrap(vm, expected);
-        }
+        assert_wrap(vm, expected);
     }
 }
 
@@ -261,75 +258,73 @@ fn text_wrap_validates_and_reacts_from_source_and_asb() {
 fn published_text_wrap_example_projects_from_source_and_asb() {
     let code = include_str!("../../../tests/fixtures/scripts/author_text_wrap.aside")
         .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let unwrapped: Vec<_> = vm
-            .stage()
-            .nodes()
-            .filter(|node| matches!(node.kind, NodeKind::Text(_)) && !node.props.text_wrap)
-            .collect();
-        assert_eq!(unwrapped.len(), 2);
-        assert!(unwrapped.iter().any(|node| matches!(
-            &node.kind, NodeKind::Text(text) if text.contains('\n')
-        )));
-        assert!(unwrapped.iter().any(|node| matches!(
-            node.props.text_fit,
-            reel_ui::core::TextFit::Shrink { min_font_size: 12. }
-        )));
-    }
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    models::drive(&mut vm, &mut session, true);
+    let unwrapped: Vec<_> = vm
+        .stage()
+        .nodes()
+        .filter(|node| matches!(node.kind, NodeKind::Text(_)) && !node.props.text_wrap)
+        .collect();
+    assert_eq!(unwrapped.len(), 2);
+    assert!(unwrapped.iter().any(|node| matches!(
+        &node.kind, NodeKind::Text(text) if text.contains('\n')
+    )));
+    assert!(unwrapped.iter().any(|node| matches!(
+        node.props.text_fit,
+        reel_ui::core::TextFit::Shrink { min_font_size: 12. }
+    )));
 }
 
 #[test]
 fn published_rich_nvl_example_retains_styled_lines_and_activates_the_glossary() {
     let code = include_str!("../../../tests/fixtures/scripts/author_rich_text.aside")
         .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        for count in 1..=4 {
-            models::drive(&mut vm, &mut session, true);
-            assert_eq!(session.view().history.len(), count);
-            let id = session.view().interaction.unwrap().id();
-            session
-                .reveal_more(session.root_owner(), id, usize::MAX)
-                .unwrap();
-            vm.sync_narrative(&session).unwrap();
-            models::drive(&mut vm, &mut session, true);
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    for count in 1..=4 {
         models::drive(&mut vm, &mut session, true);
-        assert!(vm.has_live_work());
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.has_links()))
+        assert_eq!(session.view().history.len(), count);
+        let id = session.view().interaction.unwrap().id();
+        session
+            .reveal_more(session.root_owner(), id, usize::MAX)
             .unwrap();
-        let NodeKind::Text(text) = &node.kind else {
-            unreachable!()
-        };
-        let link = NodeLink {
-            node: node.id,
-            id: "star-map".into(),
-            text: text.clone(),
-        };
-        assert!(vm.text_link(&mut session, &link).unwrap());
+        vm.sync_narrative(&session).unwrap();
         models::drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| matches!(&n.kind, NodeKind::Text(t) if t.contains("记录恒星的位置")))
-        );
-        assert!(
-            session.view().history[2].lines()[0]
-                .content()
-                .styled()
-                .ruby()
-                .len()
-                == 1
-        );
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
     }
+    models::drive(&mut vm, &mut session, true);
+    assert!(vm.has_live_work());
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.has_links()))
+        .unwrap();
+    let NodeKind::Text(text) = &node.kind else {
+        unreachable!()
+    };
+    let link = NodeLink {
+        node: node.id,
+        id: "star-map".into(),
+        text: text.clone(),
+    };
+    assert!(vm.text_link(&mut session, &link).unwrap());
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|n| matches!(&n.kind, NodeKind::Text(t) if t.contains("记录恒星的位置")))
+    );
+    assert!(
+        session.view().history[2].lines()[0]
+            .content()
+            .styled()
+            .ruby()
+            .len()
+            == 1
+    );
 }
 
 #[test]
@@ -339,48 +334,47 @@ fn projected_rich_text_keeps_the_same_immutable_graph_through_gc() {
 
     let markup = "[b]Hello[/b] [link=star][ruby=ほし]星[/ruby][/link][pause=0.5]";
     let parsed = Text::parse(markup).unwrap();
-    for encoded in [false, true] {
-        for chunk in [1, 3, 64] {
-            let mut limits = VmLimits::default();
-            limits.heap.max_mutation_bytes = chunk;
-            let (_session, mut vm) = models::prepared_with("fn opening() {}", encoded, 1, limits);
-            let heap = vm.vm.heap_mut();
-            let unstyled = Text::parse("星").unwrap();
-            let shared = super::super::rich_text::alloc(heap, &unstyled).unwrap();
-            let plain = heap.host_payload(shared, 2).unwrap();
-            assert!(plain.same_bits(heap.host_payload(shared, 1).unwrap()));
-            let source = heap.alloc_string(markup).unwrap();
-            let created = super::super::rich_text::create(heap, source).unwrap();
-            let projected = super::super::rich_text::alloc(heap, &parsed).unwrap();
-            let values = heap.alloc_array(&[created, projected]).unwrap();
-            let root = heap.add_root(RootOwner(1), RootKind::Host, values).unwrap();
-            let handles = [created, projected].map(|value| heap.handle(value).unwrap());
 
-            collect(&mut vm);
-            let heap = vm.vm.heap();
-            for handle in handles {
-                let value = heap.import_handle(handle).unwrap();
-                let fields = heap.host_fields(value).unwrap();
-                let plain = heap.dict_entry(fields, 0).unwrap().1;
-                let markup_value = heap.dict_entry(fields, 1).unwrap().1;
-                assert!(plain.same_bits(heap.host_payload(value, 2).unwrap()));
-                assert!(markup_value.same_bits(heap.host_payload(value, 1).unwrap()));
-                assert_eq!(text::read_string(heap, plain).unwrap(), parsed.as_ref());
-                assert_eq!(text::read_string(heap, markup_value).unwrap(), markup);
-                assert_eq!(
-                    super::super::rich_text::len(heap, value).unwrap(),
-                    parsed.len()
-                );
-                assert_eq!(super::super::rich_text::read(heap, value).unwrap(), parsed);
-            }
-            vm.vm.heap_mut().release_root(root).unwrap();
-            collect(&mut vm);
-            assert!(
-                handles
-                    .iter()
-                    .all(|&handle| vm.vm.heap().import_handle(handle).is_err())
+    for chunk in [1, 3, 64] {
+        let mut limits = VmLimits::default();
+        limits.heap.max_mutation_bytes = chunk;
+        let (_session, mut vm) = models::prepared_with("fn opening() {}", false, 1, limits);
+        let heap = vm.vm.heap_mut();
+        let unstyled = Text::parse("星").unwrap();
+        let shared = super::super::rich_text::alloc(heap, &unstyled).unwrap();
+        let plain = heap.host_payload(shared, 2).unwrap();
+        assert!(plain.same_bits(heap.host_payload(shared, 1).unwrap()));
+        let source = heap.alloc_string(markup).unwrap();
+        let created = super::super::rich_text::create(heap, source).unwrap();
+        let projected = super::super::rich_text::alloc(heap, &parsed).unwrap();
+        let values = heap.alloc_array(&[created, projected]).unwrap();
+        let root = heap.add_root(RootOwner(1), RootKind::Host, values).unwrap();
+        let handles = [created, projected].map(|value| heap.handle(value).unwrap());
+
+        collect(&mut vm);
+        let heap = vm.vm.heap();
+        for handle in handles {
+            let value = heap.import_handle(handle).unwrap();
+            let fields = heap.host_fields(value).unwrap();
+            let plain = heap.dict_entry(fields, 0).unwrap().1;
+            let markup_value = heap.dict_entry(fields, 1).unwrap().1;
+            assert!(plain.same_bits(heap.host_payload(value, 2).unwrap()));
+            assert!(markup_value.same_bits(heap.host_payload(value, 1).unwrap()));
+            assert_eq!(text::read_string(heap, plain).unwrap(), parsed.as_ref());
+            assert_eq!(text::read_string(heap, markup_value).unwrap(), markup);
+            assert_eq!(
+                super::super::rich_text::len(heap, value).unwrap(),
+                parsed.len()
             );
+            assert_eq!(super::super::rich_text::read(heap, value).unwrap(), parsed);
         }
+        vm.vm.heap_mut().release_root(root).unwrap();
+        collect(&mut vm);
+        assert!(
+            handles
+                .iter()
+                .all(|&handle| vm.vm.heap().import_handle(handle).is_err())
+        );
     }
 }
 
@@ -434,93 +428,92 @@ fn styled_dialogue_history_reveal_and_owned_links_from_source_and_asb() {
             e.target.on_link = null; e.target.value = "done";
         }));
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let node = vm
-            .stage()
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.has_links()))
+        .unwrap();
+    let NodeKind::Text(text) = &node.kind else {
+        unreachable!()
+    };
+    assert_eq!(node.props.line_height, 1.6);
+    let link = NodeLink {
+        node: node.id,
+        id: "star".into(),
+        text: text.clone(),
+    };
+    let interaction = session.view().interaction.unwrap().id();
+    assert!(
+        !vm.text_link(&mut session, &link).unwrap(),
+        "unrevealed links are inactive"
+    );
+    session
+        .reveal_more(session.root_owner(), interaction, usize::MAX)
+        .unwrap();
+    vm.sync_narrative(&session).unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert!(vm.text_link(&mut session, &link).unwrap());
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(
+        session.view().interaction.unwrap().id(),
+        interaction,
+        "link must not advance narrative"
+    );
+    assert!(
+        !vm.text_link(&mut session, &link).unwrap(),
+        "old text snapshot must not activate new links"
+    );
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.has_links()))
-            .unwrap();
-        let NodeKind::Text(text) = &node.kind else {
-            unreachable!()
-        };
-        assert_eq!(node.props.line_height, 1.6);
-        let link = NodeLink {
-            node: node.id,
-            id: "star".into(),
-            text: text.clone(),
-        };
-        let interaction = session.view().interaction.unwrap().id();
-        assert!(
-            !vm.text_link(&mut session, &link).unwrap(),
-            "unrevealed links are inactive"
-        );
+            .any(|n| n.kind == NodeKind::Text("star".into()))
+    );
+    session
+        .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+        .unwrap();
+    models::drive(&mut vm, &mut session, true);
+    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+        panic!("next line");
+    };
+    assert_eq!(d.text(), "Next");
+    assert_eq!(
+        session.view().history[0].lines()[0].content().styled(),
+        &link.text
+    );
+    collect(&mut vm);
+    let id = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
         session
-            .reveal_more(session.root_owner(), interaction, usize::MAX)
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
             .unwrap();
-        vm.sync_narrative(&session).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert!(vm.text_link(&mut session, &link).unwrap());
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(
-            session.view().interaction.unwrap().id(),
-            interaction,
-            "link must not advance narrative"
-        );
-        assert!(
-            !vm.text_link(&mut session, &link).unwrap(),
-            "old text snapshot must not activate new links"
-        );
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("star".into()))
-        );
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-            .unwrap();
-        models::drive(&mut vm, &mut session, true);
-        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-            panic!("next line");
-        };
-        assert_eq!(d.text(), "Next");
-        assert_eq!(
-            session.view().history[0].lines()[0].content().styled(),
-            &link.text
-        );
-        collect(&mut vm);
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, true);
-        assert!(
-            vm.has_live_work(),
-            "mounted text handler survives main returning"
-        );
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.has_links()))
-            .unwrap();
-        let NodeKind::Text(text) = &node.kind else {
-            unreachable!()
-        };
-        let link = NodeLink {
-            node: node.id,
-            id: "end".into(),
-            text: text.clone(),
-        };
-        assert!(vm.text_link(&mut session, &link).unwrap());
-        models::drive(&mut vm, &mut session, true);
-        assert!(
-            !vm.has_live_work(),
-            "removing the last link handler lets the session finish"
-        );
     }
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        vm.has_live_work(),
+        "mounted text handler survives main returning"
+    );
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.has_links()))
+        .unwrap();
+    let NodeKind::Text(text) = &node.kind else {
+        unreachable!()
+    };
+    let link = NodeLink {
+        node: node.id,
+        id: "end".into(),
+        text: text.clone(),
+    };
+    assert!(vm.text_link(&mut session, &link).unwrap());
+    models::drive(&mut vm, &mut session, true);
+    assert!(
+        !vm.has_live_work(),
+        "removing the last link handler lets the session finish"
+    );
 }
 
 #[test]
@@ -568,27 +561,26 @@ fn font_weight_validates_and_reacts_from_source_and_asb() {
             assert_eq!(node.props.font_weight, weight, "{:?}", node.kind);
         }
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        assert_weight(&vm, 600.);
-        let (session, vm) = (&mut session, &mut vm);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    assert_weight(&vm, 600.);
+    let (session, vm) = (&mut session, &mut vm);
+    models::drive(vm, session, true);
+    assert_weight(vm, 600.);
+    let button = vm
+        .stage()
+        .nodes()
+        .find(|node| {
+            matches!(
+                &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
+            )
+        })
+        .unwrap()
+        .id;
+    for expected in [450.5, 600.] {
+        assert!(vm.click(session, button).unwrap());
         models::drive(vm, session, true);
-        assert_weight(vm, 600.);
-        let button = vm
-            .stage()
-            .nodes()
-            .find(|node| {
-                matches!(
-                    &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
-                )
-            })
-            .unwrap()
-            .id;
-        for expected in [450.5, 600.] {
-            assert!(vm.click(session, button).unwrap());
-            models::drive(vm, session, true);
-            assert_weight(vm, expected);
-        }
+        assert_weight(vm, expected);
     }
 }

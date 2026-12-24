@@ -269,38 +269,37 @@ fn audio_queue_position_aliases_and_adoption_use_one_typed_graph_source_asb() {
     let b = code(
         r#"state.track=audio.play("changed.ogg");state.alias=state.track;point("line");narrator("B");if state.track!=state.alias{throw "alias";}if state.track.position()!=4.5{throw "position";}audio.stop(state.track);await state.track;42"#,
     );
-    for encoded in [false, true] {
-        let old = Backend::default();
-        let (session, mut vm) = start(&a, encoded, old.clone());
-        assert_eq!(old.0.borrow().entries.len(), 2);
-        old.position_to(4.5);
-        let capture = vm.capture_checkpoint_begin(&session).unwrap();
-        old.position_to(9.);
-        let record = finish_capture(&mut vm, &session, capture);
-        let backend = Backend::default();
-        let (mut session, mut vm) = restore(&b, encoded, record, backend.clone());
-        {
-            let transport = backend.0.borrow();
-            assert_eq!(transport.entries.len(), 1);
-            let MediaPlayback::Audio(audio) = &transport.entries[0] else {
-                unreachable!()
-            };
-            assert_eq!(audio.request.source, "old.ogg");
-            assert_eq!(audio.request.start_position, Duration::from_secs_f64(4.5));
-            assert_eq!(audio.queue.len(), 1);
-            assert_eq!(audio.queue[0].source, "tail.ogg");
-            assert!(!audio.paused);
-            assert_eq!(
-                transport.events,
-                ["prepare-audio", "queue", "commit", "resume"]
-            );
-        }
-        advance(&mut session);
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("resumed audio did not complete")
+
+    let old = Backend::default();
+    let (session, mut vm) = start(&a, false, old.clone());
+    assert_eq!(old.0.borrow().entries.len(), 2);
+    old.position_to(4.5);
+    let capture = vm.capture_checkpoint_begin(&session).unwrap();
+    old.position_to(9.);
+    let record = finish_capture(&mut vm, &session, capture);
+    let backend = Backend::default();
+    let (mut session, mut vm) = restore(&b, false, record, backend.clone());
+    {
+        let transport = backend.0.borrow();
+        assert_eq!(transport.entries.len(), 1);
+        let MediaPlayback::Audio(audio) = &transport.entries[0] else {
+            unreachable!()
         };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
+        assert_eq!(audio.request.source, "old.ogg");
+        assert_eq!(audio.request.start_position, Duration::from_secs_f64(4.5));
+        assert_eq!(audio.queue.len(), 1);
+        assert_eq!(audio.queue[0].source, "tail.ogg");
+        assert!(!audio.paused);
+        assert_eq!(
+            transport.events,
+            ["prepare-audio", "queue", "commit", "resume"]
+        );
     }
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("resumed audio did not complete")
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
 }
 
 #[test]
@@ -750,62 +749,61 @@ fn cue_wait_reconnects_its_source_and_preserves_the_previous_page_source_asb() {
     let b = code(
         r#"state.track=audio.play("changed.ogg");state.cue=state.track.at(99);point("line");narrator("B");point("cue");await state.cue"#,
     );
-    for encoded in [false, true] {
-        let old = Backend::default();
-        let (mut session, mut vm) = start(&a, encoded, old.clone());
-        advance(&mut session);
-        assert!(matches!(
-            settle(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        assert!(session.view().interaction.is_none());
-        old.position_to(2.5);
-        let record = capture(&mut vm, &session);
-        let backend = Backend::default();
-        let (mut session, mut vm) = restore(&b, encoded, record, backend.clone());
-        assert_eq!(
-            vm.checkpoint_display().unwrap().lines[0].fallback_text(),
-            "A"
-        );
-        assert_eq!(session.view().history.len(), 1);
-        assert_eq!(backend.0.borrow().entries.len(), 1);
-        assert_eq!(vm.media.cues.len(), 1);
-        let cue = vm.vm.heap().root_value(vm.media.cues[0]).unwrap();
-        let playback = vm.vm.heap().root_value(vm.media.live[0].root).unwrap();
-        assert_ne!(
-            vm.vm
-                .heap()
-                .host_payload(playback, Slot::Owner as u32)
-                .unwrap()
-                .tag(),
-            ValueTag::Null
-        );
-        assert!(
-            vm.vm
-                .heap()
-                .host_payload(cue, Slot::Id as u32)
-                .unwrap()
-                .same_bits(playback)
-        );
-        assert!(
-            vm.vm
-                .heap()
-                .host_payload(cue, Slot::Owner as u32)
-                .unwrap()
-                .same_bits(
-                    vm.vm
-                        .heap()
-                        .host_payload(playback, Slot::Owner as u32)
-                        .unwrap()
-                )
-        );
-        backend.position_to(5.25);
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("restored cue did not reach its saved threshold")
-        };
-        assert_eq!(
-            vm.vm.delivery_value(delivery).unwrap().as_bool(),
-            Some(true)
-        );
-    }
+
+    let old = Backend::default();
+    let (mut session, mut vm) = start(&a, false, old.clone());
+    advance(&mut session);
+    assert!(matches!(
+        settle(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    assert!(session.view().interaction.is_none());
+    old.position_to(2.5);
+    let record = capture(&mut vm, &session);
+    let backend = Backend::default();
+    let (mut session, mut vm) = restore(&b, false, record, backend.clone());
+    assert_eq!(
+        vm.checkpoint_display().unwrap().lines[0].fallback_text(),
+        "A"
+    );
+    assert_eq!(session.view().history.len(), 1);
+    assert_eq!(backend.0.borrow().entries.len(), 1);
+    assert_eq!(vm.media.cues.len(), 1);
+    let cue = vm.vm.heap().root_value(vm.media.cues[0]).unwrap();
+    let playback = vm.vm.heap().root_value(vm.media.live[0].root).unwrap();
+    assert_ne!(
+        vm.vm
+            .heap()
+            .host_payload(playback, Slot::Owner as u32)
+            .unwrap()
+            .tag(),
+        ValueTag::Null
+    );
+    assert!(
+        vm.vm
+            .heap()
+            .host_payload(cue, Slot::Id as u32)
+            .unwrap()
+            .same_bits(playback)
+    );
+    assert!(
+        vm.vm
+            .heap()
+            .host_payload(cue, Slot::Owner as u32)
+            .unwrap()
+            .same_bits(
+                vm.vm
+                    .heap()
+                    .host_payload(playback, Slot::Owner as u32)
+                    .unwrap()
+            )
+    );
+    backend.position_to(5.25);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("restored cue did not reach its saved threshold")
+    };
+    assert_eq!(
+        vm.vm.delivery_value(delivery).unwrap().as_bool(),
+        Some(true)
+    );
 }

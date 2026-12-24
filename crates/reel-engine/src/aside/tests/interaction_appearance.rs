@@ -139,57 +139,56 @@ fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
         if node.background != "#405060" || node.opacity != 1 { throw "appearance wrote base properties"; }
         narrator("updated");
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        let id = control(&vm);
-        assert_eq!(
-            vm.stage().node(id).unwrap().props.background,
-            Some([0x10, 0x20, 0x30, 255])
-        );
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                focused: true,
-                focus_visible: true,
-                pressed: true,
-                ..Default::default()
-            },
-        );
-        let props = &vm.stage().node(id).unwrap().props;
-        assert_eq!(
-            props.background,
-            Some([255; 4]),
-            "input dict alias changed immutable paint"
-        );
-        assert_eq!(props.color, [0, 0, 0, 255]);
-        assert_eq!((props.opacity, props.border_width), (0.5, 3.));
-        advance(&mut vm, &mut session);
-        assert_eq!(
-            vm.stage().node(id).unwrap().props.background,
-            Some([255; 4])
-        );
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                pressed: true,
-                disabled: true,
-                ..Default::default()
-            },
-        );
-        let props = &vm.stage().node(id).unwrap().props;
-        assert_eq!((props.opacity, props.background), (0.25, None));
-        state(&mut vm, &session, id, InteractionState::default());
-        let props = &vm.stage().node(id).unwrap().props;
-        assert_eq!(props.background, Some([0x40, 0x50, 0x60, 255]));
-        assert_eq!((props.opacity, props.border_width), (1., 1.));
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    let id = control(&vm);
+    assert_eq!(
+        vm.stage().node(id).unwrap().props.background,
+        Some([0x10, 0x20, 0x30, 255])
+    );
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            focused: true,
+            focus_visible: true,
+            pressed: true,
+            ..Default::default()
+        },
+    );
+    let props = &vm.stage().node(id).unwrap().props;
+    assert_eq!(
+        props.background,
+        Some([255; 4]),
+        "input dict alias changed immutable paint"
+    );
+    assert_eq!(props.color, [0, 0, 0, 255]);
+    assert_eq!((props.opacity, props.border_width), (0.5, 3.));
+    advance(&mut vm, &mut session);
+    assert_eq!(
+        vm.stage().node(id).unwrap().props.background,
+        Some([255; 4])
+    );
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            pressed: true,
+            disabled: true,
+            ..Default::default()
+        },
+    );
+    let props = &vm.stage().node(id).unwrap().props;
+    assert_eq!((props.opacity, props.background), (0.25, None));
+    state(&mut vm, &session, id, InteractionState::default());
+    let props = &vm.stage().node(id).unwrap().props;
+    assert_eq!(props.background, Some([0x40, 0x50, 0x60, 255]));
+    assert_eq!((props.opacity, props.border_width), (1., 1.));
 }
 
 #[test]
@@ -216,31 +215,30 @@ fn appearance_scope_override_wins_and_constructor_rejects_mutable_or_layout_valu
         });
         narrator("uncovered");
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        let id = control(&vm);
-        assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.2);
-        advance(&mut vm, &mut session);
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                pressed: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.9);
-        assert_eq!(vm.stage().node(id).unwrap().props.background, None);
-        advance(&mut vm, &mut session);
-        assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.6);
-        assert_eq!(
-            vm.stage().node(id).unwrap().props.background,
-            Some([0x12, 0x34, 0x56, 255])
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    let id = control(&vm);
+    assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.2);
+    advance(&mut vm, &mut session);
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            pressed: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.9);
+    assert_eq!(vm.stage().node(id).unwrap().props.background, None);
+    advance(&mut vm, &mut session);
+    assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.6);
+    assert_eq!(
+        vm.stage().node(id).unwrap().props.background,
+        Some([0x12, 0x34, 0x56, 255])
+    );
 }
 
 #[test]

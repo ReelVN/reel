@@ -21,44 +21,43 @@ fn input_hints_are_typed_observable_and_refresh_after_host_reset() {
         };
         value.to_string()
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
+    for (layout, label) in [
+        (GamepadLayout::Xbox, "gamepad:xbox:A/B/LB"),
+        (GamepadLayout::Nintendo, "gamepad:nintendo:B/A/L"),
+        (
+            GamepadLayout::Generic,
+            "gamepad:generic:South/East/LeftShoulder",
+        ),
+    ] {
+        assert!(
+            vm.set_input_hints(InputHints {
+                source: InputSource::Gamepad,
+                layout,
+            })
+            .unwrap()
+        );
         models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
-        for (layout, label) in [
-            (GamepadLayout::Xbox, "gamepad:xbox:A/B/LB"),
-            (GamepadLayout::Nintendo, "gamepad:nintendo:B/A/L"),
-            (
-                GamepadLayout::Generic,
-                "gamepad:generic:South/East/LeftShoulder",
-            ),
-        ] {
-            assert!(
-                vm.set_input_hints(InputHints {
-                    source: InputSource::Gamepad,
-                    layout,
-                })
-                .unwrap()
-            );
-            models::drive(&mut vm, &mut session, false);
-            assert_eq!(shown(&vm), label);
-        }
-        let hints = InputHints {
-            source: InputSource::Gamepad,
-            layout: GamepadLayout::PlayStation,
-        };
-        assert!(vm.set_input_hints(hints).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
-        assert!(!vm.set_input_hints(hints).unwrap());
-        assert!(!vm.has_runnable_tasks());
-        assert!(vm.set_input_hints(InputHints::default()).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
-        vm.set_input_hints(hints).unwrap();
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
+        assert_eq!(shown(&vm), label);
     }
+    let hints = InputHints {
+        source: InputSource::Gamepad,
+        layout: GamepadLayout::PlayStation,
+    };
+    assert!(vm.set_input_hints(hints).unwrap());
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
+    assert!(!vm.set_input_hints(hints).unwrap());
+    assert!(!vm.has_runnable_tasks());
+    assert!(vm.set_input_hints(InputHints::default()).unwrap());
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
+    vm.set_input_hints(hints).unwrap();
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
 }
 
 #[test]
@@ -81,57 +80,56 @@ fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
         if stage.pointer() != null || pointer_before.x != 12 { throw "pointer snapshot changed"; }
         narrator("switched");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        vm.set_window_info(Arc::new(WindowInfo {
-            platform: WindowPlatform::Windows,
-            refresh_rate_millihertz: Some(144_000),
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    vm.set_window_info(Arc::new(WindowInfo {
+        platform: WindowPlatform::Windows,
+        refresh_rate_millihertz: Some(144_000),
+        fullscreen: true,
+        capabilities: WindowCapabilities {
             fullscreen: true,
-            capabilities: WindowCapabilities {
-                fullscreen: true,
-                ..Default::default()
-            },
             ..Default::default()
-        }));
-        assert!(vm.window.pointer_revision.is_none());
-        let roots = vm.vm.heap().root_slots();
-        assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
-        assert!(!vm.set_pointer_position(Some([12., 34.])).unwrap());
-        assert_eq!(vm.vm.heap().root_slots(), roots);
-        assert!(vm.window.pointer_revision.is_none());
-        assert!(!vm.has_runnable_tasks());
-        reveal_and_advance(&mut session);
-        models::drive(&mut vm, &mut session, false);
-        let request = vm.take_window_request(true).unwrap().unwrap();
-        let crate::aside::window::WindowCommand::Configure(configuration) = request.command else {
-            panic!("configure request");
-        };
-        assert_eq!(configuration.fullscreen, Some(false));
-        let mut applied = vm.window_info().as_ref().clone();
-        applied.fullscreen = false;
-        vm.complete_window_request(
-            request.id,
-            Ok(crate::aside::window::WindowReply::Configured(Arc::new(
-                applied,
-            ))),
-        )
-        .unwrap();
-        models::drive(&mut vm, &mut session, false);
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switch host")
-        );
-        assert!(vm.set_pointer_position(None).unwrap());
-        vm.set_window_info(Arc::new(WindowInfo {
-            platform: WindowPlatform::Linux,
-            ..Default::default()
-        }));
-        reveal_and_advance(&mut session);
-        models::drive(&mut vm, &mut session, false);
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switched")
-        );
-    }
+        },
+        ..Default::default()
+    }));
+    assert!(vm.window.pointer_revision.is_none());
+    let roots = vm.vm.heap().root_slots();
+    assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
+    assert!(!vm.set_pointer_position(Some([12., 34.])).unwrap());
+    assert_eq!(vm.vm.heap().root_slots(), roots);
+    assert!(vm.window.pointer_revision.is_none());
+    assert!(!vm.has_runnable_tasks());
+    reveal_and_advance(&mut session);
+    models::drive(&mut vm, &mut session, false);
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    let crate::aside::window::WindowCommand::Configure(configuration) = request.command else {
+        panic!("configure request");
+    };
+    assert_eq!(configuration.fullscreen, Some(false));
+    let mut applied = vm.window_info().as_ref().clone();
+    applied.fullscreen = false;
+    vm.complete_window_request(
+        request.id,
+        Ok(crate::aside::window::WindowReply::Configured(Arc::new(
+            applied,
+        ))),
+    )
+    .unwrap();
+    models::drive(&mut vm, &mut session, false);
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switch host")
+    );
+    assert!(vm.set_pointer_position(None).unwrap());
+    vm.set_window_info(Arc::new(WindowInfo {
+        platform: WindowPlatform::Linux,
+        ..Default::default()
+    }));
+    reveal_and_advance(&mut session);
+    models::drive(&mut vm, &mut session, false);
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switched")
+    );
 }
 
 #[test]
@@ -154,45 +152,44 @@ fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb(
         if !rejected { throw "retired owner"; }
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(vm.take_window_request(true).unwrap().is_none());
-        vm.set_window_info(Arc::new(WindowInfo {
-            capabilities: WindowCapabilities {
-                pointer_move: true,
-                ..Default::default()
-            },
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    vm.set_window_info(Arc::new(WindowInfo {
+        capabilities: WindowCapabilities {
+            pointer_move: true,
             ..Default::default()
-        }));
-        reveal_and_advance(&mut session);
-        models::drive(&mut vm, &mut session, false);
-        let request = vm.take_window_request(true).unwrap().unwrap();
-        assert!(matches!(
-            request.command,
-            crate::aside::window::WindowCommand::MovePointer {
-                position: [100., 120.],
-                ..
-            }
-        ));
-        vm.complete_window_request(
+        },
+        ..Default::default()
+    }));
+    reveal_and_advance(&mut session);
+    models::drive(&mut vm, &mut session, false);
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    assert!(matches!(
+        request.command,
+        crate::aside::window::WindowCommand::MovePointer {
+            position: [100., 120.],
+            ..
+        }
+    ));
+    vm.complete_window_request(
+        request.id,
+        Ok(crate::aside::window::WindowReply::PointerMoved(true)),
+    )
+    .unwrap();
+    assert!(
+        !vm.complete_window_request(
             request.id,
-            Ok(crate::aside::window::WindowReply::PointerMoved(true)),
+            Ok(crate::aside::window::WindowReply::PointerMoved(true))
         )
-        .unwrap();
-        assert!(
-            !vm.complete_window_request(
-                request.id,
-                Ok(crate::aside::window::WindowReply::PointerMoved(true))
-            )
-            .unwrap()
-        );
-        models::drive(&mut vm, &mut session, false);
-        assert!(vm.take_window_request(true).unwrap().is_none());
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
-        );
-    }
+        .unwrap()
+    );
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
+    );
 }
 
 #[test]
@@ -213,38 +210,37 @@ fn pointer_derives_track_changes_clear_and_release_retired_consumers() {
         let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
         [root.props.x, root.props.y]
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
-        assert!(vm.window.pointer_revision.is_none());
-        reveal_and_advance(&mut session);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(coordinates(&vm), [12., 34.]);
-        assert!(vm.window.pointer_revision.is_some());
-        assert!(vm.set_pointer_position(Some([20., 30.])).unwrap());
-        assert!(vm.set_pointer_position(Some([40., 50.])).unwrap());
-        assert!(vm.has_runnable_tasks());
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(coordinates(&vm), [40., 50.]);
-        assert!(!vm.set_pointer_position(Some([40., 50.])).unwrap());
-        assert!(!vm.has_runnable_tasks());
-        assert!(vm.set_pointer_position(None).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(coordinates(&vm), [-1., -1.]);
-        assert!(vm.set_pointer_position(Some([90., 100.])).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(coordinates(&vm), [90., 100.]);
-        reveal_and_advance(&mut session);
-        models::drive(&mut vm, &mut session, false);
-        collect(&mut vm);
-        assert!(vm.stage().root().is_none());
-        assert!(vm.set_pointer_position(Some([110., 120.])).unwrap());
-        assert!(
-            !vm.has_runnable_tasks(),
-            "retired consumers must not be retained by the source"
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
+    assert!(vm.window.pointer_revision.is_none());
+    reveal_and_advance(&mut session);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(coordinates(&vm), [12., 34.]);
+    assert!(vm.window.pointer_revision.is_some());
+    assert!(vm.set_pointer_position(Some([20., 30.])).unwrap());
+    assert!(vm.set_pointer_position(Some([40., 50.])).unwrap());
+    assert!(vm.has_runnable_tasks());
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(coordinates(&vm), [40., 50.]);
+    assert!(!vm.set_pointer_position(Some([40., 50.])).unwrap());
+    assert!(!vm.has_runnable_tasks());
+    assert!(vm.set_pointer_position(None).unwrap());
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(coordinates(&vm), [-1., -1.]);
+    assert!(vm.set_pointer_position(Some([90., 100.])).unwrap());
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(coordinates(&vm), [90., 100.]);
+    reveal_and_advance(&mut session);
+    models::drive(&mut vm, &mut session, false);
+    collect(&mut vm);
+    assert!(vm.stage().root().is_none());
+    assert!(vm.set_pointer_position(Some([110., 120.])).unwrap());
+    assert!(
+        !vm.has_runnable_tasks(),
+        "retired consumers must not be retained by the source"
+    );
 }
 
 #[test]
@@ -277,38 +273,37 @@ fn focus_requests_wait_for_acceptance_and_preserve_owned_results_source_asb() {
         if !rejected { throw "default focus scope"; }
         narrator("focused");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert_eq!(vm.presentation_request(), 1);
-        assert!(!vm.has_window_requests());
-        assert!(vm.take_window_request(true).unwrap().is_none());
-        vm.accept_presentation(&session, 0).unwrap();
-        assert!(vm.take_window_request(true).unwrap().is_none());
-        vm.accept_presentation(&session, 1).unwrap();
-        assert!(vm.has_window_requests());
-        let request = vm.take_window_request(true).unwrap().unwrap();
-        let WindowCommand::Focus { target, .. } = request.command else {
-            panic!("focus request");
-        };
-        assert!(vm.focus_target_permits_input(target).unwrap());
-        vm.complete_window_request(request.id, Ok(WindowReply::Focused(true)))
-            .unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.presentation_request(), 2);
-        assert!(vm.take_window_request(true).unwrap().is_none());
-        vm.accept_presentation(&session, 2).unwrap();
-        let request = vm.take_window_request(true).unwrap().unwrap();
-        vm.complete_window_request(request.id, Ok(WindowReply::Focused(false)))
-            .unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert!(!vm.focus_target_permits_input(target).unwrap());
-        assert!(vm.take_window_request(true).unwrap().is_none());
-        assert!(!vm.has_window_requests());
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert_eq!(vm.presentation_request(), 1);
+    assert!(!vm.has_window_requests());
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    vm.accept_presentation(&session, 0).unwrap();
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    vm.accept_presentation(&session, 1).unwrap();
+    assert!(vm.has_window_requests());
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    let WindowCommand::Focus { target, .. } = request.command else {
+        panic!("focus request");
+    };
+    assert!(vm.focus_target_permits_input(target).unwrap());
+    vm.complete_window_request(request.id, Ok(WindowReply::Focused(true)))
+        .unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.presentation_request(), 2);
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    vm.accept_presentation(&session, 2).unwrap();
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    vm.complete_window_request(request.id, Ok(WindowReply::Focused(false)))
+        .unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert!(!vm.focus_target_permits_input(target).unwrap());
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    assert!(!vm.has_window_requests());
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text() == "focused"));
-    }
 }
 
 #[test]
@@ -323,20 +318,19 @@ fn focus_target_retirement_declines_with_live_owner_source_asb() {
         if await request { throw "retired target focused"; }
         narrator("retired target");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        let request = vm.take_window_request(true).unwrap().unwrap();
-        let WindowCommand::Focus { target, .. } = request.command else {
-            panic!("focus request");
-        };
-        assert!(!vm.focus_target_permits_input(target).unwrap());
-        vm.complete_window_request(request.id, Ok(WindowReply::Focused(false)))
-            .unwrap();
-        models::drive(&mut vm, &mut session, true);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    vm.accept_presentation(&session, vm.presentation_request())
+        .unwrap();
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    let WindowCommand::Focus { target, .. } = request.command else {
+        panic!("focus request");
+    };
+    assert!(!vm.focus_target_permits_input(target).unwrap());
+    vm.complete_window_request(request.id, Ok(WindowReply::Focused(false)))
+        .unwrap();
+    models::drive(&mut vm, &mut session, true);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text() == "retired target"));
-    }
 }

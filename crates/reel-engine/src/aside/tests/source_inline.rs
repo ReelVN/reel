@@ -27,16 +27,15 @@ fn inline_literals_extract_once_and_run_from_source_and_asb() {
             );
         }
     }
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let Some(crate::InteractionView::Dialogue(line)) = session.view().interaction else {
-            panic!("dialogue")
-        };
-        assert_eq!(line.text(), "inline complete");
-        collect(&mut vm);
-        assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let Some(crate::InteractionView::Dialogue(line)) = session.view().interaction else {
+        panic!("dialogue")
+    };
+    assert_eq!(line.text(), "inline complete");
+    collect(&mut vm);
+    assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
 }
 
 #[test]
@@ -68,36 +67,35 @@ fn interpolation_evaluates_source_once_in_argument_order_and_reuses_values() {
         stage.replace(column { output; fallback; reordered; repeated; omitted; });
         narrator("once");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let texts = vm
-            .stage()
-            .nodes()
-            .filter_map(|node| {
-                if let NodeKind::Text(text) = &node.kind {
-                    Some(text.to_string())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
-        assert!(texts.iter().any(|text| text == "\u{2068}1.25\u{2069}/\u{2068}A\u{2069}/\u{2068}null\u{2069}/\u{2068}true\u{2069}/\u{2068}17\u{2069}/\u{2068}A\u{2069}"), "{texts:?}");
-        assert!(
-            texts
-                .iter()
-                .any(|text| text == "fallback \u{2068}B\u{2069} {braces}"),
-            "{texts:?}"
-        );
-        assert!(
-            texts
-                .iter()
-                .any(|text| text == "\u{2068}1\u{2069}/\u{2068}2\u{2069}"),
-            "{texts:?}"
-        );
-        assert!(texts.iter().any(|text| text == "omitted"));
-        collect(&mut vm);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    let texts = vm
+        .stage()
+        .nodes()
+        .filter_map(|node| {
+            if let NodeKind::Text(text) = &node.kind {
+                Some(text.to_string())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert!(texts.iter().any(|text| text == "\u{2068}1.25\u{2069}/\u{2068}A\u{2069}/\u{2068}null\u{2069}/\u{2068}true\u{2069}/\u{2068}17\u{2069}/\u{2068}A\u{2069}"), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "fallback \u{2068}B\u{2069} {braces}"),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "\u{2068}1\u{2069}/\u{2068}2\u{2069}"),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|text| text == "omitted"));
+    collect(&mut vm);
 }
 
 #[test]

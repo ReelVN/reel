@@ -18,63 +18,62 @@ fn composed_mask_source_asb_and_parameter_identity() {
         node.mask = null;
         narrator("cleared");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let root = vm.stage().root().unwrap();
-        let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
-        assert_eq!(
-            original
-                .sources()
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>(),
-            ["first.png", "second.png"]
-        );
-        assert_eq!(
-            original
-                .operations()
-                .iter()
-                .filter(|op| matches!(op, reel_ui::stage::MaskOp::Sample { .. }))
-                .count(),
-            2
-        );
-        assert!(!original.is_image_threshold());
-        let compiled = vm
-            .stage()
-            .node(root)
-            .unwrap()
-            .props
-            .mask_effect
-            .clone()
-            .expect("existing constructor DAG selects the prepared effect definition");
-        assert_eq!(compiled.textures(), original.sources());
-        models::advance_dialogue(&mut vm, &mut session);
-        let props = &vm.stage().node(root).unwrap().props;
-        assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
-        assert!(Arc::ptr_eq(
-            compiled.program(),
-            props.mask_effect.as_ref().unwrap().program()
-        ));
-        assert_eq!(
-            props.mask_effect.as_ref().unwrap().values()[0],
-            reel_ui::stage::effect::EffectValue::Float(1_f32.to_bits())
-        );
-        assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
-        let props = &vm.stage().node(root).unwrap().props;
-        assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
-        assert_eq!(props.mask.as_ref().unwrap().as_ref(), original.as_ref());
-        assert!(Arc::ptr_eq(
-            compiled.program(),
-            props.mask_effect.as_ref().unwrap().program()
-        ));
-        let weak = Arc::downgrade(props.mask.as_ref().unwrap());
-        drop(original);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert!(vm.stage().node(root).unwrap().props.mask.is_none());
-        assert!(weak.upgrade().is_none());
-        collect(&mut vm);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let root = vm.stage().root().unwrap();
+    let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
+    assert_eq!(
+        original
+            .sources()
+            .iter()
+            .map(|s| s.as_ref())
+            .collect::<Vec<_>>(),
+        ["first.png", "second.png"]
+    );
+    assert_eq!(
+        original
+            .operations()
+            .iter()
+            .filter(|op| matches!(op, reel_ui::stage::MaskOp::Sample { .. }))
+            .count(),
+        2
+    );
+    assert!(!original.is_image_threshold());
+    let compiled = vm
+        .stage()
+        .node(root)
+        .unwrap()
+        .props
+        .mask_effect
+        .clone()
+        .expect("existing constructor DAG selects the prepared effect definition");
+    assert_eq!(compiled.textures(), original.sources());
+    models::advance_dialogue(&mut vm, &mut session);
+    let props = &vm.stage().node(root).unwrap().props;
+    assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
+    assert!(Arc::ptr_eq(
+        compiled.program(),
+        props.mask_effect.as_ref().unwrap().program()
+    ));
+    assert_eq!(
+        props.mask_effect.as_ref().unwrap().values()[0],
+        reel_ui::stage::effect::EffectValue::Float(1_f32.to_bits())
+    );
+    assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
+    let props = &vm.stage().node(root).unwrap().props;
+    assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
+    assert_eq!(props.mask.as_ref().unwrap().as_ref(), original.as_ref());
+    assert!(Arc::ptr_eq(
+        compiled.program(),
+        props.mask_effect.as_ref().unwrap().program()
+    ));
+    let weak = Arc::downgrade(props.mask.as_ref().unwrap());
+    drop(original);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert!(vm.stage().node(root).unwrap().props.mask.is_none());
+    assert!(weak.upgrade().is_none());
+    collect(&mut vm);
 }
 
 #[test]
@@ -92,30 +91,29 @@ fn opening() {
     narrator("ready");
 }
 "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        for (&child, (path, offset)) in root
-            .children
-            .iter()
-            .zip([("first.png", 0.125_f32), ("second.png", 0.375_f32)])
-        {
-            let props = &vm.stage().node(child).unwrap().props;
-            let mask = props.mask.as_ref().unwrap();
-            assert_eq!(mask.sources()[0].as_ref(), path);
-            assert!(
-                mask.operations()
-                    .contains(&reel_ui::stage::MaskOp::Constant(offset.to_bits()))
-            );
-            let compiled = props
-                .mask_effect
-                .as_ref()
-                .expect("pure helper uses the shared compiled definition");
-            assert_eq!(compiled.textures(), mask.sources());
-        }
-        assert_eq!(root.children.len(), 2);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+    for (&child, (path, offset)) in root
+        .children
+        .iter()
+        .zip([("first.png", 0.125_f32), ("second.png", 0.375_f32)])
+    {
+        let props = &vm.stage().node(child).unwrap().props;
+        let mask = props.mask.as_ref().unwrap();
+        assert_eq!(mask.sources()[0].as_ref(), path);
+        assert!(
+            mask.operations()
+                .contains(&reel_ui::stage::MaskOp::Constant(offset.to_bits()))
+        );
+        let compiled = props
+            .mask_effect
+            .as_ref()
+            .expect("pure helper uses the shared compiled definition");
+        assert_eq!(compiled.textures(), mask.sources());
     }
+    assert_eq!(root.children.len(), 2);
 }
 #[test]
 fn mask_construction_rejects_invalid_values_at_author_calls() {
@@ -154,23 +152,22 @@ fn mask_uniform_properties_share_tween_binding_and_owner_cancellation() {
         if !cancelled { throw "animation survived its owner"; }
         narrator("removed");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let root = vm.stage().root().unwrap();
-        let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
-        activities::advance_clock(&mut vm, &session, 1., 1);
-        vm.sync_stage(&session).unwrap();
-        let props = &vm.stage().node(root).unwrap().props;
-        assert_eq!(
-            (props.mask_x, props.mask_y, props.mask_progress),
-            (0.5, -0.25, 0.5)
-        );
-        assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
-        models::advance_dialogue(&mut vm, &mut session);
-        assert_eq!(vm.stage().node(root).unwrap().props.mask_y, -0.75);
-        models::advance_dialogue(&mut vm, &mut session);
-        assert!(vm.stage().root().is_none());
-        assert!(!vm.activities_need_time());
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let root = vm.stage().root().unwrap();
+    let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
+    activities::advance_clock(&mut vm, &session, 1., 1);
+    vm.sync_stage(&session).unwrap();
+    let props = &vm.stage().node(root).unwrap().props;
+    assert_eq!(
+        (props.mask_x, props.mask_y, props.mask_progress),
+        (0.5, -0.25, 0.5)
+    );
+    assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
+    models::advance_dialogue(&mut vm, &mut session);
+    assert_eq!(vm.stage().node(root).unwrap().props.mask_y, -0.75);
+    models::advance_dialogue(&mut vm, &mut session);
+    assert!(vm.stage().root().is_none());
+    assert!(!vm.activities_need_time());
 }

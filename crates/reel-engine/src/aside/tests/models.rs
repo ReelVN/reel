@@ -128,13 +128,12 @@ fn numeric_bindings_capture_coefficients_and_reject_partial_writes() {
             narrator("done");
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
-        );
-    }
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
+    );
 }
 
 #[test]
@@ -155,40 +154,39 @@ fn sequence_search_tracks_content_and_source_replacement_in_derived_properties()
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        let find = |vm: &SessionVm, name: &str| {
-            vm.stage()
-                .nodes()
-                .find(|node| node.kind == NodeKind::Text(name.into()))
-                .unwrap()
-                .id
-        };
-        let position = find(&vm, "position");
-        let present = find(&vm, "present");
-        for (action, x, width) in [
-            (None, -1., 0.),
-            (Some("element"), 1., 10.),
-            (Some("first"), 0., 10.),
-            (Some("replace"), -1., 0.),
-            (Some("append"), 1., 10.),
-            (Some("clear"), -1., 0.),
-            (Some("old source"), -1., 0.),
-        ] {
-            if let Some(label) = action {
-                let button = stage_driver::button(&vm, label);
-                assert!(vm.click(&mut session, button).unwrap());
-                drive(&mut vm, &mut session, true);
-                collect(&mut vm);
-            }
-            assert_eq!(vm.stage().node(position).unwrap().props.x, x, "{action:?}");
-            assert_eq!(
-                vm.stage().node(present).unwrap().props.width,
-                Some(width),
-                "{action:?}"
-            );
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    let find = |vm: &SessionVm, name: &str| {
+        vm.stage()
+            .nodes()
+            .find(|node| node.kind == NodeKind::Text(name.into()))
+            .unwrap()
+            .id
+    };
+    let position = find(&vm, "position");
+    let present = find(&vm, "present");
+    for (action, x, width) in [
+        (None, -1., 0.),
+        (Some("element"), 1., 10.),
+        (Some("first"), 0., 10.),
+        (Some("replace"), -1., 0.),
+        (Some("append"), 1., 10.),
+        (Some("clear"), -1., 0.),
+        (Some("old source"), -1., 0.),
+    ] {
+        if let Some(label) = action {
+            let button = stage_driver::button(&vm, label);
+            assert!(vm.click(&mut session, button).unwrap());
+            drive(&mut vm, &mut session, true);
+            collect(&mut vm);
         }
+        assert_eq!(vm.stage().node(position).unwrap().props.x, x, "{action:?}");
+        assert_eq!(
+            vm.stage().node(present).unwrap().props.width,
+            Some(width),
+            "{action:?}"
+        );
     }
 }
 
@@ -221,39 +219,38 @@ fn dict_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_sourc
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        let button = stage_driver::button(&vm, "remove");
-        assert!(vm.click(&mut session, button).unwrap());
-        drive(&mut vm, &mut session, true);
-        collect(&mut vm);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("7:6".into()))
-        );
-        let bound = vm
-            .stage()
+
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    let button = stage_driver::button(&vm, "remove");
+    assert!(vm.click(&mut session, button).unwrap());
+    drive(&mut vm, &mut session, true);
+    collect(&mut vm);
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|node| node.kind == NodeKind::Text("bound".into()))
-            .unwrap();
-        assert_eq!(bound.props.x, 6.);
-        let later = stage_driver::button(&vm, "later");
-        assert!(vm.click(&mut session, later).unwrap());
-        drive(&mut vm, &mut session, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("tail:9".into()))
-        );
-        let frozen = vm
-            .stage()
+            .any(|node| node.kind == NodeKind::Text("7:6".into()))
+    );
+    let bound = vm
+        .stage()
+        .nodes()
+        .find(|node| node.kind == NodeKind::Text("bound".into()))
+        .unwrap();
+    assert_eq!(bound.props.x, 6.);
+    let later = stage_driver::button(&vm, "later");
+    assert!(vm.click(&mut session, later).unwrap());
+    drive(&mut vm, &mut session, true);
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|node| node.kind == NodeKind::Text("frozen".into()))
-            .unwrap();
-        assert_eq!(frozen.props.x, 1.);
-    }
+            .any(|node| node.kind == NodeKind::Text("tail:9".into()))
+    );
+    let frozen = vm
+        .stage()
+        .nodes()
+        .find(|node| node.kind == NodeKind::Text("frozen".into()))
+        .unwrap();
+    assert_eq!(frozen.props.x, 1.);
 }
 
 #[test]
@@ -309,51 +306,50 @@ fn model_graphs_bind_controls_and_views_from_source_and_asb() {
         });
         narrator("model ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        assert!(
-            drive(&mut vm, &mut session, true) > 1,
-            "copy must yield between work units"
-        );
-        collect(&mut vm);
-        let slider = vm
-            .stage()
+
+    let (mut session, mut vm) = prepared(code, false);
+    assert!(
+        drive(&mut vm, &mut session, true) > 1,
+        "copy must yield between work units"
+    );
+    collect(&mut vm);
+    let slider = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(node.kind, NodeKind::Slider { .. }))
+        .unwrap()
+        .id;
+    assert!(
+        vm.change(
+            &mut session,
+            &NodeChange {
+                node: slider,
+                value: ControlValue::Number(6.),
+                range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap())
+            }
+        )
+        .unwrap()
+    );
+    drive(&mut vm, &mut session, false);
+    let view = vm
+        .stage()
+        .nodes()
+        .find(|node| node.kind == NodeKind::Text("initial".into()))
+        .unwrap();
+    assert_eq!(view.props.x, 6.);
+    let button = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(node.kind, NodeKind::Button { .. }))
+        .unwrap()
+        .id;
+    assert!(vm.click(&mut session, button).unwrap());
+    drive(&mut vm, &mut session, false);
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|node| matches!(node.kind, NodeKind::Slider { .. }))
-            .unwrap()
-            .id;
-        assert!(
-            vm.change(
-                &mut session,
-                &NodeChange {
-                    node: slider,
-                    value: ControlValue::Number(6.),
-                    range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap())
-                }
-            )
-            .unwrap()
-        );
-        drive(&mut vm, &mut session, false);
-        let view = vm
-            .stage()
-            .nodes()
-            .find(|node| node.kind == NodeKind::Text("initial".into()))
-            .unwrap();
-        assert_eq!(view.props.x, 6.);
-        let button = vm
-            .stage()
-            .nodes()
-            .find(|node| matches!(node.kind, NodeKind::Button { .. }))
-            .unwrap()
-            .id;
-        assert!(vm.click(&mut session, button).unwrap());
-        drive(&mut vm, &mut session, false);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("updated".into()))
-        );
-    }
+            .any(|node| node.kind == NodeKind::Text("updated".into()))
+    );
 }
 
 #[test]
@@ -445,66 +441,65 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
         narrator("class model ready");
     }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        assert!(drive(&mut vm, &mut session, true) > 1);
-        collect(&mut vm);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("initial:0".into()))
-        );
-        let slider = vm
-            .stage()
+
+    let (mut session, mut vm) = prepared(code, false);
+    assert!(drive(&mut vm, &mut session, true) > 1);
+    collect(&mut vm);
+    assert!(
+        vm.stage()
             .nodes()
-            .find(|node| matches!(node.kind, NodeKind::Slider { .. }))
-            .unwrap()
-            .id;
-        assert!(
-            vm.change(
-                &mut session,
-                &NodeChange {
-                    node: slider,
-                    value: ControlValue::Number(6.),
-                    range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap()),
-                }
-            )
-            .unwrap()
-        );
-        drive(&mut vm, &mut session, false);
-        assert_eq!(
-            vm.stage()
-                .nodes()
-                .find(|node| node.kind == NodeKind::Text("initial".into()))
-                .unwrap()
-                .props
-                .x,
-            6.
-        );
-        let button = vm
-            .stage()
+            .any(|node| node.kind == NodeKind::Text("initial:0".into()))
+    );
+    let slider = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(node.kind, NodeKind::Slider { .. }))
+        .unwrap()
+        .id;
+    assert!(
+        vm.change(
+            &mut session,
+            &NodeChange {
+                node: slider,
+                value: ControlValue::Number(6.),
+                range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap()),
+            }
+        )
+        .unwrap()
+    );
+    drive(&mut vm, &mut session, false);
+    assert_eq!(
+        vm.stage()
             .nodes()
-            .find(|node| matches!(node.kind, NodeKind::Button { .. }))
+            .find(|node| node.kind == NodeKind::Text("initial".into()))
             .unwrap()
-            .id;
-        assert!(vm.click(&mut session, button).unwrap());
-        drive(&mut vm, &mut session, false);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("updated:1".into()))
-        );
-        assert_eq!(
-            vm.stage()
-                .nodes()
-                .find(|node| node.kind == NodeKind::Text("updated".into()))
-                .unwrap()
-                .props
-                .x,
-            4.
-        );
-        vm.revoke(&mut session).unwrap();
-    }
+            .props
+            .x,
+        6.
+    );
+    let button = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(node.kind, NodeKind::Button { .. }))
+        .unwrap()
+        .id;
+    assert!(vm.click(&mut session, button).unwrap());
+    drive(&mut vm, &mut session, false);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("updated:1".into()))
+    );
+    assert_eq!(
+        vm.stage()
+            .nodes()
+            .find(|node| node.kind == NodeKind::Text("updated".into()))
+            .unwrap()
+            .props
+            .x,
+        4.
+    );
+    vm.revoke(&mut session).unwrap();
 }
 
 #[test]

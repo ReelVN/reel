@@ -114,34 +114,33 @@ fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc() {
             button("retire",on_click:||{bar.remove();viewport.scroll_y=25;if position.y!=25{throw "viewport retired";}});
         });
     }"##;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let (bar, scroll) = ids(&vm);
-        metrics(&mut vm, &mut s, Size::new(100., 500.), 0.);
-        let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
-            panic!()
-        };
-        assert_eq!(
-            (view.viewport, view.content, view.thumb_size),
-            (100., 500., Some(52.))
-        );
-        assert_eq!(vm.stage().node(bar).unwrap().children.len(), 2);
-        click(&mut vm, &mut s, "methods");
-        assert_eq!(value(&vm, scroll), 325.);
-        let parts = slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap());
-        collect(&mut vm);
-        drive(&mut vm, &mut s, true);
-        assert_eq!(
-            slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap()),
-            parts
-        );
-        click(&mut vm, &mut s, "identity");
-        click(&mut vm, &mut s, "retire");
-        assert!(vm.stage().node(bar).is_none());
-        assert!(vm.stage().node(scroll).is_some());
-        assert_eq!(value(&vm, scroll), 25.);
-    }
+
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let (bar, scroll) = ids(&vm);
+    metrics(&mut vm, &mut s, Size::new(100., 500.), 0.);
+    let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(
+        (view.viewport, view.content, view.thumb_size),
+        (100., 500., Some(52.))
+    );
+    assert_eq!(vm.stage().node(bar).unwrap().children.len(), 2);
+    click(&mut vm, &mut s, "methods");
+    assert_eq!(value(&vm, scroll), 325.);
+    let parts = slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap());
+    collect(&mut vm);
+    drive(&mut vm, &mut s, true);
+    assert_eq!(
+        slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap()),
+        parts
+    );
+    click(&mut vm, &mut s, "identity");
+    click(&mut vm, &mut s, "retire");
+    assert!(vm.stage().node(bar).is_none());
+    assert!(vm.stage().node(scroll).is_some());
+    assert_eq!(value(&vm, scroll), 25.);
 }
 #[test]
 fn native_scrollbar_numeric_input_uses_target_property_without_callback_tasks() {

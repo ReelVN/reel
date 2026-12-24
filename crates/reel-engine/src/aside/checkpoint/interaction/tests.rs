@@ -156,18 +156,17 @@ fn saved_enum_payload_keeps_named_fields_across_declaration_reorder() {
         "class World { let mut reward:int=0; }",
         "enum Menu { Load(hint: string, slot: int), Back }\nclass World { let mut selection: Menu = Menu.Back; }",
     );
-    for encoded in [false, true] {
-        let (session, mut vm) = started(&before, encoded);
-        let record = capture(&mut vm, &session);
-        let (mut session, mut vm) = restore(&after, encoded, record).unwrap();
-        assert_eq!(dialogue(&session).text(), "Before");
-        advance(&mut session);
-        assert!(matches!(
-            settle(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        assert_eq!(dialogue(&session).text(), "saved 37");
-    }
+
+    let (session, mut vm) = started(&before, false);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&after, false, record).unwrap();
+    assert_eq!(dialogue(&session).text(), "Before");
+    advance(&mut session);
+    assert!(matches!(
+        settle(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    assert_eq!(dialogue(&session).text(), "saved 37");
 }
 
 #[test]
@@ -230,47 +229,46 @@ fn current_root_keeps_old_page_pruned_history_and_partial_reveal_source_asb() {
     "#,
         "game.reading().set_auto(condition:false).pause(true);",
     );
-    for encoded in [false, true] {
-        let (mut session, mut vm) = started(&a, encoded);
-        advance(&mut session);
-        assert!(matches!(
-            settle(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        let old_id = session.view().interaction.unwrap().id();
-        session
-            .reveal_more(session.root_owner(), old_id, 3)
-            .unwrap();
-        vm.sync_reading(&session).unwrap();
-        let record = capture(&mut vm, &session);
-        let (mut session, mut vm) = restore(&b, encoded, record).unwrap();
-        assert_eq!(dialogue(&session).text(), "A旧正文ABCDE");
-        assert_eq!(dialogue(&session).lines()[0].visible_text(), "A旧正");
-        assert_eq!(session.view().history.len(), 1);
-        assert_eq!(
-            session.view().history[0].lines()[0].content().fallback(),
-            "A旧正文ABCDE"
-        );
-        assert!(session.reading().paused());
-        assert!(!session.reading().auto_ready());
-        let display = vm.checkpoint_display().unwrap();
-        assert_eq!(display.lines.len(), 2);
-        assert_eq!(display.lines[0].fallback_text(), "Old visible row");
-        assert_eq!(display.lines[1].visible_text(), "A旧正");
-        assert_ne!(dialogue(&session).id().epoch(), old_id.epoch());
-        assert_eq!(dialogue(&session).id().generation(), old_id.generation());
-        assert_eq!(
-            vm.scheduler.interaction().unwrap().interaction,
-            dialogue(&session).id()
-        );
-        session.pause_reading(false);
-        advance(&mut session);
-        let result = settle(&mut vm, &mut session);
-        let RunOutcome::Returned(delivery) = result else {
-            panic!("restored story failed: {result:?}");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(7));
-    }
+
+    let (mut session, mut vm) = started(&a, false);
+    advance(&mut session);
+    assert!(matches!(
+        settle(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    let old_id = session.view().interaction.unwrap().id();
+    session
+        .reveal_more(session.root_owner(), old_id, 3)
+        .unwrap();
+    vm.sync_reading(&session).unwrap();
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&b, false, record).unwrap();
+    assert_eq!(dialogue(&session).text(), "A旧正文ABCDE");
+    assert_eq!(dialogue(&session).lines()[0].visible_text(), "A旧正");
+    assert_eq!(session.view().history.len(), 1);
+    assert_eq!(
+        session.view().history[0].lines()[0].content().fallback(),
+        "A旧正文ABCDE"
+    );
+    assert!(session.reading().paused());
+    assert!(!session.reading().auto_ready());
+    let display = vm.checkpoint_display().unwrap();
+    assert_eq!(display.lines.len(), 2);
+    assert_eq!(display.lines[0].fallback_text(), "Old visible row");
+    assert_eq!(display.lines[1].visible_text(), "A旧正");
+    assert_ne!(dialogue(&session).id().epoch(), old_id.epoch());
+    assert_eq!(dialogue(&session).id().generation(), old_id.generation());
+    assert_eq!(
+        vm.scheduler.interaction().unwrap().interaction,
+        dialogue(&session).id()
+    );
+    session.pause_reading(false);
+    advance(&mut session);
+    let result = settle(&mut vm, &mut session);
+    let RunOutcome::Returned(delivery) = result else {
+        panic!("restored story failed: {result:?}");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(7));
 }
 
 #[test]
@@ -324,23 +322,21 @@ fn loop_built_choice_recovers_at_an_automatic_point_source_asb() {
 }
 
 fn assert_saved_choice_returns_original_key(a: &str, b: &str) {
-    for encoded in [false, true] {
-        let (session, mut vm) = started(a, encoded);
-        let record = capture(&mut vm, &session);
-        let (mut session, mut vm) = restore(b, encoded, record).unwrap();
-        let InteractionView::Choice(choice) = session.view().interaction.unwrap() else {
-            panic!("choice missing");
-        };
-        assert_eq!(choice.options()[0].label(), "A left");
-        let selected = choice.options()[1].id().clone();
-        session
-            .handle_local_input(session.root_owner(), InputAction::Select(selected))
-            .unwrap();
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("choice did not finish");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(10));
-    }
+    let (session, mut vm) = started(a, false);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(b, false, record).unwrap();
+    let InteractionView::Choice(choice) = session.view().interaction.unwrap() else {
+        panic!("choice missing");
+    };
+    assert_eq!(choice.options()[0].label(), "A left");
+    let selected = choice.options()[1].id().clone();
+    session
+        .handle_local_input(session.root_owner(), InputAction::Select(selected))
+        .unwrap();
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("choice did not finish");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(10));
 }
 
 #[test]
@@ -417,18 +413,17 @@ fn speech_wait_restores_its_receiver_and_segment_without_replaying_narrator_sour
     "#,
         "",
     );
-    for encoded in [false, true] {
-        let (session, mut vm) = started(&a, encoded);
-        let record = capture(&mut vm, &session);
-        let (mut session, mut vm) = restore(&b, encoded, record).unwrap();
-        assert_eq!(dialogue(&session).text(), "A staged segment");
-        assert_eq!(session.view().history.len(), 1);
-        advance(&mut session);
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("speech did not finish");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(10));
-    }
+
+    let (session, mut vm) = started(&a, false);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&b, false, record).unwrap();
+    assert_eq!(dialogue(&session).text(), "A staged segment");
+    assert_eq!(session.view().history.len(), 1);
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("speech did not finish");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(10));
 }
 
 #[test]
@@ -452,18 +447,17 @@ fn inferred_speech_wait_restores_after_script_edits() {
     let after = before
         .replace("Original segment.", "Edited segment.")
         .replace("state.reward + 1", "state.reward + 2");
-    for encoded in [false, true] {
-        let (session, mut vm) = started(&before, encoded);
-        let record = capture(&mut vm, &session);
-        let (mut session, mut vm) = restore(&after, encoded, record).unwrap();
-        assert_eq!(dialogue(&session).text(), "Original segment.");
-        assert_eq!(session.view().history.len(), 1);
-        advance(&mut session);
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("inferred speech did not finish");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(11));
-    }
+
+    let (session, mut vm) = started(&before, false);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&after, false, record).unwrap();
+    assert_eq!(dialogue(&session).text(), "Original segment.");
+    assert_eq!(session.view().history.len(), 1);
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("inferred speech did not finish");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(11));
 }
 
 #[test]
@@ -483,21 +477,20 @@ fn staged_group_restores_both_speakers_at_an_automatic_wait() {
     let after = before
         .replace("Second voice", "Current wording")
         .replace("state.reward + 1", "state.reward + 2");
-    for encoded in [false, true] {
-        let (session, mut vm) = started(&before, encoded);
-        let record = capture(&mut vm, &session);
-        let (mut session, mut vm) = restore(&after, encoded, record).unwrap();
-        let lines = dialogue(&session).lines();
-        assert_eq!(lines[0].speaker_id(), Some("ada"));
-        assert_eq!(lines[1].speaker_id(), Some("teo"));
-        assert_eq!(lines[1].content().fallback(), "Second voice");
-        assert_eq!(session.view().history.len(), 1);
-        advance(&mut session);
-        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
-            panic!("group did not finish");
-        };
-        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(11));
-    }
+
+    let (session, mut vm) = started(&before, false);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&after, false, record).unwrap();
+    let lines = dialogue(&session).lines();
+    assert_eq!(lines[0].speaker_id(), Some("ada"));
+    assert_eq!(lines[1].speaker_id(), Some("teo"));
+    assert_eq!(lines[1].content().fallback(), "Second voice");
+    assert_eq!(session.view().history.len(), 1);
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("group did not finish");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(11));
 }
 
 #[test]

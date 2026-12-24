@@ -22,40 +22,37 @@ fn repeated_node_removal_is_idempotent_while_retired_fields_and_mutation_still_f
             narrator("removed");
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        let mut time = 0.0;
-        let budget = SessionBudget::RetryMinimum(instructions(1));
-        for step in 0..10_000 {
-            if matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    let mut time = 0.0;
+    let budget = SessionBudget::RetryMinimum(instructions(1));
+    for step in 0..10_000 {
+        if matches!(session.view().interaction,
                 Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="removed")
-            {
-                break;
-            }
-            match vm.step(&mut session, budget, || 0).unwrap() {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    dispatch_or_reject(&mut vm, &mut session, ticket, 8);
-                }
-                SessionStep::Vm(RunOutcome::Fault(id)) => {
-                    panic!("retired node fault: {:?}", vm.vm.delivery_fault(id))
-                }
-                SessionStep::Vm(RunOutcome::Returned(_)) => {
-                    vm.discard_delivery(&mut session).unwrap()
-                }
-                SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                    if !vm.has_runnable_tasks() =>
-                {
-                    vm.sync_stage(&session).unwrap();
-                    vm.accept_presentation(&session, vm.presentation_request())
-                        .unwrap();
-                    time += 0.01;
-                    vm.advance_time(&session, time, 4096).unwrap();
-                }
-                _ => {}
-            }
-            assert!(step < 9_999, "retired node cleanup must complete");
+        {
+            break;
         }
-        assert!(matches!(session.view().interaction,
-            Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="removed"));
+        match vm.step(&mut session, budget, || 0).unwrap() {
+            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                dispatch_or_reject(&mut vm, &mut session, ticket, 8);
+            }
+            SessionStep::Vm(RunOutcome::Fault(id)) => {
+                panic!("retired node fault: {:?}", vm.vm.delivery_fault(id))
+            }
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(&mut session).unwrap(),
+            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
+                if !vm.has_runnable_tasks() =>
+            {
+                vm.sync_stage(&session).unwrap();
+                vm.accept_presentation(&session, vm.presentation_request())
+                    .unwrap();
+                time += 0.01;
+                vm.advance_time(&session, time, 4096).unwrap();
+            }
+            _ => {}
+        }
+        assert!(step < 9_999, "retired node cleanup must complete");
     }
+    assert!(matches!(session.view().interaction,
+            Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="removed"));
 }

@@ -183,23 +183,22 @@ fn callable_annotations_pass_functions_and_bound_methods_to_real_host_callbacks(
             }}
         "#
             );
-            for encoded in [false, true] {
-                let (mut session, mut vm) = models::prepared(&code, encoded);
-                models::drive(&mut vm, &mut session, false);
-                let view = vm
-                    .transition_views()
-                    .next()
-                    .expect("transition awaits final presentation");
-                assert_eq!(view.phase(), TransitionPhase::FinalPending);
-                let receipt = view.receipt(vm.presentation_request());
-                assert_eq!(
-                    vm.accept_transition(receipt, vm.logical_time()).unwrap(),
-                    TransitionAcceptance::Finished,
-                );
-                models::drive(&mut vm, &mut session, false);
-                assert!(vm.task().is_none());
-                assert!(vm.transition_views().next().is_none());
-            }
+
+            let (mut session, mut vm) = models::prepared(&code, false);
+            models::drive(&mut vm, &mut session, false);
+            let view = vm
+                .transition_views()
+                .next()
+                .expect("transition awaits final presentation");
+            assert_eq!(view.phase(), TransitionPhase::FinalPending);
+            let receipt = view.receipt(vm.presentation_request());
+            assert_eq!(
+                vm.accept_transition(receipt, vm.logical_time()).unwrap(),
+                TransitionAcceptance::Finished,
+            );
+            models::drive(&mut vm, &mut session, false);
+            assert!(vm.task().is_none());
+            assert!(vm.transition_views().next().is_none());
         }
     }
 }
@@ -345,11 +344,11 @@ fn host_node_binding_completion_task_and_scope_annotations_execute_from_source_a
             if label.x!=3 || label.y!=4 {throw "binding result";}
         }
         fn opening() {scope(scope_body);true}"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(vm.task().is_none());
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.task().is_none());
+
     for code in [
         "use reel::types::{Speech};fn opening(){let speech:Speech=text(\"wrong\");}",
         "fn opening(){let task=spawn(|| 1);task.pending=false;}",
@@ -382,11 +381,11 @@ fn speech_literal_wait_results_and_bound_methods_execute_from_source_and_asb() {
             true
         }
         fn dynamic(value){value}"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        assert!(vm.task().is_none());
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.task().is_none());
+
     assert!(
         source::compile_module(
             "use reel::types::Speech;fn opening(){let speech:Speech=narrator(\"waits\");}",

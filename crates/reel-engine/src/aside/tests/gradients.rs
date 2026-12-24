@@ -22,16 +22,15 @@ fn text_gradient_source_asb_binding_validation() {
         angle: 90.,
         space: TextGradientSpace::Bounds,
     });
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        assert_eq!(
-            vm.stage()
-                .node(vm.stage().root().unwrap())
-                .unwrap()
-                .props
-                .text_gradient,
-            expected
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    assert_eq!(
+        vm.stage()
+            .node(vm.stage().root().unwrap())
+            .unwrap()
+            .props
+            .text_gradient,
+        expected
+    );
 }

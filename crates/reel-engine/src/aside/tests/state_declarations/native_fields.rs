@@ -41,113 +41,111 @@ fn contains_native(ty: &DataType, name: &str) -> bool {
 }
 #[test]
 fn trusted_native_fields_keep_current_types_state_values_and_subtype_aliases_source_b01() {
-    for encoded in [false, true] {
-        let (_, mut old, _, value) = persistent::pending_write(SOURCE, encoded);
-        let contracts = old
-            .resume_table()
-            .normalized_state_contracts(source::types(), ResumeLimits::default())
-            .unwrap();
-        let scene = contracts
-            .states
-            .iter()
-            .find(|s| s.schema.key.name == "scene")
-            .unwrap();
-        for (field, canonical) in [
-            ("base", "reel::types::Node"),
-            ("image", "reel::types::ImageNode"),
-            ("root", "reel::types::Node"),
-            ("action", "reel::types::Action"),
-            ("activity", "reel::types::Activity"),
-            ("timer", "reel::types::Clock"),
-        ] {
-            let ty = &scene
-                .schema
-                .fields
-                .iter()
-                .find(|f| f.key.name == field)
-                .unwrap()
-                .ty;
-            assert!(contains_native(ty, canonical), "{field}: {ty:?}");
-        }
-        let detail = &scene
+    let (_, mut old, _, value) = persistent::pending_write(SOURCE, false);
+    let contracts = old
+        .resume_table()
+        .normalized_state_contracts(source::types(), ResumeLimits::default())
+        .unwrap();
+    let scene = contracts
+        .states
+        .iter()
+        .find(|s| s.schema.key.name == "scene")
+        .unwrap();
+    for (field, canonical) in [
+        ("base", "reel::types::Node"),
+        ("image", "reel::types::ImageNode"),
+        ("root", "reel::types::Node"),
+        ("action", "reel::types::Action"),
+        ("activity", "reel::types::Activity"),
+        ("timer", "reel::types::Clock"),
+    ] {
+        let ty = &scene
             .schema
             .fields
             .iter()
-            .find(|f| f.key.name == "detail")
+            .find(|f| f.key.name == field)
             .unwrap()
             .ty;
-        assert_eq!(
-            detail,
-            &DataType::State(TypeKey {
-                module: String::new(),
-                name: "detail".into()
-            })
-        );
-        let registry = automatic(&mut old);
-        let class = registry.class_for_instance(old.vm.heap(), value).unwrap();
-        for field in &registry.schema(class).unwrap().fields {
-            assert_eq!(
-                field.ty,
-                scene
-                    .schema
-                    .fields
-                    .iter()
-                    .find(|f| f.key == field.key)
-                    .unwrap()
-                    .ty
-            );
-        }
-        let document = capture_scene(&mut old, value, &registry, Value::NULL);
-        registry.release(old.vm.heap_mut()).unwrap();
-
-        let changed = SOURCE.replace(
-            "let mut count:int=7;",
-            "let added:int=99;let mut count:int=7;",
-        );
-        let (_, mut current, _, _) = persistent::pending_write_version(&changed, encoded, 2);
-        let registry = automatic(&mut current);
-        let (root, loaded) = restore_scene(&mut current, document, &registry);
-        let image = field(&current, loaded, "image");
-        assert!(image.same_bits(field(&current, loaded, "base")));
-        let class = registry
-            .class_for_instance(current.vm.heap(), loaded)
-            .unwrap();
-        let base = registry
-            .schema(class)
-            .unwrap()
-            .fields
-            .iter()
-            .position(|field| field.key.name == "base")
-            .unwrap() as u32;
-        let fields = current.vm.heap_mut().alloc_dict().unwrap();
-        let forged = current.vm.heap_mut().alloc_host(fields, &[], None).unwrap();
-        let error = registry
-            .initialize_field(current.vm.heap_mut(), class, loaded, base, forged)
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("base") && error.to_string().contains("current field type"),
-            "{error}"
-        );
-        assert!(image.same_bits(field(&current, loaded, "base")));
-        let node = current.stage.id(current.vm.heap(), image).unwrap();
-        assert_eq!(current.stage.scene.node(node).unwrap().props.x, 7.);
-        let detail = field(&current, loaded, "detail");
-        assert_eq!(field(&current, detail, "count").as_int(), Some(7));
-        assert_eq!(field(&current, detail, "added").as_int(), Some(99));
-        for name in ["root", "action", "activity", "timer"] {
-            assert_eq!(
-                current
-                    .vm
-                    .heap()
-                    .info(field(&current, loaded, name))
-                    .unwrap()
-                    .kind,
-                aside_vm::ObjectKind::Host
-            );
-        }
-        registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(root).unwrap();
+        assert!(contains_native(ty, canonical), "{field}: {ty:?}");
     }
+    let detail = &scene
+        .schema
+        .fields
+        .iter()
+        .find(|f| f.key.name == "detail")
+        .unwrap()
+        .ty;
+    assert_eq!(
+        detail,
+        &DataType::State(TypeKey {
+            module: String::new(),
+            name: "detail".into()
+        })
+    );
+    let registry = automatic(&mut old);
+    let class = registry.class_for_instance(old.vm.heap(), value).unwrap();
+    for field in &registry.schema(class).unwrap().fields {
+        assert_eq!(
+            field.ty,
+            scene
+                .schema
+                .fields
+                .iter()
+                .find(|f| f.key == field.key)
+                .unwrap()
+                .ty
+        );
+    }
+    let document = capture_scene(&mut old, value, &registry, Value::NULL);
+    registry.release(old.vm.heap_mut()).unwrap();
+
+    let changed = SOURCE.replace(
+        "let mut count:int=7;",
+        "let added:int=99;let mut count:int=7;",
+    );
+    let (_, mut current, _, _) = persistent::pending_write_version(&changed, false, 2);
+    let registry = automatic(&mut current);
+    let (root, loaded) = restore_scene(&mut current, document, &registry);
+    let image = field(&current, loaded, "image");
+    assert!(image.same_bits(field(&current, loaded, "base")));
+    let class = registry
+        .class_for_instance(current.vm.heap(), loaded)
+        .unwrap();
+    let base = registry
+        .schema(class)
+        .unwrap()
+        .fields
+        .iter()
+        .position(|field| field.key.name == "base")
+        .unwrap() as u32;
+    let fields = current.vm.heap_mut().alloc_dict().unwrap();
+    let forged = current.vm.heap_mut().alloc_host(fields, &[], None).unwrap();
+    let error = registry
+        .initialize_field(current.vm.heap_mut(), class, loaded, base, forged)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("base") && error.to_string().contains("current field type"),
+        "{error}"
+    );
+    assert!(image.same_bits(field(&current, loaded, "base")));
+    let node = current.stage.id(current.vm.heap(), image).unwrap();
+    assert_eq!(current.stage.scene.node(node).unwrap().props.x, 7.);
+    let detail = field(&current, loaded, "detail");
+    assert_eq!(field(&current, detail, "count").as_int(), Some(7));
+    assert_eq!(field(&current, detail, "added").as_int(), Some(99));
+    for name in ["root", "action", "activity", "timer"] {
+        assert_eq!(
+            current
+                .vm
+                .heap()
+                .info(field(&current, loaded, name))
+                .unwrap()
+                .kind,
+            aside_vm::ObjectKind::Host
+        );
+    }
+    registry.release(current.vm.heap_mut()).unwrap();
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]

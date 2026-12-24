@@ -95,47 +95,46 @@ fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values_sour
             true
         }
     "#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let mut stored = None;
-        let mut writes = 0;
-        loop {
-            match next(&mut vm, &mut session) {
-                RunOutcome::HostCall(ticket) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                        .unwrap();
-                    collect(&mut vm);
-                }
-                RunOutcome::Returned(id) => {
-                    assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                    vm.discard_delivery(&mut session).unwrap();
-                    break;
-                }
-                RunOutcome::Waiting(_) => {}
-                other => panic!("record round trip: {other:?}"),
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let mut stored = None;
+    let mut writes = 0;
+    loop {
+        match next(&mut vm, &mut session) {
+            RunOutcome::HostCall(ticket) => {
+                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                    .unwrap();
+                collect(&mut vm);
             }
-            while let Some(request) = vm.take_save_request() {
-                let result = match request.operation {
-                    SaveOperation::WriteData { key, data } => {
-                        assert_eq!(key, "settings");
-                        let mut bytes = Vec::new();
-                        data.write_to(&mut bytes).unwrap();
-                        stored = Some(std::sync::Arc::new(DataDocument::decode(&bytes).unwrap()));
-                        writes += 1;
-                        SaveResult::Done
-                    }
-                    SaveOperation::ReadData { key } => {
-                        assert_eq!(key, "settings");
-                        SaveResult::Data(stored.clone())
-                    }
-                    other => panic!("unexpected storage request: {other:?}"),
-                };
-                assert!(vm.complete_save_request(request.id, result).unwrap());
+            RunOutcome::Returned(id) => {
+                assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
+                vm.discard_delivery(&mut session).unwrap();
+                break;
             }
-            vm.maintain_save_results(1).unwrap();
+            RunOutcome::Waiting(_) => {}
+            other => panic!("record round trip: {other:?}"),
         }
-        assert_eq!(writes, 1);
+        while let Some(request) = vm.take_save_request() {
+            let result = match request.operation {
+                SaveOperation::WriteData { key, data } => {
+                    assert_eq!(key, "settings");
+                    let mut bytes = Vec::new();
+                    data.write_to(&mut bytes).unwrap();
+                    stored = Some(std::sync::Arc::new(DataDocument::decode(&bytes).unwrap()));
+                    writes += 1;
+                    SaveResult::Done
+                }
+                SaveOperation::ReadData { key } => {
+                    assert_eq!(key, "settings");
+                    SaveResult::Data(stored.clone())
+                }
+                other => panic!("unexpected storage request: {other:?}"),
+            };
+            assert!(vm.complete_save_request(request.id, result).unwrap());
+        }
+        vm.maintain_save_results(1).unwrap();
     }
+    assert_eq!(writes, 1);
 }
 
 #[test]

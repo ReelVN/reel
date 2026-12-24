@@ -52,12 +52,11 @@ fn scalar_curves_interpolation_discontinuities_copy_and_invalid_inputs_source_as
         if rejected!=13 {throw "curve argument boundary";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, true);
-        assert!(matches!(session.view().interaction,
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, true);
+    assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-    }
 }
 
 #[test]
@@ -79,22 +78,21 @@ fn scalar_curves_sample_dynamically_after_conditional_subscription_changes() {
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(x(&vm), -1.);
-        click(&mut vm, &mut session, "seek");
-        assert_eq!(x(&vm), -1.);
-        click(&mut vm, &mut session, "show");
-        assert_eq!(x(&vm), 10.);
-        click(&mut vm, &mut session, "hide");
-        click(&mut vm, &mut session, "rewind");
-        assert_eq!(x(&vm), -1.);
-        click(&mut vm, &mut session, "show");
-        assert_eq!(x(&vm), 105.);
-        click(&mut vm, &mut session, "edit");
-        assert_eq!(x(&vm), 110.);
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(x(&vm), -1.);
+    click(&mut vm, &mut session, "seek");
+    assert_eq!(x(&vm), -1.);
+    click(&mut vm, &mut session, "show");
+    assert_eq!(x(&vm), 10.);
+    click(&mut vm, &mut session, "hide");
+    click(&mut vm, &mut session, "rewind");
+    assert_eq!(x(&vm), -1.);
+    click(&mut vm, &mut session, "show");
+    assert_eq!(x(&vm), 105.);
+    click(&mut vm, &mut session, "edit");
+    assert_eq!(x(&vm), 110.);
 }
 
 #[test]

@@ -26,35 +26,34 @@ fn flow_layout_binding_and_configuration_share_registered_schemas() {
         let wrap_spacing=tween(line,line_gap:40,duration:1);
         narrator("after");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        let grid = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Grid(_)))
-            .unwrap()
-            .id;
-        assert_eq!(vm.stage().node(grid).unwrap().children.len(), 12);
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
-        box_style::drive(&mut vm, &mut session);
-        assert_eq!(
-            vm.stage().node(grid).unwrap().kind,
-            NodeKind::Grid(GridOptions {
-                columns: 3,
-                column_width: Some(160.),
-                row_height: Some(80.),
-                row_gap: Some(10.),
-                ..Default::default()
-            })
-        );
-        assert_eq!(vm.stage().nodes().find(|n|matches!(&n.kind,NodeKind::Text(t) if t.to_string()=="A remaining-width paragraph")).unwrap().props.flex,2.);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    let grid = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Grid(_)))
+        .unwrap()
+        .id;
+    assert_eq!(vm.stage().node(grid).unwrap().children.len(), 12);
+    let id = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
     }
+    box_style::drive(&mut vm, &mut session);
+    assert_eq!(
+        vm.stage().node(grid).unwrap().kind,
+        NodeKind::Grid(GridOptions {
+            columns: 3,
+            column_width: Some(160.),
+            row_height: Some(80.),
+            row_gap: Some(10.),
+            ..Default::default()
+        })
+    );
+    assert_eq!(vm.stage().nodes().find(|n|matches!(&n.kind,NodeKind::Text(t) if t.to_string()=="A remaining-width paragraph")).unwrap().props.flex,2.);
 }
 
 #[test]

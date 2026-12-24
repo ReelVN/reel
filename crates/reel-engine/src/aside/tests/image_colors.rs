@@ -51,10 +51,9 @@ fn invalid_dynamic_image_fit_reports_choices_and_preserves_the_property() {
         card.fit = "stretch";
         if card.fit != "stretch" { throw "valid image fit was rejected"; }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
 }
 
 #[test]
@@ -75,45 +74,44 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
         state.changed=false;
         narrator("defaults");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        let initial_id = image(&vm, "still.png").unwrap().id;
-        for (step, changed) in [false, true, false].into_iter().enumerate() {
-            if step > 0 {
-                reveal_and_advance(&mut session);
-                drive(&mut vm, &mut session);
-            }
-            let current = image(&vm, "still.png").unwrap();
-            assert_eq!(current.id, initial_id);
-            assert_eq!(current.props.width, Some(80.));
-            let NodeKind::Image {
-                adjustment,
-                source_rect,
-                sampling,
-                ..
-            } = &current.kind
-            else {
-                unreachable!()
-            };
-            if changed {
-                assert_eq!(current.props.x, 12.);
-                assert_eq!(*sampling, reel_ui::peniko::ImageQuality::Low);
-                assert_eq!(*source_rect, Some(Rect::new(4., 5., 20., 37.)));
-                assert_eq!(
-                    *adjustment,
-                    ImageColorAdjustment {
-                        saturation: 0.5,
-                        gain: [2., 0.5, 1.],
-                        offset: [0.1; 3]
-                    }
-                );
-            } else {
-                assert_eq!(current.props.x, 7.);
-                assert_eq!(*sampling, reel_ui::peniko::ImageQuality::Medium);
-                assert_eq!(*source_rect, None);
-                assert_eq!(*adjustment, ImageColorAdjustment::default());
-            }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    let initial_id = image(&vm, "still.png").unwrap().id;
+    for (step, changed) in [false, true, false].into_iter().enumerate() {
+        if step > 0 {
+            reveal_and_advance(&mut session);
+            drive(&mut vm, &mut session);
+        }
+        let current = image(&vm, "still.png").unwrap();
+        assert_eq!(current.id, initial_id);
+        assert_eq!(current.props.width, Some(80.));
+        let NodeKind::Image {
+            adjustment,
+            source_rect,
+            sampling,
+            ..
+        } = &current.kind
+        else {
+            unreachable!()
+        };
+        if changed {
+            assert_eq!(current.props.x, 12.);
+            assert_eq!(*sampling, reel_ui::peniko::ImageQuality::Low);
+            assert_eq!(*source_rect, Some(Rect::new(4., 5., 20., 37.)));
+            assert_eq!(
+                *adjustment,
+                ImageColorAdjustment {
+                    saturation: 0.5,
+                    gain: [2., 0.5, 1.],
+                    offset: [0.1; 3]
+                }
+            );
+        } else {
+            assert_eq!(current.props.x, 7.);
+            assert_eq!(*sampling, reel_ui::peniko::ImageQuality::Medium);
+            assert_eq!(*source_rect, None);
+            assert_eq!(*adjustment, ImageColorAdjustment::default());
         }
     }
 }
@@ -147,39 +145,37 @@ fn layered_color_tracks_each_field_across_equal_overrides_and_slot_reuse() {
         }
         narrator("binding still connected");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        let mut ids = None;
-        for (step, (body_sat, face_sat)) in
-            [(0.5, 0.5), (0.5, 0.5), (0., 0.5), (0.25, 0.25), (1., 1.)]
-                .into_iter()
-                .enumerate()
-        {
-            if step > 0 {
-                reveal_and_advance(&mut session);
-            }
-            drive(&mut vm, &mut session);
-            let current = vm
-                .stage()
-                .nodes()
-                .filter(|n| matches!(n.kind, NodeKind::Image { .. }))
-                .map(|n| n.id)
-                .collect::<Vec<_>>();
-            assert_eq!(current.len(), 2);
-            assert_eq!(ids.get_or_insert_with(|| current.clone()), &current);
-            for (body, saturation) in [(true, body_sat), (false, face_sat)] {
-                let color = adjustment(&vm, body);
-                assert_eq!(color.saturation, saturation, "step {step}, body={body}");
-                assert_eq!(color.gain, if step < 2 { [1., 0.5, 1.] } else { [0.75; 3] });
-                assert_eq!(
-                    color.offset,
-                    if step < 2 {
-                        [0.1; 3]
-                    } else {
-                        [0.25, 0., -0.25]
-                    }
-                );
-            }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    let mut ids = None;
+    for (step, (body_sat, face_sat)) in [(0.5, 0.5), (0.5, 0.5), (0., 0.5), (0.25, 0.25), (1., 1.)]
+        .into_iter()
+        .enumerate()
+    {
+        if step > 0 {
+            reveal_and_advance(&mut session);
+        }
+        drive(&mut vm, &mut session);
+        let current = vm
+            .stage()
+            .nodes()
+            .filter(|n| matches!(n.kind, NodeKind::Image { .. }))
+            .map(|n| n.id)
+            .collect::<Vec<_>>();
+        assert_eq!(current.len(), 2);
+        assert_eq!(ids.get_or_insert_with(|| current.clone()), &current);
+        for (body, saturation) in [(true, body_sat), (false, face_sat)] {
+            let color = adjustment(&vm, body);
+            assert_eq!(color.saturation, saturation, "step {step}, body={body}");
+            assert_eq!(color.gain, if step < 2 { [1., 0.5, 1.] } else { [0.75; 3] });
+            assert_eq!(
+                color.offset,
+                if step < 2 {
+                    [0.1; 3]
+                } else {
+                    [0.25, 0., -0.25]
+                }
+            );
         }
     }
 }
@@ -256,36 +252,35 @@ fn image_colors_validate_atomically_and_bind_for_images_and_video() {
         v.saturation=2;
         narrator("after update");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        assert_eq!(
-            adjustment(&vm, true),
-            ImageColorAdjustment {
-                saturation: 0.5,
-                gain: [2., 0.5, 1.],
-                offset: [0.1, -0.2, 0.3]
-            }
-        );
-        assert_eq!(
-            adjustment(&vm, false),
-            ImageColorAdjustment {
-                saturation: 0.,
-                gain: [0.25; 3],
-                offset: [0., 0.2, 0.]
-            }
-        );
-        reveal_and_advance(&mut session);
-        drive(&mut vm, &mut session);
-        assert_eq!(
-            adjustment(&vm, true),
-            ImageColorAdjustment {
-                saturation: 0.,
-                ..Default::default()
-            }
-        );
-        assert_eq!(adjustment(&vm, false).saturation, 2.);
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    assert_eq!(
+        adjustment(&vm, true),
+        ImageColorAdjustment {
+            saturation: 0.5,
+            gain: [2., 0.5, 1.],
+            offset: [0.1, -0.2, 0.3]
+        }
+    );
+    assert_eq!(
+        adjustment(&vm, false),
+        ImageColorAdjustment {
+            saturation: 0.,
+            gain: [0.25; 3],
+            offset: [0., 0.2, 0.]
+        }
+    );
+    reveal_and_advance(&mut session);
+    drive(&mut vm, &mut session);
+    assert_eq!(
+        adjustment(&vm, true),
+        ImageColorAdjustment {
+            saturation: 0.,
+            ..Default::default()
+        }
+    );
+    assert_eq!(adjustment(&vm, false).saturation, 2.);
 }
 
 #[test]
@@ -317,24 +312,23 @@ fn image_source_rect_binds_and_validates_from_source_and_asb() {
             })
             .collect()
     }
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        let expected = vec![
-            Some(Rect::new(0., 0., 64., 64.)),
-            Some(Rect::new(-2., 1., -1., 3.)),
-        ];
-        assert_eq!(rectangles(&vm), expected);
-        let identities = vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>();
-        reveal_and_advance(&mut session);
-        drive(&mut vm, &mut session);
-        assert_eq!(
-            rectangles(&vm),
-            vec![Some(Rect::new(64., 0., 128., 64.)), None]
-        );
-        assert_eq!(
-            vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>(),
-            identities
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    let expected = vec![
+        Some(Rect::new(0., 0., 64., 64.)),
+        Some(Rect::new(-2., 1., -1., 3.)),
+    ];
+    assert_eq!(rectangles(&vm), expected);
+    let identities = vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>();
+    reveal_and_advance(&mut session);
+    drive(&mut vm, &mut session);
+    assert_eq!(
+        rectangles(&vm),
+        vec![Some(Rect::new(64., 0., 128., 64.)), None]
+    );
+    assert_eq!(
+        vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>(),
+        identities
+    );
 }

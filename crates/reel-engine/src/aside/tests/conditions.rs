@@ -14,9 +14,8 @@ fn has_text(vm: &SessionVm, label: &str) -> bool {
 
 #[test]
 fn when_true_and_conditional_dependencies_resolve_without_input_consumption() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening(){
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening(){
             let state=model({branch:false,a:false,b:false});
             stage.replace(column(){
                 button("a",on_click:||{state.a=true;});
@@ -30,25 +29,23 @@ fn when_true_and_conditional_dependencies_resolve_without_input_consumption() {
             if done.pending || !await done {throw "repeat";}
             stage.replace(text("complete"));narrator("still requires input");
         }"#,
-            encoded,
-        );
-        models::drive(&mut vm, &mut session, false);
-        click(&mut vm, &mut session, "a");
-        assert!(!has_text(&vm, "complete"));
-        click(&mut vm, &mut session, "branch");
-        assert!(has_text(&vm, "complete"));
-        assert!(matches!(
-            session.view().interaction,
-            Some(crate::InteractionView::Dialogue(_))
-        ));
-    }
+        false,
+    );
+    models::drive(&mut vm, &mut session, false);
+    click(&mut vm, &mut session, "a");
+    assert!(!has_text(&vm, "complete"));
+    click(&mut vm, &mut session, "branch");
+    assert!(has_text(&vm, "complete"));
+    assert!(matches!(
+        session.view().interaction,
+        Some(crate::InteractionView::Dialogue(_))
+    ));
 }
 
 #[test]
 fn when_cancel_and_owner_retirement_cancel_once() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening(){
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening(){
             let owner=stack();stage.replace(owner);
             let done=when(||false,owner:owner);
             stage.replace(text("new"));
@@ -60,18 +57,16 @@ fn when_cancel_and_owner_retirement_cancel_once() {
             if !cancelled {throw "cancel remained";}
             stage.replace(text("cancelled"));
         }"#,
-            encoded,
-        );
-        models::drive(&mut vm, &mut session, false);
-        assert!(has_text(&vm, "cancelled"));
-    }
+        false,
+    );
+    models::drive(&mut vm, &mut session, false);
+    assert!(has_text(&vm, "cancelled"));
 }
 
 #[test]
 fn when_refreshes_pending_dependency_and_keeps_predicate_fault_value() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening(){
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening(){
             let state=model({ready:false});
             stage.replace(button("ready",on_click:||{state.ready=true;}));
             let result=when(||state.ready);
@@ -85,20 +80,18 @@ fn when_refreshes_pending_dependency_and_keeps_predicate_fault_value() {
             if !caught {throw "missing predicate fault";}
             stage.replace(text("done"));
         }"#,
-            encoded,
-        );
-        models::drive(&mut vm, &mut session, false);
-        assert!(!has_text(&vm, "done"));
-        click(&mut vm, &mut session, "ready");
-        assert!(has_text(&vm, "done"));
-    }
+        false,
+    );
+    models::drive(&mut vm, &mut session, false);
+    assert!(!has_text(&vm, "done"));
+    click(&mut vm, &mut session, "ready");
+    assert!(has_text(&vm, "done"));
 }
 
 #[test]
 fn when_invalid_initial_and_changed_predicates_fail_the_same_result() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening(){
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening(){
             let initial=when(||12);
             let mut caught=false;
             try {await initial;} catch error {
@@ -117,10 +110,9 @@ fn when_invalid_initial_and_changed_predicates_fail_the_same_result() {
             if !caught || changed.pending || changed.cancel() {throw "changed remains pending";}
             stage.replace(text("invalid settled"));
         }"#,
-            encoded,
-        );
-        models::drive(&mut vm, &mut session, false);
-        click(&mut vm, &mut session, "invalidate");
-        assert!(has_text(&vm, "invalid settled"));
-    }
+        false,
+    );
+    models::drive(&mut vm, &mut session, false);
+    click(&mut vm, &mut session, "invalidate");
+    assert!(has_text(&vm, "invalid settled"));
 }

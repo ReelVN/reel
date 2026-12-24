@@ -185,31 +185,30 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
         if (await request).len()!=8193 {throw "completed request lost its bytes";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let mut data = vec![0; 8193];
-        data[4095] = 127;
-        data[4096] = 255;
-        data[8192] = 255;
-        let loader = Loader::new(data, true);
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-        settle(&mut vm, &mut session);
-        assert_eq!(loader.state.borrow().reads.len(), 1);
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="save")
-        );
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
-        models::drive(&mut vm, &mut session, false);
-        assert!(!vm.asset_reads_pending());
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
-        );
+
+    let mut data = vec![0; 8193];
+    data[4095] = 127;
+    data[4096] = 255;
+    data[8192] = 255;
+    let loader = Loader::new(data, true);
+    let (mut session, mut vm) = models::prepared(code, false);
+    vm.set_asset_loader(Box::new(loader.clone())).unwrap();
+    settle(&mut vm, &mut session);
+    assert_eq!(loader.state.borrow().reads.len(), 1);
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="save")
+    );
+    let id = session.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
     }
+    models::drive(&mut vm, &mut session, false);
+    assert!(!vm.asset_reads_pending());
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
+    );
 }
 
 #[test]

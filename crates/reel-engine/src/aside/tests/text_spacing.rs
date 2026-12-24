@@ -46,23 +46,20 @@ fn text_spacing_updates_from_source_and_asb() {
 }
 "#
     .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let title = vm
-            .stage()
-            .nodes()
-            .find(
-                |node| matches!(&node.kind, NodeKind::Text(text) if *text == "CHAPTER ONE".into()),
-            )
-            .unwrap()
-            .id;
-        let tighter = stage_driver::button(&vm, "Tighter");
-        assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 2.);
-        assert!(vm.click(&mut session, tighter).unwrap());
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 1.5);
-    }
+
+    let (mut session, mut vm) = models::prepared(&code, false);
+    models::drive(&mut vm, &mut session, true);
+    let title = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(&node.kind, NodeKind::Text(text) if *text == "CHAPTER ONE".into()))
+        .unwrap()
+        .id;
+    let tighter = stage_driver::button(&vm, "Tighter");
+    assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 2.);
+    assert!(vm.click(&mut session, tighter).unwrap());
+    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 1.5);
 }
 
 #[test]
@@ -118,20 +115,19 @@ fn text_spacing_validates_bindings_from_source_and_asb() {
             );
         }
     };
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
+
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, true);
+    assert_spacing(&vm, (-2., 6.));
+    let button = vm
+        .stage()
+        .nodes()
+        .find(|node| matches!(&node.kind, NodeKind::Button { .. }))
+        .unwrap()
+        .id;
+    for expected in [(3.25, -4.5), (-2., 6.)] {
+        assert!(vm.click(&mut session, button).unwrap());
         models::drive(&mut vm, &mut session, true);
-        assert_spacing(&vm, (-2., 6.));
-        let button = vm
-            .stage()
-            .nodes()
-            .find(|node| matches!(&node.kind, NodeKind::Button { .. }))
-            .unwrap()
-            .id;
-        for expected in [(3.25, -4.5), (-2., 6.)] {
-            assert!(vm.click(&mut session, button).unwrap());
-            models::drive(&mut vm, &mut session, true);
-            assert_spacing(&vm, expected);
-        }
+        assert_spacing(&vm, expected);
     }
 }

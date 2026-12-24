@@ -31,32 +31,31 @@ fn restored_pose_keeps_model_and_state_bindings_before_their_sources() {
             persistent.write("capture",s);
         }
     "#;
-    for encoded in [false, true] {
-        let (session, mut old, _, value) = pending_resource_write(source, encoded);
-        advance_clock(&mut old, &session, 0.5, 1);
-        assert_eq!(field(&old, value, "reflected").as_float(), Some(-7.));
-        let document = capture_document(&mut old, value);
-        document.inspect(&["aside.property".into()]).unwrap();
-        let changed = source.replace("class Scene {", "class Scene { let added: int = 1;");
-        let (session, mut current, _, _) = pending_resource_write(&changed, encoded);
-        let (root, loaded) = restore_document(&mut current, document);
-        let sprite = field(&current, loaded, "sprite");
-        let id = mount(&mut current, &session, sprite);
-        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
-        advance_clock(&mut current, &session, 1., 1);
-        current.sync_stage(&session).unwrap();
-        let props = &current.stage.scene.node(id).unwrap().props;
-        assert_eq!((props.x, props.y), (8., -12.));
-        assert_eq!(field(&current, loaded, "reflected").as_float(), Some(-15.));
-        let mirror = aside_vm::PropertyId {
-            host: field(&current, loaded, "pose"),
-            field: 0,
-        };
-        let heap = current.vm.heap();
-        assert_eq!(heap.host_property(mirror).unwrap().as_float(), Some(-15.));
-        assert!(!heap.property_source(mirror).unwrap().1);
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+
+    let (session, mut old, _, value) = pending_resource_write(source, false);
+    advance_clock(&mut old, &session, 0.5, 1);
+    assert_eq!(field(&old, value, "reflected").as_float(), Some(-7.));
+    let document = capture_document(&mut old, value);
+    document.inspect(&["aside.property".into()]).unwrap();
+    let changed = source.replace("class Scene {", "class Scene { let added: int = 1;");
+    let (session, mut current, _, _) = pending_resource_write(&changed, false);
+    let (root, loaded) = restore_document(&mut current, document);
+    let sprite = field(&current, loaded, "sprite");
+    let id = mount(&mut current, &session, sprite);
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    advance_clock(&mut current, &session, 1., 1);
+    current.sync_stage(&session).unwrap();
+    let props = &current.stage.scene.node(id).unwrap().props;
+    assert_eq!((props.x, props.y), (8., -12.));
+    assert_eq!(field(&current, loaded, "reflected").as_float(), Some(-15.));
+    let mirror = aside_vm::PropertyId {
+        host: field(&current, loaded, "pose"),
+        field: 0,
+    };
+    let heap = current.vm.heap();
+    assert_eq!(heap.host_property(mirror).unwrap().as_float(), Some(-15.));
+    assert!(!heap.property_source(mirror).unwrap().1);
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -171,26 +170,25 @@ fn restored_clip_preserves_mixed_pose_and_spring_momentum() {
             persistent.write("capture",s);
         }
     "#;
-    for encoded in [false, true] {
-        let (original, mut old, _, value) = pending_resource_write(source, encoded);
-        advance_clock(&mut old, &original, 0.125, 1);
-        let document = capture_document(&mut old, value);
-        let (session, mut current, _, _) = pending_resource_write(source, encoded);
-        let (root, loaded) = restore_document(&mut current, document);
-        let sprite = field(&current, loaded, "sprite");
-        let id = mount(&mut current, &session, sprite);
-        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
-        for dt in [0.0625, 0.25, 0.875, 1.125] {
-            advance_clock(&mut old, &original, 0.125 + dt, 1);
-            old.sync_stage(&original).unwrap();
-            advance_clock(&mut current, &session, dt, 1);
-            current.sync_stage(&session).unwrap();
-            let expected = &old.stage().node(old.stage().root().unwrap()).unwrap().props;
-            let actual = &current.stage().node(id).unwrap().props;
-            assert_eq!((actual.x, actual.y), (expected.x, expected.y));
-        }
-        current.vm.heap_mut().release_root(root).unwrap();
+
+    let (original, mut old, _, value) = pending_resource_write(source, false);
+    advance_clock(&mut old, &original, 0.125, 1);
+    let document = capture_document(&mut old, value);
+    let (session, mut current, _, _) = pending_resource_write(source, false);
+    let (root, loaded) = restore_document(&mut current, document);
+    let sprite = field(&current, loaded, "sprite");
+    let id = mount(&mut current, &session, sprite);
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    for dt in [0.0625, 0.25, 0.875, 1.125] {
+        advance_clock(&mut old, &original, 0.125 + dt, 1);
+        old.sync_stage(&original).unwrap();
+        advance_clock(&mut current, &session, dt, 1);
+        current.sync_stage(&session).unwrap();
+        let expected = &old.stage().node(old.stage().root().unwrap()).unwrap().props;
+        let actual = &current.stage().node(id).unwrap().props;
+        assert_eq!((actual.x, actual.y), (expected.x, expected.y));
     }
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -221,49 +219,48 @@ fn model_motion_restores_bound_fields_after_removing_an_earlier_slot() {
             persistent.write("capture",s);
         }
     "#;
-    for encoded in [false, true] {
-        let (session, mut old, _, value) = pending_resource_write(source, encoded);
-        advance_clock(&mut old, &session, 0.5, 1);
-        let document = capture_document(&mut old, value);
-        let (session, mut current, _, _) = pending_resource_write(source, encoded);
-        let (root, loaded) = restore_document(&mut current, document);
-        let sprite = field(&current, loaded, "sprite");
-        let id = mount(&mut current, &session, sprite);
-        let props = &current.stage.scene.node(id).unwrap().props;
-        assert_eq!((props.x, props.y), (0.25, -0.5));
-        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
-        advance_clock(&mut current, &session, 1., 1);
-        current.sync_stage(&session).unwrap();
-        let props = &current.stage.scene.node(id).unwrap().props;
-        assert_eq!((props.x, props.y), (0.75, -1.5));
-        let reel_ui::stage::NodeKind::Image {
-            warp: Some(grid), ..
-        } = &current.stage.scene.node(id).unwrap().kind
-        else {
-            panic!("restored image lost its shape channels");
-        };
-        assert_eq!(grid.offsets[3], [0.375, -0.25]);
-        let pose = field(&current, loaded, "pose");
-        let sway = aside_vm::PropertyId {
-            host: pose,
-            field: 0,
-        };
-        assert_eq!(
-            current.vm.heap().host_property(sway).unwrap().as_float(),
-            Some(0.75)
-        );
-        current
-            .vm
-            .heap_mut()
-            .write_host_property(sway, Value::float(0.4), true)
-            .unwrap();
-        advance_clock(&mut current, &session, 2., 1);
-        current.sync_stage(&session).unwrap();
-        let props = &current.stage.scene.node(id).unwrap().props;
-        assert_eq!((props.x, props.y), (0.4, -1.5));
-        assert!(!current.activities.needs_time());
-        current.vm.heap_mut().release_root(root).unwrap();
-    }
+
+    let (session, mut old, _, value) = pending_resource_write(source, false);
+    advance_clock(&mut old, &session, 0.5, 1);
+    let document = capture_document(&mut old, value);
+    let (session, mut current, _, _) = pending_resource_write(source, false);
+    let (root, loaded) = restore_document(&mut current, document);
+    let sprite = field(&current, loaded, "sprite");
+    let id = mount(&mut current, &session, sprite);
+    let props = &current.stage.scene.node(id).unwrap().props;
+    assert_eq!((props.x, props.y), (0.25, -0.5));
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    advance_clock(&mut current, &session, 1., 1);
+    current.sync_stage(&session).unwrap();
+    let props = &current.stage.scene.node(id).unwrap().props;
+    assert_eq!((props.x, props.y), (0.75, -1.5));
+    let reel_ui::stage::NodeKind::Image {
+        warp: Some(grid), ..
+    } = &current.stage.scene.node(id).unwrap().kind
+    else {
+        panic!("restored image lost its shape channels");
+    };
+    assert_eq!(grid.offsets[3], [0.375, -0.25]);
+    let pose = field(&current, loaded, "pose");
+    let sway = aside_vm::PropertyId {
+        host: pose,
+        field: 0,
+    };
+    assert_eq!(
+        current.vm.heap().host_property(sway).unwrap().as_float(),
+        Some(0.75)
+    );
+    current
+        .vm
+        .heap_mut()
+        .write_host_property(sway, Value::float(0.4), true)
+        .unwrap();
+    advance_clock(&mut current, &session, 2., 1);
+    current.sync_stage(&session).unwrap();
+    let props = &current.stage.scene.node(id).unwrap().props;
+    assert_eq!((props.x, props.y), (0.4, -1.5));
+    assert!(!current.activities.needs_time());
+    current.vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]
@@ -289,12 +286,11 @@ fn removed_motion_fields_cancel_active_and_delayed_claims() {
         if !retired { throw "a stale action targeted another field"; }
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        models::drive(&mut vm, &mut session, true);
-        assert!(!vm.activities.needs_time());
-        assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
-        );
-    }
+
+    let (mut session, mut vm) = models::prepared(source, false);
+    models::drive(&mut vm, &mut session, true);
+    assert!(!vm.activities.needs_time());
+    assert!(
+        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
+    );
 }

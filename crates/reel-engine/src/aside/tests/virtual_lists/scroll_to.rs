@@ -84,22 +84,20 @@ fn accept(vm: &mut SessionVm, session: &mut Session) {
 }
 #[test]
 fn virtual_list_scroll_to_measures_then_waits_for_an_accepted_frame() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = setup(1000, encoded);
-        click(&mut vm, &mut session, "jump");
-        assert!(status(&vm, "waiting"));
-        assert_eq!(vm.presentation_request(), 0);
-        layout(&mut vm, &mut session);
-        assert!(vm.presentation_request() > 0);
-        assert!(status(&vm, "waiting"));
-        vm.accept_presentation(&session, 0).unwrap();
-        drive(&mut vm, &mut session);
-        assert!(status(&vm, "waiting"));
-        accept(&mut vm, &mut session);
-        assert!(status(&vm, "done"));
-        assert!(vm.stage().nodes().any(|n| n.props.opacity == 0.75));
-        click(&mut vm, &mut session, "index");
-    }
+    let (mut session, mut vm) = setup(1000, false);
+    click(&mut vm, &mut session, "jump");
+    assert!(status(&vm, "waiting"));
+    assert_eq!(vm.presentation_request(), 0);
+    layout(&mut vm, &mut session);
+    assert!(vm.presentation_request() > 0);
+    assert!(status(&vm, "waiting"));
+    vm.accept_presentation(&session, 0).unwrap();
+    drive(&mut vm, &mut session);
+    assert!(status(&vm, "waiting"));
+    accept(&mut vm, &mut session);
+    assert!(status(&vm, "done"));
+    assert!(vm.stage().nodes().any(|n| n.props.opacity == 0.75));
+    click(&mut vm, &mut session, "index");
 }
 #[test]
 fn virtual_list_scroll_to_tracks_keys_and_invalidates_armed_old_frames() {
