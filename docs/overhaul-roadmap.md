@@ -55,7 +55,7 @@
 - [x] **M0.5-03 跨任务读取**　从 `executor/resume/capture.rs` 显式读取目标任务栈，查清其他非活动任务读取。原 15 个越界场景全部通过，栈长度相同也不能串值。
 - [x] **M0.5-04 容量配额**　`payload.rs`、`heap.rs` 与 `heap/dict/index.rs` 按实际容量增长与释放收费。复测 storage 的活数组用例和 3 MiB 下 8 个受根保护数组轮流 push/pop 65,537 个元素。不能留下未计费容量，拒绝扩容时保持原值。
 - [x] **M0.5-05 截止时间**　取消 Call/Return 在 deadline 下绕开内联的分支，按 `clock_steps` 定期验时。对照无截止与真实 2 ms 切片的结果、调用耗时、最长让出时间，保证取消与超时不多执行操作。
-- [ ] **M0.5-06 存档复制**　定位 `project_scenario_copies_saved_state_without_capturing_current_state` 的 90 秒超时，确保复制已存状态且不捕获当前局。复跑 CLI 全部九个项目场景。
+- [x] **M0.5-06 存档复制**　定位 `project_scenario_copies_saved_state_without_capturing_current_state` 的 90 秒超时，确保复制已存状态且不捕获当前局。复跑 CLI 全部九个项目场景。
 - [ ] **M0.5-07 粒子等待**　复测窗口暂停、恢复后生产者仍能推进，等待者被唤醒，故事能进入 Finished。
 - [ ] **M0.5-08 清理失效测试并修完余项**　删除 `execution/source_contracts.rs` 的旧分块计数断言，保留求和与 Unicode 插值结果。逐一复核 classes、execution、extension、executor、storage 和引擎、播放器剩余失败，保留故障、预算、取消与终态语义。
 - [ ] **M0.5-09 宿主字段回归**　定位 `named_host_fields` 约 50% 的耗时增长，改主路径。按相同输入与版本交替复测，核对宿主方法及 reactive，给出对照原始样本。
