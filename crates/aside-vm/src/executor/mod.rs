@@ -285,6 +285,105 @@ enum ExitReason {
     Throw(FaultSeed),
     Leave(Pc),
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct StackSlice {
+    pub base: u32,
+    pub len: u32,
+}
+
+impl StackSlice {
+    pub const EMPTY: Self = Self { base: 0, len: 0 };
+}
+
+pub(super) trait SlotTarget: Copy {
+    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError>;
+    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError>;
+    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError>;
+}
+
+impl SlotTarget for StackSlice {
+    #[inline(always)]
+    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
+        if index >= self.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        let value = vm.active.stack[(self.base + index) as usize];
+        if value.is_uninit() {
+            Err(HeapError::UninitializedSlot)
+        } else {
+            Ok(value)
+        }
+    }
+
+    #[inline(always)]
+    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError> {
+        if index >= self.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        if vm.heap.gc_marking() {
+            vm.heap.shade_value(value);
+        }
+        vm.active.stack[(self.base + index) as usize] = value;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError> {
+        if index >= self.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        vm.active.stack[(self.base + index) as usize] = Value::UNINIT;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AnySlot {
+    Stack(StackSlice),
+    Range(RootRangeToken),
+}
+
+impl SlotTarget for AnySlot {
+    #[inline(always)]
+    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
+        match self {
+            Self::Stack(s) => s.slot_read(vm, index),
+            Self::Range(r) => r.slot_read(vm, index),
+        }
+    }
+    #[inline(always)]
+    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError> {
+        match self {
+            Self::Stack(s) => s.slot_write(vm, index, value),
+            Self::Range(r) => r.slot_write(vm, index, value),
+        }
+    }
+    #[inline(always)]
+    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError> {
+        match self {
+            Self::Stack(s) => s.slot_clear(vm, index),
+            Self::Range(r) => r.slot_clear(vm, index),
+        }
+    }
+}
+
+impl SlotTarget for RootRangeToken {
+    #[inline(always)]
+    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
+        vm.slots.read_vm(at(self, index))
+    }
+
+    #[inline(always)]
+    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError> {
+        vm.slots.write_vm(&mut vm.heap, at(self, index), value)
+    }
+
+    #[inline(always)]
+    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError> {
+        vm.slots.clear_vm(&mut vm.heap, at(self, index))
+    }
+}
+
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ScriptFrame {
     id: FrameId,
@@ -299,10 +398,11 @@ struct ScriptFrame {
     instruction: Option<Instruction>,
     #[serde(skip)]
     instruction_pc: Pc,
-    regs: RootRangeToken,
-    env: RootRangeToken,
-    args: RootRangeToken,
-    bound: RootRangeToken,
+    stack_base: u32,
+    regs: StackSlice,
+    env: StackSlice,
+    args: StackSlice,
+    bound: StackSlice,
     argument_count: u32,
     closure: bool,
     shared_parameters: bool,
@@ -473,6 +573,7 @@ enum Retirement {
 
 /// One shared heap/module set, with independently owned task state machines.
 struct TaskState {
+    stack: Vec<Value>,
     frames: ChargedVec<Frame>,
     unwinds: ChargedVec<Unwind>,
     caught: ChargedVec<CaughtFault>,
@@ -608,7 +709,17 @@ impl Vm {
         self.heap.begin_collection()
     }
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
-        self.heap.gc_step_with_ranges(budget, self.slots.roots())
+        let mut stacks: Vec<&[Value]> = Vec::with_capacity(1 + self.tasks.data.len());
+        if !self.active.stack.is_empty() {
+            stacks.push(self.active.stack.as_slice());
+        }
+        for task in self.tasks.data.iter().flatten() {
+            if !task.stack.is_empty() {
+                stacks.push(task.stack.as_slice());
+            }
+        }
+        self.heap
+            .gc_step_with_stacks(budget, self.slots.roots(), &stacks)
     }
     pub fn stats(&self) -> VmStats {
         let mut frames = self.active.frames.data.len();
@@ -737,32 +848,72 @@ impl Vm {
             Err(FaultKind::Type)
         }
     }
-    fn read(&self, regs: RootRangeToken, reg: Reg) -> Result<Value, FaultKind> {
-        self.slots.read_vm(at(regs, reg.0)).map_err(heap_fault)
+    #[inline(always)]
+    fn read(&self, regs: StackSlice, reg: Reg) -> Result<Value, FaultKind> {
+        regs.slot_read(self, reg.0).map_err(heap_fault)
     }
+    #[inline(always)]
     fn read_pair(
         &self,
-        regs: RootRangeToken,
+        regs: StackSlice,
         first: u32,
         second: u32,
     ) -> Result<(Value, Value), FaultKind> {
-        self.slots
-            .read_pair_vm(regs, first, second)
-            .map_err(heap_fault)
+        let a = regs.slot_read(self, first).map_err(heap_fault)?;
+        let b = regs.slot_read(self, second).map_err(heap_fault)?;
+        Ok((a, b))
     }
-    fn write(&mut self, regs: RootRangeToken, reg: Reg, v: Value) -> Result<(), FaultKind> {
-        self.slots
-            .write_vm(&mut self.heap, at(regs, reg.0), v)
-            .map_err(heap_fault)
+    #[inline(always)]
+    fn write(&mut self, regs: StackSlice, reg: Reg, v: Value) -> Result<(), FaultKind> {
+        regs.slot_write(self, reg.0, v).map_err(heap_fault)
     }
-    fn value(&self, r: RootRangeToken, i: u32) -> Result<Value, VmError> {
-        Ok(self.slots.read_vm(at(r, i))?)
+    #[inline(always)]
+    fn value(&self, r: impl SlotTarget, i: u32) -> Result<Value, VmError> {
+        Ok(r.slot_read(self, i)?)
     }
-    fn put(&mut self, r: RootRangeToken, i: u32, v: Value) -> Result<(), VmError> {
-        Ok(self.slots.write_vm(&mut self.heap, at(r, i), v)?)
+    #[inline(always)]
+    fn put(&mut self, r: impl SlotTarget, i: u32, v: Value) -> Result<(), VmError> {
+        Ok(r.slot_write(self, i, v)?)
     }
-    fn clear(&mut self, r: RootRangeToken, i: u32) -> Result<(), VmError> {
-        Ok(self.slots.clear_vm(&mut self.heap, at(r, i))?)
+    #[inline(always)]
+    fn clear(&mut self, r: impl SlotTarget, i: u32) -> Result<(), VmError> {
+        Ok(r.slot_clear(self, i)?)
+    }
+    #[inline(always)]
+    fn is_initialized(&self, r: impl SlotTarget, i: u32) -> bool {
+        r.slot_read(self, i).is_ok()
+    }
+    #[inline]
+    fn borrow_stack_window(
+        &self,
+        slice: StackSlice,
+        start: u32,
+        len: u32,
+    ) -> Result<&[Value], HeapError> {
+        let end = start
+            .checked_add(len)
+            .filter(|&n| n <= slice.len)
+            .ok_or(HeapError::OutOfBounds)?;
+        let raw = &self.active.stack[(slice.base + start) as usize..(slice.base + end) as usize];
+        if raw.iter().any(|v| v.is_uninit()) {
+            return Err(HeapError::UninitializedSlot);
+        }
+        Ok(raw)
+    }
+    #[inline]
+    fn alloc_stack_slice(&mut self, len: u32) -> Result<StackSlice, VmError> {
+        let base = self.active.stack.len();
+        let new_len = base
+            .checked_add(len as usize)
+            .ok_or(VmError::Heap(HeapError::AllocationFailure))?;
+        if new_len > self.limits.slots.max_capacity as usize {
+            return Err(VmError::Heap(HeapError::AllocationFailure));
+        }
+        self.active.stack.resize(new_len, Value::UNINIT);
+        Ok(StackSlice {
+            base: base as u32,
+            len,
+        })
     }
     pub fn run_slice(
         &mut self,

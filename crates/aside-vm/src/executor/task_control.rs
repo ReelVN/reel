@@ -15,6 +15,7 @@ impl TaskState {
         let equality_cursors = ChargedVec::new(usage, limits.max_unwinds as usize)?;
         let (equality_roots, delivery) = roots()?;
         Ok(Self {
+            stack: Vec::with_capacity(64),
             frames,
             unwinds,
             caught,
@@ -230,6 +231,7 @@ impl Vm {
         self.task_index.data.remove(index);
         self.active.cancellation = Cancellation::None;
         self.active.terminal = None;
+        self.active.stack.clear();
     }
 
     /// Deliver a result to the task suspended on this wait. A stale or already

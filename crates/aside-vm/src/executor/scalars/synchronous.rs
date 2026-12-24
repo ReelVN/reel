@@ -2,8 +2,8 @@
 use super::*;
 
 struct Borrowed<'a, 'b> {
-    registers: &'a mut RegisterWindow<'b>,
-    environment: &'a EnvironmentWindow<'b>,
+    registers: &'a mut StackWindow<'b>,
+    environment: &'a [Value],
 }
 impl body_operations::Operands for Borrowed<'_, '_> {
     fn read(&self, register: u32) -> Result<Value, HeapError> {
@@ -74,7 +74,7 @@ impl Block<'_> {
                 body_operations::bind(
                     &mut Borrowed {
                         registers: &mut self.registers,
-                        environment: self.environment.as_ref().unwrap(),
+                        environment: self.environment.unwrap(),
                     },
                     self.program,
                     self.types,
@@ -91,7 +91,7 @@ impl Block<'_> {
                 body_operations::capture(
                     &mut Borrowed {
                         registers: &mut self.registers,
-                        environment: self.environment.as_ref().unwrap(),
+                        environment: self.environment.unwrap(),
                     },
                     self.header.closure,
                     a,
@@ -118,7 +118,7 @@ impl Block<'_> {
                 step.advance(
                     &mut Borrowed {
                         registers: &mut self.registers,
-                        environment: self.environment.as_ref().unwrap(),
+                        environment: self.environment.unwrap(),
                     },
                     iterator,
                     a,
@@ -561,10 +561,7 @@ impl Block<'_> {
         let Ok(binding) = self.program.global_binding(module, global) else {
             return Ok(Exit::General(opcode));
         };
-        let Ok(cell) = self
-            .registers
-            .peek_environment(&self.globals, binding.offset)
-        else {
+        let Ok(cell) = self.slots.read_vm(at(self.globals, binding.offset)) else {
             return Ok(Exit::General(opcode));
         };
         let Ok(value) = self.registers.heap_read().cell_read(cell) else {

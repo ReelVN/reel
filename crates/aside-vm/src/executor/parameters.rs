@@ -96,7 +96,6 @@ impl Vm {
         if limit < 2 || parameters.len().saturating_sub(start) < 2 {
             return Ok(0);
         }
-        let mut window = self.slots.registers_vm(&mut self.heap, n.bound)?;
         let mut values = [Value::NULL; BATCH];
         let mut count = 0;
         for parameter in parameters[start..].iter().take(limit) {
@@ -108,8 +107,8 @@ impl Vm {
             let Some(value) = constants::scalar_constant(&p.constants[id.index()]) else {
                 break;
             };
-            if window.is_initialized((start + count) as u32)
-                || !window.heap_read().accepts_builtin(*ty, value)?
+            if self.is_initialized(n.bound, (start + count) as u32)
+                || !self.heap.accepts_builtin(*ty, value)?
             {
                 break;
             }
@@ -120,7 +119,9 @@ impl Vm {
             return Ok(0);
         }
         assert!(m.take_short_sequence(WORK * count as u64, count as u8));
-        window.write_immediates(parameter, &values[..count])?;
+        for (offset, &value) in values[..count].iter().enumerate() {
+            self.put(n.bound, parameter + offset as u32, value)?;
+        }
         n.phase = NativePhase::Defaults {
             parameter: parameter + count as u32,
         };

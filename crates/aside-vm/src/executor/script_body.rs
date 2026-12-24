@@ -82,18 +82,14 @@ impl Vm {
         let [a, mut b, mut c] = instruction.operands;
         let mut index_work = 0;
         if matches!(op, Opcode::IndexGet | Opcode::IndexSet) {
-            let object = self
-                .slots
-                .read_vm(at(s.regs, if op == Opcode::IndexGet { b } else { a }))?;
+            let object = self.value(s.regs, if op == Opcode::IndexGet { b } else { a })?;
             if object.tag() == ValueTag::Object
                 && matches!(
                     self.heap.read_object(object)?.kind(),
                     ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
                 )
             {
-                let key = self
-                    .slots
-                    .read_vm(at(s.regs, if op == Opcode::IndexGet { c } else { b }))?;
+                let key = self.value(s.regs, if op == Opcode::IndexGet { c } else { b })?;
                 let bytes = if key.tag() == ValueTag::Object {
                     self.heap.read_object(key)?.len()
                 } else {
@@ -186,7 +182,7 @@ impl Vm {
                     None
                 }
             } else {
-                let object = self.slots.read_vm(at(s.regs, b))?;
+                let object = self.value(s.regs, b)?;
                 if self.heap.is_property_ref(object)
                     && self.program.package().symbols[c as usize] == "value"
                 {
@@ -341,7 +337,7 @@ impl Vm {
         if return_work >= 32 {
             return Ok(false);
         }
-        let total_work = return_work + 1 + 12 + self.release_cost(4) + 2;
+        let total_work = return_work + 4;
         if !m.admits_short_steps(3) || !m.admits(1, total_work, 0) {
             return Ok(false);
         }
@@ -352,7 +348,7 @@ impl Vm {
             return Ok(false);
         };
         let parent_regs = parent.regs;
-        if self.slots.read_vm(at(s.env, 3)).is_ok() {
+        if self.is_initialized(s.env, 3) {
             return Ok(false);
         }
         let Ok(value) = self.read(s.regs, reg) else {
@@ -363,8 +359,7 @@ impl Vm {
         }
         assert!(m.take(1, total_work, 0));
         self.put(parent_regs, dest_reg.0, value)?;
-        self.slots
-                .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])?;
+        self.active.stack.truncate(s.stack_base as usize);
         self.active.frames.data.pop();
         Ok(true)
     }

@@ -795,7 +795,7 @@ fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
                             }
                         ) =>
                     {
-                        Some((frame.env, [1, 2]))
+                        Some((AnySlot::Stack(frame.env), [1, 2]))
                     }
                     Some(Frame::Native(frame))
                         if matches!(
@@ -810,7 +810,7 @@ fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
                             }
                         ) =>
                     {
-                        Some((frame.roots, [0, 1]))
+                        Some((AnySlot::Range(frame.roots), [0, 1]))
                     }
                     _ => None,
                 };

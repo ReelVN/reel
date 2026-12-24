@@ -15,7 +15,7 @@ fn observe(vm: &Vm, clocks: u32) -> Observation {
     let mut values = Vec::new();
     let mut caches = Vec::new();
     for frame in &vm.active.frames.data {
-        let ranges = match frame {
+        match frame {
             Frame::Script(frame) => {
                 assert_snapshot_resets_caches(frame);
                 caches.push((
@@ -24,20 +24,25 @@ fn observe(vm: &Vm, clocks: u32) -> Observation {
                     frame.member_symbol,
                     frame.instruction.map(|op| (op.opcode, op.operands)),
                 ));
-                vec![frame.regs, frame.env, frame.args, frame.bound]
+                for slice in [frame.regs, frame.env, frame.args, frame.bound] {
+                    values.push(
+                        (0..slice.len)
+                            .map(|index| vm.value(slice, index).ok())
+                            .collect::<Vec<_>>(),
+                    );
+                }
             }
             Frame::Native(frame) => {
                 let mut ranges = vec![frame.args, frame.bound, frame.roots];
                 ranges.extend(frame.bindings);
-                ranges
+                for range in ranges {
+                    values.push(
+                        (0..vm.slots.len(range).unwrap())
+                            .map(|index| vm.slots.read(at(range, index)).ok())
+                            .collect::<Vec<_>>(),
+                    );
+                }
             }
-        };
-        for range in ranges {
-            values.push(
-                (0..vm.slots.len(range).unwrap())
-                    .map(|index| vm.slots.read(at(range, index)).ok())
-                    .collect::<Vec<_>>(),
-            );
         }
     }
     Observation {

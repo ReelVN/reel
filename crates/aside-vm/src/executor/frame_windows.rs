@@ -22,24 +22,6 @@ impl OpeningFrame {
         self.count += 1;
         Ok(range)
     }
-
-    pub(super) fn open_script(
-        &mut self,
-        vm: &mut Vm,
-        lengths: [u32; 4],
-    ) -> Result<[RootRangeToken; 4], VmError> {
-        debug_assert_eq!(self.count, 0);
-        let owner = vm
-            .active
-            .identity
-            .expect("frame requires a task")
-            .frame_owner();
-        let ranges = vm.slots
-                .open_script_windows_vm(&mut vm.heap, owner, lengths)?;
-        self.ranges = ranges.map(Some);
-        self.count = 4;
-        Ok(ranges)
-    }
 }
 impl Vm {
     // Only a complete frame can take ownership of its windows. A generator

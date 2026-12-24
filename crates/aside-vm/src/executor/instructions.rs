@@ -219,7 +219,7 @@ impl Vm {
                 let step = iterators::Iteration::peek(&self.heap, read).map_err(heap_fault)?;
                 step.advance(
                     &mut body_operations::Checked {
-                        slots: &mut self.slots,
+                        stack: &mut self.active.stack,
                         heap: &mut self.heap,
                         registers: s.regs,
                         environment: s.env,
@@ -476,13 +476,16 @@ impl Vm {
             }
             Opcode::Clear | Opcode::Clear2 | Opcode::Clear3 => {
                 match op {
-                    Opcode::Clear => self.slots.clear_vm(&mut self.heap, at(s.regs, a)),
-                    Opcode::Clear2 => self
-                        .slots
-                        .clear_registers_vm(&mut self.heap, s.regs, [a, b]),
-                    _ => self
-                        .slots
-                        .clear_registers_vm(&mut self.heap, s.regs, [a, b, c]),
+                    Opcode::Clear => s.regs.slot_clear(self, a),
+                    Opcode::Clear2 => s
+                        .regs
+                        .slot_clear(self, a)
+                        .and_then(|()| s.regs.slot_clear(self, b)),
+                    _ => s
+                        .regs
+                        .slot_clear(self, a)
+                        .and_then(|()| s.regs.slot_clear(self, b))
+                        .and_then(|()| s.regs.slot_clear(self, c)),
                 }
                 .map_err(heap_fault)?;
             }
@@ -512,7 +515,7 @@ impl Vm {
             Opcode::BindInit | Opcode::BindWrite => {
                 body_operations::bind(
                     &mut body_operations::Checked {
-                        slots: &mut self.slots,
+                        stack: &mut self.active.stack,
                         heap: &mut self.heap,
                         registers: s.regs,
                         environment: s.env,
@@ -536,7 +539,7 @@ impl Vm {
             Opcode::CaptureRead => {
                 body_operations::capture(
                     &mut body_operations::Checked {
-                        slots: &mut self.slots,
+                        stack: &mut self.active.stack,
                         heap: &mut self.heap,
                         registers: s.regs,
                         environment: s.env,
@@ -684,9 +687,7 @@ impl Vm {
                         }
                         CaptureSource::Capture(id) => {
                             let closure = self
-                                .script_closure(
-                                    self.slots.read_vm(at(s.env, 0)).map_err(heap_fault)?,
-                                )
+                                .script_closure(s.env.slot_read(self, 0).map_err(heap_fault)?)
                                 .map_err(vm_fault)?;
                             self.heap.get_field(closure, id.0 + 3).map_err(heap_fault)?
                         }
@@ -781,9 +782,7 @@ impl Vm {
                     self.program.package().signatures[signature.index()].return_type,
                     v,
                 )?;
-                self.slots
-                    .write_vm(&mut self.heap, at(s.env, 1), v)
-                    .map_err(heap_fault)?;
+                self.put(s.env, 1, v).map_err(vm_fault)?;
                 s.phase = ScriptPhase::Exit {
                     origin: s.pc,
                     reason: ExitReason::Return,
@@ -862,9 +861,7 @@ impl Vm {
                 return Ok(false);
             }
             Opcode::Leave => {
-                self.slots
-                    .write_vm(&mut self.heap, at(s.env, 1), Value::NULL)
-                    .map_err(heap_fault)?;
+                self.put(s.env, 1, Value::NULL).map_err(vm_fault)?;
                 s.phase = ScriptPhase::Exit {
                     origin: s.pc,
                     reason: ExitReason::Leave(Pc(a)),
@@ -884,9 +881,7 @@ impl Vm {
                     return Err(FaultKind::InvalidState);
                 };
                 let value = self.slots.read_vm(at(u.value, 0)).map_err(heap_fault)?;
-                self.slots
-                    .write_vm(&mut self.heap, at(s.env, 1), value)
-                    .map_err(heap_fault)?;
+                self.put(s.env, 1, value).map_err(vm_fault)?;
                 if matches!(u.reason,ExitReason::Throw(info) if info.fault.is_some()) {
                     let cause = self.value(u.value, 1).map_err(vm_fault)?;
                     self.put(s.env, 2, cause).map_err(vm_fault)?;

@@ -1,7 +1,160 @@
-//! Bounded scalar blocks borrow one register mapping and retain canonical exits.
+//! Bounded scalar blocks borrow one contiguous stack slice directly with zero bitmap overhead.
 use super::*;
-use crate::frame_slots::{EnvironmentWindow, RegisterWindow};
 mod synchronous;
+
+/// Direct mutable borrow of the active ScriptFrame's register slice on `TaskState.stack`.
+pub(super) struct StackWindow<'a> {
+    values: &'a mut [Value],
+    heap: &'a mut Heap,
+}
+
+impl<'a> StackWindow<'a> {
+    #[inline(always)]
+    pub(super) fn read(&self, register: u32) -> Result<Value, HeapError> {
+        let v = *self.values.get(register as usize).ok_or(HeapError::OutOfBounds)?;
+        if v.is_uninit() {
+            Err(HeapError::UninitializedSlot)
+        } else {
+            Ok(v)
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn read_pair(&self, a: u32, b: u32) -> Result<(Value, Value), HeapError> {
+        Ok((self.read(a)?, self.read(b)?))
+    }
+
+    #[inline(always)]
+    pub(super) fn peek(&self, register: u32) -> Result<Value, HeapError> {
+        self.read(register)
+    }
+
+    #[inline(always)]
+    pub(super) fn write(&mut self, register: u32, value: Value) -> Result<(), HeapError> {
+        let slot = self
+            .values
+            .get_mut(register as usize)
+            .ok_or(HeapError::OutOfBounds)?;
+        if self.heap.gc_marking() {
+            self.heap.shade_value(value);
+        }
+        *slot = value;
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn clear<const N: usize>(&mut self, registers: [u32; N]) -> Result<(), HeapError> {
+        for register in registers {
+            let slot = self
+                .values
+                .get_mut(register as usize)
+                .ok_or(HeapError::OutOfBounds)?;
+            *slot = Value::UNINIT;
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn count_peek_read(&self) {}
+    #[inline(always)]
+    pub(super) fn count_peek_pair(&self) {}
+
+    #[inline(always)]
+    pub(super) fn heap_read(&self) -> &Heap {
+        self.heap
+    }
+    #[inline(always)]
+    pub(super) fn cell_read(&self, cell: Value) -> Result<Value, HeapError> {
+        self.heap.cell_read(cell)
+    }
+    #[inline(always)]
+    pub(super) fn cell_initialize(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
+        self.heap.cell_initialize(cell, value)
+    }
+    #[inline(always)]
+    pub(super) fn cell_write(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
+        self.heap.cell_write(cell, value)
+    }
+    #[inline(always)]
+    pub(super) fn set_field(
+        &mut self,
+        target: Value,
+        field: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.set_field(target, field, value)
+    }
+    #[inline(always)]
+    pub(super) fn set_iterator_field(
+        &mut self,
+        iterator: Value,
+        field: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.set_field(iterator, field, value)
+    }
+    #[inline(always)]
+    pub(super) fn dict_store(
+        &mut self,
+        dict: Value,
+        position: u32,
+        key: Value,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.dict_store(dict, position, key, value)
+    }
+    #[inline(always)]
+    pub(super) fn dict_overwrite_plain(
+        &mut self,
+        dict: Value,
+        position: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.dict_overwrite_plain(dict, position, value)
+    }
+    #[inline(always)]
+    pub(super) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
+        self.heap.observed_cell_value(cell)
+    }
+    #[inline(always)]
+    pub(super) fn observed_instance_field(
+        &mut self,
+        instance: Value,
+        index: u32,
+    ) -> Result<Option<Value>, HeapError> {
+        self.heap.observed_instance_field(instance, index)
+    }
+    #[inline(always)]
+    pub(super) fn write_plain_instance_field(
+        &mut self,
+        instance: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.write_plain_instance_field(instance, index, value)
+    }
+    #[inline(always)]
+    pub(super) fn observe_write(
+        &mut self,
+        target: Value,
+        field: Option<u32>,
+    ) -> Result<(), HeapError> {
+        self.heap.observe_write(target, field)
+    }
+    #[inline(always)]
+    pub(super) fn read_environment(
+        &self,
+        environment: &[Value],
+        index: u32,
+    ) -> Result<Value, HeapError> {
+        let v = *environment.get(index as usize).ok_or(HeapError::OutOfBounds)?;
+        if v.is_uninit() {
+            Err(HeapError::UninitializedSlot)
+        } else {
+            Ok(v)
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ScalarStep {
@@ -100,10 +253,11 @@ impl Cursor {
 struct Block<'a> {
     program: &'a VerifiedProgram,
     code_window: &'a mut crate::bytecode::CodeWindow,
-    registers: RegisterWindow<'a>,
+    registers: StackWindow<'a>,
     cursor: &'a mut Cursor,
-    environment: Option<EnvironmentWindow<'a>>,
-    globals: EnvironmentWindow<'a>,
+    environment: Option<&'a [Value]>,
+    slots: &'a FrameSlots,
+    globals: RootRangeToken,
     header: Header,
     types: &'a crate::type_checks::TypeChecks,
     class_hints: &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
@@ -220,39 +374,40 @@ impl Vm {
         // A fetched handoff needs only the cursor. Capture root/context fields
         // after classification, when an instruction will actually use a block.
         let header = Header::capture(frame);
-        let range = frame.regs;
-        let environment_range = frame.env;
-        let needs_globals = self
-            .program
-            .function_reads_globals_from(cursor.function, cursor.pc);
-        let (registers, environment, globals) = if synchronous && (header.closure || needs_globals)
-        {
-            let Ok((registers, environment, globals)) = self.slots.body_windows_vm(
-                &mut self.heap,
-                range,
-                header.closure.then_some(environment_range),
-                needs_globals.then_some(self.globals),
-            ) else {
-                return Ok(Exit::General(instruction.opcode));
-            };
-            (registers, Some(environment), globals)
+        let regs_slice = frame.regs;
+        let env_slice = frame.env;
+        let reg_start = regs_slice.base as usize;
+        let reg_end = reg_start + regs_slice.len as usize;
+        let (reg_values, env_values): (&mut [Value], Option<&[Value]>) = if synchronous {
+            let env_start = env_slice.base as usize;
+            let env_end = env_start + env_slice.len as usize;
+            if env_start >= reg_end {
+                let (head, tail) = self.active.stack.split_at_mut(reg_end);
+                (
+                    &mut head[reg_start..reg_end],
+                    Some(&tail[env_start - reg_end..env_end - reg_end]),
+                )
+            } else if env_end <= reg_start {
+                let (head, tail) = self.active.stack.split_at_mut(reg_start);
+                (&mut tail[..regs_slice.len as usize], Some(&head[env_start..env_end]))
+            } else {
+                (&mut self.active.stack[reg_start..reg_end], None)
+            }
         } else {
-            let Ok(registers) = self.slots.registers_vm(&mut self.heap, range) else {
-                return Ok(Exit::General(instruction.opcode));
-            };
-            (
-                registers,
-                synchronous.then(EnvironmentWindow::empty),
-                EnvironmentWindow::empty(),
-            )
+            (&mut self.active.stack[reg_start..reg_end], None)
+        };
+        let registers = StackWindow {
+            values: reg_values,
+            heap: &mut self.heap,
         };
         let mut block = Block {
             program: &self.program,
             code_window: &mut self.code_window,
             registers,
             cursor,
-            environment,
-            globals,
+            environment: env_values,
+            slots: &self.slots,
+            globals: self.globals,
             header,
             types: &self.type_checks,
             class_hints: &self.class_member_hints,

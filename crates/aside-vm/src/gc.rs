@@ -75,6 +75,8 @@ pub(crate) struct Collector {
     range_slot: usize,
     range_key: Option<RangeKey>,
     range_offset: u32,
+    stack_index: usize,
+    stack_offset: usize,
     weak_remaining: usize,
     cutoff_len: usize,
     sweep_remaining: usize,
@@ -140,15 +142,29 @@ impl Heap {
         self.gc.range_slot = 0;
         self.gc.range_key = None;
         self.gc.range_offset = 0;
+        self.gc.stack_index = 0;
+        self.gc.stack_offset = 0;
         self.gc.phase = GcPhase::Mark;
         Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn gc_marking(&self) -> bool {
+        self.gc.phase == GcPhase::Mark
+    }
+
+    #[inline]
+    pub(crate) fn shade_value(&mut self, value: crate::Value) {
+        if value.tag() == ValueTag::Object {
+            self.shade(value);
+        }
     }
 
     /// Run only at the host's single-threaded safe points; never calls script/native code.
     /// Each operation is an edge, slot, occupancy word or chunk, with a total
     /// units cap between clock checks.
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, None)
+        self.gc_step_impl(budget, None, &[])
     }
 
     pub fn gc_step_with_ranges(
@@ -156,13 +172,23 @@ impl Heap {
         budget: GcBudget,
         roots: RootRanges<'_>,
     ) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, Some(roots))
+        self.gc_step_impl(budget, Some(roots), &[])
+    }
+
+    pub(crate) fn gc_step_with_stacks(
+        &mut self,
+        budget: GcBudget,
+        roots: RootRanges<'_>,
+        stacks: &[&[crate::Value]],
+    ) -> Result<GcProgress, HeapError> {
+        self.gc_step_impl(budget, Some(roots), stacks)
     }
 
     fn gc_step_impl(
         &mut self,
         budget: GcBudget,
         roots: Option<RootRanges<'_>>,
+        stacks: &[&[crate::Value]],
     ) -> Result<GcProgress, HeapError> {
         // Refuse before even Idle/zero-unit calls, or a Weak/Sweep phase transition.
         if let Some(provider) = roots {
@@ -193,6 +219,30 @@ impl Heap {
                         let remaining = (budget.roots - p.roots).min(budget.units - p.units);
                         let scanned = self.scan_range(roots, &mut p, remaining)?;
                         p.roots += scanned;
+                        p.units += scanned;
+                    } else if self.gc.stack_index < stacks.len() {
+                        if p.roots == budget.roots {
+                            p.blocked = true;
+                            break;
+                        }
+                        let slice = stacks[self.gc.stack_index];
+                        if self.gc.stack_offset >= slice.len() {
+                            self.gc.stack_index += 1;
+                            self.gc.stack_offset = 0;
+                            continue;
+                        }
+                        let remaining =
+                            ((budget.roots - p.roots).min(budget.units - p.units)) as usize;
+                        let end = (self.gc.stack_offset + remaining).min(slice.len());
+                        for &value in &slice[self.gc.stack_offset..end] {
+                            if value.tag() == ValueTag::Object {
+                                self.shade(value);
+                            }
+                        }
+                        let scanned = (end - self.gc.stack_offset) as u32;
+                        self.gc.stack_offset = end;
+                        p.roots += scanned;
+                        p.range_values += scanned;
                         p.units += scanned;
                     } else if let Some(&key) = self.gray.front() {
                         // Empty-object completion is also a charged work unit.

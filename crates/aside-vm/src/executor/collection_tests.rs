@@ -148,7 +148,7 @@ fn packed_clears_charge_each_slot_and_release_only_the_named_roots() {
             }
             assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
         };
-        let objects = [0, 2, 3].map(|register| vm.slots.read(at(frame.regs, register)).unwrap());
+        let objects = [0, 2, 3].map(|register| vm.value(frame.regs, register).unwrap());
         for work in [count - 1, count] {
             let outcome = vm
                 .run_slice(
@@ -166,13 +166,12 @@ fn packed_clears_charge_each_slot_and_release_only_the_named_roots() {
             for (index, register) in [0, 2, 3].into_iter().enumerate() {
                 if work == count && index < count as usize {
                     assert!(matches!(
-                        vm.slots.read(at(frame.regs, register)),
+                        frame.regs.slot_read(&vm, register),
                         Err(HeapError::UninitializedSlot)
                     ));
                 } else {
                     assert!(
-                        vm.slots
-                            .read(at(frame.regs, register))
+                        vm.value(frame.regs, register)
                             .unwrap()
                             .same_bits(objects[index])
                     );
@@ -204,7 +203,7 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
             panic!()
         };
         assert!(matches!(s.phase, ScriptPhase::Sequence { .. }));
-        assert!(vm.slots.read(at(s.regs, 513)).is_err());
+        assert!(vm.value(s.regs, 513).is_err());
         let before = vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len;
         let RunOutcome::BudgetYield(usage) = vm
             .run_slice(

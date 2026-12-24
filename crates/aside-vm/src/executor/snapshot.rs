@@ -96,6 +96,7 @@ struct Header {
 }
 #[derive(Serialize, Deserialize)]
 struct SavedTask {
+    stack: Vec<Value>,
     frames: usize,
     unwinds: usize,
     caught: usize,
@@ -114,6 +115,7 @@ struct SavedTask {
 impl SavedTask {
     fn capture(task: &TaskState) -> Self {
         Self {
+            stack: task.stack.clone(),
             frames: task.frames.data.len(),
             unwinds: task.unwinds.data.len(),
             caught: task.caught.data.len(),
@@ -133,6 +135,7 @@ impl SavedTask {
     fn validate(&self, vm: &Vm) -> Result<(), SnapshotError> {
         let limits = vm.limits;
         if self.frames > limits.max_frames as usize
+            || self.stack.len() > limits.slots.max_capacity as usize
             || self.unwinds > limits.max_unwinds as usize
             || self.caught > limits.max_unwinds as usize
             || self.equality_cursors > limits.max_unwinds as usize
@@ -226,6 +229,11 @@ impl SavedTask {
             blocked.task = map.task(blocked.task)?;
         }
 
+        let mut restored_stack = Vec::with_capacity(self.stack.len());
+        for value in self.stack {
+            restored_stack.push(map.value(value)?);
+        }
+
         // The selected task reuses the stacks charged during VM admission.
         // Every other slot acquires capacity once, including idle slots.
         let selected = vm.tasks.data.len() == vm.active_slot;
@@ -240,6 +248,7 @@ impl SavedTask {
             })?;
             vm.tasks.data.last_mut().unwrap().insert(task)
         };
+        task.stack = restored_stack;
         task.identity = self.identity;
         task.terminal = self.terminal;
         task.cancellation = self.cancellation;
@@ -267,10 +276,15 @@ impl Vm {
         &'a self,
         registry: &'a SnapshotRegistry,
     ) -> Result<VmCapture<'a>, SnapshotError> {
+        let mut graph = graph::GraphCapture::new(&self.heap)?;
+        graph.trace_slice(&self.heap, &self.active.stack)?;
+        for task in self.tasks.data.iter().flatten() {
+            graph.trace_slice(&self.heap, &task.stack)?;
+        }
         Ok(VmCapture {
             vm: self,
             registry,
-            graph: graph::GraphCapture::new(&self.heap)?,
+            graph,
             image: VmSnapshot::new(&self.heap, self.program.snapshot_identity(), &self.limits),
             header: false,
             task: 0,
@@ -670,12 +684,16 @@ impl VmRestore<'_> {
             RecordKind::Frame => {
                 let mut frame: Frame = record.read()?;
                 rebase_frame(&mut frame, &self.map, &self.vm.program)?;
-                let task = self.task_mut(record.key)?;
+                let slot = usize::try_from(record.key).map_err(|_| SnapshotError::Limit)?;
+                let task = self
+                    .vm
+                    .task_at(slot)
+                    .ok_or_else(|| SnapshotError::Invalid("task record identity".into()))?;
                 let identity = task
                     .identity
                     .ok_or_else(|| SnapshotError::Invalid("frame without task".into()))?;
                 let parent = task.frames.data.last().copied();
-                self.constant_validation = validate_frame(&frame, &self.vm, identity, parent)?;
+                self.constant_validation = validate_frame(&frame, &self.vm, task, identity, parent)?;
                 append(&mut self.task_mut(record.key)?.frames, record.offset, frame)?;
             }
             RecordKind::Unwind => {
@@ -864,10 +882,6 @@ fn rebase_frame(
                 frame.instruction = Some(instruction);
                 frame.instruction_pc = frame.pc;
             }
-            frame.regs = map.range(frame.regs)?;
-            frame.env = map.range(frame.env)?;
-            frame.args = map.range(frame.args)?;
-            frame.bound = map.range(frame.bound)?;
             match &mut frame.phase {
                 ScriptPhase::Exit { reason, .. }
                 | ScriptPhase::ExitApply { reason, .. }
@@ -893,27 +907,27 @@ fn rebase_frame(
 fn validate_frame(
     frame: &Frame,
     vm: &Vm,
-    task: TaskIdentity,
+    task: &TaskState,
+    identity: TaskIdentity,
     parent: Option<Frame>,
 ) -> Result<Option<ConstantValidation>, SnapshotError> {
     // Frame serials order nested callback retirements. Every window remains
     // in the private namespace of that task, including suspended waits.
     let id = frame.id().0;
-    if id <= task.id.serial || id >= vm.next_id || parent.is_some_and(|f| f.id().0 >= id) {
+    if id <= identity.id.serial || id >= vm.next_id || parent.is_some_and(|f| f.id().0 >= id) {
         return Err(SnapshotError::Invalid("frame identity".into()));
     }
-    let windows = match frame {
-        Frame::Script(s) => [Some(s.regs), Some(s.env), Some(s.args), Some(s.bound)],
-        Frame::Native(n) => {
-            if matches!(n.phase, NativePhase::Waiting(wait) if wait.task != task.id) {
-                return Err(SnapshotError::Invalid("wait task identity".into()));
-            }
-            [Some(n.args), Some(n.bound), n.bindings, Some(n.roots)]
+    if let Frame::Native(n) = frame {
+        if matches!(n.phase, NativePhase::Waiting(wait) if wait.task != identity.id) {
+            return Err(SnapshotError::Invalid("wait task identity".into()));
         }
-    };
-    for range in windows.into_iter().flatten() {
-        if vm.heap.range_descriptor(range)?.owner != task.frame_owner() {
-            return Err(SnapshotError::Invalid("frame root owner".into()));
+        for range in [Some(n.args), Some(n.bound), n.bindings, Some(n.roots)]
+            .into_iter()
+            .flatten()
+        {
+            if vm.heap.range_descriptor(range)?.owner != identity.frame_owner() {
+                return Err(SnapshotError::Invalid("frame root owner".into()));
+            }
         }
     }
     match frame {
@@ -924,15 +938,26 @@ fn validate_frame(
                 .functions
                 .get(frame.code.function.index())
                 .ok_or_else(|| SnapshotError::Invalid("frame function".into()))?;
+            let stack_len = task.stack.len();
+            let slice_ok = |s: StackSlice| {
+                (s.base as usize)
+                    .checked_add(s.len as usize)
+                    .is_some_and(|end| end <= stack_len)
+            };
             if frame.code.version != vm.program.package().content_version
                 || frame.pc.index() > code.code.end_pc()
                 || !code.code.is_boundary(frame.pc.index())
                 || frame.module.0 as usize >= vm.program.package().modules.len()
-                || vm.heap.range_descriptor(frame.regs)?.len != code.register_count
+                || frame.regs.len != code.register_count
+                || frame.stack_base as usize > stack_len
+                || !slice_ok(frame.regs)
+                || !slice_ok(frame.env)
+                || !slice_ok(frame.args)
+                || !slice_ok(frame.bound)
             {
                 return Err(SnapshotError::Invalid("script frame code/registers".into()));
             }
-            generators::validate_generator_frame(vm, *frame)?;
+            generators::validate_generator_frame(vm, task, *frame)?;
             match frame.phase {
                 ScriptPhase::Constant(work) => {
                     let instruction = code
@@ -945,8 +970,9 @@ fn validate_frame(
                     {
                         return Err(SnapshotError::Invalid("constant destination".into()));
                     }
-                    return validate_constant_cursor(
+                    return validate_constant_cursor_in_stack(
                         vm,
+                        &task.stack,
                         ConstId(instruction.operands[1]),
                         work,
                         frame.env,
@@ -955,8 +981,9 @@ fn validate_frame(
                 }
                 ScriptPhase::DefaultConstant { parameter, work } => {
                     let signature = &vm.program.package().signatures[code.signature.index()];
-                    return validate_default_constant(
+                    return validate_default_constant_in_stack(
                         vm,
+                        &task.stack,
                         signature,
                         parameter,
                         work,
@@ -1097,6 +1124,53 @@ fn validate_frame(
     Ok(None)
 }
 
+fn validate_default_constant_in_stack(
+    vm: &Vm,
+    stack: &[Value],
+    signature: &Signature,
+    parameter: u32,
+    work: constants::ConstantWork,
+    roots: StackSlice,
+    slots: [u32; 2],
+) -> Result<Option<ConstantValidation>, SnapshotError> {
+    let Some(ParameterDefault::Constant(origin)) = signature
+        .parameters
+        .get(parameter as usize)
+        .and_then(|p| p.default)
+    else {
+        return Err(SnapshotError::Invalid("constant default parameter".into()));
+    };
+    if work.dest != Reg(parameter) {
+        return Err(SnapshotError::Invalid(
+            "constant default destination".into(),
+        ));
+    }
+    validate_constant_cursor_in_stack(vm, stack, origin, work, roots, slots)
+}
+
+fn validate_constant_cursor_in_stack(
+    vm: &Vm,
+    stack: &[Value],
+    origin: ConstId,
+    work: constants::ConstantWork,
+    roots: StackSlice,
+    slots: [u32; 2],
+) -> Result<Option<ConstantValidation>, SnapshotError> {
+    let read_slot = |idx: u32| -> Result<Value, SnapshotError> {
+        if idx >= roots.len {
+            return Err(SnapshotError::Invalid("constant root slot".into()));
+        }
+        let v = stack[(roots.base + idx) as usize];
+        if v.is_uninit() {
+            return Err(SnapshotError::Invalid("uninitialized constant root".into()));
+        }
+        Ok(v)
+    };
+    let builder = read_slot(slots[0])?;
+    let parent_value = read_slot(slots[1])?;
+    validate_constant_cursor_values(vm, origin, work, builder, parent_value)
+}
+
 fn validate_default_constant(
     vm: &Vm,
     signature: &Signature,
@@ -1127,12 +1201,22 @@ fn validate_constant_cursor(
     roots: RootRangeToken,
     slots: [u32; 2],
 ) -> Result<Option<ConstantValidation>, SnapshotError> {
+    let builder = vm.value(roots, slots[0])?;
+    let parent_value = vm.value(roots, slots[1])?;
+    validate_constant_cursor_values(vm, origin, work, builder, parent_value)
+}
+
+fn validate_constant_cursor_values(
+    vm: &Vm,
+    origin: ConstId,
+    work: constants::ConstantWork,
+    builder: Value,
+    parent_value: Value,
+) -> Result<Option<ConstantValidation>, SnapshotError> {
     let constants = &vm.program.package().constants;
     let Some(Const::Tuple(elements)) = constants.get(work.id.index()) else {
         return Err(SnapshotError::Invalid("constant tuple cursor".into()));
     };
-    let builder = vm.value(roots, slots[0])?;
-    let parent_value = vm.value(roots, slots[1])?;
     let builder = vm.heap.info(builder)?;
     let parents = vm.heap.info(parent_value)?;
     if !matches!(constants.get(origin.index()), Some(Const::Tuple(_)))

@@ -101,10 +101,10 @@ impl GeneratorValidation {
                     self.frame += 1;
                     if let Frame::Script(frame) = frame
                         && frame.code.function == self.function
-                        && vm
-                            .slots
-                            .read_vm(at(frame.env, vm.generator_slot(frame)))
-                            .is_ok_and(|value| value.same_bits(self.generator))
+                        && task
+                            .stack
+                            .get((frame.env.base + vm.generator_slot(frame)) as usize)
+                            .is_some_and(|value| !value.is_uninit() && value.same_bits(self.generator))
                     {
                         if self.owner.replace(*frame).is_some() {
                             return Err(invalid());
@@ -130,23 +130,28 @@ impl GeneratorValidation {
                             let Frame::Script(parent) = parent else {
                                 return Err(invalid());
                             };
+                            let parent_env1 = task
+                                .stack
+                                .get((parent.env.base + 1) as usize)
+                                .copied()
+                                .filter(|v| !v.is_uninit())
+                                .ok_or_else(invalid)?;
                             if call.0 as usize
                                 >= vm.program.package().functions[parent.code.function.index()]
                                     .code
                                     .len()
-                                || !generator_action_valid(
-                                    action,
-                                    vm.heap.range_descriptor(parent.regs)?.len,
-                                )
-                                || !vm
-                                    .slots
-                                    .read_vm(at(parent.env, 1))?
-                                    .same_bits(self.generator)
+                                || !generator_action_valid(action, parent.regs.len)
+                                || !parent_env1.same_bits(self.generator)
                             {
                                 return Err(invalid());
                             }
                             if matches!(action, GeneratorAction::Pair(_)) {
-                                let pair = vm.slots.read_vm(at(parent.env, 2))?;
+                                let pair = task
+                                    .stack
+                                    .get((parent.env.base + 2) as usize)
+                                    .copied()
+                                    .filter(|v| !v.is_uninit())
+                                    .ok_or_else(invalid)?;
                                 if vm.heap.info(pair)?.kind != ObjectKind::Array
                                     || vm.heap.info(pair)?.len != 2
                                 {
@@ -284,10 +289,22 @@ pub(super) fn generator_action_valid(action: GeneratorAction, registers: u32) ->
 
 pub(super) fn validate_generator_frame(
     vm: &Vm,
+    task: &TaskState,
     frame: ScriptFrame,
 ) -> Result<(), crate::snapshot::SnapshotError> {
     use crate::snapshot::SnapshotError;
     let invalid = || SnapshotError::Invalid("generator frame continuation".into());
+    let read_env = |idx: u32| -> Result<Value, SnapshotError> {
+        if idx >= frame.env.len {
+            return Err(invalid());
+        }
+        let v = task.stack[(frame.env.base + idx) as usize];
+        if v.is_uninit() {
+            Err(invalid())
+        } else {
+            Ok(v)
+        }
+    };
     let code = &vm.program.package().functions[frame.code.function.index()];
     if frame.generator && (code.kind != FunctionKind::Generator || !frame.context.no_wait)
         || matches!(frame.ret, ReturnTo::Generator { .. }) != frame.generator
@@ -295,7 +312,7 @@ pub(super) fn validate_generator_frame(
         return Err(invalid());
     }
     if frame.generator {
-        let generator = vm.generator_value(&frame).map_err(|_| invalid())?;
+        let generator = read_env(vm.generator_slot(&frame))?;
         if !matches!(
             vm.generator_integer(generator, STATE)
                 .map_err(|_| invalid())?,
@@ -320,7 +337,7 @@ pub(super) fn validate_generator_frame(
             }
             if part < 2 {
                 let range = [frame.regs, frame.env][part as usize];
-                if index > vm.heap.range_descriptor(range)?.len {
+                if index > range.len {
                     return Err(invalid());
                 }
             } else if part == 2 {
@@ -331,7 +348,7 @@ pub(super) fn validate_generator_frame(
                 return Err(invalid());
             }
             if !vm.is_text(
-                vm.generator_value(&frame).map_err(|_| invalid())?,
+                read_env(vm.generator_slot(&frame))?,
                 ObjectKind::Generator,
             ) {
                 return Err(invalid());
@@ -340,14 +357,11 @@ pub(super) fn validate_generator_frame(
         ScriptPhase::GeneratorStart { action, call } => {
             if call.0.checked_add(1) != Some(frame.pc.0)
                 || !generator_action_valid(action, code.register_count)
-                || !vm.is_text(
-                    vm.value(frame.env, 1).map_err(|_| invalid())?,
-                    ObjectKind::Generator,
-                )
+                || !vm.is_text(read_env(1)?, ObjectKind::Generator)
             {
                 return Err(invalid());
             }
-            if let Ok(pair) = vm.slots.read_vm(at(frame.env, 2))
+            if let Ok(pair) = read_env(2)
                 && (!matches!(action, GeneratorAction::Pair(_))
                     || vm.heap.info(pair)?.kind != ObjectKind::Array
                     || vm.heap.info(pair)?.len != 2)
@@ -361,11 +375,11 @@ pub(super) fn validate_generator_frame(
             }
             if part < 2 {
                 let range = [frame.regs, frame.env][part as usize];
-                if index > vm.heap.range_descriptor(range)?.len {
+                if index > range.len {
                     return Err(invalid());
                 }
             } else if part < 5 {
-                let generator = vm.generator_value(&frame).map_err(|_| invalid())?;
+                let generator = read_env(vm.generator_slot(&frame))?;
                 let array = vm.heap.get_field(
                     generator,
                     if part == 2 {
@@ -562,7 +576,7 @@ impl Vm {
         let generator = self.generator_value(s)?;
         if part < 2 {
             let range = [s.regs, s.env][part as usize];
-            let len = self.heap.range_descriptor(range)?.len;
+            let len = range.len;
             let array = self.heap.get_field(generator, WINDOWS + part)?;
             if array.same_bits(Value::NULL) {
                 if !meter.take(0, 2, 0) {
@@ -586,7 +600,7 @@ impl Vm {
                 if !meter.take(0, 4, extra) {
                     return Ok(false);
                 }
-                let input = self.slots.read_vm(at(range, index));
+                let input = range.slot_read(self, index);
                 let (initialized, value) = match input {
                     Ok(value) => (true, value),
                     Err(HeapError::UninitializedSlot) => (false, Value::NULL),
@@ -761,7 +775,7 @@ impl Vm {
             call,
             action,
         };
-        if matches!(action, GeneratorAction::Pair(_)) && self.slots.read_vm(at(s.env, 2)).is_err() {
+        if matches!(action, GeneratorAction::Pair(_)) && !self.is_initialized(s.env, 2) {
             if !meter.take(0, 3, Values::allocation_bytes(2)) {
                 return Ok(false);
             }
@@ -835,47 +849,43 @@ impl Vm {
             init: flags & 2 != 0,
             derived: flags & 4 != 0,
         };
-        if let Err(error) = self.slots.admit_windows(&mut self.heap, 4, values) {
+        if self.active.stack.len() as u64 + values > self.limits.slots.max_capacity as u64 {
             s.pc = call;
-            self.collection_fault(s, heap_fault(error))?;
+            self.collection_fault(s, heap_fault(HeapError::AllocationFailure))?;
             return Ok(true);
         }
         let parent = self.index(s.id)?;
-        self.push_frame(|vm, windows| {
-            let mut ranges = [s.regs; 4];
-            for (range, length) in ranges.iter_mut().zip(lengths) {
-                match windows.open(vm, RootKind::TaskFrame, length) {
-                    Ok(opened) => *range = opened,
-                    Err(error) => {
-                        vm.collection_fault(s, vm_fault(error))?;
-                        return Ok(None);
-                    }
-                }
-            }
-            let id = FrameId(vm.serial()?);
+        let stack_base = self.active.stack.len() as u32;
+        let setup: Result<ScriptFrame, VmError> = (|| {
+            let regs = self.alloc_stack_slice(lengths[0])?;
+            let env = self.alloc_stack_slice(lengths[1])?;
+            let args = self.alloc_stack_slice(lengths[2])?;
+            let bound = self.alloc_stack_slice(lengths[3])?;
+            let id = FrameId(self.serial()?);
             let mut frame = ScriptFrame {
                 id,
                 code: CodeRef {
                     function,
-                    version: vm.program.package().content_version,
+                    version: self.program.package().content_version,
                 },
-                module: ModuleInstanceId(vm.generator_integer(generator, MODULE)? as u32),
+                module: ModuleInstanceId(self.generator_integer(generator, MODULE)? as u32),
                 pc,
                 instruction_end: Pc(0),
                 member_symbol: None,
                 instruction: None,
                 instruction_pc: Pc(0),
-                regs: ranges[0],
-                env: ranges[1],
-                args: ranges[2],
-                bound: ranges[3],
+                stack_base,
+                regs,
+                env,
+                args,
+                bound,
                 argument_count: 0,
-                closure: vm.generator_integer(generator, CLOSURE)? != 0,
+                closure: self.generator_integer(generator, CLOSURE)? != 0,
                 shared_parameters: false,
                 parameter_module: ModuleInstanceId(
-                    vm.program.package().functions[function.index()].module.0,
+                    self.program.package().functions[function.index()].module.0,
                 ),
-                effects: Effects(vm.generator_integer(generator, EFFECTS)? as u32 & s.effects.0),
+                effects: Effects(self.generator_integer(generator, EFFECTS)? as u32 & s.effects.0),
                 context: ContextFlags {
                     no_wait: true,
                     init: saved.init || s.context.init,
@@ -891,8 +901,8 @@ impl Vm {
                 generator: true,
             };
             frame.context = inherit(frame.context, Context::NoWait);
-            vm.put(frame.env, vm.generator_slot(&frame), generator)?;
-            vm.heap.set_field(
+            self.put(frame.env, self.generator_slot(&frame), generator)?;
+            self.heap.set_field(
                 generator,
                 STATE,
                 Value::int(if matches!(action, GeneratorAction::Close(_)) {
@@ -901,11 +911,22 @@ impl Vm {
                     RUNNING
                 }),
             )?;
-            vm.heap.set_field(generator, RESULT, Value::NULL)?;
+            self.heap.set_field(generator, RESULT, Value::NULL)?;
             s.phase = ScriptPhase::Body;
-            vm.publish_script_frame(parent, s);
-            Ok(Some(Frame::Script(frame)))
-        })?;
+            self.publish_script_frame(parent, s);
+            Ok(frame)
+        })();
+        match setup {
+            Ok(frame) => {
+                self.active.frames.data.push(Frame::Script(frame));
+            }
+            Err(error) => {
+                self.active.stack.truncate(stack_base as usize);
+                s.pc = call;
+                self.collection_fault(s, vm_fault(error))?;
+                return Ok(true);
+            }
+        }
         Ok(true)
     }
 
@@ -923,7 +944,7 @@ impl Vm {
                 return Ok(false);
             }
             let range = [s.regs, s.env][part as usize];
-            let len = self.heap.range_descriptor(range)?.len;
+            let len = range.len;
             if index < len {
                 let array = self.heap.get_field(generator, WINDOWS + part)?;
                 if self

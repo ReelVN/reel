@@ -69,7 +69,6 @@ fn parameter_layout_bytes(program: &VerifiedProgram) -> usize {
         - opcode_capacity
         - program.native_function_capacity_bytes()
         - program.native_call_capacity_bytes()
-        - program.global_read_end_pc_capacity_bytes()
         - program.text_match_capacity_bytes()
 }
 

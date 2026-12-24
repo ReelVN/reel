@@ -69,10 +69,10 @@ impl PreparationPhase {
 
 pub(super) struct PreparationFrame {
     function: FunctionId,
-    regs: RootRangeToken,
-    env: RootRangeToken,
-    args: RootRangeToken,
-    bound: RootRangeToken,
+    regs: StackSlice,
+    env: StackSlice,
+    args: StackSlice,
+    bound: StackSlice,
     argument_count: u32,
     closure: bool,
     shared_parameters: bool,
@@ -221,7 +221,7 @@ impl Vm {
             }
             PreparationPhase::Defaults { parameter } => {
                 let sig = &self.program.package().signatures[signature.index()];
-                let bound = self.slots.read_vm(at(s.bound, parameter)).is_ok();
+                let bound = self.is_initialized(s.bound, parameter);
                 let default = sig
                     .parameters
                     .get(parameter as usize)

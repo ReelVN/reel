@@ -379,7 +379,7 @@ impl Vm {
                 let Frame::Script(s) = self.active.frames.data[self.index(frame)?] else {
                     return Err(VmError::Contract("await argument source"));
                 };
-                Ok((Value::int(-1), self.slots.read_vm(at(s.regs, value.0))?))
+                Ok((Value::int(-1), self.value(s.regs, value.0)?))
             }
             ArgSource::Caller { frame, descriptor }
             | ArgSource::CheckedCaller {
@@ -403,11 +403,11 @@ impl Vm {
                             .map_or(-1, |i| i64::from(desc.names[i].name.0));
                         Ok((
                             Value::int(name),
-                            self.slots.read_vm(at(s.regs, w.start.0 + index))?,
+                            self.value(s.regs, w.start.0 + index)?,
                         ))
                     }
                     Arguments::Packed(r) => {
-                        let packed = self.slots.read_vm(at(s.regs, r.0))?;
+                        let packed = self.value(s.regs, r.0)?;
                         Ok((
                             self.heap.get_field(packed, index * 2)?,
                             self.heap.get_field(packed, index * 2 + 1)?,
@@ -426,11 +426,11 @@ impl Vm {
             }
             ArgSource::BuiltinCallback { frame } => self.builtin_callback_argument(frame, index),
             ArgSource::Prefix { frame, .. } => {
-                let range = match self.active.frames.data[self.index(frame)?] {
-                    Frame::Script(s) => s.bound,
-                    Frame::Native(n) => n.bindings.unwrap_or(n.bound),
+                let value = match self.active.frames.data[self.index(frame)?] {
+                    Frame::Script(s) => self.value(s.bound, index)?,
+                    Frame::Native(n) => self.value(n.bindings.unwrap_or(n.bound), index)?,
                 };
-                Ok((Value::int(-1), self.value(range, index)?))
+                Ok((Value::int(-1), value))
             }
         }
     }

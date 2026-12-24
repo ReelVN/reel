@@ -113,6 +113,17 @@ impl GraphCapture {
         }
         Ok(capture)
     }
+    pub(crate) fn trace_slice(
+        &mut self,
+        heap: &Heap,
+        values: &[Value],
+    ) -> Result<(), SnapshotError> {
+        for &value in values {
+            self.trace(heap, value)?;
+        }
+        Ok(())
+    }
+
     fn trace(&mut self, heap: &Heap, value: Value) -> Result<(), SnapshotError> {
         if value.object_parts().is_some() {
             let key = heap.key(value)?;

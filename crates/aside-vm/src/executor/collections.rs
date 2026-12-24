@@ -114,8 +114,8 @@ impl Vm {
     ) -> Result<bool, VmError> {
         // The immutable operands remain rooted in their original registers until
         // publication, including when dest aliases one of those registers.
-        let left_value = self.slots.read_vm(at(s.regs, left.0))?;
-        let right_value = self.slots.read_vm(at(s.regs, right.0))?;
+        let left_value = self.value(s.regs, left.0)?;
+        let right_value = self.value(s.regs, right.0)?;
         let left_len = self.heap.info(left_value)?.len;
         let total = left_len + self.heap.info(right_value)?.len;
         let builder = self.value(s.env, 1)?;

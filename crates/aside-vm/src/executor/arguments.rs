@@ -146,11 +146,11 @@ impl Vm {
         Ok(Ready(Ok(binding.candidate)))
     }
 
-    pub(super) fn bind_argument_step(
+    pub(super) fn bind_argument_step<T: SlotTarget>(
         &mut self,
         signature: SignatureId,
-        bound: RootRangeToken,
-        args: RootRangeToken,
+        bound: T,
+        args: T,
         binding: &mut ArgumentBinding,
         meter: &mut Meter,
         record_position: bool,
@@ -197,12 +197,10 @@ impl Vm {
                 .map_err(heap_fault)
         } else if let Some(parameter) = sig.parameters.get(parameter as usize) {
             let ty = parameter.ty;
-            match self.slots.read_vm(at(bound, slot)) {
+            match bound.slot_read(self, slot) {
                 Ok(_) => Err(FaultKind::DuplicateArgument),
                 Err(HeapError::UninitializedSlot) => self.check_type(ty, value).and_then(|()| {
-                    self.slots
-                        .write_vm(&mut self.heap, at(bound, slot), value)
-                        .map_err(heap_fault)
+                    bound.slot_write(self, slot, value).map_err(heap_fault)
                 }),
                 Err(e) => Err(heap_fault(e)),
             }

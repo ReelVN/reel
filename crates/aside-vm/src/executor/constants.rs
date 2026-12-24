@@ -93,7 +93,7 @@ impl Vm {
 
     pub(super) fn constant_step(
         &mut self,
-        roots: RootRangeToken,
+        roots: impl SlotTarget,
         slots: [u32; 2],
         work: &mut ConstantWork,
         meter: &mut Meter,
@@ -130,7 +130,7 @@ impl Vm {
 
     fn constant_step_inner(
         &mut self,
-        roots: RootRangeToken,
+        roots: impl SlotTarget,
         slots: [u32; 2],
         work: &mut ConstantWork,
         next: Option<ConstantLoad>,
@@ -203,7 +203,7 @@ impl Vm {
 
     pub(super) fn finish_constant(
         &mut self,
-        roots: RootRangeToken,
+        roots: impl SlotTarget,
         slots: [u32; 2],
     ) -> Result<(), VmError> {
         self.clear(roots, slots[0])?;
@@ -214,7 +214,7 @@ impl Vm {
     pub(super) fn start_constant(
         &mut self,
         load: ConstantLoad,
-        roots: RootRangeToken,
+        roots: impl SlotTarget,
         slots: [u32; 2],
     ) -> Result<Option<Value>, FaultKind> {
         if let Some(value) = self.materialize_constant(load).map_err(heap_fault)? {

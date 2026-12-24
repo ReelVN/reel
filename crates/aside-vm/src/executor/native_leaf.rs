@@ -112,10 +112,7 @@ impl Vm {
             return Ok(false);
         }
         let supplied =
-            match self
-                .slots
-                .borrow_initialized_window(caller.regs, window.start.0, window.len)
-            {
+            match self.borrow_stack_window(caller.regs, window.start.0, window.len) {
                 Ok(values) => values,
                 Err(_) => return Ok(false),
             };

@@ -426,7 +426,7 @@ impl Vm {
             Opcode::CellWrite => {
                 let contract = self
                     .heap
-                    .cell_info(self.slots.read_vm(at(s.regs, _a))?)?
+                    .cell_info(self.value(s.regs, _a)?)?
                     .contract;
                 (
                     1 + contract.type_id.map_or(0, |ty| self.type_checks.extra(ty)),
@@ -454,7 +454,7 @@ impl Vm {
             },
             Opcode::CheckType => (1 + self.type_checks.extra(TypeId(b)), 0),
             Opcode::IndexSet => {
-                let object = self.slots.read_vm(at(s.regs, _a))?;
+                let object = self.value(s.regs, _a)?;
                 (1 + self.heap.array_item_work(object)?, 0)
             }
             Opcode::Return => (
@@ -470,9 +470,7 @@ impl Vm {
                 let count = match d.arguments {
                     Arguments::Window(w) => w.len,
                     Arguments::Packed(r) => {
-                        self.heap
-                            .packed_array_len(self.slots.read_vm(at(s.regs, r.0))?)?
-                            / 2
+                        self.heap.packed_array_len(self.value(s.regs, r.0)?)? / 2
                     }
                 };
                 let mut allocation = 0;
@@ -485,7 +483,7 @@ impl Vm {
                     CallTarget::Function(id) => self.script_push_cost(id, native_count),
                     CallTarget::Native(id) => self.native_push_cost(id, native_count),
                     CallTarget::Register(r) => {
-                        let target = self.slots.read_vm(at(s.regs, r.0))?;
+                        let target = self.value(s.regs, r.0)?;
                         let target_read = self.heap.read_object(target);
                         if target_read
                             .as_ref()
@@ -530,7 +528,7 @@ impl Vm {
             Opcode::Await => {
                 let cost = self
                     .heap
-                    .host_await(self.slots.read_vm(at(s.regs, b))?)
+                    .host_await(self.value(s.regs, b)?)
                     .map(|id| self.native_push_cost(id, 1))
                     .unwrap_or((1, 0));
                 (
@@ -578,7 +576,7 @@ impl Vm {
             Opcode::MakeClass => (24, Values::allocation_bytes(9)),
             Opcode::SuperRef => (4, Values::allocation_bytes(2)),
             Opcode::PropertyRef => {
-                let object = self.slots.read_vm(at(s.regs, b))?;
+                let object = self.value(s.regs, b)?;
                 let (key, fields) = match f.descriptors[c as usize] {
                     Descriptor::Property { key, .. } => (key, 4),
                     Descriptor::NumericProperty { key, .. } => (key, 6),
@@ -590,7 +588,7 @@ impl Vm {
                         ObjectKind::Instance | ObjectKind::Super
                     )
                 {
-                    let key = self.slots.read_vm(at(s.regs, key.0))?;
+                    let key = self.value(s.regs, key.0)?;
                     let bytes = if key.tag() == ValueTag::Object {
                         self.heap.read_object(key)?.len()
                     } else {
@@ -605,9 +603,8 @@ impl Vm {
                 }
             }
             Opcode::MemberGet | Opcode::MemberSet => {
-                let object = self
-                    .slots
-                    .read_vm(at(s.regs, if op == Opcode::MemberGet { b } else { _a }))?;
+                let object =
+                    self.value(s.regs, if op == Opcode::MemberGet { b } else { _a })?;
                 let object_read = self.heap.read_object(object)?;
                 let info = object_read.info();
                 let kind = info.kind;
@@ -671,8 +668,8 @@ impl Vm {
             | Opcode::MakeRange
             | Opcode::MakeRangeInclusive => (4, Values::allocation_bytes(3)),
             Opcode::ChildrenPush | Opcode::ArrayPush => {
-                let array = self.slots.read_vm(at(s.regs, _a))?;
-                let value = self.slots.read_vm(at(s.regs, b))?;
+                let array = self.value(s.regs, _a)?;
+                let value = self.value(s.regs, b)?;
                 let len = self.heap.info(array)?.len;
                 (
                     1 + self.heap.array_item_work(array)?,
@@ -684,7 +681,7 @@ impl Vm {
                 )
             }
             Opcode::ArgsPush | Opcode::ArgsNamed => {
-                let packed = self.slots.read_vm(at(s.regs, _a))?;
+                let packed = self.value(s.regs, _a)?;
                 let len = self.heap.packed_array_len(packed)?;
                 (2, Values::growth_bytes(len.into(), 2))
             }

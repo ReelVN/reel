@@ -158,7 +158,7 @@ impl Vm {
     }
     pub(super) fn receiver_prefix(
         &self,
-        env: RootRangeToken,
+        env: StackSlice,
         closure: bool,
         shared_parameters: bool,
     ) -> Result<u32, VmError> {

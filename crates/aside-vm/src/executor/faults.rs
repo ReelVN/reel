@@ -279,10 +279,10 @@ impl Vm {
     pub(super) fn build_roots(
         &self,
         frame: FrameId,
-    ) -> Result<(RootRangeToken, u32, u32), VmError> {
+    ) -> Result<(AnySlot, u32, u32), VmError> {
         match self.active.frames.data[self.index(frame)?] {
-            Frame::Script(s) => Ok((s.env, 1, 2)),
-            Frame::Native(n) => Ok((n.roots, 0, self.native_pending_slot())),
+            Frame::Script(s) => Ok((AnySlot::Stack(s.env), 1, 2)),
+            Frame::Native(n) => Ok((AnySlot::Range(n.roots), 0, self.native_pending_slot())),
         }
     }
     // A failed step may have paid its full cost, or may fail during admission.
@@ -414,23 +414,25 @@ impl Vm {
             _ => 1,
         };
         let (roots, value_slot, fault_slot) = self.build_roots(build.frame)?;
-        let growth = if matches!(build.phase, BuildPhase::Complete) {
-            let Some(plan) = self.native_root_admission(roots, fault_slot + 1)? else {
+        let growth = if matches!(build.phase, BuildPhase::Complete)
+            && let AnySlot::Range(native_roots) = roots
+        {
+            let Some(plan) = self.native_root_admission(native_roots, fault_slot + 1)? else {
                 return Ok(true);
             };
-            Some(plan)
+            Some((native_roots, plan))
         } else {
             None
         };
         if !m.take(
             0,
-            work + growth.as_ref().map_or(0, |p| p.work),
-            alloc + growth.as_ref().map_or(0, |p| p.allocation_bytes),
+            work + growth.as_ref().map_or(0, |(_, p)| p.work),
+            alloc + growth.as_ref().map_or(0, |(_, p)| p.allocation_bytes),
         ) {
             return Ok(false);
         };
-        if growth.is_some()
-            && let Err(error) = self.slots.grow(&mut self.heap, roots, fault_slot + 1)
+        if let Some((native_roots, _)) = growth
+            && let Err(error) = self.slots.grow(&mut self.heap, native_roots, fault_slot + 1)
         {
             self.block_heap(error)?;
             return Ok(true);

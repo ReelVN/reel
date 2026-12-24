@@ -33,8 +33,8 @@ impl Vm {
             self.generator_abandon(s)?;
         }
         self.abort_class(s)?;
-        self.slots
-            .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])?;
+        debug_assert!(self.active.stack.len() >= s.stack_base as usize);
+        self.active.stack.truncate(s.stack_base as usize);
         Ok(())
     }
 
@@ -686,10 +686,7 @@ impl Vm {
                 let Arguments::Window(window) = call.arguments else {
                     unreachable!()
                 };
-                match self
-                    .slots
-                    .borrow_initialized_window(caller.regs, window.start.0, window.len)
-                {
+                match self.borrow_stack_window(caller.regs, window.start.0, window.len) {
                     Ok(_) if direct => {
                         let result = if n.argument_count == 0 {
                             Ok(())

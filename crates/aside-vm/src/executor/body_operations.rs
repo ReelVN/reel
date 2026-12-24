@@ -18,22 +18,47 @@ pub(super) trait Operands {
 }
 
 pub(super) struct Checked<'a> {
-    pub(super) slots: &'a mut FrameSlots,
+    pub(super) stack: &'a mut [Value],
     pub(super) heap: &'a mut Heap,
-    pub(super) registers: RootRangeToken,
-    pub(super) environment: RootRangeToken,
+    pub(super) registers: StackSlice,
+    pub(super) environment: StackSlice,
 }
 
 impl Operands for Checked<'_> {
+    #[inline]
     fn read(&self, register: u32) -> Result<Value, HeapError> {
-        self.slots.read_vm(at(self.registers, register))
+        if register >= self.registers.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        let v = self.stack[(self.registers.base + register) as usize];
+        if v.is_uninit() {
+            Err(HeapError::UninitializedSlot)
+        } else {
+            Ok(v)
+        }
     }
+    #[inline]
     fn write(&mut self, register: u32, value: Value) -> Result<(), HeapError> {
-        self.slots
-            .write_vm(self.heap, at(self.registers, register), value)
+        if register >= self.registers.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        if self.heap.gc_marking() {
+            self.heap.shade_value(value);
+        }
+        self.stack[(self.registers.base + register) as usize] = value;
+        Ok(())
     }
+    #[inline]
     fn environment(&self, index: u32) -> Result<Value, HeapError> {
-        self.slots.read_vm(at(self.environment, index))
+        if index >= self.environment.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        let v = self.stack[(self.environment.base + index) as usize];
+        if v.is_uninit() {
+            Err(HeapError::UninitializedSlot)
+        } else {
+            Ok(v)
+        }
     }
     fn heap_read(&self) -> &Heap {
         self.heap
