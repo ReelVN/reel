@@ -163,12 +163,7 @@ impl Vm {
                 }
                 Target::Class(class) => {
                     let fields = self.class_field_count(class).map_err(heap_fault)?;
-                    (
-                        24,
-                        Values::allocation_bytes(
-                            u64::from(crate::class::INSTANCE_HEADER_LEN) + u64::from(fields),
-                        ),
-                    )
+                    (24, Values::allocation_bytes(u64::from(fields)))
                 }
                 Target::Builtin(_) => (1, 0),
                 Target::Native(_) => unreachable!(),

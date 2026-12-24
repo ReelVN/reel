@@ -363,13 +363,7 @@ fn cached_script_method_reads_hit_in_scalar_blocks_and_keep_admission_and_effect
         ] {
             vm.heap.set_field(class, slot as u32, value).unwrap();
         }
-        let instance = vm
-            .heap
-            .alloc_record(
-                ObjectKind::Instance,
-                &[class, Value::int(State::Ready as i64), Value::NULL],
-            )
-            .unwrap();
+        let instance = vm.heap.alloc_instance(class, 0, State::Ready).unwrap();
         let task = vm
             .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
             .unwrap();
@@ -526,17 +520,9 @@ fn synchronous_member_set_updates_initialized_fields_and_preserves_fault_and_bud
         ] {
             vm.heap.set_field(class, slot as u32, value).unwrap();
         }
-        let instance = vm
-            .heap
-            .alloc_record(
-                ObjectKind::Instance,
-                &[
-                    class,
-                    Value::int(State::Ready as i64),
-                    Value::NULL,
-                    Value::int(7),
-                ],
-            )
+        let instance = vm.heap.alloc_instance(class, 1, State::Ready).unwrap();
+        vm.heap
+            .store_instance_field_value(instance, 0, Value::int(7))
             .unwrap();
         let task = vm
             .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)

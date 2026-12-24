@@ -531,16 +531,10 @@ mod tests {
             .heap
             .alloc_record(ObjectKind::Closure, &[Value::int(0)])
             .unwrap();
+        let class = vm.heap.alloc_record(ObjectKind::Class, &[]).unwrap();
         let receiver = vm
             .heap
-            .alloc_record(
-                ObjectKind::Instance,
-                &[
-                    Value::NULL,
-                    Value::int(crate::class::State::Ready as i64),
-                    Value::NULL,
-                ],
-            )
+            .alloc_instance(class, 0, crate::class::State::Ready)
             .unwrap();
         let bound = vm
             .heap

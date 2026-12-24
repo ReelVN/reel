@@ -22,23 +22,21 @@ impl Heap {
         if obj.kind != ObjectKind::Array {
             return Err(HeapError::WrongKind);
         }
-        let Payload::Values(values) = &obj.payload else {
+        let Payload::Values(values, _) = &obj.payload else {
             unreachable!()
         };
-        values.len.checked_add(1).ok_or(HeapError::OutOfBounds)?;
+        values.len().checked_add(1).ok_or(HeapError::OutOfBounds)?;
         if CHECK_CONTRACT {
-            self.check_array_items(values.array_item(), std::slice::from_ref(&value))?;
+            self.check_array_items(obj.payload.array_item(), std::slice::from_ref(&value))?;
         }
         let extra = values.growth(1);
         self.adopt_model_value_reserving(target, value, extra)?;
         self.barrier(value)?;
         self.grow_payload(key, extra)?;
-        let obj = self.objects.get_mut(key).unwrap();
-        if let Payload::Values(values) = &mut obj.payload {
+        let obj = self.begin_write(key, true)?;
+        if let Payload::Values(values, _) = &mut obj.payload {
             values.push(value);
         }
-        self.changes.record_content_write(key, obj);
-        obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
         Ok(())
     }
@@ -46,8 +44,7 @@ impl Heap {
     /// every use: bytecode verification does not prove a private ArgsNew origin.
     pub(crate) fn packed_array_len(&self, target: Value) -> Result<u32, HeapError> {
         let obj = self.object(self.key(target)?)?;
-        if !matches!(&obj.payload, Payload::Values(values) if obj.kind == ObjectKind::Array && values.array_item().is_none())
-        {
+        if obj.kind != ObjectKind::Array || obj.payload.array_item().is_some() {
             return Err(HeapError::WrongKind);
         }
         let len = obj.payload.len();
@@ -67,21 +64,19 @@ impl Heap {
         let len = self.packed_array_len(target)?;
         len.checked_add(2).ok_or(HeapError::OutOfBounds)?;
         let key = self.key(target)?;
-        let Payload::Values(values) = &self.object(key)?.payload else {
+        let Payload::Values(values, _) = &self.object(key)?.payload else {
             unreachable!()
         };
         let extra = values.growth(2);
         self.barrier(name)?;
         self.barrier(value)?;
         self.grow_payload(key, extra)?;
-        let obj = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut obj.payload else {
+        let obj = self.begin_write(key, true)?;
+        let Payload::Values(values, _) = &mut obj.payload else {
             unreachable!()
         };
         values.push(name);
         values.push(value);
-        self.changes.record_content_write(key, obj);
-        obj.structure_version = obj.structure_version.wrapping_add(1);
         Ok(())
     }
 
@@ -98,19 +93,13 @@ impl Heap {
             .checked_sub(1)
             .and_then(|n| obj.payload.edge(n));
         // A removed edge returned to the caller is conservatively shaded during marking.
-        if let Some(v) = value {
-            self.barrier(v)?;
-        }
-        let obj = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut obj.payload else {
+        let Some(v) = value else { return Ok(None) };
+        self.barrier(v)?;
+        let obj = self.begin_write(key, true)?;
+        let Payload::Values(values, _) = &mut obj.payload else {
             unreachable!()
         };
-        let Some((value, freed)) = values.pop() else {
-            return Ok(None);
-        };
-        obj.charged -= freed;
-        self.changes.record_content_write(key, obj);
-        obj.structure_version = obj.structure_version.wrapping_add(1);
+        let (value, freed) = values.pop().unwrap();
         self.charge_delta(freed, 0)?;
         self.invalidate_reactive(target, None)?;
         Ok(Some(value))
@@ -127,13 +116,11 @@ impl Heap {
         // Shade both before moving an unscanned edge behind the persistent cursor.
         self.barrier(left)?;
         self.barrier(right)?;
-        let obj = self.objects.get_mut(key).unwrap();
-        if let Payload::Values(values) = &mut obj.payload {
+        let obj = self.begin_write(key, true)?;
+        if let Payload::Values(values, _) = &mut obj.payload {
             values.set(a, right);
             values.set(b, left);
         }
-        self.changes.record_content_write(key, obj);
-        obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
         Ok(())
     }
@@ -148,10 +135,10 @@ impl Heap {
         }
         let array = self.alloc_array(&[])?;
         let key = self.key(array)?;
-        let Payload::Values(values) = &mut self.objects.get_mut(key).unwrap().payload else {
+        let Payload::Values(_, ty) = &mut self.objects.get_mut(key).unwrap().payload else {
             unreachable!()
         };
-        values.set_array_item(item);
+        *ty = item;
         self.has_typed_arrays = true;
         Ok(array)
     }
@@ -165,10 +152,7 @@ impl Heap {
             return Ok(None);
         }
         let object = self.object(self.key(array)?)?;
-        if let Payload::Values(values) = &object.payload {
-            return Ok(values.array_item());
-        }
-        Ok(None)
+        Ok(object.payload.array_item())
     }
 
     /// Start an unpublished work buffer with the receiver's element contract.
@@ -275,10 +259,10 @@ impl Heap {
         if object.kind != ObjectKind::Array {
             return Err(HeapError::WrongKind);
         }
-        let Payload::Values(values) = &object.payload else {
+        let Payload::Values(values, _) = &object.payload else {
             unreachable!()
         };
-        if offset > values.len {
+        if offset > values.len() {
             return Err(HeapError::OutOfBounds);
         }
         let segment = values.segment(offset);
@@ -328,16 +312,19 @@ impl Heap {
     fn private_array(&self, key: ObjRef) -> Result<(&Values, u32), HeapError> {
         let object = self.object(key)?;
         if object.kind != ObjectKind::Array
-            || object.observable()
-            || object.watched
-            || !object.reactive_subscribers().same_bits(Value::NULL)
+            || object.observable(&self.changes)
+            || object.watched()
+            || !object
+                .extras(&self.changes)
+                .reactive_subscribers
+                .same_bits(Value::NULL)
         {
             return Err(HeapError::WrongKind);
         }
-        let Payload::Values(values) = &object.payload else {
+        let Payload::Values(values, _) = &object.payload else {
             unreachable!()
         };
-        Ok((values, object.scan))
+        Ok((values, self.scan_offset(key)))
     }
 
     /// Move an existing item toward its final index in a private array. Each
@@ -347,7 +334,7 @@ impl Heap {
     pub fn array_move(&mut self, array: Value, from: u32, to: u32) -> Result<u32, HeapError> {
         let key = self.key(array)?;
         let (values, scan) = self.private_array(key)?;
-        if from >= values.len || to >= values.len {
+        if from >= values.len() || to >= values.len() {
             return Err(HeapError::OutOfBounds);
         }
         if from == to {
@@ -365,8 +352,8 @@ impl Heap {
             self.shade(item);
         }
 
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
+        let object = self.begin_write(key, true)?;
+        let Payload::Values(values, _) = &mut object.payload else {
             unreachable!()
         };
         if from < end {
@@ -379,8 +366,6 @@ impl Heap {
             }
         }
         values.set(end, item);
-        self.changes.advance_content_version(object);
-        object.structure_version = object.structure_version.wrapping_add(1);
         Ok(end)
     }
 
@@ -391,7 +376,7 @@ impl Heap {
     ) -> Result<usize, HeapError> {
         let key = self.key(array)?;
         let (values, _) = self.private_array(key)?;
-        let old = values.len;
+        let old = values.len();
         let (start, count, roots) = match &write {
             ArrayWrite::Copy { start, values } => (*start, values.len(), *values),
             ArrayWrite::AppendRepeated { value, count } => {
@@ -407,14 +392,14 @@ impl Heap {
         if count == 0 {
             return Ok(0);
         }
-        self.check_array_items(values.array_item(), roots)?;
+        self.check_array_items(self.object(key)?.payload.array_item(), roots)?;
         self.grow_payload(key, values.growth(end.saturating_sub(old)))?;
         // The entry points validate the incoming values before reserving storage.
         for &value in roots {
             self.shade(value);
         }
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
+        let object = self.begin_write(key, end > old)?;
+        let Payload::Values(values, _) = &mut object.payload else {
             unreachable!()
         };
         match write {
@@ -424,10 +409,6 @@ impl Heap {
                 values.extend_from_slice(&input[existing..count]);
             }
             ArrayWrite::AppendRepeated { value, .. } => values.extend_repeated(value, count),
-        }
-        self.changes.advance_content_version(object);
-        if end > old {
-            object.structure_version = object.structure_version.wrapping_add(1);
         }
         Ok(count)
     }

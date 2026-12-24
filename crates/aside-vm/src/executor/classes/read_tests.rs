@@ -35,7 +35,7 @@ fn synchronous_class_fields_and_scalar_equality_share_one_body_context() {
                 else {
                     unreachable!()
                 };
-                assert_eq!(capture.values.len, 2);
+                assert_eq!(capture.values.len(), 2);
                 assert!(capture.values.get(0).unwrap().same_bits(expected));
                 assert_eq!(capture.values.get(1).unwrap().as_int(), Some(0));
                 vm.heap.commit_derived(output, Value::int(42)).unwrap();
@@ -58,7 +58,7 @@ fn derived_output(vm: &Vm) -> Value {
             vm.heap
                 .objects
                 .get(key)
-                .is_some_and(|object| object.derived)
+                .is_some_and(|object| object.derived())
         })
         .unwrap();
     Value::object(key.data().as_ffi())
@@ -219,41 +219,28 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     ] {
         vm.heap.set_field(class, slot as u32, value).unwrap();
     }
-    let instance = vm
-        .heap
-        .alloc_record(
-            ObjectKind::Instance,
-            &[
-                class,
-                Value::int(if case == 4 {
-                    State::Failed
-                } else if case == 5 {
-                    State::Constructing
-                } else {
-                    State::Ready
-                } as i64),
-                Value::NULL,
-                if case == 5 {
-                    Value::UNINIT
-                } else {
-                    Value::int(42)
-                },
-            ],
-        )
-        .unwrap();
-    if derived {
-        vm.heap.observe_model_object(instance).unwrap();
-    }
-    if case == 2 {
-        // A super read keeps the derived receiver while looking in its base.
+    let shape = if case == 2 {
         let mut layout = [Value::NULL; 9];
         layout[ClassSlot::Base as usize] = class;
         layout[ClassSlot::Members as usize] = members;
         layout[ClassSlot::State as usize] = Value::int(State::Ready as i64);
-        let derived_class = vm.heap.alloc_record(ObjectKind::Class, &layout).unwrap();
+        vm.heap.alloc_record(ObjectKind::Class, &layout).unwrap()
+    } else {
+        class
+    };
+    let state = match case {
+        4 => State::Failed,
+        5 => State::Constructing,
+        _ => State::Ready,
+    };
+    let instance = vm.heap.alloc_instance(shape, 1, state).unwrap();
+    if case != 5 {
         vm.heap
-            .set_field(instance, InstanceSlot::Class as u32, derived_class)
+            .store_instance_field_value(instance, 0, Value::int(42))
             .unwrap();
+    }
+    if derived {
+        vm.heap.observe_model_object(instance).unwrap();
     }
     let object = if case == 1 {
         class
@@ -478,7 +465,8 @@ fn a_plan_is_discarded_at_budget_yield_and_snapshot_restore() {
     let object = restored.value(frame.regs, 0).unwrap();
     let class = restored
         .heap
-        .get_field(object, InstanceSlot::Class as u32)
+        .read_object(object)
+        .and_then(|r| r.instance_class())
         .unwrap();
     let members = restored
         .heap
@@ -570,7 +558,8 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
         .unwrap();
     let class = vm
         .heap
-        .get_field(instance, InstanceSlot::Class as u32)
+        .read_object(instance)
+        .and_then(|r| r.instance_class())
         .unwrap();
     let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
     assert_eq!(finish(&mut vm, task), Ok(42));
@@ -595,25 +584,17 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
     assert_eq!(read(&mut vm, class), Ok(77)); // Same layout/site, different static bit.
     assert_eq!(read(&mut vm, class), Ok(77));
     assert_eq!(read(&mut vm, instance), Ok(42));
-    vm.heap.instance_field_write(instance, 0, Value::int(99)).unwrap();
-    assert_eq!(read(&mut vm, instance), Ok(99));
     vm.heap
-        .set_field(
-            instance,
-            InstanceSlot::State as u32,
-            Value::int(State::Failed as i64),
-        )
+        .instance_field_write(instance, 0, Value::int(99))
         .unwrap();
+    assert_eq!(read(&mut vm, instance), Ok(99));
+    vm.heap.set_instance_state(instance, State::Failed).unwrap();
     assert_eq!(read(&mut vm, instance), Err(FaultKind::ConstructionFailed));
     vm.heap
         .store_instance_field_value(instance, 0, Value::UNINIT)
         .unwrap();
     vm.heap
-        .set_field(
-            instance,
-            InstanceSlot::State as u32,
-            Value::int(State::Constructing as i64),
-        )
+        .set_instance_state(instance, State::Constructing)
         .unwrap();
     assert_eq!(read(&mut vm, instance), Err(FaultKind::UninitializedField));
 }
@@ -627,7 +608,8 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         .unwrap();
     let class = vm
         .heap
-        .get_field(instance, InstanceSlot::Class as u32)
+        .read_object(instance)
+        .and_then(|r| r.instance_class())
         .unwrap();
     let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
     assert_eq!(finish(&mut vm, task), Ok(42));
@@ -640,18 +622,12 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         vm.heap.info(members).unwrap().content_version,
     );
     assert_eq!(read(&mut vm, instance), Ok(42));
-    let two_field_instance = vm
-        .heap
-        .alloc_record(
-            ObjectKind::Instance,
-            &[
-                class,
-                Value::int(State::Ready as i64),
-                Value::NULL,
-                Value::int(42),
-                Value::int(88),
-            ],
-        )
+    let two_field_instance = vm.heap.alloc_instance(class, 2, State::Ready).unwrap();
+    vm.heap
+        .store_instance_field_value(two_field_instance, 0, Value::int(42))
+        .unwrap();
+    vm.heap
+        .store_instance_field_value(two_field_instance, 1, Value::int(88))
         .unwrap();
     vm.heap
         .add_root(RootOwner(8), RootKind::Host, two_field_instance)
@@ -735,7 +711,8 @@ fn cancellation_precedes_a_warm_position_at_the_retry_boundary() {
         ));
         let class = vm
             .heap
-            .get_field(instance, InstanceSlot::Class as u32)
+            .read_object(instance)
+            .and_then(|r| r.instance_class())
             .unwrap();
         let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
         assert_eq!(
@@ -770,7 +747,8 @@ fn cached_method_uses_the_current_closure_after_array_swap() {
     let instance = object(&vm);
     let class = vm
         .heap
-        .get_field(instance, InstanceSlot::Class as u32)
+        .read_object(instance)
+        .and_then(|r| r.instance_class())
         .unwrap();
     let closures = vm
         .heap
@@ -805,7 +783,8 @@ fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
         .unwrap();
     let class = vm
         .heap
-        .get_field(instance, InstanceSlot::Class as u32)
+        .read_object(instance)
+        .and_then(|r| r.instance_class())
         .unwrap();
     let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
     assert_eq!(finish(&mut vm, task), Ok(42));

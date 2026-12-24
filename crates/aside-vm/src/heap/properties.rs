@@ -105,7 +105,7 @@ impl Heap {
 
     /// Identify a reactive producer without exposing its executable closure.
     pub fn is_derived(&self, value: Value) -> Result<bool, HeapError> {
-        Ok(self.object(self.key(value)?)?.derived)
+        Ok(self.object(self.key(value)?)?.derived())
     }
     /// Allocate an unpublished reference identity for a graph restore. It cannot
     /// be read or bound until `initialize_property_ref` connects its current address.
@@ -148,11 +148,11 @@ impl Heap {
         }
         let writable = writable && self.property_access(property)? && binding.len() == 4;
         let (owner, _) = self.property_location(property)?;
-        let generation = self.int(owner.property_generation() as i64)?;
+        let generation = self.int(owner.extras(&self.changes).property_generation as i64)?;
         self.barrier(property.host)?;
         let key = self.key(reference)?;
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
+        let object = self.begin_write(key, false)?;
+        let Payload::Values(values, _) = &mut object.payload else {
             return Err(HeapError::WrongKind);
         };
         for (i, value) in [
@@ -166,7 +166,6 @@ impl Heap {
         {
             values.set(i as u32, value);
         }
-        self.changes.advance_content_version(object);
         Ok(())
     }
     /// Register a writable prefix followed by read-only observable outputs. Other fields
@@ -185,16 +184,12 @@ impl Heap {
             return Err(HeapError::OutOfBounds);
         }
         let owner = self.key(host)?;
-        let object = self.objects.get_mut(owner).unwrap();
-        let extras = object.extras_mut();
+        let key = self.key(fields)?;
+        self.metadata_mut(key)?;
+        let extras = self.metadata_mut(owner)?;
         extras.observable_fields = count;
         extras.observable_writable = writable;
-        let key = self.key(fields)?;
-        self.objects
-            .get_mut(key)
-            .unwrap()
-            .extras_mut()
-            .property_owner = Some(owner);
+        self.metadata_mut(key)?.property_owner = Some(owner);
         self.changes.invalidate();
         Ok(())
     }
@@ -202,7 +197,7 @@ impl Heap {
     fn property_location(&self, property: PropertyId) -> Result<(&Object, u32), HeapError> {
         let receiver = self.read_object(property.host)?;
         receiver.property_fields(property.host)?;
-        if property.field >= receiver.object.observable_fields() {
+        if property.field >= receiver.object.extras(&self.changes).observable_fields {
             return Err(HeapError::WrongKind);
         }
         let position = receiver.model_position(self, property.field)?;
@@ -212,9 +207,11 @@ impl Heap {
     fn property_access(&self, property: PropertyId) -> Result<bool, HeapError> {
         let (owner, _) = self.property_location(property)?;
         if owner.kind == ObjectKind::Instance {
-            return Ok(self.instance_field_contract(property.host, property.field)?.mutable);
+            return Ok(self
+                .instance_field_contract(property.host, property.field)?
+                .mutable);
         }
-        Ok(property.field < owner.observable_writable())
+        Ok(property.field < owner.extras(&self.changes).observable_writable)
     }
 
     #[inline]
@@ -238,8 +235,11 @@ impl Heap {
         writable: bool,
     ) -> Result<Value, HeapError> {
         let writable = writable && self.property_access(property)?;
-        let generation =
-            self.int(self.object(self.key(property.host)?)?.property_generation() as i64)?;
+        let generation = self.int(
+            self.object(self.key(property.host)?)?
+                .extras(&self.changes)
+                .property_generation as i64,
+        )?;
         self.alloc_record(
             ObjectKind::PropertyRef,
             &[
@@ -265,7 +265,9 @@ impl Heap {
             field: reference.field(1)?.as_int().unwrap() as u32,
         };
         let (owner, _) = self.property_location(property)?;
-        if self.as_int(reference.field(3)?) != Some(owner.property_generation() as i64) {
+        if self.as_int(reference.field(3)?)
+            != Some(owner.extras(&self.changes).property_generation as i64)
+        {
             return Err(HeapError::RetiredHost);
         }
         Ok((property, reference.field(2)?.as_bool().unwrap()))
@@ -570,7 +572,11 @@ impl Heap {
         if !self.validating_properties {
             return None;
         }
-        let owner = self.object(self.key(dict).ok()?).ok()?.property_owner()?;
+        let owner = self
+            .object(self.key(dict).ok()?)
+            .ok()?
+            .extras(&self.changes)
+            .property_owner?;
         let host = Value::object(owner.data().as_ffi());
         let field = self.model_field(host, field).ok()?;
         let property = PropertyId { host, field };
@@ -706,7 +712,12 @@ impl Heap {
             return self.bind_host_property(property, value);
         }
         // Non-observable host fields still use their original validation contract.
-        if property.field >= self.object(self.key(property.host)?)?.observable_fields() {
+        if property.field
+            >= self
+                .object(self.key(property.host)?)?
+                .extras(&self.changes)
+                .observable_fields
+        {
             self.validate_host_property(property.host, property.field, value)?;
             let fields = self.property_fields(property.host)?;
             let key = self.dict_entry(fields, property.field)?.0;
@@ -999,11 +1010,7 @@ mod tests {
                     Ok(())
                 }
             });
-        heap.objects
-            .get_mut(key)
-            .unwrap()
-            .extras_mut()
-            .host_validator = Some(&PAIR);
+        heap.metadata_mut(key).unwrap().host_validator = Some(&PAIR);
         for field in 0..2 {
             heap.bind_host_property(PropertyId { host: pair, field }, reference)
                 .unwrap();

@@ -90,7 +90,10 @@ impl Heap {
     }
     fn graph_list(&self, owner: Value, kind: u32) -> Result<Value, HeapError> {
         match kind {
-            REACTIVE_LIST => Ok(self.object(self.key(owner)?)?.reactive_subscribers()),
+            REACTIVE_LIST => Ok(self
+                .object(self.key(owner)?)?
+                .extras(&self.changes)
+                .reactive_subscribers),
             BOUND_LIST => self.subscribers(PropertyId {
                 host: owner,
                 field: 0,
@@ -261,7 +264,7 @@ impl Heap {
                 }
                 1 => {
                     let host = self.graph_get(cursor, Slot::PendingHost)?;
-                    if self.object(self.key(host)?)?.derived
+                    if self.object(self.key(host)?)?.derived()
                         && self.capture_dependency(
                             self.graph_get(cursor, Slot::Visited)?,
                             host,
@@ -321,7 +324,10 @@ impl Heap {
                     self.graph_set(cursor, Slot::Input, u64::from(input + 2))?;
                     if disconnect {
                         self.graph_proof(cursor, source, REACTIVE_LIST)?;
-                        let subscribers = self.object(self.key(source)?)?.reactive_subscribers();
+                        let subscribers = self
+                            .object(self.key(source)?)?
+                            .extras(&self.changes)
+                            .reactive_subscribers;
                         let comparisons = if subscribers.same_bits(Value::NULL) {
                             0
                         } else {
@@ -702,7 +708,8 @@ mod tests {
         let subscribers = heap
             .object(heap.key(source.host).unwrap())
             .unwrap()
-            .reactive_subscribers();
+            .extras(&heap.changes)
+            .reactive_subscribers;
         assert_eq!(heap.sequence_len(subscribers).unwrap(), 32 * 2);
     }
 }

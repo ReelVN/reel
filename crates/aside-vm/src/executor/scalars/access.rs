@@ -457,9 +457,7 @@ impl Vm {
                 admit(meter, work + extra(ty), 0)?;
                 let value = self.read(frame.regs, source)?;
                 let read = self.heap.read_object(instance)?;
-                let initialized = !read
-                    .field(crate::class::INSTANCE_HEADER_LEN + offset)?
-                    .is_uninit();
+                let initialized = !read.field(offset)?.is_uninit();
                 if initialized && !mutable {
                     return Err(FaultKind::ReadOnly.into());
                 }
@@ -483,11 +481,8 @@ impl Vm {
                     } else if !self.heap.accepts_builtin(builtin, value)? {
                         return Err(FaultKind::Type.into());
                     }
-                    self.heap.store_field_slot(
-                        self.heap.key(instance)?,
-                        crate::class::INSTANCE_HEADER_LEN + offset,
-                        value,
-                    )?;
+                    self.heap
+                        .store_field_slot(self.heap.key(instance)?, offset, value)?;
                 }
             }
             FieldStorage::StaticCell(cell) => {

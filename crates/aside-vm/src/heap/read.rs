@@ -1,11 +1,38 @@
 //! Short immutable object borrows retain the ordinary handle and field checks.
 use super::*;
+use crate::class::{ClassSlot, State};
+
+impl ObjectRead<'_> {
+    #[inline]
+    pub(crate) fn instance_class(self) -> Result<Value, HeapError> {
+        match &self.object.payload {
+            Payload::Instance { shape, .. } => Ok(shape.class()),
+            _ => Err(HeapError::WrongKind),
+        }
+    }
+
+    pub(crate) fn construction_state(self) -> Result<State, HeapError> {
+        match &self.object.payload {
+            Payload::Instance { state, .. } => Ok(*state),
+            _ if self.kind() == ObjectKind::Class => {
+                match self.field(ClassSlot::State as u32)?.as_int() {
+                    Some(0) => Ok(State::Constructing),
+                    Some(1) => Ok(State::Ready),
+                    Some(2) => Ok(State::Failed),
+                    _ => Err(HeapError::WrongKind),
+                }
+            }
+            _ => Err(HeapError::WrongKind),
+        }
+    }
+}
 
 /// One validated object for synchronous read-only work. The heap borrow excludes
 /// mutation, collection and object-slot reuse until the view's final use.
 #[derive(Clone, Copy)]
 pub(crate) struct ObjectRead<'a> {
     pub(super) object: &'a Object,
+    pub(super) changes: &'a changes::Changes,
 }
 
 impl Heap {
@@ -31,6 +58,7 @@ impl Heap {
     pub(crate) fn read_object(&self, value: Value) -> Result<ObjectRead<'_>, HeapError> {
         Ok(ObjectRead {
             object: self.object(self.key(value)?)?,
+            changes: &self.changes,
         })
     }
 
@@ -49,7 +77,7 @@ impl<'a> ObjectRead<'a> {
     /// Contiguous fields of a record whose kind was already resolved.
     #[inline]
     pub(crate) fn record_values(self) -> Result<&'a [Value], HeapError> {
-        let Payload::Values(values) = &self.object.payload else {
+        let Payload::Values(values, _) = &self.object.payload else {
             return Err(HeapError::WrongKind);
         };
         Ok(values.as_slice())
@@ -62,7 +90,7 @@ impl<'a> ObjectRead<'a> {
 
     #[inline]
     pub(crate) fn is_model(self) -> bool {
-        self.object.model
+        self.object.model()
     }
 
     #[inline]
@@ -78,8 +106,8 @@ impl<'a> ObjectRead<'a> {
         ObjectInfo {
             kind: self.object.kind,
             len: self.len(),
-            content_version: self.object.content_version,
-            structure_version: self.object.structure_version,
+            content_version: self.object.versions(self.changes).0,
+            structure_version: self.object.versions(self.changes).1,
         }
     }
 
@@ -148,7 +176,10 @@ impl<'a> ObjectRead<'a> {
     #[inline]
     pub(crate) fn host_call(self) -> Result<crate::bytecode::FunctionId, HeapError> {
         self.host_fields()?;
-        self.object.host_call().ok_or(HeapError::WrongKind)
+        self.object
+            .extras(self.changes)
+            .host_call
+            .ok_or(HeapError::WrongKind)
     }
 }
 

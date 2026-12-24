@@ -39,7 +39,7 @@ impl Dependencies {
         if !self.index.is_empty() {
             return self.index.contains(&key);
         }
-        (0..self.values.len / 2).any(|pair| {
+        (0..self.values.len() / 2).any(|pair| {
             Self::key(
                 self.values.get(pair * 2).unwrap(),
                 self.values.get(pair * 2 + 1).unwrap(),
@@ -56,10 +56,10 @@ impl Dependencies {
     }
 
     fn insert_key(&mut self, key: (u64, u32)) {
-        let pairs = self.values.len / 2 + 1;
+        let pairs = self.values.len() / 2 + 1;
         if pairs > Self::INLINE_PAIRS {
             if self.index.is_empty() {
-                for pair in 0..self.values.len / 2 {
+                for pair in 0..self.values.len() / 2 {
                     self.index.insert(
                         Self::key(
                             self.values.get(pair * 2).unwrap(),
@@ -88,7 +88,7 @@ impl Dependencies {
     pub fn overlaps(&self, source: Value, field: Option<u32>) -> bool {
         let key = source.object_key().unwrap();
         if self.index.is_empty() {
-            return (0..self.values.len / 2).any(|pair| {
+            return (0..self.values.len() / 2).any(|pair| {
                 let source = self.values.get(pair * 2).unwrap().object_key().unwrap();
                 let selector = self.values.get(pair * 2 + 1).unwrap().as_int().unwrap() as u32;
                 source == key && field.is_none_or(|field| selector == field || selector == u32::MAX)
@@ -108,7 +108,7 @@ impl Dependencies {
     pub fn pair_index_bytes(&self) -> Result<u64, HeapError> {
         let next = self
             .values
-            .len
+            .len()
             .checked_add(2)
             .ok_or(HeapError::OutOfBounds)?;
         Ok(Self::index_bytes(next / 2) - self.index_reserved)
@@ -123,25 +123,25 @@ impl Dependencies {
         self.ancestor_revision = 0;
     }
     pub fn restore_index_bytes(&self, value: Value) -> Result<u64, HeapError> {
-        if self.values.len.is_multiple_of(2) {
+        if self.values.len().is_multiple_of(2) {
             value.object_key().ok_or(HeapError::WrongKind)?;
         } else {
-            let source = self.values.get(self.values.len - 1).unwrap();
+            let source = self.values.get(self.values.len() - 1).unwrap();
             let key = Self::key(source, value)?;
             if self.contains_key(key) {
                 return Err(HeapError::WrongKind);
             }
         }
-        Ok(if self.values.len % 2 == 1 {
-            Self::index_bytes(self.values.len / 2 + 1) - self.index_reserved
+        Ok(if self.values.len() % 2 == 1 {
+            Self::index_bytes(self.values.len() / 2 + 1) - self.index_reserved
         } else {
             0
         })
     }
     pub fn restore_push(&mut self, value: Value) {
-        if self.values.len % 2 == 1 {
+        if self.values.len() % 2 == 1 {
             self.insert_key(
-                Self::key(self.values.get(self.values.len - 1).unwrap(), value).unwrap(),
+                Self::key(self.values.get(self.values.len() - 1).unwrap(), value).unwrap(),
             );
         }
         self.values.push(value);
@@ -151,7 +151,7 @@ impl Dependencies {
     /// normal completion, failure and cancellation bounded; larger captures retain
     /// their existing incremental-GC release path.
     pub fn recycle_small(&mut self) -> bool {
-        if self.values.len > Self::INLINE_PAIRS * 2 {
+        if self.values.len() > Self::INLINE_PAIRS * 2 {
             return false;
         }
         self.values.clear();

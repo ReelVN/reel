@@ -1,6 +1,6 @@
 use super::*;
 use crate::bytecode::{ClassDesc, Descriptor, FunctionId};
-use crate::class::{ClassSlot, InstanceSlot, MemberSlot, State};
+use crate::class::{ClassSlot, MemberSlot, State};
 use crate::{CellContract, ObjectKind, ValueTag};
 
 fn descriptor(heap: &Heap, class: Value) -> Result<&ClassDesc, SchemaError> {
@@ -256,9 +256,7 @@ impl Registry {
         index: u32,
     ) -> Result<(), SchemaError> {
         let len = self.classes[class as usize].fields.len() as u32;
-        if index >= len
-            || heap.info(instance)?.len != crate::class::INSTANCE_HEADER_LEN + len
-        {
+        if index >= len || heap.info(instance)?.len != len {
             return Err(SchemaError::Contract(
                 "State fields must be allocated in current layout order",
             ));
@@ -314,18 +312,14 @@ impl Registry {
         work: u32,
     ) -> Result<bool, SchemaError> {
         let field_count = self.classes[class as usize].fields.len() as u32;
-        if heap.info(instance)?.len != crate::class::INSTANCE_HEADER_LEN + field_count {
+        if heap.info(instance)?.len != field_count {
             return Err(SchemaError::Contract(
                 "State field allocation is incomplete",
             ));
         }
         for _ in 0..work {
             if *cursor == field_count {
-                heap.set_field(
-                    instance,
-                    InstanceSlot::State as u32,
-                    Value::int(State::Ready as i64),
-                )?;
+                heap.set_instance_state(instance, State::Ready)?;
                 if observable {
                     heap.observe_model_object(instance)?;
                 }
@@ -344,7 +338,7 @@ impl Registry {
 impl Heap {
     /// Whether restored data must retain model observation semantics.
     pub fn data_is_observable(&self, value: Value) -> Result<bool, HeapError> {
-        Ok(value.tag() == ValueTag::Object && self.object(self.key(value)?)?.model)
+        Ok(value.tag() == ValueTag::Object && self.object(self.key(value)?)?.model())
     }
     /// Observe one finalized data object. Its connected graph is processed by the caller.
     pub fn observe_restored_data(&mut self, value: Value) -> Result<(), HeapError> {

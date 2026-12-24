@@ -107,7 +107,8 @@ impl Heap {
                 self.counter(entries.sequence_get(offset + REACTIVE_VERSION)?)?;
             let actual_reactive = self
                 .object(self.key(property.host)?)?
-                .reactive_subscribers();
+                .extras(&self.changes)
+                .reactive_subscribers;
             if !reactive.same_bits(actual_reactive)
                 || (!reactive.same_bits(Value::NULL)
                     && self.info(reactive)?.content_version != reactive_version)

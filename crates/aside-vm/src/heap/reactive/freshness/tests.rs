@@ -157,7 +157,7 @@ fn freshness_equal_value_binding_and_alias_rebinding_invalidate_cached_plain_end
         !heap
             .object(heap.key(output).unwrap())
             .unwrap()
-            .derived_dirty
+            .derived_dirty()
     );
     assert!(heap.binding_revision > previous_revision);
     assert!(!heap.derived_is_current(output, None).unwrap());

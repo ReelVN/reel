@@ -1,6 +1,5 @@
 //! Ordered dictionary edges backed by a fast `hashbrown::HashTable<u32>` index.
-use super::Values;
-use crate::{Value, ValueTag};
+use crate::{Value, ValueTag, HeapError};
 use hashbrown::HashTable;
 
 pub(crate) const HASH_THRESHOLD: u32 = 8;
@@ -58,7 +57,7 @@ pub(crate) fn fast_hash_scalar(heap: &crate::Heap, value: Value) -> Option<u64> 
 
 #[derive(Default)]
 pub(crate) struct Dict {
-    pub values: Values,
+    pub entries: Vec<(Value, Value)>,
     pub index: HashTable<u32>,
 }
 
@@ -89,19 +88,48 @@ pub(crate) fn index_bytes(entries: u32) -> u64 {
 }
 
 impl Dict {
+    #[inline]
+    pub fn entry_bytes(&self) -> u64 {
+        (self.entries.capacity() * size_of::<(Value, Value)>()) as u64
+    }
+
+    pub fn growth(&self) -> u64 {
+        if self.entries.len() == self.entries.capacity() {
+            self.entry_bytes()
+                .max(2 * size_of::<(Value, Value)>() as u64)
+        } else {
+            0
+        }
+    }
+
+    pub fn grow(&mut self, extra: u64) -> Result<(), HeapError> {
+        let capacity = self.entries.capacity() + extra as usize / size_of::<(Value, Value)>();
+        self.entries
+            .try_reserve_exact(capacity - self.entries.len())
+            .map_err(|_| HeapError::AllocationFailure)
+    }
+
+    pub fn edge(&self, position: u32) -> Option<Value> {
+        let &(key, value) = self.entries.get(position as usize / 2)?;
+        Some(if position.is_multiple_of(2) {
+            key
+        } else {
+            value
+        })
+    }
+
     pub(crate) fn append_growth(&self) -> u64 {
         let count = self.len() + 1;
-        let mut bytes = self.values.growth(2);
+        let mut bytes = self.growth();
         if count >= HASH_THRESHOLD && count as usize > self.index.capacity() {
             bytes += index_bytes(count) - self.index.allocation_size() as u64;
         }
         bytes
     }
 
-    /// Logical entries in the alternating key/value storage.
     #[inline]
     pub fn len(&self) -> u32 {
-        self.values.len / 2
+        self.entries.len() as u32
     }
 }
 

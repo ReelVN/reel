@@ -213,7 +213,7 @@ impl Heap {
         input: Value,
     ) -> Result<(), HeapError> {
         let graphs = self.cursor_state(plan, State::Graphs)?;
-        if self.object(self.key(source.host)?)?.derived {
+        if self.object(self.key(source.host)?)?.derived() {
             let graph = self.begin_property_cycle(target, source)?;
             self.array_push(graphs, graph)?;
         }
@@ -225,7 +225,7 @@ impl Heap {
             if !subscribers.same_bits(Value::NULL) {
                 binding_work += u64::from(self.sequence_len(subscribers)? / 2) * 8;
             }
-            if self.object(self.key(previous_source.host)?)?.derived {
+            if self.object(self.key(previous_source.host)?)?.derived() {
                 let graph = self.begin_property_disconnect(previous_source.host)?;
                 self.array_push(graphs, graph)?;
             }
@@ -300,7 +300,7 @@ impl Heap {
                 self.cursor_number(plan, State::CommitWork)? + 16 + grant,
             )?;
         }
-        if self.object(self.key(property.host)?)?.model && self.model_candidate(value)? {
+        if self.object(self.key(property.host)?)?.model() && self.model_candidate(value)? {
             let adoption = self.begin_model_adoption(value)?;
             self.array_push(self.cursor_state(plan, State::Adoptions)?, adoption)?;
         }
@@ -309,7 +309,8 @@ impl Heap {
         }
         let reactive = self
             .object(self.key(property.host)?)?
-            .reactive_subscribers();
+            .extras(&self.changes)
+            .reactive_subscribers;
         let notifications = if reactive.same_bits(Value::NULL) {
             0
         } else {

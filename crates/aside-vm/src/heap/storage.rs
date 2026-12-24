@@ -49,12 +49,12 @@ impl Heap {
         value: Value,
     ) -> Result<(), HeapError> {
         self.barrier(value)?;
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
-            unreachable!()
-        };
-        values.set(position, value);
-        self.changes.record_content_write(key, object);
+        let object = self.begin_write(key, false)?;
+        match &mut object.payload {
+            Payload::Values(values, _) => values.set(position, value),
+            Payload::Instance { fields, .. } => fields[position as usize] = value,
+            _ => unreachable!(),
+        }
         Ok(())
     }
 
@@ -63,7 +63,7 @@ impl Heap {
     #[inline]
     pub(crate) fn append_growth(&self, target: Value, count: u32) -> Result<u64, HeapError> {
         match &self.object(self.key(target)?)?.payload {
-            Payload::Values(values) => Ok(values.growth(count)),
+            Payload::Values(values, _) => Ok(values.growth(count)),
             Payload::Bytes(bytes) => Ok(bytes.growth(count as usize)),
             Payload::Dict(dict) => Ok(dict.append_growth() + self.model_append_bytes(target)?),
             Payload::Dependencies(capture) => Ok(capture.values.growth(count)),
@@ -72,6 +72,7 @@ impl Heap {
     }
 
     pub(crate) fn ensure_weak_slot(&mut self) -> Result<(), HeapError> {
+        self.reserve_details()?;
         if self.weak_refs.len() == self.weak_refs.capacity() {
             let capacity = self.weak_refs.len().saturating_mul(2).max(4);
             self.reserved += grow_queue(&mut self.weak_refs, capacity, &self.usage)?;
@@ -107,6 +108,7 @@ impl Heap {
             .get(key)
             .expect("release record owns a dying slot");
         self.changes.record_retirement(key, object);
+        object.release_details(&mut self.changes);
         self.objects
             .remove(key)
             .expect("release record owns a dying slot");
@@ -115,6 +117,9 @@ impl Heap {
     pub(crate) fn ensure_object_slot(&mut self) -> Result<(), HeapError> {
         if self.objects.full() {
             return Err(HeapError::ObjectCapacity);
+        }
+        if self.reactive_capture.is_some() {
+            self.reserve_details()?;
         }
         let needed = self.objects.occupied() + 1;
         for queue in [&mut self.allocations, &mut self.gray, &mut self.release] {

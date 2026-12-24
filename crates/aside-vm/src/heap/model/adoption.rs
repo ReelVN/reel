@@ -82,7 +82,7 @@ impl Heap {
         let object = self.object(self.key(current)?)?;
         // Another complete adoption already observes all current data edges.
         // Subsequent mutations use the ordinary model assignment hooks.
-        Ok(object.model || object.content_version == expected)
+        Ok(object.model() || object.versions(&self.changes).0 == expected)
     }
     /// Each step admits one candidate lookup or one data edge. The dependency
     /// payload provides the existing strong, snapshot-remapped identity index.
@@ -123,7 +123,14 @@ impl Heap {
                     if self.model_candidate(pending)?
                         && self.capture_dependency(visited, pending, None)?
                     {
-                        let version = self.info(pending)?.content_version;
+                        let info = self.info(pending)?;
+                        if matches!(
+                            info.kind,
+                            ObjectKind::Dict | ObjectKind::Cell | ObjectKind::Instance
+                        ) {
+                            self.metadata_mut(self.key(pending)?)?;
+                        }
+                        let version = info.content_version;
                         let versions = self.adoption_get(plan, Slot::Versions)?;
                         let version = self.int(version as i64)?;
                         self.array_push(versions, version)?;
@@ -140,7 +147,7 @@ impl Heap {
                     }
                     let current = self.sequence_get(visited, queue)?;
                     let edge = self.adoption_number(plan, Slot::Edge)? as u32;
-                    let child = if self.object(self.key(current)?)?.model {
+                    let child = if self.object(self.key(current)?)?.model() {
                         None
                     } else {
                         self.model_data_edge(current, edge)?

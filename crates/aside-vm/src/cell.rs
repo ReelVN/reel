@@ -147,13 +147,12 @@ impl Heap {
         if !value.is_uninit() {
             self.shade(value);
         }
-        let obj = self.objects.get_mut(key).expect("live open cell");
+        let obj = self.begin_write(key, false)?;
         let Payload::Cell(state) = &mut obj.payload else {
             return Err(HeapError::WrongKind);
         };
         state.open = None;
         state.value = (!value.is_uninit()).then_some(value);
-        self.changes.record_content_write(key, obj);
         Ok(())
     }
 
@@ -231,13 +230,12 @@ impl Heap {
     pub(crate) fn store_cell_value(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
         let key = self.key(cell)?;
         self.root_insertion_barrier(value)?;
-        let obj = self.objects.get_mut(key).unwrap();
+        let obj = self.begin_write(key, false)?;
         let Payload::Cell(state) = &mut obj.payload else {
             unreachable!()
         };
         state.value = Some(value);
-        self.changes.record_content_write(key, obj);
-        if obj.model {
+        if obj.model() {
             self.invalidate_reactive(cell, Some(0))?;
         }
         Ok(())

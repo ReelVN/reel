@@ -57,9 +57,7 @@ impl ClassReadContext<'_> {
             ObjectKind::Instance => (
                 object,
                 object_read,
-                object_read
-                    .field(InstanceSlot::Class as u32)
-                    .map_err(heap_fault)?,
+                object_read.instance_class().map_err(heap_fault)?,
                 false,
             ),
             ObjectKind::Class => (object, object_read, object, true),
@@ -71,12 +69,7 @@ impl ClassReadContext<'_> {
             }
             _ => return Err(FaultKind::Type),
         };
-        let state = match receiver_read.kind() {
-            ObjectKind::Class => ClassSlot::State as u32,
-            ObjectKind::Instance => InstanceSlot::State as u32,
-            _ => return Err(FaultKind::Type),
-        };
-        if receiver_read.field(state).map_err(heap_fault)?.as_int() == Some(State::Failed as i64) {
+        if receiver_read.construction_state().map_err(heap_fault)? == State::Failed {
             return Err(FaultKind::ConstructionFailed);
         }
         let class_read = if class.same_bits(receiver) {
@@ -168,15 +161,10 @@ impl ClassReadContext<'_> {
             && read.kind() == ObjectKind::Instance
             && let Some((function, pc)) = site
         {
-            if read
-                .field(InstanceSlot::State as u32)
-                .map_err(heap_fault)?
-                .as_int()
-                == Some(State::Failed as i64)
-            {
+            if read.construction_state().map_err(heap_fault)? == State::Failed {
                 return Err(FaultKind::ConstructionFailed);
             }
-            let class = read.field(InstanceSlot::Class as u32).map_err(heap_fault)?;
+            let class = read.instance_class().map_err(heap_fault)?;
             if let Some(class_raw) = class.object_key()
                 && let Some(hit) = self.class_ic.get(
                     function,
@@ -249,7 +237,7 @@ impl ClassReadContext<'_> {
             if ic_enabled
                 && read.kind() == ObjectKind::Instance
                 && let Some((function, pc)) = site
-                && let Ok(class) = read.field(InstanceSlot::Class as u32)
+                && let Ok(class) = read.instance_class()
                 && let Ok(class_read) = self.heap.read_object(class)
                 && class_read
                     .field(ClassSlot::State as u32)
@@ -295,7 +283,7 @@ impl ClassReadContext<'_> {
         if ic_enabled
             && read.kind() == ObjectKind::Instance
             && let Some((function, pc)) = site
-            && let Ok(class) = read.field(InstanceSlot::Class as u32)
+            && let Ok(class) = read.instance_class()
             && let Ok(class_read) = self.heap.read_object(class)
             && class_read
                 .field(ClassSlot::State as u32)

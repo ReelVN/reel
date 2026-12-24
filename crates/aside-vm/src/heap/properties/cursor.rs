@@ -228,7 +228,8 @@ impl Heap {
             .content_version;
         let reactive = self
             .object(self.key(property.host)?)?
-            .reactive_subscribers();
+            .extras(&self.changes)
+            .reactive_subscribers;
         let reactive_version = if reactive.same_bits(Value::NULL) {
             0
         } else {
@@ -254,10 +255,9 @@ impl Heap {
 
     fn reset_property_batch(&mut self, plan: Value) -> Result<(), HeapError> {
         let entries = self.alloc_array(&[])?;
-        self.ensure_object_slot()?;
-        let mut bytes = Bytes::default();
-        bytes.local_index = true;
-        let index = self.allocate(ObjectKind::ByteBuffer, Payload::Bytes(bytes), None, 0);
+        let index = self.alloc_byte_buffer(&[])?;
+        let key = self.key(index)?;
+        self.objects.get_mut(key).unwrap().set_local_index(true);
         let inputs = self.alloc_array(&[])?;
         let graphs = self.alloc_array(&[])?;
         let adoptions = self.alloc_array(&[])?;
@@ -278,10 +278,8 @@ impl Heap {
 
     fn property_batch_is_stale(&self, plan: Value) -> Result<bool, HeapError> {
         let index = self.cursor_state(plan, State::Index)?;
-        let Payload::Bytes(bytes) = &self.read_object(index)?.object.payload else {
-            return Err(HeapError::WrongKind);
-        };
-        Ok(!bytes.local_index
+        // The byte index was built from physical keys and is stale after restore.
+        Ok(!self.read_object(index)?.object.local_index()
             || self.cursor_number(plan, State::Bindings)? != self.binding_revision)
     }
 

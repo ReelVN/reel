@@ -49,7 +49,7 @@ impl Heap {
         let offset = slot.checked_mul(WORD_BYTES).ok_or(HeapError::OutOfBounds)?;
         if offset
             .checked_add(WORD_BYTES)
-            .is_none_or(|end| end > bytes.len)
+            .is_none_or(|end| end > bytes.len())
         {
             return Err(HeapError::OutOfBounds);
         }

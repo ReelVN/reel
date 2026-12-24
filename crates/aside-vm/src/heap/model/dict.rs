@@ -41,7 +41,7 @@ impl Heap {
         if fields.same_bits(Value::NULL) {
             Ok(position)
         } else if position == receiver.len() {
-            Ok(receiver.object.observable_fields())
+            Ok(receiver.object.extras(&self.changes).observable_fields)
         } else {
             Ok(self.sequence_get(fields, position)?.as_int().unwrap() as u32)
         }
@@ -75,7 +75,10 @@ impl Heap {
     ) -> Result<(), HeapError> {
         // Binding and activity metadata may be added between copy slices without
         // changing dictionary contents. Transfer it after the removed field retires.
-        let metadata = self.object(self.key(prepared)?)?.model_metadata();
+        let metadata = self
+            .object(self.key(prepared)?)?
+            .extras(&self.changes)
+            .model_metadata;
         for slot in [ModelSlot::Properties, ModelSlot::Versions] {
             let array = self.model_slot(dict, slot)?;
             if !array.same_bits(Value::NULL) {
@@ -122,17 +125,14 @@ impl Heap {
             self.barrier(self.sequence_get(array, position)?)?;
         }
         let key = self.key(array)?;
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
+        let object = self.begin_write(key, true)?;
+        let Payload::Values(values, _) = &mut object.payload else {
             unreachable!()
         };
         for position in removed..len - 1 {
             values.set(position, values.get(position + 1).unwrap());
         }
         let (_, freed) = values.pop().unwrap();
-        object.charged -= freed;
-        self.changes.advance_content_version(object);
-        object.structure_version = object.structure_version.wrapping_add(1);
         self.freed(freed);
         Ok(())
     }
@@ -164,7 +164,7 @@ impl Heap {
         if fields.same_bits(Value::NULL) {
             return Ok(0);
         }
-        let Payload::Values(values) = &self.object(self.key(fields)?)?.payload else {
+        let Payload::Values(values, _) = &self.object(self.key(fields)?)?.payload else {
             return Err(HeapError::WrongKind);
         };
         Ok(values.growth(1))
@@ -178,7 +178,10 @@ impl Heap {
         if fields.same_bits(Value::NULL) {
             return Ok(());
         }
-        let field = self.object(self.key(dict)?)?.observable_fields();
+        let field = self
+            .object(self.key(dict)?)?
+            .extras(&self.changes)
+            .observable_fields;
         self.array_push(fields, Value::int(i64::from(field)))
     }
 
@@ -345,7 +348,7 @@ mod tests {
         let entry = heap.sequence_get(metadata, 2).unwrap();
         let key = heap.key(metadata).unwrap();
         heap.begin_collection().unwrap();
-        while heap.object(key).unwrap().scan < 2 {
+        while heap.scan_offset(key) < 2 {
             assert_eq!(heap.phase(), GcPhase::Mark);
             heap.gc_step(crate::GcBudget {
                 units: 1,
@@ -353,9 +356,11 @@ mod tests {
             })
             .unwrap();
         }
-        assert_ne!(
-            heap.object(heap.key(entry).unwrap()).unwrap().mark,
-            heap.gc.cycle
+        assert!(
+            !heap
+                .object(heap.key(entry).unwrap())
+                .unwrap()
+                .marked(heap.gc.cycle)
         );
         remove(&mut heap, dict, 0);
         while heap.phase() != GcPhase::Idle {

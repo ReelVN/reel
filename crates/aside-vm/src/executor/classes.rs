@@ -11,12 +11,7 @@ pub(in crate::executor) fn script_closure_value(
 
 fn class_alive_in(heap: &Heap, value: Value) -> Result<(), FaultKind> {
     let read = heap.read_object(value).map_err(heap_fault)?;
-    let slot = match read.kind() {
-        ObjectKind::Class => ClassSlot::State as u32,
-        ObjectKind::Instance => InstanceSlot::State as u32,
-        _ => return Err(FaultKind::Type),
-    };
-    if read.field(slot).map_err(heap_fault)?.as_int() == Some(State::Failed as i64) {
+    if read.construction_state().map_err(heap_fault)? == State::Failed {
         Err(FaultKind::ConstructionFailed)
     } else {
         Ok(())
@@ -43,7 +38,7 @@ fn script_closure_from_in(
     }
 }
 
-use crate::class::{ClassSlot, InstanceSlot, MemberSlot, State};
+use crate::class::{ClassSlot, MemberSlot, State};
 
 mod reads;
 pub(super) use reads::FieldStorage;
@@ -95,9 +90,6 @@ impl Vm {
     fn class_slot(&self, class: Value, slot: ClassSlot) -> Result<Value, HeapError> {
         self.heap.get_field(class, slot as u32)
     }
-    fn instance_slot(&self, instance: Value, slot: InstanceSlot) -> Result<Value, HeapError> {
-        self.heap.get_field(instance, slot as u32)
-    }
     fn class_desc(&self, class: Value) -> Result<&ClassDesc, HeapError> {
         let function = self
             .class_slot(class, ClassSlot::Function)?
@@ -126,14 +118,17 @@ impl Vm {
         let Ok(value) = self.value(s.env, 3) else {
             return Ok(());
         };
-        let slot = match self.heap.read_object(value)?.kind() {
-            ObjectKind::Class => ClassSlot::State as u32,
-            ObjectKind::Instance => InstanceSlot::State as u32,
-            _ => return Err(VmError::Contract("class work root")),
-        };
-        if self.heap.get_field(value, slot)?.as_int() == Some(State::Constructing as i64) {
-            self.heap
-                .set_field(value, slot, Value::int(State::Failed as i64))?;
+        let read = self.heap.read_object(value)?;
+        if read.construction_state()? == State::Constructing {
+            if read.kind() == ObjectKind::Instance {
+                self.heap.set_instance_state(value, State::Failed)?;
+            } else {
+                self.heap.set_field(
+                    value,
+                    ClassSlot::State as u32,
+                    Value::int(State::Failed as i64),
+                )?;
+            }
         }
         self.clear(s.env, 3)?;
         Ok(())
@@ -182,17 +177,14 @@ impl Vm {
         let Some(instance) = self.script_receiver(closure)? else {
             return Ok(());
         };
-        if self.instance_slot(instance, InstanceSlot::State)?.as_int()
-            != Some(State::Constructing as i64)
-        {
+        if self.heap.read_object(instance)?.construction_state()? != State::Constructing {
             return Err(HeapError::AlreadyInitialized.into());
         }
         let owner = self.heap.get_field(closure, 2)?;
-        let mut calls = self.instance_slot(instance, InstanceSlot::Initializers)?;
+        let mut calls = self.heap.instance_initializers(instance)?;
         if calls.same_bits(Value::NULL) {
             calls = self.heap.alloc_array(&[])?;
-            self.heap
-                .set_field(instance, InstanceSlot::Initializers as u32, calls)?;
+            self.heap.set_initializers(instance, calls)?;
         }
         for index in 0..self.heap.info(calls)?.len {
             if self.heap.get_field(calls, index)?.same_bits(owner) {
@@ -275,8 +267,9 @@ impl Vm {
         }
     }
     pub(super) fn class_member_cost(&self, object: Value) -> Result<u64, VmError> {
-        let class = match self.heap.read_object(object)?.kind() {
-            ObjectKind::Instance => self.instance_slot(object, InstanceSlot::Class)?,
+        let read = self.heap.read_object(object)?;
+        let class = match read.kind() {
+            ObjectKind::Instance => read.instance_class()?,
             ObjectKind::Super => self.heap.get_field(object, 1)?,
             _ => object,
         };
@@ -294,7 +287,7 @@ impl Vm {
         let Some(receiver) = self.script_receiver(closure)? else {
             return Ok((0, 0));
         };
-        let calls = self.instance_slot(receiver, InstanceSlot::Initializers)?;
+        let calls = self.heap.instance_initializers(receiver)?;
         if calls.same_bits(Value::NULL) {
             return Ok((0, 0));
         }
@@ -498,7 +491,7 @@ impl Vm {
         let class = if self.heap.read_object(root)?.kind() == ObjectKind::Class {
             root
         } else {
-            self.instance_slot(root, InstanceSlot::Class)?
+            self.heap.read_object(root)?.instance_class()?
         };
         let mut work = 24;
         let class_growth = |slot| -> Result<u64, VmError> {
@@ -531,6 +524,14 @@ impl Vm {
                 ..
             } if index < self.program.package().types.len().div_ceil(32) as u32 => {
                 class_growth(ClassSlot::Types)?
+            }
+            ClassStep::Build {
+                phase: BuildPhase::Finish,
+                ..
+            } => {
+                let fields = u64::from(self.class_field_count(class)?);
+                work += fields;
+                fields * size_of::<crate::CellContract>() as u64
             }
             _ => 0,
         };
@@ -669,7 +670,7 @@ impl Vm {
             if let ClassStep::Construct { phase, .. } = step {
                 bytes += Values::allocation_bytes(3);
                 if matches!(phase, ConstructPhase::Init) {
-                    let calls = self.instance_slot(root, InstanceSlot::Initializers)?;
+                    let calls = self.heap.instance_initializers(root)?;
                     bytes += if calls.same_bits(Value::NULL) {
                         Values::default().growth(1)
                     } else {
@@ -965,7 +966,12 @@ impl Vm {
             BuildPhase::Finish => {
                 let layout = self.class_slot(class, ClassSlot::Fields)?;
                 let len = self.heap.info(layout)?.len;
-                let mut contracts = Vec::with_capacity(len as usize);
+                self.heap
+                    .ensure_bytes(u64::from(len) * size_of::<crate::CellContract>() as u64)?;
+                let mut contracts = Vec::new();
+                contracts
+                    .try_reserve_exact(len as usize)
+                    .map_err(|_| HeapError::AllocationFailure)?;
                 let mut has_initializers = false;
                 for i in 0..len {
                     let member = self.heap.get_field(layout, i)?;
@@ -1103,16 +1109,7 @@ impl Vm {
                         return Err(HeapError::UninitializedField.into());
                     }
                 }
-                self.heap.set_field(
-                    instance,
-                    InstanceSlot::State as u32,
-                    Value::int(State::Ready as i64),
-                )?;
-                self.heap.set_field(
-                    instance,
-                    InstanceSlot::Initializers as u32,
-                    Value::NULL,
-                )?;
+                self.heap.set_instance_state(instance, State::Ready)?;
                 self.put(s.regs, dest.0, instance)?;
                 self.clear(s.env, 2)?;
                 self.clear(s.env, 3)?;

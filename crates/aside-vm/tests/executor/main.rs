@@ -752,10 +752,16 @@ fn task_ticket(v: &mut Vm, task: TaskId) -> HostTicket {
 #[test]
 fn cell_read_rejects_noncell_containers() {
     let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    for kind in [ObjectKind::Closure, ObjectKind::Instance] {
-        let v = h.alloc_record(kind, &[Value::int(1)]).unwrap();
-        assert!(matches!(h.cell_read(v), Err(HeapError::WrongKind)));
+    for kind in [ObjectKind::Instance, ObjectKind::Dict] {
+        assert!(matches!(
+            h.alloc_record(kind, &[]),
+            Err(HeapError::WrongKind)
+        ));
     }
+    let closure = h
+        .alloc_record(ObjectKind::Closure, &[Value::int(1)])
+        .unwrap();
+    assert!(matches!(h.cell_read(closure), Err(HeapError::WrongKind)));
     let a = h.alloc_array(&[Value::int(1)]).unwrap();
     assert!(matches!(h.cell_read(a), Err(HeapError::WrongKind)));
 }

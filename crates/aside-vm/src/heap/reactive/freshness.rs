@@ -44,7 +44,7 @@ impl Heap {
             return Ok(None);
         }
         let object = self.object(self.key(property.host)?)?;
-        if property.field >= object.observable_fields() {
+        if property.field >= object.extras(&self.changes).observable_fields {
             return Ok(None);
         }
         let output = self.property_source(property)?.0.host;
@@ -88,7 +88,6 @@ impl Heap {
             inputs.extend_from_slice(&dependencies.ancestors);
             drop(std::mem::replace(&mut dependencies.ancestors, inputs));
             let old = std::mem::replace(&mut dependencies.ancestor_reserved, bytes);
-            object.charged += bytes - old;
             self.freed(old);
         }
         let Payload::Dependencies(dependencies) = &mut self.objects.get_mut(key).unwrap().payload
@@ -146,7 +145,7 @@ impl Heap {
             field: u32::MAX,
         };
         let output = self.read_object(host)?;
-        if !output.object.derived {
+        if !output.object.derived() {
             return self.work_push(property);
         }
         let dependencies = output.host_payload(DerivedSlot::Dependencies as u32)?;
@@ -186,7 +185,7 @@ impl Heap {
             self.evaluation,
         ];
         let root = self.read_object(output)?;
-        let cached = if evaluating.is_none() && root.object.derived {
+        let cached = if evaluating.is_none() && root.object.derived() {
             let dependencies = root.host_payload(DerivedSlot::Dependencies as u32)?;
             if dependencies.same_bits(Value::NULL) {
                 None
@@ -213,10 +212,10 @@ impl Heap {
             let host = self.property_work[cursor].0.host;
             cursor += 1;
             let current = self.read_object(host)?;
-            if !current.object.derived {
+            if !current.object.derived() {
                 continue;
             }
-            if current.object.derived_dirty
+            if current.object.derived_dirty()
                 || evaluating.is_some_and(|value| value.same_bits(host))
                 || (current.host_payload(DerivedSlot::Candidate as u32)?.tag()
                     != crate::ValueTag::Null

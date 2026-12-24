@@ -76,7 +76,7 @@ fn adoption_scans_each_shared_data_identity_and_publishes_without_walking_edges(
     assert_eq!(heap.model_adoption_versions_len(plan).unwrap(), 4);
     assert!(proofs_valid(&heap, plan));
     for value in [root, items, leaf, cell, host_fields, host] {
-        assert!(!heap.object(heap.key(value).unwrap()).unwrap().model);
+        assert!(!heap.object(heap.key(value).unwrap()).unwrap().model());
     }
     let before = heap.stats();
     let traversal = heap.property_traversal_work.get();
@@ -85,10 +85,10 @@ fn adoption_scans_each_shared_data_identity_and_publishes_without_walking_edges(
     assert_eq!(heap.stats().charged_bytes, before.charged_bytes);
     assert_eq!(heap.stats().chunk_allocations, before.chunk_allocations);
     for value in [root, items, leaf, cell] {
-        assert!(heap.object(heap.key(value).unwrap()).unwrap().model);
+        assert!(heap.object(heap.key(value).unwrap()).unwrap().model());
     }
     for value in [host_fields, host] {
-        assert!(!heap.object(heap.key(value).unwrap()).unwrap().model);
+        assert!(!heap.object(heap.key(value).unwrap()).unwrap().model());
     }
 }
 
@@ -130,7 +130,7 @@ fn abandoning_an_adoption_releases_its_roots_without_observing_user_data() {
         heap.gc_step(crate::GcBudget::default()).unwrap();
     }
     assert_eq!(heap.stats().live_objects, before);
-    assert!(!heap.object(heap.key(source).unwrap()).unwrap().model);
+    assert!(!heap.object(heap.key(source).unwrap()).unwrap().model());
     assert!(!heap.is_model_dict(leaf).unwrap());
 }
 
@@ -176,13 +176,13 @@ fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot
         !restored
             .object(restored.key(source2).unwrap())
             .unwrap()
-            .model
+            .model()
     );
     restored.publish_model_adoption(plan2).unwrap();
     assert!(
         restored
             .object(restored.key(source2).unwrap())
             .unwrap()
-            .model
+            .model()
     );
 }

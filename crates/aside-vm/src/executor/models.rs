@@ -214,9 +214,7 @@ impl ModelCopy {
             self.cursor += 1;
             return Ok(false);
         }
-        let len = if item.kind == ObjectKind::Instance {
-            info.len.saturating_sub(crate::class::INSTANCE_HEADER_LEN)
-        } else if item.kind == ObjectKind::Cell {
+        let len = if item.kind == ObjectKind::Cell {
             1
         } else {
             info.len

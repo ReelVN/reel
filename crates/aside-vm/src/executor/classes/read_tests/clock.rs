@@ -6,7 +6,8 @@ fn bulk_vm(encoded: bool) -> (Vm, TaskId) {
     let instance = object(&vm);
     let class = vm
         .heap
-        .get_field(instance, InstanceSlot::Class as u32)
+        .read_object(instance)
+        .and_then(|r| r.instance_class())
         .unwrap();
     let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
     for key in (10..24).step_by(2) {

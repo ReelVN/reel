@@ -30,7 +30,7 @@ impl ObjectRead<'_> {
     }
 
     fn model_slot(self, heap: &Heap, slot: ModelSlot) -> Result<Value, HeapError> {
-        let metadata = self.object.model_metadata();
+        let metadata = self.object.extras(&heap.changes).model_metadata;
         if metadata.same_bits(Value::NULL) {
             Ok(Value::NULL)
         } else {
@@ -42,13 +42,13 @@ impl ObjectRead<'_> {
 impl Heap {
     pub(crate) fn is_model_cell(&self, value: Value) -> Result<bool, HeapError> {
         let object = self.object(self.key(value)?)?;
-        Ok(object.kind == ObjectKind::Cell && object.model)
+        Ok(object.kind == ObjectKind::Cell && object.model())
     }
 
     /// Whether the heap object is a dictionary adopted by an observable model.
     pub fn is_model_dict(&self, value: Value) -> Result<bool, HeapError> {
         let object = self.object(self.key(value)?)?;
-        Ok(object.kind == ObjectKind::Dict && object.model)
+        Ok(object.kind == ObjectKind::Dict && object.model())
     }
 
     /// Resolve a stable property container without changing ordinary dictionary semantics.
@@ -58,15 +58,11 @@ impl Heap {
 
     fn model_metadata(&mut self, value: Value) -> Result<Value, HeapError> {
         let key = self.key(value)?;
-        let mut metadata = self.object(key)?.model_metadata();
+        let mut metadata = self.object(key)?.extras(&self.changes).model_metadata;
         if metadata.same_bits(Value::NULL) {
             metadata = self.alloc_array(&[Value::NULL; 3])?;
             self.barrier(metadata)?;
-            self.objects
-                .get_mut(key)
-                .unwrap()
-                .extras_mut()
-                .model_metadata = metadata;
+            self.metadata_mut(key)?.model_metadata = metadata;
         }
         Ok(metadata)
     }
@@ -80,7 +76,7 @@ impl Heap {
         if receiver.is_model() && receiver.kind() == ObjectKind::Dict {
             Ok(receiver.len())
         } else {
-            Ok(receiver.object.observable_fields())
+            Ok(receiver.object.extras(&self.changes).observable_fields)
         }
     }
 
@@ -131,8 +127,7 @@ impl Heap {
 
     pub(super) fn reset_model_properties(&mut self, value: Value) -> Result<(), HeapError> {
         let key = self.key(value)?;
-        let object = self.objects.get_mut(key).unwrap();
-        let extras = object.extras_mut();
+        let extras = self.metadata_mut(key)?;
         extras.property_generation = extras
             .property_generation
             .checked_add(1)
@@ -148,30 +143,20 @@ impl Heap {
     /// see the incomplete copy. Existing shared objects are adopted on assignment.
     pub(crate) fn observe_model_object(&mut self, value: Value) -> Result<(), HeapError> {
         let key = self.key(value)?;
-        let object = self.objects.get_mut(key).unwrap();
-        object.model = true;
-        if object.kind == ObjectKind::Dict {
-            let fields = object.payload.len() / 2;
-            let extras = object.extras_mut();
+        let object = self.object(key)?;
+        let counts = match &object.payload {
+            Payload::Dict(d) => Some((d.len(), d.len())),
+            Payload::Instance { fields, .. } => Some((fields.len() as u32, fields.len() as u32)),
+            Payload::Cell(cell) => Some((1, u32::from(cell.contract.mutable))),
+            _ => None,
+        };
+        if let Some((fields, writable)) = counts {
+            let extras = self.metadata_mut(key)?;
             extras.property_owner = Some(key);
             extras.observable_fields = fields;
-            extras.observable_writable = fields;
-        } else if object.kind == ObjectKind::Instance {
-            let fields = object
-                .payload
-                .len()
-                .saturating_sub(crate::class::INSTANCE_HEADER_LEN);
-            let extras = object.extras_mut();
-            extras.property_owner = Some(key);
-            extras.observable_fields = fields;
-            extras.observable_writable = fields;
-        } else if let Payload::Cell(cell) = &object.payload {
-            let mutable = u32::from(cell.contract.mutable);
-            let extras = object.extras_mut();
-            extras.property_owner = Some(key);
-            extras.observable_fields = 1;
-            extras.observable_writable = mutable;
+            extras.observable_writable = writable;
         }
+        self.objects.get_mut(key).unwrap().set_model(true);
         self.changes.invalidate();
         Ok(())
     }
@@ -190,7 +175,7 @@ impl Heap {
         value: Value,
         reserved: u64,
     ) -> Result<(), HeapError> {
-        if !self.object(self.key(owner)?)?.model {
+        if !self.object(self.key(owner)?)?.model() {
             return Ok(());
         }
         if value.tag() != crate::ValueTag::Object {
@@ -255,7 +240,7 @@ impl Heap {
             return Ok(false);
         }
         let object = self.object(self.key(value)?)?;
-        if object.model
+        if object.model()
             || !matches!(
                 object.kind,
                 ObjectKind::Dict
@@ -292,7 +277,11 @@ impl Heap {
 
     fn model_enqueue(&mut self, value: Value) -> Result<(), HeapError> {
         if !self.model_candidate(value)?
-            || self.object(self.key(value)?)?.model_visit() == self.model_walk
+            || self
+                .object(self.key(value)?)?
+                .extras(&self.changes)
+                .model_visit
+                == self.model_walk
         {
             return Ok(());
         }
@@ -308,7 +297,7 @@ impl Heap {
             self.reserved += bytes;
         }
         let key = self.key(value)?;
-        self.objects.get_mut(key).unwrap().extras_mut().model_visit = self.model_walk;
+        self.metadata_mut(key)?.model_visit = self.model_walk;
         self.model_work.push(value);
         Ok(())
     }
@@ -340,7 +329,7 @@ mod tests {
         heap.set_field(array, 139, child).unwrap();
         heap.array_push(owner, array).unwrap();
         for value in [array, nested, child] {
-            assert!(heap.object(heap.key(value).unwrap()).unwrap().model);
+            assert!(heap.object(heap.key(value).unwrap()).unwrap().model());
         }
         assert!(heap.sequence_get(array, 100).unwrap().same_bits(array));
     }

@@ -691,7 +691,7 @@ mod tests {
             .unwrap();
         let instance = vm
             .heap_mut()
-            .alloc_record(ObjectKind::Instance, &[class, Value::int(1), Value::NULL])
+            .alloc_instance(class, 0, crate::class::State::Ready)
             .unwrap();
         assert!(
             !accepts(&vm, 1, instance),

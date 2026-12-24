@@ -1,6 +1,6 @@
 //! Exercise call planning, admission, and cancellation.
 use super::*;
-use crate::class::{InstanceSlot, State};
+use crate::class::{State};
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
 fn loaded(case: u8, encoded: bool) -> (Vm, TaskId, Value) {
@@ -67,18 +67,18 @@ fn loaded(case: u8, encoded: bool) -> (Vm, TaskId, Value) {
         .alloc_record(ObjectKind::Closure, &[Value::int(function)])
         .unwrap();
     let receiver = if matches!(case, 1 | 5) {
+        let mut layout = [Value::NULL; 9];
+        layout[crate::class::ClassSlot::Fields as usize] = vm.heap.alloc_array(&[]).unwrap();
+        let class = vm.heap.alloc_record(ObjectKind::Class, &layout).unwrap();
         vm.heap
-            .alloc_record(
-                ObjectKind::Instance,
-                &[
-                    Value::NULL,
-                    Value::int(if case == 5 {
-                        State::Failed
-                    } else {
-                        State::Ready
-                    } as i64),
-                    Value::NULL,
-                ],
+            .alloc_instance(
+                class,
+                0,
+                if case == 5 {
+                    State::Failed
+                } else {
+                    State::Ready
+                },
             )
             .unwrap()
     } else {
@@ -297,13 +297,7 @@ fn budget_and_snapshot_retry_recheck_receiver_state_before_execution() {
         } else {
             (vm, task, receiver)
         };
-        vm.heap
-            .set_field(
-                receiver,
-                InstanceSlot::State as u32,
-                Value::int(State::Failed as i64),
-            )
-            .unwrap();
+        vm.heap.set_instance_state(receiver, State::Failed).unwrap();
         loop {
             match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
                 RunOutcome::BudgetYield(_) => {}

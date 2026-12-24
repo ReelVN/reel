@@ -208,7 +208,8 @@ impl<'a> PropertyRead<'a> {
         } else if let Some(validate) = self
             .heap
             .object(self.heap.key(property.host)?)?
-            .host_validator()
+            .extras(&self.heap.changes)
+            .host_validator
         {
             validate.validate(self, property.host, property.field, value)
         } else {
@@ -323,7 +324,12 @@ impl<'a> PropertyRead<'a> {
     /// Read a host field dictionary through the same complete proposal.
     pub fn dict_entry(&self, dict: Value, index: u32) -> Result<(Value, Value), HeapError> {
         let (key, value) = self.heap.dict_entry(dict, index)?;
-        let Some(owner) = self.heap.object(self.heap.key(dict)?)?.property_owner() else {
+        let Some(owner) = self
+            .heap
+            .object(self.heap.key(dict)?)?
+            .extras(&self.heap.changes)
+            .property_owner
+        else {
             return Ok((key, value));
         };
         let host = Value::object(owner.data().as_ffi());
@@ -533,7 +539,7 @@ impl Heap {
             let (target, input) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
             let view = PropertyRead::limited(self, writes, work, limit);
             let (source, writable) = view.source(target)?;
-            if self.object(self.key(source.host)?)?.derived {
+            if self.object(self.key(source.host)?)?.derived() {
                 return Ok(false);
             }
             let rebound = self.is_property_ref(input);
@@ -545,7 +551,7 @@ impl Heap {
                 if !old.same_bits(Value::NULL)
                     && self
                         .object(self.key(self.property_ref(old)?.0.host)?)?
-                        .derived
+                        .derived()
                 {
                     return Ok(false);
                 }
@@ -553,14 +559,14 @@ impl Heap {
                 return Err(HeapError::ReadOnly);
             }
             let value = view.read(target)?;
-            if self.object(self.key(source.host)?)?.model && self.model_candidate(value)? {
+            if self.object(self.key(source.host)?)?.model() && self.model_candidate(value)? {
                 return Ok(false);
             }
             self.stage_batch_input(target, source, value, rebound)?;
         }
         self.propagate_batch(Some((work, limit)))?;
         for &prepared in &self.property_batch {
-            if self.object(self.key(prepared.property.host)?)?.model
+            if self.object(self.key(prepared.property.host)?)?.model()
                 && self.model_candidate(prepared.value)?
             {
                 return Ok(false);
@@ -644,7 +650,8 @@ impl Heap {
         for prepared in &self.property_batch {
             let reactive = self
                 .object(self.key(prepared.property.host)?)?
-                .reactive_subscribers();
+                .extras(&self.changes)
+                .reactive_subscribers;
             publication += 32
                 + self.property_storage_work(prepared.property, script)?
                 + if reactive.same_bits(Value::NULL) {

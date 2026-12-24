@@ -10,21 +10,9 @@ pub const CHUNK_METADATA_BYTES: u64 = 0;
 pub const VALUE_CHUNK_BYTES: u64 = VALUE_CHUNK_LEN as u64 * size_of::<Value>() as u64;
 pub const BYTE_CHUNK_BYTES: u64 = BYTE_CHUNK_LEN as u64;
 
+#[derive(Default)]
 pub(crate) struct Values {
     data: Vec<Value>,
-    pub len: u32,
-    // Verified and restored type IDs leave u32::MAX available.
-    array_item: crate::bytecode::TypeId,
-}
-
-impl Default for Values {
-    fn default() -> Self {
-        Self {
-            data: Vec::new(),
-            len: 0,
-            array_item: crate::bytecode::TypeId(u32::MAX),
-        }
-    }
 }
 
 impl Values {
@@ -32,19 +20,19 @@ impl Values {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             data: Vec::with_capacity(capacity),
-            len: 0,
-            array_item: crate::bytecode::TypeId(u32::MAX),
         }
     }
 
     #[inline]
-    pub fn array_item(&self) -> Option<crate::bytecode::TypeId> {
-        (self.array_item.0 != u32::MAX).then_some(self.array_item)
+    pub fn len(&self) -> u32 {
+        self.data.len() as u32
+    }
+    pub fn into_fields(self) -> Box<[Value]> {
+        self.data.into_boxed_slice()
     }
 
-    #[inline]
-    pub fn set_array_item(&mut self, item: crate::bytecode::TypeId) {
-        self.array_item = item;
+    pub fn capacity_bytes(&self) -> u64 {
+        Self::allocation_bytes(self.data.capacity() as u64)
     }
 
     #[inline]
@@ -53,7 +41,7 @@ impl Values {
     }
 
     pub fn growth(&self, additional: u32) -> u64 {
-        let end = self.len as u64 + u64::from(additional);
+        let end = self.len() as u64 + u64::from(additional);
         let cap = self.data.capacity() as u64;
         if end <= cap {
             return 0;
@@ -103,13 +91,11 @@ impl Values {
     #[inline]
     pub fn extend_from_slice(&mut self, input: &[Value]) {
         self.data.extend_from_slice(input);
-        self.len = self.data.len() as u32;
     }
 
     #[inline]
     pub fn extend_repeated(&mut self, value: Value, count: usize) {
         self.data.resize(self.data.len() + count, value);
-        self.len = self.data.len() as u32;
     }
 
     #[inline]
@@ -120,18 +106,15 @@ impl Values {
     #[inline]
     pub fn push(&mut self, value: Value) {
         self.data.push(value);
-        self.len = self.data.len() as u32;
     }
 
     pub fn clear(&mut self) {
         self.data.clear();
-        self.len = 0;
     }
 
     #[inline]
     pub fn pop(&mut self) -> Option<(Value, u64)> {
         let value = self.data.pop()?;
-        self.len = self.data.len() as u32;
         let released = if self.data.is_empty() {
             Self::allocation_bytes(std::mem::take(&mut self.data).capacity() as u64)
         } else {
@@ -141,102 +124,100 @@ impl Values {
     }
 }
 
-const SSO_CAP: usize = 23;
+// The short alternative fits in the spare space of an owned Vec.
+const SSO_CAP: usize = 15;
 
-enum ByteStorage {
-    Inline([u8; SSO_CAP]),
+pub(crate) enum Bytes {
+    Inline([u8; SSO_CAP], u8),
     Owned(Vec<u8>),
     Shared(Rc<crate::fault::CodeLease>, crate::bytecode::ConstId),
 }
 
-pub(crate) struct Bytes {
-    storage: ByteStorage,
-    pub len: u32,
-    // A restored byte buffer cannot index keys from the new heap.
-    pub local_index: bool,
-}
-
 impl Default for Bytes {
     fn default() -> Self {
-        Self {
-            storage: ByteStorage::Inline([0; SSO_CAP]),
-            len: 0,
-            local_index: false,
-        }
+        Self::Inline([0; SSO_CAP], 0)
     }
 }
 
 impl Bytes {
+    #[inline]
+    pub fn len(&self) -> u32 {
+        self.as_slice().len() as u32
+    }
+
+    pub fn capacity_bytes(&self) -> u64 {
+        match self {
+            Self::Owned(data) => data.capacity() as u64,
+            _ => 0,
+        }
+    }
+
     pub fn growth(&self, additional: usize) -> u64 {
-        let end = self.len as u64 + additional as u64;
-        match &self.storage {
-            ByteStorage::Owned(data) if end > data.capacity() as u64 => {
+        let end = u64::from(self.len()) + additional as u64;
+        match self {
+            Self::Owned(data) if end > data.capacity() as u64 => {
                 let cap = data.capacity() as u64;
                 end.max(cap * 2) - cap
             }
-            ByteStorage::Inline(_) if end > SSO_CAP as u64 => end,
+            Self::Inline(..) if end > SSO_CAP as u64 => end,
             _ => 0,
         }
     }
 
     pub fn grow(&mut self, bytes: u64) -> Result<(), HeapError> {
         let mut owned = Vec::new();
-        let data = match &mut self.storage {
-            ByteStorage::Owned(data) => data,
-            ByteStorage::Inline(_) => &mut owned,
-            ByteStorage::Shared(_, _) => unreachable!("immutable code bytes"),
+        let data = match self {
+            Self::Owned(data) => data,
+            Self::Inline(..) => &mut owned,
+            Self::Shared(..) => unreachable!("immutable code bytes"),
         };
         data.try_reserve_exact(data.capacity() - data.len() + bytes as usize)
             .map_err(|_| HeapError::AllocationFailure)?;
-        if let ByteStorage::Inline(buf) = &self.storage {
-            owned.extend_from_slice(&buf[..self.len as usize]);
-            self.storage = ByteStorage::Owned(owned);
+        if let Self::Inline(buf, len) = self {
+            owned.extend_from_slice(&buf[..*len as usize]);
+            *self = Self::Owned(owned);
         }
         Ok(())
     }
 
     #[inline]
     pub fn constant(code: Rc<crate::fault::CodeLease>, id: crate::bytecode::ConstId) -> Self {
-        let len = code.constant_bytes(id).expect("bound byte constant").len() as u32;
-        Self {
-            storage: ByteStorage::Shared(code, id),
-            len,
-            local_index: false,
-        }
+        Self::Shared(code, id)
     }
 
     #[inline]
     pub fn owned_chunks(&self) -> u64 {
-        matches!(self.storage, ByteStorage::Owned(_)) as u64
+        matches!(self, Self::Owned(_)) as u64
     }
 
     #[inline]
     pub fn constant_id(&self) -> Option<crate::bytecode::ConstId> {
-        match &self.storage {
-            ByteStorage::Shared(_, id) => Some(*id),
+        match self {
+            Self::Shared(_, id) => Some(*id),
             _ => None,
         }
     }
 
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        match &self.storage {
-            ByteStorage::Inline(buf) => &buf[..self.len as usize],
-            ByteStorage::Owned(v) => v.as_slice(),
-            ByteStorage::Shared(code, id) => code.constant_bytes(*id).expect("bound byte constant"),
+        match self {
+            Self::Inline(buf, len) => &buf[..*len as usize],
+            Self::Owned(v) => v.as_slice(),
+            Self::Shared(code, id) => code.constant_bytes(*id).expect("bound byte constant"),
         }
     }
 
     #[inline]
     pub fn append(&mut self, input: &[u8]) {
-        let start = self.len as usize;
-        let end = start + input.len();
-        match &mut self.storage {
-            ByteStorage::Inline(buf) => buf[start..end].copy_from_slice(input),
-            ByteStorage::Owned(data) => data.extend_from_slice(input),
-            ByteStorage::Shared(_, _) => unreachable!("immutable code bytes"),
+        match self {
+            Self::Inline(buf, len) => {
+                let start = *len as usize;
+                buf[start..start + input.len()].copy_from_slice(input);
+                *len += input.len() as u8;
+            }
+            Self::Owned(data) => data.extend_from_slice(input),
+            Self::Shared(..) => unreachable!("immutable code bytes"),
         }
-        self.len = end as u32;
     }
 
     #[inline]
@@ -262,10 +243,10 @@ impl Bytes {
     #[inline]
     pub(crate) fn overwrite(&mut self, offset: u32, input: &[u8]) {
         let start = offset as usize;
-        match &mut self.storage {
-            ByteStorage::Inline(buf) => buf[start..start + input.len()].copy_from_slice(input),
-            ByteStorage::Owned(v) => v[start..start + input.len()].copy_from_slice(input),
-            ByteStorage::Shared(_, _) => unreachable!("mutable buffer"),
+        match self {
+            Self::Inline(buf, _) => buf[start..start + input.len()].copy_from_slice(input),
+            Self::Owned(v) => v[start..start + input.len()].copy_from_slice(input),
+            Self::Shared(..) => unreachable!("mutable buffer"),
         }
     }
 }
@@ -274,7 +255,12 @@ pub(crate) enum Payload {
     BigInt(i64),
     Cell(Box<crate::cell::CellState>),
     Fault(Box<crate::fault::FaultPayload>),
-    Values(Values),
+    Values(Values, crate::bytecode::TypeId),
+    Instance {
+        shape: crate::class::ShapeId,
+        state: crate::class::State,
+        fields: Box<[Value]>,
+    },
     Dict(Box<Dict>),
     Dependencies(Box<crate::dependencies::Dependencies>),
     Bytes(Bytes),
@@ -282,13 +268,47 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
+    pub fn capacity_bytes(&self) -> u64 {
+        match self {
+            Self::Values(v, _) => v.capacity_bytes(),
+            Self::Instance { fields, .. } => std::mem::size_of_val(&**fields) as u64,
+            Self::Bytes(b) => b.capacity_bytes(),
+            Self::Cell(_) => crate::cell::CELL_BYTES,
+            Self::Fault(_) => crate::fault::FAULT_NODE_BYTES,
+            Self::Dict(d) => {
+                size_of::<Dict>() as u64 + d.entry_bytes() + d.index.allocation_size() as u64
+            }
+            Self::Dependencies(d) => {
+                size_of::<crate::dependencies::Dependencies>() as u64
+                    + d.values.capacity_bytes()
+                    + d.index_reserved
+                    + d.ancestor_reserved
+            }
+            Self::BigInt(_) | Self::Empty => 0,
+        }
+    }
+
+    #[inline]
+    pub fn values(data: Values) -> Self {
+        Self::Values(data, crate::bytecode::TypeId(u32::MAX))
+    }
+
+    #[inline]
+    pub fn array_item(&self) -> Option<crate::bytecode::TypeId> {
+        match self {
+            Self::Values(_, ty) if ty.0 != u32::MAX => Some(*ty),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub fn has_edges(&self) -> bool {
         match self {
             Self::Cell(cell) => cell.value.is_some_and(|value| value.reference().is_some()),
-            Self::Values(values) => values.len != 0,
-            Self::Dict(dict) => dict.values.len != 0,
-            Self::Dependencies(dependencies) => dependencies.values.len != 0,
+            Self::Values(values, _) => values.len() != 0,
+            Self::Instance { .. } => true,
+            Self::Dict(dict) => !dict.entries.is_empty(),
+            Self::Dependencies(dependencies) => dependencies.values.len() != 0,
             Self::Fault(_) => true,
             Self::BigInt(_) | Self::Bytes(_) | Self::Empty => false,
         }
@@ -297,20 +317,23 @@ impl Payload {
     #[inline]
     pub fn edge_segment(&self, cursor: u32) -> Option<&[Value]> {
         let values = match self {
-            Self::Values(values) => values,
-            Self::Dict(dict) => &dict.values,
+            Self::Values(values, _) => values,
+            Self::Instance { fields, .. } if cursor < fields.len() as u32 => {
+                return Some(&fields[cursor as usize..]);
+            }
             Self::Dependencies(dependencies) => &dependencies.values,
             _ => return None,
         };
-        (cursor < values.len).then(|| values.segment(cursor))
+        (cursor < values.len()).then(|| values.segment(cursor))
     }
 
     #[inline]
     pub fn edge(&self, cursor: u32) -> Option<Value> {
         match self {
             Self::Cell(v) if cursor == 0 => v.value,
-            Self::Values(v) => v.get(cursor),
-            Self::Dict(d) => d.values.get(cursor),
+            Self::Values(v, _) => v.get(cursor),
+            Self::Instance { fields, .. } => fields.get(cursor as usize).copied(),
+            Self::Dict(d) => d.edge(cursor),
             Self::Dependencies(d) => d.values.get(cursor),
             Self::Fault(p) => p.edges.get(cursor as usize).copied(),
             _ => None,
@@ -321,11 +344,12 @@ impl Payload {
     pub fn len(&self) -> u32 {
         match self {
             Self::Cell(v) => u32::from(v.value.is_some()),
-            Self::Values(v) => v.len,
-            Self::Dict(d) => d.values.len,
-            Self::Dependencies(d) => d.values.len,
+            Self::Values(v, _) => v.len(),
+            Self::Instance { fields, .. } => fields.len() as u32,
+            Self::Dict(d) => d.len() * 2,
+            Self::Dependencies(d) => d.values.len(),
             Self::Fault(_) => 3,
-            Self::Bytes(b) => b.len,
+            Self::Bytes(b) => b.len(),
             Self::BigInt(_) | Self::Empty => 0,
         }
     }
@@ -338,7 +362,7 @@ mod tests {
     #[test]
     fn payload_remains_compact_and_contiguous() {
         assert!(
-            size_of::<Payload>() <= 40,
+            size_of::<Payload>() <= 32,
             "Payload={}",
             size_of::<Payload>()
         );
@@ -346,13 +370,13 @@ mod tests {
         for index in 0..130 {
             values.push(Value::int(index));
         }
-        assert_eq!(values.len, 130);
+        assert_eq!(values.len(), 130);
         assert_eq!(values.as_slice().len(), 130);
         assert_eq!(values.segment(0).len(), VALUE_CHUNK_LEN);
         for index in (0..130).rev() {
             assert_eq!(values.pop().unwrap().0.as_int(), Some(index));
         }
-        assert_eq!(values.len, 0);
+        assert_eq!(values.len(), 0);
 
         let mut bytes = Bytes::default();
         bytes.append(b"hello ");

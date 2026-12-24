@@ -18,15 +18,17 @@ pub(crate) enum ClassSlot {
     Types,
     State,
 }
+// The traced Class is the canonical layout, including all inherited fields.
 #[derive(Clone, Copy)]
-#[repr(u32)]
-pub(crate) enum InstanceSlot {
-    Class = 0,
-    State = 1,
-    Initializers = 2,
+pub(crate) struct ShapeId(pub(crate) crate::slots::ObjRef);
+
+impl ShapeId {
+    #[inline]
+    pub(crate) fn class(self) -> Value {
+        use slotmap::Key;
+        Value::object(self.0.data().as_ffi())
+    }
 }
-/// Flat Instance values layout: `[class, state, initializers, field_0, ..., field_{n-1}]`.
-pub(crate) const INSTANCE_HEADER_LEN: u32 = 3;
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -44,8 +46,8 @@ pub struct InstanceField<'a> {
     pub symbol: SymbolId,
     pub value: Value,
 }
-#[derive(Clone, Copy, PartialEq)]
-#[repr(i64)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
 pub(crate) enum State {
     Constructing,
     Ready,
@@ -53,25 +55,65 @@ pub(crate) enum State {
 }
 
 impl Heap {
-    /// Allocate a flat Instance directly with `[class, state, NULL, UNINIT * field_count]`.
     pub(crate) fn alloc_instance(
         &mut self,
         class: Value,
         field_count: u32,
         state: State,
     ) -> Result<Value, HeapError> {
-        self.validate_value(class)?;
-        self.ensure_object_slot()?;
-        let total = u64::from(INSTANCE_HEADER_LEN) + u64::from(field_count);
-        let bytes = crate::payload::Values::allocation_bytes(total);
-        self.ensure_bytes(bytes)?;
-        if self.gc.phase == crate::GcPhase::Mark {
-            self.shade(class);
+        let shape = ShapeId(self.key(class)?);
+        if self.object(shape.0)?.kind != ObjectKind::Class {
+            return Err(HeapError::WrongKind);
         }
-        let mut values = crate::payload::Values::with_capacity(total as usize);
-        values.extend_from_slice(&[class, Value::int(state as i64), Value::NULL]);
-        values.extend_repeated(Value::UNINIT, field_count as usize);
-        Ok(self.allocate(ObjectKind::Instance, Payload::Values(values), None, bytes))
+        self.ensure_object_slot()?;
+        let bytes = crate::payload::Values::allocation_bytes(u64::from(field_count));
+        self.ensure_bytes(bytes)?;
+        let mut fields = Vec::new();
+        fields
+            .try_reserve_exact(field_count as usize)
+            .map_err(|_| HeapError::AllocationFailure)?;
+        fields.resize(field_count as usize, Value::UNINIT);
+        let payload = Payload::Instance {
+            shape,
+            state,
+            fields: fields.into_boxed_slice(),
+        };
+        Ok(self.allocate(ObjectKind::Instance, payload, None, bytes))
+    }
+
+    pub(crate) fn instance_initializers(&self, instance: Value) -> Result<Value, HeapError> {
+        Ok(self
+            .object(self.key(instance)?)?
+            .extras(&self.changes)
+            .initializers)
+    }
+
+    pub(crate) fn set_initializers(
+        &mut self,
+        instance: Value,
+        calls: Value,
+    ) -> Result<(), HeapError> {
+        self.root_insertion_barrier(calls)?;
+        let key = self.key(instance)?;
+        self.metadata_mut(key)?.initializers = calls;
+        Ok(())
+    }
+
+    pub(crate) fn set_instance_state(
+        &mut self,
+        instance: Value,
+        next: State,
+    ) -> Result<(), HeapError> {
+        let key = self.key(instance)?;
+        let object = self.begin_write(key, false)?;
+        let Payload::Instance { state, .. } = &mut object.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        *state = next;
+        if !self.instance_initializers(instance)?.same_bits(Value::NULL) {
+            self.metadata_mut(key)?.initializers = Value::NULL;
+        }
+        Ok(())
     }
 
     /// Count data fields, including inherited fields, of a completed instance.
@@ -112,7 +154,7 @@ impl Heap {
         if read.kind() != ObjectKind::Instance {
             return Err(HeapError::WrongKind);
         }
-        let stored = read.field(INSTANCE_HEADER_LEN + index)?;
+        let stored = read.field(index)?;
         if stored.is_uninit() {
             return Err(HeapError::UninitializedField);
         }
@@ -129,13 +171,13 @@ impl Heap {
         if read.kind() != ObjectKind::Instance {
             return Err(HeapError::WrongKind);
         }
-        Ok(!read.field(INSTANCE_HEADER_LEN + index)?.is_uninit())
+        Ok(!read.field(index)?.is_uninit())
     }
 
     /// Whether the heap object is an Instance adopted by an observable model.
     pub fn is_model_instance(&self, value: Value) -> Result<bool, HeapError> {
         let object = self.object(self.key(value)?)?;
-        Ok(object.kind == ObjectKind::Instance && object.model)
+        Ok(object.kind == ObjectKind::Instance && object.model())
     }
 
     /// Store precomputed field contracts on a finished Class object.
@@ -146,8 +188,17 @@ impl Heap {
         has_initializers: bool,
     ) -> Result<(), HeapError> {
         let key = self.key(class)?;
-        let obj = self.objects.get_mut(key).unwrap();
-        let extras = obj.extras_mut();
+        let old = self
+            .metadata_mut(key)?
+            .class_fields
+            .as_deref()
+            .map_or(0, std::mem::size_of_val);
+        self.charge_delta(old as u64, std::mem::size_of_val(&*contracts) as u64)?;
+        let extras = self
+            .objects
+            .get_mut(key)
+            .unwrap()
+            .extras_mut(&mut self.changes);
         extras.class_fields = Some(contracts);
         extras.class_has_initializers = has_initializers;
         Ok(())
@@ -155,9 +206,8 @@ impl Heap {
 
     pub(crate) fn class_has_initializers(&self, class: Value) -> Result<bool, HeapError> {
         let obj = self.object(self.key(class)?)?;
-        if let Some(extras) = obj.extras.as_deref()
-            && extras.class_fields.is_some()
-        {
+        let extras = obj.extras(&self.changes);
+        if extras.class_fields.is_some() {
             return Ok(extras.class_has_initializers);
         }
         Ok(true)
@@ -172,10 +222,11 @@ impl Heap {
         index: u32,
     ) -> Result<CellContract, HeapError> {
         let obj = self.object(self.key(class)?)?;
-        if let Some(extras) = obj.extras.as_deref()
-            && let Some(fields) = extras.class_fields.as_deref()
-        {
-            return fields.get(index as usize).copied().ok_or(HeapError::OutOfBounds);
+        if let Some(fields) = obj.extras(&self.changes).class_fields.as_deref() {
+            return fields
+                .get(index as usize)
+                .copied()
+                .ok_or(HeapError::OutOfBounds);
         }
         let layout = self.get_field(class, ClassSlot::Fields as u32)?;
         if layout.same_bits(Value::NULL) {
@@ -230,7 +281,7 @@ impl Heap {
         instance: Value,
         index: u32,
     ) -> Result<CellContract, HeapError> {
-        let class = self.get_field(instance, InstanceSlot::Class as u32)?;
+        let class = self.read_object(instance)?.instance_class()?;
         self.class_field_contract(class, index)
     }
 
@@ -240,17 +291,8 @@ impl Heap {
         instance: Value,
         index: u32,
     ) -> Result<Option<Value>, HeapError> {
-        let key = self.key(instance)?;
-        let obj = self.object(key)?;
-        if obj.kind != ObjectKind::Instance {
-            return Err(HeapError::WrongKind);
-        }
-        let Payload::Values(values) = &obj.payload else {
-            return Err(HeapError::WrongKind);
-        };
-        let stored = values
-            .get(INSTANCE_HEADER_LEN + index)
-            .ok_or(HeapError::OutOfBounds)?;
+        let read = self.read_object(instance)?;
+        let stored = read.field(index)?;
         if stored.is_uninit() {
             return Ok(None);
         }
@@ -271,7 +313,7 @@ impl Heap {
         if read.kind() != ObjectKind::Instance {
             return Err(HeapError::WrongKind);
         }
-        if !read.field(INSTANCE_HEADER_LEN + index)?.is_uninit() {
+        if !read.field(index)?.is_uninit() {
             return Err(HeapError::AlreadyInitialized);
         }
         let contract = self.instance_field_contract(instance, index)?;
@@ -292,7 +334,7 @@ impl Heap {
         if read.kind() != ObjectKind::Instance {
             return Err(HeapError::WrongKind);
         }
-        if read.field(INSTANCE_HEADER_LEN + index)?.is_uninit() {
+        if read.field(index)?.is_uninit() {
             return Err(HeapError::UninitializedField);
         }
         let contract = self.instance_field_contract(instance, index)?;
@@ -324,15 +366,14 @@ impl Heap {
     ) -> Result<(), HeapError> {
         let key = self.key(instance)?;
         let object = self.object(key)?;
-        let slot = INSTANCE_HEADER_LEN + index;
-        if slot >= object.payload.len() {
+        if index >= object.payload.len() {
             return Err(HeapError::OutOfBounds);
         }
-        let is_model = object.model;
+        let is_model = object.model();
         if is_model {
             self.adopt_model_value(instance, value)?;
         }
-        self.store_field_slot(key, slot, value)?;
+        self.store_field_slot(key, index, value)?;
         if is_model {
             self.invalidate_reactive(instance, Some(index))?;
         }
@@ -340,25 +381,12 @@ impl Heap {
     }
 
     pub(crate) fn instance_data(&self, instance: Value) -> Result<(Value, u32), HeapError> {
-        let instance_read = self.read_object(instance)?;
-        if instance_read.kind() != ObjectKind::Instance {
-            return Err(HeapError::WrongKind);
+        let read = self.read_object(instance)?;
+        match read.construction_state()? {
+            State::Ready => Ok((read.instance_class()?, read.len())),
+            State::Failed => Err(HeapError::ConstructionFailed),
+            State::Constructing => Err(HeapError::UninitializedCell),
         }
-        match instance_read.field(InstanceSlot::State as u32)?.as_int() {
-            Some(state) if state == State::Ready as i64 => {}
-            Some(state) if state == State::Failed as i64 => {
-                return Err(HeapError::ConstructionFailed);
-            }
-            _ => return Err(HeapError::UninitializedCell),
-        }
-        let len = instance_read.len();
-        if len < INSTANCE_HEADER_LEN {
-            return Err(HeapError::WrongKind);
-        }
-        Ok((
-            instance_read.field(InstanceSlot::Class as u32)?,
-            len - INSTANCE_HEADER_LEN,
-        ))
     }
 }
 
@@ -378,7 +406,7 @@ pub(crate) fn accepts_nominal(heap: &Heap, value: Value, ty: TypeId) -> Result<b
     {
         return Ok(false);
     }
-    let class = heap.get_field(value, InstanceSlot::Class as u32)?;
+    let class = heap.read_object(value)?.instance_class()?;
     let types = heap.get_field(class, ClassSlot::Types as u32)?;
     let bits = heap.get_field(types, ty.0 / 32)?.as_int().unwrap();
     Ok(bits & (1i64 << (ty.0 % 32)) != 0)

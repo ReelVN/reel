@@ -1,4 +1,3 @@
-use crate::payload::Payload;
 use crate::{Heap, HeapError, Value};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
@@ -74,14 +73,30 @@ pub(crate) struct Collector {
     weak_remaining: usize,
     cutoff_len: usize,
     sweep_remaining: usize,
+    // Only the front of the gray queue can be partially scanned.
+    pub scan: u32,
+    extra: u8,
 }
 impl Collector {
+    pub(crate) fn reset_scan(&mut self) {
+        self.scan = 0;
+        self.extra = 0;
+    }
+
     pub fn cutoff(&self) -> bool {
         matches!(self.phase, GcPhase::Weak | GcPhase::Sweep)
     }
 }
 
 impl Heap {
+    pub(crate) fn scan_offset(&self, key: crate::slots::ObjRef) -> u32 {
+        if self.gray.front() == Some(&key) {
+            self.gc.scan
+        } else {
+            0
+        }
+    }
+
     /// Revision of object liveness from garbage collection. Advances where
     /// unmarked handles first become invalid, before their storage is swept.
     /// Pair with the heap identity and epoch when caching handle checks.
@@ -156,7 +171,9 @@ impl Heap {
     pub fn gc_budget(&self) -> GcBudget {
         let mut budget = GcBudget::default();
         if let Some(&key) = self.release.front() {
-            budget.bytes = budget.bytes.max(self.objects.get(key).unwrap().charged);
+            budget.bytes = budget
+                .bytes
+                .max(self.objects.get(key).unwrap().owned_bytes(&self.changes));
         }
         budget
     }
@@ -229,19 +246,24 @@ impl Heap {
                             .objects
                             .get_mut(key)
                             .expect("gray entry owns a live slot");
-                        let model_meta = obj.model_metadata();
-                        let reactive_subs = obj.reactive_subscribers();
-                        if !obj.metadata_scanned && !model_meta.same_bits(crate::Value::NULL) {
-                            obj.metadata_scanned = true;
-                            self.shade(model_meta);
+                        let extras = obj.extras(&self.changes);
+                        let shape = match &obj.payload {
+                            crate::payload::Payload::Instance { shape, .. } => shape.class(),
+                            _ => crate::Value::NULL,
+                        };
+                        let extra_edges = [
+                            extras.model_metadata,
+                            extras.reactive_subscribers,
+                            shape,
+                            extras.initializers,
+                        ];
+                        let next = (self.gc.extra as usize..extra_edges.len())
+                            .find(|&i| !extra_edges[i].same_bits(crate::Value::NULL));
+                        if let Some(index) = next {
+                            self.gc.extra = index as u8 + 1;
+                            self.shade(extra_edges[index]);
                             p.edges += 1;
-                        } else if !obj.reactive_scanned
-                            && !reactive_subs.same_bits(crate::Value::NULL)
-                        {
-                            obj.reactive_scanned = true;
-                            self.shade(reactive_subs);
-                            p.edges += 1;
-                        } else if let Some(values) = obj.payload.edge_segment(obj.scan) {
+                        } else if let Some(values) = obj.payload.edge_segment(self.gc.scan) {
                             let remaining = (budget.edges - p.edges).min(budget.units - p.units);
                             let values = &values[..values.len().min(remaining as usize)];
                             // Copy a bounded group of references before releasing the
@@ -259,21 +281,20 @@ impl Heap {
                                     }
                                 }
                             }
-                            obj.metadata_scanned = true;
-                            obj.scan += scanned;
+                            self.gc.scan += scanned;
                             for &child in &children[..count] {
                                 self.shade(child);
                             }
                             p.edges += scanned;
                             p.units += scanned;
                             continue;
-                        } else if let Some(value) = obj.payload.edge(obj.scan) {
-                            obj.metadata_scanned = true;
-                            obj.scan += 1;
+                        } else if let Some(value) = obj.payload.edge(self.gc.scan) {
+                            self.gc.scan += 1;
                             self.shade(value);
                             p.edges += 1;
                         } else {
-                            obj.queued = false;
+                            obj.set_queued(false);
+                            self.gc.reset_scan();
                             self.gray.pop_front();
                         }
                         p.units += 1;
@@ -312,13 +333,14 @@ impl Heap {
                         .objects
                         .get(key)
                         .expect("allocation record corresponds to slot");
-                    let live = obj.mark == self.gc.cycle;
-                    let target = obj.weak();
+                    let live = obj.marked(self.gc.cycle);
+                    let target = obj.extras(&self.changes).weak;
                     if target.is_some_and(|h| !self.weak_confirmed(h)) {
-                        if let Some(extras) = self.objects.get_mut(key).unwrap().extras.as_deref_mut()
-                        {
-                            extras.weak = None;
-                        }
+                        self.objects
+                            .get_mut(key)
+                            .unwrap()
+                            .extras_mut(&mut self.changes)
+                            .weak = None;
                         self.changes.invalidate();
                     } else if live && target.is_some() {
                         self.weak_refs.push_back(key);
@@ -345,13 +367,13 @@ impl Heap {
                             .objects
                             .get_mut(key)
                             .expect("allocation record corresponds to slot");
-                        if obj.mark == self.gc.cycle {
+                        if obj.marked(self.gc.cycle) {
                             self.allocations.push_back(key);
                         } else {
                             // Reject lookups immediately; payload remains fully charged.
-                            obj.dying = true;
+                            obj.set_dying(true);
                             self.changes.invalidate();
-                            self.pending_bytes += obj.charged;
+                            self.pending_bytes += obj.owned_bytes(&self.changes);
                             self.peak_pending_bytes =
                                 self.peak_pending_bytes.max(self.pending_bytes);
                             self.release.push_back(key);
@@ -392,12 +414,10 @@ impl Heap {
             .objects
             .get_mut(key)
             .expect("release record owns a dying slot");
-        let bytes = obj.charged;
+        let bytes = obj.owned_bytes(&self.changes);
         if bytes > budget.bytes - p.bytes {
             return false;
         }
-        obj.charged = 0;
-        obj.payload = Payload::Empty;
         if bytes != 0 {
             self.pending_bytes -= bytes;
             self.freed(bytes);

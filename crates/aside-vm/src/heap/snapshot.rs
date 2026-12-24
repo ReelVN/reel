@@ -38,6 +38,11 @@ enum Layout {
     Cell(crate::CellContract, bool),
     Fault(crate::fault::FaultData),
     Values,
+    Instance {
+        class: Value,
+        state: crate::class::State,
+        initializers: Value,
+    },
     Dependencies,
     Dict,
     Bytes,
@@ -201,13 +206,23 @@ impl GraphCapture {
                 self.offset = Some(end);
             }
         } else {
-            self.trace(heap, object.model_metadata())?;
-            self.trace(heap, object.reactive_subscribers())?;
+            self.trace(heap, object.extras(&heap.changes).model_metadata)?;
+            self.trace(heap, object.extras(&heap.changes).reactive_subscribers)?;
             let layout = match &object.payload {
                 Payload::BigInt(n) => Layout::BigInt(*n),
                 Payload::Cell(cell) => Layout::Cell(cell.contract, cell.value.is_some()),
                 Payload::Fault(fault) => Layout::Fault(fault.data),
-                Payload::Values(values) => values.array_item().map_or(Layout::Values, |item| {
+                Payload::Instance { shape, state, .. } => {
+                    let initializers = object.extras(&heap.changes).initializers;
+                    self.trace(heap, shape.class())?;
+                    self.trace(heap, initializers)?;
+                    Layout::Instance {
+                        class: shape.class(),
+                        state: *state,
+                        initializers,
+                    }
+                }
+                Payload::Values(..) => object.payload.array_item().map_or(Layout::Values, |item| {
                     heap.portable_item(item)
                         .map_or(Layout::TypedArray(item), |portable| {
                             Layout::PortableArray(portable.shape.clone())
@@ -220,11 +235,12 @@ impl GraphCapture {
                 }
                 Payload::Empty => Layout::Empty,
             };
-            let validator = if object.host_model_value {
+            let validator = if object.host_model_value() {
                 None
             } else {
                 object
-                    .host_validator()
+                    .extras(&heap.changes)
+                    .host_validator
                     .map(|v| registry.identify(raw, v))
                     .transpose()?
             };
@@ -238,24 +254,27 @@ impl GraphCapture {
                     len: object.payload.len(),
                     layout,
                     validator,
-                    host_model_value: object.host_model_value,
-                    host_state: object.extras.as_deref().map_or(0, |e| e.host_state),
-                    host_await: object.host_await(),
-                    host_call: object.host_call(),
-                    observable_fields: object.observable_fields(),
-                    observable_writable: object.observable_writable(),
-                    property_owner: object.property_owner().map(|k| k.data().as_ffi()),
-                    model: object.model,
-                    readonly_collection: object.readonly_collection,
-                    model_metadata: object.model_metadata(),
-                    reactive_subscribers: object.reactive_subscribers(),
-                    derived: object.derived,
-                    derived_dirty: object.derived_dirty,
-                    evaluation: object.evaluation(),
-                    property_generation: object.property_generation(),
-                    weak: object.weak(),
-                    content_version: object.content_version,
-                    structure_version: object.structure_version,
+                    host_model_value: object.host_model_value(),
+                    host_state: object.extras(&heap.changes).host_state,
+                    host_await: object.extras(&heap.changes).host_await,
+                    host_call: object.extras(&heap.changes).host_call,
+                    observable_fields: object.extras(&heap.changes).observable_fields,
+                    observable_writable: object.extras(&heap.changes).observable_writable,
+                    property_owner: object
+                        .extras(&heap.changes)
+                        .property_owner
+                        .map(|k| k.data().as_ffi()),
+                    model: object.model(),
+                    readonly_collection: object.readonly_collection(),
+                    model_metadata: object.extras(&heap.changes).model_metadata,
+                    reactive_subscribers: object.extras(&heap.changes).reactive_subscribers,
+                    derived: object.derived(),
+                    derived_dirty: object.derived_dirty(),
+                    evaluation: object.extras(&heap.changes).evaluation,
+                    property_generation: object.extras(&heap.changes).property_generation,
+                    weak: object.extras(&heap.changes).weak,
+                    content_version: object.versions(&heap.changes).0,
+                    structure_version: object.versions(&heap.changes).1,
                 },
             )?);
             if !has_payload {
@@ -280,7 +299,7 @@ impl Heap {
     ) -> Result<(), SnapshotError> {
         if let Some(output) = output {
             let object = self.object(self.key(output)?)?;
-            if !object.derived {
+            if !object.derived() {
                 return Err(SnapshotError::Invalid("reactive capture output".into()));
             }
         }
@@ -347,7 +366,21 @@ pub(crate) fn allocate(
                             .clone(),
                     }))
                 }
-                Layout::Values if meta.kind.values() => Payload::Values(Values::default()),
+                Layout::Instance { .. } if meta.kind == ObjectKind::Instance => {
+                    Payload::values(Values::default())
+                }
+                Layout::Values
+                    if meta.kind.values()
+                        && !matches!(
+                            meta.kind,
+                            ObjectKind::Instance
+                                | ObjectKind::Dict
+                                | ObjectKind::Cell
+                                | ObjectKind::Dependencies
+                        ) =>
+                {
+                    Payload::values(Values::default())
+                }
                 Layout::TypedArray(item) if meta.kind == ObjectKind::Array => {
                     if heap
                         .code
@@ -358,19 +391,15 @@ pub(crate) fn allocate(
                             "array element type is outside the code package".into(),
                         ));
                     }
-                    let mut values = Values::default();
-                    values.set_array_item(item);
                     heap.has_typed_arrays = true;
-                    Payload::Values(values)
+                    Payload::Values(Values::default(), item)
                 }
                 Layout::PortableArray(shape) if meta.kind == ObjectKind::Array => {
                     let item = heap
                         .restore_array_shape(shape, None)
                         .map_err(|error| SnapshotError::Invalid(error.to_string()))?;
-                    let mut values = Values::default();
-                    values.set_array_item(item);
                     heap.has_typed_arrays = true;
-                    Payload::Values(values)
+                    Payload::Values(Values::default(), item)
                 }
                 Layout::Dependencies
                     if meta.kind == ObjectKind::Dependencies && meta.len.is_multiple_of(2) =>
@@ -421,15 +450,11 @@ pub(crate) fn allocate(
                     .map(|(name, version)| registry.resolve(name, *version))
                     .transpose()?
             };
-            let charged = match &payload {
-                Payload::Cell(_) => crate::cell::CELL_BYTES,
-                Payload::Fault(_) => crate::fault::FAULT_NODE_BYTES,
-                Payload::Dependencies(_) => crate::dependencies::BASE_BYTES,
-                Payload::Dict(_) => size_of::<Dict>() as u64,
-                _ => 0,
-            };
+            let charged = payload.capacity_bytes();
             let capacity = match &payload {
-                Payload::Values(_) | Payload::Dict(_) => Values::allocation_bytes(meta.len.into()),
+                Payload::Values(_, _) | Payload::Dict(_) => {
+                    Values::allocation_bytes(meta.len.into())
+                }
                 Payload::Dependencies(deps) => deps.values.growth(meta.len),
                 Payload::Bytes(bytes) => bytes.growth(meta.len as usize),
                 _ => 0,
@@ -442,11 +467,7 @@ pub(crate) fn allocate(
                 heap.reserve_dict_index(key, meta.len / 2, 0)?;
             }
             if let Some(validator) = validator {
-                heap.objects
-                    .get_mut(key)
-                    .unwrap()
-                    .extras_mut()
-                    .host_validator = Some(validator);
+                heap.metadata_mut(key)?.host_validator = Some(validator);
             }
             map.objects.insert(record.key, value);
         }
@@ -476,14 +497,20 @@ pub(crate) fn connect(
                 .get(&record.key)
                 .ok_or(HeapError::InvalidHandle)?;
             let key = heap.key(value)?;
+            if !Object::inline_versions(meta.content_version, meta.structure_version) {
+                heap.metadata_mut(key)?;
+            }
             let obj = heap.objects.get_mut(key).unwrap();
-            obj.host_model_value = meta.host_model_value;
-            obj.model = meta.model;
-            obj.readonly_collection = meta.readonly_collection;
-            obj.derived = meta.derived;
-            obj.derived_dirty = false;
-            obj.content_version = meta.content_version;
-            obj.structure_version = meta.structure_version;
+            obj.set_host_model_value(meta.host_model_value);
+            obj.set_model(meta.model);
+            obj.set_readonly_collection(meta.readonly_collection);
+            obj.set_derived(meta.derived);
+            obj.set_derived_dirty(false);
+            obj.set_versions(
+                &mut heap.changes,
+                meta.content_version,
+                meta.structure_version,
+            );
             let property_owner = meta
                 .property_owner
                 .and_then(|key| map.objects.get(&key))
@@ -504,7 +531,7 @@ pub(crate) fn connect(
                 || meta.property_generation != 0
                 || weak.is_some();
             if has_extras {
-                let extras = obj.extras_mut();
+                let extras = heap.metadata_mut(key)?;
                 extras.host_state = meta.host_state;
                 extras.host_await = meta.host_await;
                 extras.host_call = meta.host_call;
@@ -517,7 +544,7 @@ pub(crate) fn connect(
                 extras.property_generation = meta.property_generation;
                 extras.weak = weak;
             }
-            if let Payload::Fault(fault) = &mut obj.payload
+            if let Payload::Fault(fault) = &mut heap.objects.get_mut(key).unwrap().payload
                 && let crate::fault::FaultData::Cause {
                     kind: crate::CauseKind::ReplacedExit(crate::ReplacedExit::Throw(ref mut id)),
                     ..
@@ -541,7 +568,7 @@ pub(crate) fn connect(
                     return Err(HeapError::WrongKind.into());
                 };
                 if bytes.constant_id().is_some()
-                    || bytes.len != record.offset
+                    || bytes.len() != record.offset
                     || record.data.len() > BYTE_CHUNK_LEN
                     || bytes.growth(record.data.len()) != 0
                 {
@@ -557,6 +584,19 @@ pub(crate) fn connect(
                 if values.len() > VALUE_CHUNK_LEN {
                     return Err(SnapshotError::Invalid("value block length".into()));
                 }
+                if let Payload::Dict(dict) = &mut heap.objects.get_mut(key).unwrap().payload {
+                    if record.offset != dict.len() * 2
+                        || !values.len().is_multiple_of(2)
+                        || values.len() / 2 > dict.entries.capacity() - dict.entries.len()
+                    {
+                        return Err(SnapshotError::Invalid("dictionary block".into()));
+                    }
+                    for pair in values.chunks_exact(2) {
+                        dict.entries
+                            .push((map.value(pair[0])?, map.value(pair[1])?));
+                    }
+                    return Ok(());
+                }
                 for (i, value) in values.into_iter().enumerate() {
                     let value = map.value(value)?;
                     let offset = record
@@ -570,10 +610,9 @@ pub(crate) fn connect(
                         heap.note_class_array(value);
                     }
                     let index = match &heap.object(key)?.payload {
-                        Payload::Values(v) if v.len == offset && v.growth(1) == 0 => 0,
-                        Payload::Dict(d) if d.values.len == offset && d.values.growth(1) == 0 => 0,
+                        Payload::Values(v, _) if v.len() == offset && v.growth(1) == 0 => 0,
                         Payload::Dependencies(d)
-                            if d.values.len == offset && d.values.growth(1) == 0 =>
+                            if d.values.len() == offset && d.values.growth(1) == 0 =>
                         {
                             d.restore_index_bytes(value)?
                         }
@@ -584,14 +623,12 @@ pub(crate) fn connect(
                     heap.charge_delta(0, index)?;
                     let obj = heap.objects.get_mut(key).unwrap();
                     match &mut obj.payload {
-                        Payload::Values(v) => v.push(value),
-                        Payload::Dict(d) => d.values.push(value),
+                        Payload::Values(v, _) => v.push(value),
                         Payload::Dependencies(d) => d.restore_push(value),
                         Payload::Cell(cell) => cell.value = Some(value),
                         Payload::Fault(fault) => fault.edges[offset as usize] = value,
                         _ => unreachable!(),
                     }
-                    obj.charged += index;
                 }
             }
         }
@@ -642,6 +679,40 @@ pub(crate) fn validate(
             "object {} length/schema",
             record.key
         )));
+    }
+    if let Layout::Instance {
+        class,
+        state,
+        initializers,
+    } = meta.layout
+    {
+        let class = map.value(class)?;
+        let calls = map.value(initializers)?;
+        let layout = heap.read_object(class)?;
+        if layout.kind() != ObjectKind::Class
+            || heap.sequence_len(layout.field(crate::class::ClassSlot::Fields as u32)?)? != meta.len
+            || !calls.same_bits(Value::NULL)
+                && (state != crate::class::State::Constructing
+                    || heap.info(calls)?.kind != ObjectKind::Array)
+        {
+            return Err(SnapshotError::Invalid(
+                "instance shape or initializer list".into(),
+            ));
+        }
+        // All blocks were appended in order. Seal the same allocation only once.
+        let shape = crate::class::ShapeId(heap.key(class)?);
+        let payload = &mut heap.objects.get_mut(key).unwrap().payload;
+        let Payload::Values(values, _) = payload else {
+            return Err(HeapError::WrongKind.into());
+        };
+        *payload = Payload::Instance {
+            shape,
+            state,
+            fields: std::mem::take(values).into_fields(),
+        };
+        if !calls.same_bits(Value::NULL) {
+            heap.set_initializers(value, calls)?;
+        }
     }
     Ok(())
 }

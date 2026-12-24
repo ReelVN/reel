@@ -81,20 +81,17 @@ impl Heap {
             let found = dict
                 .index
                 .find(hash, |&pos| {
-                    let stored = dict.values.get(pos * 2).unwrap();
-                    self.fast_key_eq(stored, key)
+                    self.fast_key_eq(dict.entries[pos as usize].0, key)
                 })
                 .copied();
             return Some(found);
         }
-        let slice = dict.values.as_slice();
-        let pairs = slice.len() / 2;
-        for pos in 0..pairs {
-            if self.fast_key_eq(slice[pos * 2], key) {
-                return Some(Some(pos as u32));
-            }
-        }
-        Some(None)
+        Some(
+            dict.entries
+                .iter()
+                .position(|&(stored, _)| self.fast_key_eq(stored, key))
+                .map(|pos| pos as u32),
+        )
     }
 
     /// Zero-allocation lookup by `&str` key (used by `MemberGet`, `MemberSet`, and host reads).
@@ -106,24 +103,19 @@ impl Heap {
             return dict
                 .index
                 .find(hash, |&pos| {
-                    let stored = dict.values.get(pos * 2).unwrap();
-                    self.key_equals_str(stored, bytes)
+                    self.key_equals_str(dict.entries[pos as usize].0, bytes)
                 })
                 .copied();
         }
-        let slice = dict.values.as_slice();
-        let pairs = slice.len() / 2;
-        for pos in 0..pairs {
-            if self.key_equals_str(slice[pos * 2], bytes) {
-                return Some(pos as u32);
-            }
-        }
-        None
+        dict.entries
+            .iter()
+            .position(|&(stored, _)| self.key_equals_str(stored, bytes))
+            .map(|pos| pos as u32)
     }
 
     pub(super) fn build_dict_index(
         &self,
-        values: &Values,
+        entries: &[(Value, Value)],
         count: u32,
         old_bytes: u64,
         pending: u64,
@@ -138,9 +130,9 @@ impl Heap {
             .try_reserve(count as usize, |_| unreachable!())
             .map_err(|_| HeapError::AllocationFailure)?;
         debug_assert_eq!(table.allocation_size() as u64, bytes);
-        for pos in 0..values.len / 2 {
-            if let Some(hash) = self.fast_key_hash(values.get(pos * 2).unwrap()) {
-                table.insert_unique(hash, pos, |_| unreachable!("reserved for all keys"));
+        for (pos, &(key, _)) in entries.iter().enumerate() {
+            if let Some(hash) = self.fast_key_hash(key) {
+                table.insert_unique(hash, pos as u32, |_| unreachable!("reserved for all keys"));
             }
         }
         Ok(table)
@@ -161,7 +153,7 @@ impl Heap {
             return Ok(());
         }
         let old = dict.index.allocation_size() as u64;
-        let index = self.build_dict_index(&dict.values, count, old, pending)?;
+        let index = self.build_dict_index(&dict.entries, count, old, pending)?;
         let new = index.allocation_size() as u64;
         self.charge_delta(old, new)?;
         let object = self.objects.get_mut(key).unwrap();
@@ -169,7 +161,6 @@ impl Heap {
             unreachable!()
         };
         dict.index = index;
-        object.charged = object.charged - old + new;
         Ok(())
     }
 
@@ -220,9 +211,9 @@ impl Heap {
         write: bool,
     ) -> Option<(u32, Option<Value>)> {
         let object = read.object;
-        if object.observable()
+        if object.observable(&self.changes)
             || self.reactive_evaluating()
-            || (write && object.readonly_collection)
+            || (write && object.readonly_collection())
         {
             return None;
         }
@@ -234,7 +225,7 @@ impl Heap {
             None => self.dict_fast_find(dict, key)?,
         };
         Some(match pos {
-            Some(index) => (index, dict.values.get(index * 2 + 1)),
+            Some(index) => (index, Some(dict.entries[index as usize].1)),
             None => (dict.len(), None),
         })
     }
@@ -249,12 +240,11 @@ impl Heap {
     ) -> Result<(), HeapError> {
         self.barrier(value)?;
         let key = self.key(dict_value)?;
-        let obj = self.objects.get_mut(key).unwrap();
+        let obj = self.begin_write(key, false)?;
         let Payload::Dict(dict) = &mut obj.payload else {
             return Err(HeapError::WrongKind);
         };
-        dict.values.set(position * 2 + 1, value);
-        self.changes.record_content_write(key, obj);
+        dict.entries[position as usize].1 = value;
         Ok(())
     }
 

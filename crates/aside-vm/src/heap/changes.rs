@@ -26,6 +26,8 @@ struct Log {
 /// and retirement consume space in the projection history.
 #[derive(Default)]
 pub(crate) struct Changes {
+    pub(super) details: slab::Slab<super::object::Details>,
+    pub(super) defaults: super::ObjectExtras,
     mutation_revision: u64,
     pub(crate) class_layout_version: u64,
     watched: Option<Box<Log>>,
@@ -40,9 +42,14 @@ impl Changes {
 
     /// All writes to class records and their arrays invalidate member lookups.
     #[inline]
-    pub(super) fn advance_content_version(&mut self, object: &mut Object) {
-        object.content_version = object.content_version.wrapping_add(1);
-        if object.kind == ObjectKind::Class || object.class_members {
+    pub(super) fn advance(&mut self, object: &mut Object, structural: bool) {
+        let (content, shape) = object.versions(self);
+        object.set_versions(
+            self,
+            content.wrapping_add(1),
+            shape.wrapping_add(u64::from(structural)),
+        );
+        if object.kind == ObjectKind::Class || object.class_members() {
             self.class_layout_version = self.class_layout_version.wrapping_add(1);
         }
         self.invalidate();
@@ -51,15 +58,13 @@ impl Changes {
     /// A new ordered dictionary starts at the same versions as individual appends.
     pub(super) fn initialize_dict(&mut self, object: &mut Object, entries: u32) {
         let count = u64::from(entries);
-        object.content_version = count;
-        object.structure_version = count;
+        object.set_versions(self, count, count);
         self.mutation_revision = self.mutation_revision.wrapping_add(count);
     }
 
-    /// The writer owns structural changes and reactive invalidation.
     #[inline]
-    pub(crate) fn record_content_write(&mut self, key: ObjRef, object: &mut Object) {
-        self.advance_content_version(object);
+    pub(super) fn record_write(&mut self, key: ObjRef, object: &mut Object, structural: bool) {
+        self.advance(object, structural);
         self.notify_watchers(key, object);
     }
 
@@ -78,12 +83,12 @@ impl Changes {
                 _charge: charge,
             }));
         }
-        object.watched = true;
+        object.set_watched(true);
         Ok(())
     }
 
     fn notify_watchers(&mut self, key: ObjRef, object: &Object) {
-        if object.watched {
+        if object.watched() {
             let log = self
                 .watched
                 .as_mut()
@@ -125,7 +130,7 @@ impl Heap {
     /// observation is allocation-free; observation ends when the object retires.
     pub fn watch_object(&mut self, value: Value) -> Result<RootHandle, HeapError> {
         let key = self.key(value)?;
-        if !self.object(key)?.watched {
+        if !self.object(key)?.watched() {
             let object = self.objects.get_mut(key).expect("validated object");
             self.changes.watch(object, &self.usage)?;
         }

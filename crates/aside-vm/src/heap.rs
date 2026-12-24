@@ -1,5 +1,8 @@
 mod array;
 mod changes;
+mod object;
+pub(crate) use object::Object;
+use object::ObjectExtras;
 mod model;
 mod portable_array;
 pub use changes::ChangeCursor;
@@ -81,9 +84,7 @@ impl ObjectKind {
     fn record(self) -> bool {
         matches!(
             self,
-            Self::Dict
-                | Self::Class
-                | Self::Instance
+            Self::Class
                 | Self::Closure
                 | Self::BoundBuiltin
                 | Self::BoundNative
@@ -285,155 +286,6 @@ static IMMUTABLE_HOST: HostPropertyValidator =
         Err(HeapError::ReadOnly)
     });
 
-pub(crate) struct ObjectExtras {
-    pub host_state: u64,
-    pub host_validator: Option<&'static HostPropertyValidator>,
-    pub host_await: Option<crate::bytecode::NativeId>,
-    pub host_call: Option<crate::bytecode::FunctionId>,
-    pub observable_fields: u32,
-    pub observable_writable: u32,
-    pub property_owner: Option<ObjRef>,
-    pub model_visit: u64,
-    pub model_metadata: Value,
-    pub reactive_subscribers: Value,
-    pub derived_previous: Option<ObjRef>,
-    pub derived_next: Option<ObjRef>,
-    pub evaluation: u64,
-    pub property_generation: u64,
-    pub weak: Option<RootHandle>,
-    pub class_fields: Option<Box<[crate::CellContract]>>,
-    pub class_has_initializers: bool,
-}
-
-impl Default for ObjectExtras {
-    fn default() -> Self {
-        Self {
-            host_state: 0,
-            host_validator: None,
-            host_await: None,
-            host_call: None,
-            observable_fields: 0,
-            observable_writable: 0,
-            property_owner: None,
-            model_visit: 0,
-            model_metadata: Value::NULL,
-            reactive_subscribers: Value::NULL,
-            derived_previous: None,
-            derived_next: None,
-            evaluation: 0,
-            property_generation: 0,
-            weak: None,
-            class_fields: None,
-            class_has_initializers: false,
-        }
-    }
-}
-
-pub(crate) struct Object {
-    pub payload: Payload,
-    pub extras: Option<Box<ObjectExtras>>,
-    pub mark: u64,
-    pub content_version: u64,
-    pub structure_version: u64,
-    pub charged: u64,
-    pub scan: u32,
-    pub kind: ObjectKind,
-    pub host_model_value: bool,
-    pub model: bool,
-    pub readonly_collection: bool,
-    pub reactive_scanned: bool,
-    pub derived: bool,
-    pub derived_dirty: bool,
-    pub metadata_scanned: bool,
-    pub queued: bool,
-    pub dying: bool,
-    pub class_members: bool,
-    watched: bool,
-}
-
-const _: () = assert!(size_of::<Object>() <= 96);
-
-impl Object {
-    #[inline]
-    pub fn extras_mut(&mut self) -> &mut ObjectExtras {
-        self.extras.get_or_insert_with(Box::default)
-    }
-    #[inline]
-    pub fn host_validator(&self) -> Option<&'static HostPropertyValidator> {
-        self.extras.as_deref().and_then(|e| e.host_validator)
-    }
-    #[inline]
-    pub fn host_await(&self) -> Option<crate::bytecode::NativeId> {
-        self.extras.as_deref().and_then(|e| e.host_await)
-    }
-    #[inline]
-    pub fn host_call(&self) -> Option<crate::bytecode::FunctionId> {
-        self.extras.as_deref().and_then(|e| e.host_call)
-    }
-    #[inline]
-    fn observable(&self) -> bool {
-        self.model || self.observable_fields() != 0 || self.property_owner().is_some()
-    }
-    #[inline]
-    pub fn observable_fields(&self) -> u32 {
-        self.extras.as_deref().map_or(0, |e| e.observable_fields)
-    }
-    #[inline]
-    pub fn observable_writable(&self) -> u32 {
-        self.extras.as_deref().map_or(0, |e| e.observable_writable)
-    }
-    #[inline]
-    pub fn property_owner(&self) -> Option<ObjRef> {
-        self.extras.as_deref().and_then(|e| e.property_owner)
-    }
-    #[inline]
-    pub fn model_visit(&self) -> u64 {
-        self.extras.as_deref().map_or(0, |e| e.model_visit)
-    }
-    #[inline]
-    pub fn model_metadata(&self) -> Value {
-        self.extras
-            .as_deref()
-            .map_or(Value::NULL, |e| e.model_metadata)
-    }
-    #[inline]
-    pub fn reactive_subscribers(&self) -> Value {
-        self.extras
-            .as_deref()
-            .map_or(Value::NULL, |e| e.reactive_subscribers)
-    }
-    #[inline]
-    pub fn derived_next(&self) -> Option<ObjRef> {
-        self.extras.as_deref().and_then(|e| e.derived_next)
-    }
-    #[inline]
-    pub fn evaluation(&self) -> u64 {
-        self.extras.as_deref().map_or(0, |e| e.evaluation)
-    }
-    #[inline]
-    pub fn property_generation(&self) -> u64 {
-        self.extras.as_deref().map_or(0, |e| e.property_generation)
-    }
-    #[inline]
-    pub fn weak(&self) -> Option<RootHandle> {
-        self.extras.as_deref().and_then(|e| e.weak)
-    }
-
-    fn mark_for_scan(&mut self, cycle: u64) -> bool {
-        if self.mark == cycle {
-            return false;
-        }
-        self.mark = cycle;
-        self.scan = 0;
-        self.metadata_scanned = false;
-        self.reactive_scanned = false;
-        self.queued = self.extras.as_deref().is_some_and(|e| {
-            !e.model_metadata.same_bits(Value::NULL)
-                || !e.reactive_subscribers.same_bits(Value::NULL)
-        }) || self.payload.has_edges();
-        self.queued
-    }
-}
 pub(crate) struct Root {
     pub value: Value,
     pub owner: RootOwner,
@@ -618,7 +470,11 @@ impl Heap {
     pub(crate) fn ensure_bytes(&self, bytes: u64) -> Result<(), HeapError> {
         self.usage.ensure(bytes)
     }
-    fn charge_delta(&mut self, old_cap_bytes: u64, new_cap_bytes: u64) -> Result<(), HeapError> {
+    pub(crate) fn charge_delta(
+        &mut self,
+        old_cap_bytes: u64,
+        new_cap_bytes: u64,
+    ) -> Result<(), HeapError> {
         if new_cap_bytes > old_cap_bytes {
             let growth = new_cap_bytes - old_cap_bytes;
             self.ensure_bytes(growth)?;
@@ -633,12 +489,12 @@ impl Heap {
         if extra == 0 {
             return Ok(());
         }
-        let old = self.objects.get(key).unwrap().charged;
+        let old = self.objects.get(key).unwrap().payload.capacity_bytes();
         self.charge_delta(old, old + extra)?;
         let object = self.objects.get_mut(key).unwrap();
         let result = match &mut object.payload {
-            Payload::Values(values) => values.grow(extra),
-            Payload::Dict(dict) => dict.values.grow(extra),
+            Payload::Values(values, _) => values.grow(extra),
+            Payload::Dict(dict) => dict.grow(extra),
             Payload::Bytes(bytes) => bytes.grow(extra),
             Payload::Dependencies(deps) => deps.values.grow(extra),
             _ => unreachable!(),
@@ -647,7 +503,6 @@ impl Heap {
             self.freed(extra);
             return Err(error);
         }
-        object.charged += extra;
         Ok(())
     }
 
@@ -669,9 +524,9 @@ impl Heap {
         let obj = self
             .objects
             .get(key)
-            .filter(|o| !o.dying)
+            .filter(|o| !o.dying())
             .ok_or(HeapError::InvalidHandle)?;
-        if self.gc.cutoff() && obj.mark != self.gc.cycle {
+        if self.gc.cutoff() && !obj.marked(self.gc.cycle) {
             return Err(HeapError::UnconfirmedLive);
         }
         Ok(obj)
@@ -689,8 +544,8 @@ impl Heap {
         let Some(raw) = value.reference() else { return };
         let key = slotmap::KeyData::from_ffi(raw).into();
         if let Some(obj) = self.objects.get_mut(key)
-            && !obj.dying
-            && obj.mark_for_scan(self.gc.cycle)
+            && !obj.dying()
+            && obj.mark_for_scan(self.gc.cycle, &self.changes)
         {
             assert!(self.gray.len() < self.limits.max_objects as usize);
             self.gray.push_back(key);
@@ -711,14 +566,14 @@ impl Heap {
         let obj = self
             .objects
             .get_mut(key)
-            .filter(|o| !o.dying)
+            .filter(|o| !o.dying())
             .ok_or(HeapError::InvalidHandle)?;
-        if self.gc.cutoff() && obj.mark != self.gc.cycle {
+        if self.gc.cutoff() && !obj.marked(self.gc.cycle) {
             return Err(HeapError::UnconfirmedLive);
         }
         // The validated mutable borrow also performs insertion marking; no
         // collection or slot reuse can intervene between these two operations.
-        if self.gc.phase == GcPhase::Mark && obj.mark_for_scan(self.gc.cycle) {
+        if self.gc.phase == GcPhase::Mark && obj.mark_for_scan(self.gc.cycle, &self.changes) {
             assert!(self.gray.len() < self.limits.max_objects as usize);
             self.gray.push_back(key);
         }
@@ -742,18 +597,13 @@ impl Heap {
     ) -> Value {
         // All capacity/budget/type validation and initial-edge barriers preceded this.
         let chunks = match &payload {
-            Payload::Values(v) => v.owned_chunks(),
-            Payload::Dict(d) => d.values.owned_chunks(),
+            Payload::Values(v, _) => v.owned_chunks(),
+            Payload::Dict(d) => u64::from(d.entries.capacity() != 0),
             Payload::Bytes(b) => b.owned_chunks(),
             _ => 0,
         };
         self.charge(charged, chunks);
         self.gc.allocated_objects = self.gc.allocated_objects.saturating_add(1);
-        let mark = if self.gc.phase == GcPhase::Idle {
-            0
-        } else {
-            self.gc.cycle
-        };
         let queued = self.gc.phase == GcPhase::Mark && payload.has_edges();
         let evaluation = self
             .reactive_capture
@@ -763,36 +613,14 @@ impl Heap {
             })
             .and_then(|v| self.as_int(v))
             .unwrap_or(0) as u64;
-        let extras = if weak.is_some() || evaluation != 0 {
-            Some(Box::new(ObjectExtras {
-                evaluation,
-                weak,
-                ..ObjectExtras::default()
-            }))
-        } else {
-            None
-        };
-        let key = self.objects.insert(Object {
-            payload,
-            extras,
-            mark,
-            content_version: 0,
-            structure_version: 0,
-            charged,
-            scan: 0,
-            kind,
-            host_model_value: false,
-            model: false,
-            readonly_collection: false,
-            reactive_scanned: false,
-            derived: false,
-            derived_dirty: false,
-            metadata_scanned: false,
-            queued,
-            dying: false,
-            class_members: false,
-            watched: false,
-        });
+        let mut object = Object::new(kind, payload, self.gc.cycle);
+        object.set_queued(queued);
+        if weak.is_some() || evaluation != 0 {
+            let extras = object.extras_mut(&mut self.changes);
+            extras.evaluation = evaluation;
+            extras.weak = weak;
+        }
+        let key = self.objects.insert(object);
         self.allocations.push_back(key);
         if kind == ObjectKind::WeakRef {
             self.weak_refs.push_back(key);
@@ -834,7 +662,7 @@ impl Heap {
         for part in parts {
             values.extend_from_slice(part);
         }
-        let value = self.allocate(kind, Payload::Values(values), None, bytes);
+        let value = self.allocate(kind, Payload::values(values), None, bytes);
         if kind == ObjectKind::Class {
             for &member in parts.into_iter().flatten() {
                 self.note_class_array(member);
@@ -848,7 +676,7 @@ impl Heap {
             && let Some(object) = self.objects.get_mut(key)
             && object.kind == ObjectKind::Array
         {
-            object.class_members = true;
+            object.set_class_members(true);
         }
     }
 
@@ -868,7 +696,8 @@ impl Heap {
     pub fn alloc_tuple(&mut self, values: &[Value]) -> Result<Value, HeapError> {
         self.allocate_values(ObjectKind::Tuple, [values])
     }
-    /// Storage schema only: fields are strong edges, without language/native execution.
+    /// Allocate a record with strong edges. Classes construct their own instances.
+    /// Use `alloc_dict` or `alloc_ordered_dict` for dictionaries.
     pub fn alloc_record(&mut self, kind: ObjectKind, fields: &[Value]) -> Result<Value, HeapError> {
         if !kind.record() {
             return Err(HeapError::WrongKind);
@@ -894,12 +723,15 @@ impl Heap {
     ) -> Result<Value, HeapError> {
         let host = self.host_record(fields, payload, false, Some(&IMMUTABLE_HOST))?;
         let key = self.key(host)?;
-        self.objects.get_mut(key).unwrap().host_model_value = true;
+        self.objects
+            .get_mut(key)
+            .unwrap()
+            .set_host_model_value(true);
         Ok(host)
     }
     pub(crate) fn is_immutable_host(&self, host: Value) -> Result<bool, HeapError> {
         self.host_fields(host)?;
-        Ok(self.object(self.key(host)?)?.host_model_value)
+        Ok(self.object(self.key(host)?)?.host_model_value())
     }
     /// Declare that this host value participates in trailing children composition.
     pub fn alloc_composable_host(
@@ -927,11 +759,7 @@ impl Heap {
         let host = self.allocate_values(ObjectKind::Host, [&header, payload])?;
         if let Some(validator) = validator {
             let key = self.key(host)?;
-            self.objects
-                .get_mut(key)
-                .unwrap()
-                .extras_mut()
-                .host_validator = Some(validator);
+            self.metadata_mut(key)?.host_validator = Some(validator);
         }
         Ok(host)
     }
@@ -941,7 +769,8 @@ impl Heap {
     pub(crate) fn host_await(&self, host: Value) -> Result<crate::bytecode::NativeId, HeapError> {
         self.host_fields(host)?;
         self.object(self.key(host)?)?
-            .host_await()
+            .extras(&self.changes)
+            .host_await
             .ok_or(HeapError::WrongKind)
     }
     pub(crate) fn host_call(&self, host: Value) -> Result<crate::bytecode::FunctionId, HeapError> {
@@ -954,7 +783,7 @@ impl Heap {
     ) -> Result<(), HeapError> {
         self.host_fields(host)?;
         let key = self.key(host)?;
-        self.objects.get_mut(key).unwrap().extras_mut().host_call = Some(function);
+        self.metadata_mut(key)?.host_call = Some(function);
         Ok(())
     }
     pub(crate) fn set_host_await(
@@ -964,7 +793,7 @@ impl Heap {
     ) -> Result<(), HeapError> {
         self.host_fields(host)?;
         let key = self.key(host)?;
-        self.objects.get_mut(key).unwrap().extras_mut().host_await = Some(native);
+        self.metadata_mut(key)?.host_await = Some(native);
         Ok(())
     }
     /// Read the untraced state word of a host with the expected adapter.
@@ -974,7 +803,7 @@ impl Heap {
         adapter: &'static HostPropertyValidator,
     ) -> Result<u64, HeapError> {
         let object = self.object(self.key(host)?)?;
-        let extras = object.extras.as_deref().ok_or(HeapError::TypeMismatch)?;
+        let extras = object.extras(&self.changes);
         if extras
             .host_validator
             .is_some_and(|v| std::ptr::eq(v, adapter))
@@ -989,9 +818,8 @@ impl Heap {
     pub fn set_host_state(&mut self, host: Value, state: u64) -> Result<(), HeapError> {
         self.host_fields(host)?;
         let key = self.key(host)?;
-        let object = self.objects.get_mut(key).unwrap();
-        object.extras_mut().host_state = state;
-        self.changes.record_content_write(key, object);
+        self.metadata_mut(key)?.host_state = state;
+        self.begin_write(key, false)?;
         Ok(())
     }
 
@@ -1016,12 +844,11 @@ impl Heap {
         // observable property write. Public host fields live in their own dictionary.
         self.barrier(value)?;
         let key = self.key(host)?;
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
+        let object = self.begin_write(key, false)?;
+        let Payload::Values(values, _) = &mut object.payload else {
             unreachable!("validated host storage")
         };
         values.set(index + 4, value);
-        self.changes.record_content_write(key, object);
         Ok(())
     }
     pub(crate) fn validate_host_property(
@@ -1061,7 +888,7 @@ impl Heap {
                 Err(HeapError::TypeMismatch)
             };
         }
-        if let Some(validate) = receiver.object.host_validator() {
+        if let Some(validate) = receiver.object.extras(&self.changes).host_validator {
             validate.validate(&PropertyRead::current(self), host, index, value)?;
         }
         Ok(())
@@ -1082,8 +909,8 @@ impl Heap {
         let slots = self.host_payload_len(host)? + 4;
         self.disconnect_reactive_source(host)?;
         self.disconnect_host_properties(host)?;
-        let object = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut object.payload else {
+        let object = self.begin_write(key, false)?;
+        let Payload::Values(values, _) = &mut object.payload else {
             unreachable!("validated host storage");
         };
         // Release the traced edges together. Slot 1 retains the host's flags.
@@ -1092,7 +919,6 @@ impl Heap {
                 values.set(index, Value::NULL);
             }
         }
-        self.changes.record_content_write(key, object);
         self.host_retirement_revision = self.host_retirement_revision.wrapping_add(1);
         self.invalidate_reactive(host, None)
     }
@@ -1252,18 +1078,18 @@ impl Heap {
         {
             return Err(HeapError::WrongKind);
         }
-        let Payload::Values(values) = &obj.payload else {
+        let Payload::Values(values, _) = &obj.payload else {
             return Err(HeapError::WrongKind);
         };
-        if position >= values.len {
+        if position >= values.len() {
             return Err(HeapError::OutOfBounds);
         }
-        if let Some(item) = values.array_item() {
+        if let Some(item) = obj.payload.array_item() {
             self.check_array_items(Some(item), std::slice::from_ref(&value))?;
         }
         let is_class = obj.kind == ObjectKind::Class;
-        let observable = obj.observable();
-        if obj.model {
+        let observable = obj.observable(&self.changes);
+        if obj.model() {
             self.adopt_model_value(target, value)?;
         }
         self.store_field_slot(key, position, value)?;
@@ -1292,15 +1118,14 @@ impl Heap {
         };
         u32::try_from(input.len())
             .ok()
-            .and_then(|n| bytes.len.checked_add(n))
+            .and_then(|n| bytes.len().checked_add(n))
             .ok_or(HeapError::OutOfBounds)?;
         self.grow_payload(key, bytes.growth(input.len()))?;
-        let obj = self.objects.get_mut(key).unwrap();
-        if let Payload::Bytes(bytes) = &mut obj.payload {
-            bytes.append(input);
-        }
         if !input.is_empty() {
-            self.changes.record_content_write(key, obj);
+            let obj = self.begin_write(key, false)?;
+            if let Payload::Bytes(bytes) = &mut obj.payload {
+                bytes.append(input);
+            }
         }
         self.invalidate_reactive(target, None)?;
         Ok(())
@@ -1323,7 +1148,7 @@ impl Heap {
         let Payload::Bytes(bytes) = &obj.payload else {
             return Err(HeapError::WrongKind);
         };
-        if offset > bytes.len {
+        if offset > bytes.len() {
             return Err(HeapError::OutOfBounds);
         }
         Ok(bytes.read(offset, output))
@@ -1334,7 +1159,7 @@ impl Heap {
         let Payload::Bytes(bytes) = &obj.payload else {
             return Err(HeapError::WrongKind);
         };
-        if offset > bytes.len {
+        if offset > bytes.len() {
             return Err(HeapError::OutOfBounds);
         }
         let segment = bytes.segment(offset);
@@ -1384,10 +1209,10 @@ impl Heap {
         let Some(key) = heap_key(weak.0.key) else {
             return Ok(None);
         };
-        let Some(obj) = self.objects.get(key).filter(|o| !o.dying) else {
+        let Some(obj) = self.objects.get(key).filter(|o| !o.dying()) else {
             return Ok(None);
         };
-        if self.gc.cutoff() && obj.mark != self.gc.cycle {
+        if self.gc.cutoff() && !obj.marked(self.gc.cycle) {
             return Ok(None);
         }
         let value = Value::object(weak.0.key);
@@ -1405,7 +1230,7 @@ impl Heap {
         if obj.kind != ObjectKind::WeakRef {
             return Err(HeapError::WrongKind);
         }
-        let weak = obj.weak();
+        let weak = obj.extras(&self.changes).weak;
         match weak {
             Some(h) => self.upgrade(WeakHandle(h)),
             None => Ok(None),
@@ -1419,13 +1244,13 @@ impl Heap {
         if reference.kind != ObjectKind::WeakRef {
             return Err(HeapError::WrongKind);
         }
-        let Some(handle) = reference.weak() else {
+        let Some(handle) = reference.extras(&self.changes).weak else {
             return Ok(None);
         };
         let Some(object) = heap_key(handle.key).and_then(|key| self.objects.get(key)) else {
             return Ok(None);
         };
-        if object.dying || (self.gc.cutoff() && object.mark != self.gc.cycle) {
+        if object.dying() || (self.gc.cutoff() && !object.marked(self.gc.cycle)) {
             return Ok(None);
         }
         Ok(Some(Value::object(handle.key)))
@@ -1433,7 +1258,7 @@ impl Heap {
     pub(crate) fn weak_confirmed(&self, handle: RootHandle) -> bool {
         heap_key(handle.key)
             .and_then(|k| self.objects.get(k))
-            .is_some_and(|o| !o.dying && o.mark == self.gc.cycle)
+            .is_some_and(|o| !o.dying() && o.marked(self.gc.cycle))
     }
 }
 

@@ -14,8 +14,11 @@ pub struct DictRead<'a> {
 impl DictRead<'_> {
     #[inline]
     fn key(&self, position: u32) -> Result<Value, HeapError> {
-        let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
-        self.data.values.get(index).ok_or(HeapError::OutOfBounds)
+        self.data
+            .entries
+            .get(position as usize)
+            .map(|p| p.0)
+            .ok_or(HeapError::OutOfBounds)
     }
     pub(crate) fn named_field(&self, name: &str) -> Result<Option<(u32, Value)>, HeapError> {
         self.heap
@@ -31,29 +34,30 @@ impl DictRead<'_> {
 
     /// Whether the dictionary has no entries.
     pub fn is_empty(&self) -> bool {
-        self.data.values.len == 0
+        self.data.entries.is_empty()
     }
 
     /// Read an entry in insertion order, or return [`HeapError::OutOfBounds`].
     #[inline]
     pub fn entry(&self, position: u32) -> Result<(Value, Value), HeapError> {
-        Ok((self.key(position)?, self.value(position)?))
+        let &(key, value) = self
+            .data
+            .entries
+            .get(position as usize)
+            .ok_or(HeapError::OutOfBounds)?;
+        Ok((
+            key,
+            self.heap
+                .proposed_property(self.dict, position)
+                .unwrap_or(value),
+        ))
     }
 
     /// Read only the value at an insertion-order position, retaining proposals
     /// and the same bounds checks as [`Self::entry`].
     #[inline]
     pub fn value(&self, position: u32) -> Result<Value, HeapError> {
-        let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
-        let stored = self
-            .data
-            .values
-            .get(index + 1)
-            .ok_or(HeapError::OutOfBounds)?;
-        Ok(self
-            .heap
-            .proposed_property(self.dict, position)
-            .unwrap_or(stored))
+        self.entry(position).map(|entry| entry.1)
     }
 }
 
@@ -124,6 +128,8 @@ impl Heap {
         {
             return Err(HeapError::TypeMismatch);
         }
+        self.prepare_exchange(target)?;
+        self.prepare_exchange(prepared)?;
         // Removal only retains already adopted values; the prepared dictionary's
         // metadata contains its new position map and must remain private.
         if removed.is_none() {
@@ -136,20 +142,12 @@ impl Heap {
                     field: self.model_field(target_value, position)?,
                 })?;
                 self.finish_model_dict_remove(target_value, prepared_value, position)?;
-                let old = self.object(target)?.model_metadata();
-                let new = self.object(prepared)?.model_metadata();
+                let old = self.object(target)?.extras(&self.changes).model_metadata;
+                let new = self.object(prepared)?.extras(&self.changes).model_metadata;
                 self.barrier(old)?;
                 self.barrier(new)?;
-                self.objects
-                    .get_mut(target)
-                    .unwrap()
-                    .extras_mut()
-                    .model_metadata = new;
-                self.objects
-                    .get_mut(prepared)
-                    .unwrap()
-                    .extras_mut()
-                    .model_metadata = old;
+                self.metadata_mut(target)?.model_metadata = new;
+                self.metadata_mut(prepared)?.model_metadata = old;
             } else {
                 self.disconnect_host_properties(target_value)?;
                 self.reset_model_properties(target_value)?;
@@ -157,27 +155,23 @@ impl Heap {
             // A tracked property may disappear without a write to its value.
             self.host_retirement_revision = self.host_retirement_revision.wrapping_add(1);
         }
-        let empty = || Payload::Values(crate::payload::Values::default());
+        let empty = || Payload::values(crate::payload::Values::default());
         let a = self.objects.get_mut(target).unwrap();
         let payload = std::mem::replace(&mut a.payload, empty());
-        let charge = a.charged;
         let b = self.objects.get_mut(prepared).unwrap();
         let payload = std::mem::replace(&mut b.payload, payload);
-        let charge = std::mem::replace(&mut b.charged, charge);
         let a = self.objects.get_mut(target).unwrap();
         a.payload = payload;
-        a.charged = charge;
         for key in [target, prepared] {
             let object = self.objects.get_mut(key).unwrap();
-            self.changes.record_content_write(key, object);
-            object.structure_version = object.structure_version.wrapping_add(1);
+            self.changes.record_write(key, object, true);
             if self.gc.phase == crate::GcPhase::Mark {
-                object.scan = 0;
-                object.metadata_scanned = false;
-                object.reactive_scanned = false;
-                object.mark = self.gc.cycle;
-                if !object.queued {
-                    object.queued = true;
+                if self.gray.front() == Some(&key) {
+                    self.gc.reset_scan();
+                }
+                object.set_color(self.gc.cycle & 1 != 0);
+                if !object.queued() {
+                    object.set_queued(true);
                     self.gray.push_back(key);
                 }
             }
@@ -210,14 +204,12 @@ impl Heap {
             self.barrier(key)?;
             self.barrier(value)?;
         }
-        let mut values = Values::with_capacity(slots as usize);
-        for &(key, value) in entries {
-            values.push(key);
-            values.push(value);
-        }
-        let index = self.build_dict_index(&values, count, 0, bytes)?;
+        let index = self.build_dict_index(entries, count, 0, bytes)?;
         let bytes = bytes + index.allocation_size() as u64;
-        let payload = Payload::Dict(Box::new(Dict { values, index }));
+        let payload = Payload::Dict(Box::new(Dict {
+            entries: entries.to_vec(),
+            index,
+        }));
         let dict = self.allocate(ObjectKind::Dict, payload, None, bytes);
         let object = self.objects.get_mut(self.key(dict)?).unwrap();
         self.changes.initialize_dict(object, count);
@@ -245,7 +237,7 @@ impl Heap {
             heap: self,
             dict,
             data,
-            content_version: object.content_version,
+            content_version: object.versions(&self.changes).0,
         })
     }
     /// Store at a position already resolved by the caller. Appended keys must
@@ -278,16 +270,20 @@ impl Heap {
                     let Payload::Dict(dict_data) = &mut object.payload else {
                         unreachable!()
                     };
-                    let entries = &mut dict_data.values;
-                    let freed = entries.pop().unwrap().1
-                        + entries.pop().unwrap().1
-                        + std::mem::take(&mut dict_data.index).allocation_size() as u64;
-                    object.charged -= freed;
-                    let extras = object.extras_mut();
+                    dict_data.entries.pop();
+                    let mut freed = std::mem::take(&mut dict_data.index).allocation_size() as u64;
+                    if dict_data.entries.is_empty() {
+                        freed += dict_data.entry_bytes();
+                        dict_data.entries = Vec::new();
+                    }
+                    let extras = object.extras_mut(&mut self.changes);
                     extras.observable_fields -= 1;
                     extras.observable_writable -= 1;
-                    object.content_version = before.content_version;
-                    object.structure_version = before.structure_version;
+                    object.set_versions(
+                        &mut self.changes,
+                        before.content_version,
+                        before.structure_version,
+                    );
                     self.freed(freed);
                     self.rollback_model_position(dict)?;
                     return Err(error);
@@ -310,21 +306,14 @@ impl Heap {
         let Payload::Dict(dict_data) = &object.payload else {
             return Err(HeapError::WrongKind);
         };
-        let values = &dict_data.values;
-        let model = object.model;
+        let model = object.model();
         // A plain field dictionary can still publish changes through its host.
-        let observable = object.observable();
-        let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
-        if index > values.len {
+        let observable = object.observable(&self.changes);
+        if position > dict_data.len() || position >= u32::MAX / 2 {
             return Err(HeapError::OutOfBounds);
         }
-        let append = index == values.len;
-        let extra = if append {
-            values.len.checked_add(2).ok_or(HeapError::OutOfBounds)?;
-            values.growth(2)
-        } else {
-            0
-        };
+        let append = position == dict_data.len();
+        let extra = if append { dict_data.growth() } else { 0 };
         let mapping_bytes = if append && model {
             self.model_append_bytes(dict)?
         } else {
@@ -345,29 +334,25 @@ impl Heap {
         if append && model {
             self.append_model_position(dict)?;
         }
-        let object = self.objects.get_mut(key).unwrap();
+        let object = self.begin_write(key, append)?;
         let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
         };
-        let values = &mut dict_data.values;
         if append {
-            values.push(key_value);
-            values.push(value);
+            dict_data.entries.push((key_value, value));
             if let Some(hash) = hash {
                 dict_data
                     .index
                     .insert_unique(hash, position, |_| unreachable!("reserved index"));
             }
-            object.structure_version = object.structure_version.wrapping_add(1);
-            if object.model {
-                let extras = object.extras_mut();
+            if model {
+                let extras = self.metadata_mut(key)?;
                 extras.observable_fields += 1;
                 extras.observable_writable += 1;
             }
         } else {
-            values.set(index + 1, value);
+            dict_data.entries[position as usize].1 = value;
         }
-        self.changes.record_content_write(key, object);
         if observable {
             let field = if model {
                 self.model_field(dict, position)?
@@ -390,13 +375,11 @@ impl Heap {
         let key = self.key(dict)?;
         let field = self.model_field(dict, position)?;
         self.barrier(value)?;
-        let object = self.objects.get_mut(key).unwrap();
+        let object = self.begin_write(key, false)?;
         let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
         };
-        let values = &mut dict_data.values;
-        values.set(position * 2 + 1, value);
-        self.changes.record_content_write(key, object);
+        dict_data.entries[position as usize].1 = value;
         self.invalidate_reactive(dict, Some(field))
     }
 }
@@ -671,13 +654,16 @@ mod tests {
             })
             .unwrap();
             let object = heap.objects.get(key).unwrap();
-            if object.mark == heap.gc.cycle && !object.queued {
+            if object.marked(heap.gc.cycle) && !object.queued() {
                 break;
             }
         }
-        assert_ne!(
-            heap.objects.get(heap.key(child).unwrap()).unwrap().mark,
-            heap.gc.cycle
+        assert!(
+            !heap
+                .objects
+                .get(heap.key(child).unwrap())
+                .unwrap()
+                .marked(heap.gc.cycle)
         );
         let charge = heap.stats().charged_bytes;
         let allocations =

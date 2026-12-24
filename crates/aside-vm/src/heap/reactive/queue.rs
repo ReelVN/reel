@@ -6,19 +6,19 @@ impl Heap {
     // No queue growth or traversal is needed at a lazy-read claim boundary.
     pub(in crate::heap) fn enqueue_derived(&mut self, key: ObjRef) {
         let object = self.objects.get_mut(key).unwrap();
-        if object.derived_dirty {
+        if object.derived_dirty() {
             return;
         }
         self.changes.invalidate();
-        object.derived_dirty = true;
-        let extras = object.extras_mut();
+        object.set_derived_dirty(true);
+        let extras = object.extras_mut(&mut self.changes);
         extras.derived_previous = self.reactive_tail;
         extras.derived_next = None;
         if let Some(tail) = self.reactive_tail {
             self.objects
                 .get_mut(tail)
                 .unwrap()
-                .extras_mut()
+                .extras_mut(&mut self.changes)
                 .derived_next = Some(key);
         } else {
             self.reactive_head = Some(key);
@@ -27,19 +27,17 @@ impl Heap {
     }
     pub(in crate::heap) fn unlink_derived(&mut self, key: ObjRef) {
         let object = self.objects.get_mut(key).unwrap();
-        if !object.derived_dirty {
+        if !object.derived_dirty() {
             return;
         }
-        object.derived_dirty = false;
-        let (previous, next) = object
-            .extras
-            .as_deref_mut()
-            .map_or((None, None), |e| (e.derived_previous.take(), e.derived_next.take()));
+        object.set_derived_dirty(false);
+        let extras = object.extras_mut(&mut self.changes);
+        let (previous, next) = (extras.derived_previous.take(), extras.derived_next.take());
         if let Some(previous) = previous {
             self.objects
                 .get_mut(previous)
                 .unwrap()
-                .extras_mut()
+                .extras_mut(&mut self.changes)
                 .derived_next = next;
         } else {
             self.reactive_head = next;
@@ -48,7 +46,7 @@ impl Heap {
             self.objects
                 .get_mut(next)
                 .unwrap()
-                .extras_mut()
+                .extras_mut(&mut self.changes)
                 .derived_previous = previous;
         } else {
             self.reactive_tail = previous;
@@ -77,7 +75,7 @@ impl Heap {
     }
     /// Whether an output has a pending derived evaluation.
     pub fn derived_is_queued(&self, output: Value) -> Result<bool, HeapError> {
-        Ok(self.object(self.key(output)?)?.derived_dirty)
+        Ok(self.object(self.key(output)?)?.derived_dirty())
     }
     /// Read existing queued identities without copying or rooting another graph.
     pub fn pending_derived_outputs(&self) -> impl Iterator<Item = Value> + '_ {
@@ -85,8 +83,8 @@ impl Heap {
         std::iter::from_fn(move || {
             while let Some(key) = next {
                 let object = self.objects.get(key).unwrap();
-                next = object.derived_next();
-                if !object.dying && !(self.gc.cutoff() && object.mark != self.gc.cycle) {
+                next = object.extras(&self.changes).derived_next;
+                if !object.dying() && !(self.gc.cutoff() && !object.marked(self.gc.cycle)) {
                     return Some(Value::object(key.data().as_ffi()));
                 }
             }
@@ -98,7 +96,7 @@ impl Heap {
         while let Some(key) = self.reactive_head {
             self.unlink_derived(key);
             let object = self.objects.get(key).unwrap();
-            if object.dying || (self.gc.cutoff() && object.mark != self.gc.cycle) {
+            if object.dying() || (self.gc.cutoff() && !object.marked(self.gc.cycle)) {
                 continue;
             }
             let value = Value::object(key.data().as_ffi());

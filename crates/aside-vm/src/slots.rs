@@ -25,6 +25,10 @@ enum Slot<T> {
     Retired,
 }
 
+// Pinned slotmap stores the free link in the payload union plus one u32 version.
+type ObjectSlot = (Slot<crate::heap::Object>, u32);
+const _: () = assert!(size_of::<ObjectSlot>() <= 48);
+
 pub(crate) struct Slots<K: Key, T> {
     map: Option<SlotMap<K, Slot<T>>>,
     limit: usize,

@@ -14,7 +14,7 @@ fn heap(limit: u32) -> Heap {
 fn prefix_updates_charge_only_allocated_capacity() {
     let mut heap = heap(7);
     let target = heap.alloc_array(&[]).unwrap();
-    let data: Vec<_> = (0..161).map(Value::int).collect();
+    let data: Vec<_> = (0..7 * 255).map(Value::int).collect();
     let before = heap.stats().payload_bytes;
     let allocations = allocation_counter::measure(|| {
         let mut written = 0;
@@ -38,12 +38,30 @@ fn prefix_updates_charge_only_allocated_capacity() {
         );
     }
     let old = heap.info(target).unwrap();
-    let before = heap.stats().payload_bytes;
+    let before = heap.stats();
+    let budget = heap.budget_usage();
+    let hold = budget.reserve(budget.remaining_bytes()).unwrap();
+    assert!(matches!(
+        heap.set_field(target, 29, Value::NULL),
+        Err(HeapError::ResourceLimit { .. })
+    ));
+    assert_eq!(heap.sequence_get(target, 29).unwrap().as_int(), Some(29));
     assert_eq!(
-        heap.array_write(target, 29, &[Value::int(99); 7]).unwrap(),
-        7
+        heap.info(target).unwrap().content_version,
+        old.content_version
     );
-    assert_eq!(heap.stats().payload_bytes, before);
+    drop(hold);
+    let capacity = allocation_counter::measure(|| {
+        assert_eq!(
+            heap.array_write(target, 29, &[Value::int(99); 7]).unwrap(),
+            7
+        );
+    });
+    assert_eq!(heap.stats().payload_bytes, before.payload_bytes);
+    assert_eq!(
+        heap.stats().reserved_bytes - before.reserved_bytes,
+        capacity.bytes_current as u64
+    );
     assert_eq!(
         heap.info(target).unwrap().structure_version,
         old.structure_version
@@ -52,7 +70,7 @@ fn prefix_updates_charge_only_allocated_capacity() {
         heap.info(target).unwrap().content_version,
         old.content_version + 1
     );
-    for offset in [0, 7, 8, 31, 32, 95, 96, 160, 161] {
+    for offset in [0, 7, 8, 31, 32, 95, 96, 160, 161, 1784, 1785] {
         let segment = heap.array_segment(target, offset).unwrap();
         assert!(segment.len() <= 7);
         for (i, value) in segment.iter().enumerate() {
@@ -64,7 +82,7 @@ fn prefix_updates_charge_only_allocated_capacity() {
         }
     }
     let version = heap.info(target).unwrap().content_version;
-    assert_eq!(heap.array_write(target, 161, &[]).unwrap(), 0);
+    assert_eq!(heap.array_write(target, 1785, &[]).unwrap(), 0);
     assert_eq!(heap.info(target).unwrap().content_version, version);
 }
 #[test]
@@ -129,7 +147,7 @@ fn bounded_moves_keep_edges_alive_across_a_partial_collection() {
             units: 1,
             ..Default::default()
         };
-        while heap.objects.get(key).unwrap().scan < 33 {
+        while heap.scan_offset(key) < 33 {
             heap.gc_step(step).unwrap();
         }
         assert_eq!(heap.phase(), GcPhase::Mark);
@@ -164,7 +182,7 @@ fn copied_and_repeated_objects_are_shaded_after_the_destination_is_scanned() {
     heap.begin_collection().unwrap();
     let key = heap.key(target).unwrap();
     for _ in 0..1000 {
-        if heap.objects.get(key).unwrap().scan == 4 {
+        if heap.scan_offset(key) == 4 {
             break;
         }
         heap.gc_step(GcBudget {
@@ -174,7 +192,7 @@ fn copied_and_repeated_objects_are_shaded_after_the_destination_is_scanned() {
         .unwrap();
     }
     assert_eq!(heap.phase(), GcPhase::Mark);
-    assert_eq!(heap.objects.get(key).unwrap().scan, 4);
+    assert_eq!(heap.scan_offset(key), 4);
     heap.array_write(target, 0, &[child]).unwrap();
     assert_eq!(heap.array_append_repeated(target, repeated, 12).unwrap(), 8);
     while heap.phase() != GcPhase::Idle {

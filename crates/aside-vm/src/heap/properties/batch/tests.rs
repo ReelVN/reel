@@ -224,7 +224,7 @@ fn a_model_follower_defers_object_adoption_before_fast_publication() {
             .same_bits(value)
     );
     assert!(heap.is_model_dict(value).unwrap());
-    assert!(heap.object(heap.key(nested).unwrap()).unwrap().model);
+    assert!(heap.object(heap.key(nested).unwrap()).unwrap().model());
 }
 static RANGE: HostPropertyValidator = HostPropertyValidator::new("test.range", 1, range);
 
