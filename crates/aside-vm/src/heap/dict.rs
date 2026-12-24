@@ -17,6 +17,13 @@ impl DictRead<'_> {
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         self.data.values.get(index).ok_or(HeapError::OutOfBounds)
     }
+    pub(crate) fn named_field(&self, name: &str) -> Result<Option<(u32, Value)>, HeapError> {
+        self.heap
+            .dict_fast_find_str(self.data, name)
+            .map(|field| Ok((field, self.value(field)?)))
+            .transpose()
+    }
+
     /// Number of key/value pairs in the dictionary.
     pub fn len(&self) -> u32 {
         self.data.len()

@@ -131,17 +131,26 @@ impl Vm {
         self.heap.shared_host_method(object, name)
     }
 
-    pub(super) fn host_member_symbol(&self, frame: &ScriptFrame) -> Option<SymbolId> {
-        frame.member_symbol
+    fn cached_native(&self, receiver: Value, function: FunctionId) -> Option<Value> {
+        let (_, key) = receiver.object_parts()?;
+        let raw = self
+            .method_bindings
+            .get(method_bindings::MethodKey::native(key, function))?;
+        let value = Value::object(self.heap.id(), raw);
+        self.heap.read_object(value).ok().map(|_| value)
     }
 
-    pub(super) fn host_binding_cost(&self, function: FunctionId) -> (u64, u64) {
+    pub(super) fn host_binding_cost(&self, host: Value, function: FunctionId) -> (u64, u64) {
         let p = self.program.package();
         let signature = p.functions[function.index()].signature;
         let receiver = p.signatures[signature.index()].parameters[0].ty;
         (
             4 + self.type_checks.extra(receiver),
-            Values::allocation_bytes(4),
+            if self.cached_native(host, function).is_some() {
+                0
+            } else {
+                Values::allocation_bytes(4)
+            },
         )
     }
 
@@ -165,26 +174,10 @@ impl Vm {
     /// GC-unconfirmed bindings are recreated instead of revived.
     #[inline(always)]
     pub fn bind_native(&mut self, receiver: Value, function: FunctionId) -> Result<Value, VmError> {
-        let result = self.bind_native_inner(receiver, function);
-        result
-    }
-    fn bind_native_inner(
-        &mut self,
-        receiver: Value,
-        function: FunctionId,
-    ) -> Result<Value, VmError> {
         self.validate_native_receiver(receiver, function)?;
-        let receiver_key = receiver.object_parts().map(|(_, key)| key);
-        if let Some(key) = receiver_key
-            && let Some(callable) = self
-                .method_bindings
-                .get(method_bindings::MethodKey::native(key, function))
-        {
-            let value = Value::object(self.heap.id(), callable);
-            if self.heap.read_object(value).is_ok() {
-                self.native_binding_hits += 1;
-                return Ok(value);
-            }
+        if let Some(value) = self.cached_native(receiver, function) {
+            self.native_binding_hits += 1;
+            return Ok(value);
         }
         self.native_binding_misses += 1;
         let p = self.program.package();
@@ -199,7 +192,7 @@ impl Vm {
                 receiver,
             ],
         )?;
-        if let Some(key) = receiver_key {
+        if let Some((_, key)) = receiver.object_parts() {
             self.method_bindings.remember(
                 method_bindings::MethodKey::native(key, function),
                 value.object_parts().unwrap().1,

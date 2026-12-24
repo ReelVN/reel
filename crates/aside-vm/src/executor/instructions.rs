@@ -381,42 +381,32 @@ impl Vm {
                     s.pc = next_pc;
                     return Ok(false);
                 }
-                let host = kind == ObjectKind::Host;
-                let object = if host {
-                    match object_read.host_fields() {
-                        Ok(fields) => fields,
-                        Err(HeapError::RetiredHost) if op == Opcode::MemberGet => {
-                            let key = self.value(self.constants, c).map_err(vm_fault)?;
-                            self.start_host_method(s, r(b), r(a), key)?;
-                            return Ok(false);
-                        }
-                        Err(error) => return Err(heap_fault(error)),
-                    }
-                } else {
-                    object
-                };
                 let key = self.value(self.constants, c).map_err(vm_fault)?;
-                let action = if op == Opcode::MemberGet {
-                    if host {
-                        DictAction::GetHost {
-                            object: r(b),
-                            dest: r(a),
-                        }
-                    } else {
+                let (fields, action) = if kind == ObjectKind::Host {
+                    if op == Opcode::MemberGet {
+                        // The field lookup already ran. Nominal methods survive retirement.
+                        self.start_host_method(s, r(b), r(a), key)?;
+                        return Ok(false);
+                    }
+                    (
+                        object_read.host_fields().map_err(heap_fault)?,
+                        DictAction::SetHost {
+                            object: r(a),
+                            value: r(b),
+                        },
+                    )
+                } else if op == Opcode::MemberGet {
+                    (
+                        object,
                         DictAction::MemberGet {
                             dest: r(a),
                             symbol: SymbolId(c),
-                        }
-                    }
-                } else if host {
-                    DictAction::SetHost {
-                        object: r(a),
-                        value: r(b),
-                    }
+                        },
+                    )
                 } else {
-                    DictAction::Set(r(b))
+                    (object, DictAction::Set(r(b)))
                 };
-                self.start_dict(s, object, key, action)?;
+                self.start_dict(s, fields, key, action)?;
                 return Ok(false);
             }
             Opcode::IndexGet => {

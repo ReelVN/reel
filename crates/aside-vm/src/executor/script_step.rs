@@ -607,11 +607,31 @@ impl Vm {
                 }
             }
             Opcode::MemberGet | Opcode::MemberSet => {
-                let object =
-                    self.value(s.regs, if op == Opcode::MemberGet { b } else { _a })?;
+                let object = self.value(s.regs, if op == Opcode::MemberGet { b } else { _a })?;
                 let object_read = self.heap.read_object(object)?;
-                let info = object_read.info();
-                let kind = info.kind;
+                let kind = object_read.kind();
+                if kind == ObjectKind::Host && op == Opcode::MemberGet {
+                    let name = &self.program.package().symbols[c as usize];
+                    let work = 1 + (name.len() as u64).div_ceil(32);
+                    match object_read.host_fields() {
+                        Ok(fields) => {
+                            if let Some((field, value)) =
+                                self.heap.dict_read(fields)?.named_field(name)?
+                            {
+                                *plan = InstructionPlan::HostField(
+                                    crate::PropertyId {
+                                        host: object,
+                                        field,
+                                    },
+                                    value,
+                                );
+                            }
+                        }
+                        Err(HeapError::RetiredHost) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                    return Ok((work, 0));
+                }
                 if matches!(
                     kind,
                     ObjectKind::FaultEnvelope

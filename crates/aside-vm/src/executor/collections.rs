@@ -45,7 +45,24 @@ impl Vm {
         key: Value,
     ) -> Result<(), FaultKind> {
         self.put(frame.env, 2, key).map_err(vm_fault)?;
-        frame.phase = ScriptPhase::HostMethod { object, dest };
+        let host = self.value(frame.regs, object.0).map_err(vm_fault)?;
+        match self.heap.host_fields(host) {
+            Ok(fields) => {
+                // The named field was absent. Keep the structure version until
+                // binding is admitted, without scanning the same fields again.
+                let info = self.heap.info(fields).map_err(heap_fault)?;
+                self.put(frame.env, 1, fields).map_err(vm_fault)?;
+                frame.dict_work = Some(DictWork {
+                    action: DictAction::GetHost { object, dest },
+                    entry: info.len,
+                    version: info.structure_version,
+                    matched: false,
+                });
+                frame.phase = ScriptPhase::DictScan;
+            }
+            Err(HeapError::RetiredHost) => frame.phase = ScriptPhase::HostMethod { object, dest },
+            Err(error) => return Err(heap_fault(error)),
+        }
         Ok(())
     }
 
@@ -58,7 +75,7 @@ impl Vm {
     ) -> Result<bool, VmError> {
         let host = self.value(frame.regs, object.0)?;
         let key = self.value(frame.env, 2)?;
-        let name = self.host_member_symbol(frame);
+        let name = frame.member_symbol;
         let bytes = if name.is_none() && key.tag() == ValueTag::Object {
             self.heap.info(key)?.len
         } else {
@@ -85,7 +102,7 @@ impl Vm {
                 return Ok(true);
             }
         };
-        let (binding_work, binding_allocation) = self.host_binding_cost(function);
+        let (binding_work, binding_allocation) = self.host_binding_cost(host, function);
         if !meter.take(0, lookup + binding_work, binding_allocation) {
             meter.usage.work += lookup;
             return Ok(false);
@@ -400,16 +417,6 @@ pub(super) struct DictWork {
     matched: bool,
 }
 
-impl DictWork {
-    pub(super) fn named_read(&self, symbol: Option<SymbolId>) -> bool {
-        symbol.is_some()
-            && matches!(
-                self.action,
-                DictAction::MemberGet { .. } | DictAction::GetHost { .. }
-            )
-    }
-}
-
 #[cfg(test)]
 impl DictWork {
     pub(super) fn matched(self) -> bool {
@@ -561,46 +568,38 @@ impl Vm {
         let Some(work) = s.dict_work else {
             return Ok(false);
         };
-        let source_changed = if let DictAction::Spread(spread) = work.action {
-            self.heap
+        self.lookup_changed(s, work, self.heap.info(self.value(s.env, 1)?)?)
+    }
+
+    fn lookup_changed(
+        &self,
+        s: &ScriptFrame,
+        work: DictWork,
+        info: ObjectInfo,
+    ) -> Result<bool, VmError> {
+        if let DictAction::Spread(spread) = work.action
+            && self
+                .heap
                 .info(self.value(s.regs, spread.source.0)?)?
                 .content_version
                 != spread.version
-        } else {
-            false
-        };
-        Ok(
-            source_changed
-                || self.dict_version(self.value(s.env, 1)?, work.action)? != work.version,
-        )
+        {
+            return Ok(true);
+        }
+        Ok(Self::dict_stamp(info, work.action) != work.version)
     }
-    #[inline(always)]
+
     pub(super) fn dict_step(
         &mut self,
         s: &mut ScriptFrame,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let result = self.dict_step_inner(s, meter);
-        result
-    }
-    fn dict_step_inner(&mut self, s: &mut ScriptFrame, meter: &mut Meter) -> Result<bool, VmError> {
         let mut work = s.dict_work.unwrap();
         let dict = self.value(s.env, 1)?;
-        let named = work.named_read(s.member_symbol);
-        let metadata = if named {
-            Some(self.heap.info(dict)?)
-        } else {
-            None
-        };
-        let changed = match metadata {
-            Some(info) => Self::dict_stamp(info, work.action) != work.version,
-            None => self.dict_changed(s)?,
-        };
-        if changed {
+        let info = self.heap.info(dict)?;
+        if self.lookup_changed(s, work, info)? {
             if !meter.take(0, 1, 0) {
                 return Ok(false);
-            }
-            if named {
             }
             // Validate the saved entry before resolving or refreshing its bound
             // source. Key validation may still own a rooted comparison stack.
@@ -611,10 +610,7 @@ impl Vm {
             };
             return Ok(true);
         }
-        let len = match metadata {
-            Some(info) => info.len,
-            None => self.heap.info(dict)?.len,
-        };
+        let len = info.len;
         if matches!(s.phase, ScriptPhase::DictScan)
             && !work.matched
             && work.entry == 0
@@ -633,7 +629,7 @@ impl Vm {
         };
         let scan = matches!(s.phase, ScriptPhase::DictScan);
         let hint = if scan && !work.matched && work.entry == 0 {
-            self.host_member_symbol(s).and_then(|symbol| {
+            s.member_symbol.and_then(|symbol| {
                 let (entry, trusted) =
                     self.member_hints
                         .get(s.code.function, s.pc, dict, work.version)?;
@@ -704,7 +700,7 @@ impl Vm {
         {
             let host = self.value(s.regs, object.0)?;
             let key = self.value(s.env, 2)?;
-            let name = self.host_member_symbol(s);
+            let name = s.member_symbol;
             let bytes = if name.is_none() && key.tag() == ValueTag::Object {
                 self.heap.info(key)?.len
             } else {
@@ -723,8 +719,6 @@ impl Vm {
                 Ok(method) => method,
                 Err(error) => {
                     assert!(meter.take(0, cost.0, 0));
-                    if named {
-                    }
                     self.collection_fault(s, heap_fault(error))?;
                     return Ok(true);
                 }
@@ -732,7 +726,7 @@ impl Vm {
             if matches!(work.action, DictAction::GetHost { .. })
                 && let Some(function) = host_method
             {
-                let (binding_work, binding_allocation) = self.host_binding_cost(function);
+                let (binding_work, binding_allocation) = self.host_binding_cost(host, function);
                 cost.1 += binding_allocation;
                 cost.0 += binding_work;
             }
@@ -776,25 +770,15 @@ impl Vm {
             meter.usage.work += host_lookup_work;
             return Ok(false);
         }
-        if named {
-            if scan && !work.matched && work.entry == 0 && hint.is_none() {
-            }
-        }
-        if let Some((entry, symbol, _, trusted)) = hint {
-            if trusted || self.member_hint_matches(dict, entry, symbol)? {
-                if named {
-                    if trusted {
-                    } else {
-                    }
-                }
-                let lookup = s.dict_work.as_mut().unwrap();
-                lookup.entry = entry;
-                lookup.matched = entry < len;
-                // The following ordinary lookup step still checks its version,
-                // resolves reactive reads and admits the original commit work.
-                return Ok(true);
-            } else if named {
-            }
+        if let Some((entry, symbol, _, trusted)) = hint
+            && (trusted || self.member_hint_matches(dict, entry, symbol)?)
+        {
+            let lookup = s.dict_work.as_mut().unwrap();
+            lookup.entry = entry;
+            lookup.matched = entry < len;
+            // The following ordinary lookup step still checks its version,
+            // resolves reactive reads and admits the original commit work.
+            return Ok(true);
         }
         if let Some(read) = refresh {
             let index = self.index(s.id)?;
@@ -817,8 +801,6 @@ impl Vm {
         } else if store || work.matched || work.entry == scan_len {
             self.dict_commit(s, host_method)?;
         } else {
-            if named {
-            }
             let key = self.value(s.env, 2)?;
             let candidate = self.heap.dict_key(dict, work.entry)?;
             if self.compare_dict_text_key(s, key, candidate, meter)? {
@@ -919,14 +901,6 @@ impl Vm {
         s: &mut ScriptFrame,
         host_method: Option<FunctionId>,
     ) -> Result<(), VmError> {
-        let result = self.dict_commit_inner(s, host_method);
-        result
-    }
-    fn dict_commit_inner(
-        &mut self,
-        s: &mut ScriptFrame,
-        host_method: Option<FunctionId>,
-    ) -> Result<(), VmError> {
         let work = s.dict_work.unwrap();
         let dict = self.value(s.env, 1)?;
         let key = self.value(s.env, 2)?;
@@ -942,7 +916,7 @@ impl Vm {
                 .remember(dict, key, work.version, work.entry);
         }
         if (work.matched || matches!(work.action, DictAction::MemberGet { .. }))
-            && let Some(symbol) = self.host_member_symbol(s)
+            && let Some(symbol) = s.member_symbol
             && self.program.package().symbols[symbol.index()].len() <= member_hints::MAX_KEY_BYTES
         {
             self.member_hints
@@ -1037,8 +1011,6 @@ impl Vm {
                         Err(kind) => return self.collection_fault(s, kind),
                     };
                     self.put(s.regs, dest.0, value)?;
-                    if work.named_read(s.member_symbol) {
-                    }
                     s.dict_work = None;
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;

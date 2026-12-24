@@ -438,8 +438,8 @@ fn extracted_methods_restore_with_the_original_receiver_across_every_slice() {
 }
 
 #[test]
-fn shared_method_lookup_accounts_for_work_when_receiver_validation_must_retry() {
-    let fixture = fixture("fn main(){make().read}");
+fn method_retry_charges_lookup_and_rejects_changed_fields() {
+    let fixture = fixture("fn main(object){object.read}");
     let mut vm = Vm::load(
         fixture.program.clone(),
         fixture.support.clone(),
@@ -451,55 +451,63 @@ fn shared_method_lookup_accounts_for_work_when_receiver_validation_must_retry() 
         .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
     drive(&mut vm, init, &fixture, false, false).unwrap();
-    let task = vm
-        .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
-        .unwrap();
-    let mut work = 1;
-    let mut charged_retries = 0;
-    for _ in 0..10_000 {
-        let budget = SliceBudget {
-            instructions: 1,
-            work,
-            allocation_bytes: 1_000_000,
-            deadline_ns: None,
+    for word in vm.program().package().functions[fixture.main.index()]
+        .code
+        .words()
+    {
+        word.unwrap();
+    }
+    for insert in [false, true] {
+        let heap = vm.heap_mut();
+        let fields = heap.alloc_dict().unwrap();
+        let host = heap.alloc_host(fields, &[Value::int(40)], None).unwrap();
+        let ty = heap.host_type("sample::types::Base").unwrap();
+        heap.set_host_type(host, ty).unwrap();
+        let task = vm
+            .start(fixture.main, &[host], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        let blocked = SliceBudget {
+            allocation_bytes: 0,
+            ..Default::default()
         };
-        match vm.run_slice(task, budget, || 0).unwrap() {
-            RunOutcome::BudgetYield(usage) => {
-                if usage.instructions == 0 && usage.work > 0 && usage.required_work > usage.work {
-                    let RunOutcome::BudgetYield(retry) = vm.run_slice(task, budget, || 0).unwrap()
-                    else {
-                        panic!("a repeated insufficient budget advanced the call");
-                    };
-                    assert_eq!(retry.instructions, 0);
-                    assert_eq!(retry.required_work, usage.required_work);
-                    if retry.work > 0 {
-                        assert!(retry.required_work > retry.work);
-                        charged_retries += 1;
-                    }
-                }
-                work = usage.required_work.max(1);
-            }
-            RunOutcome::HostCall(ticket) => {
-                (fixture.bindings[ticket.native.index()].invoke)(&mut (), &mut vm, ticket).unwrap();
-            }
-            RunOutcome::Returned(delivery) => {
+        let RunOutcome::BudgetYield(first) = vm.run_slice(task, blocked, || 0).unwrap() else {
+            panic!("method binding requires storage");
+        };
+        assert!(first.required_allocation > 0);
+        let short = SliceBudget {
+            work: first.required_work - 1,
+            ..Default::default()
+        };
+        let RunOutcome::BudgetYield(retry) = vm.run_slice(task, short, || 0).unwrap() else {
+            panic!("insufficient work advanced the call");
+        };
+        assert_eq!(retry.instructions, 0);
+        assert_eq!(retry.required_work, first.required_work);
+        assert!(retry.work > 0 && retry.work < retry.required_work);
+        if insert {
+            let key = vm.heap_mut().alloc_string("read").unwrap();
+            vm.heap_mut()
+                .dict_store(fields, 0, key, Value::int(17))
+                .unwrap();
+        }
+        match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
+            RunOutcome::Fault(d) if insert => {
                 assert_eq!(
-                    vm.heap()
-                        .info(vm.delivery_value(delivery).unwrap())
-                        .unwrap()
-                        .kind,
+                    vm.delivery_fault(d).unwrap().unwrap().kind,
+                    FaultKind::ConcurrentModification
+                );
+                vm.discard_delivery(d).unwrap();
+            }
+            RunOutcome::Returned(d) if !insert => {
+                assert_eq!(
+                    vm.heap().info(vm.delivery_value(d).unwrap()).unwrap().kind,
                     aside_vm::ObjectKind::BoundNative
                 );
-                assert_eq!(
-                    charged_retries, 1,
-                    "the lookup before receiver validation is real work"
-                );
-                return;
+                vm.discard_delivery(d).unwrap();
             }
-            other => panic!("method lookup did not complete: {other:?}"),
+            other => panic!("unexpected result after shadowing={insert}: {other:?}"),
         }
     }
-    panic!("method lookup did not make progress");
 }
 
 fn collect(vm: &mut Vm) {

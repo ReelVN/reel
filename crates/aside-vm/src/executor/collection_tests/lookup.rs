@@ -508,7 +508,30 @@ fn derived_point_lookup_observes_the_field_read_at_commit() {
 }
 
 #[test]
-fn derived_host_lookup_rejects_changed_structure_before_resolving_old_entry() {
+fn denied_host_read_does_not_raise_a_binding_cycle() {
+    let mut package = point_lookup_package(false, false);
+    let symbol = package.functions[0].code[0].operands[2];
+    package.symbols[symbol as usize] = "value".into();
+    let mut vm = load(package);
+    let output = vm.heap_mut().alloc_derived(Value::NULL).unwrap();
+    vm.heap_mut().begin_derived(output).unwrap();
+    let task = vm
+        .start(FunctionId(0), &[output], RootOwner(9), Context::Derived)
+        .unwrap();
+    let denied = SliceBudget {
+        instructions: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        vm.run_slice(task, denied, || 0).unwrap(),
+        RunOutcome::BudgetYield(_)
+    ));
+    vm.heap_mut().end_derived(output).unwrap();
+    assert!(returned(&mut vm, task).same_bits(Value::NULL));
+}
+
+#[test]
+fn derived_host_reads_never_use_a_stale_field_position() {
     for indexed in [false, true] {
         for reorder in [false, true] {
             let mut vm = load(point_lookup_package(indexed, false));
@@ -532,28 +555,23 @@ fn derived_host_lookup_rejects_changed_structure_before_resolving_old_entry() {
                 .add_root(RootOwner(8), RootKind::Host, output)
                 .unwrap();
             vm.heap_mut().begin_derived(output).unwrap();
-            let task = pause_point_lookup(&mut vm, host, Context::Derived);
-            for _ in 0..1000 {
-                if matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.dict_work.is_some_and(|work|work.matched()))
-                {
-                    break;
-                }
-                let result = vm
-                    .run_slice(
-                        task,
-                        SliceBudget {
-                            instructions: 1,
-                            work: vm.last_usage.required_work.max(1),
-                            ..Default::default()
-                        },
-                        || 0,
-                    )
+            let task = if indexed {
+                let task = pause_point_lookup(&mut vm, host, Context::Derived);
+                pause_matched_lookup(&mut vm, task);
+                task
+            } else {
+                // The named read commits in one instruction, before the host regains control.
+                let task = vm
+                    .start(FunctionId(0), &[host], RootOwner(9), Context::Derived)
                     .unwrap();
-                assert!(matches!(result, RunOutcome::BudgetYield(_)));
-            }
-            assert!(
-                matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.dict_work.is_some_and(|work|work.matched()))
-            );
+                let first = SliceBudget {
+                    instructions: 1,
+                    ..Default::default()
+                };
+                assert!(matches!(vm.run_slice(task, first, || 0).unwrap(),
+                    RunOutcome::BudgetYield(u) if u.instructions == 1));
+                task
+            };
             vm.heap_mut().clear_collection(fields).unwrap();
             if reorder {
                 vm.heap_mut()
@@ -563,7 +581,11 @@ fn derived_host_lookup_rejects_changed_structure_before_resolving_old_entry() {
                     .dict_store(fields, 1, position, Value::int(42))
                     .unwrap();
             }
-            fault(&mut vm, task, FaultKind::ConcurrentModification);
+            if indexed {
+                fault(&mut vm, task, FaultKind::ConcurrentModification);
+            } else {
+                assert_eq!(returned(&mut vm, task).as_int(), Some(42));
+            }
             vm.heap_mut().end_derived(output).unwrap();
             vm.heap_mut().release_root(root).unwrap();
         }

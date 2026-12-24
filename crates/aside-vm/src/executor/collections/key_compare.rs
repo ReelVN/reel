@@ -54,8 +54,6 @@ impl Vm {
             assert!(meter.next_short_step());
             assert!(meter.take(0, 1, 0));
         }
-        if frame.dict_work.unwrap().named_read(frame.member_symbol) {
-        }
         // Both keys remain owned by the query/dictionary throughout this synchronous
         // comparison. The general equality walk's temporary roots are unnecessary.
         self.dict_comparison_done(frame, Ok(equal))?;

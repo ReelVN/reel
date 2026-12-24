@@ -174,7 +174,9 @@ impl Vm {
             return Ok(true);
         }
         let refresh = if op == Opcode::MemberGet {
-            let property = if let InstructionPlan::ClassRead(target, property) = &plan {
+            let property = if let InstructionPlan::HostField(property, _) = &plan {
+                Some(*property)
+            } else if let InstructionPlan::ClassRead(target, property) = &plan {
                 if self.heap.reactive_evaluating() {
                     cost.0 += target.work();
                     *property
@@ -214,20 +216,12 @@ impl Vm {
                     None
                 }
             };
-            if let Some(property) = property {
-                match self.reactive_read_plan(property, &mut cost) {
-                    Ok(read) => read,
-                    Err(error) => {
-                        self.collection_fault(s, vm_fault(error))?;
-                        self.publish_body_frame(top, s);
-                        return Ok(true);
-                    }
-                }
-            } else {
-                None
+            match property {
+                Some(property) => self.reactive_read_plan(property, &mut cost),
+                None => Ok(None),
             }
         } else {
-            None
+            Ok(None)
         };
         if !m.take(1, cost.0, cost.1) {
             // Dynamic class indexing resolved its symbol before the
@@ -236,43 +230,62 @@ impl Vm {
             self.publish_body_frame(top, s);
             return Ok(false);
         }
-        if let Some(read) = refresh {
-            self.publish_body_frame(top, s);
-            if let Err(error) = self.push_reactive_read(s, read) {
+        match refresh {
+            Ok(None) => {}
+            Ok(Some(read)) => {
+                self.publish_body_frame(top, s);
+                if let Err(error) = self.push_reactive_read(s, read) {
+                    self.collection_fault(s, vm_fault(error))?;
+                    self.publish_body_frame(top, s);
+                }
+                return Ok(true);
+            }
+            Err(error) => {
                 self.collection_fault(s, vm_fault(error))?;
                 self.publish_body_frame(top, s);
+                return Ok(true);
             }
-            return Ok(true);
         }
         s.instruction = None;
         let step = match plan {
-                InstructionPlan::ClassRead(target, _) =>
-                    self.execute_class_read(s, target, Reg(a), Pc(next_pc as u32)),
-                InstructionPlan::Callee(callee) =>
-                    self.execute_call(s, op, a, b, Pc(next_pc as u32), Some(callee)),
-                InstructionPlan::Constant(load) =>
-                    self.execute_constant(s, Reg(a), ConstId(b), load, next),
-                InstructionPlan::StringLiteral(subject) => subject.and_then(|subject| {
-                    let TypeDef::StringLiteral(text) = &self.program.package().types[c as usize]
-                    else {
-                        unreachable!("planned literal type check")
-                    };
-                    let accepted = subject.is_some_and(|value| {
-                        types::string_equal_bytes(&self.heap, value, text).unwrap_or(false)
-                    });
-                    self.write(s.regs, Reg(a), Value::bool(accepted))?;
+            InstructionPlan::HostField(property, value) => self
+                .heap
+                .observe_read(property.host, Some(property.field))
+                .map_err(heap_fault)
+                .and_then(|()| self.write(s.regs, Reg(a), value))
+                .map(|()| {
                     s.pc = next;
-                    Ok(false)
+                    false
                 }),
-                InstructionPlan::TextMatch { branch, accepted } => {
-                    self.write(s.regs, Reg(a), Value::bool(accepted)).map(|()| {
-                        s.pc = branch;
-                        s.instruction_end = branch;
-                        false
-                    })
-                }
-                InstructionPlan::None => self.execute(s, op, a, b, c, Pc(next_pc as u32)),
-            };
+            InstructionPlan::ClassRead(target, _) => {
+                self.execute_class_read(s, target, Reg(a), Pc(next_pc as u32))
+            }
+            InstructionPlan::Callee(callee) => {
+                self.execute_call(s, op, a, b, Pc(next_pc as u32), Some(callee))
+            }
+            InstructionPlan::Constant(load) => {
+                self.execute_constant(s, Reg(a), ConstId(b), load, next)
+            }
+            InstructionPlan::StringLiteral(subject) => subject.and_then(|subject| {
+                let TypeDef::StringLiteral(text) = &self.program.package().types[c as usize] else {
+                    unreachable!("planned literal type check")
+                };
+                let accepted = subject.is_some_and(|value| {
+                    types::string_equal_bytes(&self.heap, value, text).unwrap_or(false)
+                });
+                self.write(s.regs, Reg(a), Value::bool(accepted))?;
+                s.pc = next;
+                Ok(false)
+            }),
+            InstructionPlan::TextMatch { branch, accepted } => {
+                self.write(s.regs, Reg(a), Value::bool(accepted)).map(|()| {
+                    s.pc = branch;
+                    s.instruction_end = branch;
+                    false
+                })
+            }
+            InstructionPlan::None => self.execute(s, op, a, b, c, Pc(next_pc as u32)),
+        };
         match step {
             Ok(true) => {
                 // Call/await committed this cursor before pushing the successor.
