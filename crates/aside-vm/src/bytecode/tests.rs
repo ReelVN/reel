@@ -67,6 +67,7 @@ fn parameter_layout_bytes(program: &VerifiedProgram) -> usize {
         instructions.min(INSTRUCTION_SPECS.len()) * size_of::<(u16, FunctionId, Pc)>();
     program.stats().derived_capacity_bytes
         - opcode_capacity
+        - program.package().functions.len() * size_of::<ParameterMode>()
         - program.native_function_capacity_bytes()
         - program.native_call_capacity_bytes()
         - program.text_match_capacity_bytes()

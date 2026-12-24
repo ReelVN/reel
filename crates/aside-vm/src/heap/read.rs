@@ -28,7 +28,16 @@ impl Heap {
     }
 }
 
-impl ObjectRead<'_> {
+impl<'a> ObjectRead<'a> {
+    /// Contiguous fields of a record whose kind was already resolved.
+    #[inline]
+    pub(crate) fn record_values(self) -> Result<&'a [Value], HeapError> {
+        let Payload::Values(values) = &self.object.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        Ok(values.as_slice())
+    }
+
     #[inline]
     pub(crate) fn kind(self) -> ObjectKind {
         self.object.kind

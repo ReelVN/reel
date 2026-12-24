@@ -16,7 +16,8 @@ impl Vm {
         destination: Reg,
         descriptor: DescriptorId,
         next: Pc,
-        prepared: &InstructionPlan,
+        native: NativeId,
+        receiver: Option<Value>,
         fallback_cost: (u64, u64),
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
@@ -35,29 +36,6 @@ impl Vm {
         if call.contract.is_some() || window.len > 2 || window.len > self.limits.max_arguments {
             return Ok(false);
         }
-        let (native, receiver) = match call.target {
-            CallTarget::Native(native) => (native, None),
-            CallTarget::Function(function) => {
-                let function = &package.functions[function.index()];
-                let FunctionKind::Native(native) = function.kind else {
-                    return Ok(false);
-                };
-                if self.init_symbol == Some(function.name) {
-                    return Ok(false);
-                }
-                (native, None)
-            }
-            CallTarget::Register(_) => {
-                let InstructionPlan::Callee(callee) = prepared else {
-                    return Ok(false);
-                };
-                let FunctionKind::Native(native) = package.functions[callee.function.index()].kind
-                else {
-                    return Ok(false);
-                };
-                (native, callee.receiver)
-            }
-        };
         let parameters = self.native_parameters.data[native.index()];
         let Some(leaf) = parameters.read_only_leaf else {
             return Ok(false);

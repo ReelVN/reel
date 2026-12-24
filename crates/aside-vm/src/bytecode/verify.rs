@@ -68,6 +68,7 @@ struct VerifiedData {
     native_functions: Vec<Option<FunctionId>>,
     /// Sorted (function, parameter) pairs; Value slots need no retained record.
     script_parameter_cells: Vec<(u32, u32)>,
+    parameter_modes: Vec<ParameterMode>,
     module_bindings: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
     writes_linked_globals: bool,
@@ -104,6 +105,7 @@ struct DerivedLayouts {
     native_parameters: Vec<(u32, u32)>,
     native_functions: Vec<Option<FunctionId>>,
     script_parameters: Vec<(u32, u32)>,
+    parameter_modes: Vec<ParameterMode>,
     modules: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
     writes_linked_globals: bool,
@@ -333,6 +335,11 @@ impl VerifiedProgram {
             .checked_ilog2()
             .unwrap_or(0) as u64
     }
+    #[inline]
+    pub(crate) fn parameter_mode(&self, function: FunctionId) -> ParameterMode {
+        self.0.parameter_modes[function.index()]
+    }
+
     /// The verifier fixes every parameter register and retains only Cell slots.
     pub(crate) fn script_parameter_storage(
         &self,
@@ -651,6 +658,7 @@ fn publish(
             native_parameter_cells: layouts.native_parameters,
             native_functions: layouts.native_functions,
             script_parameter_cells: layouts.script_parameters,
+            parameter_modes: layouts.parameter_modes,
             module_bindings: layouts.modules,
             opcode_uses: layouts.opcode_uses,
             writes_linked_globals: layouts.writes_linked_globals,

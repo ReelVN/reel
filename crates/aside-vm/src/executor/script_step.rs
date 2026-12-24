@@ -343,8 +343,12 @@ impl Vm {
                     return Ok(true);
                 };
                 let caught = self.active.caught.data.len() as u64;
-                let next =
-                    (caught + 2).max(self.release_cost(4) + self.commit_work(s.ret) + growth.0);
+                let next = (caught + 2).max(
+                    self.release_cost(4)
+                        + self.upvalue_work(s)
+                        + self.commit_work(s.ret)
+                        + growth.0,
+                );
                 // The scan is not a saved stage. Charge it with its successor
                 // so the reported retry grant can complete this bounded action.
                 if !m.take(0, caught + next, growth.1) {
@@ -363,18 +367,7 @@ impl Vm {
                     ExitReason::Throw(info) if info.fault.is_some() => Some(self.value(s.env, 2)?),
                     _ => None,
                 };
-                let committed = if s.generator {
-                    self.generator_release(s, value, cause, error)?
-                } else {
-                    self.commit(s.ret, value, cause, error)?
-                };
-                if !committed {
-                    self.publish_script_frame(top, s);
-                    return Ok(true);
-                }
-                self.release_script_frame(s)?;
-                self.active.frames.data.remove(top);
-                return Ok(true);
+                return self.complete_script(s, value, cause, error);
             }
             _ => return self.script_operation_step(s, m),
         }
@@ -436,77 +429,6 @@ impl Vm {
                 _ => (1 + self.type_checks.extra(TypeId(c)), 0),
             },
             Opcode::CheckType => (1 + self.type_checks.extra(TypeId(b)), 0),
-            Opcode::Return => (
-                1 + self
-                    .type_checks
-                    .extra(self.program.package().signatures[f.signature.index()].return_type),
-                0,
-            ),
-            Opcode::Call | Opcode::CallNoWait => {
-                let Descriptor::Call(d) = &f.descriptors[b as usize] else {
-                    unreachable!()
-                };
-                let count = match d.arguments {
-                    Arguments::Window(w) => w.len,
-                    Arguments::Packed(r) => {
-                        self.heap.packed_array_len(self.value(s.regs, r.0)?)? / 2
-                    }
-                };
-                let mut allocation = 0;
-                let planned = self
-                    .program
-                    .native_call_plan(s.code.function, DescriptorId(b))
-                    .is_some();
-                let native_count = if planned { 0 } else { count };
-                let cost = match d.target {
-                    CallTarget::Function(id) => self.script_push_cost(id, native_count),
-                    CallTarget::Native(id) => self.native_push_cost(id, native_count),
-                    CallTarget::Register(r) => {
-                        let target = self.value(s.regs, r.0)?;
-                        let target_read = self.heap.read_object(target);
-                        if target_read
-                            .as_ref()
-                            .is_ok_and(|read| read.kind() == ObjectKind::Class)
-                        {
-                            let fields = self.class_field_count(target)?;
-                            allocation = Values::allocation_bytes(
-                                u64::from(crate::class::INSTANCE_HEADER_LEN) + u64::from(fields),
-                            );
-                            (24, 0)
-                        } else {
-                            let bound = target_read
-                                .as_ref()
-                                .is_ok_and(|read| read.kind() == ObjectKind::BoundScript);
-                            let callee = target_read
-                                .map_err(VmError::from)
-                                .and_then(|read| self.read_callee_from(target, read));
-                            let cost = callee
-                                .as_ref()
-                                .map(|read| self.script_push_cost(read.function, count))
-                                .unwrap_or((1, 0));
-                            if let Ok(read) = callee
-                                && let Some(callee) = self.prepare_callee(target, read)
-                            {
-                                *plan = InstructionPlan::Callee(callee);
-                                cost
-                            } else if bound {
-                                let (work, bytes) = self.initializer_cost(target)?;
-                                allocation = bytes;
-                                (cost.0 + work, cost.1)
-                            } else {
-                                cost
-                            }
-                        }
-                    }
-                };
-                (
-                    cost.0
-                        + self.active.unwinds.data.len() as u64
-                        + 1
-                        + 2 * self.program.native_call_lookup_work(),
-                    allocation + cost.1,
-                )
-            }
             Opcode::Await => {
                 let cost = self
                     .heap
@@ -521,7 +443,11 @@ impl Vm {
                     cost.1,
                 )
             }
-            Opcode::CellNew => (1, crate::cell::CELL_BYTES),
+            Opcode::CellNew => (
+                1 + self.upvalue_work(s)
+                    + u64::from(self.active.open.len().checked_ilog2().unwrap_or(0)),
+                crate::cell::CELL_BYTES,
+            ),
             Opcode::MakeClosure => {
                 let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
                     unreachable!()

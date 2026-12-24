@@ -175,7 +175,7 @@ impl<'de> Deserialize<'de> for VmSnapshot {
 }
 impl VmSnapshot {
     /// Version of the VM records, also checked by embedding snapshot containers.
-    pub const FORMAT_VERSION: u32 = 3;
+    pub const FORMAT_VERSION: u32 = 4;
 
     pub(crate) fn new(heap: &Heap, code: [u8; 32], limits: &VmLimits) -> Self {
         Self {

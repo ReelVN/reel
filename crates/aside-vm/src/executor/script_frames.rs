@@ -19,6 +19,7 @@ impl ScriptLayout {
 }
 
 impl Vm {
+    #[inline]
     fn script_layout(&self, function: FunctionId, count: u32) -> ScriptLayout {
         let package = self.program.package();
         let code = &package.functions[function.index()];
@@ -35,6 +36,7 @@ impl Vm {
         }
     }
 
+    #[inline]
     pub(super) fn script_push_cost(&self, function: FunctionId, count: u32) -> (u64, u64) {
         let kind = self.program.package().functions[function.index()].kind;
         let (work, bytes) = if let FunctionKind::Native(native) = kind {
@@ -91,22 +93,6 @@ impl Vm {
         ret: ReturnTo,
         receiver: Option<Option<Value>>,
     ) -> Result<(), VmError> {
-        self.push_script_with_receiver_inner(
-                function, closure, source, count, context, effects, ret, receiver
-            )
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn push_script_with_receiver_inner(
-        &mut self,
-        function: FunctionId,
-        closure: Option<Value>,
-        source: ArgSource,
-        count: u32,
-        context: ContextFlags,
-        effects: Effects,
-        ret: ReturnTo,
-        receiver: Option<Option<Value>>,
-    ) -> Result<(), VmError> {
         if self.active.frames.data.len() == self.limits.max_frames as usize
             || count > self.limits.max_arguments
         {
@@ -125,25 +111,6 @@ impl Vm {
             return self.push_native_bound(native, source, count, site, receiver);
         }
         let layout = self.script_layout(function, count);
-        let needed_full = layout.values();
-        if self.active.stack.len() as u64 + needed_full > self.limits.slots.max_capacity as u64 {
-            return Err(VmError::Heap(HeapError::WindowCapacity));
-        }
-        if !matches!(source, ArgSource::Prefix { .. })
-            && let Some(closure) = closure
-        {
-            self.enter_initializer(closure, function)?;
-        }
-        let f = &self.program.package().functions[function.index()];
-        let f_kind = f.kind;
-        let sig_id = f.signature;
-        let context = inherit(context, f.context);
-        let effects = Effects(
-            effects.0
-                & self.program.package().signatures[sig_id.index()]
-                    .effects
-                    .0,
-        );
         let shared_parameters = matches!(source, ArgSource::Prefix { .. });
         let module = ModuleInstanceId(f.module.0);
         let parameter_module = if let ArgSource::Prefix { frame } = source {
@@ -154,198 +121,160 @@ impl Vm {
         } else {
             module
         };
-        let resolved_receiver = if !shared_parameters {
-            match receiver {
-                Some(receiver) => receiver,
-                None => closure
-                    .map(|value| self.script_receiver(value))
-                    .transpose()?
-                    .flatten(),
-            }
+        let receiver = if shared_parameters {
+            None
+        } else if let Some(receiver) = receiver {
+            receiver
+        } else {
+            closure
+                .map(|value| self.script_receiver(value))
+                .transpose()?
+                .flatten()
+        };
+        let context = inherit(context, f.context);
+        let signature = f.signature;
+        let effects = Effects(
+            effects.0
+                & self.program.package().signatures[signature.index()]
+                    .effects
+                    .0,
+        );
+        let prefix = u32::from(receiver.is_some());
+        let mode = self.program.parameter_mode(function);
+        let window = if mode != ParameterMode::Bind
+            && count.checked_add(prefix) == Some(layout.parameters)
+            && let ArgSource::Caller { frame, descriptor } = source
+            && let Some(Frame::Script(parent)) = self.active.frames.data.last()
+            && parent.id == frame
+            && let Descriptor::Call(call) = &self.program.package().functions
+                [parent.code.function.index()]
+            .descriptors[descriptor.index()]
+            && call.contract.is_none()
+            && let Arguments::Window(args) = call.arguments
+            && args.len == count
+        {
+            let parameters = &self.program.package().signatures[signature.index()].parameters;
+            call.names
+                .iter()
+                .all(|arg| parameters[(arg.offset + prefix) as usize].name == arg.name)
+                .then_some((parent.regs.base + args.start.0, call.names.is_empty()))
         } else {
             None
         };
-        let id = FrameId(self.serial()?);
 
-        // Canonical direct call entry: positional caller window matching exact arity
-        // writes arguments directly into callee registers and enters Body in one step.
-        if matches!(f_kind, FunctionKind::Plain | FunctionKind::Async)
-            && !shared_parameters
-            && let ArgSource::Caller {
-                frame: caller_id,
-                descriptor,
-            } = source
+        // Only an unchanged parameter prefix can alias a caller. Truncation
+        // always restores the original length, even when the slices overlap.
+        let stack_base = self.active.stack.len() as u32;
+        let overlap = mode == ParameterMode::Share
+            && prefix == 0
+            && count != 0
+            && window.is_some_and(|(start, positional)| positional && start + count == stack_base);
+        let scratch = if window.is_some() {
+            0
+        } else {
+            layout.arguments + u64::from(layout.parameters)
+        };
+        let needed = u64::from(layout.registers) + u64::from(layout.environment) + scratch
+            - if overlap { u64::from(count) } else { 0 };
+        let end = u64::from(stack_base) + needed;
+        if end > u64::from(self.limits.slots.max_capacity) {
+            return Err(HeapError::WindowCapacity.into());
+        }
+        if !shared_parameters
+            && let Some(closure) = closure
+            && self.init_symbol == Some(f.name)
         {
-            let sig = &self.program.package().signatures[sig_id.index()];
-            let recv_count = u32::from(resolved_receiver.is_some());
-            if sig.rest.is_none()
-                && (recv_count + count) as usize == sig.parameters.len()
-                && let Ok(caller_idx) = self.index(caller_id)
-                && let Frame::Script(caller) = self.active.frames.data[caller_idx]
-                && let Descriptor::Call(desc) = &self.program.package().functions
-                    [caller.code.function.index()]
-                .descriptors[descriptor.index()]
-                && desc.names.is_empty()
-                && let Arguments::Window(window) = desc.arguments
-                && window.len == count
-            {
-                let param_count = sig.parameters.len();
-                let mut valid = true;
-                for p_idx in 0..param_count {
-                    // Cell parameters require an individually admitted heap allocation.
-                    if matches!(
-                        self.program
-                            .script_parameter_storage(function, p_idx as u32),
-                        BindingStorage::Cell(_)
-                    ) {
-                        valid = false;
-                        break;
-                    }
-                    let arg_val = if let Some(recv) = resolved_receiver {
-                        if p_idx == 0 {
-                            recv
-                        } else {
-                            match self.read(caller.regs, Reg(window.start.0 + p_idx as u32 - 1)) {
-                                Ok(v) => v,
-                                Err(_) => {
-                                    valid = false;
-                                    break;
-                                }
-                            }
-                        }
-                    } else {
-                        match self.read(caller.regs, Reg(window.start.0 + p_idx as u32)) {
-                            Ok(v) => v,
-                            Err(_) => {
-                                valid = false;
-                                break;
-                            }
-                        }
-                    };
-                    let p_ty = self.program.package().signatures[sig_id.index()].parameters[p_idx].ty;
-                    if self.check_type(p_ty, arg_val).is_err() {
-                        valid = false;
-                        break;
-                    }
-                }
-                if valid {
-                    let stack_base = self.active.stack.len() as u32;
-                    let regs = self.alloc_stack_slice(layout.registers)?;
-                    let env = match self.alloc_stack_slice(layout.environment) {
-                        Ok(env) => env,
-                        Err(e) => {
-                            self.active.stack.truncate(stack_base as usize);
-                            return Err(e);
-                        }
-                    };
-                    let init_result: Result<(), VmError> = (|| {
-                        self.put(env, 0, closure.unwrap_or(Value::NULL))?;
-                        for p_idx in 0..param_count {
-                            let arg_val = if let Some(recv) = resolved_receiver {
-                                if p_idx == 0 {
-                                    recv
-                                } else {
-                                    self.active.stack
-                                        [(caller.regs.base + window.start.0 + p_idx as u32 - 1) as usize]
-                                }
-                            } else {
-                                self.active.stack
-                                    [(caller.regs.base + window.start.0 + p_idx as u32) as usize]
-                            };
-                            let storage = self
-                                .program
-                                .script_parameter_storage(function, p_idx as u32);
-                            self.put(regs, storage.reg().0, arg_val)?;
-                        }
-                        Ok(())
-                    })();
-                    if let Err(e) = init_result {
-                        self.active.stack.truncate(stack_base as usize);
-                        return Err(e);
-                    }
-                    self.active.frames.data.push(Frame::Script(ScriptFrame {
-                        id,
-                        code: CodeRef {
-                            function,
-                            version: self.program.package().content_version,
-                        },
-                        module,
-                        pc: Pc(0),
-                        instruction_end: Pc(0),
-                        member_symbol: None,
-                        instruction: None,
-                        instruction_pc: Pc(0),
-                        stack_base,
-                        regs,
-                        env,
-                        args: StackSlice::EMPTY,
-                        bound: StackSlice::EMPTY,
-                        argument_count: count,
-                        closure: closure.is_some(),
-                        shared_parameters,
-                        parameter_module,
-                        effects,
-                        context,
-                        ret,
-                        phase: ScriptPhase::Body,
-                        dict_work: None,
-                        generator: false,
-                    }));
+            self.enter_initializer(closure, function)?;
+        }
+        let id = FrameId(self.serial()?);
+        let mut cursor = if overlap {
+            stack_base - count
+        } else {
+            stack_base
+        };
+        let mut reserve = |len| {
+            let slice = StackSlice { base: cursor, len };
+            cursor += len;
+            slice
+        };
+        let (args, bound) = if window.is_some() {
+            (StackSlice::EMPTY, StackSlice::EMPTY)
+        } else {
+            (reserve(layout.arguments as u32), reserve(layout.parameters))
+        };
+        let (regs, env) = if overlap {
+            (reserve(layout.registers), reserve(layout.environment))
+        } else {
+            let env = reserve(layout.environment);
+            (reserve(layout.registers), env)
+        };
+        self.active.stack.resize(end as usize, Value::UNINIT);
+        let mut frame = ScriptFrame {
+            id,
+            code: CodeRef {
+                function,
+                version: self.program.package().content_version,
+            },
+            module,
+            pc: Pc(0),
+            instruction_end: Pc(0),
+            member_symbol: None,
+            instruction: None,
+            instruction_pc: Pc(0),
+            stack_base,
+            regs,
+            env,
+            args,
+            bound,
+            argument_count: count,
+            closure: closure.is_some(),
+            shared_parameters,
+            parameter_module,
+            effects,
+            context,
+            ret,
+            phase: ScriptPhase::Copy { source, index: 0 },
+            dict_work: None,
+            generator: false,
+        };
+        self.put(env, 0, closure.unwrap_or(Value::NULL))?;
+        if let Some((start, _)) = window {
+            frame.phase = ScriptPhase::Body;
+            let params = &self.program.package().signatures[signature.index()].parameters;
+            for (index, param) in params.iter().enumerate() {
+                let value = if index < prefix as usize {
+                    receiver.unwrap()
+                } else {
+                    self.active.stack[start as usize + index - prefix as usize]
+                };
+                if let Err(kind) = if value.is_uninit() {
+                    Err(FaultKind::Uninitialized)
+                } else {
+                    self.check_type(param.ty, value)
+                } {
+                    // The callee must be visible to binding_location so the fault
+                    // is attributed to the caller and bypasses callee handlers.
+                    let index = self.active.frames.data.len();
+                    self.active.frames.data.push(Frame::Script(frame));
+                    self.preparation_fault(&mut frame, kind)?;
+                    self.publish_script_frame(index, &frame);
                     return Ok(());
                 }
+                if !overlap {
+                    scalars::write_val(
+                        &mut self.active.stack,
+                        &mut self.heap,
+                        regs.base as usize,
+                        index as u32,
+                        value,
+                    );
+                }
             }
+        } else if let Some(receiver) = receiver {
+            self.put(bound, 0, receiver)?;
         }
-
-        let arguments = u32::try_from(layout.arguments).map_err(|_| VmError::Limit)?;
-        let stack_base = self.active.stack.len() as u32;
-        let setup: Result<ScriptFrame, VmError> = (|| {
-            let regs = self.alloc_stack_slice(layout.registers)?;
-            let env = self.alloc_stack_slice(layout.environment)?;
-            let args = self.alloc_stack_slice(arguments)?;
-            let bound = self.alloc_stack_slice(layout.parameters)?;
-            self.put(env, 0, closure.unwrap_or(Value::NULL))?;
-            if let Some(receiver) = resolved_receiver {
-                self.put(bound, 0, receiver)?;
-            }
-            Ok(ScriptFrame {
-                id,
-                code: CodeRef {
-                    function,
-                    version: self.program.package().content_version,
-                },
-                module,
-                pc: Pc(0),
-                instruction_end: Pc(0),
-                member_symbol: None,
-                instruction: None,
-                instruction_pc: Pc(0),
-                stack_base,
-                regs,
-                env,
-                args,
-                bound,
-                argument_count: count,
-                closure: closure.is_some(),
-                shared_parameters,
-                parameter_module,
-                effects,
-                context,
-                ret,
-                phase: ScriptPhase::Copy { source, index: 0 },
-                dict_work: None,
-                generator: false,
-            })
-        })();
-        match setup {
-            Ok(frame) => {
-                self.active.frames.data.push(Frame::Script(frame));
-                Ok(())
-            }
-            Err(e) => {
-                self.active.stack.truncate(stack_base as usize);
-                Err(e)
-            }
-        }
+        self.active.frames.data.push(Frame::Script(frame));
+        Ok(())
     }
     /// Whether a callable declares any parameters beyond its prebound receiver.
     /// Rest parameters count; this does not relax ordinary argument validation.

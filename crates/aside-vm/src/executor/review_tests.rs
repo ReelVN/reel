@@ -418,6 +418,152 @@ fn cross_module_value_default_fault_has_lexical_code_source_and_stack_module_bef
 }
 
 #[test]
+fn explicit_local_reusing_a_parameter_starts_uninitialized() {
+    let mut p = fixtures::helper_native();
+    let Descriptor::Call(call) = &mut p.functions[0].descriptors[0] else {
+        unreachable!()
+    };
+    call.names.push(NamedArg {
+        name: SymbolId(4),
+        offset: 0,
+    });
+    let helper = &mut p.functions[1];
+    helper.bindings[0].initialization = BindingInitialization::Explicit;
+    helper.code[0] = Instruction::new(Opcode::BindRead, 1, 0, 0);
+    let mut vm = load(p, echo_registry());
+    let task = vm
+        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+        .unwrap();
+    let RunOutcome::Fault(id) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap() else {
+        panic!("exposed a parameter through an uninitialized local");
+    };
+    assert_eq!(
+        vm.delivery_fault(id).unwrap().unwrap().kind,
+        FaultKind::Uninitialized
+    );
+}
+
+#[test]
+fn only_unchanged_positional_arguments_share_the_stack_suffix() {
+    for (named, overwrite, limit, expected) in [
+        (false, false, 10, Some(41)),
+        (true, false, 10, None),
+        (false, true, 10, None),
+        (false, true, 11, Some(41)),
+    ] {
+        let mut p = fixtures::helper_native();
+        let main = &mut p.functions[0];
+        main.register_count = 2;
+        main.code[0].operands[0] = 1;
+        main.code[1].operands[0] = 0;
+        let Descriptor::Call(call) = &mut main.descriptors[0] else {
+            unreachable!()
+        };
+        call.arguments = Arguments::Window(RegWindow {
+            start: Reg(1),
+            len: 1,
+        });
+        if named {
+            call.names.push(NamedArg {
+                offset: 0,
+                name: SymbolId(4),
+            });
+        }
+        let helper = &mut p.functions[1];
+        helper.register_count = 1;
+        helper.code = vec![Instruction::new(Opcode::Return, 0, 0, 0)];
+        if overwrite {
+            helper
+                .code
+                .insert(0, Instruction::new(Opcode::LoadConst, 0, 2, 0));
+        }
+        let mut vm = load(p, echo_registry());
+        // Six slots in the caller. The callee needs four more with sharing,
+        // or five if its register could clobber the caller's argument.
+        vm.limits.slots.max_capacity = limit;
+        let task = vm
+            .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+            .unwrap();
+        match (
+            expected,
+            vm.run_slice(task, SliceBudget::default(), || 0).unwrap(),
+        ) {
+            (Some(n), RunOutcome::Returned(id)) => {
+                assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(n));
+            }
+            (None, RunOutcome::Fault(id)) => {
+                assert_eq!(
+                    vm.delivery_fault(id).unwrap().unwrap().kind,
+                    FaultKind::Resource
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_parked_capture_survives_restore_gc_and_owner_exit() {
+    for cancel in [false, true] {
+        let mut package = fixtures::cell_closures();
+        // Return the binding after a second task has called the closure.
+        package.functions[0].code[6] = Instruction::new(Opcode::Return, 0, 0, 0);
+        let mut vm = load(package, RuntimeSupport::default());
+        let owner = vm
+            .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+            .unwrap();
+        reach(&mut vm, owner, |vm| {
+            matches!(vm.active.frames.data.last(), Some(Frame::Script(s))
+            if vm.is_initialized(s.regs, 2))
+        });
+        collect(&mut vm);
+        let (mut vm, owner) = native_plan_tests::restore(vm, owner, RuntimeSupport::default());
+        let Frame::Script(frame) = vm.active.frames.data[0] else {
+            unreachable!()
+        };
+        let closure = vm.value(frame.regs, 2).unwrap();
+        let root = vm
+            .heap
+            .add_root(RootOwner(18), RootKind::Host, closure)
+            .unwrap();
+        let run = |vm: &mut Vm, id, expected| {
+            let RunOutcome::Returned(delivery) =
+                vm.run_slice(id, SliceBudget::default(), || 0).unwrap()
+            else {
+                panic!("expected a return")
+            };
+            assert_eq!(
+                vm.delivery_value(delivery).unwrap().as_int(),
+                Some(expected)
+            );
+            vm.discard_delivery(delivery).unwrap();
+        };
+        let call = |vm: &mut Vm, expected| {
+            let task = vm
+                .start_closure(closure, &[], RootOwner(18), Context::Ordinary)
+                .unwrap();
+            run(vm, task, expected);
+        };
+        call(&mut vm, 42);
+        collect(&mut vm);
+        if cancel {
+            vm.cancel_task(owner).unwrap();
+            assert!(matches!(
+                vm.run_slice(owner, SliceBudget::default(), || 0),
+                Err(VmError::Idle)
+            ));
+        } else {
+            run(&mut vm, owner, 42);
+        }
+        collect(&mut vm);
+        call(&mut vm, 43);
+        vm.heap.release_root(root).unwrap();
+        collect(&mut vm);
+        assert_eq!(vm.heap.stats().live_objects, 0);
+    }
+}
+
+#[test]
 fn cross_module_default_keeps_shared_binder_cells_and_lexical_local_cells_in_its_captures() {
     let mut p = lexical_defaults();
     let local_name = p.symbols.len() as u32;
@@ -498,7 +644,7 @@ fn cross_module_default_keeps_shared_binder_cells_and_lexical_local_cells_in_its
             info.contract.module_version,
             vm.program.package().content_version
         );
-        assert_eq!(vm.heap.cell_read(cell).unwrap().as_int(), Some(expected));
+        assert_eq!(vm.read_upvalue(cell).unwrap().as_int(), Some(expected));
     }
     let mut budget = tiny();
     let mut delivery = None;

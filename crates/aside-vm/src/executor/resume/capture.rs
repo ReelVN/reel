@@ -194,7 +194,7 @@ impl ResumeCaptureCursor {
                 .map_err(error)?;
             let value = match def.storage {
                 BindingStorage::Value(_) => value,
-                BindingStorage::Cell(_) => vm.heap.cell_read(value).map_err(error)?,
+                BindingStorage::Cell(_) => vm.read_upvalue(value).map_err(error)?,
             };
             self.binding += 1;
             return Ok(CaptureProgress::Binding(CapturedBinding {

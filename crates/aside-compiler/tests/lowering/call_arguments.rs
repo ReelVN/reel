@@ -14,6 +14,23 @@ fn descriptor(f: &bc::RuntimeFunction, pc: usize) -> &bc::CallDesc {
 }
 
 #[test]
+fn named_permutation_fits_one_argument_window_and_a_temporary() {
+    let module = analyzed("fn f(a,b,c,d){a} fn main(){f(d:4,c:3,b:2,a:1)}");
+    lowering::lower(
+        &module,
+        &Linkage::default(),
+        Options {
+            limits: lowering::Limits {
+                max_registers: 6,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn shared_operand_metadata_keeps_calls_sources_and_fresh_container_constructions() {
     let c = compiled(
         "fn f(first=null,second=null){first}fn run(){f(first:1);f(first:2);f(second:3);f([1,2]);f([3,4]);f({a:1,b:2});f({a:3,b:4});}",

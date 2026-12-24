@@ -295,33 +295,36 @@ impl Vm {
                 .map_err(heap_fault)?;
             }
             Opcode::CellNew => {
-                let binding = f.bindings[a as usize].clone();
-                let cell = self
-                    .heap
-                    .alloc_language_cell(self.contract(
-                        ModuleId(s.module.0),
-                        binding.ty,
-                        binding.mutable,
-                    ))
-                    .map_err(heap_fault)?;
-                self.write(s.regs, binding.storage.reg(), cell)?;
+                let binding = &f.bindings[a as usize];
+                let reg = binding.storage.reg();
+                let contract = self.contract(ModuleId(s.module.0), binding.ty, binding.mutable);
+                if s.generator {
+                    let cell = self
+                        .heap
+                        .alloc_language_cell(contract)
+                        .map_err(heap_fault)?;
+                    self.write(s.regs, reg, cell)?;
+                } else {
+                    self.open_binding(s.regs.base + reg.0, contract)
+                        .map_err(heap_fault)?;
+                }
             }
             Opcode::CellRead => {
                 let cell = self.read(s.regs, r(b))?;
-                let v = self.heap.cell_read(cell).map_err(heap_fault)?;
+                let v = self.read_upvalue(cell).map_err(heap_fault)?;
                 self.write(s.regs, r(a), v)?;
             }
             Opcode::CellWrite => {
                 let (cell, v) = self.read_pair(s.regs, a, b)?;
                 let contract = self.heap.cell_info(cell).map_err(heap_fault)?.contract;
                 self.check_cell_type(contract, v)?;
-                self.heap.cell_write(cell, v).map_err(heap_fault)?;
+                self.store_upvalue(cell, v, false).map_err(heap_fault)?;
             }
             Opcode::BindRead => {
                 let binding = f.bindings[b as usize].clone();
                 let mut v = self.read(s.regs, binding.storage.reg())?;
                 if matches!(binding.storage, BindingStorage::Cell(_)) {
-                    v = self.heap.cell_read(v).map_err(heap_fault)?;
+                    v = self.read_upvalue(v).map_err(heap_fault)?;
                 }
                 self.write(s.regs, r(a), v)?;
             }
@@ -529,9 +532,6 @@ impl Vm {
                 });
                 return Ok(false);
             }
-            Opcode::Call | Opcode::CallNoWait => {
-                return self.execute_call(s, op, a, b, next_pc, None);
-            }
             Opcode::Await => {
                 self.start_await(s, r(a), r(b))?;
                 return Ok(true);
@@ -540,20 +540,8 @@ impl Vm {
                 self.generator_yield(s, r(a), r(b))?;
                 return Ok(false);
             }
-            Opcode::Return => {
-                let v = self.read(s.regs, r(a))?;
-                let signature = self.program.package().functions[s.code.function.index()].signature;
-                self.check_type(
-                    self.program.package().signatures[signature.index()].return_type,
-                    v,
-                )?;
-                self.put(s.env, 1, v).map_err(vm_fault)?;
-                s.phase = ScriptPhase::Exit {
-                    origin: s.pc,
-                    reason: ExitReason::Return,
-                    skip: None,
-                };
-                return Ok(false);
+            Opcode::Call | Opcode::CallNoWait | Opcode::Return => {
+                unreachable!("the body loop owns calls and returns")
             }
             Opcode::PatternRequire => {
                 if !self.read(s.regs, r(a))?.as_bool().ok_or(FaultKind::Type)? {

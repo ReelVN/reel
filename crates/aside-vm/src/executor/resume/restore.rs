@@ -302,13 +302,16 @@ impl RestoreState {
                 let storage = def.storage;
                 let init = def.initialization;
                 let contract = vm.contract(ModuleId(frame.module.0), def.ty, def.mutable);
-                if !meter.take(0, 5, std::mem::size_of::<crate::cell::CellState>() as u64) {
+                if !meter.take(0, 5 + vm.upvalue_work(&frame), crate::cell::CELL_BYTES) {
                     return Ok(ResumeProgress::BudgetYield(meter.usage));
                 }
-                let cell = vm.heap.alloc_language_cell(contract).map_err(error)?;
-                vm.put(frame.regs, storage.reg().0, cell).map_err(error)?;
                 if let BindingInitialization::Parameter(index) = init {
+                    let cell = vm.heap.alloc_language_cell(contract).map_err(error)?;
+                    vm.put(frame.regs, storage.reg().0, cell).map_err(error)?;
                     vm.put(frame.bound, index, cell).map_err(error)?;
+                } else {
+                    vm.open_binding(frame.regs.base + storage.reg().0, contract)
+                        .map_err(error)?;
                 }
                 self.cell += 1;
                 continue;
@@ -350,7 +353,7 @@ impl RestoreState {
                     }
                     BindingStorage::Cell(reg) => {
                         let cell = vm.value(frame.regs, reg.0).map_err(error)?;
-                        vm.heap.cell_initialize(cell, input).map_err(error)?;
+                        vm.store_upvalue(cell, input, true).map_err(error)?;
                     }
                 }
                 if let BindingInitialization::Parameter(index) = init

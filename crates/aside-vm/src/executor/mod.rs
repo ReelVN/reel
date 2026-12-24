@@ -518,7 +518,7 @@ enum Frame {
     Native(NativeFrame),
 }
 impl Frame {
-    fn id(self) -> FrameId {
+    fn id(&self) -> FrameId {
         match self {
             Self::Script(s) => s.id,
             Self::Native(n) => n.id,
@@ -579,6 +579,7 @@ enum Retirement {
 /// One shared heap/module set, with independently owned task state machines.
 struct TaskState {
     stack: Vec<Value>,
+    open: Vec<Value>,
     frames: ChargedVec<Frame>,
     unwinds: ChargedVec<Unwind>,
     caught: ChargedVec<CaughtFault>,
@@ -661,6 +662,7 @@ mod script_frames;
 mod script_preparation;
 mod script_step;
 mod task_control;
+mod upvalues;
 
 impl Vm {
     pub fn program(&self) -> &VerifiedProgram {
@@ -716,10 +718,11 @@ impl Vm {
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
         // The selected task leaves a hole at its original slot. Never reorder
         // or compact the stacks under an incremental collector's cursor.
-        self.heap.gc_step_impl(budget, Some(self.slots.roots()), |i| {
-            let task = self.tasks.data.get(i)?.as_ref().unwrap_or(&self.active);
-            Some(task.stack.as_slice())
-        })
+        self.heap
+            .gc_step_impl(budget, Some(self.slots.roots()), |i| {
+                let task = self.tasks.data.get(i / 2)?.as_ref().unwrap_or(&self.active);
+                Some(if i % 2 == 0 { &task.stack } else { &task.open })
+            })
     }
     pub fn stats(&self) -> VmStats {
         let mut frames = self.active.frames.data.len();
@@ -759,6 +762,7 @@ impl Vm {
         self.next_id = self.next_id.checked_add(1).ok_or(VmError::Limit)?;
         Ok(id)
     }
+    #[inline]
     fn index(&self, id: FrameId) -> Result<usize, VmError> {
         // Explicit stack return/argument targets are the current frame or its
         // immediate caller. No per-register or per-call map/linear search.

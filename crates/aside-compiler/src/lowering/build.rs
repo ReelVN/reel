@@ -845,7 +845,7 @@ impl Lowerer<'_> {
             module: self.module,
             name: bc::SymbolId(0),
             kind: bc::FunctionKind::Plain,
-            signature: bc::SignatureId(0),
+            signature: self.package.functions[output.index()].signature,
             context: bc::Context::Ordinary,
             captures: Vec::new(),
             register_count: 0,

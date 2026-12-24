@@ -24,16 +24,16 @@ impl Vm {
         }
     }
 
+    #[inline(always)]
     pub(super) fn release_script_frame(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
-        self.release_script_roots(s)
-    }
-
-    fn release_script_roots(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
         if s.generator {
             self.generator_abandon(s)?;
         }
-        self.abort_class(s)?;
+        if !self.active.stack[(s.env.base + 3) as usize].is_uninit() {
+            self.abort_class(s)?;
+        }
         debug_assert!(self.active.stack.len() >= s.stack_base as usize);
+        self.close_upvalues(s.stack_base)?;
         self.active.stack.truncate(s.stack_base as usize);
         Ok(())
     }
@@ -507,7 +507,51 @@ impl Vm {
         }
         Ok(true)
     }
+    /// Normal returns, handled exits and faults publish the result before
+    /// releasing the callee. Cancellation releases the same frame without a result.
+    #[inline(always)]
+    pub(super) fn complete_script(
+        &mut self,
+        s: &ScriptFrame,
+        value: Value,
+        cause: Option<Value>,
+        error: Option<FaultSeed>,
+    ) -> Result<bool, VmError> {
+        let committed = if s.generator {
+            self.generator_release(s, value, cause, error)?
+        } else {
+            self.commit(s.ret, value, cause, error)?
+        };
+        if committed {
+            self.release_script_frame(s)?;
+            self.active.frames.data.pop();
+        } else {
+            self.publish_script_frame(self.active.frames.data.len() - 1, s);
+        }
+        Ok(true)
+    }
+
+    #[inline(always)]
     pub(super) fn commit(
+        &mut self,
+        ret: ReturnTo,
+        value: Value,
+        cause: Option<Value>,
+        error: Option<FaultSeed>,
+    ) -> Result<bool, VmError> {
+        if let ReturnTo::Register { frame, reg, .. } = ret
+            && error.is_none()
+        {
+            let Frame::Script(parent) = &self.active.frames.data[self.index(frame)?] else {
+                return Err(VmError::Contract("return target"));
+            };
+            self.put(parent.regs, reg.0, value)?;
+            return Ok(true);
+        }
+        self.commit_continuation(ret, value, cause, error)
+    }
+
+    fn commit_continuation(
         &mut self,
         ret: ReturnTo,
         value: Value,
@@ -570,7 +614,6 @@ impl Vm {
                     self.active.frames.data[i] = Frame::Script(parent);
                 } else {
                     match ret {
-                        ReturnTo::Register { reg, .. } => self.put(parent.regs, reg.0, value)?,
                         ReturnTo::Class { .. } => self.put(parent.env, 2, value)?,
                         ReturnTo::BuiltinCallback { .. } => self.put(parent.env, 3, value)?,
                         ReturnTo::ReactiveRead { .. } => {}

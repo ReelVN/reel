@@ -358,6 +358,7 @@ pub(crate) fn allocate(
                 Layout::Cell(contract, _) if meta.kind == ObjectKind::Cell => {
                     heap.ensure_bytes(crate::cell::CELL_BYTES)?;
                     Payload::Cell(Box::new(crate::cell::CellState {
+                        open: None,
                         value: None,
                         contract,
                     }))

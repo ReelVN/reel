@@ -16,6 +16,7 @@ impl TaskState {
         let (equality_roots, delivery) = roots()?;
         Ok(Self {
             stack: Vec::with_capacity(64),
+            open: Vec::new(),
             frames,
             unwinds,
             caught,
@@ -231,6 +232,7 @@ impl Vm {
         self.task_index.data.remove(index);
         self.active.cancellation = Cancellation::None;
         self.active.terminal = None;
+        debug_assert!(self.active.open.is_empty());
         self.active.stack.clear();
     }
 
@@ -458,11 +460,11 @@ impl Vm {
             self.active.cancellation = Cancellation::None;
             return Ok(true);
         }
-        let count = match frame {
-            Frame::Script(_) => 4,
-            Frame::Native(native) => native.root_count(),
+        let work = match frame {
+            Frame::Script(s) => self.release_cost(4) + self.upvalue_work(&s),
+            Frame::Native(native) => self.release_cost(native.root_count()),
         };
-        if !meter.take(0, self.release_cost(count), 0) {
+        if !meter.take(0, work, 0) {
             return Ok(false);
         }
         self.release_frame(&frame)?;

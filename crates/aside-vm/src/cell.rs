@@ -30,8 +30,17 @@ pub struct CellInfo {
     pub initialized: bool,
     pub contract: CellContract,
 }
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct OpenSlot {
+    pub task: u32,
+    pub reg: u32,
+    pub slot: u32,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct CellState {
+    /// Owner task slot and stack offset, restored with the owning task.
+    pub open: Option<OpenSlot>,
     pub value: Option<Value>,
     pub contract: CellContract,
 }
@@ -100,11 +109,54 @@ impl Heap {
         }
         Ok(self.allocate(
             ObjectKind::Cell,
-            Payload::Cell(Box::new(CellState { value, contract })),
+            Payload::Cell(Box::new(CellState {
+                open: None,
+                value,
+                contract,
+            })),
             None,
             CELL_BYTES,
         ))
     }
+    pub(crate) fn cell_slot(&self, cell: Value) -> Result<Option<OpenSlot>, HeapError> {
+        let Payload::Cell(state) = &self.object(self.key(cell)?)?.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        Ok(state.open)
+    }
+
+    pub(crate) fn open_cell(&mut self, cell: Value, location: OpenSlot) -> Result<(), HeapError> {
+        let key = self.key(cell)?;
+        let Payload::Cell(state) = &mut self
+            .objects
+            .get_mut(key)
+            .ok_or(HeapError::WrongKind)?
+            .payload
+        else {
+            return Err(HeapError::WrongKind);
+        };
+        if state.open.is_some() || state.value.is_some() {
+            return Err(HeapError::AlreadyInitialized);
+        }
+        state.open = Some(location);
+        Ok(())
+    }
+
+    pub(crate) fn close_cell(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
+        let key = self.key(cell)?;
+        if !value.is_uninit() {
+            self.shade(value);
+        }
+        let obj = self.objects.get_mut(key).expect("live open cell");
+        let Payload::Cell(state) = &mut obj.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        state.open = None;
+        state.value = (!value.is_uninit()).then_some(value);
+        self.changes.record_content_write(key, obj);
+        Ok(())
+    }
+
     pub fn cell_info(&self, cell: Value) -> Result<CellInfo, HeapError> {
         let Payload::Cell(state) = &self.object(self.key(cell)?)?.payload else {
             return Err(HeapError::WrongKind);
@@ -148,7 +200,7 @@ impl Heap {
         let Payload::Cell(state) = &self.object(key)?.payload else {
             return Err(HeapError::WrongKind);
         };
-        if initialize && state.value.is_some() {
+        if initialize && (state.open.is_some() || state.value.is_some()) {
             return Err(HeapError::AlreadyInitialized);
         }
         if !initialize {

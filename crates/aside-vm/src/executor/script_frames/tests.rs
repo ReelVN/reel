@@ -350,7 +350,7 @@ fn call_cursor_commits_once_before_push_and_restores_the_origin_on_failure() {
             let mut working = source;
             let mut meter = Meter::new(budget);
             assert!(
-                vm.script_body_decoded_step(&mut working, &mut meter, Opcode::Call)
+                vm.call_step(&mut working, &mut meter, Opcode::Call)
                     .unwrap()
             );
             assert_eq!(meter.usage.instructions, 1);

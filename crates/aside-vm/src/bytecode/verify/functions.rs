@@ -8,7 +8,7 @@ pub(super) fn validate_function(
     parameter_layouts: &ParameterLayouts,
     uses: &mut InstructionUses,
     b: &mut Budget,
-) -> Result<usize, Error> {
+) -> Result<(usize, ParameterMode), Error> {
     get(&p.modules, f.module.0, "function module")?;
     symbol(p, f.name)?;
     let s = get(&p.signatures, f.signature.0, "function signature")?;
@@ -26,10 +26,32 @@ pub(super) fn validate_function(
             ErrorKind::Signature,
             "native callable uses the registration's preparation contract",
         )?;
-        return validate_source_map(p, f, true).map(|()| 0);
+        return validate_source_map(p, f, true).map(|()| (0, ParameterMode::Bind));
     }
     b.work(s.parameters.len() as u64)?;
+    let prefix = s.parameters.len() as u32;
+    let range = parameter_layouts.offsets[fi]..parameter_layouts.offsets[fi + 1];
+    b.work(f.bindings.len() as u64)?;
+    let mut mode = if !matches!(f.kind, FunctionKind::Plain | FunctionKind::Async)
+        || s.rest.is_some()
+        || f.bindings.iter().any(|binding| {
+            matches!(binding.initialization, BindingInitialization::Explicit)
+                && binding.storage.reg().0 < prefix
+        })
+        || parameter_layouts.declarations[range]
+            .iter()
+            .any(|item| item.2)
+    {
+        ParameterMode::Bind
+    } else if f.regions.is_empty() {
+        ParameterMode::Share
+    } else {
+        ParameterMode::Copy
+    };
     for (i, param) in s.parameters.iter().enumerate() {
+        if !matches!(p.types[param.ty.index()], TypeDef::Builtin(_)) {
+            mode = ParameterMode::Bind;
+        }
         if let Some(ParameterDefault::Function(default_id)) = param.default {
             let default = &p.functions[default_id.index()];
             b.work(default.captures.len() as u64)?;
@@ -71,7 +93,8 @@ pub(super) fn validate_function(
     for item in f.code.ranged_iter() {
         let (range, i) = item?;
         let pc = range.start;
-        validate_instruction(p, f, range, &i, b).map_err(|e| located(p, fi, pc, e))?;
+        validate_instruction(p, f, range, &i, b, &mut mode, prefix)
+            .map_err(|e| located(p, fi, pc, e))?;
         if f.regions.is_empty() && text_matches::is_case(&p.types, i) {
             literal_checks += 1;
         }
@@ -100,7 +123,7 @@ pub(super) fn validate_function(
             });
         }
     }
-    Ok(literal_checks)
+    Ok((literal_checks, mode))
 }
 pub(super) fn validate_source_map(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,

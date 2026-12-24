@@ -37,6 +37,15 @@ pub use verify::{
     VerifiablePackage, VerifiedProgram, disassemble, verify,
 };
 
+/// Entry for an exact positional call. Verification also records whether the
+/// parameter prefix can be shared unchanged for the lifetime of the callee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParameterMode {
+    Bind,
+    Copy,
+    Share,
+}
+
 /// Verified metadata and compact instructions share the editable package model.
 pub type RuntimePackage = BytecodePackage<CompactCode, CompactSourceMap, SharedDescriptors>;
 pub type RuntimeFunction = FunctionDef<CompactCode, CompactSourceMap, SharedDescriptors>;

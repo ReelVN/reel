@@ -58,22 +58,12 @@ const OP_CALL_NO_WAIT: u8 = Opcode::CallNoWait as u8;
 const OP_RETURN: u8 = Opcode::Return as u8;
 
 #[inline(always)]
-fn read_reg(stack: &[Value], base: usize, r: u32) -> Result<Value, FaultKind> {
-    let v = stack[base + r as usize];
-    if v.is_uninit() {
-        Err(FaultKind::Uninitialized)
-    } else {
-        Ok(v)
-    }
-}
-
-#[inline(always)]
 fn write_scalar(stack: &mut [Value], base: usize, r: u32, v: Value) {
     stack[base + r as usize] = v;
 }
 
 #[inline(always)]
-fn write_val(stack: &mut [Value], heap: &mut Heap, base: usize, r: u32, v: Value) {
+pub(super) fn write_val(stack: &mut [Value], heap: &mut Heap, base: usize, r: u32, v: Value) {
     if heap.gc_marking() {
         heap.shade_value(v);
     }
@@ -135,8 +125,6 @@ impl Vm {
         let mut func_idx = func_id.index();
         let mut pc = frame.pc.0;
         let mut reg_base = frame.regs.base as usize;
-        let mut env_base = frame.env.base as usize;
-        let mut stack_base = frame.stack_base;
         let mut synchronous = frame.dict_work.is_none();
         let mut cached_inst = frame
             .instruction
@@ -613,13 +601,13 @@ impl Vm {
                     }
                 }
                 OP_BIND_READ => {
-                    let storage =
-                        self.program.package().functions[func_idx].bindings[b as usize].storage;
+                    let binding = &self.program.package().functions[func_idx].bindings[b as usize];
+                    let storage = binding.storage;
                     let raw = self.active.stack[reg_base + storage.reg().0 as usize];
                     if !raw.is_uninit() {
                         let val = match storage {
                             BindingStorage::Value(_) => Ok(raw),
-                            BindingStorage::Cell(_) => self.heap.cell_read(raw),
+                            BindingStorage::Cell(_) => self.read_upvalue(raw),
                         };
                         if let Ok(val) = val {
                             write_val(&mut self.active.stack, &mut self.heap, reg_base, a, val);
@@ -633,7 +621,7 @@ impl Vm {
                 OP_CELL_READ => {
                     let cell = self.active.stack[reg_base + b as usize];
                     if !cell.is_uninit()
-                        && let Ok(val) = self.heap.cell_read(cell)
+                        && let Ok(val) = self.read_upvalue(cell)
                     {
                         write_val(&mut self.active.stack, &mut self.heap, reg_base, a, val);
                         fuel -= 1;
@@ -655,32 +643,52 @@ impl Vm {
                 }
             }
             first_step = false;
-            if !budget_starved
-                && synchronous
-                && matches!(op_u8, OP_CALL | OP_CALL_NO_WAIT | OP_RETURN)
-            {
-                let inlined = if op_u8 == OP_RETURN {
-                    self.try_inline_return(meter, a, func_idx, reg_base, env_base, stack_base)
-                } else {
-                    self.try_inline_call(meter, op_u8, a, b, pc, next_pc, func_idx, reg_base)?
+            if matches!(op_u8, OP_CALL | OP_CALL_NO_WAIT | OP_RETURN) {
+                frame.pc = Pc(pc);
+                frame.instruction_pc = Pc(pc);
+                frame.instruction = Some(instruction);
+                frame.instruction_end = Pc(next_pc);
+                frame.member_symbol = None;
+                let op = match op_u8 {
+                    OP_CALL => Opcode::Call,
+                    OP_CALL_NO_WAIT => Opcode::CallNoWait,
+                    _ => Opcode::Return,
                 };
-                if inlined {
-                    let Frame::Script(top) = *self.active.frames.data.last().unwrap() else {
-                        unreachable!("inline frame switch retains Script frame");
-                    };
-                    frame = top;
-                    func_id = top.code.function;
-                    func_idx = func_id.index();
-                    pc = top.pc.0;
-                    reg_base = top.regs.base as usize;
-                    env_base = top.env.base as usize;
-                    stack_base = top.stack_base;
-                    synchronous = top.dict_work.is_none();
-                    cached_inst = None;
-                    code_start = self.program.package().functions[func_idx].code.start() as usize;
-                    fuel = compute_fuel(meter, false);
-                    continue;
+                let capacity = self.active.stack.capacity();
+                let progressed = if op == Opcode::Return {
+                    self.return_step(&mut frame, Reg(a), meter)?
+                } else {
+                    self.call_step(&mut frame, meter, op)?
+                };
+                if !progressed {
+                    if let Some(working) = working {
+                        *working = frame;
+                    }
+                    return Ok(ScalarStep::Budget);
                 }
+                if capacity != self.active.stack.capacity() {
+                    meter.clock_steps = 0;
+                }
+                let Some(Frame::Script(top)) = self.active.frames.data.last() else {
+                    return Ok(ScalarStep::Done);
+                };
+                if !matches!(top.phase, ScriptPhase::Body) || self.active.blocked.is_some() {
+                    if let Some(working) = working {
+                        *working = *top;
+                    }
+                    return Ok(ScalarStep::Done);
+                }
+                frame = *top;
+                func_id = top.code.function;
+                func_idx = func_id.index();
+                pc = top.pc.0;
+                reg_base = top.regs.base as usize;
+                synchronous = top.dict_work.is_none();
+                cached_inst = top.instruction.filter(|_| top.instruction_pc == top.pc);
+                cached_end = top.instruction_end.0;
+                code_start = self.program.package().functions[func_idx].code.start() as usize;
+                fuel = compute_fuel(meter, false);
+                continue;
             }
             if matches!(
                 op_u8,
@@ -746,358 +754,6 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         self.publish_script_frame(top, &frame);
         Ok(ScalarStep::Done)
-    }
-
-    /// Inline positional Script-to-Script call directly inside `run_body_loop`.
-    /// Returns `Ok(true)` if the callee frame is pushed and ready for immediate execution;
-    /// returns `Ok(false)` to fall back to general Call handling without side effects.
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn try_inline_call(
-        &mut self,
-        meter: &mut Meter,
-        op_u8: u8,
-        dest: u32,
-        desc_idx: u32,
-        call_pc: u32,
-        next_pc: u32,
-        caller_func_idx: usize,
-        caller_reg_base: usize,
-    ) -> Result<bool, VmError> {
-        if self.active.frames.data.len() >= self.limits.max_frames as usize {
-            return Ok(false);
-        }
-        let package = self.program.package();
-        let Descriptor::Call(desc) =
-            &package.functions[caller_func_idx].descriptors[desc_idx as usize]
-        else {
-            return Ok(false);
-        };
-        if desc.contract.is_some() || !desc.names.is_empty() {
-            return Ok(false);
-        }
-        let Arguments::Window(window) = desc.arguments else {
-            return Ok(false);
-        };
-        if window.len > self.limits.max_arguments {
-            return Ok(false);
-        }
-
-        let (callee_id, closure_val, receiver_val) = match desc.target {
-            CallTarget::Function(id) => (id, None, None),
-            CallTarget::Register(reg) => {
-                let Ok(val) = read_reg(&self.active.stack, caller_reg_base, reg.0) else {
-                    return Ok(false);
-                };
-                if val.tag() != ValueTag::Object {
-                    return Ok(false);
-                }
-                let Ok(read) = self.heap.read_object(val) else {
-                    return Ok(false);
-                };
-                match read.kind() {
-                    ObjectKind::Closure => {
-                        let Ok(fid_val) = read.field(0) else {
-                            return Ok(false);
-                        };
-                        let Some(fid) = fid_val.as_int() else {
-                            return Ok(false);
-                        };
-                        (FunctionId(fid as u32), Some(val), None)
-                    }
-                    ObjectKind::BoundScript => {
-                        let Ok(inner) = read.field(0) else {
-                            return Ok(false);
-                        };
-                        let Ok(recv) = read.field(1) else {
-                            return Ok(false);
-                        };
-                        if !recv.same_bits(Value::NULL) {
-                            let Ok(rread) = self.heap.read_object(recv) else {
-                                return Ok(false);
-                            };
-                            let state_slot = match rread.kind() {
-                                ObjectKind::Class => crate::class::ClassSlot::State as u32,
-                                ObjectKind::Instance => crate::class::InstanceSlot::State as u32,
-                                _ => return Ok(false),
-                            };
-                            if rread.field(state_slot).ok().and_then(Value::as_int)
-                                == Some(crate::class::State::Failed as i64)
-                            {
-                                return Ok(false);
-                            }
-                        }
-                        let Ok(iread) = self.heap.read_object(inner) else {
-                            return Ok(false);
-                        };
-                        let Some(fid) = iread.field(0).ok().and_then(Value::as_int) else {
-                            return Ok(false);
-                        };
-                        (
-                            FunctionId(fid as u32),
-                            Some(val),
-                            (!recv.same_bits(Value::NULL)).then_some(recv),
-                        )
-                    }
-                    _ => return Ok(false),
-                }
-            }
-            CallTarget::Native(_) => return Ok(false),
-        };
-
-        let callee_f = &package.functions[callee_id.index()];
-        if !matches!(callee_f.kind, FunctionKind::Plain | FunctionKind::Async) {
-            return Ok(false);
-        }
-        if self.init_symbol == Some(callee_f.name) {
-            return Ok(false);
-        }
-        let sig = &package.signatures[callee_f.signature.index()];
-        let recv_count = u32::from(receiver_val.is_some());
-        if sig.rest.is_some() || (recv_count + window.len) as usize != sig.parameters.len() {
-            return Ok(false);
-        }
-
-        let reg_len = callee_f.register_count;
-        let env_len = 4 + callee_f.regions.len() as u32 * 2;
-        let needed = (reg_len + env_len) as usize;
-        let new_stack_len = self.active.stack.len() + needed;
-        if new_stack_len > self.limits.slots.max_capacity as usize {
-            return Ok(false);
-        }
-
-        let call_work =
-            u64::from(reg_len + env_len + window.len * 2 + sig.parameters.len() as u32 + 5);
-        if call_work > meter.budget.work - meter.usage.work {
-            return Ok(false);
-        }
-
-        // Validate arguments & ensure all parameters use direct Value storage (no Cell allocation).
-        let param_count = sig.parameters.len();
-        for p_idx in 0..param_count {
-            let storage = self
-                .program
-                .script_parameter_storage(callee_id, p_idx as u32);
-            if matches!(storage, BindingStorage::Cell(_)) {
-                return Ok(false);
-            }
-            let arg_val = if let Some(recv) = receiver_val {
-                if p_idx == 0 {
-                    recv
-                } else {
-                    let v = self.active.stack
-                        [caller_reg_base + (window.start.0 + p_idx as u32 - 1) as usize];
-                    if v.is_uninit() {
-                        return Ok(false);
-                    }
-                    v
-                }
-            } else {
-                let v =
-                    self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32) as usize];
-                if v.is_uninit() {
-                    return Ok(false);
-                }
-                v
-            };
-            let p_ty = sig.parameters[p_idx].ty;
-            if !self
-                .type_checks
-                .accepts(package, &self.heap, p_ty, arg_val)
-                .unwrap_or(false)
-            {
-                return Ok(false);
-            }
-        }
-
-        if !meter.take(1, call_work, 0) {
-            return Ok(false);
-        }
-
-        if new_stack_len > self.active.stack.capacity()
-            || self.active.frames.data.len() == self.active.frames.data.capacity()
-        {
-            meter.clock_steps = 0;
-        }
-
-        // Publish caller's next PC before pushing callee.
-        let caller_top = self.active.frames.data.len() - 1;
-        let (caller_id, caller_context, caller_effects) = {
-            let Frame::Script(caller) = &mut self.active.frames.data[caller_top] else {
-                unreachable!()
-            };
-            caller.pc = Pc(next_pc);
-            caller.instruction = None;
-            caller.member_symbol = None;
-            (caller.id, caller.context, caller.effects)
-        };
-
-        let mut context = caller_context;
-        if op_u8 == OP_CALL_NO_WAIT
-            || (!self.active.unwinds.data.is_empty()
-                && self
-                    .active
-                    .unwinds
-                    .data
-                    .iter()
-                    .any(|u| u.frame == caller_id))
-        {
-            context = inherit(context, Context::NoWait);
-        }
-        let context = inherit(context, callee_f.context);
-        let effects = Effects(caller_effects.0 & sig.effects.0);
-        let module = ModuleInstanceId(callee_f.module.0);
-        let version = package.content_version;
-        let id = FrameId(self.serial()?);
-
-        // Push contiguous callee stack slice and write closure + parameters directly.
-        let stack_base = self.active.stack.len() as u32;
-        self.active.stack.resize(new_stack_len, Value::UNINIT);
-        let callee_reg_base = stack_base as usize;
-        let callee_env_base = callee_reg_base + reg_len as usize;
-        let gc_marking = self.heap.gc_marking();
-        let cl = closure_val.unwrap_or(Value::NULL);
-        if gc_marking {
-            self.heap.shade_value(cl);
-        }
-        self.active.stack[callee_env_base] = cl;
-
-        for p_idx in 0..param_count {
-            let arg_val = if let Some(recv) = receiver_val {
-                if p_idx == 0 {
-                    recv
-                } else {
-                    self.active.stack
-                        [caller_reg_base + (window.start.0 + p_idx as u32 - 1) as usize]
-                }
-            } else {
-                self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32) as usize]
-            };
-            let dest_reg = self
-                .program
-                .script_parameter_storage(callee_id, p_idx as u32)
-                .reg()
-                .0;
-            if gc_marking {
-                self.heap.shade_value(arg_val);
-            }
-            self.active.stack[callee_reg_base + dest_reg as usize] = arg_val;
-        }
-
-        self.active.frames.data.push(Frame::Script(ScriptFrame {
-            id,
-            code: CodeRef {
-                function: callee_id,
-                version,
-            },
-            module,
-            pc: Pc(0),
-            instruction_end: Pc(0),
-            member_symbol: None,
-            instruction: None,
-            instruction_pc: Pc(0),
-            stack_base,
-            regs: StackSlice {
-                base: stack_base,
-                len: reg_len,
-            },
-            env: StackSlice {
-                base: callee_env_base as u32,
-                len: env_len,
-            },
-            args: StackSlice::EMPTY,
-            bound: StackSlice::EMPTY,
-            argument_count: window.len,
-            closure: closure_val.is_some(),
-            shared_parameters: false,
-            parameter_module: module,
-            effects,
-            context,
-            ret: ReturnTo::Register {
-                frame: caller_id,
-                reg: Reg(dest),
-                call: Pc(call_pc),
-            },
-            phase: ScriptPhase::Body,
-            dict_work: None,
-            generator: false,
-        }));
-        Ok(true)
-    }
-
-    /// Inline Script-to-Script return directly inside `run_body_loop`.
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn try_inline_return(
-        &mut self,
-        meter: &mut Meter,
-        src_reg: u32,
-        func_idx: usize,
-        reg_base: usize,
-        env_base: usize,
-        stack_base: u32,
-    ) -> bool {
-        let depth = self.active.frames.data.len();
-        if depth < 2 {
-            return false;
-        }
-        let Frame::Script(current) = self.active.frames.data[depth - 1] else {
-            return false;
-        };
-        if current.generator {
-            return false;
-        }
-        let ReturnTo::Register {
-            frame: caller_id,
-            reg: dest_reg,
-            ..
-        } = current.ret
-        else {
-            return false;
-        };
-        let Frame::Script(parent) = self.active.frames.data[depth - 2] else {
-            return false;
-        };
-        if parent.id != caller_id {
-            return false;
-        }
-        let package = self.program.package();
-        let f = &package.functions[func_idx];
-        if !f.regions.is_empty() {
-            return false;
-        }
-        if !self.active.stack[env_base + 3].is_uninit() {
-            return false;
-        }
-        let value = self.active.stack[reg_base + src_reg as usize];
-        if value.is_uninit() {
-            return false;
-        }
-        let return_type = package.signatures[f.signature.index()].return_type;
-        let return_work = 1 + self.type_checks.extra(return_type);
-        if return_work >= 32 {
-            return false;
-        }
-        if !self
-            .type_checks
-            .accepts(package, &self.heap, return_type, value)
-            .unwrap_or(false)
-        {
-            return false;
-        }
-
-        if !meter.take(1, return_work + 4, 0) {
-            return false;
-        }
-
-        let parent_reg_base = parent.regs.base as usize;
-        if self.heap.gc_marking() {
-            self.heap.shade_value(value);
-        }
-        self.active.stack[parent_reg_base + dest_reg.0 as usize] = value;
-        self.active.stack.truncate(stack_base as usize);
-        self.active.frames.data.pop();
-        true
     }
 }
 

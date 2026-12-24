@@ -2,6 +2,31 @@
 use super::*;
 
 impl FunctionBuilder<'_, '_> {
+    /// An immutable function declaration without a lexical environment has
+    /// a fixed code identity. A variable holding a function remains dynamic.
+    fn module_function(&self, node: h::NodeId) -> Option<bc::FunctionId> {
+        let module = self.l.m;
+        if module.hir().node(node).kind != H::Name {
+            return None;
+        }
+        let fact = &module.facts()[node.0 as usize];
+        let symbol = &module.symbols()[fact.symbol?.0 as usize];
+        if symbol.origin != h::BindingOrigin::ModuleGlobal
+            || symbol.kind != h::SymbolKind::Function
+            || symbol.mutable
+        {
+            return None;
+        }
+        let h::Type::Function(id) = module.types()[symbol.ty.0 as usize] else {
+            return None;
+        };
+        let id = self.l.outputs[id.0 as usize]?;
+        self.l.package.functions[id.index()]
+            .captures
+            .is_empty()
+            .then_some(id)
+    }
+
     /// Traverse the completed left side without growing the Rust stack. New
     /// operands and argument bodies keep their ordinary lexical depth.
     pub(super) fn flat_chain(
@@ -51,14 +76,13 @@ impl FunctionBuilder<'_, '_> {
                         }
                         _ => {}
                     }
-                    if let Some(native) = self.l.native(callee)? {
-                        break self.call_with_target(
-                            base,
-                            arguments,
-                            children,
-                            bc::CallTarget::Native(native),
-                            depth,
-                        )?;
+                    let target = self
+                        .l
+                        .native(callee)?
+                        .map(bc::CallTarget::Native)
+                        .or_else(|| self.module_function(callee).map(bc::CallTarget::Function));
+                    if let Some(target) = target {
+                        break self.call_with_target(base, arguments, children, target, depth)?;
                     }
                     callee
                 }

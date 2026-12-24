@@ -14,9 +14,6 @@ impl Vm {
         let [a, b, c] = s.instruction.expect("fetched by the body loop").operands;
         let next = s.instruction_end;
         let mut plan = InstructionPlan::None;
-        if op == Opcode::Return && self.fast_script_return(s, Reg(a), m)? {
-            return Ok(true);
-        }
         let (work, allocation) = if op == Opcode::Is
             && let Some((branch, accepted, work)) = self.indexed_text_test(s, Reg(b), m)
         {
@@ -50,20 +47,12 @@ impl Vm {
                 }
             }
         };
-        let cost = (work, allocation);
-        if matches!(op, Opcode::Call | Opcode::CallNoWait)
-            && self.direct_native_leaf(s, Reg(a), DescriptorId(b), next, &plan, cost, m)?
-        {
-            self.publish_body_frame(top, s);
-            return Ok(true);
-        }
         if !m.take(1, work, allocation) {
             self.publish_body_frame(top, s);
             return Ok(false);
         }
         s.instruction = None;
         let step = match plan {
-            InstructionPlan::Callee(callee) => self.execute_call(s, op, a, b, next, Some(callee)),
             InstructionPlan::Constant(load) => {
                 self.execute_constant(s, Reg(a), ConstId(b), load, next)
             }
@@ -122,59 +111,45 @@ impl Vm {
         Ok(true)
     }
 
-    #[inline(never)]
-    fn fast_script_return(
+    #[inline(always)]
+    pub(super) fn return_step(
         &mut self,
         s: &mut ScriptFrame,
         reg: Reg,
-        m: &mut Meter,
+        meter: &mut Meter,
     ) -> Result<bool, VmError> {
+        let top = self.active.frames.data.len() - 1;
         let f = &self.program.package().functions[s.code.function.index()];
-        if !f.regions.is_empty()
-            || s.generator
-            || s.dict_work.is_some()
-            || !self.active.caught.data.is_empty()
-            || !self.active.unwinds.data.is_empty()
-        {
+        let ty = self.program.package().signatures[f.signature.index()].return_type;
+        let work = 1 + self.type_checks.extra(ty);
+        if !meter.take(1, work, 0) {
+            self.publish_body_frame(top, s);
             return Ok(false);
         }
-        let ReturnTo::Register {
-            frame: caller_id,
-            reg: dest_reg,
-            ..
-        } = s.ret
-        else {
-            return Ok(false);
-        };
-        let return_type = self.program.package().signatures[f.signature.index()].return_type;
-        let return_work = 1 + self.type_checks.extra(return_type);
-        if return_work >= 32 {
-            return Ok(false);
+        s.instruction = None;
+        let result = self.read(s.regs, reg).and_then(|value| {
+            self.check_type(ty, value)?;
+            Ok(value)
+        });
+        match result {
+            Ok(value) => {
+                if f.regions.is_empty()
+                    && !s.generator
+                    && matches!(s.ret, ReturnTo::Register { .. })
+                    && meter.take(0, 4 + self.upvalue_work(s), 0)
+                {
+                    return self.complete_script(s, value, None, None);
+                }
+                self.put(s.env, 1, value)?;
+                s.phase = ScriptPhase::Exit {
+                    origin: s.pc,
+                    reason: ExitReason::Return,
+                    skip: None,
+                };
+            }
+            Err(kind) => self.collection_fault(s, kind)?,
         }
-        let total_work = return_work + 4;
-        if !m.admits_short_steps(3) || !m.admits(1, total_work, 0) {
-            return Ok(false);
-        }
-        let Ok(caller_index) = self.index(caller_id) else {
-            return Ok(false);
-        };
-        let Frame::Script(parent) = &self.active.frames.data[caller_index] else {
-            return Ok(false);
-        };
-        let parent_regs = parent.regs;
-        if self.is_initialized(s.env, 3) {
-            return Ok(false);
-        }
-        let Ok(value) = self.read(s.regs, reg) else {
-            return Ok(false);
-        };
-        if self.check_type(return_type, value).is_err() {
-            return Ok(false);
-        }
-        assert!(m.take(1, total_work, 0));
-        self.put(parent_regs, dest_reg.0, value)?;
-        self.active.stack.truncate(s.stack_base as usize);
-        self.active.frames.data.pop();
+        self.publish_script_frame(top, s);
         Ok(true)
     }
 

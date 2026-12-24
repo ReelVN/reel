@@ -33,12 +33,8 @@ impl Vm {
         match storage {
             BindingStorage::Cell(reg) => {
                 let cell = self.read(frame.regs, reg)?;
-                if opcode == Opcode::BindInit {
-                    self.heap.cell_initialize(cell, value)
-                } else {
-                    self.heap.cell_write(cell, value)
-                }
-                .map_err(heap_fault)
+                self.store_upvalue(cell, value, opcode == Opcode::BindInit)
+                    .map_err(heap_fault)
             }
             BindingStorage::Value(reg) => {
                 let old = self.read(frame.regs, reg);

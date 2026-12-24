@@ -60,6 +60,6 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 The current checkpoint format and the planned replay model have different restoration contracts.
 
-- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. Incompatible changes can prevent restoration. The VM also exposes an exact snapshot API.
+- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. Incompatible changes can prevent restoration. The separate exact VM snapshot API uses format 4 to record open captures.
 - **V2 target.** `StoryRunner` will replay a chapter from its entry data and recorded decisions in the same session. It will skip transient effects while seeking and reconcile stage and audio at commit. `story.record` and this replay model are planned interfaces.
 - **Persistent data.** `persistent` storage is independent of individual story slots and survives rollback.

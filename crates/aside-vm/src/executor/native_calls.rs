@@ -276,6 +276,7 @@ impl Vm {
         let target = self.heap.read_object(closure)?;
         self.read_callee_from(closure, target)
     }
+    #[inline]
     pub(super) fn read_callee_from<'a>(
         &'a self,
         closure: Value,
@@ -299,13 +300,18 @@ impl Vm {
         if kind != ObjectKind::Closure && !bound {
             return Err(VmError::Contract("callee is not a closure"));
         }
-        let fi = read
-            .field(0)?
+        let fields = read.record_values()?;
+        let fi = fields
+            .first()
+            .copied()
+            .ok_or(HeapError::OutOfBounds)?
             .as_int()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or(VmError::Contract("invalid closure code"))?;
-        let version = read
-            .field(1)?
+        let version = fields
+            .get(1)
+            .copied()
+            .ok_or(HeapError::OutOfBounds)?
             .as_int()
             .ok_or(VmError::Contract("invalid closure version"))? as u64;
         let f = self
@@ -315,8 +321,13 @@ impl Vm {
             .get(fi as usize)
             .ok_or(VmError::Contract("foreign closure code"))?;
         if version != self.program.package().content_version
-            || read.field(2)?.as_int() != Some(f.module.0 as i64)
-            || read.len() != f.captures.len() as u32 + 3 + u32::from(bound)
+            || fields
+                .get(2)
+                .copied()
+                .ok_or(HeapError::OutOfBounds)?
+                .as_int()
+                != Some(f.module.0 as i64)
+            || fields.len() != f.captures.len() + 3 + usize::from(bound)
             || (bound && !matches!(f.kind, FunctionKind::Native(_)))
         {
             return Err(VmError::Contract("foreign closure environment/version"));

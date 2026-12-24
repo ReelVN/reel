@@ -97,6 +97,7 @@ struct Header {
 #[derive(Serialize, Deserialize)]
 struct SavedTask {
     stack: Vec<Value>,
+    open: Vec<(crate::cell::OpenSlot, Value)>,
     frames: usize,
     unwinds: usize,
     caught: usize,
@@ -113,9 +114,20 @@ struct SavedTask {
 }
 
 impl SavedTask {
-    fn capture(task: &TaskState) -> Self {
+    fn capture(task: &TaskState, heap: &Heap) -> Self {
         Self {
             stack: task.stack.clone(),
+            open: task
+                .open
+                .iter()
+                .map(|&cell| {
+                    let slot = heap
+                        .cell_slot(cell)
+                        .expect("rooted upvalue")
+                        .expect("open upvalue");
+                    (slot, cell)
+                })
+                .collect(),
             frames: task.frames.data.len(),
             unwinds: task.unwinds.data.len(),
             caught: task.caught.data.len(),
@@ -136,6 +148,7 @@ impl SavedTask {
         let limits = vm.limits;
         if self.frames > limits.max_frames as usize
             || self.stack.len() > limits.slots.max_capacity as usize
+            || self.open.len() > self.stack.len()
             || self.unwinds > limits.max_unwinds as usize
             || self.caught > limits.max_unwinds as usize
             || self.equality_cursors > limits.max_unwinds as usize
@@ -236,7 +249,23 @@ impl SavedTask {
 
         // The selected task reuses the stacks charged during VM admission.
         // Every other slot acquires capacity once, including idle slots.
-        let selected = vm.tasks.data.len() == vm.active_slot;
+        let owner = vm.tasks.data.len();
+        let mut open = Vec::with_capacity(self.open.len());
+        let mut previous = None;
+        for (location, cell) in self.open {
+            if location.task as usize != owner
+                || location.reg >= location.slot
+                || location.slot as usize >= restored_stack.len()
+                || previous.is_some_and(|last| last >= location.reg)
+            {
+                return Err(SnapshotError::Invalid("open upvalue slot".into()));
+            }
+            let cell = map.value(cell)?;
+            vm.heap.open_cell(cell, location)?;
+            open.push(cell);
+            previous = Some(location.reg);
+        }
+        let selected = owner == vm.active_slot;
         vm.tasks.data.push(None);
         let task = if selected {
             vm.active.equality_roots = equality_roots;
@@ -249,6 +278,7 @@ impl SavedTask {
             vm.tasks.data.last_mut().unwrap().insert(task)
         };
         task.stack = restored_stack;
+        task.open = open;
         task.identity = self.identity;
         task.terminal = self.terminal;
         task.cancellation = self.cancellation;
@@ -278,8 +308,10 @@ impl Vm {
     ) -> Result<VmCapture<'a>, SnapshotError> {
         let mut graph = graph::GraphCapture::new(&self.heap)?;
         graph.trace_slice(&self.heap, &self.active.stack)?;
+        graph.trace_slice(&self.heap, &self.active.open)?;
         for task in self.tasks.data.iter().flatten() {
             graph.trace_slice(&self.heap, &task.stack)?;
+            graph.trace_slice(&self.heap, &task.open)?;
         }
         Ok(VmCapture {
             vm: self,
@@ -377,7 +409,7 @@ impl VmCapture<'_> {
                         RecordKind::Task,
                         key,
                         0,
-                        &SavedTask::capture(task),
+                        &SavedTask::capture(task, &self.vm.heap),
                     )?),
                     1 => task
                         .frames
@@ -1303,7 +1335,7 @@ fn exact_snapshot_checks_version_and_native_layout_before_restore() {
         .map(drop)
     };
 
-    for version in [1, 2] {
+    for version in 1..VmSnapshot::FORMAT_VERSION {
         image.version = version;
         for error in [
             VmSnapshot::decode(&image.encode().unwrap())

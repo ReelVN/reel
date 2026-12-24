@@ -341,8 +341,6 @@ impl Vm {
                         self.publish_preparation_phase(s.phase);
                         return Err(error);
                     }
-                    if clear.is_some() {
-                    }
                     binding += 1;
                     s.phase = PreparationPhase::Install { binding };
                 }

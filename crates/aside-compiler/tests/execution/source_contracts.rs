@@ -302,7 +302,12 @@ fn patterns_guards_and_enum_payloads() {
 fn named_arguments_bind_by_name_after_source_order_evaluation() {
     let compiled = compile_source(
         r#"fn pair(a, b) { a * 10 + b }
+        fn rotate(a, b, c) {
+            if a == 1 { return rotate(c: 3, a: 4, b: 2); }
+            a * 100 + b * 10 + c
+        }
         fn main() {
+            if rotate(1, 0, 0) != 423 { throw "recursive permutation"; }
             let mut n = 0;
             fn next() { n += 1; n }
             if pair(b: next(), a: next()) != 21 { throw "evaluation order"; }

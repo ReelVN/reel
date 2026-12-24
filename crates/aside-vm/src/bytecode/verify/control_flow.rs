@@ -116,6 +116,8 @@ pub(super) fn validate_instruction(
     range: std::ops::Range<usize>,
     i: &Instruction,
     b: &mut Budget,
+    mode: &mut ParameterMode,
+    prefix: u32,
 ) -> Result<(), Error> {
     let pc = range.start;
     let spec = instruction_spec(i.opcode)
@@ -127,6 +129,11 @@ pub(super) fn validate_instruction(
     )?;
     // Charge the instruction, operand slots and direct register accesses once.
     let mut work = 1 + spec.operands.len() as u64;
+    let mut writes = |reg: Reg| {
+        if *mode == ParameterMode::Share && reg.0 < prefix {
+            *mode = ParameterMode::Copy;
+        }
+    };
     for (kind, value) in spec.operands.iter().zip(i.operands) {
         use OperandKind::*;
         match kind {
@@ -137,6 +144,9 @@ pub(super) fn validate_instruction(
             )?,
             ReadReg | WriteReg | ReadWriteReg => {
                 reg(f, Reg(value))?;
+                if !matches!(kind, ReadReg) {
+                    writes(Reg(value));
+                }
                 work += 1;
             }
             Const => {
@@ -154,7 +164,10 @@ pub(super) fn validate_instruction(
             }
             Type => ty(p, TypeId(value))?,
             Binding | BindingRead | BindingWrite | BindingInit => {
-                get(&f.bindings, value, "instruction binding")?;
+                let binding = get(&f.bindings, value, "instruction binding")?;
+                if !matches!(kind, BindingRead) {
+                    writes(binding.storage.reg());
+                }
                 work += 1;
             }
             Capture => {
@@ -178,6 +191,10 @@ pub(super) fn validate_instruction(
                     ErrorKind::Index,
                     "descriptor kind mismatch",
                 )?;
+                // Pattern outputs are the only conditional writes in descriptors.
+                if matches!(descriptor, super::super::Descriptor::Pattern(_)) {
+                    writes(Reg(0));
+                }
                 descriptor.charge_registers(f, |units| b.work(units))?;
             }
         }
