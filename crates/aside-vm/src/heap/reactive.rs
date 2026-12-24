@@ -87,7 +87,7 @@ impl Heap {
         self.ensure_bytes(crate::dependencies::BASE_BYTES)?;
         Ok(self.allocate(
             ObjectKind::Dependencies,
-            Payload::Dependencies(Box::default()),
+            Payload::Dependencies(crate::dependencies::Dependencies::new()),
             None,
             crate::dependencies::BASE_BYTES,
         ))
@@ -236,11 +236,12 @@ impl Heap {
         if capture.contains(source, field) {
             return Ok(false);
         }
-        let extra = capture.pair_bytes()?;
-        let chunks = u64::from(Values::growth_bytes(capture.values.len.into(), 2) != 0);
-        self.ensure_bytes(extra)?;
+        let extra = capture.pair_index_bytes()?;
+        let growth = capture.values.growth(2);
+        self.ensure_bytes(extra + growth)?;
         self.barrier(source)?;
-        self.charge(extra, chunks);
+        self.grow_payload(key, growth)?;
+        self.charge(extra, 0);
         let object = self.objects.get_mut(key).unwrap();
         let Payload::Dependencies(capture) = &mut object.payload else {
             unreachable!()

@@ -11,12 +11,11 @@ fn grow_queue(
     if capacity <= old {
         return Ok(0);
     }
-    let reservation = usage.reserve(capacity as u64 * size_of::<HeapKey>() as u64)?;
+    usage.ensure(((capacity - old) * size_of::<HeapKey>()) as u64)?;
     queue
         .try_reserve_exact(capacity - queue.len())
         .map_err(|_| HeapError::AllocationFailure)?;
     let added = ((queue.capacity() - old) * size_of::<HeapKey>()) as u64;
-    drop(reservation);
     usage.charge(added);
     Ok(added)
 }
@@ -30,13 +29,12 @@ fn grow_index<T: Copy + Default>(
     if len <= index.len() {
         return Ok(0);
     }
-    let reservation = usage.reserve(len as u64 * size_of::<T>() as u64)?;
+    usage.ensure((len.saturating_sub(old) * size_of::<T>()) as u64)?;
     index
         .try_reserve_exact(len - index.len())
         .map_err(|_| HeapError::AllocationFailure)?;
     index.resize(len, T::default());
     let added = ((index.capacity() - old) * size_of::<T>()) as u64;
-    drop(reservation);
     usage.charge(added);
     Ok(added)
 }
@@ -55,7 +53,10 @@ impl Heap {
             (self.limits.max_objects as usize)
                 .saturating_sub(self.objects.occupied() + self.objects.retired()),
         );
-        let mut bytes = self.objects.allocation_bytes(additional);
+        let mut bytes = self
+            .objects
+            .growth_capacity_for(additional)
+            .map_or(0, Slots::<HeapKey, Object>::bytes_for);
         for queue in [&self.allocations, &self.gray, &self.release] {
             let mut capacity = queue.capacity();
             for index in 1..=additional {
@@ -75,21 +76,15 @@ impl Heap {
             .get(key)
             .expect("release record owns a dying slot");
         self.changes.record_retirement(key, object);
-        let before = self.objects.reserved_bytes();
         self.objects
             .remove(key)
             .expect("release record owns a dying slot");
-        let released = before - self.objects.reserved_bytes();
-        self.reserved -= released;
-        self.usage.refund(released);
     }
 
     pub(crate) fn ensure_object_slot(&mut self) -> Result<(), HeapError> {
         if self.objects.full() {
             return Err(HeapError::ObjectCapacity);
         }
-        // A reused identity can still require a fresh entity page or queue space.
-        // Prepare by live demand, independently of the generation table's peak.
         let needed = self.objects.occupied() + 1;
         for queue in [&mut self.allocations, &mut self.gray, &mut self.release] {
             if queue.capacity() < needed {
@@ -97,10 +92,8 @@ impl Heap {
                 self.reserved += grow_queue(queue, capacity, &self.usage)?;
             }
         }
-        let before = self.objects.reserved_bytes();
-        let result = self.objects.reserve_one(&self.usage);
-        self.reserved += self.objects.reserved_bytes() - before;
-        result
+        self.reserved += self.objects.reserve_one(&self.usage)?;
+        Ok(())
     }
 
     pub(super) fn ensure_root_slot(&mut self) -> Result<(), HeapError> {

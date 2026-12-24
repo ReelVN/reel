@@ -53,7 +53,7 @@
 - [x] **M0.5-01 具名实参**　在 `executor/script_frames.rs` 与 `executor/scalars.rs` 两个窗口入口排除有名称的调用。验证源码求值顺序及 `pair(b: 2, a: 1) == 12`，有无截止时间均正确，位置实参与默认值保持正常。
 - [x] **M0.5-02 增量 GC**　`executor/mod.rs` 与 `gc.rs` 按稳定任务槽扫描，标记收尾重扫活跃栈，处理新建、复用与开放捕获。双任务仅用参数持有数组时在增量步骤间换任务，逐根预算及默认预算下两者均存活。
 - [x] **M0.5-03 跨任务读取**　从 `executor/resume/capture.rs` 显式读取目标任务栈，查清其他非活动任务读取。原 15 个越界场景全部通过，栈长度相同也不能串值。
-- [ ] **M0.5-04 容量配额**　`payload.rs`、`heap.rs` 与 `heap/dict/index.rs` 按实际容量增长与释放收费。复测 storage 的活数组用例和 3 MiB 下 8 个受根保护数组轮流 push/pop 65,537 个元素。不能留下未计费容量，拒绝扩容时保持原值。
+- [x] **M0.5-04 容量配额**　`payload.rs`、`heap.rs` 与 `heap/dict/index.rs` 按实际容量增长与释放收费。复测 storage 的活数组用例和 3 MiB 下 8 个受根保护数组轮流 push/pop 65,537 个元素。不能留下未计费容量，拒绝扩容时保持原值。
 - [ ] **M0.5-05 截止时间**　取消 Call/Return 在 deadline 下绕开内联的分支，按 `clock_steps` 定期验时。对照无截止与真实 2 ms 切片的结果、调用耗时、最长让出时间，保证取消与超时不多执行操作。
 - [ ] **M0.5-06 存档复制**　定位 `project_scenario_copies_saved_state_without_capturing_current_state` 的 90 秒超时，确保复制已存状态且不捕获当前局。复跑 CLI 全部九个项目场景。
 - [ ] **M0.5-07 粒子等待**　复测窗口暂停、恢复后生产者仍能推进，等待者被唤醒，故事能进入 Finished。

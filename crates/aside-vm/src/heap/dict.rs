@@ -133,7 +133,11 @@ impl Heap {
                 let new = self.object(prepared)?.model_metadata();
                 self.barrier(old)?;
                 self.barrier(new)?;
-                self.objects.get_mut(target).unwrap().extras_mut().model_metadata = new;
+                self.objects
+                    .get_mut(target)
+                    .unwrap()
+                    .extras_mut()
+                    .model_metadata = new;
                 self.objects
                     .get_mut(prepared)
                     .unwrap()
@@ -181,7 +185,9 @@ impl Heap {
     /// Allocate an empty, insertion-ordered dictionary.
     pub fn alloc_dict(&mut self) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
-        Ok(self.allocate(ObjectKind::Dict, Payload::Dict(Box::default()), None, 0))
+        let bytes = size_of::<Dict>() as u64;
+        self.ensure_bytes(bytes)?;
+        Ok(self.allocate(ObjectKind::Dict, Payload::Dict(Box::default()), None, bytes))
     }
 
     /// Allocate a private dictionary from entries already resolved by the host.
@@ -191,7 +197,7 @@ impl Heap {
         let count = u32::try_from(entries.len()).map_err(|_| HeapError::OutOfBounds)?;
         let slots = count.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         self.ensure_object_slot()?;
-        let bytes = Values::allocation_bytes(u64::from(slots));
+        let bytes = size_of::<Dict>() as u64 + Values::allocation_bytes(u64::from(slots));
         self.ensure_bytes(bytes)?;
         for &(key, value) in entries {
             self.barrier(key)?;
@@ -202,18 +208,12 @@ impl Heap {
             values.push(key);
             values.push(value);
         }
-        // The barriers above have handled every edge. Publish with the same
-        // GC queue state as an empty dictionary followed by ordered appends.
-        let dict = self.allocate(ObjectKind::Dict, Payload::Dict(Box::default()), None, 0);
-        self.charge(bytes, values.owned_chunks());
-        let key = self.key(dict)?;
-        let object = self.objects.get_mut(key).unwrap();
-        object.payload = Payload::Dict(Box::new(Dict { values, fast: None }));
-        object.charged = bytes;
+        let index = self.build_dict_index(&values, count, 0, bytes)?;
+        let bytes = bytes + index.allocation_size() as u64;
+        let payload = Payload::Dict(Box::new(Dict { values, index }));
+        let dict = self.allocate(ObjectKind::Dict, payload, None, bytes);
+        let object = self.objects.get_mut(self.key(dict)?).unwrap();
         self.changes.initialize_dict(object, count);
-        if count >= crate::payload::dict::HASH_THRESHOLD {
-            self.dict_index_rebuild(key);
-        }
         Ok(dict)
     }
 
@@ -272,8 +272,9 @@ impl Heap {
                         unreachable!()
                     };
                     let entries = &mut dict_data.values;
-                    let freed = entries.pop().unwrap().1 + entries.pop().unwrap().1;
-                    dict_data.fast = None;
+                    let freed = entries.pop().unwrap().1
+                        + entries.pop().unwrap().1
+                        + std::mem::take(&mut dict_data.index).allocation_size() as u64;
                     object.charged -= freed;
                     let extras = object.extras_mut();
                     extras.observable_fields -= 1;
@@ -313,29 +314,31 @@ impl Heap {
         }
         let append = index == values.len;
         let extra = if append {
-            Values::growth_bytes(values.len.into(), 2)
+            values.len.checked_add(2).ok_or(HeapError::OutOfBounds)?;
+            values.growth(2)
         } else {
             0
         };
-        if append {
-            values.len.checked_add(2).ok_or(HeapError::OutOfBounds)?;
-        }
         let mapping_bytes = if append && model {
             self.model_append_bytes(dict)?
         } else {
             0
         };
-        self.ensure_bytes(extra + mapping_bytes)?;
-        // Both barriers and the complete allocation preflight precede publication.
+        self.barrier(key_value)?;
+        self.barrier(value)?;
+        let hash = if append && position + 1 >= crate::payload::dict::HASH_THRESHOLD {
+            self.reserve_dict_index(key, position + 1, extra + mapping_bytes)?;
+            self.fast_key_hash(key_value)
+        } else {
+            None
+        };
         if model {
             self.adopt_model_value_reserving(dict, value, extra + mapping_bytes)?;
         }
-        self.barrier(key_value)?;
-        self.barrier(value)?;
+        self.grow_payload(key, extra)?;
         if append && model {
             self.append_model_position(dict)?;
         }
-        self.charge(extra, u64::from(extra != 0));
         let object = self.objects.get_mut(key).unwrap();
         let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
@@ -344,6 +347,11 @@ impl Heap {
         if append {
             values.push(key_value);
             values.push(value);
+            if let Some(hash) = hash {
+                dict_data
+                    .index
+                    .insert_unique(hash, position, |_| unreachable!("reserved index"));
+            }
             object.structure_version = object.structure_version.wrapping_add(1);
             if object.model {
                 let extras = object.extras_mut();
@@ -354,10 +362,6 @@ impl Heap {
             values.set(index + 1, value);
         }
         self.changes.record_content_write(key, object);
-        object.charged += extra;
-        if append {
-            self.dict_index_on_append(key, position, key_value);
-        }
         if observable {
             let field = if model {
                 self.model_field(dict, position)?
@@ -573,23 +577,27 @@ mod tests {
             heap.begin_collection().unwrap();
             let revision = heap.mutation_revision();
             let before = heap.stats();
-            let dict = if bulk {
-                heap.alloc_ordered_dict(&entries).unwrap()
-            } else {
-                let dict = heap.alloc_dict().unwrap();
-                for (index, &(key, value)) in entries.iter().enumerate() {
-                    heap.dict_store(dict, index as u32, key, value).unwrap();
+            let mut dict = Value::NULL;
+            let allocations = allocation_counter::measure(|| {
+                if bulk {
+                    dict = heap.alloc_ordered_dict(&entries).unwrap();
+                } else {
+                    dict = heap.alloc_dict().unwrap();
+                    for (index, &(key, value)) in entries.iter().enumerate() {
+                        heap.dict_store(dict, index as u32, key, value).unwrap();
+                    }
                 }
-                dict
-            };
+            });
             let after = heap.stats();
+            assert_eq!(
+                after.payload_bytes - before.payload_bytes,
+                allocations.bytes_current as u64
+            );
             let info = heap.info(dict).unwrap();
             measurements.push((
                 heap.mutation_revision() - revision,
                 info.content_version,
                 info.structure_version,
-                after.gray_len,
-                after.payload_bytes - before.payload_bytes,
             ));
             heap.add_root(RootOwner(1), RootKind::Host, dict).unwrap();
             while heap.phase() != GcPhase::Idle {

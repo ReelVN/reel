@@ -167,7 +167,10 @@ impl Heap {
         if fields.same_bits(Value::NULL) {
             return Ok(0);
         }
-        Ok(Values::growth_bytes(self.sequence_len(fields)?.into(), 1))
+        let Payload::Values(values) = &self.object(self.key(fields)?)?.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        Ok(values.growth(1))
     }
 
     pub(in crate::heap) fn append_model_position(&mut self, dict: Value) -> Result<(), HeapError> {

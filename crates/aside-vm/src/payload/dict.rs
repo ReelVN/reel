@@ -66,14 +66,9 @@ pub(crate) fn fast_hash_scalar(value: Value) -> Option<u64> {
 }
 
 #[derive(Default)]
-pub(crate) struct FastIndex {
-    pub table: HashTable<u32>,
-}
-
-#[derive(Default)]
 pub(crate) struct Dict {
     pub values: Values,
-    pub fast: Option<Box<FastIndex>>,
+    pub index: HashTable<u32>,
 }
 
 impl Dict {

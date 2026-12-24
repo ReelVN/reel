@@ -333,7 +333,6 @@ impl Vm {
             pass: 0,
             cursor: 0,
             expected_tasks: None,
-            range_values: 0,
             constant_validation: None,
             callback_validation: None,
             generator_validation: None,
@@ -467,7 +466,6 @@ pub struct VmRestore<'a> {
     pass: u8,
     cursor: usize,
     expected_tasks: Option<usize>,
-    range_values: u64,
     constant_validation: Option<ConstantValidation>,
     callback_validation: Option<CallbackValidation>,
     generator_validation: Option<generators::GeneratorValidation>,
@@ -551,17 +549,6 @@ impl VmRestore<'_> {
             };
             match self.pass {
                 0 => {
-                    if record.kind == RecordKind::Range {
-                        let range: crate::root_ranges::RangeDescriptor = record.read()?;
-                        self.range_values += u64::from(range.len);
-                        // Each captured slot has at least its initialized-state byte.
-                        // Reject forged counts before allocating execution storage.
-                        if self.range_values > self.image.bytes {
-                            return Err(SnapshotError::Invalid(
-                                "root ranges exceed encoded slots".into(),
-                            ));
-                        }
-                    }
                     if record.kind != RecordKind::Object {
                         graph::allocate(
                             &mut self.vm.heap,
@@ -575,7 +562,7 @@ impl VmRestore<'_> {
                 1 => graph::connect(&mut self.vm.heap, &mut self.vm.slots, &mut self.map, record)?,
                 2 => self.restore_control(record)?,
                 3 => {
-                    graph::validate(&self.vm.heap, &self.map, record)?;
+                    graph::validate(&mut self.vm.heap, &self.map, record)?;
                     if record.kind == RecordKind::Object {
                         let object = *self
                             .map

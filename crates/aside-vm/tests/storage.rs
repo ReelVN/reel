@@ -794,6 +794,39 @@ fn input_caps_and_failed_mutations_leave_content_unchanged() {
 }
 
 #[test]
+fn rooted_live_arrays_cannot_retain_unaccounted_capacity_under_a_three_mib_limit() {
+    let mut h = Heap::new(
+        SessionEpoch(1),
+        HeapLimits {
+            max_bytes: 3 * 1024 * 1024,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let roots: [_; 8] = std::array::from_fn(|_| {
+        let array = h.alloc_array(&[]).unwrap();
+        root(&mut h, array)
+    });
+    let start = h.stats().charged_bytes;
+    let allocations = allocation_counter::measure(|| {
+        for token in roots {
+            let array = h.root_value(token).unwrap();
+            for n in 0..65_537 {
+                h.array_push(array, Value::int(n)).unwrap();
+            }
+            let full = h.stats().charged_bytes;
+            assert_eq!(h.array_pop(array).unwrap().unwrap().as_int(), Some(65_536));
+            assert_eq!(h.stats().charged_bytes, full);
+            for _ in 0..65_536 {
+                h.array_pop(array).unwrap().unwrap();
+            }
+            assert_eq!(h.stats().charged_bytes, start);
+        }
+    });
+    assert_eq!(allocations.bytes_current, 0);
+}
+
+#[test]
 fn live_arrays_return_all_payload_allocations_when_the_last_element_is_removed() {
     let mut h = heap(256);
     let reserved = h.stats().reserved_bytes;

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Heap limits now include spare array and buffer capacity and dictionary index storage. Empty arrays release their backing allocation.
+
 - Fixed saves that could capture another task’s local variables or crash when a different task was active.
 
 - Fixed a task switch during garbage collection that could reclaim values still in use by another script.

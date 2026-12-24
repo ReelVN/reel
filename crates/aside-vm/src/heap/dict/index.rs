@@ -1,8 +1,6 @@
 //! O(1) `hashbrown::HashTable` lookup and incremental maintenance for `Dict`.
 use super::*;
-use crate::payload::dict::{
-    FastIndex, HASH_THRESHOLD, fast_hash_bytes, fast_hash_scalar,
-};
+use crate::payload::dict::{HASH_THRESHOLD, fast_hash_bytes, fast_hash_scalar};
 use hashbrown::HashTable;
 use std::cmp::Ordering;
 
@@ -79,9 +77,9 @@ impl Heap {
     #[inline]
     pub(crate) fn dict_fast_find(&self, dict: &Dict, key: Value) -> Option<Option<u32>> {
         let hash = self.fast_key_hash(key)?;
-        if let Some(fast) = &dict.fast {
-            let found = fast
-                .table
+        if dict.index.capacity() != 0 {
+            let found = dict
+                .index
                 .find(hash, |&pos| {
                     let stored = dict.values.get(pos * 2).unwrap();
                     self.fast_key_eq(stored, key)
@@ -103,10 +101,10 @@ impl Heap {
     #[inline]
     pub(crate) fn dict_fast_find_str(&self, dict: &Dict, name: &str) -> Option<u32> {
         let bytes = name.as_bytes();
-        if let Some(fast) = &dict.fast {
+        if dict.index.capacity() != 0 {
             let hash = fast_hash_bytes(1, bytes);
-            return fast
-                .table
+            return dict
+                .index
                 .find(hash, |&pos| {
                     let stored = dict.values.get(pos * 2).unwrap();
                     self.key_equals_str(stored, bytes)
@@ -123,94 +121,74 @@ impl Heap {
         None
     }
 
-    pub(crate) fn dict_index_rebuild(&mut self, object_key: HeapKey) {
-        let len = {
-            let Some(obj) = self.objects.get(object_key) else {
-                return;
-            };
-            let Payload::Dict(dict) = &obj.payload else {
-                return;
-            };
-            dict.len()
-        };
-        if len < HASH_THRESHOLD {
-            return;
+    pub(super) fn build_dict_index(
+        &self,
+        values: &Values,
+        count: u32,
+        old_bytes: u64,
+        pending: u64,
+    ) -> Result<HashTable<u32>, HeapError> {
+        let mut table = HashTable::new();
+        if count < HASH_THRESHOLD {
+            return Ok(table);
         }
-        let mut table = HashTable::with_capacity(len as usize);
-        {
-            let obj = self.objects.get(object_key).unwrap();
-            let Payload::Dict(dict) = &obj.payload else {
-                unreachable!()
-            };
-            for pos in 0..len {
-                let k = dict.values.get(pos * 2).unwrap();
-                if let Some(hash) = self.fast_key_hash(k) {
-                    table.insert_unique(hash, pos, |&existing| {
-                        let ek = dict.values.get(existing * 2).unwrap();
-                        self.fast_key_hash(ek).unwrap_or(0)
-                    });
-                }
+        // Reject an impossible request before allocating buckets. Hashbrown
+        // reports the exact layout, including control bytes, once reserved.
+        let keys = u64::from(count) * size_of::<u32>() as u64;
+        self.ensure_bytes(pending + keys.saturating_sub(old_bytes))?;
+        table
+            .try_reserve(count as usize, |_| unreachable!())
+            .map_err(|_| HeapError::AllocationFailure)?;
+        self.ensure_bytes(pending + (table.allocation_size() as u64 - old_bytes))?;
+        for pos in 0..values.len / 2 {
+            if let Some(hash) = self.fast_key_hash(values.get(pos * 2).unwrap()) {
+                table.insert_unique(hash, pos, |_| unreachable!("reserved for all keys"));
             }
         }
-        let obj = self.objects.get_mut(object_key).unwrap();
-        let Payload::Dict(dict) = &mut obj.payload else {
-            unreachable!()
-        };
-        dict.fast = Some(Box::new(FastIndex { table }));
+        Ok(table)
     }
 
-    /// Incrementally update `fast` after appending entry `pos` to `object_key`.
-    pub(crate) fn dict_index_on_append(&mut self, object_key: HeapKey, pos: u32, key_value: Value) {
-        let (len, existing_fast) = {
-            let obj = self.objects.get_mut(object_key).unwrap();
-            let Payload::Dict(dict) = &mut obj.payload else {
-                unreachable!()
-            };
-            (dict.len(), dict.fast.take())
+    // Build before publishing a new entry. Failed admission drops the new table
+    // and leaves the original index, insertion order and values untouched.
+    pub(in crate::heap) fn reserve_dict_index(
+        &mut self,
+        key: HeapKey,
+        count: u32,
+        pending: u64,
+    ) -> Result<(), HeapError> {
+        let Payload::Dict(dict) = &self.objects.get(key).unwrap().payload else {
+            unreachable!()
         };
-        if let Some(mut fast) = existing_fast {
-            if let Some(hash) = self.fast_key_hash(key_value) {
-                let obj = self.objects.get(object_key).unwrap();
-                let Payload::Dict(dict) = &obj.payload else {
-                    unreachable!()
-                };
-                fast.table.insert_unique(hash, pos, |&existing| {
-                    let ek = dict.values.get(existing * 2).unwrap();
-                    self.fast_key_hash(ek).unwrap_or(0)
-                });
-            }
-            let obj = self.objects.get_mut(object_key).unwrap();
-            let Payload::Dict(dict) = &mut obj.payload else {
-                unreachable!()
-            };
-            dict.fast = Some(fast);
-        } else if len >= HASH_THRESHOLD {
-            self.dict_index_rebuild(object_key);
+        if count < HASH_THRESHOLD || dict.index.capacity() >= count as usize {
+            return Ok(());
         }
+        let old = dict.index.allocation_size() as u64;
+        let index = self.build_dict_index(&dict.values, count, old, pending)?;
+        let new = index.allocation_size() as u64;
+        self.charge_delta(old, new)?;
+        let object = self.objects.get_mut(key).unwrap();
+        let Payload::Dict(dict) = &mut object.payload else {
+            unreachable!()
+        };
+        dict.index = index;
+        object.charged = object.charged - old + new;
+        Ok(())
     }
 
     /// O(1) candidate lookup for general-path dict operations.
     /// Returns `Some(pos)` (exact match `>= from` or `len` if absent) for fast keys,
     /// or `None` for complex/unhashable keys that require general scan/validation.
     pub(crate) fn dict_index_candidate(
-        &mut self,
+        &self,
         dict_value: Value,
         key: Value,
         from: u32,
     ) -> Result<Option<u32>, HeapError> {
         let object_key = self.key(dict_value)?;
-        let (len, needs_build) = {
-            let Payload::Dict(dict) = &self.object(object_key)?.payload else {
-                return Err(HeapError::WrongKind);
-            };
-            (dict.len(), dict.len() >= HASH_THRESHOLD && dict.fast.is_none())
-        };
-        if needs_build {
-            self.dict_index_rebuild(object_key);
-        }
         let Payload::Dict(dict) = &self.object(object_key)?.payload else {
-            unreachable!()
+            return Err(HeapError::WrongKind);
         };
+        let len = dict.len();
         let Some(found) = self.dict_fast_find(dict, key) else {
             return Ok(None);
         };

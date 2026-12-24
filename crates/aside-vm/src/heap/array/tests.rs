@@ -11,22 +11,24 @@ fn heap(limit: u32) -> Heap {
     .unwrap()
 }
 #[test]
-fn prefix_updates_cross_storage_blocks_and_charge_only_actual_growth() {
+fn prefix_updates_charge_only_allocated_capacity() {
     let mut heap = heap(7);
     let target = heap.alloc_array(&[]).unwrap();
     let data: Vec<_> = (0..161).map(Value::int).collect();
     let before = heap.stats().payload_bytes;
-    let mut written = 0;
-    while written < data.len() {
-        let count = heap
-            .array_write(target, written as u32, &data[written..])
-            .unwrap();
-        assert!((1..=7).contains(&count));
-        written += count;
-    }
+    let allocations = allocation_counter::measure(|| {
+        let mut written = 0;
+        while written < data.len() {
+            let count = heap
+                .array_write(target, written as u32, &data[written..])
+                .unwrap();
+            assert!((1..=7).contains(&count));
+            written += count;
+        }
+    });
     assert_eq!(
         heap.stats().payload_bytes - before,
-        Values::allocation_bytes(data.len() as u64)
+        allocations.bytes_current as u64
     );
     for (index, value) in data.iter().enumerate() {
         assert!(

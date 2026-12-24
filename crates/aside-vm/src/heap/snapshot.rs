@@ -73,6 +73,15 @@ impl<'de> serde::Deserialize<'de> for RootToken {
     }
 }
 impl SnapshotMap {
+    // Each serialized slot or payload byte occupies at least one byte in the image.
+    fn admit_len(&mut self, len: u32) -> Result<(), SnapshotError> {
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(u64::from(len))
+            .ok_or_else(|| SnapshotError::Invalid("length exceeds encoded data".into()))?;
+        Ok(())
+    }
+
     pub(crate) fn rebase_root(&self, root: RootToken) -> Result<RootToken, SnapshotError> {
         self.check(root.heap, Some(root.epoch))?;
         self.roots
@@ -338,6 +347,9 @@ pub(crate) fn allocate(
                 return Err(SnapshotError::Invalid("duplicate object identity".into()));
             }
             let meta: ObjectMeta = record.read()?;
+            if !matches!(meta.layout, Layout::Constant(_)) {
+                map.admit_len(meta.len)?;
+            }
             heap.ensure_object_slot()?;
             if meta.kind == ObjectKind::WeakRef {
                 heap.ensure_weak_slot()?;
@@ -399,9 +411,12 @@ pub(crate) fn allocate(
                     if meta.kind == ObjectKind::Dependencies && meta.len.is_multiple_of(2) =>
                 {
                     heap.ensure_bytes(crate::dependencies::BASE_BYTES)?;
-                    Payload::Dependencies(Box::default())
+                    Payload::Dependencies(crate::dependencies::Dependencies::new())
                 }
-                Layout::Dict if meta.kind == ObjectKind::Dict => Payload::Dict(Box::default()),
+                Layout::Dict if meta.kind == ObjectKind::Dict && meta.len.is_multiple_of(2) => {
+                    heap.ensure_bytes(size_of::<Dict>() as u64)?;
+                    Payload::Dict(Box::default())
+                }
                 Layout::Bytes
                     if matches!(
                         meta.kind,
@@ -441,13 +456,24 @@ pub(crate) fn allocate(
                     .map(|(name, version)| registry.resolve(name, *version))
                     .transpose()?
             };
-            let charged = if matches!(payload, Payload::Dependencies(_)) {
-                crate::dependencies::BASE_BYTES
-            } else {
-                0
+            let charged = match &payload {
+                Payload::Dependencies(_) => crate::dependencies::BASE_BYTES,
+                Payload::Dict(_) => size_of::<Dict>() as u64,
+                _ => 0,
             };
+            let capacity = match &payload {
+                Payload::Values(_) | Payload::Dict(_) => Values::allocation_bytes(meta.len.into()),
+                Payload::Dependencies(deps) => deps.values.growth(meta.len),
+                Payload::Bytes(bytes) => bytes.growth(meta.len as usize),
+                _ => 0,
+            };
+            let indexed = matches!(payload, Payload::Dict(_));
             let value = heap.allocate(meta.kind, payload, None, charged);
             let key = heap.key(value)?;
+            heap.grow_payload(key, capacity)?;
+            if indexed {
+                heap.reserve_dict_index(key, meta.len / 2, 0)?;
+            }
             if let Some(validator) = validator {
                 heap.objects
                     .get_mut(key)
@@ -462,6 +488,7 @@ pub(crate) fn allocate(
                 return Err(SnapshotError::Invalid("duplicate root range".into()));
             }
             let descriptor: RangeDescriptor = record.read()?;
+            map.admit_len(descriptor.len)?;
             slots.reserve_task(heap, descriptor.len)?;
             let range = if descriptor.kind == RootKind::ModuleSet {
                 slots.open_module_set(heap, descriptor.owner, descriptor.len)?
@@ -591,18 +618,15 @@ pub(crate) fn connect(
                 if bytes.constant_id().is_some()
                     || bytes.len != record.offset
                     || record.data.len() > BYTE_CHUNK_LEN
+                    || bytes.growth(record.data.len()) != 0
                 {
                     return Err(SnapshotError::Invalid("byte block offset/length".into()));
                 }
-                let extra = Bytes::growth_bytes(bytes.len.into(), record.data.len() as u64);
-                heap.ensure_bytes(extra)?;
-                heap.charge(extra, u64::from(extra != 0));
                 let obj = heap.objects.get_mut(key).unwrap();
                 let Payload::Bytes(bytes) = &mut obj.payload else {
                     unreachable!()
                 };
                 bytes.append(&record.data);
-                obj.charged += extra;
             } else {
                 let values: Vec<Value> = record.read()?;
                 if values.len() > VALUE_CHUNK_LEN {
@@ -617,22 +641,19 @@ pub(crate) fn connect(
                     if heap.object(key)?.kind == ObjectKind::Host && offset == 1 {
                         heap.validate_host_flags(value)?;
                     }
-                    let extra = match &heap.object(key)?.payload {
-                        Payload::Values(v) if v.len == offset => {
-                            Values::growth_bytes(v.len.into(), 1)
-                        }
-                        Payload::Dict(d) if d.values.len == offset => {
-                            Values::growth_bytes(d.values.len.into(), 1)
-                        }
-                        Payload::Dependencies(d) if d.values.len == offset => {
-                            d.restore_bytes(value)?
+                    let index = match &heap.object(key)?.payload {
+                        Payload::Values(v) if v.len == offset && v.growth(1) == 0 => 0,
+                        Payload::Dict(d) if d.values.len == offset && d.values.growth(1) == 0 => 0,
+                        Payload::Dependencies(d)
+                            if d.values.len == offset && d.values.growth(1) == 0 =>
+                        {
+                            d.restore_index_bytes(value)?
                         }
                         Payload::Cell(cell) if offset == 0 && cell.value.is_none() => 0,
                         Payload::Fault(_) if offset < 3 => 0,
                         _ => return Err(SnapshotError::Invalid("value block offset".into())),
                     };
-                    heap.ensure_bytes(extra)?;
-                    heap.charge(extra, u64::from(extra != 0));
+                    heap.charge_delta(0, index)?;
                     let obj = heap.objects.get_mut(key).unwrap();
                     match &mut obj.payload {
                         Payload::Values(v) => v.push(value),
@@ -642,7 +663,7 @@ pub(crate) fn connect(
                         Payload::Fault(fault) => fault.edges[offset as usize] = value,
                         _ => unreachable!(),
                     }
-                    obj.charged += extra;
+                    obj.charged += index;
                 }
             }
         }
@@ -652,29 +673,47 @@ pub(crate) fn connect(
 }
 
 pub(crate) fn validate(
-    heap: &Heap,
+    heap: &mut Heap,
     map: &SnapshotMap,
     record: &Record,
 ) -> Result<(), SnapshotError> {
-    if record.kind != RecordKind::Object {
+    if !matches!(record.kind, RecordKind::Object | RecordKind::Values) {
         return Ok(());
     }
-    let meta: ObjectMeta = record.read()?;
     let value = *map
         .objects
         .get(&record.key)
         .ok_or(HeapError::InvalidHandle)?;
-    let obj = heap.object(heap.key(value)?)?;
+    let key = heap.key(value)?;
+    let obj = heap.object(key)?;
+    if record.kind == RecordKind::Values {
+        // All string keys are connected now. Index only the current block.
+        if let Payload::Dict(dict) = &obj.payload
+            && dict.index.capacity() != 0
+        {
+            let block: Vec<Value> = record.read()?;
+            for (i, &old) in block.iter().enumerate() {
+                let slot = record.offset + i as u32;
+                if slot.is_multiple_of(2)
+                    && let Some(hash) = heap.fast_key_hash(map.value(old)?)
+                {
+                    let Payload::Dict(dict) = &mut heap.objects.get_mut(key).unwrap().payload
+                    else {
+                        unreachable!()
+                    };
+                    dict.index
+                        .insert_unique(hash, slot / 2, |_| unreachable!("reserved index"));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let meta: ObjectMeta = record.read()?;
     if obj.payload.len() != meta.len || meta.observable_writable > meta.observable_fields {
         return Err(SnapshotError::Invalid(format!(
             "object {} length/schema",
             record.key
         )));
-    }
-    if let Payload::Dict(v) = &obj.payload
-        && v.values.len % 2 != 0
-    {
-        return Err(SnapshotError::Invalid("odd dict payload".into()));
     }
     Ok(())
 }

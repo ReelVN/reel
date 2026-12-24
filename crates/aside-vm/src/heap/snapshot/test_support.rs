@@ -47,7 +47,7 @@ pub(in crate::heap) fn roundtrip_heap(
         connect(&mut restored, &mut restored_slots, &mut map, record).unwrap();
     }
     for record in &image.records {
-        validate(&restored, &map, record).unwrap();
+        validate(&mut restored, &map, record).unwrap();
     }
     // Dropping the slots would detach the restored heap's root provider.
     (restored, restored_slots, map)

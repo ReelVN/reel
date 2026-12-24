@@ -453,7 +453,7 @@ pub struct Heap {
     has_typed_arrays: bool,
     pub(crate) id: HeapId,
     pub(crate) epoch: SessionEpoch,
-    pub(crate) objects: crate::slots::ObjectSlots<Object>,
+    pub(crate) objects: Slots<HeapKey, Object>,
     roots: Slots<RootKey, Root>,
     pub(crate) root_index: Vec<Option<RootKey>>,
     pub(crate) root_scan_len: usize,
@@ -522,16 +522,12 @@ impl Heap {
         let initial_objects = limits.max_objects.min(16) as usize;
         let initial_roots = limits.max_roots.min(16) as usize;
         let initial_ranges = limits.max_root_ranges.min(16) as usize;
-        let root_stride = std::mem::size_of::<crate::slots::Slot<Root>>()
-            + 2 * std::mem::align_of::<crate::slots::Slot<Root>>().max(4);
-        let range_stride = std::mem::size_of::<crate::slots::Slot<RangeDescriptor>>()
-            + 2 * std::mem::align_of::<crate::slots::Slot<RangeDescriptor>>().max(4);
-        let estimate = crate::slots::ObjectSlots::<Object>::bytes_for(initial_objects)
-            + (initial_roots as u64 + 1) * root_stride as u64
-            + initial_objects as u64 * 3 * std::mem::size_of::<HeapKey>() as u64
-            + (initial_roots as u64 + 1) * std::mem::size_of::<Option<RootKey>>() as u64
-            + (initial_ranges as u64 + 1)
-                * (range_stride as u64 + std::mem::size_of::<Option<RangeKey>>() as u64)
+        let estimate = Slots::<HeapKey, Object>::bytes_for(initial_objects)
+            + Slots::<RootKey, Root>::bytes_for(initial_roots)
+            + Slots::<RangeKey, RangeDescriptor>::bytes_for(initial_ranges)
+            + initial_objects as u64 * 3 * size_of::<HeapKey>() as u64
+            + (initial_roots as u64 + 1) * size_of::<Option<RootKey>>() as u64
+            + (initial_ranges as u64 + 1) * size_of::<Option<RangeKey>>() as u64
             + ((initial_ranges + 1).div_ceil(64) * size_of::<u64>()) as u64
             + BOOK_BYTES
             + std::mem::size_of::<Self>() as u64;
@@ -554,11 +550,7 @@ impl Heap {
             has_typed_arrays: false,
             id: HeapId::fresh().ok_or(HeapError::IdentityExhausted)?,
             epoch,
-            objects: crate::slots::ObjectSlots::new(
-                initial_objects,
-                limits.max_objects as usize,
-                retirement,
-            ),
+            objects: Slots::new(initial_objects, limits.max_objects as usize, retirement),
             roots: Slots::new(initial_roots, limits.max_roots as usize, retirement),
             root_index: vec![None; initial_roots + 1],
             root_scan_len: 0,
@@ -659,6 +651,39 @@ impl Heap {
     pub(crate) fn ensure_bytes(&self, bytes: u64) -> Result<(), HeapError> {
         self.usage.ensure(bytes)
     }
+    fn charge_delta(&mut self, old_cap_bytes: u64, new_cap_bytes: u64) -> Result<(), HeapError> {
+        if new_cap_bytes > old_cap_bytes {
+            let growth = new_cap_bytes - old_cap_bytes;
+            self.ensure_bytes(growth)?;
+            self.charge(growth, 1);
+        } else if new_cap_bytes < old_cap_bytes {
+            self.freed(old_cap_bytes - new_cap_bytes);
+        }
+        Ok(())
+    }
+
+    fn grow_payload(&mut self, key: HeapKey, extra: u64) -> Result<(), HeapError> {
+        if extra == 0 {
+            return Ok(());
+        }
+        let old = self.objects.get(key).unwrap().charged;
+        self.charge_delta(old, old + extra)?;
+        let object = self.objects.get_mut(key).unwrap();
+        let result = match &mut object.payload {
+            Payload::Values(values) => values.grow(extra),
+            Payload::Dict(dict) => dict.values.grow(extra),
+            Payload::Bytes(bytes) => bytes.grow(extra),
+            Payload::Dependencies(deps) => deps.values.grow(extra),
+            _ => unreachable!(),
+        };
+        if let Err(error) = result {
+            self.freed(extra);
+            return Err(error);
+        }
+        object.charged += extra;
+        Ok(())
+    }
+
     fn charge(&mut self, bytes: u64, chunks: u64) {
         self.gc.allocated_bytes = self.gc.allocated_bytes.saturating_add(bytes);
         self.payload_bytes += bytes;
@@ -1144,9 +1169,12 @@ impl Heap {
     fn allocate_bytes(&mut self, kind: ObjectKind, input: &[u8]) -> Result<Value, HeapError> {
         u32::try_from(input.len()).map_err(|_| HeapError::OutOfBounds)?;
         self.ensure_object_slot()?;
-        let charge = Bytes::growth_bytes(0, input.len() as u64);
-        self.ensure_bytes(charge)?;
         let mut bytes = Bytes::default();
+        let charge = bytes.growth(input.len());
+        if charge != 0 {
+            self.ensure_bytes(charge)?;
+            bytes.grow(charge)?;
+        }
         bytes.append(input);
         Ok(self.allocate(kind, Payload::Bytes(bytes), None, charge))
     }
@@ -1285,16 +1313,14 @@ impl Heap {
         if CHECK_CONTRACT {
             self.check_array_items(values.array_item(), std::slice::from_ref(&value))?;
         }
-        let extra = Values::growth_bytes(values.len.into(), 1);
-        self.ensure_bytes(extra)?;
+        let extra = values.growth(1);
         self.adopt_model_value_reserving(target, value, extra)?;
         self.barrier(value)?;
-        self.charge(extra, u64::from(extra != 0));
+        self.grow_payload(key, extra)?;
         let obj = self.objects.get_mut(key).unwrap();
         if let Payload::Values(values) = &mut obj.payload {
             values.push(value);
         }
-        obj.charged += extra;
         self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
@@ -1324,21 +1350,20 @@ impl Heap {
     ) -> Result<(), HeapError> {
         let len = self.packed_array_len(target)?;
         len.checked_add(2).ok_or(HeapError::OutOfBounds)?;
-        let extra = Values::growth_bytes(len.into(), 2);
-        self.ensure_bytes(extra)?;
-        self.validate_value(name)?;
-        self.validate_value(value)?;
         let key = self.key(target)?;
-        self.shade(name);
-        self.shade(value);
-        self.charge(extra, u64::from(extra != 0));
+        let Payload::Values(values) = &self.object(key)?.payload else {
+            unreachable!()
+        };
+        let extra = values.growth(2);
+        self.barrier(name)?;
+        self.barrier(value)?;
+        self.grow_payload(key, extra)?;
         let obj = self.objects.get_mut(key).unwrap();
         let Payload::Values(values) = &mut obj.payload else {
             unreachable!()
         };
         values.push(name);
         values.push(value);
-        obj.charged += extra;
         self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         Ok(())
@@ -1368,7 +1393,7 @@ impl Heap {
         obj.charged -= freed;
         self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
-        self.freed(freed);
+        self.charge_delta(freed, 0)?;
         self.invalidate_reactive(target, None)?;
         Ok(Some(value))
     }
@@ -1411,14 +1436,11 @@ impl Heap {
             .ok()
             .and_then(|n| bytes.len.checked_add(n))
             .ok_or(HeapError::OutOfBounds)?;
-        let extra = Bytes::growth_bytes(bytes.len.into(), input.len() as u64);
-        self.ensure_bytes(extra)?;
-        self.charge(extra, u64::from(extra != 0));
+        self.grow_payload(key, bytes.growth(input.len()))?;
         let obj = self.objects.get_mut(key).unwrap();
         if let Payload::Bytes(bytes) = &mut obj.payload {
             bytes.append(input);
         }
-        obj.charged += extra;
         if !input.is_empty() {
             self.changes.record_content_write(key, obj);
         }

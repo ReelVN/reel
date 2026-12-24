@@ -309,6 +309,7 @@ impl Record {
 /// Explicit old-to-new identity map, also used by versioned host adapters.
 /// It is valid only for the candidate restored VM, never an active session switch.
 pub struct SnapshotMap {
+    pub(crate) remaining_bytes: u64,
     pub(crate) heap: HeapId,
     pub(crate) epoch: SessionEpoch,
     pub(crate) source_heap: u32,
@@ -320,6 +321,7 @@ pub struct SnapshotMap {
 impl SnapshotMap {
     pub(crate) fn new(heap: &Heap, image: &VmSnapshot) -> Self {
         Self {
+            remaining_bytes: image.bytes,
             heap: heap.id(),
             epoch: heap.epoch(),
             source_heap: image.identity.source_heap,

@@ -281,14 +281,11 @@ impl Heap {
             return Ok(0);
         }
         self.check_array_items(values.array_item(), roots)?;
-        let extra = Values::growth_bytes(u64::from(old), u64::from(end.saturating_sub(old)));
-        let chunks = u64::from(extra != 0);
-        self.ensure_bytes(extra)?;
+        self.grow_payload(key, values.growth(end.saturating_sub(old)))?;
         // The entry points validate the incoming values before reserving storage.
         for &value in roots {
             self.shade(value);
         }
-        self.charge(extra, chunks);
         let object = self.objects.get_mut(key).unwrap();
         let Payload::Values(values) = &mut object.payload else {
             unreachable!()
@@ -301,7 +298,6 @@ impl Heap {
             }
             ArrayWrite::AppendRepeated { value, .. } => values.extend_repeated(value, count),
         }
-        object.charged += extra;
         self.changes.advance_content_version(object);
         if end > old {
             object.structure_version = object.structure_version.wrapping_add(1);

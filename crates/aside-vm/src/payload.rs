@@ -1,5 +1,5 @@
 //! Flat heap payloads backed by contiguous `Vec` storage.
-use crate::Value;
+use crate::{HeapError, Value};
 use std::rc::Rc;
 pub(crate) mod dict;
 pub(crate) use dict::Dict;
@@ -57,9 +57,25 @@ impl Values {
         Self::allocation_bytes(len.saturating_add(additional)) - Self::allocation_bytes(len)
     }
 
+    pub fn growth(&self, additional: u32) -> u64 {
+        let end = self.len as u64 + u64::from(additional);
+        let cap = self.data.capacity() as u64;
+        if end <= cap {
+            return 0;
+        }
+        Self::allocation_bytes(end.max(4).max(cap * 2) - cap)
+    }
+
+    pub fn grow(&mut self, bytes: u64) -> Result<(), HeapError> {
+        let capacity = self.data.capacity() + (bytes / size_of::<Value>() as u64) as usize;
+        self.data
+            .try_reserve_exact(capacity - self.data.len())
+            .map_err(|_| HeapError::AllocationFailure)
+    }
+
     #[inline]
     pub fn owned_chunks(&self) -> u64 {
-        u64::from(!self.data.is_empty())
+        u64::from(self.data.capacity() != 0)
     }
 
     #[inline]
@@ -112,11 +128,21 @@ impl Values {
         self.len = self.data.len() as u32;
     }
 
+    pub fn clear(&mut self) {
+        self.data.clear();
+        self.len = 0;
+    }
+
     #[inline]
     pub fn pop(&mut self) -> Option<(Value, u64)> {
         let value = self.data.pop()?;
         self.len = self.data.len() as u32;
-        Some((value, size_of::<Value>() as u64))
+        let released = if self.data.is_empty() {
+            Self::allocation_bytes(std::mem::take(&mut self.data).capacity() as u64)
+        } else {
+            0
+        };
+        Some((value, released))
     }
 }
 
@@ -155,6 +181,34 @@ impl Bytes {
         }
     }
 
+    pub fn growth(&self, additional: usize) -> u64 {
+        let end = self.len as u64 + additional as u64;
+        match &self.storage {
+            ByteStorage::Owned(data) if end > data.capacity() as u64 => {
+                let cap = data.capacity() as u64;
+                end.max(cap * 2) - cap
+            }
+            ByteStorage::Inline(_) if end > SSO_CAP as u64 => end,
+            _ => 0,
+        }
+    }
+
+    pub fn grow(&mut self, bytes: u64) -> Result<(), HeapError> {
+        let mut owned = Vec::new();
+        let data = match &mut self.storage {
+            ByteStorage::Owned(data) => data,
+            ByteStorage::Inline(_) => &mut owned,
+            ByteStorage::Shared(_, _) => unreachable!("immutable code bytes"),
+        };
+        data.try_reserve_exact(data.capacity() - data.len() + bytes as usize)
+            .map_err(|_| HeapError::AllocationFailure)?;
+        if let ByteStorage::Inline(buf) = &self.storage {
+            owned.extend_from_slice(&buf[..self.len as usize]);
+            self.storage = ByteStorage::Owned(owned);
+        }
+        Ok(())
+    }
+
     #[inline]
     pub fn constant(code: Rc<crate::fault::CodeLease>, id: crate::bytecode::ConstId) -> Self {
         let len = code.constant_bytes(id).expect("bound byte constant").len() as u32;
@@ -188,25 +242,14 @@ impl Bytes {
 
     #[inline]
     pub fn append(&mut self, input: &[u8]) {
-        let new_len = self.len as usize + input.len();
+        let start = self.len as usize;
+        let end = start + input.len();
         match &mut self.storage {
-            ByteStorage::Inline(buf) if new_len <= SSO_CAP => {
-                buf[self.len as usize..new_len].copy_from_slice(input);
-                self.len = new_len as u32;
-            }
-            ByteStorage::Inline(buf) => {
-                let mut v = Vec::with_capacity(new_len);
-                v.extend_from_slice(&buf[..self.len as usize]);
-                v.extend_from_slice(input);
-                self.len = v.len() as u32;
-                self.storage = ByteStorage::Owned(v);
-            }
-            ByteStorage::Owned(v) => {
-                v.extend_from_slice(input);
-                self.len = v.len() as u32;
-            }
+            ByteStorage::Inline(buf) => buf[start..end].copy_from_slice(input),
+            ByteStorage::Owned(data) => data.extend_from_slice(input),
             ByteStorage::Shared(_, _) => unreachable!("immutable code bytes"),
         }
+        self.len = end as u32;
     }
 
     #[inline]

@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 // Conservative admission bounds for std's tree nodes (including internal nodes).
 // Allocator measurements cover sparse and dense cardinalities in the tests below.
 pub(crate) const INDEX_ENTRY_BYTES: u64 = 128;
-pub(crate) const BASE_BYTES: u64 = std::mem::size_of::<Dependencies>() as u64 + 512;
+pub(crate) const BASE_BYTES: u64 = (size_of::<Dependencies>()
+    + Dependencies::INLINE_PAIRS as usize * 2 * size_of::<Value>())
+    as u64;
 
 #[derive(Default)]
 pub(crate) struct Dependencies {
@@ -25,6 +27,13 @@ pub(crate) struct Dependencies {
 }
 impl Dependencies {
     const INLINE_PAIRS: u32 = 4;
+
+    pub fn new() -> Box<Self> {
+        Box::new(Self {
+            values: Values::with_capacity(Self::INLINE_PAIRS as usize * 2),
+            ..Self::default()
+        })
+    }
 
     fn contains_key(&self, key: (u64, u32)) -> bool {
         if !self.index.is_empty() {
@@ -96,20 +105,13 @@ impl Dependencies {
                 .is_some(),
         }
     }
-    pub fn pair_bytes(&self) -> Result<u64, HeapError> {
+    pub fn pair_index_bytes(&self) -> Result<u64, HeapError> {
         let next = self
             .values
             .len
             .checked_add(2)
             .ok_or(HeapError::OutOfBounds)?;
-        let inline_values = Self::INLINE_PAIRS * 2;
-        let val_extra = if next <= inline_values {
-            0
-        } else {
-            let from = self.values.len.max(inline_values);
-            Values::growth_bytes(from.into(), (next - from).into())
-        };
-        Ok(val_extra + Self::index_bytes(self.values.len / 2 + 1) - self.index_reserved)
+        Ok(Self::index_bytes(next / 2) - self.index_reserved)
     }
     // Both values and the index are admitted before this mutation. No fallible
     // operation can leave a published pair without its corresponding index entry.
@@ -120,7 +122,7 @@ impl Dependencies {
         self.values.push(selector);
         self.ancestor_revision = 0;
     }
-    pub fn restore_bytes(&self, value: Value) -> Result<u64, HeapError> {
+    pub fn restore_index_bytes(&self, value: Value) -> Result<u64, HeapError> {
         if self.values.len.is_multiple_of(2) {
             value.object_parts().ok_or(HeapError::WrongKind)?;
         } else {
@@ -130,18 +132,11 @@ impl Dependencies {
                 return Err(HeapError::WrongKind);
             }
         }
-        let inline_values = Self::INLINE_PAIRS * 2;
-        let val_extra = if self.values.len < inline_values {
-            0
+        Ok(if self.values.len % 2 == 1 {
+            Self::index_bytes(self.values.len / 2 + 1) - self.index_reserved
         } else {
-            Values::growth_bytes(self.values.len.into(), 1)
-        };
-        Ok(val_extra
-            + if self.values.len % 2 == 1 {
-                Self::index_bytes(self.values.len / 2 + 1) - self.index_reserved
-            } else {
-                0
-            })
+            0
+        })
     }
     pub fn restore_push(&mut self, value: Value) {
         if self.values.len % 2 == 1 {
@@ -159,7 +154,7 @@ impl Dependencies {
         if self.values.len > Self::INLINE_PAIRS * 2 {
             return false;
         }
-        while self.values.pop().is_some() {}
+        self.values.clear();
         debug_assert!(self.index.is_empty() && self.index_reserved == 0);
         self.ancestors.clear();
         self.ancestor_revision = 0;
@@ -173,7 +168,7 @@ mod tests {
     #[test]
     fn dependency_index_reservation_covers_growth_and_sparse_release() {
         for n in [1, 4, 5, 11, 12, 32, 64, 128, 1024, 100_000] {
-            let mut payload = Box::<Dependencies>::default();
+            let mut payload = Dependencies::new();
             let allocation = allocation_counter::measure(|| {
                 for i in 0..n {
                     payload.push_pair(Value::object(crate::HeapId(1), i + 1), Value::int(0));
