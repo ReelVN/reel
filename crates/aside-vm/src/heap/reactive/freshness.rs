@@ -44,7 +44,7 @@ impl Heap {
             return Ok(None);
         }
         let object = self.object(self.key(property.host)?)?;
-        if property.field >= object.observable_fields {
+        if property.field >= object.observable_fields() {
             return Ok(None);
         }
         let output = self.property_source(property)?.0.host;

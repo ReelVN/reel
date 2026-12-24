@@ -104,7 +104,9 @@ impl Heap {
             let expected = entries.cursor_integer(offset + VERSION)? as u64;
             let reactive = entries.sequence_get(offset + REACTIVE)?;
             let reactive_version = entries.cursor_integer(offset + REACTIVE_VERSION)? as u64;
-            let actual_reactive = self.object(self.key(property.host)?)?.reactive_subscribers;
+            let actual_reactive = self
+                .object(self.key(property.host)?)?
+                .reactive_subscribers();
             if !reactive.same_bits(actual_reactive)
                 || (!reactive.same_bits(Value::NULL)
                     && self.info(reactive)?.content_version != reactive_version)

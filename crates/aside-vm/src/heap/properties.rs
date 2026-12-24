@@ -149,8 +149,9 @@ impl Heap {
             return Err(HeapError::WrongKind);
         }
         let (owner, _) = self.property_location(property)?;
-        let writable = writable && property.field < owner.observable_writable && binding.len() == 4;
-        let generation = owner.property_generation;
+        let writable =
+            writable && property.field < owner.observable_writable() && binding.len() == 4;
+        let generation = owner.property_generation();
         self.barrier(property.host)?;
         let key = self.key(reference)?;
         let object = self.objects.get_mut(key).unwrap();
@@ -188,10 +189,15 @@ impl Heap {
         }
         let owner = self.key(host)?;
         let object = self.objects.get_mut(owner).unwrap();
-        object.observable_fields = count;
-        object.observable_writable = writable;
+        let extras = object.extras_mut();
+        extras.observable_fields = count;
+        extras.observable_writable = writable;
         let key = self.key(fields)?;
-        self.objects.get_mut(key).unwrap().property_owner = Some(owner);
+        self.objects
+            .get_mut(key)
+            .unwrap()
+            .extras_mut()
+            .property_owner = Some(owner);
         self.changes.invalidate();
         Ok(())
     }
@@ -199,7 +205,7 @@ impl Heap {
     fn property_location(&self, property: PropertyId) -> Result<(&Object, u32), HeapError> {
         let receiver = self.read_object(property.host)?;
         receiver.property_fields(property.host)?;
-        if property.field >= receiver.object.observable_fields {
+        if property.field >= receiver.object.observable_fields() {
             return Err(HeapError::WrongKind);
         }
         let position = receiver.model_position(self, property.field)?;
@@ -208,7 +214,7 @@ impl Heap {
 
     fn property_access(&self, property: PropertyId) -> Result<bool, HeapError> {
         let (owner, _) = self.property_location(property)?;
-        Ok(property.field < owner.observable_writable)
+        Ok(property.field < owner.observable_writable())
     }
 
     #[inline]
@@ -238,7 +244,7 @@ impl Heap {
                 property.host,
                 Value::int(i64::from(property.field)),
                 Value::bool(writable),
-                Value::int(self.object(self.key(property.host)?)?.property_generation as i64),
+                Value::int(self.object(self.key(property.host)?)?.property_generation() as i64),
             ],
         )
     }
@@ -257,7 +263,7 @@ impl Heap {
             field: reference.field(1)?.as_int().unwrap() as u32,
         };
         let (owner, _) = self.property_location(property)?;
-        if reference.field(3)?.as_int() != Some(owner.property_generation as i64) {
+        if reference.field(3)?.as_int() != Some(owner.property_generation() as i64) {
             return Err(HeapError::RetiredHost);
         }
         Ok((property, reference.field(2)?.as_bool().unwrap()))
@@ -556,7 +562,7 @@ impl Heap {
         if !self.validating_properties {
             return None;
         }
-        let owner = self.object(self.key(dict).ok()?).ok()?.property_owner?;
+        let owner = self.object(self.key(dict).ok()?).ok()?.property_owner()?;
         let host = Value::object(self.id, owner.data().as_ffi());
         let field = self.model_field(host, field).ok()?;
         let property = PropertyId { host, field };
@@ -685,7 +691,7 @@ impl Heap {
             return self.bind_host_property(property, value);
         }
         // Non-observable host fields still use their original validation contract.
-        if property.field >= self.object(self.key(property.host)?)?.observable_fields {
+        if property.field >= self.object(self.key(property.host)?)?.observable_fields() {
             self.validate_host_property(property.host, property.field, value)?;
             let fields = self.property_fields(property.host)?;
             let key = self.dict_entry(fields, property.field)?.0;
@@ -978,7 +984,11 @@ mod tests {
                     Ok(())
                 }
             });
-        heap.objects.get_mut(key).unwrap().host_validator = Some(&PAIR);
+        heap.objects
+            .get_mut(key)
+            .unwrap()
+            .extras_mut()
+            .host_validator = Some(&PAIR);
         for field in 0..2 {
             heap.bind_host_property(PropertyId { host: pair, field }, reference)
                 .unwrap();

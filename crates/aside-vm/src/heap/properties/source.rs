@@ -37,7 +37,7 @@ impl Heap {
     // prefix. Stable model identities still have to resolve to a live slot.
     pub(super) fn proposal_access(&self, property: PropertyId) -> Result<bool, HeapError> {
         let receiver = self.read_object(property.host)?;
-        if property.field < receiver.object.observable_fields {
+        if property.field < receiver.object.observable_fields() {
             self.property_access(property)
         } else {
             receiver.model_position(self, property.field)?;

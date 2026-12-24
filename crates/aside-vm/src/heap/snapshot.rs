@@ -227,8 +227,8 @@ impl GraphCapture {
                 self.offset = Some(end);
             }
         } else {
-            self.trace(heap, object.model_metadata)?;
-            self.trace(heap, object.reactive_subscribers)?;
+            self.trace(heap, object.model_metadata())?;
+            self.trace(heap, object.reactive_subscribers())?;
             let layout = match &object.payload {
                 Payload::Cell(cell) => Layout::Cell(cell.contract, cell.value.is_some()),
                 Payload::Fault(fault) => Layout::Fault(fault.data),
@@ -249,7 +249,7 @@ impl GraphCapture {
                 None
             } else {
                 object
-                    .host_validator
+                    .host_validator()
                     .map(|v| registry.identify(raw, v))
                     .transpose()?
             };
@@ -264,20 +264,20 @@ impl GraphCapture {
                     layout,
                     validator,
                     host_model_value: object.host_model_value,
-                    host_await: object.host_await,
-                    host_call: object.host_call,
-                    observable_fields: object.observable_fields,
-                    observable_writable: object.observable_writable,
-                    property_owner: object.property_owner.map(|k| k.data().as_ffi()),
+                    host_await: object.host_await(),
+                    host_call: object.host_call(),
+                    observable_fields: object.observable_fields(),
+                    observable_writable: object.observable_writable(),
+                    property_owner: object.property_owner().map(|k| k.data().as_ffi()),
                     model: object.model,
                     readonly_collection: object.readonly_collection,
-                    model_metadata: object.model_metadata,
-                    reactive_subscribers: object.reactive_subscribers,
+                    model_metadata: object.model_metadata(),
+                    reactive_subscribers: object.reactive_subscribers(),
                     derived: object.derived,
                     derived_dirty: object.derived_dirty,
-                    evaluation: object.evaluation,
-                    property_generation: object.property_generation,
-                    weak: object.weak,
+                    evaluation: object.evaluation(),
+                    property_generation: object.property_generation(),
+                    weak: object.weak(),
                     content_version: object.content_version,
                     structure_version: object.structure_version,
                 },
@@ -437,7 +437,13 @@ pub(crate) fn allocate(
             };
             let value = heap.allocate(meta.kind, payload, None, charged);
             let key = heap.key(value)?;
-            heap.objects.get_mut(key).unwrap().host_validator = validator;
+            if let Some(validator) = validator {
+                heap.objects
+                    .get_mut(key)
+                    .unwrap()
+                    .extras_mut()
+                    .host_validator = Some(validator);
+            }
             map.objects.insert(record.key, value);
         }
         RecordKind::Range => {
@@ -511,26 +517,43 @@ pub(crate) fn connect(
             let key = heap.key(value)?;
             let obj = heap.objects.get_mut(key).unwrap();
             obj.host_model_value = meta.host_model_value;
-            obj.host_await = meta.host_await;
-            obj.host_call = meta.host_call;
-            obj.observable_fields = meta.observable_fields;
-            obj.observable_writable = meta.observable_writable;
-            obj.property_owner = meta
+            obj.model = meta.model;
+            obj.readonly_collection = meta.readonly_collection;
+            obj.derived = meta.derived;
+            obj.derived_dirty = false;
+            obj.content_version = meta.content_version;
+            obj.structure_version = meta.structure_version;
+            let property_owner = meta
                 .property_owner
                 .and_then(|key| map.objects.get(&key))
                 .and_then(|v| v.object_parts())
                 .and_then(|(_, key)| heap_key(key));
-            obj.model = meta.model;
-            obj.readonly_collection = meta.readonly_collection;
-            obj.model_metadata = map.value(meta.model_metadata)?;
-            obj.reactive_subscribers = map.value(meta.reactive_subscribers)?;
-            obj.derived = meta.derived;
-            obj.derived_dirty = false;
-            obj.evaluation = meta.evaluation;
-            obj.property_generation = meta.property_generation;
-            obj.content_version = meta.content_version;
-            obj.structure_version = meta.structure_version;
-            obj.weak = meta.weak.and_then(|h| map.handle(h).ok());
+            let model_metadata = map.value(meta.model_metadata)?;
+            let reactive_subscribers = map.value(meta.reactive_subscribers)?;
+            let weak = meta.weak.and_then(|h| map.handle(h).ok());
+            let has_extras = meta.host_await.is_some()
+                || meta.host_call.is_some()
+                || meta.observable_fields != 0
+                || meta.observable_writable != 0
+                || property_owner.is_some()
+                || !model_metadata.same_bits(Value::NULL)
+                || !reactive_subscribers.same_bits(Value::NULL)
+                || meta.evaluation != 0
+                || meta.property_generation != 0
+                || weak.is_some();
+            if has_extras {
+                let extras = obj.extras_mut();
+                extras.host_await = meta.host_await;
+                extras.host_call = meta.host_call;
+                extras.observable_fields = meta.observable_fields;
+                extras.observable_writable = meta.observable_writable;
+                extras.property_owner = property_owner;
+                extras.model_metadata = model_metadata;
+                extras.reactive_subscribers = reactive_subscribers;
+                extras.evaluation = meta.evaluation;
+                extras.property_generation = meta.property_generation;
+                extras.weak = weak;
+            }
             if let Payload::Fault(fault) = &mut obj.payload
                 && let crate::fault::FaultData::Cause {
                     kind: crate::CauseKind::ReplacedExit(crate::ReplacedExit::Throw(ref mut id)),

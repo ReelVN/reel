@@ -129,12 +129,16 @@ impl Heap {
                     field: self.model_field(target_value, position)?,
                 })?;
                 self.finish_model_dict_remove(target_value, prepared_value, position)?;
-                let old = self.object(target)?.model_metadata;
-                let new = self.object(prepared)?.model_metadata;
+                let old = self.object(target)?.model_metadata();
+                let new = self.object(prepared)?.model_metadata();
                 self.barrier(old)?;
                 self.barrier(new)?;
-                self.objects.get_mut(target).unwrap().model_metadata = new;
-                self.objects.get_mut(prepared).unwrap().model_metadata = old;
+                self.objects.get_mut(target).unwrap().extras_mut().model_metadata = new;
+                self.objects
+                    .get_mut(prepared)
+                    .unwrap()
+                    .extras_mut()
+                    .model_metadata = old;
             } else {
                 self.disconnect_host_properties(target_value)?;
                 self.reset_model_properties(target_value)?;
@@ -270,8 +274,9 @@ impl Heap {
                     let entries = &mut dict_data.values;
                     let freed = entries.pop().unwrap().1 + entries.pop().unwrap().1;
                     object.charged -= freed;
-                    object.observable_fields -= 1;
-                    object.observable_writable -= 1;
+                    let extras = object.extras_mut();
+                    extras.observable_fields -= 1;
+                    extras.observable_writable -= 1;
                     object.content_version = before.content_version;
                     object.structure_version = before.structure_version;
                     self.freed(freed);
@@ -299,7 +304,8 @@ impl Heap {
         let values = &dict_data.values;
         let model = object.model;
         // A plain field dictionary can still publish changes through its host.
-        let observable = model || object.observable_fields != 0 || object.property_owner.is_some();
+        let observable =
+            model || object.observable_fields() != 0 || object.property_owner().is_some();
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         if index > values.len {
             return Err(HeapError::OutOfBounds);
@@ -339,8 +345,9 @@ impl Heap {
             values.push(value);
             object.structure_version = object.structure_version.wrapping_add(1);
             if object.model {
-                object.observable_fields += 1;
-                object.observable_writable += 1;
+                let extras = object.extras_mut();
+                extras.observable_fields += 1;
+                extras.observable_writable += 1;
             }
         } else {
             values.set(index + 1, value);

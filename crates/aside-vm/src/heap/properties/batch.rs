@@ -208,7 +208,7 @@ impl<'a> PropertyRead<'a> {
         } else if let Some(validate) = self
             .heap
             .object(self.heap.key(property.host)?)?
-            .host_validator
+            .host_validator()
         {
             validate.validate(self, property.host, property.field, value)
         } else {
@@ -323,7 +323,7 @@ impl<'a> PropertyRead<'a> {
     /// Read a host field dictionary through the same complete proposal.
     pub fn dict_entry(&self, dict: Value, index: u32) -> Result<(Value, Value), HeapError> {
         let (key, value) = self.heap.dict_entry(dict, index)?;
-        let Some(owner) = self.heap.object(self.heap.key(dict)?)?.property_owner else {
+        let Some(owner) = self.heap.object(self.heap.key(dict)?)?.property_owner() else {
             return Ok((key, value));
         };
         let host = Value::object(self.heap.id, owner.data().as_ffi());
@@ -645,7 +645,7 @@ impl Heap {
         for prepared in &self.property_batch {
             let reactive = self
                 .object(self.key(prepared.property.host)?)?
-                .reactive_subscribers;
+                .reactive_subscribers();
             publication += 32
                 + self.property_storage_work(prepared.property, script)?
                 + if reactive.same_bits(Value::NULL) {

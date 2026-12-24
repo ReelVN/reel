@@ -307,7 +307,9 @@ impl Heap {
         if self.property_requires_write(property)? && !writable {
             return Err(HeapError::ReadOnly);
         }
-        let reactive = self.object(self.key(property.host)?)?.reactive_subscribers;
+        let reactive = self
+            .object(self.key(property.host)?)?
+            .reactive_subscribers();
         let notifications = if reactive.same_bits(Value::NULL) {
             0
         } else {

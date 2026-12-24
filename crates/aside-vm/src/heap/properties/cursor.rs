@@ -233,7 +233,9 @@ impl Heap {
         let version = self
             .info(self.property_fields(property.host)?)?
             .content_version;
-        let reactive = self.object(self.key(property.host)?)?.reactive_subscribers;
+        let reactive = self
+            .object(self.key(property.host)?)?
+            .reactive_subscribers();
         let reactive_version = if reactive.same_bits(Value::NULL) {
             0
         } else {

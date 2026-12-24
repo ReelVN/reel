@@ -26,7 +26,7 @@ impl ObjectRead<'_> {
     }
 
     fn model_slot(self, heap: &Heap, slot: ModelSlot) -> Result<Value, HeapError> {
-        let metadata = self.object.model_metadata;
+        let metadata = self.object.model_metadata();
         if metadata.same_bits(Value::NULL) {
             Ok(Value::NULL)
         } else {
@@ -54,11 +54,15 @@ impl Heap {
 
     fn model_metadata(&mut self, value: Value) -> Result<Value, HeapError> {
         let key = self.key(value)?;
-        let mut metadata = self.object(key)?.model_metadata;
+        let mut metadata = self.object(key)?.model_metadata();
         if metadata.same_bits(Value::NULL) {
             metadata = self.alloc_array(&[Value::NULL; 3])?;
             self.barrier(metadata)?;
-            self.objects.get_mut(key).unwrap().model_metadata = metadata;
+            self.objects
+                .get_mut(key)
+                .unwrap()
+                .extras_mut()
+                .model_metadata = metadata;
         }
         Ok(metadata)
     }
@@ -72,7 +76,7 @@ impl Heap {
         if receiver.is_model() && receiver.kind() == ObjectKind::Dict {
             Ok(receiver.len())
         } else {
-            Ok(receiver.object.observable_fields)
+            Ok(receiver.object.observable_fields())
         }
     }
 
@@ -124,13 +128,14 @@ impl Heap {
     pub(super) fn reset_model_properties(&mut self, value: Value) -> Result<(), HeapError> {
         let key = self.key(value)?;
         let object = self.objects.get_mut(key).unwrap();
-        object.property_generation = object
+        let extras = object.extras_mut();
+        extras.property_generation = extras
             .property_generation
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
-        object.observable_fields = 0;
-        object.observable_writable = 0;
-        object.model_metadata = Value::NULL;
+        extras.observable_fields = 0;
+        extras.observable_writable = 0;
+        extras.model_metadata = Value::NULL;
         self.changes.invalidate();
         Ok(())
     }
@@ -142,13 +147,17 @@ impl Heap {
         let object = self.objects.get_mut(key).unwrap();
         object.model = true;
         if object.kind == ObjectKind::Dict {
-            object.property_owner = Some(key);
-            object.observable_fields = object.payload.len() / 2;
-            object.observable_writable = object.observable_fields;
+            let fields = object.payload.len() / 2;
+            let extras = object.extras_mut();
+            extras.property_owner = Some(key);
+            extras.observable_fields = fields;
+            extras.observable_writable = fields;
         } else if let Payload::Cell(cell) = &object.payload {
-            object.property_owner = Some(key);
-            object.observable_fields = 1;
-            object.observable_writable = u32::from(cell.contract.mutable);
+            let mutable = u32::from(cell.contract.mutable);
+            let extras = object.extras_mut();
+            extras.property_owner = Some(key);
+            extras.observable_fields = 1;
+            extras.observable_writable = mutable;
         }
         self.changes.invalidate();
         Ok(())
@@ -269,7 +278,7 @@ impl Heap {
 
     fn model_enqueue(&mut self, value: Value) -> Result<(), HeapError> {
         if !self.model_candidate(value)?
-            || self.object(self.key(value)?)?.model_visit == self.model_walk
+            || self.object(self.key(value)?)?.model_visit() == self.model_walk
         {
             return Ok(());
         }
@@ -285,7 +294,7 @@ impl Heap {
             self.reserved += bytes;
         }
         let key = self.key(value)?;
-        self.objects.get_mut(key).unwrap().model_visit = self.model_walk;
+        self.objects.get_mut(key).unwrap().extras_mut().model_visit = self.model_walk;
         self.model_work.push(value);
         Ok(())
     }

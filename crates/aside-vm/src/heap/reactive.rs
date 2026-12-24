@@ -177,9 +177,9 @@ impl Heap {
                 .ok()
                 .and_then(|key| self.objects.get(key))
                 .is_some_and(|object| {
-                    generation == Some(object.evaluation as i64)
+                    generation == Some(object.evaluation() as i64)
                         && !object.model
-                        && object.observable_fields == 0
+                        && object.observable_fields() == 0
                 })
         })
     }
@@ -197,12 +197,12 @@ impl Heap {
             return Ok(());
         }
         let object = self.object(self.key(value)?)?;
-        let (source, object) = if let Some(owner) = object.property_owner {
+        let (source, object) = if let Some(owner) = object.property_owner() {
             (
                 Value::object(self.id, owner.data().as_ffi()),
                 self.object(owner)?,
             )
-        } else if object.model || object.observable_fields != 0 {
+        } else if object.model || object.observable_fields() != 0 {
             (value, object)
         } else {
             return Ok(());
@@ -211,8 +211,8 @@ impl Heap {
         // newborn nodes. Read-only host services may be initialized lazily here;
         // their observable identity is shared and must still be tracked.
         if !object.derived
-            && (object.observable_writable != 0 || object.model && !object.readonly_collection)
-            && object.evaluation as i64
+            && (object.observable_writable() != 0 || object.model && !object.readonly_collection)
+            && object.evaluation() as i64
                 == self
                     .host_payload(output, DerivedSlot::Evaluation as u32)?
                     .as_int()
@@ -220,7 +220,7 @@ impl Heap {
         {
             return Ok(());
         }
-        if field.is_some_and(|index| index >= object.observable_fields) {
+        if field.is_some_and(|index| index >= object.observable_fields()) {
             return Ok(());
         }
         self.capture_dependency(dependencies, source, field)?;
@@ -262,9 +262,9 @@ impl Heap {
         }
         let object = self.object(self.key(value)?)?;
         let source = object
-            .property_owner
+            .property_owner()
             .map_or(value, |owner| Value::object(self.id, owner.data().as_ffi()));
-        if object.property_owner.is_none() && !object.model && object.observable_fields == 0 {
+        if object.property_owner().is_none() && !object.model && object.observable_fields() == 0 {
             return Ok(());
         }
         let capture = self.dependency_payload(self.key(dependencies)?)?;
@@ -291,7 +291,7 @@ impl Heap {
         weak: Value,
         selector: Value,
     ) -> Result<(), HeapError> {
-        let subscribers = self.object(self.key(source)?)?.reactive_subscribers;
+        let subscribers = self.object(self.key(source)?)?.reactive_subscribers();
         if subscribers.same_bits(Value::NULL) {
             return Ok(());
         }
@@ -428,11 +428,15 @@ impl Heap {
             let mut inputs = DependencyCursor::new(dependencies);
             while let Some((source, selector)) = inputs.next(self)? {
                 let key = self.key(source)?;
-                let mut subscribers = self.object(key)?.reactive_subscribers;
+                let mut subscribers = self.object(key)?.reactive_subscribers();
                 if subscribers.same_bits(Value::NULL) {
                     subscribers = self.alloc_array(&[])?;
                     self.barrier(subscribers)?;
-                    self.objects.get_mut(key).unwrap().reactive_subscribers = subscribers;
+                    self.objects
+                        .get_mut(key)
+                        .unwrap()
+                        .extras_mut()
+                        .reactive_subscribers = subscribers;
                 }
                 self.packed_pair_push(subscribers, weak, selector)?;
                 self.reconnect_derived(source)?;
@@ -488,9 +492,9 @@ impl Heap {
         field: Option<u32>,
     ) -> Result<(), HeapError> {
         let key = self.key(value)?;
-        let source = self.object(key)?.property_owner.unwrap_or(key);
+        let source = self.object(key)?.property_owner().unwrap_or(key);
         let object = self.object(source)?;
-        if !object.model && object.observable_fields == 0 {
+        if !object.model && object.observable_fields() == 0 {
             return Ok(());
         }
         // A nested refresh completes before its parent's pending read. Active
@@ -509,7 +513,7 @@ impl Heap {
             let parent = self.host_payload(output, DerivedSlot::Parent as u32)?;
             active = (!parent.same_bits(Value::NULL)).then_some(parent);
         }
-        let subscribers = self.object(source)?.reactive_subscribers;
+        let subscribers = self.object(source)?.reactive_subscribers();
         if subscribers.same_bits(Value::NULL) {
             return Ok(());
         }
@@ -560,13 +564,15 @@ impl Heap {
     /// to it, including ones already queued by its last interaction update.
     pub(super) fn disconnect_reactive_source(&mut self, source: Value) -> Result<(), HeapError> {
         let key = self.key(source)?;
-        let subscribers = self.object(key)?.reactive_subscribers;
+        let subscribers = self.object(key)?.reactive_subscribers();
         if subscribers.same_bits(Value::NULL) {
             return Ok(());
         }
         // Disconnect the retiring source first. When each output subsequently
         // removes its input edges, it only needs to update the other sources.
-        self.objects.get_mut(key).unwrap().reactive_subscribers = Value::NULL;
+        if let Some(extras) = self.objects.get_mut(key).unwrap().extras.as_deref_mut() {
+            extras.reactive_subscribers = Value::NULL;
+        }
         for index in (0..self.sequence_len(subscribers)?).step_by(2) {
             let weak = self.sequence_get(subscribers, index)?;
             if let Some(output) = self.subscriber_target(weak)? {
@@ -606,7 +612,7 @@ impl Heap {
             if !object.derived {
                 continue;
             }
-            let downstream = object.reactive_subscribers;
+            let downstream = object.reactive_subscribers();
             let bound = self.subscribers(PropertyId {
                 host: output,
                 field: 0,
@@ -663,7 +669,7 @@ impl Heap {
         if !output.derived {
             return Ok(());
         }
-        let downstream = output.reactive_subscribers;
+        let downstream = output.reactive_subscribers();
         if replacement.is_some_and(|next| next.same(source))
             || (!downstream.same_bits(Value::NULL) && self.sequence_len(downstream)? != 0)
             || self.sequence_len(self.subscribers(source)?)? > 2

@@ -122,7 +122,7 @@ impl ObjectRead<'_> {
     #[inline]
     pub(crate) fn host_call(self) -> Result<crate::bytecode::FunctionId, HeapError> {
         self.host_fields()?;
-        self.object.host_call.ok_or(HeapError::WrongKind)
+        self.object.host_call().ok_or(HeapError::WrongKind)
     }
 }
 

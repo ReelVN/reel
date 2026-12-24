@@ -11,10 +11,15 @@ impl Heap {
         }
         self.changes.invalidate();
         object.derived_dirty = true;
-        object.derived_previous = self.reactive_tail;
-        object.derived_next = None;
+        let extras = object.extras_mut();
+        extras.derived_previous = self.reactive_tail;
+        extras.derived_next = None;
         if let Some(tail) = self.reactive_tail {
-            self.objects.get_mut(tail).unwrap().derived_next = Some(key);
+            self.objects
+                .get_mut(tail)
+                .unwrap()
+                .extras_mut()
+                .derived_next = Some(key);
         } else {
             self.reactive_head = Some(key);
         }
@@ -26,15 +31,25 @@ impl Heap {
             return;
         }
         object.derived_dirty = false;
-        let previous = object.derived_previous.take();
-        let next = object.derived_next.take();
+        let (previous, next) = object
+            .extras
+            .as_deref_mut()
+            .map_or((None, None), |e| (e.derived_previous.take(), e.derived_next.take()));
         if let Some(previous) = previous {
-            self.objects.get_mut(previous).unwrap().derived_next = next;
+            self.objects
+                .get_mut(previous)
+                .unwrap()
+                .extras_mut()
+                .derived_next = next;
         } else {
             self.reactive_head = next;
         }
         if let Some(next) = next {
-            self.objects.get_mut(next).unwrap().derived_previous = previous;
+            self.objects
+                .get_mut(next)
+                .unwrap()
+                .extras_mut()
+                .derived_previous = previous;
         } else {
             self.reactive_tail = previous;
         }
@@ -70,7 +85,7 @@ impl Heap {
         std::iter::from_fn(move || {
             while let Some(key) = next {
                 let object = self.objects.get(key).unwrap();
-                next = object.derived_next;
+                next = object.derived_next();
                 if !object.dying && !(self.gc.cutoff() && object.mark != self.gc.cycle) {
                     return Some(Value::object(self.id, key.data().as_ffi()));
                 }

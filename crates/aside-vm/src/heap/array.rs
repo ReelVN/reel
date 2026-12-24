@@ -201,9 +201,9 @@ impl Heap {
         if object.kind != ObjectKind::Array
             || object.model
             || object.watched
-            || object.observable_fields != 0
-            || object.property_owner.is_some()
-            || !object.reactive_subscribers.same_bits(Value::NULL)
+            || object.observable_fields() != 0
+            || object.property_owner().is_some()
+            || !object.reactive_subscribers().same_bits(Value::NULL)
         {
             return Err(HeapError::WrongKind);
         }

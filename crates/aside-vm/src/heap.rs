@@ -297,40 +297,129 @@ static IMMUTABLE_HOST: HostPropertyValidator =
         Err(HeapError::ReadOnly)
     });
 
-pub(crate) struct Object {
-    pub kind: ObjectKind,
+pub(crate) struct ObjectExtras {
     pub host_validator: Option<&'static HostPropertyValidator>,
-    pub host_model_value: bool,
     pub host_await: Option<crate::bytecode::NativeId>,
     pub host_call: Option<crate::bytecode::FunctionId>,
     pub observable_fields: u32,
     pub observable_writable: u32,
     pub property_owner: Option<HeapKey>,
-    pub model: bool,
-    pub readonly_collection: bool,
     pub model_visit: u64,
     pub model_metadata: Value,
     pub reactive_subscribers: Value,
-    pub reactive_scanned: bool,
-    pub derived: bool,
-    pub derived_dirty: bool,
     pub derived_previous: Option<HeapKey>,
     pub derived_next: Option<HeapKey>,
     pub evaluation: u64,
     pub property_generation: u64,
-    pub payload: Payload,
     pub weak: Option<HeapHandle>,
+}
+
+impl Default for ObjectExtras {
+    fn default() -> Self {
+        Self {
+            host_validator: None,
+            host_await: None,
+            host_call: None,
+            observable_fields: 0,
+            observable_writable: 0,
+            property_owner: None,
+            model_visit: 0,
+            model_metadata: Value::NULL,
+            reactive_subscribers: Value::NULL,
+            derived_previous: None,
+            derived_next: None,
+            evaluation: 0,
+            property_generation: 0,
+            weak: None,
+        }
+    }
+}
+
+pub(crate) struct Object {
+    pub payload: Payload,
+    pub extras: Option<Box<ObjectExtras>>,
     pub mark: u64,
+    pub content_version: u64,
+    pub structure_version: u64,
+    pub charged: u64,
     pub scan: u32,
+    pub kind: ObjectKind,
+    pub host_model_value: bool,
+    pub model: bool,
+    pub readonly_collection: bool,
+    pub reactive_scanned: bool,
+    pub derived: bool,
+    pub derived_dirty: bool,
     pub metadata_scanned: bool,
     pub queued: bool,
     pub dying: bool,
-    pub content_version: u64,
-    pub structure_version: u64,
     watched: bool,
-    pub charged: u64,
 }
+
+const _: () = assert!(size_of::<Object>() <= 96);
+
 impl Object {
+    #[inline]
+    pub fn extras_mut(&mut self) -> &mut ObjectExtras {
+        self.extras.get_or_insert_with(Box::default)
+    }
+    #[inline]
+    pub fn host_validator(&self) -> Option<&'static HostPropertyValidator> {
+        self.extras.as_deref().and_then(|e| e.host_validator)
+    }
+    #[inline]
+    pub fn host_await(&self) -> Option<crate::bytecode::NativeId> {
+        self.extras.as_deref().and_then(|e| e.host_await)
+    }
+    #[inline]
+    pub fn host_call(&self) -> Option<crate::bytecode::FunctionId> {
+        self.extras.as_deref().and_then(|e| e.host_call)
+    }
+    #[inline]
+    pub fn observable_fields(&self) -> u32 {
+        self.extras.as_deref().map_or(0, |e| e.observable_fields)
+    }
+    #[inline]
+    pub fn observable_writable(&self) -> u32 {
+        self.extras.as_deref().map_or(0, |e| e.observable_writable)
+    }
+    #[inline]
+    pub fn property_owner(&self) -> Option<HeapKey> {
+        self.extras.as_deref().and_then(|e| e.property_owner)
+    }
+    #[inline]
+    pub fn model_visit(&self) -> u64 {
+        self.extras.as_deref().map_or(0, |e| e.model_visit)
+    }
+    #[inline]
+    pub fn model_metadata(&self) -> Value {
+        self.extras
+            .as_deref()
+            .map_or(Value::NULL, |e| e.model_metadata)
+    }
+    #[inline]
+    pub fn reactive_subscribers(&self) -> Value {
+        self.extras
+            .as_deref()
+            .map_or(Value::NULL, |e| e.reactive_subscribers)
+    }
+    #[inline]
+    pub fn derived_next(&self) -> Option<HeapKey> {
+        self.extras.as_deref().and_then(|e| e.derived_next)
+    }
+    #[inline]
+    pub fn evaluation(&self) -> u64 {
+        self.extras.as_deref().map_or(0, |e| e.evaluation)
+    }
+    #[inline]
+    pub fn property_generation(&self) -> u64 {
+        self.extras.as_deref().map_or(0, |e| e.property_generation)
+    }
+    #[inline]
+    pub fn weak(&self) -> Option<HeapHandle> {
+        self.extras.as_deref().and_then(|e| e.weak)
+    }
+
     fn mark_for_scan(&mut self, cycle: u64) -> bool {
         if self.mark == cycle {
             return false;
@@ -339,9 +428,10 @@ impl Object {
         self.scan = 0;
         self.metadata_scanned = false;
         self.reactive_scanned = false;
-        self.queued = !self.model_metadata.same_bits(Value::NULL)
-            || !self.reactive_subscribers.same_bits(Value::NULL)
-            || self.payload.has_edges();
+        self.queued = self.extras.as_deref().is_some_and(|e| {
+            !e.model_metadata.same_bits(Value::NULL)
+                || !e.reactive_subscribers.same_bits(Value::NULL)
+        }) || self.payload.has_edges();
         self.queued
     }
 }
@@ -671,45 +761,42 @@ impl Heap {
             self.gc.cycle
         };
         let queued = self.gc.phase == GcPhase::Mark && payload.has_edges();
+        let evaluation = self
+            .reactive_capture
+            .and_then(|output| {
+                self.host_payload(output, DerivedSlot::Evaluation as u32)
+                    .ok()
+            })
+            .and_then(Value::as_int)
+            .unwrap_or(0) as u64;
+        let extras = if weak.is_some() || evaluation != 0 {
+            Some(Box::new(ObjectExtras {
+                evaluation,
+                weak,
+                ..ObjectExtras::default()
+            }))
+        } else {
+            None
+        };
         let key = self.objects.insert(Object {
+            payload,
+            extras,
+            mark,
+            content_version: 0,
+            structure_version: 0,
+            charged,
+            scan: 0,
             kind,
-            host_validator: None,
             host_model_value: false,
-            host_await: None,
-            host_call: None,
-            observable_fields: 0,
-            observable_writable: 0,
-            property_owner: None,
             model: false,
             readonly_collection: false,
-            model_visit: 0,
-            model_metadata: Value::NULL,
-            reactive_subscribers: Value::NULL,
             reactive_scanned: false,
             derived: false,
             derived_dirty: false,
-            derived_previous: None,
-            derived_next: None,
-            evaluation: self
-                .reactive_capture
-                .and_then(|output| {
-                    self.host_payload(output, DerivedSlot::Evaluation as u32)
-                        .ok()
-                })
-                .and_then(Value::as_int)
-                .unwrap_or(0) as u64,
-            property_generation: 0,
-            payload,
-            weak,
-            mark,
-            scan: 0,
             metadata_scanned: false,
             queued,
             dying: false,
-            content_version: 0,
-            structure_version: 0,
             watched: false,
-            charged,
         });
         self.allocations.push_back(key);
         if kind == ObjectKind::WeakRef {
@@ -823,8 +910,14 @@ impl Heap {
             Value::NULL,
         ];
         let host = self.allocate_values(ObjectKind::Host, [&header, payload])?;
-        let key = self.key(host)?;
-        self.objects.get_mut(key).unwrap().host_validator = validator;
+        if let Some(validator) = validator {
+            let key = self.key(host)?;
+            self.objects
+                .get_mut(key)
+                .unwrap()
+                .extras_mut()
+                .host_validator = Some(validator);
+        }
         Ok(host)
     }
     pub fn host_fields(&self, host: Value) -> Result<Value, HeapError> {
@@ -833,7 +926,7 @@ impl Heap {
     pub(crate) fn host_await(&self, host: Value) -> Result<crate::bytecode::NativeId, HeapError> {
         self.host_fields(host)?;
         self.object(self.key(host)?)?
-            .host_await
+            .host_await()
             .ok_or(HeapError::WrongKind)
     }
     pub(crate) fn host_call(&self, host: Value) -> Result<crate::bytecode::FunctionId, HeapError> {
@@ -846,7 +939,7 @@ impl Heap {
     ) -> Result<(), HeapError> {
         self.host_fields(host)?;
         let key = self.key(host)?;
-        self.objects.get_mut(key).unwrap().host_call = Some(function);
+        self.objects.get_mut(key).unwrap().extras_mut().host_call = Some(function);
         Ok(())
     }
     pub(crate) fn set_host_await(
@@ -856,7 +949,7 @@ impl Heap {
     ) -> Result<(), HeapError> {
         self.host_fields(host)?;
         let key = self.key(host)?;
-        self.objects.get_mut(key).unwrap().host_await = Some(native);
+        self.objects.get_mut(key).unwrap().extras_mut().host_await = Some(native);
         Ok(())
     }
     pub fn host_payload_len(&self, host: Value) -> Result<u32, HeapError> {
@@ -912,7 +1005,7 @@ impl Heap {
                 Err(HeapError::TypeMismatch)
             };
         }
-        if let Some(validate) = receiver.object.host_validator {
+        if let Some(validate) = receiver.object.host_validator() {
             validate.validate(&PropertyRead::current(self), host, index, value)?;
         }
         Ok(())
@@ -1380,7 +1473,7 @@ impl Heap {
         if obj.kind != ObjectKind::WeakRef {
             return Err(HeapError::WrongKind);
         }
-        let weak = obj.weak;
+        let weak = obj.weak();
         match weak {
             Some(h) => self.upgrade(WeakHandle(h)),
             None => Ok(None),
@@ -1394,7 +1487,7 @@ impl Heap {
         if reference.kind != ObjectKind::WeakRef {
             return Err(HeapError::WrongKind);
         }
-        let Some(handle) = reference.weak else {
+        let Some(handle) = reference.weak() else {
             return Ok(None);
         };
         let Some(object) = heap_key(handle.key).and_then(|key| self.objects.get(key)) else {

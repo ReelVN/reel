@@ -41,7 +41,7 @@ impl Heap {
         if fields.same_bits(Value::NULL) {
             Ok(position)
         } else if position == receiver.len() {
-            Ok(receiver.object.observable_fields)
+            Ok(receiver.object.observable_fields())
         } else {
             Ok(self.sequence_get(fields, position)?.as_int().unwrap() as u32)
         }
@@ -76,7 +76,7 @@ impl Heap {
     ) -> Result<(), HeapError> {
         // Binding and activity metadata may be added between copy slices without
         // changing dictionary contents. Transfer it after the removed field retires.
-        let metadata = self.object(self.key(prepared)?)?.model_metadata;
+        let metadata = self.object(self.key(prepared)?)?.model_metadata();
         for slot in [ModelSlot::Properties, ModelSlot::Versions] {
             let array = self.model_slot(dict, slot)?;
             if !array.same_bits(Value::NULL) {
@@ -178,7 +178,7 @@ impl Heap {
         if fields.same_bits(Value::NULL) {
             return Ok(());
         }
-        let field = self.object(self.key(dict)?)?.observable_fields;
+        let field = self.object(self.key(dict)?)?.observable_fields();
         self.array_push(fields, Value::int(i64::from(field)))
     }
 

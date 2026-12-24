@@ -214,19 +214,17 @@ impl Heap {
                             .objects
                             .get_mut(key)
                             .expect("gray entry owns a live slot");
-                        if !obj.metadata_scanned
-                            && !obj.model_metadata.same_bits(crate::Value::NULL)
-                        {
+                        let model_meta = obj.model_metadata();
+                        let reactive_subs = obj.reactive_subscribers();
+                        if !obj.metadata_scanned && !model_meta.same_bits(crate::Value::NULL) {
                             obj.metadata_scanned = true;
-                            let metadata = obj.model_metadata;
-                            self.shade(metadata);
+                            self.shade(model_meta);
                             p.edges += 1;
                         } else if !obj.reactive_scanned
-                            && !obj.reactive_subscribers.same_bits(crate::Value::NULL)
+                            && !reactive_subs.same_bits(crate::Value::NULL)
                         {
                             obj.reactive_scanned = true;
-                            let metadata = obj.reactive_subscribers;
-                            self.shade(metadata);
+                            self.shade(reactive_subs);
                             p.edges += 1;
                         } else if let Some(values) = obj.payload.edge_segment(obj.scan) {
                             let remaining = (budget.edges - p.edges).min(budget.units - p.units);
@@ -294,9 +292,12 @@ impl Heap {
                         .get(key)
                         .expect("allocation record corresponds to slot");
                     let live = obj.mark == self.gc.cycle;
-                    let target = obj.weak;
+                    let target = obj.weak();
                     if target.is_some_and(|h| !self.weak_confirmed(h)) {
-                        self.objects.get_mut(key).unwrap().weak = None;
+                        if let Some(extras) = self.objects.get_mut(key).unwrap().extras.as_deref_mut()
+                        {
+                            extras.weak = None;
+                        }
                         self.changes.invalidate();
                     } else if live && target.is_some() {
                         self.weak_refs.push_back(key);
