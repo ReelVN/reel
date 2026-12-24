@@ -28,6 +28,37 @@ mod type_regressions;
 mod typed_arrays;
 
 #[test]
+fn task_switches_during_incremental_gc_preserve_both_argument_stacks() {
+    let compiled = compile_source("fn hold(x) { x[0] }");
+    let hold = function_id(compiled.program.package(), "hold");
+    let mut vm = load_initialized(compiled.program, compiled.entry, false);
+    let tasks = [11, 22].map(|n| {
+        let array = vm.heap_mut().alloc_array(&[Value::int(n)]).unwrap();
+        vm.start(hold, &[array], RootOwner(n as u64), bc::Context::Ordinary)
+            .unwrap()
+    });
+    let expired = SliceBudget {
+        deadline_ns: Some(0),
+        ..Default::default()
+    };
+    vm.begin_collection().unwrap();
+    for task in tasks.into_iter().cycle() {
+        // Select the task without running its body or adding any other roots.
+        assert!(matches!(
+            vm.run_slice(task, expired, || 0).unwrap(),
+            RunOutcome::BudgetYield(_)
+        ));
+        collect_step(&mut vm);
+        if vm.heap().phase() == aside_vm::GcPhase::Idle {
+            break;
+        }
+    }
+    for (task, n) in tasks.into_iter().zip([11, 22]) {
+        assert_eq!(finish(&mut vm, task, false).as_int(), Some(n));
+    }
+}
+
+#[test]
 fn value_contracts_run_through_bytecode_and_mutable_aliases() {
     let source = r#"
         fn dynamic(value: any) -> any { value }

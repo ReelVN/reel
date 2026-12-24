@@ -709,17 +709,12 @@ impl Vm {
         self.heap.begin_collection()
     }
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
-        let mut stacks: Vec<&[Value]> = Vec::with_capacity(1 + self.tasks.data.len());
-        if !self.active.stack.is_empty() {
-            stacks.push(self.active.stack.as_slice());
-        }
-        for task in self.tasks.data.iter().flatten() {
-            if !task.stack.is_empty() {
-                stacks.push(task.stack.as_slice());
-            }
-        }
-        self.heap
-            .gc_step_with_stacks(budget, self.slots.roots(), &stacks)
+        // The selected task leaves a hole at its original slot. Never reorder
+        // or compact the stacks under an incremental collector's cursor.
+        self.heap.gc_step_impl(budget, Some(self.slots.roots()), |i| {
+            let task = self.tasks.data.get(i)?.as_ref().unwrap_or(&self.active);
+            Some(task.stack.as_slice())
+        })
     }
     pub fn stats(&self) -> VmStats {
         let mut frames = self.active.frames.data.len();

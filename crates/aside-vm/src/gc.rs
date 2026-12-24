@@ -77,6 +77,7 @@ pub(crate) struct Collector {
     range_offset: u32,
     stack_index: usize,
     stack_offset: usize,
+    rescanning_stacks: bool,
     weak_remaining: usize,
     cutoff_len: usize,
     sweep_remaining: usize,
@@ -144,6 +145,7 @@ impl Heap {
         self.gc.range_offset = 0;
         self.gc.stack_index = 0;
         self.gc.stack_offset = 0;
+        self.gc.rescanning_stacks = false;
         self.gc.phase = GcPhase::Mark;
         Ok(())
     }
@@ -164,7 +166,7 @@ impl Heap {
     /// Each operation is an edge, slot, occupancy word or chunk, with a total
     /// units cap between clock checks.
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, None, &[])
+        self.gc_step_impl(budget, None, |_| None)
     }
 
     pub fn gc_step_with_ranges(
@@ -172,23 +174,14 @@ impl Heap {
         budget: GcBudget,
         roots: RootRanges<'_>,
     ) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, Some(roots), &[])
+        self.gc_step_impl(budget, Some(roots), |_| None)
     }
 
-    pub(crate) fn gc_step_with_stacks(
-        &mut self,
-        budget: GcBudget,
-        roots: RootRanges<'_>,
-        stacks: &[&[crate::Value]],
-    ) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, Some(roots), stacks)
-    }
-
-    fn gc_step_impl(
+    pub(crate) fn gc_step_impl<'a>(
         &mut self,
         budget: GcBudget,
         roots: Option<RootRanges<'_>>,
-        stacks: &[&[crate::Value]],
+        stack_at: impl Fn(usize) -> Option<&'a [crate::Value]>,
     ) -> Result<GcProgress, HeapError> {
         // Refuse before even Idle/zero-unit calls, or a Weak/Sweep phase transition.
         if let Some(provider) = roots {
@@ -220,30 +213,29 @@ impl Heap {
                         let scanned = self.scan_range(roots, &mut p, remaining)?;
                         p.roots += scanned;
                         p.units += scanned;
-                    } else if self.gc.stack_index < stacks.len() {
+                    } else if let Some(stack) = stack_at(self.gc.stack_index) {
                         if p.roots == budget.roots {
                             p.blocked = true;
                             break;
                         }
-                        let slice = stacks[self.gc.stack_index];
-                        if self.gc.stack_offset >= slice.len() {
+                        let start = self.gc.stack_offset.min(stack.len());
+                        let remaining = (budget.roots - p.roots).min(budget.units - p.units);
+                        let end = start.saturating_add(remaining as usize).min(stack.len());
+                        for &value in &stack[start..end] {
+                            self.shade_value(value);
+                        }
+                        if end == stack.len() {
                             self.gc.stack_index += 1;
                             self.gc.stack_offset = 0;
-                            continue;
+                        } else {
+                            self.gc.stack_offset = end;
                         }
-                        let remaining =
-                            ((budget.roots - p.roots).min(budget.units - p.units)) as usize;
-                        let end = (self.gc.stack_offset + remaining).min(slice.len());
-                        for &value in &slice[self.gc.stack_offset..end] {
-                            if value.tag() == ValueTag::Object {
-                                self.shade(value);
-                            }
-                        }
-                        let scanned = (end - self.gc.stack_offset) as u32;
-                        self.gc.stack_offset = end;
-                        p.roots += scanned;
+                        let scanned = (end - start) as u32;
                         p.range_values += scanned;
-                        p.units += scanned;
+                        // Empty or truncated slots still cost a descriptor read.
+                        p.range_descriptors += u32::from(scanned == 0);
+                        p.roots += scanned.max(1);
+                        p.units += scanned.max(1);
                     } else if let Some(&key) = self.gray.front() {
                         // Empty-object completion is also a charged work unit.
                         if p.edges == budget.edges {
@@ -302,6 +294,11 @@ impl Heap {
                             self.gray.pop_front();
                         }
                         p.units += 1;
+                    } else if !self.gc.rescanning_stacks {
+                        // Revisit live stacks after tracing, including reused slots.
+                        // Interleaved writes still shade values during this pass.
+                        self.gc.rescanning_stacks = true;
+                        self.gc.stack_index = 0;
                     } else {
                         // This safe point is the single weak-liveness cutoff.
                         self.gc.cutoff_len = self.allocations.len();
