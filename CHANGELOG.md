@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Fixed a story getting stuck when it awaited the last particle emission to finish, including after the window resumed.
+
 - Heap limits now include spare array and buffer capacity and dictionary index storage. Empty arrays release their backing allocation.
 
 - Fixed saves that could capture another task’s local variables or crash when a different task was active.

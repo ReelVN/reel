@@ -381,7 +381,7 @@ impl Particles {
         Ok(())
     }
     pub fn clear(&mut self) {
-        // Session owner-root retirement releases the producer roots.
+        // Only session retirement discards a pending wake along with the roots.
         self.live = Default::default();
         self.remaining = 0;
         self.woke = false;
@@ -466,9 +466,7 @@ impl SessionVm {
         if self.particles.remaining == 0 {
             self.particles.revision = self.stage.retirement_revision;
         }
-        if self.particles.live.is_empty() {
-            self.particles.clear();
-        }
+        self.particles.live.release_if_empty();
         Ok(work)
     }
 
@@ -656,9 +654,7 @@ impl SessionVm {
                 completion,
             });
         }
-        if self.particles.live.is_empty() {
-            self.particles.clear();
-        }
+        self.particles.live.release_if_empty();
         self.respond_ready(ticket, result)?;
         Ok(super::NativeDispatch::Ready {
             work: required_work,
@@ -739,9 +735,7 @@ impl SessionVm {
                 Command::Await => unreachable!("particles await through the completion adapter"),
             }
         }
-        if self.particles.live.is_empty() {
-            self.particles.clear();
-        }
+        self.particles.live.release_if_empty();
         self.respond_ready(ticket, result)
     }
 }
