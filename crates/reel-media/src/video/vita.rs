@@ -92,6 +92,7 @@ impl VideoDecoderFactory for VitaVideoDecoderFactory {
         budget: BudgetPool,
         stopped: Arc<AtomicBool>,
     ) -> Result<Box<dyn VideoDecoder>, String> {
+        let active_decoder = super::active_decoder::acquire_vita_decoder()?;
         let player = Player::open(
             Box::new(source),
             Arc::new(NativeBudget {
@@ -137,6 +138,7 @@ impl VideoDecoderFactory for VitaVideoDecoderFactory {
             poster: false,
             prefer_video: false,
             pcm: super::pcm_pool::PcmPool::default(),
+            _active_decoder: active_decoder,
         }))
     }
 }
@@ -159,6 +161,8 @@ struct VitaDecoder {
     poster: bool,
     prefer_video: bool,
     pcm: super::pcm_pool::PcmPool,
+    // Keep last so Rust drops `player` and `frames` before releasing the slot.
+    _active_decoder: super::active_decoder::ActiveDecoderGuard,
 }
 
 impl VitaDecoder {

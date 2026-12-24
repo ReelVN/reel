@@ -1,5 +1,7 @@
 //! Worker-owned video decoding and bounded playback using portable frames.
 #[cfg(any(test, all(feature = "vita", target_os = "vita")))]
+mod active_decoder;
+#[cfg(any(test, all(feature = "vita", target_os = "vita")))]
 mod native_budget;
 #[cfg(any(
     test,
