@@ -13,6 +13,7 @@ in separating named workloads, repeated samples and comparisons with a saved run
 cargo test --locked -p aside-std --test vm_performance
 cargo bench --locked -p aside-std --bench aside -- --list
 cargo bench --locked -p aside-std --bench aside -- --check
+cargo bench --locked -p aside-std --bench aside -- --deadline --save timed while_arith calls plain_methods
 cargo bench --locked -p aside-std --bench aside -- --suite micro --save before
 cargo bench --locked -p aside-std --bench aside -- --suite micro --compare before --save after
 cargo bench --locked -p aside-std --bench aside -- --samples 7 Richards calls methods
@@ -63,15 +64,79 @@ Reports under `target/reel-artifacts/aside-bench/` retain each sample, the
 source digest, input, target and checkout revision at run time. Use clean
 checkouts, matching compiler flags, and the same idle machine. Alternate the
 execution order for small differences. Comparison rejects changed source,
-inputs, warmup, OS, architecture and diagnostic runs.
+inputs, deadline mode, warmup, OS, architecture and diagnostic runs.
 
-## Investigate a hotspot
+## Deadlines and comparisons
+
+`--deadline` starts each VM slice with the player's default instruction, work
+and allocation limits and a fresh 2,000,000 ns monotonic deadline. A larger
+reported work or allocation minimum applies on retry. Both timing modes
+collect at safe points when due. The standalone host omits the frame loop,
+rendering and devices. Each timed sample records clock queries, the longest
+VM slice and the number of slices exceeding 2 ms. The outer sample includes
+GC and host work between slices. This is a soft deadline.
+
+To reproduce a throughput comparison, save a release report in a clean
+checkout of the reference commit, copy its JSON to the report directory
+of the checkout under test, then use `--compare` in the second command.
 
 ```sh
-cargo bench --locked -p aside-std --features execution-counts --bench aside -- --warmup 0 --samples 1 --save counts Richards methods
+cargo bench --locked -p aside-std --bench aside -- --warmup 1 --samples 5 --save reference
+cargo bench --locked -p aside-std --bench aside -- --warmup 1 --samples 5 --compare reference --save current
 ```
 
-Inspect `results.<name>.samples[0].counts` for opcode admissions, argument
-copies, binding hits and misses, logical preparation steps and window activity.
-A logical step may share a fast path with other steps. A window open can reuse
-existing storage. Verify any improvement again with counters disabled.
+The aggregate is the equal-weight geometric mean of reference median divided
+by current median across the selected cases. A full comparison needs all 43.
+
+## CPython 3.14 comparison
+
+The following PowerShell commands use the same input and arithmetic as the
+three core kernels in [kernels.aside](kernels.aside). The Python benchmark
+reports the median per invocation over nine batches. Compare it with the
+median per invocation of each Aside mode on the same machine.
+
+```powershell
+cargo bench --locked --offline -p aside-std --bench aside -- --samples 9 while_arith calls plain_methods
+cargo bench --locked --offline -p aside-std --bench aside -- --deadline --samples 9 while_arith calls plain_methods
+$env:PYTHON_JIT = '0'
+@'
+import sys
+import statistics, timeit
+assert sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14)
+assert not sys._jit.is_enabled()
+print(sys.version)
+def while_arith(n):
+    result=0
+    i=0
+    while i < n:
+        result+=(i*3+1)%97
+        i+=1
+    return result
+def step(value):
+    return value*3+1
+def calls(n):
+    result=0
+    for i in range(n):
+        result+=step(i)
+    return result
+class Plain:
+    def __init__(self):
+        self.value=7
+        self.offset=3
+    def read(self):
+        return self.value+self.offset
+def plain_methods(n):
+    value=Plain()
+    result=0
+    for i in range(n):
+        result+=value.read()
+    return result
+assert while_arith(10000)==sum((i*3+1)%97 for i in range(10000))
+assert calls(10000)==149995000
+assert plain_methods(10000)==100000
+for fn in (while_arith, calls, plain_methods):
+    runs = timeit.repeat("fn(10000)", globals={"fn": fn}, repeat=9, number=30)
+    samples = [seconds * 1000 / 30 for seconds in runs]
+    print(fn.__name__, "median ms", statistics.median(samples), samples)
+'@ | python -B -
+```

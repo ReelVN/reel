@@ -4,6 +4,7 @@ use aside_vm::{
 };
 use std::time::Instant;
 
+pub const DEADLINE_NS: u64 = 2_000_000;
 const OWNER: RootOwner = RootOwner(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,12 +56,16 @@ pub struct Row {
     pub heap_peak: u64,
     pub gc_units: u64,
     pub clock_queries: u64,
+    pub max_slice_ns: u64,
+    pub overdue_slices: u64,
 }
 
 #[derive(Default)]
 struct Progress {
     slices: u64,
     clock_queries: u64,
+    max_slice_ns: u64,
+    overdue_slices: u64,
 }
 
 pub enum Host {
@@ -108,6 +113,8 @@ impl Machine {
             heap_peak: after.heap.peak_charged_bytes,
             gc_units: after.heap.gc_units - before.heap.gc_units,
             clock_queries: progress.clock_queries,
+            max_slice_ns: progress.max_slice_ns,
+            overdue_slices: progress.overdue_slices,
         }
     }
 }
@@ -117,21 +124,27 @@ impl Host {
         let mut budget = mode.budget();
         let clock = (mode == Mode::Deadline).then(Instant::now);
         loop {
-            let outcome = if mode == Mode::Deadline {
-                let elapsed = || u64::try_from(clock.unwrap().elapsed().as_nanos()).unwrap();
-                budget.deadline_ns = Some(elapsed().saturating_add(2_000_000));
-                vm.run_slice(task, budget, || {
-                    progress.clock_queries += 1;
-                    elapsed()
-                })
-                .unwrap()
+            let outcome = if let Some(clock) = clock {
+                let elapsed = || u64::try_from(clock.elapsed().as_nanos()).unwrap();
+                let start = elapsed();
+                budget.deadline_ns = Some(start.saturating_add(DEADLINE_NS));
+                let outcome = vm
+                    .run_slice(task, budget, || {
+                        progress.clock_queries += 1;
+                        elapsed()
+                    })
+                    .unwrap();
+                let duration = elapsed() - start;
+                progress.max_slice_ns = progress.max_slice_ns.max(duration);
+                progress.overdue_slices += u64::from(duration > DEADLINE_NS);
+                outcome
             } else {
                 vm.run_slice(task, budget, || 0).unwrap()
             };
             progress.slices += 1;
             // The standalone host pays for collection at safe points during a sample.
             // Leaving it off would let large AWFY workloads accumulate all their garbage.
-            if mode == Mode::Benchmark && vm.heap().collection_due() {
+            if matches!(mode, Mode::Benchmark | Mode::Deadline) && vm.heap().collection_due() {
                 vm.begin_collection().unwrap();
                 while !vm.gc_step(vm.heap().gc_budget()).unwrap().cycle_complete {}
             }

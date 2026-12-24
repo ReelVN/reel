@@ -49,6 +49,10 @@ struct Options {
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     size: Option<u32>,
 
+    /// Renew a 2 ms monotonic deadline before each VM slice.
+    #[arg(long)]
+    deadline: bool,
+
     /// Discard this many runs of the same initialized VM before timing.
     #[arg(long, default_value_t = 1)]
     warmup: u32,
@@ -166,7 +170,12 @@ fn run(opts: Options) -> Result<(), String> {
     } else {
         (opts.warmup, opts.samples)
     };
-    let mut report = Report::new(warmup);
+    let mode = if opts.deadline {
+        Mode::Deadline
+    } else {
+        Mode::Benchmark
+    };
+    let mut report = Report::new(warmup, opts.deadline);
     let baseline = opts
         .compare
         .as_deref()
@@ -178,6 +187,8 @@ fn run(opts: Options) -> Result<(), String> {
     );
 
     let mut fixture = None;
+    let count = selected.len();
+    let mut log_speedup = 0.0;
     for case in selected {
         let name = case.name();
         let n = case.size(&opts);
@@ -208,12 +219,21 @@ fn run(opts: Options) -> Result<(), String> {
             .map(|old| old.reference(name, &result))
             .transpose()?;
         for _ in 0..warmup {
-            vm.run(entry, n, Mode::Benchmark, expected);
+            vm.run(entry, n, mode, expected);
         }
         for _ in 0..samples {
-            result.push(vm.run(entry, n, Mode::Benchmark, expected));
+            result.push(vm.run(entry, n, mode, expected));
+        }
+        if let Some(previous) = reference {
+            log_speedup += (previous / result.median()).ln();
         }
         report.record(name, result, reference);
+    }
+    if baseline.is_some() && count != 0 {
+        println!(
+            "Geometric mean speedup ({count} workloads) {:.4}x",
+            (log_speedup / count as f64).exp()
+        );
     }
     if let Some(path) = opts.save {
         report.save(&path)?;

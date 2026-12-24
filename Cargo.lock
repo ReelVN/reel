@@ -3407,6 +3407,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
+ "proc-macro2",
  "reel-core",
  "reel-package",
  "reel-player",
@@ -3415,6 +3416,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "vita-native",
  "walkdir 3.1.1",

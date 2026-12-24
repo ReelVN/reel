@@ -11,6 +11,7 @@ pub struct Report {
     version: String,
     instrumented: bool,
     warmup: u32,
+    deadline_ns: Option<u64>,
     results: BTreeMap<String, Measurement>,
 }
 
@@ -30,12 +31,16 @@ struct Sample {
     host_entries: u64,
     gc_units: u64,
     peak_heap_bytes: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    counts: Option<serde_json::Value>,
+    #[serde(default)]
+    clock_queries: u64,
+    #[serde(default)]
+    max_slice_ns: u64,
+    #[serde(default)]
+    overdue_slices: u64,
 }
 
 impl Report {
-    pub fn new(warmup: u32) -> Self {
+    pub fn new(warmup: u32, deadline: bool) -> Self {
         let revision = Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -50,6 +55,7 @@ impl Report {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             instrumented: false,
             warmup,
+            deadline_ns: deadline.then_some(super::runner::DEADLINE_NS),
             results: BTreeMap::new(),
         }
     }
@@ -61,8 +67,11 @@ impl Report {
         if self.format != old.format || self.target != old.target || self.warmup != old.warmup {
             return Err("baseline format, target or warmup does not match".into());
         }
+        if self.deadline_ns != old.deadline_ns {
+            return Err("deadline mode does not match the reference".into());
+        }
         if self.instrumented || old.instrumented {
-            return Err("compare release timings without execution-counts".into());
+            return Err("use matching uninstrumented runs".into());
         }
         Ok(old)
     }
@@ -138,11 +147,13 @@ impl Measurement {
             host_entries: row.host_entries,
             gc_units: row.gc_units,
             peak_heap_bytes: row.heap_peak,
-            counts: None,
+            clock_queries: row.clock_queries,
+            max_slice_ns: row.max_slice_ns,
+            overdue_slices: row.overdue_slices,
         });
     }
 
-    fn median(&self) -> f64 {
+    pub fn median(&self) -> f64 {
         let mut ms: Vec<_> = self
             .samples
             .iter()

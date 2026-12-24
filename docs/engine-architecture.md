@@ -16,38 +16,38 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 | Layer | Crates | Responsibility |
 | --- | --- | --- |
 | **Language & VM** | `aside-syntax`, `aside-compiler`, `aside-vm`, `aside-host`, `aside-host-macros`, `aside-std`, `aside-lsp` | Lossless syntax trees, compilation, embedded bytecode VM, host ABI, stdlib, and LSP. Completely independent of windowing, GPU, and media. |
-| **Core & packaging** | `reel-core`, `reel-package`, `reel-storage` | Shared identities, coarse physical budgets, asset I/O traits, ASB/RTP/RPK archives, and atomic save writes. |
-| **Engine** | `reel-engine` | Story sessions, stage/UI script APIs, dialogue/history, activities, scopes, reactive bindings, and Event-Sourced story save/rollback. |
+| **Core & packaging** | `reel-core`, `reel-package`, `reel-storage` | Shared identities, resource budgets, asset readers, ASB/RTP/RPK formats, and atomic storage. |
+| **Engine** | `reel-engine` | Sessions, stage and UI scripting, dialogue history, activities, scopes, reactive bindings, and checkpoint capture and restoration. |
 | **UI, text & render** | `reel-ui`, `reel-text`, `reel-render` | Stage tree, Taffy layout, widgets, Parley/HarfRust text shaping and editing, WGPU (desktop/Android/Web) and GXM (PS Vita) rendering. |
 | **Audio & media** | `reel-audio`, `reel-media` | Real-time lock-free audio mixing (Kira-based), CPAL / Vita `AudioOut`, software and Vita hardware (`AvPlayer` NV12) video decoding. |
 | **Player & tooling** | `reel-player`, `reel-cli`, `reel-editor`, `reel-web`, `reel-android`, `reel-dev` | Platform adapters, main loop, resource loading, packaging/export CLI, WebGPU & Android entry points, and benchmark/validation tools. |
 
-- Production crates enforce `#![forbid(unsafe_code)]`; native handles stay inside platform adapters (`wgpu`, `vita-native`, `cpal`, web/Android bindings).
+- Platform adapters own native handles. `aside-vm` and `reel-ui` currently forbid unsafe Rust.
 - Borrowed upstream bases (`reel-ui` from Masonry, `reel-text` from Parley, `reel-audio` from Kira, `aside-syntax` from Rowan) stay in dedicated crates with preserved licenses and provenance.
 
 ## 3. Runtime architecture
 
-The player separates cleanly into three layers:
+`StoryRuntime` drives `AsideSessionUi`, which coordinates the engine’s `SessionVm`. The target ownership split assigns each responsibility to one of three layers.
 
-1. **Platform**: OS event loop, window/surface lifecycle, filesystem/APK/HTTP asset readers, and atomic save storage.
-2. **Player**: GPU renderer (`reel-render`), decoded asset/image caches, audio/video backends, and presented-frame input routing.
-3. **Session**: Script VM, stage tree, activities, dialogue/reading state, and story save/rollback runner.
+1. **Platform** owns the event loop, surface lifecycle, asset readers and atomic storage.
+2. **Player** owns rendering, decoded resources, media backends and input routing against the accepted frame.
+3. **Session** owns script state, the stage, activities, dialogue and story progress.
 
 - **Main loop**: Driven by input, active animations/clocks, background I/O completions, and GC. Idle scenes reuse the last accepted frame; `game.configure(frame_rate: ...)` sets continuous animation cadence.
 - **Presented-frame input**: Hit testing, focus, pointer capture, and modal scopes always match the latest accepted frame. `GamepadConfirm` / `GamepadBack` map to Circle/Cross on Vita and South/East elsewhere.
 
 ## 4. Memory budgets and ownership
 
-- **Coarse physical domains only**: `BudgetPool` and `BudgetGroup` bound large physical memory pools—VM heap, GPU textures/render targets, CPU decoded images, audio/video buffers, and mounted archive indices. Small internal `Vec`s, per-frame scratch stacks, meshes, and metadata do not perform per-growth mutex accounting.
+- **Accounting.** `BudgetPool` and `BudgetGroup` currently use shared accounts and tickets. They cover temporary storage, metadata, snapshots and completions as well as large resources. The target is to limit coarse physical domains such as the VM heap, textures, render targets, decoded assets, media buffers and mounted archive indexes.
 - **Desktop defaults**: 1 GiB GPU resources, 1 GiB offscreen targets, 512 MiB CPU decoded assets.
 - **PS Vita**: Sized from measured MAIN/CDRAM free space and contiguous video memory; `[vita].script_memory_mib` sets the startup VM heap cap.
 - **Explicit lifetimes**: Removing a node or closing a `scope` cancels its owned tasks, activities, and media. Real-time audio callbacks never allocate, perform I/O, or block on the main thread.
 
 ## 5. Stage, layout, text, and rendering
 
-- **Stage & reactivity**: Nodes have at most one parent. `bind` and `derive` update properties reactively; stage sync applies dirty fields incrementally rather than re-parsing unchanged schemas. Layout uses fixed `stack` or Taffy flex/grid.
+- **Stage and reactivity.** A node has at most one parent. `bind` and `derive` drive property updates. Some updates still read an entire property table. Field-level stage updates are a v2 target. Layout supports fixed stacks and Taffy flex and grid layouts.
 - **Text**: `reel-text` handles font fallback, shaping, vertical writing modes, rich text, ruby, paint-only `reveal`, paragraph shrink-to-fit, and IME text editing.
-- **Rendering**: UI records compact draw commands rendered identically on WGPU (desktop/Android/Web) and GXM (PS Vita) in linear premultiplied color with sRGB output. Pure Aside `effect`/`mask` shaders lower to WGSL or offline Vita GXP (`psp2cgc`).
+- **Rendering.** UI commands feed WGPU on desktop, Android and Web, and GXM on PS Vita. Both backends use linear premultiplied color and sRGB output. The compact frame command format is a v2 target. Aside `effect` and `mask` shaders compile to WGSL or offline GXP for Vita.
 - **Textures & video**: Supports `BC1`/`BC3`, `P8`, `RGBA8`/`RGBA16F`, `REELATL2` atlases, tiled mip pyramids, and GPU-sampled planar YUV420 / NV12 video (with optional `top_bottom` alpha). On Vita, hardware `AvPlayer` enforces one active decoder at a time.
 
 ## 6. Assets, media, and packaging
@@ -58,8 +58,8 @@ The player separates cleanly into three layers:
 
 ## 7. Story saves, history jump, and rollback
 
-Reel keeps persistence and rollback out of the VM core:
+The current checkpoint format and the planned replay model have different restoration contracts.
 
-- **Story saves**: Capture serializable story state, chapter position/anchor, recorded choices/minigame outcomes (`story.record`), dialogue history, and thumbnail—never bytecode offsets or native handles. Saves remain stable across script edits and engine updates.
-- **Rollback & history jump**: Re-enter the current chapter in fast-seek mode (suppressing transient animations/waits/SE and replaying recorded decisions) and reconcile the live stage and audio in place—preserving unchanged backgrounds, sprites, and BGM without restarting the VM.
-- **Persistent meta-state**: `persistent` storage is stored independently of story slots and survives rollback, enabling unlocks, settings, and meta-VN features (such as remembering reloads/rollbacks).
+- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. Incompatible changes can prevent restoration. The VM also exposes an exact snapshot API.
+- **V2 target.** `StoryRunner` will replay a chapter from its entry data and recorded decisions in the same session. It will skip transient effects while seeking and reconcile stage and audio at commit. `story.record` and this replay model are planned interfaces.
+- **Persistent data.** `persistent` storage is independent of individual story slots and survives rollback.

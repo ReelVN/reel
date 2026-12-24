@@ -59,7 +59,7 @@
 - [x] **M0.5-07 粒子等待**　复测窗口暂停、恢复后生产者仍能推进，等待者被唤醒，故事能进入 Finished。
 - [x] **M0.5-08 清理失效测试并修完余项**　删除 `execution/source_contracts.rs` 的旧分块计数断言，保留求和与 Unicode 插值结果。逐一复核 classes、execution、extension、executor、storage 和引擎、播放器剩余失败，保留故障、预算、取消与终态语义。
 - [x] **M0.5-09 宿主字段回归**　定位 `named_host_fields` 约 50% 的耗时增长，改主路径。按相同输入与版本交替复测，核对宿主方法及 reactive，给出对照原始样本。
-- [ ] **M0.5-10 文档与复核**　纠正引擎与语言核心中英文文档的现状和目标界线。确保四组独立复现、43 项、2 ms、内存和分项行数均有可复跑命令。
+- [x] **M0.5-10 文档与复核**　纠正引擎与语言核心中英文文档的现状和目标界线。确保四组独立复现、43 项、2 ms、内存和分项行数均有可复跑命令。
 - [ ] **M0.5-G 阶段验收**　全工作区和文档测试零失败，具名参数、增量 GC、跨任务存档、物理容量四组独立复现全过。核对起点 41 项处置及本阶段非测试净减，提交五项汇报后再进入 M1。
 
 ## M1 完成 Aside VM v2 核心
@@ -129,18 +129,34 @@
 
 ## 通用验收与汇报
 
-从仓库根执行。所有测量均要求 Aside 使用纯解释器，禁止 JIT。Cargo 依赖按锁文件和项目工具链固定，完整实机验证只能在相应设备标为通过。
+### M0.5 独立复现
+
+以下命令分别验证具名参数求值顺序与绑定、增量标记中切换任务、跨任务捕获与恢复、活数组容量与释放。跨任务组包括两种入口。后续按计划拆除旧接口时，同批更新受影响的命令。
+
+```powershell
+cargo test --locked --offline --profile ci -p aside-compiler --test execution named_arguments_bind_by_name_after_source_order_evaluation
+cargo test --locked --offline --profile ci -p aside-compiler --test execution task_switches_during_incremental_gc_preserve_both_argument_stacks
+cargo test --locked --offline --profile ci -p aside-compiler --test resume detached_capture_cursor_interleaves_roots_and_rejects_an_advanced_wait
+cargo test --locked --offline --profile ci -p aside-vm --lib restore_bound_native_call_while_another_task_is_selected
+cargo test --locked --offline --profile ci -p aside-vm --test storage live_arrays
+```
+
+### 阶段复核
+
+从仓库根执行。只用 Aside 解释器。按锁文件和项目工具链构建，完整实机验证需要在相应设备运行。
 
 ```powershell
 cargo test --locked --offline --workspace --all-targets --profile ci --no-fail-fast --quiet
 cargo test --locked --offline --workspace --doc --quiet
 $rev = git rev-parse --short=8 HEAD
 cargo bench --locked --offline -p aside-std --bench aside -- --warmup 1 --samples 5 --save "release-$rev"
-git ls-files "*.rs" | ForEach-Object { (Get-Content -LiteralPath $_ -Encoding UTF8 | Where-Object { $_.Trim() -ne "" }).Count } | Measure-Object -Sum
+cargo bench --locked --offline -p aside-std --bench aside -- --deadline --warmup 1 --samples 5 --save "deadline-$rev"
+cargo run --locked --offline --quiet --profile ci -p reel-dev --example source_size -- 7762bd58 5378be58 HEAD worktree
 ```
 
-- 核对基线和当前的全部 14 项 AWFY 与 29 项微基准，输入规模、脚本源码及答案一致。各取中位耗时，以基线除当前的比值算等权几何平均。另跑真实 2 ms 切片和 CPython 3.14 无 JIT 对照。普通 bench 命令只覆盖吞吐。
-- 行数统计保留注释，按 Git 跟踪的 Rust 文件、测试目录、测试专用模块、内联测试项和测试特性分列。总数命令只能复核总量。对照 `7762bd58` 与本阶段开始点同时检查，非测试行数必须较上阶段净减。
+- 在 `7762bd58` 独立检出中运行同一吞吐命令。将其 `release-7762bd58.json` 放入当前检出的 `target/reel-artifacts/aside-bench/`，当前吞吐命令附加 `--compare release-7762bd58`。核对 14 项 AWFY 与 29 项微基准的规模、脚本和答案。各取中位耗时，以基线除当前的比值算等权几何平均。
+- 单调时钟实测 2 ms 截止时间。逐样本报告记录计时、最长 VM 切片、超时次数和 VM 计费峰值。物理内存和实机整帧单独测量。[基准说明](../crates/aside-std/tests/vm_performance/README.md) 包含相同输入的 CPython 3.14 无 JIT 对照。
+- 行数统计包含注释。工具按指定 Git 版本或当前已跟踪文件（`worktree`）逐 crate 输出非空行，区分非测试、集成测试、测试专用模块、内联测试及测试专用特性。统计沿用既定基线的语法分类，单独标注 `#[cfg(test)]` 的条件语句和字段初始化等表达式仍可能计入非测试。后续在命令中加入上个门禁提交，非测试行数必须较上阶段净减。
 - 每个阶段只在验收齐全后勾选 G 项，并汇报以下五项。
 
 1. 变更文件、接口与提交，删除的旧实现和唯一决定权归属。

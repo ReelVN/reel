@@ -38,11 +38,15 @@ Aside is a dynamic embedded scripting language implemented in safe Rust (`#![for
 
 ## 5. VM execution model
 
-Aside VM is a pure, register-based bytecode interpreter—free of host or save-system hacks:
+Aside executes verified register bytecode in an interpreter. It has no JIT. The VM is independent of Reel and still exposes snapshot and resume APIs.
 
 - **Values & heap** use contiguous storage for arrays, ordered dictionary entries and owned byte buffers. Heap limits include allocated capacity and dictionary indices. Removing array elements returns quota when the allocation is released. A failed growth leaves the contents unchanged. The 8-byte NaN-boxed value and shape-based field layout are Reel 2.0 targets.
-- **Contiguous call stacks & bytecode**: Each task owns one contiguous `Vec<Value>` register stack with zero-copy overlapping call frames, Lua-style upvalues for captured locals, and fixed-width 32-bit instructions (`ABC`/`ABx`/`AsBx`/`sAx`) with inline caches—no explicit `Clear` opcodes or stack write barriers.
-- **Cooperative budgets & GC**: `Vm::run_slice` checks coarse `fuel` counters on back-edges, calls, allocations, and sliced bulk operations (`sort`/`map`/`filter`), yielding via `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. An incremental tri-color mark-and-sweep GC enforces configured heap limits. A sweep releases each contiguous payload in one operation. A smaller `GcBudget.bytes` leaves it fully charged and pending. Hosts can call `Heap::gc_budget()` before each step to admit the next pending payload when it exceeds the default 16 KiB.
+- **Stacks and captures.** Script registers live on each task’s `Vec<Value>` stack. Closures capture values or heap cells. `FrameSlots` still holds native arguments, continuations and other roots. The logical stack limit applies per task. Stack capacity is separate from heap payload charges.
+- **Bytecode and collection.** A v1 instruction occupies one or more 32-bit words. The VM loads compressed code blocks on demand. Explicit clear instructions and write barriers remain. The incremental collector scans task stacks by stable task slot and revisits them before finishing the mark phase.
+- **Scheduling.** `Vm::run_slice` meters instructions, work and allocation. The host can supply a monotonic deadline. Clock checks occur in batches, so the deadline is soft. A slice reports `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault` or `ResourceBlocked`. A denied operation can report the grant required for a retry.
+- **Release.** Sweep releases a contiguous payload as a unit. It remains charged when `GcBudget.bytes` is insufficient. Hosts collecting to completion can call `Heap::gc_budget()` before each step to cover the next pending payload when it exceeds the default 16 KiB.
+
+The v2 targets include overlapping call windows for eligible calls, open upvalues, compact instructions with an extension word, and removal of `FrameSlots` and VM persistence APIs.
 
 ## 6. Host integration
 
