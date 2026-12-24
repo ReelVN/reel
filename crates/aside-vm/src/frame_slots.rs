@@ -8,7 +8,6 @@ use crate::{
 mod bitmap;
 mod growth;
 mod registers;
-mod scalar_entry;
 mod vm_access;
 pub(crate) use registers::{EnvironmentWindow, RegisterWindow};
 

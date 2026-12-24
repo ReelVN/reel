@@ -854,7 +854,6 @@ impl Vm {
             }
             let id = FrameId(vm.serial()?);
             let mut frame = ScriptFrame {
-                derived_bridge: None,
                 id,
                 code: CodeRef {
                     function,

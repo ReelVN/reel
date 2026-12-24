@@ -268,12 +268,12 @@ fn batched_script_windows_handle_contiguous_zero_fragmented_and_error_cases() {
         )
         .unwrap();
     let borrowed = slots
-        .borrow_initialized_window_vm(windows[0], 0, 2)
+        .borrow_initialized_window(windows[0], 0, 2)
         .unwrap();
     assert_eq!(borrowed[0].as_int(), Some(11));
     assert_eq!(borrowed[1].as_int(), Some(22));
     assert!(matches!(
-        slots.borrow_initialized_window_vm(windows[0], 1, 2),
+        slots.borrow_initialized_window(windows[0], 1, 2),
         Err(HeapError::UninitializedSlot)
     ));
     // Reject duplicate keys without releasing any window.

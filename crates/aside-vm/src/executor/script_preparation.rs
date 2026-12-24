@@ -1,9 +1,6 @@
 //! Preparation uses a transient view; canonical frame fields and serialized
 //! phase/cursors remain in the task stack throughout every step.
 use super::*;
-mod scalar_entry;
-#[cfg(test)]
-mod value_entry_tests;
 
 pub(super) fn is_preparation(phase: &ScriptPhase) -> bool {
     matches!(
@@ -149,10 +146,6 @@ impl Vm {
         s: &mut PreparationFrame,
         m: &mut Meter,
     ) -> Result<bool, VmError> {
-        if self.scalar_entry_step(s, m) {
-            self.publish_preparation_phase(s.phase);
-            return Ok(true);
-        }
         let signature = self.program.package().functions[s.function.index()].signature;
         match s.phase {
             PreparationPhase::Copy { source, index } => {

@@ -33,7 +33,6 @@ mod iterators;
 mod member_hints;
 mod method_bindings;
 mod models;
-mod named_reads;
 mod native_leaf;
 #[cfg(test)]
 mod native_leaf_tests;
@@ -73,7 +72,6 @@ enum BuildPhase {
     ErrorValue,
     Envelope,
     Stack(u32),
-    CompactScriptStack(u32),
     Cause,
     Awaited,
     Complete,
@@ -166,7 +164,6 @@ enum ArgSource {
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum ScriptPhase {
-    CompactBegin,
     GeneratorCreate,
     GeneratorCapture {
         part: u32,
@@ -290,9 +287,6 @@ enum ExitReason {
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ScriptFrame {
-    // The original native bridge keeps its logical stack identity while its roots
-    // are deferred until the standard derived commit boundary. env[3] owns output.
-    derived_bridge: Option<(FrameId, ModuleInstanceId, Effects)>,
     id: FrameId,
     code: CodeRef,
     module: ModuleInstanceId,
@@ -541,15 +535,9 @@ pub struct Vm {
     cumulative_instructions: u64,
     cumulative_work: u64,
     derived_starts: u64,
-    compact_derived_starts: u64,
     derived_outputs: u64,
-    compact_derived_outputs: u64,
 
     last_usage: SliceUsage,
-    #[cfg(test)]
-    value_entry_transactions: u64,
-    #[cfg(test)]
-    value_entry_receivers: u64,
 }
 mod body_operations;
 mod call_plans;
@@ -645,13 +633,9 @@ impl Vm {
             cumulative_instructions: self.cumulative_instructions,
             cumulative_work: self.cumulative_work,
             derived_starts: self.derived_starts,
-            compact_derived_starts: self.compact_derived_starts,
+            compact_derived_starts: 0,
             derived_outputs: self.derived_outputs,
-            compact_derived_outputs: self.compact_derived_outputs,
-            #[cfg(test)]
-            value_entry_transactions: self.value_entry_transactions,
-            #[cfg(test)]
-            value_entry_receivers: self.value_entry_receivers,
+            compact_derived_outputs: 0,
             usage: self.last_usage,
             heap: self.heap.stats(),
             slots: self.slots.stats(),
@@ -1123,5 +1107,3 @@ fn test_pc(vm: &Vm, function: u32, ordinal: u32) -> Pc {
 
 #[cfg(test)]
 mod native_plan_tests;
-
-mod compact_derived;

@@ -98,7 +98,6 @@ fn planned(
     if script.code.version != table.program.package().content_version
         || !matches!(script.phase, ScriptPhase::Body)
         || script.dict_work.is_some()
-        || script.derived_bridge.is_some()
     {
         return Err(
             ResumeError::new("script is not at its ordinary current-code call boundary")

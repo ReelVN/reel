@@ -378,14 +378,8 @@ pub struct VmStats {
     pub compact_derived_starts: u64,
     /// Standard derived outputs registered successfully by respond_derive; reset on restore.
     pub derived_outputs: u64,
-    /// Registered standard outputs admitted to compact recomputation; reset on restore.
+    /// Legacy stat retained at 0 after removing the compact derived bypass.
     pub compact_derived_outputs: u64,
-    /// Complete Value parameter transactions admitted by an opted-in validation build.
-    #[cfg(test)]
-    pub value_entry_transactions: u64,
-    /// Those transactions using a receiver already rooted by the original call push.
-    #[cfg(test)]
-    pub value_entry_receivers: u64,
     pub usage: SliceUsage,
     pub heap: HeapStats,
     pub slots: FrameSlotsStats,

@@ -32,7 +32,6 @@ pub use model::*;
 pub use source_map::{CompactSourceMap, SourceMapIter, SourceMapSequence};
 pub use spec::*;
 pub use text_pool::{TextPool, externalize_text};
-pub(crate) use verify::ValueEntry;
 pub use verify::{
     CleanupDestination, EditableCloneCost, GlobalBinding, HandlerKind, HandlerTarget, PackageStats,
     VerifiablePackage, VerifiedProgram, disassemble, verify,

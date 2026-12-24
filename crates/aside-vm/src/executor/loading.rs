@@ -61,7 +61,6 @@ impl Vm {
         let mut native_parameters = ChargedVec::new(&usage, p.natives.len())?;
         program.bind_runtime(&support, SUPPORTED_OPCODES, |id, registered| {
             native_parameters.data.push(NativeParameters {
-                standard_derived_commit: registered.standard_derived_commit,
                 read_only_leaf: registered.read_only_leaf,
                 needs_cells: program.native_parameters_need_cells(id)?,
                 has_defaults: registered
@@ -333,15 +332,9 @@ impl Vm {
             cumulative_instructions: 0,
             cumulative_work: 0,
             derived_starts: 0,
-            compact_derived_starts: 0,
             derived_outputs: 0,
-            compact_derived_outputs: 0,
 
             last_usage: SliceUsage::default(),
-            #[cfg(test)]
-            value_entry_transactions: 0,
-            #[cfg(test)]
-            value_entry_receivers: 0,
         })
     }
 }

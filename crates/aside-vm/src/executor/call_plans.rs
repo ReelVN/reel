@@ -5,7 +5,6 @@ pub(super) enum InstructionPlan {
     None,
     ClassRead(classes::ClassRead, Option<crate::PropertyId>),
     Callee(PreparedCallee),
-    NamedRead(named_reads::NamedRead),
     Constant(constants::ConstantLoad),
     StringLiteral(Result<Option<Value>, FaultKind>),
     TextMatch { branch: Pc, accepted: bool },

@@ -178,9 +178,7 @@ impl Vm {
             return Ok(true);
         }
         let refresh = if op == Opcode::MemberGet {
-            let property = if matches!(plan, InstructionPlan::NamedRead(_)) {
-                None
-            } else if let InstructionPlan::ClassRead(target, property) = &plan {
+            let property = if let InstructionPlan::ClassRead(target, property) = &plan {
                 if self.heap.reactive_evaluating() {
                     cost.0 += target.work();
                     *property
@@ -251,19 +249,11 @@ impl Vm {
             return Ok(true);
         }
         s.instruction = None;
-        if let InstructionPlan::NamedRead(read) = &plan
-            && self.direct_named_read(s, read, Reg(a), Reg(b), SymbolId(c), m)?
-        {
-            self.publish_body_frame(top, s);
-            return Ok(true);
-        }
         let step = match plan {
                 InstructionPlan::ClassRead(target, _) =>
                     self.execute_class_read(s, target, Reg(a), Pc(next_pc as u32)),
                 InstructionPlan::Callee(callee) =>
                     self.execute_call(s, op, a, b, Pc(next_pc as u32), Some(callee)),
-                InstructionPlan::NamedRead(read) =>
-                    self.execute_named_read(s, read, Reg(a), Reg(b), SymbolId(c), m),
                 InstructionPlan::Constant(load) =>
                     self.execute_constant(s, Reg(a), ConstId(b), load, next),
                 InstructionPlan::StringLiteral(subject) => subject.and_then(|subject| {
@@ -332,7 +322,6 @@ impl Vm {
         let f = &self.program.package().functions[s.code.function.index()];
         if !f.regions.is_empty()
             || s.generator
-            || s.derived_bridge.is_some()
             || s.dict_work.is_some()
             || !self.active.caught.data.is_empty()
             || !self.active.unwinds.data.is_empty()

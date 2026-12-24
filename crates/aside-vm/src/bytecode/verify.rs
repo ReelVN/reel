@@ -1,6 +1,5 @@
 use super::code_residency::{CodeLayout, CodeStoreBuilder};
 use super::*;
-pub(crate) use scalar_entry::ValueEntry;
 use std::collections::{BinaryHeap, hash_map::RandomState};
 use std::fmt::Write;
 use std::hash::BuildHasher;
@@ -75,8 +74,6 @@ struct VerifiedData {
     global_read_end_pc: Vec<u32>,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
-    compact_derived: Vec<u32>,
-    scalar_entries: scalar_entry::ScalarEntries,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,8 +112,6 @@ struct DerivedLayouts {
     global_read_end_pc: Vec<u32>,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
-    compact_derived: Vec<u32>,
-    scalar_entries: scalar_entry::ScalarEntries,
     match_functions: text_matches::MatchFunctions,
 }
 impl VerifiedProgram {
@@ -675,8 +670,6 @@ fn publish(
             global_read_end_pc: layouts.global_read_end_pc,
             member_symbols: layouts.member_symbols,
             native_calls: layouts.native_calls,
-            compact_derived: layouts.compact_derived,
-            scalar_entries: layouts.scalar_entries,
         }),
         None,
         text_matches,
@@ -1443,10 +1436,8 @@ impl ParameterLayouts {
     }
 }
 
-mod compact_derived;
 mod functions;
 mod native_calls;
-mod scalar_entry;
 mod text_matches;
 use functions::validate_function;
 

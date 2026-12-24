@@ -6,7 +6,6 @@ fn retained(phase: &ScriptPhase) -> bool {
         || matches!(
             phase,
             ScriptPhase::Body
-                | ScriptPhase::CompactBegin
                 | ScriptPhase::Sequence { .. }
                 | ScriptPhase::DictValidate
                 | ScriptPhase::DictScan
@@ -91,9 +90,6 @@ impl Vm {
                         self.script_step(working, meter)
                     }
                 }
-            } else if named_reads::eligible(working, meter) {
-                let result = self.named_read_working_step(working, meter);
-                result
             } else {
                 self.script_step(working, meter)
             }?;

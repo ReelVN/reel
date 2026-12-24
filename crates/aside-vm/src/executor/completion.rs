@@ -32,12 +32,7 @@ impl Vm {
         if s.generator {
             self.generator_abandon(s)?;
         }
-        if s.derived_bridge.is_some() {
-            self.heap.end_derived(self.value(s.env, 4)?)?;
-        }
-        if s.derived_bridge.is_none() || matches!(s.phase, ScriptPhase::Class(_)) {
-            self.abort_class(s)?;
-        }
+        self.abort_class(s)?;
         self.slots
             .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])?;
         Ok(())
@@ -861,32 +856,18 @@ impl Vm {
             }
             NativePhase::Resume(input) | NativePhase::Issue(input) => {
                 let projecting = matches!(n.phase, NativePhase::Resume(_)) && n.bindings.is_some();
-                let derived_commit = input == NativeInput::CallbackReturned
-                    && n.inline_argument
-                    && n.derived_output.is_some()
-                    && self.native_parameters.data[n.native.index()].standard_derived_commit;
                 let leaf = if input == NativeInput::Entry && !projecting {
                     self.native_parameters.data[n.native.index()].read_only_leaf
                 } else {
                     None
                 };
-                let work = if derived_commit {
-                    2
-                } else {
-                    leaf.map_or(1, |leaf| u64::from(leaf.work))
-                };
+                let work = leaf.map_or(1, |leaf| u64::from(leaf.work));
                 if !m.take(0, work, 0) {
                     return Ok(Some(RunOutcome::BudgetYield(m.usage)));
                 }
                 if projecting {
                     n.phase = NativePhase::Project { index: 0, input };
                     self.active.frames.data[top] = Frame::Native(n);
-                    return Ok(None);
-                }
-                if derived_commit {
-                    self.commit_standard_derived(&mut n)?;
-                    self.active.frames.data[top] = Frame::Native(n);
-                    m.clock_steps = 0;
                     return Ok(None);
                 }
                 if let Some(leaf) = leaf {

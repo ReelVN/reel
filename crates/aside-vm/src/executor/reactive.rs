@@ -5,12 +5,6 @@ use crate::heap::{DerivedSlot, ObjectRead};
 // A read plan lives only until this instruction's admission decision. The
 // observer owns these values; a rejected admission drops the whole plan.
 pub(super) enum ReactiveRead {
-    Compact {
-        output: Value,
-        native: NativeId,
-        closure: Value,
-        function: FunctionId,
-    },
     Native {
         output: Value,
         native: NativeId,
@@ -63,19 +57,11 @@ impl Vm {
         Ok((native, self.observer_location(observer)?))
     }
 
-    // Both schedulers must check the eventual native roots before they push
-    // a frame or claim the output. Noncompact observers enter with just output.
-    fn observer_uses_compact_frame(&self, output: Value) -> Result<bool, VmError> {
-        let compact = self.compact_output(output)?;
-        let needed = if compact {
-            NativeFrame::DERIVE_CONTINUATION_LEN
-        } else {
-            1
-        };
-        if self.limits.max_continuation_values < needed {
+    fn observer_uses_compact_frame(&self, _output: Value) -> Result<bool, VmError> {
+        if self.limits.max_continuation_values < 1 {
             return Err(VmError::Limit);
         }
-        Ok(compact)
+        Ok(false)
     }
 
     pub(super) fn reactive_read_plan(
@@ -92,26 +78,15 @@ impl Vm {
         let arguments = observer.host_payload(DerivedSlot::Arguments as u32)?;
         let count = self.heap.sequence_len(arguments)?;
         let (native, location) = self.observer_native_site(observer)?;
-        let (read, push) = if self.observer_uses_compact_frame(output)? {
-            let closure = self.heap.derived_closure(output)?;
-            let function = self.closure_function(closure)?;
-            let read = ReactiveRead::Compact {
-                output,
-                native,
-                closure,
-                function,
-            };
-            (read, self.script_push_cost(function, 0))
-        } else {
-            let read = ReactiveRead::Native {
-                output,
-                native,
-                arguments,
-                count,
-                location,
-            };
-            (read, self.native_push_cost(native, count))
+        self.observer_uses_compact_frame(output)?;
+        let read = ReactiveRead::Native {
+            output,
+            native,
+            arguments,
+            count,
+            location,
         };
+        let push = self.native_push_cost(native, count);
         cost.0 += push.0 + 3 * u64::from(count) + self.heap.derived_claim_work() + 12;
         cost.1 += push.1;
         Ok(Some(read))
@@ -139,30 +114,6 @@ impl Vm {
             call: caller.pc,
         };
         match read {
-            ReactiveRead::Compact {
-                output,
-                native,
-                closure,
-                function,
-            } => {
-                self.push_script(
-                    function,
-                    Some(closure),
-                    ArgSource::None,
-                    0,
-                    inherit(caller.context, Context::Derived),
-                    caller.effects,
-                    ret,
-                )?;
-                let signature = self.program.package().natives[native.index()].signature;
-                let declared = self.program.package().signatures[signature.index()].effects;
-                let effects = Effects(caller.effects.0 & declared.0);
-                self.initialize_frame(|vm| {
-                    vm.enter_compact_derived(output, caller.module, effects)?;
-                    vm.heap.claim_derived(output)?;
-                    Ok(())
-                })
-            }
             ReactiveRead::Native {
                 output,
                 native,
@@ -206,8 +157,8 @@ impl Vm {
         match ticket.input {
             NativeInput::Entry => {
                 let closure = native.bound_arguments(&self.slots)?[0];
-                let function = self.closure_function(closure)?;
-                if self.limits.max_continuation_values < NativeFrame::DERIVE_CONTINUATION_LEN {
+                let _function = self.closure_function(closure)?;
+                if self.limits.max_continuation_values < 2 {
                     return Err(VmError::Limit);
                 }
                 let output = if let Some(output) = native.derived_output {
@@ -215,18 +166,6 @@ impl Vm {
                 } else {
                     self.heap.alloc_derived(closure)?
                 };
-                let signature = &self.program.package().signatures[native.signature.index()];
-                let compact = signature.parameters.len() == 1
-                    && signature.rest.is_none()
-                    && native.bindings.is_none()
-                    && self.program.compact_derived(function);
-                if compact {
-                    self.heap.set_host_payload(
-                        output,
-                        DerivedSlot::Compact as u32,
-                        Value::bool(true),
-                    )?;
-                }
                 self.call_reactive(
                     ticket,
                     output,
@@ -236,7 +175,6 @@ impl Vm {
                 )?;
                 if native.derived_output.is_none() {
                     self.derived_outputs += 1;
-                    self.compact_derived_outputs += u64::from(compact);
                 }
             }
             NativeInput::CallbackReturned => {
@@ -283,9 +221,6 @@ impl Vm {
     pub fn reactive_task_output(&self, task: TaskId) -> Result<Option<Value>, VmError> {
         Ok(match self.task(task)?.frames.data.first() {
             Some(Frame::Native(frame)) => frame.derived_output,
-            Some(Frame::Script(frame)) if frame.derived_bridge.is_some() => {
-                Some(self.value(frame.env, 4)?)
-            }
             _ => None,
         })
     }
@@ -387,22 +322,7 @@ impl Vm {
     /// budgeted script phase. The native registration controls host interception;
     /// both paths retain ordinary GC and snapshot ownership.
     pub fn start_derived(&mut self, output: Value, owner: RootOwner) -> Result<TaskId, VmError> {
-        if self.observer_uses_compact_frame(output)? {
-            let function = observer_function(self.heap.read_object(output)?)?;
-            let module =
-                ModuleInstanceId(self.program.package().functions[function.index()].module.0);
-            let closure = self.heap.derived_closure(output)?;
-            let signature = self.program.package().functions[function.index()].signature;
-            let effects = self.program.package().signatures[signature.index()].effects;
-            return self.start_task(
-                self.closure_function(closure)?,
-                Some(closure),
-                &[],
-                owner,
-                Context::Derived,
-                |vm| vm.enter_compact_derived(output, module, effects),
-            );
-        }
+        self.observer_uses_compact_frame(output)?;
         let observer = self.heap.read_object(output)?;
         let arguments = observer.host_payload(DerivedSlot::Arguments as u32)?;
         let count = self.heap.sequence_len(arguments)?;

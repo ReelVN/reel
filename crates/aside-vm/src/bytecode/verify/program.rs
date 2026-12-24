@@ -471,11 +471,7 @@ pub(super) fn validate_program(
     let module_bindings = module_bindings(p, &mut b)?;
     parameter_layouts.release(&mut b);
     let native_calls = native_calls::build(p, &native_parameter_cells, &mut b)?;
-    let compact_derived = compact_derived::build(p, &mut b)?;
-    let scalar_entries = scalar_entry::build(p, &mut b)?;
-    let derived_capacity_bytes = compact_derived.capacity() * size_of::<u32>()
-        + slots.blocks.capacity() * size_of::<TupleBlock>()
-        + scalar_entries.capacity_bytes()
+    let derived_capacity_bytes = slots.blocks.capacity() * size_of::<TupleBlock>()
         + native_calls.capacity_bytes()
         + native_parameter_cells.capacity() * std::mem::size_of::<(u32, u32)>()
         + native_functions.capacity() * std::mem::size_of::<Option<FunctionId>>()
@@ -513,8 +509,6 @@ pub(super) fn validate_program(
             global_read_end_pc,
             member_symbols,
             native_calls,
-            compact_derived,
-            scalar_entries,
             match_functions,
         },
     ))

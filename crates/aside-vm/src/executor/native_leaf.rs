@@ -6,7 +6,6 @@ pub(super) struct NativeParameters {
     pub(super) needs_cells: bool,
     pub(super) has_defaults: bool,
     pub(super) read_only_leaf: Option<ReadOnlyLeaf>,
-    pub(super) standard_derived_commit: bool,
 }
 
 impl Vm {

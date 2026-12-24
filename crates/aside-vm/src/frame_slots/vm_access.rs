@@ -284,29 +284,6 @@ impl FrameSlots {
         }
         Ok(())
     }
-
-    /// Borrow an initialized sub-window using the active VM access scope.
-    pub(crate) fn borrow_initialized_window_vm(
-        &self,
-        range: RootRangeToken,
-        start: u32,
-        len: u32,
-    ) -> Result<&[Value], HeapError> {
-        if !self.vm_access_active() {
-            return self.borrow_initialized_window(range, start, len);
-        }
-        let w = self.window_in::<true>(range)?;
-        let end = start
-            .checked_add(len)
-            .filter(|n| *n <= w.len)
-            .ok_or(HeapError::OutOfBounds)?;
-        for i in w.base + start..w.base + end {
-            if !self.initialized(i as usize) {
-                return Err(HeapError::UninitializedSlot);
-            }
-        }
-        Ok(&self.values.as_ref().unwrap().data[(w.base + start) as usize..(w.base + end) as usize])
-    }
 }
 
 #[cfg(test)]

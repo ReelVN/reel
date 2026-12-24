@@ -29,8 +29,7 @@ impl Vm {
             registers: code.register_count,
             environment: 4
                 + code.regions.len() as u32 * 2
-                + u32::from(code.kind == FunctionKind::Generator)
-                + u32::from(self.program.compact_derived(function)),
+                + u32::from(code.kind == FunctionKind::Generator),
             arguments: u64::from(count) * 2,
             parameters: signature.parameters.len() as u32 + u32::from(signature.rest.is_some()),
         }
@@ -175,7 +174,6 @@ impl Vm {
                 vm.put(bound, 0, receiver)?;
             }
             let frame = ScriptFrame {
-                derived_bridge: None,
                 id,
                 code: CodeRef {
                     function,

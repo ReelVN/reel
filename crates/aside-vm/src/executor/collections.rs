@@ -10,6 +10,33 @@ mod spread;
 pub(super) use spread::{CaptureKind, DictFinish, DictSpread, SpreadCapture};
 
 impl Vm {
+    pub(super) fn read_matched_member(
+        &mut self,
+        frame: &mut ScriptFrame,
+        dict: Value,
+        entry: u32,
+        host: Option<Value>,
+    ) -> Result<Option<Value>, VmError> {
+        if let Some(host) = host {
+            let value = match self
+                .heap
+                .host_property(crate::PropertyId { host, field: entry })
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    self.collection_fault(frame, heap_fault(error))?;
+                    return Ok(None);
+                }
+            };
+            self.heap.observe_read(host, Some(entry))?;
+            Ok(Some(value))
+        } else {
+            self.heap
+                .observe_read(dict, Some(self.heap.model_field(dict, entry)?))?;
+            Ok(Some(self.heap.dict_entry(dict, entry)?.1))
+        }
+    }
+
     pub(super) fn start_host_method(
         &mut self,
         frame: &mut ScriptFrame,
@@ -376,27 +403,12 @@ pub(super) struct DictWork {
 }
 
 impl DictWork {
-    pub(super) fn matched_read(action: DictAction, entry: u32, version: u64) -> Self {
-        Self {
-            action,
-            entry,
-            version,
-            matched: true,
-        }
-    }
     pub(super) fn named_read(&self, symbol: Option<SymbolId>) -> bool {
         symbol.is_some()
             && matches!(
                 self.action,
                 DictAction::MemberGet { .. } | DictAction::GetHost { .. }
             )
-    }
-
-    pub(super) fn publish_named_cursor(&self, target: &mut Self) {
-        // A named read keeps its action/version throughout this synchronous
-        // block. Only the lookup cursor changes before commit or a refresh.
-        target.entry = self.entry;
-        target.matched = self.matched;
     }
 }
 
