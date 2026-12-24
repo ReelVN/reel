@@ -84,8 +84,6 @@ struct Header {
     host_types: [u8; 32],
     active_slot: usize,
     tasks: usize,
-    globals: RootRangeToken,
-    constants: RootRangeToken,
     next_id: u64,
     native_entries: u64,
     native_resumes: u64,
@@ -96,14 +94,13 @@ struct Header {
 }
 #[derive(Serialize, Deserialize)]
 struct SavedTask {
-    stack: Vec<Value>,
-    open: Vec<(crate::cell::OpenSlot, Value)>,
+    stack: usize,
+    open: usize,
     frames: usize,
     unwinds: usize,
     caught: usize,
     equality_cursors: usize,
-    equality_roots: RootRangeToken,
-    delivery: RootRangeToken,
+    delivery: [Value; 2],
     identity: Option<TaskIdentity>,
     terminal: Option<Terminal>,
     cancellation: Cancellation,
@@ -114,25 +111,14 @@ struct SavedTask {
 }
 
 impl SavedTask {
-    fn capture(task: &TaskState, heap: &Heap) -> Self {
+    fn capture(task: &TaskState) -> Self {
         Self {
-            stack: task.stack.clone(),
-            open: task
-                .open
-                .iter()
-                .map(|&cell| {
-                    let slot = heap
-                        .cell_slot(cell)
-                        .expect("rooted upvalue")
-                        .expect("open upvalue");
-                    (slot, cell)
-                })
-                .collect(),
+            stack: task.stack.len(),
+            open: task.open.len(),
             frames: task.frames.data.len(),
             unwinds: task.unwinds.data.len(),
             caught: task.caught.data.len(),
             equality_cursors: task.equality_cursors.data.len(),
-            equality_roots: task.equality_roots,
             delivery: task.delivery,
             identity: task.identity,
             terminal: task.terminal,
@@ -147,8 +133,8 @@ impl SavedTask {
     fn validate(&self, vm: &Vm) -> Result<(), SnapshotError> {
         let limits = vm.limits;
         if self.frames > limits.max_frames as usize
-            || self.stack.len() > limits.slots.max_capacity as usize
-            || self.open.len() > self.stack.len()
+            || self.stack > limits.max_stack_values as usize
+            || self.open > self.stack
             || self.unwinds > limits.max_unwinds as usize
             || self.caught > limits.max_unwinds as usize
             || self.equality_cursors > limits.max_unwinds as usize
@@ -210,22 +196,8 @@ impl SavedTask {
 
     fn restore(mut self, vm: &mut Vm, map: &SnapshotMap) -> Result<Option<TaskId>, SnapshotError> {
         self.validate(vm)?;
-        let equality_roots = map.range(self.equality_roots)?;
-        let delivery = map.range(self.delivery)?;
-        let work = vm.heap.range_descriptor(equality_roots)?;
-        let result = vm.heap.range_descriptor(delivery)?;
-        if work.owner != RootOwner(u64::MAX)
-            || work.kind != RootKind::Work
-            || work.len < self.equality_cursors as u32 * 2
-            || result.owner != RootOwner(u64::MAX)
-            || result.kind != RootKind::Delivery
-            || result.len != 2
-        {
-            return Err(SnapshotError::Invalid("task root windows".into()));
-        }
-        if work.len < vm.limits.max_unwinds * 2 {
-            vm.slots
-                .grow(&mut vm.heap, equality_roots, vm.limits.max_unwinds * 2)?;
+        for value in &mut self.delivery {
+            *value = map.value(*value)?;
         }
         if let Some(identity) = &mut self.identity {
             identity.id = map.task(identity.id)?;
@@ -242,43 +214,16 @@ impl SavedTask {
             blocked.task = map.task(blocked.task)?;
         }
 
-        let mut restored_stack = Vec::with_capacity(self.stack.len());
-        for value in self.stack {
-            restored_stack.push(map.value(value)?);
-        }
-
-        // The selected task reuses the stacks charged during VM admission.
-        // Every other slot acquires capacity once, including idle slots.
         let owner = vm.tasks.data.len();
-        let mut open = Vec::with_capacity(self.open.len());
-        let mut previous = None;
-        for (location, cell) in self.open {
-            if location.task as usize != owner
-                || location.reg >= location.slot
-                || location.slot as usize >= restored_stack.len()
-                || previous.is_some_and(|last| last >= location.reg)
-            {
-                return Err(SnapshotError::Invalid("open upvalue slot".into()));
-            }
-            let cell = map.value(cell)?;
-            vm.heap.open_cell(cell, location)?;
-            open.push(cell);
-            previous = Some(location.reg);
-        }
         let selected = owner == vm.active_slot;
         vm.tasks.data.push(None);
         let task = if selected {
-            vm.active.equality_roots = equality_roots;
-            vm.active.delivery = delivery;
             &mut vm.active
         } else {
-            let task = TaskState::allocate(&vm.heap.budget_usage(), vm.limits, || {
-                Ok((equality_roots, delivery))
-            })?;
+            let task = TaskState::allocate(&vm.heap.budget_usage(), vm.limits)?;
             vm.tasks.data.last_mut().unwrap().insert(task)
         };
-        task.stack = restored_stack;
-        task.open = open;
+        task.delivery = self.delivery;
         task.identity = self.identity;
         task.terminal = self.terminal;
         task.cancellation = self.cancellation;
@@ -296,6 +241,7 @@ pub struct VmCapture<'a> {
     image: VmSnapshot,
     graph: graph::GraphCapture,
     header: bool,
+    module_offset: usize,
     task: usize,
     part: u8,
     item: usize,
@@ -306,18 +252,13 @@ impl Vm {
         &'a self,
         registry: &'a SnapshotRegistry,
     ) -> Result<VmCapture<'a>, SnapshotError> {
-        let mut graph = graph::GraphCapture::new(&self.heap)?;
-        graph.trace_slice(&self.heap, &self.active.stack)?;
-        graph.trace_slice(&self.heap, &self.active.open)?;
-        for task in self.tasks.data.iter().flatten() {
-            graph.trace_slice(&self.heap, &task.stack)?;
-            graph.trace_slice(&self.heap, &task.open)?;
-        }
+        let graph = graph::GraphCapture::new(&self.heap)?;
         Ok(VmCapture {
             vm: self,
             registry,
             graph,
-            image: VmSnapshot::new(&self.heap, self.program.snapshot_identity(), &self.limits),
+            image: VmSnapshot::new(&self.heap, self.program.snapshot_identity()),
+            module_offset: 0,
             header: false,
             task: 0,
             part: 0,
@@ -326,8 +267,8 @@ impl Vm {
         })
     }
     /// Builds an unpublished candidate. The caller commits only after host adapters succeed.
-    /// Use the captured `max_arguments` and `max_continuation_values` to preserve native
-    /// root positions. Other limits can change if the restored state still fits.
+    /// Restored tasks, native calls and continuations must fit the supplied limits.
+    /// Live native calls retain the fault capacity of their saved stack frames.
     /// Remapped object handles preserve their numeric relative order, including
     /// recycled generations, so retained identity indices and native sort cursors stay valid.
     pub fn restore_begin<'a>(
@@ -338,18 +279,8 @@ impl Vm {
         epoch: SessionEpoch,
         registry: &'a SnapshotRegistry,
     ) -> Result<VmRestore<'a>, SnapshotError> {
-        image.validate_restore(program.snapshot_identity(), &limits, epoch)?;
+        image.validate_restore(program.snapshot_identity(), epoch)?;
         let mut vm = Self::load_initial(program, support, limits, epoch, false)?;
-        // The candidate reuses the first slot's stacks. The graph pass owns
-        // all restored root windows, including the selected task's two roots.
-        for range in [
-            vm.globals,
-            vm.constants,
-            vm.active.equality_roots,
-            vm.active.delivery,
-        ] {
-            vm.slots.release(&mut vm.heap, range)?;
-        }
         vm.tasks.data.clear();
         if vm.heap.stats().live_objects != 0 {
             return Err(SnapshotError::Invalid(
@@ -390,8 +321,6 @@ impl VmCapture<'_> {
                         host_types: vm.program.checks.host_types.fingerprint,
                         active_slot: vm.active_slot,
                         tasks: vm.tasks.data.len(),
-                        globals: vm.globals,
-                        constants: vm.constants,
                         next_id: vm.next_id,
                         native_entries: vm.native_entries,
                         native_resumes: vm.native_resumes,
@@ -402,40 +331,94 @@ impl VmCapture<'_> {
                     },
                 )?);
                 self.header = true;
+            } else if self.module_offset < self.vm.globals.len() + self.vm.constants.len() {
+                let (key, roots, start) = if self.module_offset < self.vm.globals.len() {
+                    (0, &self.vm.globals, self.module_offset)
+                } else {
+                    (
+                        1,
+                        &self.vm.constants,
+                        self.module_offset - self.vm.globals.len(),
+                    )
+                };
+                let values = &roots[start..roots.len().min(start + 64)];
+                self.graph.trace_slice(&self.vm.heap, values)?;
+                self.image.push(Record::new(
+                    RecordKind::ModuleRoots,
+                    key,
+                    start as u32,
+                    &values,
+                )?);
+                self.module_offset += values.len();
             } else if let Some(task) = self.vm.task_at(self.task) {
                 let key = self.task as u64;
+                let heap = &self.vm.heap;
                 let record = match self.part {
-                    0 => Some(Record::new(
-                        RecordKind::Task,
-                        key,
-                        0,
-                        &SavedTask::capture(task, &self.vm.heap),
-                    )?),
-                    1 => task
+                    0 => {
+                        self.graph.trace_slice(heap, &task.delivery)?;
+                        Some(Record::new(
+                            RecordKind::Task,
+                            key,
+                            0,
+                            &SavedTask::capture(task),
+                        )?)
+                    }
+                    1 => {
+                        let start = self.item * 64;
+                        if start < task.stack.len() {
+                            let values = &task.stack[start..task.stack.len().min(start + 64)];
+                            self.graph.trace_slice(heap, values)?;
+                            Some(Record::new(RecordKind::Stack, key, start as u32, &values)?)
+                        } else {
+                            None
+                        }
+                    }
+                    2 => task
+                        .open
+                        .get(self.item)
+                        .map(|&cell| {
+                            self.graph.trace_slice(heap, &[cell])?;
+                            let slot = heap.cell_slot(cell)?.expect("open upvalue");
+                            Record::new(RecordKind::OpenCell, key, self.item as u32, &(slot, cell))
+                        })
+                        .transpose()?,
+                    3 => task
                         .frames
                         .data
                         .get(self.item)
                         .map(|v| Record::new(RecordKind::Frame, key, self.item as u32, v))
                         .transpose()?,
-                    2 => task
+                    4 => task
                         .unwinds
                         .data
                         .get(self.item)
-                        .map(|v| Record::new(RecordKind::Unwind, key, self.item as u32, v))
+                        .map(|u| {
+                            self.graph.trace_slice(heap, &u.value)?;
+                            Record::new(RecordKind::Unwind, key, self.item as u32, u)
+                        })
                         .transpose()?,
-                    3 => task
+                    5 => task
                         .caught
                         .data
                         .get(self.item)
                         .map(|v| Record::new(RecordKind::Caught, key, self.item as u32, v))
                         .transpose()?,
-                    4 => task
+                    6 => task
                         .equality_cursors
                         .data
                         .get(self.item)
-                        .map(|v| Record::new(RecordKind::Equality, key, self.item as u32, v))
+                        .map(|&cursor| {
+                            let values = task.equality_roots[self.item];
+                            self.graph.trace_slice(heap, &values)?;
+                            Record::new(
+                                RecordKind::Equality,
+                                key,
+                                self.item as u32,
+                                &(cursor, values),
+                            )
+                        })
                         .transpose()?,
-                    5 => {
+                    7 => {
                         if self.item == 0 {
                             task.model_copy
                                 .as_ref()
@@ -445,7 +428,7 @@ impl VmCapture<'_> {
                             None
                         }
                     }
-                    6 => task
+                    8 => task
                         .model_copy
                         .as_ref()
                         .and_then(|v| v.snapshot_object(self.item))
@@ -470,12 +453,9 @@ impl VmCapture<'_> {
                     self.item = 0;
                 }
             } else {
-                self.complete = self.graph.step(
-                    &self.vm.heap,
-                    &self.vm.slots,
-                    self.registry,
-                    &mut self.image,
-                )?;
+                self.complete = self
+                    .graph
+                    .step(&self.vm.heap, self.registry, &mut self.image)?;
             }
         }
         progress.bytes = self.image.bytes - before;
@@ -520,13 +500,7 @@ impl VmRestore<'_> {
                 match order.step(&self.vm.heap, &self.image.records)? {
                     object_order::Step::Allocate(index) => {
                         let record = &self.image.records[index];
-                        graph::allocate(
-                            &mut self.vm.heap,
-                            &mut self.vm.slots,
-                            &mut self.map,
-                            record,
-                            self.registry,
-                        )?;
+                        graph::allocate(&mut self.vm.heap, &mut self.map, record, self.registry)?;
                         progress.bytes += record.data.len() as u64;
                     }
                     object_order::Step::Done => self.object_order = None,
@@ -575,6 +549,14 @@ impl VmRestore<'_> {
                     if self.expected_tasks != Some(self.vm.tasks.data.len()) {
                         return Err(SnapshotError::Invalid("missing VM/task records".into()));
                     }
+                    let p = self.vm.program.package();
+                    if self.vm.globals.len()
+                        != p.modules.iter().map(|m| m.globals.len()).sum::<usize>()
+                        || self.vm.constants.len()
+                            != p.symbols.len() + self.vm.native_values.data.len()
+                    {
+                        return Err(SnapshotError::Invalid("module roots".into()));
+                    }
                     self.complete = true;
                 }
                 continue;
@@ -582,16 +564,10 @@ impl VmRestore<'_> {
             match self.pass {
                 0 => {
                     if record.kind != RecordKind::Object {
-                        graph::allocate(
-                            &mut self.vm.heap,
-                            &mut self.vm.slots,
-                            &mut self.map,
-                            record,
-                            self.registry,
-                        )?;
+                        graph::allocate(&mut self.vm.heap, &mut self.map, record, self.registry)?;
                     }
                 }
-                1 => graph::connect(&mut self.vm.heap, &mut self.vm.slots, &mut self.map, record)?,
+                1 => graph::connect(&mut self.vm.heap, &mut self.map, record)?,
                 2 => self.restore_control(record)?,
                 3 => {
                     graph::validate(&mut self.vm.heap, &self.map, record)?;
@@ -656,8 +632,6 @@ impl VmRestore<'_> {
                 self.vm.tasks = ChargedVec::new(&self.vm.heap.budget_usage(), header.tasks)?;
                 self.vm.task_index = ChargedVec::new(&self.vm.heap.budget_usage(), header.tasks)?;
                 self.vm.active_slot = header.active_slot;
-                self.vm.globals = self.map.range(header.globals)?;
-                self.vm.constants = self.map.range(header.constants)?;
                 self.vm.next_id = header.next_id;
                 self.vm.native_entries = header.native_entries;
                 self.vm.native_resumes = header.native_resumes;
@@ -671,6 +645,20 @@ impl VmRestore<'_> {
                     header.reactive_evaluation,
                 )?;
                 self.expected_tasks = Some(header.tasks);
+            }
+            RecordKind::ModuleRoots => {
+                let roots = match record.key {
+                    0 => &mut self.vm.globals,
+                    1 => &mut self.vm.constants,
+                    _ => return Err(SnapshotError::Invalid("module root kind".into())),
+                };
+                if record.offset as usize != roots.len() {
+                    return Err(SnapshotError::Invalid("module root order".into()));
+                }
+                let values: Vec<Value> = record.read()?;
+                for value in values {
+                    roots.push(self.map.value(value)?);
+                }
             }
             RecordKind::Task => {
                 let slot = self.vm.tasks.data.len();
@@ -700,6 +688,46 @@ impl VmRestore<'_> {
                     }
                 }
             }
+            RecordKind::Stack => {
+                let mut values: Vec<Value> = record.read()?;
+                for value in &mut values {
+                    *value = self.map.value(*value)?;
+                }
+                let limit = self.vm.limits.max_stack_values as usize;
+                let stack = &mut self.task_mut(record.key)?.stack;
+                if record.offset as usize != stack.len()
+                    || values.len() > 64
+                    || stack.len() + values.len() > limit
+                {
+                    return Err(SnapshotError::Invalid("stack block".into()));
+                }
+                stack.extend_from_slice(&values);
+            }
+            RecordKind::OpenCell => {
+                let (slot, cell): (crate::cell::OpenSlot, Value) = record.read()?;
+                let cell = self.map.value(cell)?;
+                let task = self
+                    .vm
+                    .task_at(record.key as usize)
+                    .ok_or_else(|| SnapshotError::Invalid("open upvalue task".into()))?;
+                if u64::from(slot.task) != record.key
+                    || slot.reg >= slot.slot
+                    || slot.slot as usize >= task.stack.len()
+                    || task.open.len() != record.offset as usize
+                    || task.open.last().is_some_and(|&prev| {
+                        self.vm
+                            .heap
+                            .cell_slot(prev)
+                            .ok()
+                            .flatten()
+                            .is_none_or(|p| p.reg >= slot.reg)
+                    })
+                {
+                    return Err(SnapshotError::Invalid("open upvalue slot".into()));
+                }
+                self.vm.heap.open_cell(cell, slot)?;
+                self.task_mut(record.key)?.open.push(cell);
+            }
             RecordKind::Frame => {
                 let mut frame: Frame = record.read()?;
                 rebase_frame(&mut frame, &self.map, &self.vm.program)?;
@@ -717,13 +745,8 @@ impl VmRestore<'_> {
             }
             RecordKind::Unwind => {
                 let mut unwind: Unwind = record.read()?;
-                unwind.value = self.map.range(unwind.value)?;
-                let identity = self
-                    .task_mut(record.key)?
-                    .identity
-                    .ok_or_else(|| SnapshotError::Invalid("unwind without task".into()))?;
-                if self.vm.heap.range_descriptor(unwind.value)?.owner != identity.frame_owner() {
-                    return Err(SnapshotError::Invalid("unwind root owner".into()));
+                for value in &mut unwind.value {
+                    *value = self.map.value(*value)?;
                 }
                 rebase_exit(&mut unwind.reason, &self.map)?;
                 append(
@@ -742,12 +765,11 @@ impl VmRestore<'_> {
                 )?;
             }
             RecordKind::Equality => {
-                let value: u32 = record.read()?;
-                append(
-                    &mut self.task_mut(record.key)?.equality_cursors,
-                    record.offset,
-                    value,
-                )?;
+                let (cursor, [left, right]): (u32, [Value; 2]) = record.read()?;
+                let values = [self.map.value(left)?, self.map.value(right)?];
+                let task = self.task_mut(record.key)?;
+                append(&mut task.equality_cursors, record.offset, cursor)?;
+                task.equality_roots.push(values);
             }
             RecordKind::ModelCopy => {
                 let copy = models::ModelCopy::restore(record.read()?, &self.vm.heap, &self.map)?;
@@ -785,7 +807,9 @@ impl VmRestore<'_> {
         }
         let saved: SavedTask = record.read()?;
         let task = self.task_mut(record.key)?;
-        if saved.frames != task.frames.data.len()
+        if saved.stack != task.stack.len()
+            || saved.open != task.open.len()
+            || saved.frames != task.frames.data.len()
             || saved.unwinds != task.unwinds.data.len()
             || saved.caught != task.caught.data.len()
             || saved.equality_cursors != task.equality_cursors.data.len()
@@ -840,7 +864,10 @@ impl CallbackValidation {
             ));
         }
         if self.returned {
-            vm.value(native.roots, 0)?;
+            native
+                .roots
+                .read_from(&task.stack, 0)
+                .map_err(|_| SnapshotError::Invalid("missing callback result".into()))?;
         }
         Ok(true)
     }
@@ -909,10 +936,6 @@ fn rebase_frame(
             }
         }
         Frame::Native(frame) => {
-            frame.args = map.range(frame.args)?;
-            frame.bound = map.range(frame.bound)?;
-            frame.bindings = frame.bindings.map(|r| map.range(r)).transpose()?;
-            frame.roots = map.range(frame.roots)?;
             rebase_id(&mut frame.callback_fault, map)?;
             frame.derived_output = frame.derived_output.map(|v| map.value(v)).transpose()?;
             rebase_fault_option(&mut frame.pending_fault, map)?;
@@ -930,8 +953,12 @@ fn validate_frame(
     identity: TaskIdentity,
     parent: Option<Frame>,
 ) -> Result<Option<ConstantValidation>, SnapshotError> {
-    // Frame serials order nested callback retirements. Every window remains
-    // in the private namespace of that task, including suspended waits.
+    // Frame serials order nested callback retirements.
+    let slice_ok = |s: StackSlice| {
+        (s.base as usize)
+            .checked_add(s.len as usize)
+            .is_some_and(|end| end <= task.stack.len())
+    };
     let id = frame.id().0;
     if id <= identity.id.serial || id >= vm.next_id || parent.is_some_and(|f| f.id().0 >= id) {
         return Err(SnapshotError::Invalid("frame identity".into()));
@@ -939,14 +966,6 @@ fn validate_frame(
     if let Frame::Native(n) = frame {
         if matches!(n.phase, NativePhase::Waiting(wait) if wait.task != identity.id) {
             return Err(SnapshotError::Invalid("wait task identity".into()));
-        }
-        for range in [Some(n.args), Some(n.bound), n.bindings, Some(n.roots)]
-            .into_iter()
-            .flatten()
-        {
-            if vm.heap.range_descriptor(range)?.owner != identity.frame_owner() {
-                return Err(SnapshotError::Invalid("frame root owner".into()));
-            }
         }
     }
     match frame {
@@ -958,11 +977,6 @@ fn validate_frame(
                 .get(frame.code.function.index())
                 .ok_or_else(|| SnapshotError::Invalid("frame function".into()))?;
             let stack_len = task.stack.len();
-            let slice_ok = |s: StackSlice| {
-                (s.base as usize)
-                    .checked_add(s.len as usize)
-                    .is_some_and(|end| end <= stack_len)
-            };
             if frame.code.version != vm.program.package().content_version
                 || frame.pc.index() > code.code.end_pc()
                 || !code.code.is_boundary(frame.pc.index())
@@ -1023,38 +1037,30 @@ fn validate_frame(
             if native.signature != frame.signature {
                 return Err(SnapshotError::Invalid("native continuation schema".into()));
             }
-            let len = vm.heap.range_descriptor(frame.roots)?.len;
-            if !vm.native_roots_fit(frame, len) {
-                return Err(SnapshotError::Invalid("native root window schema".into()));
-            }
-            if frame.inline_argument {
-                let signature = &vm.program.package().signatures[frame.signature.index()];
-                if frame.argument_plan.is_some()
-                    || frame.argument_count != 1
-                    || frame.receiver
-                    || frame.bindings.is_some()
-                    || signature.parameters.len() != 1
-                    || signature.rest.is_some()
-                    // A rejected callback response can have admitted one window.
-                    // Until materialization completes, root 1 owns the argument.
-                    || !matches!(vm.heap.range_descriptor(frame.args)?.len, 0 | 2)
-                    || !matches!(vm.heap.range_descriptor(frame.bound)?.len, 0 | 1)
-                {
-                    return Err(SnapshotError::Invalid(
-                        "inline native argument schema".into(),
-                    ));
-                }
-                let output = frame
-                    .derived_output
-                    .ok_or_else(|| SnapshotError::Invalid("inline native observer".into()))?;
-                if !vm
-                    .value(frame.roots, 1)?
-                    .same_bits(vm.heap.derived_closure(output)?)
-                {
-                    return Err(SnapshotError::Invalid(
-                        "inline native argument value".into(),
-                    ));
-                }
+            let arguments = match frame.phase {
+                NativePhase::Callback { count } => count,
+                _ => 0,
+            };
+            let signature = &vm.program.package().signatures[frame.signature.index()];
+            let parameters = signature.parameters.len() + usize::from(signature.rest.is_some());
+            let minimum = u64::from(NativeFrame::CONTINUATION_START)
+                + u64::from(frame.continuation_len)
+                + u64::from(arguments);
+            if ![frame.args, frame.bound, frame.faults, frame.roots]
+                .into_iter()
+                .all(slice_ok)
+                || frame
+                    .bindings
+                    .is_some_and(|b| !slice_ok(b) || b.len != frame.bound.len)
+                || frame.bound.len as usize != parameters
+                || frame.fault_count > frame.faults.len
+                || frame.fault_count > vm.limits.max_native_faults
+                || frame.argument_count > vm.limits.max_arguments
+                || arguments > vm.limits.max_arguments
+                || frame.continuation_len > vm.limits.max_continuation_values
+                || u64::from(frame.roots.len) < minimum.max(u64::from(NativeFrame::MIN_ROOTS))
+            {
+                return Err(SnapshotError::Invalid("native stack layout".into()));
             }
             if let Some(NativeArgumentPlan::Fixed(plan)) = frame.argument_plan {
                 let positions = vm
@@ -1087,7 +1093,7 @@ fn validate_frame(
                 if positions.len() != frame.argument_count as usize
                     || frame.receiver
                     || frame.bindings.is_some()
-                    || vm.heap.range_descriptor(frame.args)?.len != 0
+                    || frame.args.len != 0
                 {
                     return Err(SnapshotError::Invalid("native argument plan schema".into()));
                 }
@@ -1102,7 +1108,7 @@ fn validate_frame(
                     || vm.native_parameters.data[frame.native.index()].needs_cells
                     || signature.rest.is_some()
                     || signature.parameters.len() != frame.argument_count as usize + 1
-                    || vm.heap.range_descriptor(frame.args)?.len != 0
+                    || frame.args.len != 0
                 {
                     return Err(SnapshotError::Invalid(
                         "positional receiver argument schema".into(),
@@ -1128,8 +1134,9 @@ fn validate_frame(
                 return Err(SnapshotError::Invalid("native argument plan cursor".into()));
             }
             if let NativePhase::DefaultConstant { parameter, work } = frame.phase {
-                return validate_default_constant(
+                return validate_default_constant_in_stack(
                     vm,
+                    &task.stack,
                     &vm.program.package().signatures[frame.signature.index()],
                     parameter,
                     work,
@@ -1186,41 +1193,6 @@ fn validate_constant_cursor_in_stack(
     };
     let builder = read_slot(slots[0])?;
     let parent_value = read_slot(slots[1])?;
-    validate_constant_cursor_values(vm, origin, work, builder, parent_value)
-}
-
-fn validate_default_constant(
-    vm: &Vm,
-    signature: &Signature,
-    parameter: u32,
-    work: constants::ConstantWork,
-    roots: RootRangeToken,
-    slots: [u32; 2],
-) -> Result<Option<ConstantValidation>, SnapshotError> {
-    let Some(ParameterDefault::Constant(origin)) = signature
-        .parameters
-        .get(parameter as usize)
-        .and_then(|p| p.default)
-    else {
-        return Err(SnapshotError::Invalid("constant default parameter".into()));
-    };
-    if work.dest != Reg(parameter) {
-        return Err(SnapshotError::Invalid(
-            "constant default destination".into(),
-        ));
-    }
-    validate_constant_cursor(vm, origin, work, roots, slots)
-}
-
-fn validate_constant_cursor(
-    vm: &Vm,
-    origin: ConstId,
-    work: constants::ConstantWork,
-    roots: RootRangeToken,
-    slots: [u32; 2],
-) -> Result<Option<ConstantValidation>, SnapshotError> {
-    let builder = vm.value(roots, slots[0])?;
-    let parent_value = vm.value(roots, slots[1])?;
     validate_constant_cursor_values(vm, origin, work, builder, parent_value)
 }
 
@@ -1310,7 +1282,7 @@ impl ConstantValidation {
 }
 
 #[test]
-fn exact_snapshot_checks_version_and_native_layout_before_restore() {
+fn exact_snapshot_rejects_earlier_versions() {
     let program = verify(fixtures::cell_closures(), Limits::default()).unwrap();
     let vm = Vm::load(
         program.clone(),
@@ -1353,16 +1325,4 @@ fn exact_snapshot_checks_version_and_native_layout_before_restore() {
         assert!(postcard::from_bytes::<VmSnapshot>(&embedded).is_err());
     }
     image.version = VmSnapshot::FORMAT_VERSION;
-
-    // Equal total capacity still shifts the callback argument window.
-    let mut shifted = vm.limits;
-    shifted.max_continuation_values -= 1;
-    shifted.max_arguments += 1;
-    assert!(matches!(
-        restore(&image, shifted),
-        Err(SnapshotError::Invalid(reason)) if reason == "native root layout changed"
-    ));
-    let mut larger = vm.limits;
-    larger.max_native_faults += 1;
-    restore(&image, larger).unwrap();
 }

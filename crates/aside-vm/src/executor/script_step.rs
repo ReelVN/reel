@@ -307,16 +307,8 @@ impl Vm {
                 let superseded = self.superseded_unwind(s, origin, reason, handler);
                 let replacing_fault =
                     superseded.is_some() && matches!(reason, ExitReason::Throw(_));
-                let roots = if superseded.is_some() {
-                    (self.release_cost(1), 0)
-                } else if handler.is_some_and(|h| h.kind == HandlerKind::Finally) {
-                    self.window_push_cost(1, 2)
-                } else {
-                    (0, 0)
-                };
                 let work = 2 * self.active.caught.data.len() as u64
                     + 12
-                    + roots.0
                     + if replacing_fault {
                         self.program_lookup_work()
                     } else {
@@ -327,7 +319,7 @@ impl Vm {
                 } else {
                     0
                 };
-                if !m.take(0, work, alloc + roots.1) {
+                if !m.take(0, work, alloc) {
                     return Ok(false);
                 }
                 if !self.exit_step(s, origin, reason, handler, superseded)? {
@@ -335,23 +327,14 @@ impl Vm {
                 }
             }
             ScriptPhase::Release { reason } => {
-                let error = match reason {
-                    ExitReason::Throw(info) => Some(info),
-                    _ => None,
-                };
-                let Some(growth) = self.commit_root_admission(s.ret, error)? else {
-                    return Ok(true);
+                let error = if let ExitReason::Throw(seed) = reason {
+                    Some(seed)
+                } else {
+                    None
                 };
                 let caught = self.active.caught.data.len() as u64;
-                let next = (caught + 2).max(
-                    self.release_cost(4)
-                        + self.upvalue_work(s)
-                        + self.commit_work(s.ret)
-                        + growth.0,
-                );
-                // The scan is not a saved stage. Charge it with its successor
-                // so the reported retry grant can complete this bounded action.
-                if !m.take(0, caught + next, growth.1) {
+                let next = (caught + 2).max(1 + self.upvalue_work(s) + self.commit_work(s.ret));
+                if !m.take(0, caught + next, 0) {
                     return Ok(false);
                 }
                 let index = self.active.caught.data.iter().position(|c| c.frame == s.id);
@@ -469,7 +452,7 @@ impl Vm {
                 f.regions.len() as u64 + self.active.caught.data.len() as u64 + 3,
                 0,
             ),
-            Opcode::EndFinally => (self.release_cost(1), 0),
+            Opcode::EndFinally => (1, 0),
             Opcode::GlobalRead | Opcode::GlobalInit | Opcode::GlobalWrite => {
                 let Descriptor::Global { module, global } = f.descriptors[b as usize] else {
                     unreachable!()

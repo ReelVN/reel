@@ -1,7 +1,6 @@
 //! Shared structural contracts. The verified type DAG bounds work and scratch.
 use crate::{
-    Heap, HeapBudgetUsage, HeapError, Value, bytecode::*, executor::VmError,
-    root_ranges::ChargedVec,
+    Heap, HeapBudgetUsage, HeapError, Value, bytecode::*, executor::VmError, budget::ChargedVec,
 };
 use std::cell::RefCell;
 mod array_identity;

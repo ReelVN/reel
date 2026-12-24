@@ -356,8 +356,7 @@ fn run_story_on(
             );
         }
     }
-    limits.slots.initial_capacity = 4096;
-    limits.slots.max_capacity = 65_536;
+    limits.max_stack_values = 65_536;
     limits.max_tasks = 256;
     let driver = crate::aside_session::AsideSessionUi::from_compiled(
         Session::new(SessionId(1), Epoch(1))?,

@@ -21,12 +21,8 @@ impl Vm {
         if limits.max_frames == 0
             || limits.max_unwinds == 0
             || limits.max_tasks == 0
-            || limits.native_root_capacity() > u64::from(limits.slots.max_window_len)
-            || limits
-                .max_unwinds
-                .checked_mul(2)
-                .is_none_or(|n| n > limits.slots.max_window_len)
-            || limits.heap.max_root_ranges < 4
+            || limits.max_stack_values == 0
+            || limits.max_native_faults.checked_add(4).is_none()
             || limits.max_native_faults == 0
         {
             return Err(VmError::Limit);
@@ -49,9 +45,9 @@ impl Vm {
             ) {
                 return Err(VmError::Contract("async handler is not connected"));
             }
-            if f.register_count > limits.slots.max_window_len
+            if f.register_count > limits.max_stack_values
                 || f.regions.len() as u64 * 2 + 4 + u64::from(f.kind == FunctionKind::Generator)
-                    > limits.slots.max_window_len as u64
+                    > limits.max_stack_values as u64
             {
                 return Err(VmError::Limit);
             }
@@ -87,36 +83,8 @@ impl Vm {
             .iter()
             .filter(|f| matches!(f.kind, FunctionKind::Native(_)))
             .count();
-        let module_slots = p.modules.iter().fold(
-            p.symbols.len().checked_add(native_count),
-            |total, module| total.and_then(|n| n.checked_add(module.globals.len())),
-        );
-        let module_slots =
-            u32::try_from(module_slots.ok_or(VmError::Limit)?).map_err(|_| VmError::Limit)?;
-        let execution = limits.slots;
-        if execution.initial_capacity == 0
-            || execution.initial_capacity > execution.max_capacity
-            || execution.max_window_len == 0
-            || execution.max_window_len > execution.max_capacity
-        {
-            return Err(VmError::Limit);
-        }
-        // Module roots are permanent for this package. Reserving their actual
-        // size keeps story length from consuming the execution working set.
-        let mut slots = FrameSlots::new(
-            &mut heap,
-            FrameSlotsLimits {
-                initial_capacity: execution
-                    .initial_capacity
-                    .checked_add(module_slots)
-                    .ok_or(VmError::Limit)?,
-                max_capacity: execution.max_capacity.saturating_add(module_slots),
-                max_window_len: execution.max_window_len,
-            },
-        )?;
-        let control_bytes = std::mem::size_of::<Self>()
-            - std::mem::size_of::<Heap>()
-            - std::mem::size_of::<FrameSlots>();
+        heap.vm_owned = true;
+        let control_bytes = std::mem::size_of::<Self>() - std::mem::size_of::<Heap>();
         let control_charge = Reservation::new(&usage, control_bytes as u64)?;
         let mut native_values = ChargedVec::new(&usage, native_count)?;
         // The cache belongs to this heap, so each weak entry only needs its
@@ -124,7 +92,7 @@ impl Vm {
         let cache_len = program.constant_cache_len();
         let mut constant_cache = ChargedVec::new(&usage, cache_len)?;
         constant_cache.data.resize(cache_len, None);
-        let active = TaskState::pooled(&mut heap, &mut slots, limits)?;
+        let active = TaskState::allocate(&usage, limits)?;
         let mut tasks = ChargedVec::new(&usage, 1)?;
         tasks.data.push(None);
         let scratch = ChargedVec::new(
@@ -141,27 +109,23 @@ impl Vm {
             &usage,
             (limits.heap.max_mutation_bytes as usize).min(BYTE_CHUNK_LEN),
         )?;
-        let constants = slots.open_module_set(
-            &mut heap,
-            RootOwner(u64::MAX),
-            if !initialize {
-                0
-            } else {
-                u32::try_from(
-                    p.symbols
-                        .len()
-                        .checked_add(native_count)
-                        .ok_or(VmError::Limit)?,
-                )
-                .map_err(|_| VmError::Limit)?
-            },
-        )?;
+        let constant_count = p
+            .symbols
+            .len()
+            .checked_add(native_count)
+            .ok_or(VmError::Limit)?;
+        u32::try_from(constant_count).map_err(|_| VmError::Limit)?;
+        let mut constants = if initialize {
+            vec![Value::UNINIT; constant_count]
+        } else {
+            Vec::new()
+        };
         if initialize {
             // Only member operands need a runtime string. Other symbols remain
             // metadata, avoiding an object allocation per unrelated identifier.
             for &symbol in program.member_symbols() {
                 let value = heap.alloc_string(&p.symbols[symbol.index()])?;
-                slots.write(&mut heap, at(constants, symbol.0), value)?;
+                constants[symbol.index()] = value;
             }
         }
         // Preserve module slot positions across snapshot restoration, including
@@ -201,11 +165,9 @@ impl Vm {
                     .data
                     .binary_search_by_key(&id.0, |(function, _)| function.0)
                     .expect("registered native callable");
-                let slot = at(constants, native_values.data[index].1);
-                match slots.read(slot) {
-                    Ok(_) => continue,
-                    Err(HeapError::UninitializedSlot) => {}
-                    Err(error) => return Err(error.into()),
+                let slot = &mut constants[native_values.data[index].1 as usize];
+                if !slot.is_uninit() {
+                    continue;
                 }
                 let value = heap.alloc_record(
                     ObjectKind::Closure,
@@ -215,20 +177,13 @@ impl Vm {
                         Value::int(i64::from(function.module.0)),
                     ],
                 )?;
-                slots.write(&mut heap, slot, value)?;
+                *slot = value;
             }
         }
-        let globals = slots.open_module_set(
-            &mut heap,
-            RootOwner(u64::MAX),
-            if initialize {
-                p.modules.iter().map(|m| m.globals.len() as u32).sum()
-            } else {
-                0
-            },
-        )?;
+        let mut globals = Vec::new();
         if initialize {
-            let mut offset = 0;
+            let count = p.modules.iter().map(|m| m.globals.len()).sum();
+            globals.reserve_exact(count);
             for (mi, module) in p.modules.iter().enumerate() {
                 for global in &module.globals {
                     let ty = match p.types[global.ty.index()] {
@@ -243,7 +198,7 @@ impl Vm {
                         code_version: p.content_version,
                         module_version: p.content_version,
                     })?;
-                    slots.write(&mut heap, at(globals, offset), cell)?;
+                    globals.push(cell);
                     if let Some(f) = global.linked_function {
                         let closure =
                             if matches!(p.functions[f.index()].kind, FunctionKind::Native(_)) {
@@ -251,7 +206,7 @@ impl Vm {
                                     .data
                                     .binary_search_by_key(&f.0, |(function, _)| function.0)
                                     .expect("prepared native callable");
-                                slots.read(at(constants, native_values.data[index].1))?
+                                constants[native_values.data[index].1 as usize]
                             } else {
                                 heap.alloc_record(
                                     ObjectKind::Closure,
@@ -267,7 +222,6 @@ impl Vm {
                         }
                         heap.cell_initialize(cell, closure)?;
                     }
-                    offset += 1;
                 }
             }
         }
@@ -297,7 +251,6 @@ impl Vm {
         Ok(Self {
             program,
             code_window: crate::bytecode::CodeWindow::default(),
-            slots,
             active,
             tasks,
             task_index,

@@ -11,16 +11,6 @@ impl FaultSeed {
 }
 
 impl Vm {
-    pub(super) fn initialized_prefix(
-        &self,
-        range: RootRangeToken,
-        start: u32,
-        len: u32,
-    ) -> Result<&[Value], VmError> {
-        Ok(self
-            .slots
-            .borrow_initialized_window(range, if len == 0 { 0 } else { start }, len)?)
-    }
     pub(super) fn check_new_fault(&self, new: NewFault) -> Result<(), VmError> {
         if new.code.registry_version != 1 {
             return Err(VmError::InvalidFault);
@@ -36,11 +26,7 @@ impl Vm {
         id: FaultId,
     ) -> Result<bool, VmError> {
         for i in 0..n.fault_count {
-            if self
-                .heap
-                .fault_id(self.value(n.roots, self.native_fault_base() + i)?)?
-                == id
-            {
+            if self.heap.fault_id(self.value(n.faults, i)?)? == id {
                 return Ok(true);
             }
         }
@@ -73,15 +59,15 @@ impl Vm {
         let FaultRetention::Replace(ids) = policy else {
             return Ok(());
         };
-        self.validate_native_faults(ids)?;
-        if !ids.is_empty() {
-            let len = self.native_fault_base() + ids.len() as u32;
-            self.slots.grow(&mut self.heap, n.roots, len)?;
-        }
+        self.validate_native_faults(n, ids)?;
         self.write_native_faults(n, policy)
     }
-    pub(super) fn validate_native_faults(&mut self, ids: &[FaultId]) -> Result<(), VmError> {
-        if ids.len() > self.limits.max_native_faults as usize {
+    pub(super) fn validate_native_faults(
+        &mut self,
+        native: &NativeFrame,
+        ids: &[FaultId],
+    ) -> Result<(), VmError> {
+        if ids.len() > native.faults.len.min(self.limits.max_native_faults) as usize {
             return Err(VmError::Limit);
         };
         for &id in ids {
@@ -99,10 +85,10 @@ impl Vm {
             return Ok(());
         };
         for (i, &id) in ids.iter().enumerate() {
-            self.put(n.roots, self.native_fault_base() + i as u32, id.as_value())?;
+            self.put(n.faults, i as u32, id.as_value())?;
         }
         for i in ids.len() as u32..n.fault_count {
-            self.clear(n.roots, self.native_fault_base() + i)?;
+            self.clear(n.faults, i)?;
         }
         n.fault_count = ids.len() as u32;
         if n.callback_fault.is_some_and(|id| !ids.contains(&id)) {
@@ -276,13 +262,10 @@ impl Vm {
             }
         }
     }
-    pub(super) fn build_roots(
-        &self,
-        frame: FrameId,
-    ) -> Result<(AnySlot, u32, u32), VmError> {
+    pub(super) fn build_roots(&self, frame: FrameId) -> Result<(StackSlice, u32, u32), VmError> {
         match self.active.frames.data[self.index(frame)?] {
-            Frame::Script(s) => Ok((AnySlot::Stack(s.env), 1, 2)),
-            Frame::Native(n) => Ok((AnySlot::Range(n.roots), 0, self.native_pending_slot())),
+            Frame::Script(s) => Ok((s.env, 1, 2)),
+            Frame::Native(n) => Ok((n.roots, 0, self.native_pending_slot())),
         }
     }
     // A failed step may have paid its full cost, or may fail during admission.
@@ -319,13 +302,9 @@ impl Vm {
             HeapError::ResourceLimit {
                 requested, used, ..
             } => self.block(BlockedResource::HeapBytes, used, used + requested),
-            HeapError::RootRangeCapacity => {
-                let current = self.heap.stats().root_ranges as u64;
-                self.block(BlockedResource::RootRanges, current, current + 1)
-            }
             HeapError::WindowCapacity => {
-                let current = self.slots.stats().active_values as u64;
-                self.block(BlockedResource::WindowValues, current, current + 2)
+                let current = self.active.stack.len() as u64;
+                self.block(BlockedResource::WindowValues, current, current + 1)
             }
             other => return Err(VmError::Heap(other)),
         }
@@ -414,28 +393,8 @@ impl Vm {
             _ => 1,
         };
         let (roots, value_slot, fault_slot) = self.build_roots(build.frame)?;
-        let growth = if matches!(build.phase, BuildPhase::Complete)
-            && let AnySlot::Range(native_roots) = roots
-        {
-            let Some(plan) = self.native_root_admission(native_roots, fault_slot + 1)? else {
-                return Ok(true);
-            };
-            Some((native_roots, plan))
-        } else {
-            None
-        };
-        if !m.take(
-            0,
-            work + growth.as_ref().map_or(0, |(_, p)| p.work),
-            alloc + growth.as_ref().map_or(0, |(_, p)| p.allocation_bytes),
-        ) {
+        if !m.take(0, work, alloc) {
             return Ok(false);
-        };
-        if let Some((native_roots, _)) = growth
-            && let Err(error) = self.slots.grow(&mut self.heap, native_roots, fault_slot + 1)
-        {
-            self.block_heap(error)?;
-            return Ok(true);
         }
         match build.phase {
             BuildPhase::ErrorValue => {
@@ -469,7 +428,7 @@ impl Vm {
                     [value, Value::NULL, Value::NULL],
                     self.program.clone(),
                 ) {
-                    Ok(envelope) => self.put(self.active.delivery, 0, envelope)?,
+                    Ok(envelope) => self.active.delivery[0] = envelope,
                     Err(e) => {
                         self.block_heap(e)?;
                         return Ok(true);
@@ -481,7 +440,7 @@ impl Vm {
                 if cursor as usize == self.active.frames.data.len() {
                     build.phase = BuildPhase::Cause;
                 } else {
-                    let envelope = self.value(self.active.delivery, 0)?;
+                    let envelope = self.active.delivery[0];
                     let tail = self.heap.unfinished_stack(envelope)?;
                     let entry = self.stack_entry(cursor as usize);
                     match self.heap.alloc_fault_node(
@@ -501,7 +460,7 @@ impl Vm {
             }
             BuildPhase::Cause => {
                 if let Some(cause) = build.seed.explicit.or(build.implicit) {
-                    let value = self.value(self.active.delivery, 0)?;
+                    let value = self.active.delivery[0];
                     let id = FaultId(self.heap.handle(value)?);
                     let kind = if build.seed.explicit.is_some() {
                         CauseKind::ExplicitCause
@@ -531,7 +490,7 @@ impl Vm {
             }
             BuildPhase::Awaited => {
                 if let Some((source, activation)) = build.seed.awaited {
-                    let envelope = self.value(self.active.delivery, 0)?;
+                    let envelope = self.active.delivery[0];
                     let id = FaultId(self.heap.handle(envelope)?);
                     if let Err(error) = self.heap.append_fault_cause(
                         id,
@@ -551,7 +510,7 @@ impl Vm {
                 build.phase = BuildPhase::Complete;
             }
             BuildPhase::Complete => {
-                let envelope = self.value(self.active.delivery, 0)?;
+                let envelope = self.active.delivery[0];
                 let id = self.heap.finish_fault(envelope)?;
                 self.put(roots, fault_slot, envelope)?;
                 build.seed.fault = Some(id);
@@ -576,7 +535,7 @@ impl Vm {
                         self.active.frames.data[top] = Frame::Native(n);
                     }
                 }
-                self.clear(self.active.delivery, 0)?;
+                self.active.delivery[0] = Value::UNINIT;
                 self.active.fault_build = None;
                 self.active.blocked = None;
                 return Ok(true);

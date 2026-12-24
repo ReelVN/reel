@@ -1,6 +1,5 @@
 use crate::payload::Payload;
-use crate::slots::RangeKey;
-use crate::{Heap, HeapError, RootRangeToken, RootRanges, ValueTag};
+use crate::{Heap, HeapError, Value, ValueTag};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub enum GcPhase {
@@ -15,8 +14,7 @@ pub enum GcPhase {
 /// storage. A pending allocation larger than the byte limit stays charged.
 #[derive(Clone, Copy, Debug)]
 pub struct GcBudget {
-    /// Root scan operations. A range operation reads one descriptor/value or
-    /// skips vacant slots within one 64-slot occupancy word.
+    /// Root scan operations, including empty VM buffers.
     pub roots: u32,
     pub edges: u32,
     pub weak: u32,
@@ -43,11 +41,8 @@ pub struct GcProgress {
     pub phase: GcPhase,
     pub roots: u32,
     pub single_root_slots: u32,
-    pub range_descriptors: u32,
-    /// Vacant range slots skipped, independent of the number of scan operations.
-    pub range_holes: u32,
-    pub range_hole_blocks: u32,
-    pub range_values: u32,
+    /// Values inspected in module storage and live tasks.
+    pub vm_values: u32,
     pub edges: u32,
     pub weak: u32,
     pub objects: u32,
@@ -72,9 +67,7 @@ pub(crate) struct Collector {
     live_payload: u64,
     requested: bool,
     pub root_cursor: usize,
-    range_slot: usize,
-    range_key: Option<RangeKey>,
-    range_offset: u32,
+    stack_part: usize,
     stack_index: usize,
     stack_offset: usize,
     rescanning_stacks: bool,
@@ -138,9 +131,7 @@ impl Heap {
         self.gc.allocated_bytes = 0;
         self.gc.requested = false;
         self.gc.root_cursor = 0;
-        self.gc.range_slot = 0;
-        self.gc.range_key = None;
-        self.gc.range_offset = 0;
+        self.gc.stack_part = 0;
         self.gc.stack_index = 0;
         self.gc.stack_offset = 0;
         self.gc.rescanning_stacks = false;
@@ -173,29 +164,19 @@ impl Heap {
     /// Run at a single-threaded safe point without calling script or native code.
     /// If the byte limit blocks release, retry with [Self::gc_budget] or a larger limit.
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, None, |_| None)
-    }
-
-    pub fn gc_step_with_ranges(
-        &mut self,
-        budget: GcBudget,
-        roots: RootRanges<'_>,
-    ) -> Result<GcProgress, HeapError> {
-        self.gc_step_impl(budget, Some(roots), |_| None)
+        if self.vm_owned {
+            return Err(HeapError::MissingVmRoots);
+        }
+        self.gc_step_impl(budget, false, 0, |_, _| None)
     }
 
     pub(crate) fn gc_step_impl<'a>(
         &mut self,
         budget: GcBudget,
-        roots: Option<RootRanges<'_>>,
-        stack_at: impl Fn(usize) -> Option<&'a [crate::Value]>,
+        mark_only: bool,
+        groups: usize,
+        roots: impl Fn(usize, usize) -> Option<&'a [Value]>,
     ) -> Result<GcProgress, HeapError> {
-        // Refuse before even Idle/zero-unit calls, or a Weak/Sweep phase transition.
-        if let Some(provider) = roots {
-            provider.check_heap(self)?;
-        } else if self.ranges.occupied() != 0 {
-            return Err(HeapError::MissingRootProvider);
-        }
         let mut p = GcProgress::default();
         while p.units < budget.units {
             match self.gc.phase {
@@ -211,16 +192,13 @@ impl Heap {
                         p.roots += 1;
                         p.single_root_slots += 1;
                         p.units += 1;
-                    } else if self.gc.range_slot < self.range_scan_len {
-                        if p.roots == budget.roots {
-                            p.blocked = true;
-                            break;
-                        }
-                        let remaining = (budget.roots - p.roots).min(budget.units - p.units);
-                        let scanned = self.scan_range(roots, &mut p, remaining)?;
-                        p.roots += scanned;
-                        p.units += scanned;
-                    } else if let Some(stack) = stack_at(self.gc.stack_index) {
+                    } else if self.gc.stack_index < groups {
+                        let Some(stack) = roots(self.gc.stack_index, self.gc.stack_part) else {
+                            self.gc.stack_index += 1;
+                            self.gc.stack_part = 0;
+                            self.gc.stack_offset = 0;
+                            continue;
+                        };
                         if p.roots == budget.roots {
                             p.blocked = true;
                             break;
@@ -232,15 +210,13 @@ impl Heap {
                             self.shade_value(value);
                         }
                         if end == stack.len() {
-                            self.gc.stack_index += 1;
+                            self.gc.stack_part += 1;
                             self.gc.stack_offset = 0;
                         } else {
                             self.gc.stack_offset = end;
                         }
                         let scanned = (end - start) as u32;
-                        p.range_values += scanned;
-                        // Empty or truncated slots still cost a descriptor read.
-                        p.range_descriptors += u32::from(scanned == 0);
+                        p.vm_values += scanned;
                         p.roots += scanned.max(1);
                         p.units += scanned.max(1);
                     } else if let Some(&key) = self.gray.front() {
@@ -302,11 +278,16 @@ impl Heap {
                         }
                         p.units += 1;
                     } else if !self.gc.rescanning_stacks {
-                        // Revisit live stacks after tracing, including reused slots.
-                        // Interleaved writes still shade values during this pass.
+                        // Group zero holds immutable module roots. Task slots stay
+                        // ordered even when a script switches, exits or starts.
                         self.gc.rescanning_stacks = true;
-                        self.gc.stack_index = 0;
+                        self.gc.stack_index = 1;
+                        self.gc.stack_part = 0;
+                        self.gc.stack_offset = 0;
                     } else {
+                        if mark_only {
+                            break;
+                        }
                         // This safe point is the single weak-liveness cutoff.
                         self.gc.cutoff_len = self.allocations.len();
                         self.gc.weak_remaining = self.weak_refs.len();
@@ -396,70 +377,11 @@ impl Heap {
         Ok(p)
     }
 
-    fn scan_range(
-        &mut self,
-        roots: Option<RootRanges<'_>>,
-        p: &mut GcProgress,
-        remaining: u32,
-    ) -> Result<u32, HeapError> {
-        let Some(key) = self.range_index[self.gc.range_slot] else {
-            self.gc.range_key = None;
-            self.gc.range_offset = 0;
-            let word = self.gc.range_slot / 64;
-            let live = self.range_occupied[word] & (u64::MAX << (self.gc.range_slot % 64));
-            let next = if live == 0 {
-                ((word + 1) * 64).min(self.range_scan_len)
-            } else {
-                word * 64 + live.trailing_zeros() as usize
-            };
-            p.range_holes += (next - self.gc.range_slot) as u32;
-            p.range_hole_blocks += 1;
-            self.gc.range_slot = next;
-            return Ok(1);
-        };
-        let token = RootRangeToken::new(self, key);
-        let d = self.range_descriptor(token)?;
-        let values = roots
-            .ok_or(HeapError::MissingRootProvider)?
-            .resolve(token)?;
-        if values.len() != d.len as usize {
-            return Err(HeapError::RootRangeLength {
-                expected: d.len,
-                actual: values.len() as u32,
-            });
-        }
-        let descriptor_work = if self.gc.range_key != Some(key) {
-            // A different full generation never inherits the previous element cursor.
-            self.gc.range_key = Some(key);
-            self.gc.range_offset = 0;
-            p.range_descriptors += 1;
-            if d.len == 0 {
-                self.gc.range_slot += 1;
-                self.gc.range_key = None;
-                return Ok(1);
-            }
-            1
-        } else {
-            0
-        };
-        let start = self.gc.range_offset;
-        let scanned = (remaining - descriptor_work).min(d.len - start);
-        let end = start + scanned;
-        // The provider is borrowed for the step. Resolve the window once and
-        // charge each slot while scanning its contiguous values in order.
-        for &value in &values[start as usize..end as usize] {
-            if value.tag() == ValueTag::Object {
-                self.shade(value);
-            }
-        }
-        p.range_values += scanned;
-        self.gc.range_offset = end;
-        if end == d.len {
-            self.gc.range_slot += 1;
-            self.gc.range_key = None;
-            self.gc.range_offset = 0;
-        }
-        Ok(descriptor_work + scanned)
+    #[inline]
+    pub(crate) fn has_final_mark_work(&self, task_count: usize) -> bool {
+        self.gc_marking()
+            && self.gc.rescanning_stacks
+            && (self.gc.stack_index <= task_count || !self.gray.is_empty())
     }
 
     fn release_step(&mut self, budget: &GcBudget, p: &mut GcProgress) -> bool {

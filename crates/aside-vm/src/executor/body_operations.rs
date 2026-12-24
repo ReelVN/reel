@@ -83,10 +83,7 @@ impl Vm {
             .program
             .global_binding(module, global)
             .expect("verified global");
-        let cell = self
-            .slots
-            .read_vm(at(self.globals, binding.offset))
-            .map_err(heap_fault)?;
+        let cell = self.globals[binding.offset as usize];
         self.heap.cell_read(cell).map_err(|error| {
             if frame.context.init && matches!(error, HeapError::UninitializedCell) {
                 FaultKind::ModuleInitializationCycle

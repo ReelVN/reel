@@ -146,11 +146,11 @@ impl Vm {
         Ok(Ready(Ok(binding.candidate)))
     }
 
-    pub(super) fn bind_argument_step<T: SlotTarget>(
+    pub(super) fn bind_argument_step(
         &mut self,
         signature: SignatureId,
-        bound: T,
-        args: T,
+        bound: StackSlice,
+        args: StackSlice,
         binding: &mut ArgumentBinding,
         meter: &mut Meter,
         record_position: bool,

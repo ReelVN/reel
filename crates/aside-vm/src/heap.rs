@@ -15,8 +15,8 @@ mod dict;
 use crate::HeapBudgetUsage;
 use crate::gc::Collector;
 use crate::payload::{Bytes, Dict, Payload, Values};
-use crate::root_ranges::{BOOK_BYTES, RangeDescriptor};
-use crate::slots::{HeapKey, RangeKey, RootKey, Slots, heap_key, index};
+use crate::budget::BOOK_BYTES;
+use crate::slots::{HeapKey, RootKey, Slots, heap_key, index};
 use crate::{GcPhase, HeapHandle, HeapId, SessionEpoch, Value, WeakHandle};
 pub use dict::*;
 pub use properties::{
@@ -103,15 +103,9 @@ impl ObjectKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RootKind {
-    TaskFrame,
-    Session,
-    ModuleSet,
-    Delivery,
     NativeContinuation,
     Host,
     Work,
-    Arguments,
-    Exception,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RootOwner(pub u64);
@@ -138,7 +132,6 @@ pub struct HeapLimits {
     /// Optional host count quotas. Defaults are the slotmap representation ceiling.
     pub max_objects: u32,
     pub max_roots: u32,
-    pub max_root_ranges: u32,
     /// Optional host byte quota; u64::MAX leaves allocation to available memory.
     /// Usage and peaks are tracked independently of this admission limit.
     pub max_bytes: u64,
@@ -150,7 +143,6 @@ impl Default for HeapLimits {
         Self {
             max_objects: u32::MAX - 1,
             max_roots: u32::MAX - 1,
-            max_root_ranges: u32::MAX - 1,
             max_bytes: u64::MAX,
             max_mutation_values: 256,
             max_mutation_bytes: 4096,
@@ -177,16 +169,9 @@ pub enum HeapError {
     OutOfBounds,
     ObjectCapacity,
     RootCapacity,
-    InvalidRootRange,
-    RootRangeCapacity,
     WindowCapacity,
-    RootProviderAttached,
-    MissingRootProvider,
-    WrongRootProvider,
-    RootRangeLength {
-        expected: u32,
-        actual: u32,
-    },
+    /// Use `Vm::gc_step` to include a VM's live stacks in the root set.
+    MissingVmRoots,
     UninitializedSlot,
     UninitializedCell,
     UninitializedField,
@@ -197,7 +182,6 @@ pub enum HeapError {
     /// A host property failed validation with an author-facing explanation.
     /// Script writes can retain up to 64 UTF-8 bytes of detail on a Type fault.
     PropertyInput(&'static str),
-    InvalidRangeCursor,
     AllocationFailure,
     HeapUnavailable,
     OperationLimit {
@@ -235,8 +219,6 @@ pub struct HeapStats {
     pub roots: u32,
     pub retired_objects: u32,
     pub retired_roots: u32,
-    pub root_ranges: u32,
-    pub retired_root_ranges: u32,
     pub external_bytes: u64,
     pub reserved_bytes: u64,
     pub payload_bytes: u64,
@@ -461,11 +443,7 @@ pub struct Heap {
     roots: Slots<RootKey, Root>,
     pub(crate) root_index: Vec<Option<RootKey>>,
     pub(crate) root_scan_len: usize,
-    pub(crate) ranges: Slots<RangeKey, RangeDescriptor>,
-    pub(crate) range_index: Vec<Option<RangeKey>>,
-    pub(crate) range_occupied: Vec<u64>,
-    pub(crate) range_scan_len: usize,
-    pub(crate) next_attachment: u64,
+    pub(crate) vm_owned: bool,
     pub(crate) usage: HeapBudgetUsage,
     pub(crate) allocations: VecDeque<HeapKey>,
     pub(crate) weak_refs: VecDeque<HeapKey>,
@@ -516,7 +494,6 @@ impl Heap {
             || limits.max_objects == u32::MAX
             || limits.max_roots == 0
             || limits.max_roots == u32::MAX
-            || limits.max_root_ranges == u32::MAX
             || limits.max_mutation_values == 0
             || limits.max_mutation_bytes == 0
         {
@@ -524,14 +501,10 @@ impl Heap {
         }
         let initial_objects = limits.max_objects.min(16) as usize;
         let initial_roots = limits.max_roots.min(16) as usize;
-        let initial_ranges = limits.max_root_ranges.min(16) as usize;
         let estimate = Slots::<HeapKey, Object>::bytes_for(initial_objects)
             + Slots::<RootKey, Root>::bytes_for(initial_roots)
-            + Slots::<RangeKey, RangeDescriptor>::bytes_for(initial_ranges)
             + initial_objects as u64 * 3 * size_of::<HeapKey>() as u64
             + (initial_roots as u64 + 1) * size_of::<Option<RootKey>>() as u64
-            + (initial_ranges as u64 + 1) * size_of::<Option<RangeKey>>() as u64
-            + ((initial_ranges + 1).div_ceil(64) * size_of::<u64>()) as u64
             + BOOK_BYTES
             + std::mem::size_of::<Self>() as u64;
         if estimate > limits.max_bytes {
@@ -557,11 +530,7 @@ impl Heap {
             roots: Slots::new(initial_roots, limits.max_roots as usize, retirement),
             root_index: vec![None; initial_roots + 1],
             root_scan_len: 0,
-            ranges: Slots::new(initial_ranges, limits.max_root_ranges as usize, retirement),
-            range_index: vec![None; initial_ranges + 1],
-            range_occupied: vec![0; (initial_ranges + 1).div_ceil(64)],
-            range_scan_len: 0,
-            next_attachment: 0,
+            vm_owned: false,
             usage,
             allocations: VecDeque::with_capacity(initial_objects),
             weak_refs: VecDeque::new(),
@@ -601,9 +570,6 @@ impl Heap {
         let actual = heap.objects.reserved_bytes()
             + heap.roots.reserved_bytes()
             + (heap.root_index.capacity() * std::mem::size_of::<Option<RootKey>>()) as u64
-            + heap.ranges.reserved_bytes()
-            + (heap.range_index.capacity() * std::mem::size_of::<Option<RangeKey>>()) as u64
-            + (heap.range_occupied.capacity() * size_of::<u64>()) as u64
             + BOOK_BYTES
             + ((heap.allocations.capacity() + heap.gray.capacity() + heap.release.capacity())
                 * std::mem::size_of::<HeapKey>()) as u64
@@ -636,8 +602,6 @@ impl Heap {
             roots: self.roots.occupied() as u32,
             retired_objects: self.objects.retired() as u32,
             retired_roots: self.roots.retired() as u32,
-            root_ranges: self.ranges.occupied() as u32,
-            retired_root_ranges: self.ranges.retired() as u32,
             external_bytes: self.usage.charged_bytes() - self.reserved - self.payload_bytes,
             reserved_bytes: self.reserved,
             payload_bytes: self.payload_bytes,
@@ -1444,17 +1408,9 @@ impl Heap {
 
 impl Drop for Heap {
     fn drop(&mut self) {
-        self.usage
-            .0
-            .provider_state
-            .set(crate::root_ranges::RootProviderState::Detached);
-        self.usage.0.heap_alive.set(false);
         self.objects.drop_storage();
         self.roots.drop_storage();
-        self.ranges.drop_storage();
         drop(std::mem::take(&mut self.root_index));
-        drop(std::mem::take(&mut self.range_index));
-        drop(std::mem::take(&mut self.range_occupied));
         drop(std::mem::take(&mut self.allocations));
         drop(std::mem::take(&mut self.gray));
         drop(std::mem::take(&mut self.release));

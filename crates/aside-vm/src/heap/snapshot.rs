@@ -1,8 +1,6 @@
 use super::*;
-use crate::snapshot::{
-    Record, RecordKind, SnapshotError, SnapshotMap, SnapshotRegistry, VmSnapshot,
-};
-use crate::{BYTE_CHUNK_LEN, FrameSlots, RootRangeToken, VALUE_CHUNK_LEN};
+use crate::snapshot::{Record, RecordKind, SnapshotError, SnapshotMap, SnapshotRegistry, VmSnapshot};
+use crate::{BYTE_CHUNK_LEN, VALUE_CHUNK_LEN};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -94,8 +92,6 @@ impl SnapshotMap {
 /// A separate tracer avoids serializing unreachable allocations or GC bookkeeping.
 pub(crate) struct GraphCapture {
     root: usize,
-    range: usize,
-    range_offset: Option<u32>,
     objects: Vec<HeapKey>,
     seen: HashSet<HeapKey>,
     object: usize,
@@ -110,8 +106,6 @@ impl GraphCapture {
         }
         let mut capture = Self {
             root: 0,
-            range: 0,
-            range_offset: None,
             objects: Vec::new(),
             seen: HashSet::new(),
             object: 0,
@@ -146,7 +140,6 @@ impl GraphCapture {
     pub fn step(
         &mut self,
         heap: &Heap,
-        slots: &FrameSlots,
         registry: &SnapshotRegistry,
         out: &mut VmSnapshot,
     ) -> Result<bool, SnapshotError> {
@@ -166,47 +159,6 @@ impl GraphCapture {
                         value: root.value,
                     },
                 )?);
-            }
-            return Ok(false);
-        }
-        if self.range < heap.range_index.len() {
-            let Some(key) = heap.range_index[self.range] else {
-                self.range += 1;
-                return Ok(false);
-            };
-            let range = RootRangeToken::new(heap, key);
-            let descriptor = heap.range_descriptor(range)?;
-            let raw = key.data().as_ffi();
-            if let Some(offset) = self.range_offset {
-                let end = offset
-                    .saturating_add(crate::VALUE_CHUNK_LEN as u32)
-                    .min(descriptor.len);
-                let mut values = Vec::with_capacity((end - offset) as usize);
-                for index in offset..end {
-                    let value = match slots.read(crate::RangePosition { range, index }) {
-                        Ok(value) => {
-                            self.trace(heap, value)?;
-                            Some(value)
-                        }
-                        Err(HeapError::UninitializedSlot) => None,
-                        Err(error) => return Err(error.into()),
-                    };
-                    values.push(value);
-                }
-                out.push(Record::new(RecordKind::Slots, raw, offset, &values)?);
-                if end == descriptor.len {
-                    self.range += 1;
-                    self.range_offset = None;
-                } else {
-                    self.range_offset = Some(end);
-                }
-            } else {
-                out.push(Record::new(RecordKind::Range, raw, 0, &descriptor)?);
-                if descriptor.len == 0 {
-                    self.range += 1;
-                } else {
-                    self.range_offset = Some(0);
-                }
             }
             return Ok(false);
         }
@@ -336,7 +288,6 @@ impl Heap {
 
 pub(crate) fn allocate(
     heap: &mut Heap,
-    slots: &mut FrameSlots,
     map: &mut SnapshotMap,
     record: &Record,
     registry: &SnapshotRegistry,
@@ -488,20 +439,6 @@ pub(crate) fn allocate(
             }
             map.objects.insert(record.key, value);
         }
-        RecordKind::Range => {
-            if map.ranges.contains_key(&record.key) {
-                return Err(SnapshotError::Invalid("duplicate root range".into()));
-            }
-            let descriptor: RangeDescriptor = record.read()?;
-            map.admit_len(descriptor.len)?;
-            slots.reserve_task(heap, descriptor.len)?;
-            let range = if descriptor.kind == RootKind::ModuleSet {
-                slots.open_module_set(heap, descriptor.owner, descriptor.len)?
-            } else {
-                slots.open(heap, descriptor.owner, descriptor.kind, descriptor.len)?
-            };
-            map.ranges.insert(record.key, range);
-        }
         _ => (),
     }
     Ok(())
@@ -509,7 +446,6 @@ pub(crate) fn allocate(
 
 pub(crate) fn connect(
     heap: &mut Heap,
-    slots: &mut FrameSlots,
     map: &mut SnapshotMap,
     record: &Record,
 ) -> Result<(), SnapshotError> {
@@ -521,35 +457,6 @@ pub(crate) fn connect(
             let root: SavedRoot = record.read()?;
             let token = heap.add_root(root.owner, root.kind, map.value(root.value)?)?;
             map.roots.insert(record.key, token);
-        }
-        RecordKind::Slots => {
-            let range = *map
-                .ranges
-                .get(&record.key)
-                .ok_or(HeapError::InvalidRootRange)?;
-            let values: Vec<Option<Value>> = record.read()?;
-            if values.is_empty()
-                || values.len() > VALUE_CHUNK_LEN
-                || record
-                    .offset
-                    .checked_add(values.len() as u32)
-                    .is_none_or(|end| end > heap.range_descriptor(range).map_or(0, |d| d.len))
-            {
-                return Err(SnapshotError::Invalid("root slot block length".into()));
-            }
-            for (i, value) in values.into_iter().enumerate() {
-                let index = record
-                    .offset
-                    .checked_add(u32::try_from(i).map_err(|_| SnapshotError::Limit)?)
-                    .ok_or(SnapshotError::Limit)?;
-                if let Some(value) = value {
-                    slots.write(
-                        heap,
-                        crate::RangePosition { range, index },
-                        map.value(value)?,
-                    )?;
-                }
-            }
         }
         RecordKind::Object => {
             let meta: ObjectMeta = record.read()?;

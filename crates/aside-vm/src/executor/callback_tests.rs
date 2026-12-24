@@ -279,7 +279,7 @@ fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
             let shared = vm.heap_mut().alloc_dict().unwrap();
             let result = vm.heap_mut().alloc_array(&[shared, shared]).unwrap();
             let before = vm.heap.stats();
-            let ranges = vm.slots.stats().active_ranges;
+            let ranges = vm.active.stack.len();
             let frames = vm.active.frames.data.len();
             let allocation = allocation_counter::measure(|| {
                 assert!(vm.finish_host_callback(task, outer.frame, result).unwrap());
@@ -291,7 +291,7 @@ fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
             });
             assert_eq!(allocation.count_total, 0);
             assert_eq!(vm.heap.stats().charged_bytes, before.charged_bytes);
-            assert_eq!(vm.slots.stats().active_ranges, ranges);
+            assert_eq!(vm.active.stack.len(), ranges);
             assert_eq!(vm.active.frames.data.len(), frames);
             assert!(matches!(
                 vm.complete(wait, Completion::Ready(Value::NULL)),
@@ -385,7 +385,6 @@ fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
             vm.discard_delivery(delivery).unwrap();
             collect(&mut vm);
             assert_eq!(vm.heap.stats().live_objects, 0);
-            assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
         }
     }
 }
@@ -476,7 +475,6 @@ fn outer_retirement_overrides_inner_outcome_and_hard_cancel_overrides_finish() {
     }
     collect(&mut vm);
     assert_eq!(vm.heap.stats().live_objects, 0);
-    assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
 }
 
 #[test]

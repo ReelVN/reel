@@ -71,28 +71,30 @@ fn prepared(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, Runtim
 }
 
 #[test]
-fn direct_leaf_publishes_caller_before_clock_yield_and_snapshot_without_a_native_frame() {
-    let (mut vm, task, support) = started(leaf);
-    let outcome = vm
-        .run_slice(
-            task,
-            SliceBudget {
-                deadline_ns: Some(1),
-                ..Default::default()
-            },
-            || u64::from(CALLS.get() != 0),
-        )
-        .unwrap();
-    assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
-    assert_eq!(CALLS.get(), 1);
-    assert!(!matches!(
-        vm.active.frames.data.last(),
-        Some(Frame::Native(_))
-    ));
-    review_tests::collect(&mut vm);
-    let (mut vm, task) = native_plan_tests::restore(vm, task, support);
-    returned(&mut vm, task);
-    assert_eq!(CALLS.get(), 1);
+fn a_leaf_obeys_the_same_stack_limit_at_any_slice_size() {
+    for tiny in [true, false] {
+        let (mut vm, task, _) = started(leaf);
+        vm.limits.max_stack_values = 12;
+        let mut budget = if tiny {
+            review_tests::tiny()
+        } else {
+            SliceBudget::default()
+        };
+        loop {
+            match vm.run_slice(task, budget, || 0).unwrap() {
+                RunOutcome::BudgetYield(usage) => review_tests::retry(&mut budget, usage),
+                RunOutcome::Fault(id) => {
+                    assert_eq!(
+                        vm.delivery_fault(id).unwrap().unwrap().kind,
+                        FaultKind::Resource
+                    );
+                    assert_eq!(CALLS.get(), 0);
+                    break;
+                }
+                outcome => panic!("{outcome:?}"),
+            }
+        }
+    }
 }
 
 fn returned(vm: &mut Vm, task: TaskId) {

@@ -5,7 +5,7 @@ use crate::{
         BuiltinType, FunctionId, NativeDef, NativeId, SymbolId, TypeDef, TypeId, VerifiedProgram,
     },
     executor::VmError,
-    root_ranges::{ChargedVec, Reservation},
+    budget::{ChargedVec, Reservation},
 };
 use std::num::NonZeroU32;
 

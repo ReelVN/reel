@@ -204,7 +204,6 @@ fn native_default_type_failure_and_partial_preparation_resource_failure_never_is
         v.discard_delivery(d).unwrap();
         collect(&mut v);
         assert_eq!(v.heap().stats().live_objects, 0);
-        assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     }
 }
 
@@ -286,7 +285,6 @@ fn native_rest_collects_only_tail_positional_arguments_with_defaults_skipped() {
     collect(&mut v);
     assert!(v.heap().info(rest).is_err());
     assert_eq!(v.heap().stats().live_objects, 0);
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
 }
 #[test]
 fn callscript_and_continue_multi_round_callback_fault_and_rooted_state() {
@@ -837,12 +835,12 @@ fn shared_cleanup_selects_full_lexical_parents_for_return_and_leave_inside_catch
 }
 
 #[test]
-fn exhausted_unwind_roots_preserve_the_complete_fault_until_hard_teardown() {
+fn exhausted_unwind_records_preserve_the_complete_fault_until_hard_teardown() {
     let p = finally_program(true);
     let registry = support(&p);
     let mut limits = VmLimits::default();
     // Leave space for the first finally, but not its nested handler.
-    limits.heap.max_root_ranges = 5;
+    limits.max_unwinds = 1;
     let mut v = Vm::load(
         verify(p, Limits::default()).unwrap(),
         registry,
@@ -860,14 +858,13 @@ fn exhausted_unwind_roots_preserve_the_complete_fault_until_hard_teardown() {
             other => panic!("{other:?}"),
         }
     };
-    assert_eq!(blocked.resource, BlockedResource::RootRanges);
+    assert_eq!(blocked.resource, BlockedResource::UnwindRecords);
     assert_eq!(v.stats().unwinds, 1);
     v.cancel_task(t).unwrap();
     while !matches!(
         v.run_slice(t, SliceBudget::default(), || 0),
         Err(VmError::Idle)
     ) {}
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
 }
 
 #[test]
@@ -1628,7 +1625,6 @@ fn exact_b01_native_default_fixture_prepares_cells_defaults_and_author_values_be
             assert_eq!(v.delivery_value(d).unwrap().tag(), ValueTag::Null);
             v.discard_delivery(d).unwrap();
             collect(&mut v);
-            assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
             // Both Native and Function call targets resolve statically. Neither
             // reads a closure constant or retains the temporary argument array.
             assert_eq!(v.heap().stats().live_objects, 0);
@@ -1730,14 +1726,13 @@ fn native_arguments_are_reprojected_after_default_closure_callbacks_and_continue
         v.discard_delivery(d).unwrap();
         collect(&mut v);
         assert!(v.heap().cell_info(cell.unwrap()).is_err());
-        assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     }
 }
 
 #[test]
 fn reported_retry_grants_finish_helper_returns_under_a_live_catch_independent_of_unused_capacity() {
     let mut measured = Vec::new();
-    for (roots, ranges) in [(16, 64), (4096, 4096)] {
+    for roots in [16, 4096] {
         let mut p = fixtures::helper_native();
         let f = &mut p.functions[0];
         f.source_map.clear();
@@ -1765,7 +1760,6 @@ fn reported_retry_grants_finish_helper_returns_under_a_live_catch_independent_of
         }];
         let mut limits = VmLimits::default();
         limits.heap.max_roots = roots;
-        limits.heap.max_root_ranges = ranges;
         let mut v = Vm::load(
             verify(p, Limits::default()).unwrap(),
             support(&fixtures::helper_native()),
@@ -1813,7 +1807,6 @@ fn reported_retry_grants_finish_helper_returns_under_a_live_catch_independent_of
         let d = delivery.expect("reported grants must finish the live-catch helper return");
         assert_eq!(v.delivery_value(d).unwrap().as_int(), Some(42));
         assert_eq!(v.stats().native_entries, 1);
-        assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
         v.discard_delivery(d).unwrap();
         measured.push(work);
     }

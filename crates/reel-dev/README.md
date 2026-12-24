@@ -10,7 +10,6 @@ Repository checks write logs under `target/reel-artifacts/`. Commands that take 
 | `deps` | Verify shared UI types and platform dependency boundaries |
 | `audio-regression [--release]` | Run audio-library regression checks |
 | `audio-probe` | Measure PCM allocation and background release costs |
-| `root-negative` | Run GC root accounting mutation checks (requires Bash) |
 | `compiler-probe PROBE [MODE]` | Measure `frontend`, `semantic` or `lowering` work and allocations on Unix with GNU time |
 | `measure BUILD_JSON TARGET [TEST_ARGS]` | Measure `contracts` or `r01_measurements` from Cargo JSON with GNU time |
 | `debug PROJECT OUTPUT` | Run project source and record a manually reproduced capture |

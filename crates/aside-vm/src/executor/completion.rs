@@ -2,6 +2,18 @@
 use super::*;
 
 impl Vm {
+    pub(super) fn initialize_frame(
+        &mut self,
+        initialize: impl FnOnce(&mut Self) -> Result<(), VmError>,
+    ) -> Result<(), VmError> {
+        let result = initialize(self);
+        if result.is_err() {
+            let frame = self.active.frames.data.pop().expect("newly pushed frame");
+            self.release_frame(&frame)?;
+        }
+        result
+    }
+
     pub(super) fn commit_work(&self, ret: ReturnTo) -> u64 {
         match ret {
             ReturnTo::Native { frame } => {
@@ -39,10 +51,6 @@ impl Vm {
     }
 
     fn release_native_frame(&mut self, n: &NativeFrame) -> Result<(), VmError> {
-        self.release_native_roots(n)
-    }
-
-    fn release_native_roots(&mut self, n: &NativeFrame) -> Result<(), VmError> {
         if let Some(output) = n.derived_output {
             self.heap.end_derived(output)?;
         }
@@ -54,12 +62,7 @@ impl Vm {
         {
             self.active.model_copy = None;
         }
-        if let Some(range) = n.bindings {
-            self.slots.release(&mut self.heap, range)?;
-        }
-        for range in [n.args, n.bound, n.roots] {
-            self.slots.release(&mut self.heap, range)?;
-        }
+        self.active.stack.truncate(n.args.base as usize);
         Ok(())
     }
 
@@ -90,10 +93,7 @@ impl Vm {
                 result,
             } => {
                 if !self.active.equality_cursors.data.is_empty() {
-                    let depth = self.active.equality_cursors.data.len() as u32 - 1;
-                    self.clear(self.active.equality_roots, depth * 2)?;
-                    self.clear(self.active.equality_roots, depth * 2 + 1)?;
-                    self.active.equality_cursors.data.pop();
+                    self.active.pop_comparison();
                 } else {
                     if s.dict_work.is_some() {
                         self.dict_comparison_done(s, result)?;
@@ -167,8 +167,7 @@ impl Vm {
     ) -> Result<Option<Result<bool, FaultKind>>, VmError> {
         let depth = self.active.equality_cursors.data.len() as u32 - 1;
         let offset = self.active.equality_cursors.data[depth as usize];
-        let left = self.value(self.active.equality_roots, depth * 2)?;
-        let right = self.value(self.active.equality_roots, depth * 2 + 1)?;
+        let [left, right] = self.active.equality_roots[depth as usize];
         let result = if left.tag() == ValueTag::Object && right.tag() == ValueTag::Object {
             let l = self.heap.info(left)?;
             let r = self.heap.info(right)?;
@@ -206,9 +205,7 @@ impl Vm {
                             let a = self.heap.get_field(left, offset)?;
                             let b = self.heap.get_field(right, offset)?;
                             self.active.equality_cursors.data[depth as usize] += 1;
-                            self.put(self.active.equality_roots, (depth + 1) * 2, a)?;
-                            self.put(self.active.equality_roots, (depth + 1) * 2 + 1, b)?;
-                            self.active.equality_cursors.data.push(0);
+                            self.active.push_comparison(a, b);
                             None
                         }
                     }
@@ -227,9 +224,7 @@ impl Vm {
             if !equal {
                 return Ok(Some(Ok(false)));
             } else {
-                self.clear(self.active.equality_roots, depth * 2)?;
-                self.clear(self.active.equality_roots, depth * 2 + 1)?;
-                self.active.equality_cursors.data.pop();
+                self.active.pop_comparison();
                 if self.active.equality_cursors.data.is_empty() {
                     return Ok(Some(Ok(true)));
                 }
@@ -340,7 +335,7 @@ impl Vm {
                     ExitReason::Return => (
                         CauseKind::ReplacedExit(ReplacedExit::Return),
                         None,
-                        self.value(u.value, 0)?,
+                        u.value[0],
                     ),
                     ExitReason::GeneratorClose {
                         logical_id,
@@ -390,7 +385,6 @@ impl Vm {
                     return Ok(true);
                 }
             }
-            self.slots.release(&mut self.heap, u.value)?;
             self.active.unwinds.data.pop();
             return Ok(true);
         }
@@ -456,38 +450,18 @@ impl Vm {
                         );
                         return Ok(true);
                     }
-                    let root = match self
-                        .slots
-                        .admit_windows(&mut self.heap, 1, 2)
-                        .map_err(VmError::Heap)
-                        .and_then(|()| self.open(RootKind::Exception, 2))
+                    let cause = if matches!(reason, ExitReason::Throw(info) if info.fault.is_some())
                     {
-                        Ok(r) => r,
-                        Err(e) => {
-                            match e {
-                                VmError::Heap(e) => self.block_heap(e)?,
-                                other => return Err(other),
-                            };
-                            return Ok(true);
-                        }
+                        self.value(s.env, 2)?
+                    } else {
+                        Value::UNINIT
                     };
-                    let publish = self.put(root, 0, value).and_then(|()| {
-                        if matches!(reason, ExitReason::Throw(info) if info.fault.is_some()) {
-                            let cause = self.value(s.env, 2)?;
-                            self.put(root, 1, cause)?;
-                        }
-                        Ok(())
-                    });
-                    if let Err(error) = publish {
-                        self.slots.release(&mut self.heap, root)?;
-                        return Err(error);
-                    }
                     self.active.unwinds.data.push(Unwind {
                         frame: s.id,
                         origin,
                         reason,
                         region: handler.region,
-                        value: root,
+                        value: [value, cause],
                         replacement_event: None,
                     });
                     self.clear(s.env, 1)?;
@@ -563,12 +537,7 @@ impl Vm {
                 return self.generator_commit_error(ret, value, cause, error);
             }
             ReturnTo::Delivery => {
-                self.put(self.active.delivery, 0, value)?;
-                if let Some(c) = cause {
-                    self.put(self.active.delivery, 1, c)?;
-                } else {
-                    self.clear(self.active.delivery, 1)?;
-                }
+                self.active.delivery = [value, cause.unwrap_or(Value::UNINIT)];
                 let serial = self.serial()?;
                 self.active.terminal = Some(Terminal {
                     id: DeliveryId {
@@ -634,22 +603,12 @@ impl Vm {
                     return Err(VmError::Contract("native callback return target"));
                 };
                 n.callback_fault = error.and_then(|s| s.fault);
-                let growth = if error.is_some() {
-                    let plan = self.native_fault_growth(&n, n.callback_fault)?;
-                    if !self.grow_native_faults(&n, &plan)? {
-                        return Ok(false);
-                    }
-                    Some(plan)
-                } else {
-                    None
-                };
+                if let Some(id) = n.callback_fault
+                    && !self.append_native_fault(&mut n, id)?
+                {
+                    return Ok(false);
+                }
                 self.put(n.roots, 0, value)?;
-                if let Some(cause) = cause {
-                    self.put(n.roots, self.native_pending_slot(), cause)?;
-                }
-                if let Some(plan) = growth {
-                    self.publish_native_fault(&mut n, plan)?;
-                }
                 self.clear_native_pending(n.roots)?;
                 n.phase = NativePhase::Resume(if error.is_some() {
                     NativeInput::CallbackFault
@@ -664,10 +623,6 @@ impl Vm {
                     return Err(VmError::Contract("native default target"));
                 };
                 if let Some(seed) = error {
-                    let growth = self.native_fault_growth(&n, None)?;
-                    if !self.grow_native_faults(&n, &growth)? {
-                        return Ok(false);
-                    }
                     self.put(n.roots, 0, value)?;
                     self.put(
                         n.roots,
@@ -816,9 +771,6 @@ impl Vm {
                         }
                     }
                 } else {
-                    // FrameSlots::open initialized the complete physical range
-                    // and its bitmap under native_push_cost. Re-publishing each
-                    // unused NULL only satisfied the former whole-window borrow.
                     n.phase = if self.program.package().signatures[n.signature.index()]
                         .rest
                         .is_some()
@@ -856,7 +808,7 @@ impl Vm {
                     }
                     if n.has_defaults || sig.rest.is_some() {
                         n.phase = NativePhase::Defaults { parameter: 0 };
-                    } else if self.slots.borrow_initialized(n.bound).is_err() {
+                    } else if n.bound_arguments(&self.active.stack).is_err() {
                         self.native_fault(&mut n, FaultKind::MissingArgument)?;
                     } else {
                         n.phase = NativePhase::Resume(NativeInput::Entry);
@@ -911,11 +863,7 @@ impl Vm {
                     return Ok(None);
                 }
                 if let Some(leaf) = leaf {
-                    let arguments = if n.inline_argument {
-                        self.slots.borrow_initialized_window(n.roots, 1, 1)?
-                    } else {
-                        self.slots.borrow_initialized(n.bound)?
-                    };
+                    let arguments = n.bound_arguments(&self.active.stack)?;
                     if let Some(value) = (leaf.invoke)(&self.heap, arguments) {
                         self.put(n.roots, 0, value)?;
                         n.pending_fault = None;
@@ -994,21 +942,12 @@ impl Vm {
                     .pending_fault
                     .and_then(|f| f.fault)
                     .ok_or(VmError::Contract("unbuilt callback fault"))?;
-                let plan = self.native_fault_growth(&n, Some(id))?;
-                let Some(growth) = self.native_root_admission(n.roots, plan.len)? else {
-                    return Ok(None);
-                };
-                if !m.take(
-                    0,
-                    2 * (n.fault_count as u64 + n.continuation_len as u64) + 8 + growth.work,
-                    growth.allocation_bytes,
-                ) {
+                if !m.take(0, n.fault_count as u64 + 1, 0) {
                     return Ok(Some(RunOutcome::BudgetYield(m.usage)));
                 }
-                if !self.grow_native_faults(&n, &plan)? {
+                if !self.append_native_fault(&mut n, id)? {
                     return Ok(None);
                 }
-                self.publish_native_fault(&mut n, plan)?;
                 n.callback_fault = Some(id);
                 n.pending_fault = None;
                 self.clear_native_pending(n.roots)?;
@@ -1064,14 +1003,7 @@ impl Vm {
                         location: n.location,
                     })
                 });
-                let Some(growth) = self.commit_root_admission(n.ret, info)? else {
-                    return Ok(None);
-                };
-                if !m.take(
-                    0,
-                    self.release_cost(n.root_count()) + self.commit_work(n.ret) + growth.0,
-                    growth.1,
-                ) {
+                if !m.take(0, 1 + self.commit_work(n.ret), 0) {
                     return Ok(Some(RunOutcome::BudgetYield(m.usage)));
                 }
                 let value = self.value(n.roots, 0)?;

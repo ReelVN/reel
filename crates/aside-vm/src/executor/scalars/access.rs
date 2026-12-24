@@ -259,7 +259,7 @@ impl Vm {
                         return Err(FaultKind::Effect.into());
                     }
                     let key = if named {
-                        self.value(self.constants, c).map_err(vm_fault)?
+                        self.constants[c as usize]
                     } else {
                         index
                     };
@@ -312,7 +312,7 @@ impl Vm {
                     self.write(frame.regs, data, value)?;
                 } else {
                     admit(meter, work, 0)?;
-                    let key = self.value(self.constants, c).map_err(vm_fault)?;
+                    let key = self.constants[c as usize];
                     self.start_host_method(frame, receiver, data, key)?;
                     return Err(Exit::Suspend);
                 }
@@ -360,7 +360,7 @@ impl Vm {
         // roots and version until the actual dictionary operation commits.
         admit(meter, 1, 0)?;
         let index = if named {
-            self.value(self.constants, c).map_err(vm_fault)?
+            self.constants[c as usize]
         } else {
             index
         };

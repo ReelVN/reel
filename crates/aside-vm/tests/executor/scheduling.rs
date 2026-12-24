@@ -74,33 +74,58 @@ fn cancellation_is_bounded_and_invalidates_ticket_immediately() {
         work: 1,
         ..SliceBudget::default()
     };
-    let RunOutcome::BudgetYield(cost) = v.run_slice(v.task_id().unwrap(), tiny, || 0).unwrap()
-    else {
-        panic!()
-    };
-    assert!(cost.required_work > 1);
-    assert_eq!(cost.work, 0);
-    let mut steps = 0;
-    loop {
-        steps += 1;
-        match v.run_slice(
-            v.task_id().unwrap(),
-            SliceBudget {
-                instructions: 1,
-                work: 4 * (4 * 1024 + 8),
-                ..SliceBudget::default()
-            },
-            || 0,
-        ) {
-            Ok(RunOutcome::BudgetYield(u)) => assert!(u.work <= 4 * (4 * 1024 + 8)),
-            Err(VmError::Idle) => break,
+    let frames = v.stats().frames;
+    for remaining in (0..frames).rev() {
+        match v.run_slice(v.task_id().unwrap(), tiny, || 0) {
+            Ok(RunOutcome::BudgetYield(usage)) => assert_eq!(usage.work, 1),
+            Err(VmError::Idle) if remaining == 0 => break,
             other => panic!("{other:?}"),
         }
+        assert_eq!(v.stats().frames, remaining);
     }
-    assert!(steps <= 4);
+    if let Some(task) = v.task_id() {
+        assert!(matches!(v.run_slice(task, tiny, || 0), Err(VmError::Idle)));
+    }
     assert_eq!(v.stats().frames, 0);
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
+    assert_eq!(v.stats().stack_values, 0);
 }
+#[test]
+fn final_mark_progresses_between_single_instruction_slices() {
+    let mut v = vm(loop_program(100_000));
+    warm_code(&v);
+    let tasks = [OWNER, RootOwner(18)].map(|owner| {
+        v.start(fixtures::ENTRY, &[], owner, Context::Ordinary)
+            .unwrap()
+    });
+    v.begin_collection().unwrap();
+    let mut budget = SliceBudget {
+        instructions: 1,
+        work: 1,
+        ..Default::default()
+    };
+    for i in 0..4096 {
+        let RunOutcome::BudgetYield(usage) = v.run_slice(tasks[i % 2], budget, || 0).unwrap()
+        else {
+            panic!("loop returned before collection")
+        };
+        assert!(usage.work <= budget.work);
+        budget.work = usage.required_work.max(1);
+        let step = v
+            .gc_step(GcBudget {
+                units: 1,
+                roots: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(step.units <= 1 && step.roots <= 1);
+        if step.cycle_complete {
+            assert!(v.stats().cumulative_instructions > 0);
+            return;
+        }
+    }
+    panic!("collection stalled during task switches");
+}
+
 #[test]
 fn numeric_hot_loop_has_zero_allocator_calls_and_reports_real_work() {
     let mut v = vm(loop_program(100_000));
@@ -387,7 +412,6 @@ fn tasks_share_cells_globals_gc_and_have_independent_tickets_deliveries_and_canc
     ));
     v.discard_delivery(da).unwrap();
     assert!(v.is_idle());
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     let d = v
         .start(FunctionId(1), &[Value::int(41)], OWNER, Context::Ordinary)
         .unwrap();
@@ -399,38 +423,6 @@ fn tasks_share_cells_globals_gc_and_have_independent_tickets_deliveries_and_canc
     let td = task_ticket(&mut v, d);
     v.respond(td, HostResponse::Ready(Value::int(42))).unwrap();
     task_finish(&mut v, d);
-}
-
-#[test]
-fn task_pool_growth_failure_releases_partial_roots_and_preserves_the_live_task() {
-    let p = fixtures::helper_native();
-    let mut limits = VmLimits::default();
-    // The next task can open work roots but cannot reserve its delivery.
-    limits.heap.max_root_ranges = 5;
-    let mut v = Vm::load(
-        verify(p.clone(), Limits::default()).unwrap(),
-        support(&p),
-        limits,
-        SessionEpoch(4),
-    )
-    .unwrap();
-    let task = v
-        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
-        .unwrap();
-    let before = v.stats().slots.active_ranges;
-    assert!(matches!(
-        v.start(fixtures::ENTRY, &[], RootOwner(18), Context::Ordinary),
-        Err(VmError::Heap(HeapError::RootRangeCapacity))
-    ));
-    assert_eq!(v.stats().slots.active_ranges, before);
-    v.cancel_task(task).unwrap();
-    while !matches!(
-        v.run_slice(task, SliceBudget::default(), || 0),
-        Err(VmError::Idle)
-    ) {}
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
-    v.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
-        .unwrap();
 }
 
 #[test]
@@ -446,57 +438,4 @@ fn cooperative_cancel_during_entry_preparation_never_enters_its_body_handler() {
         FaultKind::Cancelled
     );
     assert_eq!(v.stats().usage.instructions, 0);
-}
-
-#[test]
-fn adaptive_call_precharge_covers_partial_window_rollback() {
-    let p = fixtures::helper_native();
-    let mut limits = VmLimits {
-        max_tasks: 1,
-        ..VmLimits::default()
-    };
-    // Only the first native root range fits.
-    limits.heap.max_root_ranges = 5;
-    let mut v = Vm::load(
-        verify(p.clone(), Limits::default()).unwrap(),
-        support(&p),
-        limits,
-        SessionEpoch(4),
-    )
-    .unwrap();
-    let t = v
-        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
-        .unwrap();
-    let mut quota = SliceBudget {
-        instructions: 1,
-        work: 1,
-        allocation_bytes: 0,
-        deadline_ns: None,
-    };
-    let mut delivery = None;
-    for _ in 0..1000 {
-        let out = v.run_slice(t, quota, || 0).unwrap();
-        gc(&mut v);
-        match out {
-            RunOutcome::BudgetYield(u) => {
-                quota.work = u.required_work.max(1);
-                quota.allocation_bytes = u.required_allocation;
-            }
-            RunOutcome::Fault(d) => {
-                delivery = Some(d);
-                break;
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-    let d = delivery.expect("partial construction rollback must finish under reported grants");
-    let info = v.delivery_fault(d).unwrap().unwrap();
-    assert_eq!(info.kind, FaultKind::Resource);
-    assert_eq!(info.location.code.function, FunctionId(1));
-    assert_instruction(&v, info.location, 0);
-    assert_eq!(v.stats().native_entries, 0);
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
-    v.discard_delivery(d).unwrap();
-    collect(&mut v);
-    assert_eq!(v.heap().stats().live_objects, 0);
 }

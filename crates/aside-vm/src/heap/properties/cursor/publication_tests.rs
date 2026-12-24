@@ -260,10 +260,9 @@ fn publication_preserves_validation_and_binding_permissions_across_restarts() {
 
 #[test]
 fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
-    use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+    use crate::heap::snapshot::test_support::roundtrip_heap;
     use crate::snapshot::SnapshotRegistry;
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let slots = frame_slots(&mut heap);
     let source = service(&mut heap);
     let follower = super::tests::host(&mut heap, 0);
     let mapped = heap
@@ -300,7 +299,7 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
     }
     let mut registry = SnapshotRegistry::default();
     registry.register_validator(&SELECTION).unwrap();
-    let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
+    let (mut restored, map) = roundtrip_heap(&heap, &registry);
     let source = map.value(source).unwrap();
     let mapped = map.value(mapped).unwrap();
     let follower = PropertyId {

@@ -58,15 +58,7 @@ const OP_CALL_NO_WAIT: u8 = Opcode::CallNoWait as u8;
 const OP_RETURN: u8 = Opcode::Return as u8;
 
 #[inline(always)]
-fn write_scalar(stack: &mut [Value], base: usize, r: u32, v: Value) {
-    stack[base + r as usize] = v;
-}
-
-#[inline(always)]
-pub(super) fn write_val(stack: &mut [Value], heap: &mut Heap, base: usize, r: u32, v: Value) {
-    if heap.gc_marking() {
-        heap.shade_value(v);
-    }
+pub(super) fn write_val(stack: &mut [Value], base: usize, r: u32, v: Value) {
     stack[base + r as usize] = v;
 }
 
@@ -349,7 +341,7 @@ impl Vm {
                         _ => None,
                     };
                     if let Some(val) = val {
-                        write_scalar(&mut self.active.stack, reg_base, a, val);
+                        write_val(&mut self.active.stack, reg_base, a, val);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -359,7 +351,7 @@ impl Vm {
                 OP_MOVE => {
                     let v = self.active.stack[reg_base + b as usize];
                     if !v.is_uninit() {
-                        write_val(&mut self.active.stack, &mut self.heap, reg_base, a, v);
+                        write_val(&mut self.active.stack, reg_base, a, v);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -402,14 +394,14 @@ impl Vm {
                     let r = self.active.stack[reg_base + c as usize];
                     if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
                         if let Some(res) = x.checked_add(y) {
-                            write_scalar(&mut self.active.stack, reg_base, a, Value::int(res));
+                            write_val(&mut self.active.stack, reg_base, a, Value::int(res));
                             fuel -= 1;
                             executed += 1;
                             pc = next_pc;
                             continue;
                         }
                     } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        write_scalar(&mut self.active.stack, reg_base, a, Value::float(x + y));
+                        write_val(&mut self.active.stack, reg_base, a, Value::float(x + y));
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -420,7 +412,7 @@ impl Vm {
                         && !r.is_uninit()
                         && let Ok(res) = binary(Opcode::Add, l, r)
                     {
-                        write_scalar(&mut self.active.stack, reg_base, a, res);
+                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -432,14 +424,14 @@ impl Vm {
                     let r = self.active.stack[reg_base + c as usize];
                     if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
                         if let Some(res) = x.checked_sub(y) {
-                            write_scalar(&mut self.active.stack, reg_base, a, Value::int(res));
+                            write_val(&mut self.active.stack, reg_base, a, Value::int(res));
                             fuel -= 1;
                             executed += 1;
                             pc = next_pc;
                             continue;
                         }
                     } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        write_scalar(&mut self.active.stack, reg_base, a, Value::float(x - y));
+                        write_val(&mut self.active.stack, reg_base, a, Value::float(x - y));
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -448,7 +440,7 @@ impl Vm {
                         && !r.is_uninit()
                         && let Ok(res) = binary(Opcode::Sub, l, r)
                     {
-                        write_scalar(&mut self.active.stack, reg_base, a, res);
+                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -460,14 +452,14 @@ impl Vm {
                     let r = self.active.stack[reg_base + c as usize];
                     if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
                         if let Some(res) = x.checked_mul(y) {
-                            write_scalar(&mut self.active.stack, reg_base, a, Value::int(res));
+                            write_val(&mut self.active.stack, reg_base, a, Value::int(res));
                             fuel -= 1;
                             executed += 1;
                             pc = next_pc;
                             continue;
                         }
                     } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        write_scalar(&mut self.active.stack, reg_base, a, Value::float(x * y));
+                        write_val(&mut self.active.stack, reg_base, a, Value::float(x * y));
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -476,7 +468,7 @@ impl Vm {
                         && !r.is_uninit()
                         && let Ok(res) = binary(Opcode::Mul, l, r)
                     {
-                        write_scalar(&mut self.active.stack, reg_base, a, res);
+                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -493,7 +485,7 @@ impl Vm {
                             OP_GT => x > y,
                             _ => x >= y,
                         };
-                        write_scalar(&mut self.active.stack, reg_base, a, Value::bool(res));
+                        write_val(&mut self.active.stack, reg_base, a, Value::bool(res));
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -505,7 +497,7 @@ impl Vm {
                             OP_GT => x > y,
                             _ => x >= y,
                         };
-                        write_scalar(&mut self.active.stack, reg_base, a, Value::bool(res));
+                        write_val(&mut self.active.stack, reg_base, a, Value::bool(res));
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -516,7 +508,7 @@ impl Vm {
                         && !r.is_uninit()
                         && let Ok(res) = binary(op, l, r)
                     {
-                        write_scalar(&mut self.active.stack, reg_base, a, res);
+                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -533,7 +525,7 @@ impl Vm {
                         && r.tag() != ValueTag::Object
                         && let Ok(res) = binary(op, l, r)
                     {
-                        write_scalar(&mut self.active.stack, reg_base, a, res);
+                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -562,7 +554,7 @@ impl Vm {
                             Some(l.same_bits(r))
                         };
                         if let Some(equal) = equal {
-                            write_scalar(
+                            write_val(
                                 &mut self.active.stack,
                                 reg_base,
                                 a,
@@ -580,7 +572,7 @@ impl Vm {
                     if !v.is_uninit() {
                         let matched =
                             number_matches(v, &self.program.package().constants[c as usize]);
-                        write_scalar(&mut self.active.stack, reg_base, a, Value::bool(matched));
+                        write_val(&mut self.active.stack, reg_base, a, Value::bool(matched));
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -593,7 +585,7 @@ impl Vm {
                     if !v.is_uninit()
                         && let Ok(res) = unary(op, v)
                     {
-                        write_scalar(&mut self.active.stack, reg_base, a, res);
+                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -610,7 +602,7 @@ impl Vm {
                             BindingStorage::Cell(_) => self.read_upvalue(raw),
                         };
                         if let Ok(val) = val {
-                            write_val(&mut self.active.stack, &mut self.heap, reg_base, a, val);
+                            write_val(&mut self.active.stack, reg_base, a, val);
                             fuel -= 1;
                             executed += 1;
                             pc = next_pc;
@@ -623,7 +615,7 @@ impl Vm {
                     if !cell.is_uninit()
                         && let Ok(val) = self.read_upvalue(cell)
                     {
-                        write_val(&mut self.active.stack, &mut self.heap, reg_base, a, val);
+                        write_val(&mut self.active.stack, reg_base, a, val);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;

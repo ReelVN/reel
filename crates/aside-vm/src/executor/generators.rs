@@ -701,7 +701,7 @@ impl Vm {
         let catches = self.active.caught.data.len() as u64;
         if !meter.take(
             0,
-            catches + (catches + 2).max(self.release_cost(4) + self.commit_work(s.ret) + 4),
+            catches + (catches + 2).max(self.commit_work(s.ret) + 4),
             0,
         ) {
             return Ok(false);
@@ -828,9 +828,8 @@ impl Vm {
                 .len
                 / 2;
         }
-        let values = lengths.iter().map(|&n| u64::from(n)).sum();
-        let (work, allocation) = self.window_push_cost(4, values);
-        if !meter.take(0, work + 20, allocation) {
+        let values: u64 = lengths.iter().map(|&n| u64::from(n)).sum();
+        if !meter.take(0, values + 20, 0) {
             return Ok(false);
         }
         if self.active.frames.data.len() == self.limits.max_frames as usize {
@@ -849,7 +848,7 @@ impl Vm {
             init: flags & 2 != 0,
             derived: flags & 4 != 0,
         };
-        if self.active.stack.len() as u64 + values > self.limits.slots.max_capacity as u64 {
+        if self.active.stack.len() as u64 + values > self.limits.max_stack_values as u64 {
             s.pc = call;
             self.collection_fault(s, heap_fault(HeapError::WindowCapacity))?;
             return Ok(true);

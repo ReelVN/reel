@@ -16,10 +16,6 @@ impl NativeLayout {
         }
     }
 
-    fn windows(&self) -> usize {
-        3 + usize::from(self.needs_cells)
-    }
-
     fn values(&self) -> u64 {
         self.arguments
             + u64::from(self.parameters) * (1 + u64::from(self.needs_cells))
@@ -34,39 +30,29 @@ pub(super) struct CalleeRead<'a> {
 }
 
 impl NativeFrame {
-    pub(super) fn bound_arguments<'a>(
-        &self,
-        slots: &'a FrameSlots,
-    ) -> Result<&'a [Value], HeapError> {
-        if self.inline_argument {
-            slots.borrow_initialized_window(self.roots, 1, 1)
-        } else {
-            slots.borrow_initialized(self.bound)
-        }
+    pub(super) fn bound_arguments<'a>(&self, stack: &'a [Value]) -> Result<&'a [Value], HeapError> {
+        self.bound.window(stack, 0, self.bound.len)
     }
 
-    // Spare roots are physical NULLs with clear initialization bits. Only
-    // the logical continuation belongs to the adapter.
     pub(super) fn continuation_values<'a>(
         &self,
-        slots: &'a FrameSlots,
+        stack: &'a [Value],
     ) -> Result<&'a [Value], HeapError> {
-        slots.borrow_initialized_window(self.roots, Self::CONTINUATION_START, self.continuation_len)
+        self.roots
+            .window(stack, Self::CONTINUATION_START, self.continuation_len)
     }
 
     fn provided_arguments<'a>(
         &self,
-        slots: &'a FrameSlots,
+        stack: &'a [Value],
         program: &'a VerifiedProgram,
     ) -> Result<ProvidedArguments<'a>, VmError> {
-        let values = if self.inline_argument || self.argument_plan.is_some() {
-            self.bound_arguments(slots)?
+        let values = if self.argument_plan.is_some() {
+            self.bound_arguments(stack)?
         } else {
-            slots.borrow_initialized(self.args)?
+            self.args.window(stack, 0, self.args.len)?
         };
-        let positions = if self.inline_argument {
-            Some(&[0][..])
-        } else if let Some(NativeArgumentPlan::Fixed(plan)) = self.argument_plan {
+        let positions = if let Some(NativeArgumentPlan::Fixed(plan)) = self.argument_plan {
             program.native_call_slots(plan)
         } else {
             None
@@ -425,7 +411,7 @@ impl Vm {
                 };
                 Ok((
                     Value::int(-1),
-                    self.value(n.roots, self.native_callback_base() + index)?,
+                    self.value(n.roots, n.callback_base() + index)?,
                 ))
             }
             ArgSource::BuiltinCallback { frame } => self.builtin_callback_argument(frame, index),
@@ -443,8 +429,10 @@ impl Vm {
         let signature = package.natives[native.index()].signature;
         let needs_cells = self.native_parameters.data[native.index()].needs_cells;
         let layout = NativeLayout::new(&package.signatures[signature.index()], needs_cells, count);
-        let (work, bytes) = self.window_push_cost(layout.windows() as u64, layout.values());
-        (work + 3, bytes)
+        (
+            layout.values() + u64::from(self.limits.max_native_faults) + 3,
+            0,
+        )
     }
 
     pub(super) fn push_native(
@@ -522,56 +510,65 @@ impl Vm {
             needs_cells,
             if argument_plan.is_some() { 0 } else { count },
         );
-        self.slots
-            .admit_windows(&mut self.heap, layout.windows(), layout.values())?;
+        if receiver.is_some() && layout.parameters == 0 {
+            return Err(HeapError::OutOfBounds.into());
+        }
+        let needed = layout.values() + u64::from(self.limits.max_native_faults);
+        let base = self.active.stack.len();
+        if base as u64 + needed > u64::from(self.limits.max_stack_values) {
+            return Err(HeapError::WindowCapacity.into());
+        }
         let id = FrameId(self.serial()?);
-        self.push_frame(|vm, windows| {
-            let args = windows.open(vm, RootKind::Arguments, layout.arguments)?;
-            let bound = windows.open(vm, RootKind::Arguments, layout.parameters)?;
-            if let Some(value) = receiver {
-                vm.put(bound, 0, value)?;
-            }
-            let bindings = if layout.needs_cells {
-                Some(windows.open(vm, RootKind::Arguments, layout.parameters)?)
+        let mut next = base as u32;
+        let mut take = |len| {
+            let slice = StackSlice { base: next, len };
+            next += len;
+            slice
+        };
+        let args = take(layout.arguments as u32);
+        let bound = take(layout.parameters);
+        let bindings = layout.needs_cells.then(|| take(layout.parameters));
+        // An ancestor can retain a callback fault while the child is still
+        // live. Its fixed prefix must never relocate the child's registers.
+        let faults = take(self.limits.max_native_faults);
+        let roots = take(NativeFrame::MIN_ROOTS);
+        self.active.stack.resize(next as usize, Value::UNINIT);
+        if let Some(value) = receiver {
+            self.active.stack[bound.base as usize] = value;
+        }
+        self.active.frames.data.push(Frame::Native(NativeFrame {
+            faults,
+            argument_plan,
+            id,
+            await_activation: matches!(source, ArgSource::Await { .. }).then_some(id.0),
+            native,
+            signature,
+            args,
+            bound,
+            bindings,
+            module: site.module,
+            has_defaults,
+            roots,
+            argument_count: count,
+            receiver: receiver.is_some(),
+            continuation_len: 0,
+            continuation_active: false,
+            continuation_version: 0,
+            continuation_stage: 0,
+            effects: Effects(site.effects.0 & declared.0),
+            context: site.context,
+            location: site.location,
+            ret: site.ret,
+            callback_fault: None,
+            derived_output: None,
+            fault_count: 0,
+            pending_fault: None,
+            phase: if argument_plan.is_some() {
+                NativePhase::PlannedCheck { source }
             } else {
-                None
-            };
-            let roots = windows.open(vm, RootKind::NativeContinuation, NativeFrame::MIN_ROOTS)?;
-            let frame = NativeFrame {
-                inline_argument: false,
-                argument_plan,
-                id,
-                await_activation: matches!(source, ArgSource::Await { .. }).then_some(id.0),
-                native,
-                signature,
-                args,
-                bound,
-                bindings,
-                module: site.module,
-                has_defaults,
-                roots,
-                argument_count: count,
-                receiver: receiver.is_some(),
-                continuation_len: 0,
-                continuation_active: false,
-                continuation_version: 0,
-                continuation_stage: 0,
-                effects: Effects(site.effects.0 & declared.0),
-                context: site.context,
-                location: site.location,
-                ret: site.ret,
-                callback_fault: None,
-                derived_output: None,
-                fault_count: 0,
-                pending_fault: None,
-                phase: if argument_plan.is_some() {
-                    NativePhase::PlannedCheck { source }
-                } else {
-                    NativePhase::Copy { source, index: 0 }
-                },
-            };
-            Ok(Some(Frame::Native(frame)))
-        })?;
+                NativePhase::Copy { source, index: 0 }
+            },
+        }));
         Ok(())
     }
     pub(super) fn positional_native_source(
@@ -599,7 +596,8 @@ impl Vm {
     }
     /// Borrow the bound native arguments, including defaults and any receiver.
     pub fn host_arguments(&self, ticket: HostTicket) -> Result<&[Value], VmError> {
-        Ok(self.ticket(ticket)?.bound_arguments(&self.slots)?)
+        let (n, stack) = self.ticket_stack(ticket)?;
+        Ok(n.bound_arguments(stack)?)
     }
 
     /// Borrow bound arguments and the heap together. The arguments stay rooted
@@ -608,7 +606,10 @@ impl Vm {
         &mut self,
         ticket: HostTicket,
     ) -> Result<(&[Value], &mut Heap), VmError> {
-        let arguments = self.ticket(ticket)?.bound_arguments(&self.slots)?;
+        let n = self
+            .select_ticket(ticket)
+            .map_err(|_| VmError::InvalidTicket)?;
+        let arguments = n.bound_arguments(&self.active.stack)?;
         Ok((arguments, &mut self.heap))
     }
 
@@ -617,8 +618,8 @@ impl Vm {
         &self,
         ticket: HostTicket,
     ) -> Result<ProvidedArguments<'_>, VmError> {
-        self.ticket(ticket)?
-            .provided_arguments(&self.slots, &self.program)
+        let (n, stack) = self.ticket_stack(ticket)?;
+        n.provided_arguments(stack, &self.program)
     }
 
     /// Split the existing argument roots from mutable heap access for a native
@@ -628,17 +629,19 @@ impl Vm {
         ticket: HostTicket,
         body: impl FnOnce(&mut Heap, ProvidedArguments<'_>) -> T,
     ) -> Result<T, VmError> {
-        let provided = self
-            .ticket(ticket)?
-            .provided_arguments(&self.slots, &self.program)?;
+        let n = self
+            .select_ticket(ticket)
+            .map_err(|_| VmError::InvalidTicket)?;
+        let provided = n.provided_arguments(&self.active.stack, &self.program)?;
         Ok(body(&mut self.heap, provided))
     }
     pub fn host_continuation(&self, ticket: HostTicket) -> Result<&[Value], VmError> {
-        Ok(self.ticket(ticket)?.continuation_values(&self.slots)?)
+        let (n, stack) = self.ticket_stack(ticket)?;
+        Ok(n.continuation_values(stack)?)
     }
     /// Original value of the current callback or continued-wait resume input.
     pub fn host_resume_value(&self, ticket: HostTicket) -> Result<Value, VmError> {
-        let n = self.ticket(ticket)?;
+        let (n, stack) = self.ticket_stack(ticket)?;
         if !matches!(
             ticket.input,
             NativeInput::CallbackReturned
@@ -648,7 +651,7 @@ impl Vm {
         ) {
             return Err(VmError::InvalidTicket);
         }
-        self.value(n.roots, 0)
+        Ok(n.roots.read_from(stack, 0)?)
     }
     pub fn host_callback_fault(&self, ticket: HostTicket) -> Result<Option<FaultInfo>, VmError> {
         let n = self.ticket(ticket)?;
@@ -657,8 +660,8 @@ impl Vm {
             .transpose()
     }
     pub fn host_faults(&self, ticket: HostTicket) -> Result<&[Value], VmError> {
-        let n = self.ticket(ticket)?;
-        self.initialized_prefix(n.roots, self.native_fault_base(), n.fault_count)
+        let (n, stack) = self.ticket_stack(ticket)?;
+        Ok(n.faults.window(stack, 0, n.fault_count)?)
     }
     pub fn host_callback_cause(&self, ticket: HostTicket) -> Result<Option<Value>, VmError> {
         let Some(info) = self.host_callback_fault(ticket)? else {
@@ -708,8 +711,12 @@ impl Vm {
     }
 
     pub(super) fn ticket(&self, ticket: HostTicket) -> Result<NativeFrame, VmError> {
+        self.ticket_stack(ticket).map(|(native, _)| native)
+    }
+
+    fn ticket_stack(&self, ticket: HostTicket) -> Result<(NativeFrame, &[Value]), VmError> {
         let task = self.task(ticket.task).map_err(|_| VmError::InvalidTicket)?;
-        self.ticket_frame(task, ticket)
+        Ok((self.ticket_frame(task, ticket)?, &task.stack))
     }
     pub(super) fn ticket_frame(
         &self,
@@ -732,12 +739,8 @@ impl Vm {
         Ok(*frame)
     }
     /// Accept a response at an exclusive safe point without running a callback.
-    /// Payload counts retain their configured limits. Root growth can relocate
-    /// the full execution pool (bounded by its configured capacity); it admits
-    /// replacement buffers including old/new overlap before publication. This
-    /// host entry has no slice work budget. Borrowed inputs and their actual root
-    /// window are admitted before ticket consumption. Failed growth preserves
-    /// the issued ticket and previous continuation for retry or cancellation.
+    /// Validate all supplied values and stack space before consuming a
+    /// ticket. A failed response leaves the old continuation available.
     pub fn respond(
         &mut self,
         ticket: HostTicket,
@@ -790,11 +793,6 @@ impl Vm {
             Completion::Ready(value) => (value, None),
             Completion::Error(new) => {
                 self.check_new_fault(new)?;
-                // A cause may require growth. Reject an invalid author value
-                // before reserving that window, while the old roots still apply.
-                if new.cause.is_some() {
-                    self.heap.root_insertion_barrier(new.value)?;
-                }
                 let seed = FaultSeed {
                     kind: new.code.kind,
                     location: native.location,
@@ -811,12 +809,10 @@ impl Vm {
             }
         };
 
-        // Resolve the fault and reserve its storage before replacing root 0.
-        // The exclusive VM borrow keeps validated fault handles live until put.
+        self.heap.root_insertion_barrier(value)?;
         let pending = fault.and_then(FaultSeed::pending_root);
-        if pending.is_some() {
-            let len = self.native_pending_slot() + 1;
-            self.slots.grow(&mut self.heap, native.roots, len)?;
+        if let Some(id) = pending {
+            self.heap.root_insertion_barrier(id.as_value())?;
         }
         self.put(native.roots, 0, value)?;
         if let Some(id) = pending {
@@ -843,6 +839,7 @@ impl Vm {
         let mut n = self
             .select_ticket(ticket)
             .map_err(|_| VmError::InvalidTicket)?;
+        self.heap.root_insertion_barrier(details)?;
         self.native_fault(&mut n, kind)?;
         self.put(n.roots, 0, details)?;
         *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);
@@ -855,22 +852,12 @@ impl Vm {
         callback: Option<(Value, &[Value])>,
     ) -> Result<(), VmError> {
         self.prepare_native_continuation(n, c, callback)?;
-        for (i, &v) in c.values.iter().enumerate() {
-            self.put(n.roots, NativeFrame::CONTINUATION_START + i as u32, v)?;
-        }
-        for i in c.values.len() as u32..n.continuation_len {
-            self.put(n.roots, NativeFrame::CONTINUATION_START + i, Value::NULL)?;
-        }
         self.write_native_faults(n, c.faults)?;
         n.continuation_active = true;
         n.continuation_len = c.values.len() as u32;
         n.continuation_version = c.version;
         n.continuation_stage = c.stage;
-        if let Some((closure, arguments)) = callback {
-            self.put(n.roots, 1, closure)?;
-            for (i, &value) in arguments.iter().enumerate() {
-                self.put(n.roots, self.native_callback_base() + i as u32, value)?;
-            }
+        if let Some((_, arguments)) = callback {
             n.phase = NativePhase::Callback {
                 count: arguments.len() as u32,
             };

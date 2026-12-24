@@ -1,9 +1,6 @@
 //! Public VM execution slice, rooted delivery, and native response contract.
 use crate::bytecode::{self, *};
-use crate::{
-    FrameSlotsLimits, FrameSlotsStats, HeapError, HeapId, HeapLimits, HeapStats, RootOwner,
-    SessionEpoch, Value,
-};
+use crate::{HeapError, HeapId, HeapLimits, HeapStats, RootOwner, SessionEpoch, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,7 +233,6 @@ pub enum BlockedResource {
     CatchRecords,
     UnwindRecords,
     NativeFaultSlots { frame: FrameId },
-    RootRanges,
     WindowValues,
     HeapBytes,
 }
@@ -322,9 +318,8 @@ pub struct VmLimits {
     /// Optional host task quota. Task state is allocated on demand and reused.
     pub max_tasks: u32,
     pub heap: HeapLimits,
-    /// Execution storage. Loaded constants, symbols, native values and globals
-    /// add their exact root count; all capacity still charges the heap budget.
-    pub slots: FrameSlotsLimits,
+    /// Maximum live values on each task's script and native call stack.
+    pub max_stack_values: u32,
     pub max_frames: u32,
     pub max_unwinds: u32,
     pub max_arguments: u32,
@@ -338,11 +333,7 @@ impl Default for VmLimits {
         Self {
             max_tasks: u32::MAX,
             heap: HeapLimits::default(),
-            slots: FrameSlotsLimits {
-                initial_capacity: 16384,
-                max_capacity: u32::MAX,
-                max_window_len: 8192,
-            },
+            max_stack_values: u32::MAX,
             max_frames: 128,
             max_unwinds: 256,
             max_arguments: 256,
@@ -382,7 +373,8 @@ pub struct VmStats {
     pub compact_derived_outputs: u64,
     pub usage: SliceUsage,
     pub heap: HeapStats,
-    pub slots: FrameSlotsStats,
+    /// Total live stack slots across all tasks, including suspended calls.
+    pub stack_values: usize,
     pub program_bytes: u64,
     pub control_bytes: u64,
 }

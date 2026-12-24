@@ -156,7 +156,7 @@ impl Vm {
         let native = self.select_ticket(ticket)?;
         match ticket.input {
             NativeInput::Entry => {
-                let closure = native.bound_arguments(&self.slots)?[0];
+                let closure = native.bound_arguments(&self.active.stack)?[0];
                 let _function = self.closure_function(closure)?;
                 if self.limits.max_continuation_values < 2 {
                     return Err(VmError::Limit);
@@ -178,7 +178,7 @@ impl Vm {
                 }
             }
             NativeInput::CallbackReturned => {
-                let continuation = native.continuation_values(&self.slots)?;
+                let continuation = native.continuation_values(&self.active.stack)?;
                 let output = continuation[0];
                 let value = self.value(native.roots, 0)?;
                 if let Err(error) = self.heap.commit_derived(output, value) {
@@ -200,7 +200,7 @@ impl Vm {
                 }
             }
             NativeInput::CallbackFault => {
-                let output = native.continuation_values(&self.slots)?[0];
+                let output = native.continuation_values(&self.active.stack)?[0];
                 self.heap.end_derived(output)?;
                 self.respond(
                     ticket,
@@ -277,7 +277,7 @@ impl Vm {
             .same_bits(Value::NULL)
         {
             let arguments = self.heap.alloc_array(&[])?;
-            for &value in native.bound_arguments(&self.slots)? {
+            for &value in native.bound_arguments(&self.active.stack)? {
                 self.heap.array_push(arguments, value)?;
             }
             self.heap
@@ -333,6 +333,7 @@ impl Vm {
         }
         let function = observer_function(observer)?;
         let location = self.observer_location(observer)?;
+        self.heap.root_insertion_barrier(output)?;
         self.start_task(function, None, &args.data, owner, Context::Ordinary, |vm| {
             let mut frame = vm.retain_observer_output(output)?;
             frame.location = location;

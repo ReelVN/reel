@@ -142,7 +142,7 @@ fn fixed_binding_preserves_named_order_defaults_null_and_snapshot_at_each_copy()
                 panic!("native")
             };
             let n = vm.ticket(ticket).unwrap();
-            assert_eq!(vm.slots.len(n.args).unwrap(), 0);
+            assert_eq!(n.args.len, 0);
             assert_eq!(
                 vm.host_arguments(ticket)
                     .unwrap()

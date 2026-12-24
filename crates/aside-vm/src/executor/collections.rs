@@ -375,10 +375,7 @@ impl DictWork {
 
 impl Vm {
     fn key_stack_push(&mut self, key: Value) -> Result<(), VmError> {
-        let depth = self.active.equality_cursors.data.len() as u32;
-        self.put(self.active.equality_roots, depth * 2, key)?;
-        self.put(self.active.equality_roots, depth * 2 + 1, key)?;
-        self.active.equality_cursors.data.push(0);
+        self.active.push_comparison(key, key);
         Ok(())
     }
     pub(super) fn start_dict(
@@ -755,9 +752,7 @@ impl Vm {
             if self.compare_dict_text_key(s, key, candidate, meter)? {
                 return Ok(true);
             }
-            self.put(self.active.equality_roots, 0, key)?;
-            self.put(self.active.equality_roots, 1, candidate)?;
-            self.active.equality_cursors.data.push(0);
+            self.active.push_comparison(key, candidate);
             s.phase = ScriptPhase::Equality {
                 dest: Reg(0),
                 negated: false,
@@ -767,8 +762,7 @@ impl Vm {
     }
     fn validate_key_step(&mut self, s: &mut ScriptFrame) -> Result<(), VmError> {
         let depth = self.active.equality_cursors.data.len() as u32 - 1;
-        let root = self.active.equality_roots;
-        let key = self.value(root, depth * 2)?;
+        let key = self.active.equality_roots[depth as usize][0];
         let mut done = true;
         let mut valid = true;
         match key.tag() {
@@ -816,9 +810,7 @@ impl Vm {
                 }
             }
         } else if done {
-            self.clear(root, depth * 2)?;
-            self.clear(root, depth * 2 + 1)?;
-            self.active.equality_cursors.data.pop();
+            self.active.pop_comparison();
             if self.active.equality_cursors.data.is_empty() {
                 s.phase = ScriptPhase::DictScan;
             }

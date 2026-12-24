@@ -1166,10 +1166,9 @@ mod tests {
 
     #[test]
     fn dependency_snapshot_rebuilds_remapped_indexes_and_nested_captures() {
-        use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+        use crate::heap::snapshot::test_support::roundtrip_heap;
         use crate::snapshot::SnapshotRegistry;
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let slots = frame_slots(&mut heap);
         let source = model_fields(&mut heap, 97);
         let idle = heap.alloc_derived(Value::NULL).unwrap();
         heap.add_root(RootOwner(1), RootKind::Host, idle).unwrap();
@@ -1188,7 +1187,7 @@ mod tests {
         heap.observe_read(source, Some(1)).unwrap();
         let (active, evaluation) = heap.snapshot_reactive_state();
         let registry = SnapshotRegistry::default();
-        let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
+        let (mut restored, map) = roundtrip_heap(&heap, &registry);
         let source2 = map.value(source).unwrap();
         let idle = map.value(idle).unwrap();
         let scratch = restored

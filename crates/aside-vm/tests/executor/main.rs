@@ -91,12 +91,17 @@ fn module_roots_and_lazy_literals_do_not_consume_the_execution_window_allowance(
     let last = p.constants.len() as u32 - 1;
     p.functions[0].code[0] = Instruction::new(Opcode::LoadConst, 0, last, 0);
     p.functions[0].code[1] = Instruction::new(Opcode::Move, 1, 0, 0);
-    let static_roots = p.symbols.len();
-    let mut v = vm(p);
-    assert_eq!(
-        v.stats().slots.capacity as usize,
-        VmLimits::default().slots.initial_capacity as usize + static_roots
-    );
+    let limits = VmLimits {
+        max_stack_values: 16,
+        ..Default::default()
+    };
+    let mut v = Vm::load(
+        verify(p.clone(), Limits::default()).unwrap(),
+        support(&p),
+        limits,
+        SessionEpoch(4),
+    )
+    .unwrap();
     v.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
     let result = finish(&mut v);
@@ -160,7 +165,6 @@ fn same_shared_helper_fixture_ready_pending_with_budget_one_and_gc() {
         assert_eq!(entries, 1);
         assert_eq!(v.stats().native_entries, 1);
         assert_eq!(v.stats().frames, 0);
-        assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
         v.discard_delivery(result).unwrap();
         assert!(matches!(
             v.delivery_value(result),
@@ -697,7 +701,6 @@ fn text_bytes_and_nested_tuple_equality_use_rooted_resumable_stages() {
             }
         }
         assert!(small_steps > 10);
-        assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     }
     let mut v = vm(binary_program(Opcode::Add));
     let a = v.heap_mut().alloc_string("中文").unwrap();

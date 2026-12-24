@@ -185,7 +185,7 @@ fn finish(vm: &mut Vm, task: TaskId) -> (DeliveryId, bool) {
 fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_allocation_retries() {
     let mut vm = load(false, 64, None);
     let (task, old) = begin(&mut vm);
-    let roots = vm.slots.stats().active_ranges;
+    let roots = vm.active.stack.len();
     let unwind = *vm.active.unwinds.data.last().unwrap();
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
@@ -254,12 +254,12 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
             RunOutcome::BudgetYield(_)
         ));
         assert_eq!(selected(&vm).1, fault);
-        assert_eq!(vm.slots.stats().active_ranges, roots);
+        assert_eq!(vm.active.stack.len(), roots);
         assert_eq!(
             vm.active.unwinds.data.last().unwrap().replacement_event,
             None
         );
-        assert!(vm.value(unwind.value, 0).unwrap().same_bits(old));
+        assert!(unwind.value[0].same_bits(old));
         assert!(
             vm.heap
                 .fault_causes(fault)
@@ -284,7 +284,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
         RunOutcome::BudgetYield(_)
     ));
     assert_eq!(vm.active.unwinds.data.len(), 0);
-    assert!(vm.value(unwind.value, 0).is_err());
     let (d, failed) = finish(&mut vm, task);
     assert!(failed);
     assert_eq!(vm.delivery_fault(d).unwrap().unwrap().id, fault);
@@ -295,7 +294,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
     assert!(cause.value.same_bits(old));
     assert!(causes.next(&vm.heap).unwrap().is_none());
     assert_eq!(vm.heap.cell_read(old).unwrap().as_int(), Some(41));
-    assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
     vm.discard_delivery(d).unwrap();
     collect(&mut vm);
     assert!(vm.heap.cell_info(old).is_err());
@@ -421,7 +419,7 @@ fn finally_inner_catch_needs_no_replacement_allocation_and_preserves_pending_ret
         vm.active.unwinds.data.last().unwrap().replacement_event,
         None
     );
-    assert!(vm.value(unwind.value, 0).unwrap().same_bits(old));
+    assert!(unwind.value[0].same_bits(old));
     assert!(
         vm.heap
             .fault_causes(fault)
@@ -497,7 +495,7 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
     };
     assert_eq!(u.required_work, 12); // bounded exit bookkeeping; no free-list release or open
     assert_eq!(u.required_allocation, 0);
-    let roots = vm.slots.stats().active_ranges;
+    let roots = vm.active.stack.len();
     assert!(matches!(
         vm.run_slice(
             task,
@@ -513,7 +511,7 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
     assert!(
         matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Release { .. }))
     );
-    assert_eq!(vm.slots.stats().active_ranges, roots); // actual frame teardown is a separate admitted stage
+    assert_eq!(vm.active.stack.len(), roots); // actual frame teardown is a separate admitted stage
     let (d, failed) = finish(&mut vm, task);
     assert!(!failed);
     assert!(vm.delivery_value(d).unwrap().same_bits(old));
@@ -523,7 +521,7 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
 }
 
 #[test]
-fn fast_script_return_handles_normal_budget_clock_type_fault_and_regions() {
+fn script_return_handles_normal_budget_clock_type_fault_and_regions() {
     let build = |with_region: bool, bad_return: bool| {
         let mut p = fixtures::helper_native();
         p.natives.clear();
@@ -630,7 +628,7 @@ fn fast_script_return_handles_normal_budget_clock_type_fault_and_regions() {
 
     // Normal fast return completes in a single slice and delivers the value.
     let mut vm = build(false, false);
-    let baseline_ranges = vm.slots.stats().active_ranges;
+    let baseline_ranges = vm.active.stack.len();
     let task = vm
         .start(FunctionId(0), &[], OWNER, Context::Ordinary)
         .unwrap();
@@ -639,7 +637,7 @@ fn fast_script_return_handles_normal_budget_clock_type_fault_and_regions() {
         panic!("expected fast return to complete");
     };
     assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(77));
-    assert_eq!(vm.slots.stats().active_ranges, baseline_ranges);
+    assert_eq!(vm.active.stack.len(), baseline_ranges);
 
     // Tight budget falls back cleanly to single-step Return with required_work = 1.
     let mut vm = build(false, false);

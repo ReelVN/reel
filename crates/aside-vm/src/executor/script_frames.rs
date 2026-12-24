@@ -131,6 +131,9 @@ impl Vm {
                 .transpose()?
                 .flatten()
         };
+        if receiver.is_some() && layout.parameters == 0 {
+            return Err(HeapError::OutOfBounds.into());
+        }
         let context = inherit(context, f.context);
         let signature = f.signature;
         let effects = Effects(
@@ -177,7 +180,7 @@ impl Vm {
         let needed = u64::from(layout.registers) + u64::from(layout.environment) + scratch
             - if overlap { u64::from(count) } else { 0 };
         let end = u64::from(stack_base) + needed;
-        if end > u64::from(self.limits.slots.max_capacity) {
+        if end > u64::from(self.limits.max_stack_values) {
             return Err(HeapError::WindowCapacity.into());
         }
         if !shared_parameters
@@ -263,7 +266,6 @@ impl Vm {
                 if !overlap {
                     scalars::write_val(
                         &mut self.active.stack,
-                        &mut self.heap,
                         regs.base as usize,
                         index as u32,
                         value,

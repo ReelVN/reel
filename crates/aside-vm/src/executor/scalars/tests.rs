@@ -775,7 +775,7 @@ fn synchronous_object_eq_global_read_and_sequence_indexing_preserve_semantics_an
         .heap
         .alloc_array(&[Value::int(10), Value::int(20)])
         .unwrap();
-    let global_cell = vm.slots.read(at(vm.globals, 0)).unwrap();
+    let global_cell = vm.globals[0];
     vm.heap.cell_initialize(global_cell, array).unwrap();
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)

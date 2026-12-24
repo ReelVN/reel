@@ -5,7 +5,6 @@ struct Host {
     method: bc::FunctionId,
     calls: Vec<Vec<(u32, Option<i64>)>>,
 }
-
 #[native(symbol = "sample::record")]
 fn record(
     receiver: i64,
@@ -173,98 +172,4 @@ fn provided_arguments_preserve_presence_order_spreads_and_bound_receivers() {
             ]
         );
     }
-}
-
-#[test]
-fn default_slots_remain_measured_separately_from_borrowed_provided_arguments() {
-    let mut costs = Vec::new();
-    for parameters in [3, 64] {
-        let contract = NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            symbol: "sample::record".into(),
-            abi_version: 1,
-            parameters: (0..parameters)
-                .map(|index| aside_host::NativeParameter {
-                    name: format!("p{index}"),
-                    ty: bc::BuiltinType::Any,
-                    default: Some(bc::Const::Null),
-                })
-                .collect(),
-            rest: None,
-            result: bc::BuiltinType::Any,
-            effects: bc::Effects(bc::Effects::HOST),
-            required_capabilities: vec![],
-        };
-        let source = "fn main(){record(p1:7)}";
-        let module = aside_compiler::analyze_module(
-            source,
-            &aside_compiler::AnalysisOptions {
-                hosts: [contract.external()].into(),
-                ..Default::default()
-            },
-            &mut aside_compiler::semantic::NoModules,
-        )
-        .unwrap()
-        .into_module()
-        .unwrap();
-        let compiled = aside_host::lower(
-            &module,
-            std::slice::from_ref(&contract),
-            &[],
-            &[],
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let program = compiled.program;
-        let main = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|function| program.package().symbols[function.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let support = aside_host::runtime_support(&program, &[contract], &[], &[]).unwrap();
-        let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
-        for entry in [compiled.entry, main] {
-            let task = vm
-                .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            let before = vm.heap().stats();
-            let mut work = 0;
-            loop {
-                let outcome = vm.run_slice(task, SliceBudget::default(), || 0).unwrap();
-                work += vm.stats().usage.work;
-                match outcome {
-                    RunOutcome::BudgetYield(_) => {}
-                    RunOutcome::HostCall(ticket) => {
-                        let provided = vm.host_provided_arguments(ticket).unwrap();
-                        assert_eq!(provided.iter().collect::<Vec<_>>().len(), 1);
-                        assert_eq!(provided.get(0).unwrap().0, 1);
-                        assert_eq!(provided.get(0).unwrap().1.as_int(), Some(7));
-                        let after = vm.heap().stats();
-                        costs.push(work);
-                        eprintln!(
-                            "native binder: parameters={parameters} provided=1 work={work} charged_growth={} chunks_growth={}",
-                            after.charged_bytes - before.charged_bytes,
-                            after.chunk_allocations - before.chunk_allocations
-                        );
-                        vm.respond(ticket, HostResponse::Ready(Value::NULL))
-                            .unwrap();
-                    }
-                    RunOutcome::Returned(id) => {
-                        vm.discard_delivery(id).unwrap();
-                        break;
-                    }
-                    other => panic!("unexpected binder outcome {other:?}"),
-                }
-            }
-        }
-    }
-    assert!(
-        costs[1] < costs[0] * 8,
-        "constant default work must grow with slots, not with every earlier prefix: {costs:?}"
-    );
 }

@@ -2,7 +2,7 @@
 use crate::{HeapBudgetUsage, HeapError};
 use slotmap::{Key, KeyData, SlotMap, new_key_type};
 
-new_key_type! { pub(crate) struct HeapKey; pub(crate) struct RootKey; pub(crate) struct RangeKey; }
+new_key_type! { pub(crate) struct HeapKey; pub(crate) struct RootKey; }
 
 #[inline]
 pub(crate) fn heap_key(raw: u64) -> Option<HeapKey> {
@@ -58,11 +58,6 @@ impl<K: Key, T> Slots<K, T> {
         let map = self.map.as_ref().unwrap();
         let required = map.len() + additional;
         (required > map.capacity()).then(|| ((map.capacity() + 1) * 2).max(4).max(required + 1) - 1)
-    }
-
-    #[inline]
-    pub fn admits(&self, additional: usize) -> bool {
-        self.map.as_ref().unwrap().len() + additional <= self.limit
     }
 
     #[inline]

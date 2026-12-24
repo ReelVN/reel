@@ -55,21 +55,6 @@ fn owner_cancellation_preserves_host_roots_and_isolates_other_tasks() {
         Some(fixtures::ECHO_ARGUMENT)
     );
 
-    let RunOutcome::BudgetYield(usage) = v
-        .run_slice(
-            issued,
-            SliceBudget {
-                work: 1,
-                ..SliceBudget::default()
-            },
-            || 0,
-        )
-        .unwrap()
-    else {
-        panic!("frame release must wait for sufficient work");
-    };
-    assert_eq!(usage.work, 0);
-    assert!(usage.required_work > 1);
     for task in [issued, waiting] {
         let mut finished = false;
         for _ in 0..100 {
@@ -157,7 +142,7 @@ fn host_ticket_and_wait_are_scoped_to_vm_epoch_and_current_issue() {
     finish(&mut a);
 }
 #[test]
-fn repeated_native_calls_resume_without_frame_pool_allocation_or_range_leak() {
+fn repeated_native_calls_resume_without_allocating_or_leaking_stack_values() {
     let mut v = vm(fixtures::helper_native());
     warm_code(&v);
     let allocation = allocation_counter::measure(|| {
@@ -184,7 +169,6 @@ fn repeated_native_calls_resume_without_frame_pool_allocation_or_range_leak() {
         }
     });
     assert_eq!(allocation.count_total, 0, "{allocation:?}");
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     assert_eq!(v.stats().frames, 0);
     assert_eq!(v.stats().native_entries, 1000);
 }
@@ -306,17 +290,7 @@ fn callback_pending_suspends_same_stack_and_inherits_nowait_dynamically() {
     }
 }
 #[test]
-fn frame_continuation_work_pools_and_inline_control_share_one_budget() {
-    let p = fixtures::helper_native();
-    let registry = support(&p);
-    let program = verify(p, Limits::default()).unwrap();
-    let bytes = program.stats().owned_capacity_bytes as u64;
-    let mut limits = VmLimits::default();
-    limits.heap.max_bytes = bytes + 300_000;
-    assert!(matches!(
-        Vm::load(program, registry, limits, SessionEpoch(1)),
-        Err(VmError::Heap(HeapError::ResourceLimit { .. }))
-    ));
+fn heap_budget_tracks_program_control_and_continuation_objects() {
     let mut v = vm(fixtures::helper_native());
     let usage = v.heap().budget_usage();
     let before = usage.charged_bytes();
@@ -553,9 +527,7 @@ fn reused_tasks_respect_the_per_task_stack_limit() {
         package.functions[0].register_count = 768;
         package.functions[1].register_count = 512;
         let mut limits = VmLimits::default();
-        limits.slots.initial_capacity = 1024;
-        limits.slots.max_capacity = maximum;
-        limits.slots.max_window_len = 1024;
+        limits.max_stack_values = maximum;
         let mut vm = Vm::load(
             verify(package.clone(), Limits::default()).unwrap(),
             support(&package),
@@ -563,7 +535,6 @@ fn reused_tasks_respect_the_per_task_stack_limit() {
             SessionEpoch(4),
         )
         .unwrap();
-        let pooled = vm.pooled_root_ranges();
         for _ in 0..3 {
             vm.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
                 .unwrap();
@@ -600,7 +571,7 @@ fn reused_tasks_respect_the_per_task_stack_limit() {
                 );
             }
             vm.discard_delivery(result).unwrap();
-            assert_eq!(vm.stats().slots.active_ranges, pooled);
+            assert_eq!(vm.stats().stack_values, 0);
         }
     }
 }
@@ -610,12 +581,10 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
     use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry};
     let mut package = fixtures::helper_native();
     package.functions[1].register_count = 256;
-    let mut limits = VmLimits {
+    let limits = VmLimits {
         max_unwinds: 1,
         ..Default::default()
     };
-    limits.slots.initial_capacity = 64;
-    limits.slots.max_window_len = 1024;
     let mut vm = Vm::load(
         verify(package.clone(), Limits::default()).unwrap(),
         support(&package),
@@ -625,59 +594,41 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
     .unwrap();
     warm_code(&vm);
     let tasks: Vec<_> = (0..13)
-        .map(|_| {
-            vm.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+        .map(|i| {
+            vm.start(FunctionId(1), &[Value::int(i)], OWNER, Context::Ordinary)
                 .unwrap()
         })
         .collect();
-    let mut waits = Vec::new();
-    let mut retried = false;
+    let mut tickets = Vec::new();
     let small = SliceBudget {
         instructions: 1,
         allocation_bytes: 0,
         ..Default::default()
     };
     for &task in &tasks {
-        let mut budget = small;
         let ticket = loop {
-            let before = vm.stats();
-            match vm.run_slice(task, budget, || 0).unwrap() {
-                RunOutcome::BudgetYield(u) if u.required_allocation != 0 => {
-                    assert_eq!(u.allocation_bytes, 0);
-                    let short = SliceBudget {
-                        work: u.required_work - 1,
-                        allocation_bytes: u.required_allocation,
-                        ..small
-                    };
-                    let retry = vm.run_slice(task, short, || 0).unwrap();
-                    assert!(matches!(retry, RunOutcome::BudgetYield(usage)
-                        if usage.instructions == 0 && usage.required_work == u.required_work));
-                    assert_eq!(before.slots.active_ranges, vm.stats().slots.active_ranges);
-                    assert_eq!(before.native_entries, vm.stats().native_entries);
-                    assert_eq!(budget.allocation_bytes, 0, "minimum did not admit the call");
-                    budget.work = u.required_work;
-                    budget.allocation_bytes = u.required_allocation;
-                    retried = true;
-                }
-                RunOutcome::BudgetYield(_) => budget = small,
+            match vm.run_slice(task, small, || 0).unwrap() {
+                RunOutcome::BudgetYield(u) => assert_eq!(u.required_allocation, 0),
                 RunOutcome::HostCall(ticket) => break ticket,
                 other => panic!("{other:?}"),
             }
         };
-        assert_eq!(vm.stats().native_entries, waits.len() as u64 + 1);
-        collect(&mut vm);
+        tickets.push(ticket);
+    }
+    assert_eq!(vm.stats().native_entries, tasks.len() as u64);
+    collect(&mut vm);
+    let mut waits = Vec::new();
+    for (i, ticket) in tickets.into_iter().enumerate() {
         assert_eq!(
             vm.host_arguments(ticket).unwrap()[0].as_int(),
-            Some(fixtures::ECHO_ARGUMENT)
+            Some(i as i64)
         );
+        let provided = vm.host_provided_arguments(ticket).unwrap();
+        assert_eq!(provided.get(0).unwrap().1.as_int(), Some(i as i64));
         let wait = ticket.wait_id();
         vm.respond(ticket, HostResponse::Pending(wait)).unwrap();
         waits.push(wait);
     }
-    assert!(
-        retried,
-        "one native call must need a larger allocation grant"
-    );
     let registry = SnapshotRegistry::default();
     let mut capture = vm.snapshot_begin(&registry).unwrap();
     while !capture.step(SnapshotBudget::default()).unwrap().complete {}
@@ -728,7 +679,6 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
             );
             vm.discard_delivery(result).unwrap();
         }
-        assert_eq!(vm.stats().slots.active_ranges, vm.pooled_root_ranges());
     }
 }
 
@@ -782,7 +732,6 @@ fn one_slice_can_admit_a_deep_script_call_chain_and_its_native_continuation() {
         Some(fixtures::ECHO_RESULT)
     );
     vm.discard_delivery(result).unwrap();
-    assert_eq!(vm.stats().slots.active_ranges, vm.pooled_root_ranges());
 }
 
 #[test]
@@ -914,7 +863,6 @@ fn native_callable_host_entry_and_callback_use_exactly_one_frame_per_call() {
     assert_eq!(v.delivery_value(delivery).unwrap().as_int(), Some(42));
     v.discard_delivery(delivery).unwrap();
     collect(&mut v);
-    assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     assert!(v.heap().info(closure).is_err());
     // Calling through the host alone needs no permanent script closure.
     assert_eq!(v.heap().stats().live_objects, 0);

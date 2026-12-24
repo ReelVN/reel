@@ -29,10 +29,7 @@ impl Vm {
             .program
             .global_binding(state.class.module, state.class.global)
             .map_err(|_| fail("current class module binding is missing"))?;
-        let cell = self
-            .slots
-            .read_vm(at(self.globals, binding.offset))
-            .map_err(|_| fail("current class module has not been initialized"))?;
+        let cell = self.globals[binding.offset as usize];
         let class = self
             .heap
             .cell_read(cell)

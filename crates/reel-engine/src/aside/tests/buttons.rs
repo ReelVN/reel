@@ -543,18 +543,8 @@ fn callbacks_share_captures_reuse_retired_storage_and_outlive_main() {
     assert!(!vm.has_runnable_tasks());
     let after = vm.vm.heap().stats();
     assert_eq!(
-        (
-            after.live_objects,
-            after.roots,
-            after.root_ranges,
-            after.payload_bytes
-        ),
-        (
-            before.live_objects,
-            before.roots,
-            before.root_ranges,
-            before.payload_bytes
-        )
+        (after.live_objects, after.roots, after.payload_bytes),
+        (before.live_objects, before.roots, before.payload_bytes)
     );
     eprintln!(
         "511 callbacks after one warmup, including GC: {:?}, owner slots {owners}, heap before={before:?}, after={:?}",

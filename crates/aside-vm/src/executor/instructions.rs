@@ -47,10 +47,7 @@ impl Vm {
                     .data
                     .binary_search_by_key(function, |(id, _)| *id)
                     .unwrap();
-                let value = self
-                    .slots
-                    .read_vm(at(self.constants, self.native_values.data[index].1))
-                    .map_err(heap_fault)?;
+                let value = self.constants[self.native_values.data[index].1 as usize];
                 self.write(s.regs, r(a), value)?;
                 s.pc = next_pc;
                 return Ok(true);
@@ -336,10 +333,7 @@ impl Vm {
                     .program
                     .global_binding(module, global)
                     .expect("verified module binding");
-                let cell = self
-                    .slots
-                    .read_vm(at(self.globals, binding.offset))
-                    .map_err(heap_fault)?;
+                let cell = self.globals[binding.offset as usize];
                 let v = self.read(s.regs, r(a))?;
                 if binding.imported {
                     return Err(FaultKind::ReadOnly);
@@ -398,12 +392,8 @@ impl Vm {
                         ObjectKind::Tuple | ObjectKind::String | ObjectKind::Bytes
                     )
                 {
-                    self.active.equality_cursors.data.clear();
-                    self.put(self.active.equality_roots, 0, left)
-                        .map_err(vm_fault)?;
-                    self.put(self.active.equality_roots, 1, right)
-                        .map_err(vm_fault)?;
-                    self.active.equality_cursors.data.push(0);
+                    debug_assert!(self.active.equality_roots.is_empty());
+                    self.active.push_comparison(left, right);
                     s.phase = ScriptPhase::Equality {
                         dest: r(a),
                         negated: op == Opcode::Ne,
@@ -633,17 +623,12 @@ impl Vm {
                 else {
                     return Err(FaultKind::InvalidState);
                 };
-                let value = self.slots.read_vm(at(u.value, 0)).map_err(heap_fault)?;
-                self.put(s.env, 1, value).map_err(vm_fault)?;
+                self.put(s.env, 1, u.value[0]).map_err(vm_fault)?;
                 if matches!(u.reason,ExitReason::Throw(info) if info.fault.is_some()) {
-                    let cause = self.value(u.value, 1).map_err(vm_fault)?;
-                    self.put(s.env, 2, cause).map_err(vm_fault)?;
+                    self.put(s.env, 2, u.value[1]).map_err(vm_fault)?;
                 } else {
                     self.clear(s.env, 2).map_err(vm_fault)?;
                 }
-                self.slots
-                    .release(&mut self.heap, u.value)
-                    .map_err(heap_fault)?;
                 self.active.unwinds.data.pop();
                 s.phase = ScriptPhase::Exit {
                     origin: u.origin,

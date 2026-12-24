@@ -1,98 +1,16 @@
-//! Generational descriptors and the shared byte book. Never stores Value addresses.
-use crate::slots::{RangeKey, index};
-use crate::{Heap, HeapError, HeapId, RootKind, RootOwner, SessionEpoch};
+//! Heap accounting shared with long-lived external owners.
+use crate::{Heap, HeapError};
 use std::cell::{Cell, OnceCell};
-use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RootRangeToken {
-    pub(crate) heap: HeapId,
-    pub(crate) epoch: SessionEpoch,
-    pub(crate) key: RangeKey,
-    _thread: PhantomData<Rc<()>>,
-}
-impl RootRangeToken {
-    pub fn heap_id(self) -> HeapId {
-        self.heap
-    }
-    pub fn epoch(self) -> SessionEpoch {
-        self.epoch
-    }
-    pub(crate) fn new(heap: &Heap, key: RangeKey) -> Self {
-        Self {
-            heap: heap.id,
-            epoch: heap.epoch,
-            key,
-            _thread: PhantomData,
-        }
-    }
-}
-impl serde::Serialize for RootRangeToken {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use slotmap::Key;
-        serde::Serialize::serialize(&self.key.data().as_ffi(), s)
-    }
-}
-impl<'de> serde::Deserialize<'de> for RootRangeToken {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let key = <u64 as serde::Deserialize>::deserialize(d)?;
-        if crate::slots::heap_key(key).is_none() {
-            return Err(serde::de::Error::custom("invalid snapshot range"));
-        }
-        Ok(Self {
-            heap: HeapId(0),
-            epoch: SessionEpoch(0),
-            key: slotmap::KeyData::from_ffi(key).into(),
-            _thread: PhantomData,
-        })
-    }
-}
-impl crate::snapshot::SnapshotMap {
-    pub(crate) fn rebase_range(
-        &self,
-        range: RootRangeToken,
-    ) -> Result<RootRangeToken, crate::snapshot::SnapshotError> {
-        use slotmap::Key;
-        self.check(range.heap, Some(range.epoch))?;
-        self.ranges
-            .get(&range.key.data().as_ffi())
-            .copied()
-            .ok_or_else(|| crate::snapshot::SnapshotError::Invalid("missing root range".into()))
-    }
-}
-
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RangeDescriptor {
-    pub owner: RootOwner,
-    pub kind: RootKind,
-    pub len: u32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum RootProviderState {
-    Detached,
-    Attached,
-    Executing,
-}
-impl RootProviderState {
-    pub(crate) fn is_alive(self) -> bool {
-        self != Self::Detached
-    }
-}
-
 pub(crate) struct ByteBook {
     limit: u64,
     used: Cell<u64>,
     peak: Cell<u64>,
-    pub heap_alive: Cell<bool>,
-    pub attachment: Cell<Option<u64>>,
-    pub(crate) provider_state: Cell<RootProviderState>,
     shared_refunds: OnceCell<Arc<AtomicUsize>>,
     shared_bytes: Cell<usize>,
 }
@@ -109,9 +27,6 @@ impl HeapBudgetUsage {
             limit,
             used: Cell::new(BOOK_BYTES),
             peak: Cell::new(BOOK_BYTES),
-            heap_alive: Cell::new(true),
-            attachment: Cell::new(None),
-            provider_state: Cell::new(RootProviderState::Detached),
             shared_refunds: OnceCell::new(),
             shared_bytes: Cell::new(0),
         }))
@@ -182,33 +97,6 @@ impl HeapBudgetUsage {
                 .checked_sub(bytes)
                 .expect("owned byte reservation"),
         );
-    }
-}
-
-// A VM exclusively owns Heap/FrameSlots during run. The guard owns an existing
-// accounting Rc; Drop ends the proof on every return and unwind. Public
-// FrameSlots operations retain their complete validation.
-pub(crate) struct VmAccessGuard {
-    usage: HeapBudgetUsage,
-    attachment: u64,
-}
-impl VmAccessGuard {
-    pub(crate) fn enter(usage: &HeapBudgetUsage, attachment: u64) -> Self {
-        debug_assert!(usage.0.provider_state.get() == RootProviderState::Attached);
-        usage.0.provider_state.set(RootProviderState::Executing);
-        Self {
-            usage: usage.clone(),
-            attachment,
-        }
-    }
-}
-impl Drop for VmAccessGuard {
-    fn drop(&mut self) {
-        if self.usage.0.attachment.get() == Some(self.attachment)
-            && self.usage.0.provider_state.get() == RootProviderState::Executing
-        {
-            self.usage.0.provider_state.set(RootProviderState::Attached);
-        }
     }
 }
 
@@ -293,7 +181,7 @@ impl Drop for SharedHeapReservation {
 // Field order is intentional: data deallocates before its reservation is refunded.
 pub(crate) struct ChargedVec<T> {
     pub data: Vec<T>,
-    charge: Reservation,
+    _charge: Reservation,
 }
 impl<T> ChargedVec<T> {
     pub fn new(usage: &HeapBudgetUsage, capacity: usize) -> Result<Self, HeapError> {
@@ -310,55 +198,16 @@ impl<T> ChargedVec<T> {
         if data.capacity() != capacity {
             return Err(HeapError::AllocationFailure);
         }
-        Ok(Self { data, charge })
-    }
-    pub fn bytes(&self) -> u64 {
-        self.charge.bytes()
+        Ok(Self {
+            data,
+            _charge: charge,
+        })
     }
 }
 
 impl Heap {
     pub fn budget_usage(&self) -> HeapBudgetUsage {
         self.usage.clone()
-    }
-    pub(crate) fn range_descriptor(
-        &self,
-        token: RootRangeToken,
-    ) -> Result<RangeDescriptor, HeapError> {
-        if token.heap != self.id {
-            return Err(HeapError::WrongHeap);
-        }
-        if token.epoch != self.epoch {
-            return Err(HeapError::WrongEpoch);
-        }
-        self.ranges
-            .get(token.key)
-            .copied()
-            .ok_or(HeapError::InvalidRootRange)
-    }
-    pub(crate) fn register_null_range(
-        &mut self,
-        owner: RootOwner,
-        kind: RootKind,
-        len: u32,
-    ) -> Result<RootRangeToken, HeapError> {
-        if self.ranges.full() {
-            return Err(HeapError::RootRangeCapacity);
-        }
-        let key = self.ranges.insert(RangeDescriptor { owner, kind, len });
-        self.range_index[index(key)] = Some(key);
-        self.range_occupied[index(key) / 64] |= 1 << (index(key) % 64);
-        self.range_scan_len = self.range_scan_len.max(index(key) + 1);
-        Ok(RootRangeToken::new(self, key))
-    }
-    pub(crate) fn unregister_range(&mut self, token: RootRangeToken) -> Result<(), HeapError> {
-        self.range_descriptor(token)?;
-        self.range_index[index(token.key)] = None;
-        self.range_occupied[index(token.key) / 64] &= !(1 << (index(token.key) % 64));
-        self.ranges
-            .remove(token.key)
-            .expect("checked range descriptor");
-        Ok(())
     }
 }
 

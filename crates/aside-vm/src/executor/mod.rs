@@ -1,11 +1,11 @@
 //! Budgeted execution of the single shared verified-bytecode format.
 //!
-//! Values in frames, continuations and terminal deliveries are held in FrameSlots.
+//! Each task owns a single value stack, plus its open captures and pending results.
 //! Host entry and continuation-resume tickets are distinct, single-use identities.
 use crate::bytecode::*;
 use crate::fault::{CodeLease, FaultData};
 use crate::payload::{Bytes, Values};
-use crate::root_ranges::{ChargedVec, Reservation};
+use crate::budget::{ChargedVec, Reservation};
 use crate::*;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -24,7 +24,6 @@ use calls::NativeSite;
 mod collection_tests;
 mod collections;
 mod constants;
-mod frame_windows;
 mod generators;
 use generators::GeneratorAction;
 #[cfg(test)]
@@ -33,11 +32,15 @@ mod iterators;
 mod member_hints;
 mod method_bindings;
 mod models;
-mod native_leaf;
 #[cfg(test)]
 mod native_leaf_tests;
 mod native_roots;
-use native_leaf::NativeParameters;
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NativeParameters {
+    pub(super) needs_cells: bool,
+    pub(super) has_defaults: bool,
+    pub(super) read_only_leaf: Option<ReadOnlyLeaf>,
+}
 mod reactive;
 pub(crate) mod resume;
 pub(crate) mod snapshot;
@@ -306,15 +309,19 @@ impl StackSlice {
             Ok(value)
         }
     }
-}
 
-pub(super) trait SlotTarget: Copy {
-    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError>;
-    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError>;
-    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError>;
-}
+    fn window(self, stack: &[Value], start: u32, len: u32) -> Result<&[Value], HeapError> {
+        let end = start
+            .checked_add(len)
+            .filter(|&n| n <= self.len)
+            .ok_or(HeapError::OutOfBounds)?;
+        let values = &stack[(self.base + start) as usize..(self.base + end) as usize];
+        if values.iter().any(|v| v.is_uninit()) {
+            return Err(HeapError::UninitializedSlot);
+        }
+        Ok(values)
+    }
 
-impl SlotTarget for StackSlice {
     #[inline(always)]
     fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
         self.read_from(&vm.active.stack, index)
@@ -324,9 +331,6 @@ impl SlotTarget for StackSlice {
     fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError> {
         if index >= self.len {
             return Err(HeapError::OutOfBounds);
-        }
-        if vm.heap.gc_marking() {
-            vm.heap.shade_value(value);
         }
         vm.active.stack[(self.base + index) as usize] = value;
         Ok(())
@@ -342,52 +346,6 @@ impl SlotTarget for StackSlice {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum AnySlot {
-    Stack(StackSlice),
-    Range(RootRangeToken),
-}
-
-impl SlotTarget for AnySlot {
-    #[inline(always)]
-    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
-        match self {
-            Self::Stack(s) => s.slot_read(vm, index),
-            Self::Range(r) => r.slot_read(vm, index),
-        }
-    }
-    #[inline(always)]
-    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError> {
-        match self {
-            Self::Stack(s) => s.slot_write(vm, index, value),
-            Self::Range(r) => r.slot_write(vm, index, value),
-        }
-    }
-    #[inline(always)]
-    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError> {
-        match self {
-            Self::Stack(s) => s.slot_clear(vm, index),
-            Self::Range(r) => r.slot_clear(vm, index),
-        }
-    }
-}
-
-impl SlotTarget for RootRangeToken {
-    #[inline(always)]
-    fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
-        vm.slots.read_vm(at(self, index))
-    }
-
-    #[inline(always)]
-    fn slot_write(self, vm: &mut Vm, index: u32, value: Value) -> Result<(), HeapError> {
-        vm.slots.write_vm(&mut vm.heap, at(self, index), value)
-    }
-
-    #[inline(always)]
-    fn slot_clear(self, vm: &mut Vm, index: u32) -> Result<(), HeapError> {
-        vm.slots.clear_vm(&mut vm.heap, at(self, index))
-    }
-}
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ScriptFrame {
@@ -478,18 +436,17 @@ enum NativeArgumentPlan {
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct NativeFrame {
-    // A standard derived commit borrows its sole argument from callback root 1.
-    inline_argument: bool,
     argument_plan: Option<NativeArgumentPlan>,
     id: FrameId,
     native: NativeId,
     signature: SignatureId,
-    args: RootRangeToken,
-    bound: RootRangeToken,
-    bindings: Option<RootRangeToken>,
+    args: StackSlice,
+    bound: StackSlice,
+    bindings: Option<StackSlice>,
     module: ModuleInstanceId,
     has_defaults: bool,
-    roots: RootRangeToken,
+    roots: StackSlice,
+    faults: StackSlice,
     argument_count: u32,
     receiver: bool,
     continuation_len: u32,
@@ -506,11 +463,6 @@ struct NativeFrame {
     pending_fault: Option<FaultSeed>,
     phase: NativePhase,
     await_activation: Option<u64>,
-}
-impl NativeFrame {
-    fn root_count(self) -> u64 {
-        3 + u64::from(self.bindings.is_some())
-    }
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Frame {
@@ -531,7 +483,7 @@ struct Unwind {
     origin: Pc,
     reason: ExitReason,
     region: RegionId,
-    value: RootRangeToken,
+    value: [Value; 2],
     replacement_event: Option<u64>,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -554,13 +506,6 @@ struct TaskIdentity {
     owner: RootOwner,
 }
 
-impl TaskIdentity {
-    // Frame windows belong to the VM until their budgeted cleanup. The host
-    // can revoke its own roots without invalidating any executing frame.
-    fn frame_owner(self) -> RootOwner {
-        RootOwner(u64::MAX - 1 - self.id.serial)
-    }
-}
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Cancellation {
@@ -584,8 +529,8 @@ struct TaskState {
     unwinds: ChargedVec<Unwind>,
     caught: ChargedVec<CaughtFault>,
     equality_cursors: ChargedVec<u32>,
-    equality_roots: RootRangeToken,
-    delivery: RootRangeToken,
+    equality_roots: Vec<[Value; 2]>,
+    delivery: [Value; 2],
     identity: Option<TaskIdentity>,
     terminal: Option<Terminal>,
     cancellation: Cancellation,
@@ -595,17 +540,35 @@ struct TaskState {
     model_copy: Option<models::ModelCopy>,
 }
 impl TaskState {
+    fn roots(&self, part: usize) -> Option<&[Value]> {
+        Some(match part {
+            0 => &self.stack,
+            1 => &self.open,
+            2 => &self.delivery,
+            3 => self.equality_roots.as_flattened(),
+            _ => &self.unwinds.data.get(part - 4)?.value,
+        })
+    }
+
+    fn push_comparison(&mut self, left: Value, right: Value) {
+        self.equality_roots.push([left, right]);
+        self.equality_cursors.data.push(0);
+    }
+
+    fn pop_comparison(&mut self) {
+        self.equality_cursors.data.pop();
+        self.equality_roots.pop();
+    }
+
     fn is_retiring(&self) -> bool {
         matches!(self.cancellation, Cancellation::Retire(_))
     }
 }
 
-/// Task selection swaps bounded state owners; all registered windows remain in
-/// the single FrameSlots provider. Field order deallocates before budget refunds.
+/// Shared program and heap with independently resumable task stacks.
 pub struct Vm {
     program: Rc<CodeLease>,
     code_window: crate::bytecode::CodeWindow,
-    slots: FrameSlots,
     active: TaskState,
     // The selected slot owns its state through active. Only that slot is
     // empty in tasks, so selection moves no root windows or frame buffers.
@@ -620,8 +583,8 @@ pub struct Vm {
     native_values: ChargedVec<(FunctionId, u32)>,
     type_checks: Rc<types::TypeChecks>,
     init_symbol: Option<SymbolId>,
-    globals: RootRangeToken,
-    constants: RootRangeToken,
+    globals: Vec<Value>,
+    constants: Vec<Value>,
     constant_cache: ChargedVec<Option<crate::slots::HeapKey>>,
     member_hints: member_hints::MemberHints,
     dict_queries: collections::query_cache::Queries,
@@ -715,20 +678,34 @@ impl Vm {
     pub fn begin_collection(&mut self) -> Result<(), HeapError> {
         self.heap.begin_collection()
     }
+    /// Trace VM roots and advance collection within the supplied budget.
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
-        // The selected task leaves a hole at its original slot. Never reorder
-        // or compact the stacks under an incremental collector's cursor.
+        self.collect_step(budget, false)
+    }
+
+    fn collect_step(&mut self, budget: GcBudget, mark_only: bool) -> Result<GcProgress, HeapError> {
+        let active = &self.active;
+        let tasks = &self.tasks.data;
         self.heap
-            .gc_step_impl(budget, Some(self.slots.roots()), |i| {
-                let task = self.tasks.data.get(i / 2)?.as_ref().unwrap_or(&self.active);
-                Some(if i % 2 == 0 { &task.stack } else { &task.open })
+            .gc_step_impl(budget, mark_only, 1 + tasks.len(), |group, part| {
+                if group == 0 {
+                    return match part {
+                        0 => Some(&self.globals),
+                        1 => Some(&self.constants),
+                        _ => None,
+                    };
+                }
+                tasks[group - 1].as_ref().unwrap_or(active).roots(part)
             })
     }
+
     pub fn stats(&self) -> VmStats {
+        let mut stack_values = self.active.stack.len();
         let mut frames = self.active.frames.data.len();
         let mut unwinds = self.active.unwinds.data.len();
         let mut comparison_depth = self.active.equality_cursors.data.len();
         for task in self.tasks.data.iter().flatten() {
+            stack_values += task.stack.len();
             frames += task.frames.data.len();
             unwinds += task.unwinds.data.len();
             comparison_depth += task.equality_cursors.data.len();
@@ -752,7 +729,7 @@ impl Vm {
             compact_derived_outputs: 0,
             usage: self.last_usage,
             heap: self.heap.stats(),
-            slots: self.slots.stats(),
+            stack_values,
             program_bytes: self.program.charge.bytes(),
             control_bytes: self.control_charge.bytes(),
         }
@@ -873,19 +850,19 @@ impl Vm {
         regs.slot_write(self, reg.0, v).map_err(heap_fault)
     }
     #[inline(always)]
-    fn value(&self, r: impl SlotTarget, i: u32) -> Result<Value, VmError> {
+    fn value(&self, r: StackSlice, i: u32) -> Result<Value, VmError> {
         Ok(r.slot_read(self, i)?)
     }
     #[inline(always)]
-    fn put(&mut self, r: impl SlotTarget, i: u32, v: Value) -> Result<(), VmError> {
+    fn put(&mut self, r: StackSlice, i: u32, v: Value) -> Result<(), VmError> {
         Ok(r.slot_write(self, i, v)?)
     }
     #[inline(always)]
-    fn clear(&mut self, r: impl SlotTarget, i: u32) -> Result<(), VmError> {
+    fn clear(&mut self, r: StackSlice, i: u32) -> Result<(), VmError> {
         Ok(r.slot_clear(self, i)?)
     }
     #[inline(always)]
-    fn is_initialized(&self, r: impl SlotTarget, i: u32) -> bool {
+    fn is_initialized(&self, r: StackSlice, i: u32) -> bool {
         r.slot_read(self, i).is_ok()
     }
     #[inline]
@@ -895,15 +872,7 @@ impl Vm {
         start: u32,
         len: u32,
     ) -> Result<&[Value], HeapError> {
-        let end = start
-            .checked_add(len)
-            .filter(|&n| n <= slice.len)
-            .ok_or(HeapError::OutOfBounds)?;
-        let raw = &self.active.stack[(slice.base + start) as usize..(slice.base + end) as usize];
-        if raw.iter().any(|v| v.is_uninit()) {
-            return Err(HeapError::UninitializedSlot);
-        }
-        Ok(raw)
+        slice.window(&self.active.stack, start, len)
     }
     #[inline]
     fn alloc_stack_slice(&mut self, len: u32) -> Result<StackSlice, VmError> {
@@ -911,7 +880,7 @@ impl Vm {
         let new_len = base
             .checked_add(len as usize)
             .ok_or(VmError::Heap(HeapError::WindowCapacity))?;
-        if new_len > self.limits.slots.max_capacity as usize {
+        if new_len > self.limits.max_stack_values as usize {
             return Err(VmError::Heap(HeapError::WindowCapacity));
         }
         self.active.stack.resize(new_len, Value::UNINIT);
@@ -929,11 +898,7 @@ impl Vm {
         self.select_task(task)?;
         self.slices += 1;
         let mut meter = Meter::new(budget);
-        // The exclusive Vm borrow keeps Heap/provider ownership stable across
-        // clock calls and read-only validators. Native tickets leave after Drop.
-        let root_access = self.slots.begin_vm_access(&self.heap);
         let result = self.run(&mut meter, &mut now);
-        drop(root_access);
         self.code_window = crate::bytecode::CodeWindow::default();
         self.cumulative_instructions += u64::from(meter.usage.instructions);
         self.cumulative_work += meter.usage.work;
@@ -941,6 +906,34 @@ impl Vm {
         result
     }
     fn run(&mut self, m: &mut Meter, now: &mut impl FnMut() -> u64) -> Result<RunOutcome, VmError> {
+        // Keep the final mark pass stable across short slices. Only gc_step
+        // crosses the weak cutoff, so a host can still publish pending inputs.
+        if self.heap.has_final_mark_work(self.tasks.data.len())
+            && self.active.terminal.is_none()
+            && !(matches!(self.active.cancellation, Cancellation::None)
+                && matches!(
+                    self.active.frames.data.last(),
+                    Some(Frame::Native(NativeFrame {
+                        phase: NativePhase::Issued { .. } | NativePhase::Waiting(_),
+                        ..
+                    }))
+                ))
+        {
+            while self.heap.has_final_mark_work(self.tasks.data.len()) {
+                if m.deadline_reached(now) || !m.admits(0, 1, 0) {
+                    return Ok(RunOutcome::BudgetYield(m.usage));
+                }
+                let units = (m.budget.work - m.usage.work).min(128) as u32;
+                let progress = self.collect_step(
+                    GcBudget {
+                        units,
+                        ..Default::default()
+                    },
+                    true,
+                )?;
+                assert!(m.take(0, u64::from(progress.units), 0));
+            }
+        }
         self.active.blocked = None;
         loop {
             if let Some(blocked) = self.active.blocked {
@@ -973,10 +966,7 @@ impl Vm {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
                 if !self.active.equality_cursors.data.is_empty() {
-                    let depth = self.active.equality_cursors.data.len() as u32 - 1;
-                    self.clear(self.active.equality_roots, depth * 2)?;
-                    self.clear(self.active.equality_roots, depth * 2 + 1)?;
-                    self.active.equality_cursors.data.pop();
+                    self.active.pop_comparison();
                 } else {
                     self.active.abort_equality = false;
                 }
@@ -1089,9 +1079,6 @@ impl Vm {
         Ok(())
     }
 }
-fn at(range: RootRangeToken, index: u32) -> RangePosition {
-    RangePosition { range, index }
-}
 fn inherit(parent: ContextFlags, child: Context) -> ContextFlags {
     let c = ContextFlags::from(child);
     ContextFlags {
@@ -1136,7 +1123,6 @@ fn language_fault(e: VmError) -> Result<FaultKind, VmError> {
             | HeapError::OutOfBounds
             | HeapError::ObjectCapacity
             | HeapError::RootCapacity
-            | HeapError::RootRangeCapacity
             | HeapError::WindowCapacity
             | HeapError::AllocationFailure
             | HeapError::OperationLimit { .. }

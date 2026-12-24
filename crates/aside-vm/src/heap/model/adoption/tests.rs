@@ -136,10 +136,9 @@ fn abandoning_an_adoption_releases_its_roots_without_observing_user_data() {
 
 #[test]
 fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot() {
-    use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+    use crate::heap::snapshot::test_support::roundtrip_heap;
     use crate::snapshot::SnapshotRegistry;
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let slots = frame_slots(&mut heap);
     let mut source = dict(&mut heap);
     for _ in 0..32 {
         source = heap.alloc_array(&[source, source]).unwrap();
@@ -161,7 +160,7 @@ fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot
         heap.gc_step(crate::GcBudget::default()).unwrap();
     }
     let registry = SnapshotRegistry::default();
-    let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
+    let (mut restored, map) = roundtrip_heap(&heap, &registry);
     let plan2 = map.value(plan).unwrap();
     let source2 = map.value(source).unwrap();
     assert_ne!(

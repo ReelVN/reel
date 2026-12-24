@@ -1,5 +1,5 @@
 //! Frozen, incremental VM checkpoints. Files and device resources belong to the host.
-use crate::executor::{TaskId, VmLimits, WaitId};
+use crate::executor::{TaskId, WaitId};
 use crate::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -129,13 +129,9 @@ pub struct SnapshotProgress {
     pub complete: bool,
 }
 
-// Only these two limits affect the positions of live native roots. Other
-// capacities can change when restoring into a new heap or task pool.
 #[derive(Serialize, Deserialize)]
 struct SnapshotIdentity {
     code: [u8; 32],
-    max_continuation_values: u32,
-    max_arguments: u32,
     source_heap: u32,
     source_epoch: u64,
 }
@@ -175,15 +171,13 @@ impl<'de> Deserialize<'de> for VmSnapshot {
 }
 impl VmSnapshot {
     /// Version of the VM records, also checked by embedding snapshot containers.
-    pub const FORMAT_VERSION: u32 = 4;
+    pub const FORMAT_VERSION: u32 = 5;
 
-    pub(crate) fn new(heap: &Heap, code: [u8; 32], limits: &VmLimits) -> Self {
+    pub(crate) fn new(heap: &Heap, code: [u8; 32]) -> Self {
         Self {
             version: Self::FORMAT_VERSION,
             identity: SnapshotIdentity {
                 code,
-                max_continuation_values: limits.max_continuation_values,
-                max_arguments: limits.max_arguments,
                 source_heap: heap.id().get(),
                 source_epoch: heap.epoch().0,
             },
@@ -212,17 +206,11 @@ impl VmSnapshot {
     pub(crate) fn validate_restore(
         &self,
         code: [u8; 32],
-        limits: &VmLimits,
         epoch: SessionEpoch,
     ) -> Result<(), SnapshotError> {
         Self::check_version(self.version)?;
         if self.identity.code != code {
             return Err(SnapshotError::CodeMismatch);
-        }
-        if self.identity.max_continuation_values != limits.max_continuation_values
-            || self.identity.max_arguments != limits.max_arguments
-        {
-            return Err(SnapshotError::Invalid("native root layout changed".into()));
         }
         if self.identity.source_epoch == epoch.0 {
             return Err(SnapshotError::Invalid(
@@ -262,14 +250,15 @@ impl VmSnapshot {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordKind {
     Vm,
+    ModuleRoots,
     Task,
+    Stack,
+    OpenCell,
     Frame,
     Unwind,
     Caught,
     Equality,
     Root,
-    Range,
-    Slots,
     Object,
     Values,
     Bytes,
@@ -316,7 +305,6 @@ pub struct SnapshotMap {
     pub(crate) source_epoch: u64,
     pub(crate) objects: HashMap<u64, Value>,
     pub(crate) roots: HashMap<u64, RootToken>,
-    pub(crate) ranges: HashMap<u64, RootRangeToken>,
 }
 impl SnapshotMap {
     pub(crate) fn new(heap: &Heap, image: &VmSnapshot) -> Self {
@@ -328,7 +316,6 @@ impl SnapshotMap {
             source_epoch: image.identity.source_epoch,
             objects: HashMap::new(),
             roots: HashMap::new(),
-            ranges: HashMap::new(),
         }
     }
     pub(crate) fn check(
@@ -367,9 +354,6 @@ impl SnapshotMap {
     }
     pub fn root(&self, root: RootToken) -> Result<RootToken, SnapshotError> {
         self.rebase_root(root)
-    }
-    pub fn range(&self, range: RootRangeToken) -> Result<RootRangeToken, SnapshotError> {
-        self.rebase_range(range)
     }
     pub fn task(&self, task: TaskId) -> Result<TaskId, SnapshotError> {
         self.rebase_task(task)

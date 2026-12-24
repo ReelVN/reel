@@ -464,10 +464,9 @@ mod tests {
 
     #[test]
     fn model_dict_remove_mapping_and_connections_survive_snapshot_rebinding() {
-        use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+        use crate::heap::snapshot::test_support::roundtrip_heap;
         use crate::snapshot::SnapshotRegistry;
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let slots = frame_slots(&mut heap);
         let dict = model(&mut heap, &[10, 20, 30]);
         let reference = reference(&mut heap, dict, 2);
         let consumer = model(&mut heap, &[0]);
@@ -484,7 +483,7 @@ mod tests {
         heap.add_root(RootOwner(0), RootKind::Host, held).unwrap();
         collect(&mut heap);
         let registry = SnapshotRegistry::default();
-        let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
+        let (mut restored, map) = roundtrip_heap(&heap, &registry);
         let dict = map.value(dict).unwrap();
         let consumer = map.value(consumer).unwrap();
         let reference = map.value(reference).unwrap();

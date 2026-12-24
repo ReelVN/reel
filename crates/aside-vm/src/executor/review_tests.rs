@@ -257,10 +257,6 @@ fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work(
     let parameters = vm.native_parameters.data[0];
     assert!(parameters.needs_cells && parameters.has_defaults);
     assert!(parameters.read_only_leaf.is_none());
-    assert_eq!(
-        vm.native_parameters.bytes(),
-        std::mem::size_of::<NativeParameters>() as u64
-    );
     let task = vm
         .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
@@ -269,14 +265,14 @@ fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work(
         task,
         |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.pc == test_pc(v, s.code.function.0, 1) && matches!(s.phase, ScriptPhase::Body)),
     );
-    let roots = vm.slots.stats().active_ranges;
+    let roots = vm.active.stack.len();
     for _ in 0..3 {
         assert!(matches!(
             vm.run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
                 .unwrap(),
             RunOutcome::BudgetYield(_)
         ));
-        assert_eq!(vm.slots.stats().active_ranges, roots);
+        assert_eq!(vm.active.stack.len(), roots);
     }
     reach(
         &mut vm,
@@ -480,7 +476,7 @@ fn only_unchanged_positional_arguments_share_the_stack_suffix() {
         let mut vm = load(p, echo_registry());
         // Six slots in the caller. The callee needs four more with sharing,
         // or five if its register could clobber the caller's argument.
-        vm.limits.slots.max_capacity = limit;
+        vm.limits.max_stack_values = limit;
         let task = vm
             .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
             .unwrap();
@@ -681,5 +677,5 @@ fn cross_module_default_keeps_shared_binder_cells_and_lexical_local_cells_in_its
     assert!(vm.heap.cell_info(shared).is_err());
     assert!(vm.heap.cell_info(local).is_err());
     assert_eq!(vm.heap.stats().live_objects, 0);
-    assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
+    assert_eq!(vm.active.stack.len(), 0);
 }

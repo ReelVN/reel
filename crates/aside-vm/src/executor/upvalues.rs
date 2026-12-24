@@ -32,7 +32,7 @@ impl Vm {
                     .expect("open upvalue")
                     .slot
             }
-            Err(_) if self.active.stack.len() >= self.limits.slots.max_capacity as usize => {
+            Err(_) if self.active.stack.len() >= self.limits.max_stack_values as usize => {
                 return Err(HeapError::WindowCapacity);
             }
             Err(_) => self.active.stack.len() as u32,
@@ -121,9 +121,6 @@ impl Vm {
             if !self.heap.cell_info(cell)?.contract.mutable {
                 return Err(HeapError::ReadOnly);
             }
-        }
-        if self.heap.gc_marking() {
-            self.heap.shade_value(value);
         }
         *target = value;
         Ok(())

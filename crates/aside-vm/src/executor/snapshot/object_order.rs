@@ -1,7 +1,7 @@
 //! Restore allocation preserves the order used by existing identity-key indices.
 use crate::{
     Heap, HeapError,
-    root_ranges::Reservation,
+    budget::Reservation,
     snapshot::{Record, RecordKind, SnapshotError},
 };
 use std::{cmp::Reverse, collections::BinaryHeap};

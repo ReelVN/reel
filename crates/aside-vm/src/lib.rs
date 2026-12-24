@@ -8,13 +8,12 @@ mod class;
 mod dependencies;
 pub mod executor;
 mod fault;
-mod frame_slots;
 mod gc;
 mod heap;
 mod host_types;
 mod payload;
 pub mod resume;
-mod root_ranges;
+mod budget;
 mod slots;
 pub mod snapshot;
 mod type_checks;
@@ -28,10 +27,6 @@ pub use fault::{
     FaultGraphStep, FaultId, FaultInfo, FaultRoot, FaultStackCursor, NewFault, ReplacedExit,
     StackEntry, StackFrameKind,
 };
-pub use frame_slots::{
-    FrameSlots, FrameSlotsLimits, FrameSlotsStats, RangePosition, RangeReleaseCursor,
-    RangeReleaseProgress, RelocationCost, RootRanges,
-};
 pub use gc::{GcBudget, GcPhase, GcProgress};
 pub use heap::{
     ChangeCursor, DictLookupProgress, DictLookupStatus, DictRead, DictStringLookup, Heap,
@@ -43,9 +38,7 @@ pub use host_types::{HostCallableSupport, HostMethodSupport, HostTypeId, HostTyp
 pub use payload::{
     BYTE_CHUNK_BYTES, BYTE_CHUNK_LEN, CHUNK_METADATA_BYTES, VALUE_CHUNK_BYTES, VALUE_CHUNK_LEN,
 };
-pub use root_ranges::{
-    HeapBudgetUsage, Reservation as HeapReservation, RootRangeToken, SharedHeapReservation,
-};
+pub use budget::{HeapBudgetUsage, Reservation as HeapReservation, SharedHeapReservation};
 pub use value::{HeapHandle, HeapId, SessionEpoch, Value, ValueTag, WeakHandle};
 
 // Enforced by both native and 32-bit cross compilation, without runtime linking.

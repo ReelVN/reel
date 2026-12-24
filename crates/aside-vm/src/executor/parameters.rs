@@ -150,8 +150,7 @@ impl Vm {
             }
             NativePhase::Defaults { parameter } => {
                 let total = count + u32::from(sig.rest.is_some());
-                let supplied =
-                    parameter < total && self.slots.read_vm(at(n.bound, parameter)).is_ok();
+                let supplied = parameter < total && self.is_initialized(n.bound, parameter);
                 let unsupplied = sig.parameters.get(parameter as usize).filter(|_| !supplied);
                 let literal = unsupplied.and_then(|p| match p.default {
                     Some(ParameterDefault::Constant(id)) => {

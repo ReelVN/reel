@@ -55,8 +55,6 @@ enum Action {
     },
     /// Read committed saves without starting a story or restoring native resources.
     SaveInspect(save_inspect::Options),
-    /// Verify that the GC tests detect broken root accounting in a temporary copy.
-    RootNegative,
     /// Measure compiler work and allocations for a prebuilt probe.
     CompilerProbe {
         /// Select frontend, semantic or lowering.
@@ -121,7 +119,6 @@ pub(super) fn run() -> Result<()> {
             resources,
         } => package_size::report_with_resources(&input, &output, resources.as_deref())?,
         Action::SaveInspect(options) => save_inspect::report(&options)?,
-        Action::RootNegative => maintenance::negative_controls()?,
         Action::CompilerProbe { probe, mode } => {
             maintenance::compiler_probe(&probe, mode.as_deref())?
         }

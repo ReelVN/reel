@@ -102,7 +102,6 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
         let mut vm = Vm::load(program, support(), VmLimits::default(), SessionEpoch(1)).unwrap();
         assert_eq!(vm.heap.stats().live_objects, 0);
         assert_eq!(vm.heap.stats().payload_bytes, 0);
-        let roots = vm.slots.stats();
         let task = vm
             .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
             .unwrap();
@@ -120,7 +119,7 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
             format!("4095:{}", "正文😀".repeat(32)).as_bytes()
         );
         println!(
-            "external={external} text_bytes={body_bytes} asb_bytes={encoded_bytes} heap_payload={} weak_cache_bytes={} slots={roots:?}",
+            "external={external} text_bytes={body_bytes} asb_bytes={encoded_bytes} heap_payload={} weak_cache_bytes={}",
             vm.heap.stats().payload_bytes,
             vm.constant_cache.data.capacity()
                 * std::mem::size_of::<Option<crate::slots::HeapKey>>()
@@ -565,7 +564,6 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
             let task = vm
                 .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
                 .unwrap();
-            let ranges = vm.slots.stats().active_ranges;
             let paused = |vm: &Vm| match vm.active.frames.data.last() {
                 Some(Frame::Script(frame)) => matches!(
                     frame.phase,
@@ -598,11 +596,6 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
                 assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
             }
             assert!(paused(&vm));
-            assert_eq!(
-                vm.slots.stats().active_ranges,
-                ranges,
-                "aggregate defaults reuse the frame's roots"
-            );
             let registry = SnapshotRegistry::default();
             let mut capture = vm.snapshot_begin(&registry).unwrap();
             while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
@@ -795,7 +788,7 @@ fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
                             }
                         ) =>
                     {
-                        Some((AnySlot::Stack(frame.env), [1, 2]))
+                        Some((frame.env, [1, 2]))
                     }
                     Some(Frame::Native(frame))
                         if matches!(
@@ -810,7 +803,7 @@ fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
                             }
                         ) =>
                     {
-                        Some((AnySlot::Range(frame.roots), [0, 1]))
+                        Some((frame.roots, [0, 1]))
                     }
                     _ => None,
                 };

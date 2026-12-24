@@ -284,6 +284,7 @@ fn shared_literal_calls_and_dependent_script_defaults_survive_asb_gc_and_every_s
 #[test]
 fn wide_registered_defaults_retain_linear_metadata_and_use_no_default_frames() {
     let mut last_owned = 0;
+    let mut last_work = 0;
     for width in [32, 64, 128] {
         let contract = contract(
             "wide",
@@ -316,7 +317,7 @@ fn wide_registered_defaults_retain_linear_metadata_and_use_no_default_frames() {
         let task = vm
             .start(bc::FunctionId(0), &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let roots = vm.stats().slots.active_ranges;
+        let mut work = 0;
         let mut budget = SliceBudget {
             instructions: 1,
             work: 1,
@@ -329,12 +330,9 @@ fn wide_registered_defaults_retain_linear_metadata_and_use_no_default_frames() {
                 1,
                 "literal defaults do not execute helper frames"
             );
-            assert_eq!(
-                vm.stats().slots.active_ranges,
-                roots,
-                "literal defaults do not add temporary root windows"
-            );
-            match vm.run_slice(task, budget, || 0).unwrap() {
+            let outcome = vm.run_slice(task, budget, || 0).unwrap();
+            work += vm.stats().usage.work;
+            match outcome {
                 RunOutcome::BudgetYield(usage) => {
                     budget.work = usage.required_work.max(1);
                     budget.allocation_bytes = usage.required_allocation;
@@ -355,6 +353,12 @@ fn wide_registered_defaults_retain_linear_metadata_and_use_no_default_frames() {
                 result => panic!("{result:?}"),
             }
         }
-        eprintln!("wide_constant_defaults,width={width},owned={owned},roots={roots}");
+        if last_work > 0 {
+            assert!(
+                work <= 2 * last_work,
+                "doubling defaults exceeded linear work"
+            );
+        }
+        last_work = work;
     }
 }

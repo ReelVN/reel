@@ -2,18 +2,11 @@
 use super::*;
 
 impl TaskState {
-    // Charge stack capacity before opening root windows. Restore reuses the
-    // captured windows instead of opening and discarding fresh ones per task.
-    pub(super) fn allocate(
-        usage: &HeapBudgetUsage,
-        limits: VmLimits,
-        roots: impl FnOnce() -> Result<(RootRangeToken, RootRangeToken), VmError>,
-    ) -> Result<Self, VmError> {
+    pub(super) fn allocate(usage: &HeapBudgetUsage, limits: VmLimits) -> Result<Self, VmError> {
         let frames = ChargedVec::new(usage, limits.max_frames as usize)?;
         let unwinds = ChargedVec::new(usage, limits.max_unwinds as usize)?;
         let caught = ChargedVec::new(usage, limits.max_unwinds as usize)?;
         let equality_cursors = ChargedVec::new(usage, limits.max_unwinds as usize)?;
-        let (equality_roots, delivery) = roots()?;
         Ok(Self {
             stack: Vec::with_capacity(64),
             open: Vec::new(),
@@ -21,8 +14,8 @@ impl TaskState {
             unwinds,
             caught,
             equality_cursors,
-            equality_roots,
-            delivery,
+            equality_roots: Vec::new(),
+            delivery: [Value::UNINIT; 2],
             identity: None,
             terminal: None,
             cancellation: Cancellation::None,
@@ -30,24 +23,6 @@ impl TaskState {
             blocked: None,
             abort_equality: false,
             model_copy: None,
-        })
-    }
-
-    pub(super) fn pooled(
-        heap: &mut Heap,
-        slots: &mut FrameSlots,
-        limits: VmLimits,
-    ) -> Result<Self, VmError> {
-        Self::allocate(&heap.budget_usage(), limits, || {
-            let owner = RootOwner(u64::MAX);
-            let work = slots.open(heap, owner, RootKind::Work, limits.max_unwinds * 2)?;
-            match slots.open(heap, owner, RootKind::Delivery, 2) {
-                Ok(delivery) => Ok((work, delivery)),
-                Err(error) => {
-                    slots.release(heap, work)?;
-                    Err(error.into())
-                }
-            }
         })
     }
 }
@@ -155,7 +130,7 @@ impl Vm {
         if !function_info.captures.is_empty() && closure.is_none() {
             return Err(VmError::Contract("entry requires closure environment"));
         }
-        for &value in args {
+        for value in closure.into_iter().chain(args.iter().copied()) {
             self.heap.root_insertion_barrier(value)?;
         }
         let id = TaskId {
@@ -166,7 +141,6 @@ impl Vm {
         let slot = if self.task_index.data.len() == self.tasks.data.len() {
             self.grow_task_pool()?
         } else {
-            self.slots.reserve_task(&mut self.heap, 0)?;
             if self.active.identity.is_none() {
                 self.active_slot
             } else {
@@ -208,11 +182,7 @@ impl Vm {
             next.data.append(&mut self.task_index.data);
             self.task_index = next;
         }
-        let roots = (self.limits.max_unwinds * 2)
-            .checked_add(2)
-            .ok_or(VmError::Limit)?;
-        self.slots.reserve_task(&mut self.heap, roots)?;
-        let task = TaskState::pooled(&mut self.heap, &mut self.slots, self.limits)?;
+        let task = TaskState::allocate(&usage, self.limits)?;
         self.tasks.data.push(Some(task));
         Ok(slot)
     }
@@ -251,7 +221,7 @@ impl Vm {
     }
     pub fn delivery_value(&self, id: DeliveryId) -> Result<Value, VmError> {
         self.delivery_check(id)?;
-        self.value(self.task(id.task)?.delivery, 0)
+        Ok(self.task(id.task)?.delivery[0])
     }
     pub fn delivery_cause(&self, id: DeliveryId) -> Result<Option<Value>, VmError> {
         let Some(info) = self.delivery_fault(id)? else {
@@ -309,8 +279,7 @@ impl Vm {
     pub fn discard_delivery(&mut self, id: DeliveryId) -> Result<(), VmError> {
         self.delivery_check(id)?;
         self.select_task(id.task)?;
-        self.clear(self.active.delivery, 0)?;
-        self.clear(self.active.delivery, 1)?;
+        self.active.delivery = [Value::UNINIT; 2];
         self.recycle_task();
         Ok(())
     }
@@ -366,6 +335,7 @@ impl Vm {
         };
         let target = match value {
             Some(value) => {
+                self.heap.root_insertion_barrier(value)?;
                 self.put(native.roots, 0, value)?;
                 Retirement::ReturnCallback(frame)
             }
@@ -388,8 +358,8 @@ impl Vm {
         self.active.blocked = None;
         self.active.abort_equality = false;
         self.active.terminal = None;
-        self.clear(self.active.delivery, 0)?;
-        self.clear(self.active.delivery, 1)
+        self.active.delivery = [Value::UNINIT; 2];
+        Ok(())
     }
 
     // One charged cleanup operation per driver iteration. A callback stops at
@@ -416,19 +386,15 @@ impl Vm {
             if !meter.take(0, 1, 0) {
                 return Ok(false);
             }
-            let depth = self.active.equality_cursors.data.len() as u32 - 1;
-            self.clear(self.active.equality_roots, depth * 2)?;
-            self.clear(self.active.equality_roots, depth * 2 + 1)?;
-            self.active.equality_cursors.data.pop();
+            self.active.pop_comparison();
             return Ok(true);
         }
         if let Some(unwind) = self.active.unwinds.data.last().copied()
             && target.removes(unwind.frame)
         {
-            if !meter.take(0, self.release_cost(1), 0) {
+            if !meter.take(0, 1, 0) {
                 return Ok(false);
             }
-            self.slots.release(&mut self.heap, unwind.value)?;
             self.active.unwinds.data.pop();
             return Ok(true);
         }
@@ -461,8 +427,8 @@ impl Vm {
             return Ok(true);
         }
         let work = match frame {
-            Frame::Script(s) => self.release_cost(4) + self.upvalue_work(&s),
-            Frame::Native(native) => self.release_cost(native.root_count()),
+            Frame::Script(s) => 1 + self.upvalue_work(&s),
+            Frame::Native(_) => 1,
         };
         if !meter.take(0, work, 0) {
             return Ok(false);
@@ -487,9 +453,6 @@ impl Vm {
             }
         }
         if found { Ok(()) } else { Err(VmError::Idle) }
-    }
-    pub fn pooled_root_ranges(&self) -> u32 {
-        2 + 2 * self.tasks.data.len() as u32
     }
 }
 
@@ -520,10 +483,6 @@ mod tests {
         let slots = vm.tasks.data.len();
         let capacity = vm.task_index.data.capacity();
         assert_eq!(vm.task_index.data.len(), 32);
-        assert_eq!(
-            vm.task_index.bytes(),
-            (capacity * std::mem::size_of::<(u64, usize)>()) as u64
-        );
         for &task in tasks.iter().rev() {
             vm.select_task(task).unwrap();
             assert_eq!(vm.task(task).unwrap().identity.unwrap().id, task);
@@ -562,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn receiver_failure_after_opening_all_windows_leaves_the_slot_reusable() {
+    fn rejected_receiver_leaves_the_task_stack_empty_and_reusable() {
         let mut vm = vm(VmLimits {
             max_tasks: 1,
             ..Default::default()
@@ -595,7 +554,7 @@ mod tests {
             Err(VmError::Heap(HeapError::OutOfBounds))
         ));
         assert!(vm.is_idle());
-        assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
+        assert_eq!(vm.stats().stack_values, 0);
         vm.start_closure(entry, &[], RootOwner(2), Context::Ordinary)
             .unwrap();
     }

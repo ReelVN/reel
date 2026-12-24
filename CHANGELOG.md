@@ -4,7 +4,9 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- The exact VM snapshot format is now 4 to retain open closure captures. Earlier exact snapshots are rejected. The `REELCHK2` story save format is unchanged.
+- The VM uses one value stack per task. Set `VmLimits::max_stack_values` to bound its size. The `FrameSlots` and root range APIs have been removed. Collect a VM through `Vm::gc_step`.
+
+- The exact VM snapshot format is now 5 to retain task stacks and open closure captures. Earlier exact snapshots are rejected. The `REELCHK2` story save format is unchanged.
 
 - VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
 

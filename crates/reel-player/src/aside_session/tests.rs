@@ -195,12 +195,8 @@ fn entry_window_capacity_failure_is_a_stable_host_failure() {
         max_continuation_values: 1,
         ..Default::default()
     };
-    // Module roots are reserved separately. Task/continuation storage leaves
-    // less than one entry window available in this explicitly small working set.
-    let capacity = entry_window;
-    limits.slots.initial_capacity = capacity;
-    limits.slots.max_capacity = capacity;
-    limits.slots.max_window_len = entry_window;
+    // The entry's registers alone fit. Its environment exceeds this limit.
+    limits.max_stack_values = entry_window;
     let mut d = AsideSessionUi::from_compiled(
         session(),
         story,

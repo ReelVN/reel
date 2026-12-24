@@ -297,8 +297,7 @@ impl WebPreview {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut limits = VmLimits::default();
         limits.heap.max_bytes = 80 << 20;
-        limits.slots.initial_capacity = 4096;
-        limits.slots.max_capacity = 65_536;
+        limits.max_stack_values = 65_536;
         limits.max_tasks = 256;
         let session = Session::new(SessionId(1), Epoch(1))?;
         let driver = AsideSessionUi::from_compiled(

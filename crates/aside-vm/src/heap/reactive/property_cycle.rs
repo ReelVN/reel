@@ -555,11 +555,10 @@ mod tests {
 
     #[test]
     fn graph_cursor_snapshot_remaps_visited_indexes_and_pending_source_resolution() {
-        use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+        use crate::heap::snapshot::test_support::roundtrip_heap;
         use crate::snapshot::SnapshotRegistry;
         for disconnect in [false, true] {
             let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-            let slots = frame_slots(&mut heap);
             let input = host(&mut heap);
             let target = host(&mut heap);
             let mut output = input.host;
@@ -584,7 +583,7 @@ mod tests {
             }
             assert!(heap.property_graph_versions_len(cursor).unwrap() > 0);
             let registry = SnapshotRegistry::default();
-            let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
+            let (mut restored, map) = roundtrip_heap(&heap, &registry);
             let cursor2 = map.value(cursor).unwrap();
             assert_ne!(
                 cursor.object_parts().unwrap().1,

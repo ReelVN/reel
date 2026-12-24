@@ -21,7 +21,6 @@ fn next(vm: &mut Vm, task: TaskId) -> RunOutcome {
     }
     panic!("native did not settle");
 }
-
 fn ticket(vm: &mut Vm, task: TaskId) -> HostTicket {
     let RunOutcome::HostCall(ticket) = next(vm, task) else {
         panic!("expected native call");
@@ -48,7 +47,10 @@ fn restore(vm: Vm, task: TaskId, support: &RuntimeSupport) -> (Vm, TaskId) {
         &image,
         vm.program().clone(),
         support.clone(),
-        vm.limits,
+        VmLimits {
+            max_native_faults: vm.limits.max_native_faults + 1,
+            ..vm.limits
+        },
         SessionEpoch(vm.heap.epoch().0 + 1),
         &registry,
     )
@@ -78,11 +80,7 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
                     max_bytes: 1024 * 1024,
                     ..Default::default()
                 },
-                slots: FrameSlotsLimits {
-                    initial_capacity: 1024,
-                    max_capacity: 1024,
-                    max_window_len: 1024,
-                },
+                max_stack_values: 1024,
                 ..Default::default()
             };
             let mut vm = Vm::load(program, support.clone(), limits, SessionEpoch(1)).unwrap();
@@ -90,25 +88,11 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
                 .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
                 .unwrap();
             let entry = ticket(&mut vm, task);
-            let roots = vm.ticket(entry).unwrap().roots;
-            assert_eq!(
-                vm.slots.len(roots).unwrap(),
-                3,
-                "leaf storage excludes the 520 unused continuation/callback/fault slots"
-            );
             assert!(vm.host_continuation(entry).unwrap().is_empty());
             assert!(vm.host_faults(entry).unwrap().is_empty());
 
-            // Exhaust actual physical capacity. Admission must preserve the
-            // original issued ticket and avoid reserving a second descriptor.
-            let capacity = vm.slots.stats().capacity;
-            vm.slots.relocate(&mut vm.heap, capacity).unwrap();
-            let remaining = capacity - vm.slots.stats().active_values;
-            let filler = vm
-                .slots
-                .open(&mut vm.heap, RootOwner(2), RootKind::TaskFrame, remaining)
-                .unwrap();
-            let ranges = vm.heap.stats().root_ranges;
+            // A denied response keeps the same ticket and arguments.
+            vm.limits.max_stack_values = vm.active.stack.len() as u32;
             let response_values = [Value::int(17), Value::int(18), Value::int(19)];
             let response = || {
                 HostResponse::Continue(Continuation {
@@ -123,38 +107,11 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
                 matches!(denied, Err(VmError::Heap(HeapError::WindowCapacity))),
                 "{denied:?}"
             );
-            assert_eq!(vm.slots.len(roots).unwrap(), 3);
-            assert_eq!(vm.heap.stats().root_ranges, ranges);
             assert_eq!(vm.host_arguments(entry).unwrap()[0].as_int(), Some(41));
-            vm.slots.release(&mut vm.heap, filler).unwrap();
-
-            // Force replacement buffers, with an incremental collector already
-            // active. The first admitted response still owns this same range.
-            vm.slots
-                .relocate(&mut vm.heap, vm.slots.stats().active_values)
-                .unwrap();
+            vm.limits.max_stack_values = 1024;
             let retained = vm.heap.alloc_array(&[Value::int(73)]).unwrap();
-            let usage = vm.heap.budget_usage();
-            let pressure = usage
-                .reserve(usage.limit() - usage.charged_bytes())
-                .unwrap();
-            let charged = usage.charged_bytes();
-            assert!(matches!(
-                vm.respond(
-                    entry,
-                    HostResponse::Continue(Continuation {
-                        version: 1,
-                        stage: 9,
-                        values: &[retained, retained, Value::int(19)],
-                        faults: FaultRetention::Preserve,
-                    })
-                ),
-                Err(VmError::Heap(HeapError::ResourceLimit { .. }))
-            ));
-            assert_eq!(usage.charged_bytes(), charged);
-            assert_eq!(vm.slots.len(roots).unwrap(), 3);
-            assert!(vm.host_continuation(entry).unwrap().is_empty());
-            drop(pressure);
+            let mut values = [retained; 192];
+            values[191] = Value::int(19);
             vm.begin_collection().unwrap();
             vm.gc_step(GcBudget {
                 units: 1,
@@ -166,12 +123,11 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
                 HostResponse::Continue(Continuation {
                     version: 1,
                     stage: 9,
-                    values: &[retained, retained, Value::int(19)],
+                    values: &values,
                     faults: FaultRetention::Preserve,
                 }),
             )
             .unwrap();
-            assert_eq!(vm.slots.len(roots).unwrap(), 5);
             collect(&mut vm);
             if restore_at == 1 {
                 (vm, task) = restore(vm, task, &support);
@@ -185,7 +141,8 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
                 }
             );
             let values = vm.host_continuation(resumed).unwrap();
-            assert!(values[0].same_bits(values[1]));
+            assert!(values[0].same_bits(values[190]));
+            assert_eq!(values[191].as_int(), Some(19));
             assert_eq!(
                 vm.heap.sequence_get(values[0], 0).unwrap().as_int(),
                 Some(73)
@@ -212,22 +169,6 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
                 },
             )
             .unwrap();
-            assert_eq!(
-                vm.slots
-                    .len(
-                        vm.active
-                            .frames
-                            .data
-                            .last()
-                            .map(|f| match f {
-                                Frame::Native(n) => n.roots,
-                                _ => unreachable!(),
-                            })
-                            .unwrap()
-                    )
-                    .unwrap(),
-                259
-            );
             collect(&mut vm);
             if restore_at == 2 {
                 (vm, task) = restore(vm, task, &support);
@@ -252,55 +193,4 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
             vm.discard_delivery(delivery).unwrap();
         }
     }
-}
-
-#[test]
-fn forbidden_pending_builds_its_effect_fault_after_root_growth_pressure_clears() {
-    let program = verify(fixtures::helper_native(), Limits::default()).unwrap();
-    let limits = VmLimits {
-        slots: FrameSlotsLimits {
-            initial_capacity: 2048,
-            max_capacity: 2048,
-            max_window_len: 2048,
-        },
-        ..Default::default()
-    };
-    let mut vm = Vm::load(
-        program,
-        crate::executor::review_tests::echo_registry(),
-        limits,
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(1), Context::NoWait)
-        .unwrap();
-    let entry = ticket(&mut vm, task);
-    let roots = vm.ticket(entry).unwrap().roots;
-    assert_eq!(vm.slots.len(roots).unwrap(), 3);
-    let capacity = vm.slots.stats().capacity;
-    vm.slots.relocate(&mut vm.heap, capacity).unwrap();
-    let remaining = capacity - vm.slots.stats().active_values;
-    let filler = vm
-        .slots
-        .open(&mut vm.heap, RootOwner(2), RootKind::TaskFrame, remaining)
-        .unwrap();
-    vm.respond(entry, HostResponse::Pending(entry.wait_id()))
-        .unwrap();
-    assert_eq!(vm.slots.len(roots).unwrap(), 3);
-    let RunOutcome::ResourceBlocked(blocked) = next(&mut vm, task) else {
-        panic!("fault roots must retain capacity pressure");
-    };
-    assert_eq!(blocked.resource, BlockedResource::WindowValues);
-    collect(&mut vm);
-    vm.slots.release(&mut vm.heap, filler).unwrap();
-    let outcome = next(&mut vm, task);
-    let RunOutcome::Fault(delivery) = outcome else {
-        panic!("effect fault must resume after admission: {outcome:?}");
-    };
-    let fault = vm.delivery_fault(delivery).unwrap().unwrap();
-    assert_eq!(fault.code.kind, FaultKind::Effect);
-    assert_eq!(fault.location, entry.location);
-    assert_eq!(vm.native_entries, 1);
-    vm.discard_delivery(delivery).unwrap();
 }

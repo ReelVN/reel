@@ -277,7 +277,7 @@ impl Vm {
         let native = self.ticket(ticket)?;
         let result = (|| -> Result<(u32, bool), HeapError> {
             if matches!(ticket.input, NativeInput::Entry) {
-                let defaults = self.slots.read_vm(at(native.bound, 0))?;
+                let defaults = native.bound.read_from(&self.active.stack, 0)?;
                 self.active.model_copy = Some(ModelCopy::new(&mut self.heap, native.id, defaults)?);
             }
             let copy = self

@@ -140,28 +140,12 @@ impl Vm {
                     .native_call_plan(s.code.function, descriptor)
                     .is_some();
             let (work, bytes) = self.native_push_cost(id, if fixed { 0 } else { count });
-            let cost = (
+            (
                 work + 2 * self.program.native_call_lookup_work()
                     + self.active.unwinds.data.len() as u64
                     + 1,
                 bytes,
-            );
-            if self
-                .direct_native_leaf(
-                    s,
-                    dest,
-                    descriptor,
-                    s.instruction_end,
-                    id,
-                    receiver,
-                    cost,
-                    m,
-                )
-                .map_err(vm_fault)?
-            {
-                return Ok(true);
-            }
-            cost
+            )
         } else {
             match target {
                 Target::Function(function, closure, receiver) => {

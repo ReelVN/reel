@@ -2,7 +2,7 @@
 use crate::bytecode::*;
 use crate::executor::{CodeRef, ContinuationState, FaultKind, FrameId, Location, ModuleInstanceId};
 use crate::payload::Payload;
-use crate::root_ranges::{ChargedVec, Reservation};
+use crate::budget::{ChargedVec, Reservation};
 use crate::*;
 use std::rc::Rc;
 mod view;
