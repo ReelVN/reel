@@ -483,6 +483,15 @@ pub(crate) struct CodeWindow {
     page: Option<Arc<CodePage>>,
 }
 impl CodeWindow {
+    /// Return `(page_base_word, page_bytes)` for the currently resident code page.
+    /// A VM always executes against one verified `CodeStore`, so callers within
+    /// one VM slice can index this page slice directly without per-instruction Arc checks.
+    #[inline(always)]
+    pub(crate) fn page_bytes(&self) -> Option<(usize, &[u8])> {
+        let page = self.page.as_ref()?;
+        Some((page.index as usize * PAGE_WORDS, &page.bytes))
+    }
+
     /// One identity/page check admits the maximum four-word instruction window.
     /// The final three words of a page use the fallible cross-page path.
     #[inline]

@@ -375,6 +375,50 @@ impl CompactCode {
             end,
         )))
     }
+    /// Decode one instruction directly from a resident page slice at word `offset_words`,
+    /// returning `(opcode, a, b, c, next_pc)` without constructing an intermediate `Instruction`
+    /// or consulting `instruction_spec`. Caller guarantees `(offset_words + 4) * 4 <= bytes.len()`.
+    #[inline(always)]
+    pub(crate) fn decode_page_at(
+        bytes: &[u8],
+        offset_words: usize,
+        pc: u32,
+    ) -> (u8, u32, u32, u32, u32) {
+        let s = offset_words * 4;
+        let head = u32::from_le_bytes([bytes[s], bytes[s + 1], bytes[s + 2], bytes[s + 3]]);
+        let op = (head & 0xff) as u8;
+        let tail = (head >> 8) & 3;
+        let next_pc = pc + 1 + tail;
+        if tail == 0 {
+            return (op, head >> 11, 0, 0, next_pc);
+        }
+        let w1 = u32::from_le_bytes([bytes[s + 4], bytes[s + 5], bytes[s + 6], bytes[s + 7]]);
+        if tail == 1 {
+            if head & PACKED_BC != 0 {
+                return (op, head >> 11, w1 & 0xffff, w1 >> 16, next_pc);
+            }
+            let a = head >> 11;
+            if a == FIRST_WIDE {
+                return (op, w1, 0, 0, next_pc);
+            }
+            return (op, a, w1, 0, next_pc);
+        }
+        let w2 = u32::from_le_bytes([bytes[s + 8], bytes[s + 9], bytes[s + 10], bytes[s + 11]]);
+        let a_raw = head >> 11;
+        if a_raw == FIRST_WIDE {
+            if head & PACKED_BC != 0 {
+                return (op, w1, w2 & 0xffff, w2 >> 16, next_pc);
+            }
+            let c = if tail == 3 {
+                u32::from_le_bytes([bytes[s + 12], bytes[s + 13], bytes[s + 14], bytes[s + 15]])
+            } else {
+                0
+            };
+            return (op, w1, w2, c, next_pc);
+        }
+        (op, a_raw, w1, w2, next_pc)
+    }
+
     #[inline]
     fn decode_quad(raw: &[u8; 16], pc: usize) -> (Instruction, usize) {
         let head = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
