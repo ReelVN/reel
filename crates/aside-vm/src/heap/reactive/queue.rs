@@ -57,7 +57,7 @@ impl Heap {
     }
     pub(crate) fn claim_derived(&mut self, output: Value) -> Result<(), HeapError> {
         let key = self.key(output)?;
-        self.object(key)?;
+        self.attach_capture(output, 0)?;
         self.unlink_derived(key);
         Ok(())
     }
@@ -163,8 +163,7 @@ mod tests {
                 .map(|v| v.object_key())
                 .collect::<Vec<_>>()
         );
-        heap.claim_derived(c).unwrap();
-        heap.claim_derived(c).unwrap();
+        heap.unlink_derived(heap.key(c).unwrap());
         heap.disconnect_derived(d).unwrap();
         assert_eq!(
             pending(&heap)

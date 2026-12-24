@@ -342,7 +342,6 @@ impl Heap {
         active.output = map.value(active.output)?;
         if active.slot >= tasks
             || !self.is_derived(active.output)?
-            || active.evaluation == 0
             || active.evaluation > self.evaluation
             || self
                 .host_payload(active.output, DerivedSlot::Active as u32)?

@@ -1,5 +1,32 @@
 use super::*;
 #[test]
+fn abandoned_batch_cannot_resume_after_collection_has_claimed_it() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let target = host(&mut heap, 1);
+    heap.add_root(RootOwner(1), RootKind::Host, target.host)
+        .unwrap();
+    let batch = heap.begin_property_batch(true).unwrap();
+    heap.begin_collection().unwrap();
+    heap.gc_step(crate::GcBudget {
+        bytes: 0,
+        ..heap.gc_budget()
+    })
+    .unwrap();
+    assert_eq!(
+        heap.property_batch_required_work(batch),
+        Err(HeapError::InvalidHandle)
+    );
+    assert_eq!(
+        heap.step_property_batch(batch, &[(target, Value::int(2))], u64::MAX),
+        Err(HeapError::InvalidHandle)
+    );
+    while heap.phase() != crate::GcPhase::Idle {
+        heap.gc_step(heap.gc_budget()).unwrap();
+    }
+    assert_eq!(heap.host_property(target).unwrap().as_int(), Some(1));
+}
+
+#[test]
 fn changing_write_permissions_invalidates_prepared_writes() {
     for (alias, grant) in [(false, 32), (false, u64::MAX), (true, u64::MAX)] {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();

@@ -274,12 +274,8 @@ impl Heap {
         run: impl FnOnce(&mut Self, &mut Batch) -> Result<R, HeapError>,
     ) -> Result<R, HeapError> {
         let key = self.key(batch.0)?;
-        let Payload::Batch(slot) = &mut self
-            .objects
-            .get_mut(key)
-            .ok_or(HeapError::InvalidHandle)?
-            .payload
-        else {
+        self.object(key)?;
+        let Payload::Batch(slot) = &mut self.objects.get_mut(key).unwrap().payload else {
             return Err(HeapError::WrongKind);
         };
         let mut plan = slot.take().ok_or(HeapError::WrongKind)?;

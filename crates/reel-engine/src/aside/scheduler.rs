@@ -688,24 +688,12 @@ impl SessionVm {
         if self.particles.needs_work(self.stage.retirement_revision) {
             return Ok(SessionStep::Progress);
         }
-        let evaluating = self
-            .scheduler
-            .derived()
-            .map(|task| self.vm.reactive_task_output(task))
-            .transpose()?
-            .flatten();
         if self.results.maintain(
             &mut self.vm,
             self.stage.scene.revision(),
             self.stage.retirement_revision,
             |heap, result, owner| {
-                lists::virtualized::presentation_current(
-                    heap,
-                    &self.stage,
-                    result,
-                    owner,
-                    evaluating,
-                )
+                lists::virtualized::presentation_current(heap, &self.stage, result, owner)
             },
         )? {
             return Ok(SessionStep::Progress);

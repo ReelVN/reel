@@ -113,7 +113,7 @@ impl Vm {
             Ok(Some(output)) => self.observer_call(output).map(|read| {
                 let push = self.native_push_cost(read.native, read.count);
                 work += push.0 + 3 * u64::from(read.count) + self.heap.derived_claim_work() + 12;
-                bytes += push.1;
+                bytes += push.1 + self.heap.capture_growth_bytes();
                 ReadAdmission::Refresh(read)
             }),
             Ok(None) => {
@@ -166,9 +166,9 @@ impl Vm {
             let Frame::Native(frame) = vm.active.frames.data.last_mut().unwrap() else {
                 unreachable!()
             };
+            vm.heap.claim_derived(read.output)?;
             frame.derived_output = Some(read.output);
             frame.continuation_len = 1;
-            vm.heap.claim_derived(read.output)?;
             vm.derived_starts += 1;
             Ok(())
         })
@@ -239,8 +239,7 @@ impl Vm {
         Ok(self.ticket(ticket)?.derived_output)
     }
 
-    /// A scheduled observer owns its output before its first native admission,
-    /// including a budget yield between next_derived and begin_derived.
+    /// A scheduled observer owns its output even before its first host call.
     pub fn reactive_task_output(&self, task: TaskId) -> Result<Option<Value>, VmError> {
         Ok(match self.task(task)?.frames.data.first() {
             Some(Frame::Native(frame)) => frame.derived_output,
@@ -294,6 +293,10 @@ impl Vm {
         response: HostResponse<'_>,
     ) -> Result<(), VmError> {
         let native = self.select_ticket(ticket)?;
+        let scheduled = ticket.input == NativeInput::Entry && native.derived_output.is_some();
+        if scheduled && !native.derived_output.unwrap().same_bits(output) {
+            return Err(VmError::InvalidTicket);
+        }
         if self
             .heap
             .host_payload(output, DerivedSlot::Function as u32)?
@@ -327,7 +330,11 @@ impl Vm {
 
         self.heap.begin_derived(output)?;
         if let Err(error) = self.respond(ticket, response) {
-            self.heap.end_derived(output)?;
+            if scheduled {
+                self.heap.retry_derived(output)?;
+            } else {
+                self.heap.end_derived(output)?;
+            }
             return Err(error);
         }
         let Frame::Native(frame) = self.active.frames.data.last_mut().unwrap() else {

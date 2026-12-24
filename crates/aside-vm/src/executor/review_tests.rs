@@ -309,8 +309,58 @@ fn interleaved_observers_keep_their_reads_after_restore_and_retirement() {
     );
     vm.heap.commit_derived(output, Value::int(1)).unwrap();
     assert!(!vm.heap.derived_pending());
+    let field = crate::PropertyId {
+        host: output,
+        field: 0,
+    };
+    let source = vm.heap.alloc_property_ref(field, false).unwrap();
+    let fields = vm.heap.alloc_dict().unwrap();
+    vm.heap
+        .dict_store(fields, 0, Value::int(0), Value::int(0))
+        .unwrap();
+    let host = vm.heap.alloc_host(fields, &[], None).unwrap();
+    vm.heap.observe_host_properties(host, 1, 0).unwrap();
+    let target = crate::PropertyId { host, field: 0 };
+    let binding = vm.heap.alloc_property_ref(target, true).unwrap();
+    vm.heap.bind_host_property(target, source).unwrap();
     vm.heap.cell_write(cell, Value::int(2)).unwrap();
     assert!(vm.heap.next_derived().unwrap().unwrap().same_bits(output));
+
+    let refresh = vm.start_derived(output, OWNER).unwrap();
+    let RunOutcome::HostCall(entry) = vm.run_slice(refresh, SliceBudget::default(), || 0).unwrap()
+    else {
+        panic!()
+    };
+    vm.heap.unbind_property(binding).unwrap();
+    let resume = Continuation {
+        version: 1,
+        stage: 0,
+        values: &[output, cell],
+        faults: FaultRetention::Preserve,
+    };
+    let oversized = vec![Value::NULL; vm.limits.max_continuation_values as usize + 1];
+    assert!(matches!(
+        vm.begin_reactive(
+            entry,
+            output,
+            false,
+            Continuation {
+                values: &oversized,
+                ..resume
+            }
+        ),
+        Err(VmError::Limit)
+    ));
+    assert!(matches!(
+        vm.start_derived(output, OWNER),
+        Err(VmError::Heap(HeapError::BindingCycle))
+    ));
+    vm.begin_reactive(entry, output, false, resume).unwrap();
+    vm.heap.observe_read(cell, Some(0)).unwrap();
+    vm.heap.commit_derived(output, Value::int(2)).unwrap();
+    assert_eq!(vm.heap.host_property(field).unwrap().as_int(), Some(1));
+    vm.heap.cell_write(cell, Value::int(3)).unwrap();
+    assert!(vm.heap.next_derived().unwrap().is_none());
 }
 
 #[test]

@@ -8,7 +8,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Removed the unused `standard_derived_commit` field from `NativeContract` and `NativeSupport` and the two `compact_derived_*` counters. `derived_starts` and `derived_outputs` count actual work.
 
-- A failed or cancelled `derive` refresh keeps its previous subscriptions. Reading multiple fields of the same object registers the observer once.
+- `Heap::derived_is_current` takes only the output. A failed or cancelled `derive` refresh keeps its previous subscriptions. Reading multiple fields of the same object registers the observer once. Detaching the last consumer cancels publication even between dispatch and callback entry.
 
 - `Heap::alloc_record` rejects `Dict` and `Instance`. Build dictionaries with `alloc_dict` or `alloc_ordered_dict`. An instance’s `ObjectInfo::len` counts its inherited and local fields. Use `instance_field_value` and `instance_field_write` for field access.
 

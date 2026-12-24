@@ -25,7 +25,6 @@ pub(in crate::aside) fn presentation_current(
     stage: &stage::StageBinding,
     result: Value,
     owner: Value,
-    evaluating: Option<Value>,
 ) -> Result<bool, AdapterError> {
     if owner.tag() == ValueTag::Null || crate::aside::scopes::is_scope(heap, owner) {
         return Ok(true);
@@ -42,7 +41,7 @@ pub(in crate::aside) fn presentation_current(
     if target.tag() == ValueTag::Null || !field(heap, target, T::Result)?.same_bits(result) {
         return Ok(true);
     }
-    if heap.derived_is_current(get(heap, s, S::Window)?, evaluating)? {
+    if heap.derived_is_current(get(heap, s, S::Window)?)? {
         return Ok(true);
     }
     heap.set_field(target, T::Armed as u32, Value::int(-1))?;
@@ -402,7 +401,7 @@ impl SessionVm {
             return Ok(false);
         }
         let window = get(self.vm.heap(), s, S::Window)?;
-        if !self.vm.heap_mut().derived_is_current(window, None)? {
+        if !self.vm.heap_mut().derived_is_current(window)? {
             return Ok(false);
         }
         let start = num(self.vm.heap(), s, S::Start)?;

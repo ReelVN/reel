@@ -26,7 +26,7 @@ impl Heap {
         if self.capture_index(output)?.is_some() {
             return Err(HeapError::BindingCycle);
         }
-        let current = self.derived_is_current_work(output, None, &mut grant)?;
+        let current = self.derived_is_current_work(output, &mut grant)?;
         Ok((!current).then_some(output))
     }
 
@@ -101,15 +101,9 @@ impl Heap {
     }
 
     /// Check committed dependencies without running or dequeuing observers.
-    /// `evaluating` covers a scheduler's claimed output before begin_derived.
-    /// Ordinary endpoints use direct invalidation. Only derived ancestors need
-    /// visiting; the private index rebuilds after binding changes or restoration.
-    pub fn derived_is_current(
-        &mut self,
-        output: Value,
-        evaluating: Option<Value>,
-    ) -> Result<bool, HeapError> {
-        self.derived_is_current_work(output, evaluating, &mut |_, _| Ok(()))
+    /// Dispatched observers and their dependents remain pending through callback entry.
+    pub fn derived_is_current(&mut self, output: Value) -> Result<bool, HeapError> {
+        self.derived_is_current_work(output, &mut |_, _| Ok(()))
     }
 
     fn queue_freshness_input(
@@ -157,7 +151,6 @@ impl Heap {
     fn derived_is_current_work(
         &mut self,
         output: Value,
-        evaluating: Option<Value>,
         grant: &mut impl FnMut(u64, u64) -> Result<(), HeapError>,
     ) -> Result<bool, HeapError> {
         let revision = [
@@ -166,7 +159,7 @@ impl Heap {
             self.evaluation,
         ];
         let root = self.read_object(output)?;
-        let cached = if evaluating.is_none() && root.object.derived() {
+        let cached = if root.object.derived() {
             let dependencies = root.host_payload(DerivedSlot::Dependencies as u32)?;
             if dependencies.same_bits(Value::NULL) {
                 None
@@ -196,10 +189,7 @@ impl Heap {
             if !current.object.derived() {
                 continue;
             }
-            if current.object.derived_dirty()
-                || evaluating.is_some_and(|value| value.same_bits(host))
-                || self.capture_index(host)?.is_some()
-            {
+            if current.object.derived_dirty() || self.capture_index(host)?.is_some() {
                 return Ok(false);
             }
             let dependencies = current.host_payload(DerivedSlot::Dependencies as u32)?;

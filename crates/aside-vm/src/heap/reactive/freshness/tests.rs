@@ -127,21 +127,23 @@ fn repeated_freshness_reads_skip_the_graph_until_scheduling_or_capture_changes()
     for _ in 0..32 {
         output = derived(&mut heap, output, 0);
     }
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     let walk = heap.freshness_walk;
     for _ in 0..32 {
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
     }
     assert_eq!(heap.freshness_walk, walk);
 
     heap.schedule_derived(shared).unwrap();
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
+    assert!(heap.next_derived().unwrap().unwrap().same_bits(shared));
+    assert!(heap.derived_is_current(output).unwrap());
     heap.claim_derived(shared).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
     heap.begin_untracked(shared).unwrap();
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
     heap.end_derived(shared).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
 }
 
 #[test]
@@ -200,7 +202,7 @@ fn freshness_equal_value_binding_and_alias_rebinding_invalidate_cached_plain_end
     };
     let reference = heap.alloc_property_ref(source_field, true).unwrap();
     heap.bind_host_property(target, reference).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert!(inputs(&heap, output).ancestors.is_empty());
     let previous_revision = inputs(&heap, output).ancestor_revision;
     let reference = heap
@@ -221,28 +223,28 @@ fn freshness_equal_value_binding_and_alias_rebinding_invalidate_cached_plain_end
             .derived_dirty()
     );
     assert!(heap.binding_revision > previous_revision);
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
     assert_eq!(inputs(&heap, output).ancestors.len(), 1);
     let reference = heap.alloc_property_ref(source_field, true).unwrap();
     heap.unbind_property(reference).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert!(inputs(&heap, output).ancestors.is_empty());
     let revision = heap.binding_revision;
     heap.invalidate_reactive(source, Some(1)).unwrap();
     assert_eq!(heap.binding_revision, revision);
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     heap.begin_derived(output).unwrap();
     heap.observe_read(alias, Some(0)).unwrap();
     heap.commit_derived(output, Value::int(0)).unwrap();
     for input in others {
         heap.invalidate_reactive(input, Some(0)).unwrap();
     }
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     heap.invalidate_reactive(alias, Some(0)).unwrap();
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
     heap.disconnect_derived(output).unwrap();
     heap.invalidate_reactive(alias, Some(0)).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
 }
 
 #[test]
@@ -251,31 +253,31 @@ fn freshness_conditional_dependencies_and_cancelled_capture_keep_only_committed_
     let source = model(&mut heap);
     let upstream = derived(&mut heap, source, 1);
     let output = derived(&mut heap, upstream, 0);
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert_eq!(inputs(&heap, output).ancestors.len(), 1);
     let original = heap
         .host_payload(output, DerivedSlot::Dependencies as u32)
         .unwrap();
     heap.begin_derived(output).unwrap();
     heap.observe_read(source, Some(0)).unwrap();
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
     heap.end_derived(output).unwrap();
     assert!(
         heap.host_payload(output, DerivedSlot::Dependencies as u32)
             .unwrap()
             .same_bits(original)
     );
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     heap.begin_derived(output).unwrap();
     heap.observe_read(source, Some(0)).unwrap();
     heap.commit_derived(output, Value::int(0)).unwrap();
     assert_eq!(inputs(&heap, output).ancestor_revision, 0);
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert!(inputs(&heap, output).ancestors.is_empty());
     heap.invalidate_reactive(source, Some(1)).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     heap.invalidate_reactive(source, Some(0)).unwrap();
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
 }
 
 #[test]
@@ -305,14 +307,14 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
         .reserve(heap.budget_usage().remaining_bytes() - 63)
         .unwrap();
     assert!(matches!(
-        heap.derived_is_current(output, None),
+        heap.derived_is_current(output),
         Err(HeapError::ResourceLimit { requested: 32, .. })
     ));
     assert_eq!(inputs(&heap, output).ancestor_revision, 0);
     assert_eq!(inputs(&heap, output).ancestors.len(), 8);
     drop(reserved);
     let before = heap.stats().payload_bytes;
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert_eq!(inputs(&heap, output).ancestors.len(), 33);
     let capacity = inputs(&heap, output).ancestors.capacity();
     assert_eq!(
@@ -323,7 +325,7 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
     while heap.phase() != GcPhase::Idle {
         heap.gc_step(crate::GcBudget::default()).unwrap();
     }
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     heap.release_root(root).unwrap();
     heap.begin_collection().unwrap();
     while heap.phase() != GcPhase::Idle {
@@ -365,7 +367,7 @@ fn freshness_snapshot_rebuilds_cached_aliases_from_remapped_sources() {
     .unwrap();
     let output = derived(&mut heap, source, 0);
     heap.add_root(RootOwner(1), RootKind::Host, output).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert_eq!(inputs(&heap, output).ancestors.len(), 1);
     let registry = SnapshotRegistry::default();
     let (mut restored, map) = roundtrip_heap(&heap, &registry);
@@ -374,17 +376,17 @@ fn freshness_snapshot_rebuilds_cached_aliases_from_remapped_sources() {
     let output = map.value(output).unwrap();
     assert_eq!(inputs(&restored, output).ancestor_revision, 0);
     assert_eq!(inputs(&restored, output).ancestors.capacity(), 0);
-    assert!(restored.derived_is_current(output, None).unwrap());
+    assert!(restored.derived_is_current(output).unwrap());
     assert_eq!(inputs(&restored, output).ancestors.len(), 1);
     restored.invalidate_reactive(source2, Some(1)).unwrap();
-    assert!(!restored.derived_is_current(output, None).unwrap());
+    assert!(!restored.derived_is_current(output).unwrap());
 }
 
 #[test]
 fn freshness_shared_ancestors_are_visited_once_and_marks_expire_between_queries() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = model(&mut heap);
-    assert!(heap.derived_is_current(source, None).unwrap());
+    assert!(heap.derived_is_current(source).unwrap());
     let shared = derived(&mut heap, source, 0);
     let left = derived(&mut heap, shared, 0);
     let right = derived(&mut heap, shared, 0);
@@ -393,12 +395,14 @@ fn freshness_shared_ancestors_are_visited_once_and_marks_expire_between_queries(
     heap.observe_read(left, Some(0)).unwrap();
     heap.observe_read(right, Some(0)).unwrap();
     heap.commit_derived(output, Value::int(0)).unwrap();
-    assert!(heap.derived_is_current(output, None).unwrap());
+    assert!(heap.derived_is_current(output).unwrap());
     assert_eq!(heap.property_work.len(), 4);
     let previous = inputs(&heap, shared).freshness_visit;
-    assert!(!heap.derived_is_current(output, Some(shared)).unwrap());
+    heap.claim_derived(shared).unwrap();
+    assert!(!heap.derived_is_current(output).unwrap());
     assert!(inputs(&heap, shared).freshness_visit > previous);
-    assert!(heap.derived_is_current(output, None).unwrap());
+    heap.end_derived(shared).unwrap();
+    assert!(heap.derived_is_current(output).unwrap());
     heap.invalidate_reactive(source, Some(0)).unwrap();
-    assert!(!heap.derived_is_current(output, None).unwrap());
+    assert!(!heap.derived_is_current(output).unwrap());
 }

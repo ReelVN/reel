@@ -87,8 +87,8 @@ fn observed_cells_keep_semantic_dependencies_without_observing_ordinary_reads() 
         };
         assert_eq!(value.as_int(), Some(41));
         heap.commit_derived(output, value).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
         heap.cell_write(cell, Value::int(42)).unwrap();
-        assert_eq!(heap.derived_is_current(output, None).unwrap(), !observed);
+        assert_eq!(heap.derived_is_current(output).unwrap(), !observed);
     }
 }

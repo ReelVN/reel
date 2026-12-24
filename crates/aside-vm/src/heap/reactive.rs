@@ -27,7 +27,8 @@ pub(crate) enum DerivedSlot {
     Suspended,
 }
 
-// Only live evaluations occupy slots. The most recent one for a task owns its reads.
+// Dispatch reserves the output for this task. Evaluation zero owns no reads
+// until the native chooses tracked evaluation or untracked construction.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Capture {
     pub slot: usize,
@@ -43,6 +44,7 @@ impl Heap {
             .iter()
             .rev()
             .find(|c| c.slot == self.active_slot)
+            .filter(|c| c.evaluation != 0)
             .copied()
     }
 
@@ -53,9 +55,21 @@ impl Heap {
             .map(|n| n as usize))
     }
 
-    pub(super) fn push_capture(&mut self, capture: Capture) -> Result<(), HeapError> {
+    fn capture_growth(&self) -> usize {
         if self.captures.len() == self.captures.capacity() {
-            let extra = self.captures.len().max(4);
+            self.captures.len().max(4)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn capture_growth_bytes(&self) -> u64 {
+        (self.capture_growth() * size_of::<Capture>()) as u64
+    }
+
+    pub(super) fn push_capture(&mut self, capture: Capture) -> Result<(), HeapError> {
+        let extra = self.capture_growth();
+        if extra != 0 {
             let bytes = (extra * size_of::<Capture>()) as u64;
             self.ensure_bytes(bytes)?;
             self.captures
@@ -132,16 +146,8 @@ impl Heap {
         self.begin_capture(output, Value::NULL)
     }
 
-    fn begin_capture(&mut self, output: Value, candidate: Value) -> Result<(), HeapError> {
-        if self.capture_index(output)?.is_some() {
-            return Err(HeapError::BindingCycle);
-        }
-        let evaluation = self
-            .evaluation
-            .checked_add(1)
-            .ok_or(HeapError::IdentityExhausted)?;
+    fn attach_capture(&mut self, output: Value, evaluation: u64) -> Result<(), HeapError> {
         self.root_insertion_barrier(output)?;
-        self.set_host_payload(output, DerivedSlot::Candidate as u32, candidate)?;
         self.push_capture(Capture {
             slot: self.active_slot,
             output,
@@ -149,12 +155,42 @@ impl Heap {
             invalidated: self.derived_is_queued(output)?,
             disconnected: false,
         })?;
-        self.set_host_payload(
+        if let Err(e) = self.set_host_payload(
             output,
             DerivedSlot::Active as u32,
             Value::int((self.captures.len() - 1) as i64),
-        )?;
+        ) {
+            self.captures.pop();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn begin_capture(&mut self, output: Value, candidate: Value) -> Result<(), HeapError> {
+        let evaluation = self
+            .evaluation
+            .checked_add(1)
+            .ok_or(HeapError::IdentityExhausted)?;
+        if let Some(index) = self.capture_index(output)? {
+            let active = self.captures[index];
+            if active.slot != self.active_slot || active.evaluation != 0 {
+                return Err(HeapError::BindingCycle);
+            }
+            if !active.disconnected {
+                self.set_host_payload(output, DerivedSlot::Candidate as u32, candidate)?;
+            }
+            self.captures[index].evaluation = evaluation;
+        } else {
+            self.set_host_payload(output, DerivedSlot::Candidate as u32, candidate)?;
+            self.attach_capture(output, evaluation)?;
+        }
         self.evaluation = evaluation;
+        Ok(())
+    }
+
+    pub(crate) fn retry_derived(&mut self, output: Value) -> Result<(), HeapError> {
+        let index = self.capture_index(output)?.unwrap();
+        self.captures[index].evaluation = 0;
         Ok(())
     }
 
@@ -795,7 +831,7 @@ mod tests {
         heap.set_host_payload(host, 0, child).unwrap();
         assert!(heap.info(host).unwrap().content_version > version);
         assert!(!heap.derived_pending());
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
         while heap.phase() != GcPhase::Idle {
             heap.gc_step(crate::GcBudget {
                 units: 1,
@@ -828,17 +864,18 @@ mod tests {
         let unrelated = heap.alloc_derived(Value::NULL).unwrap();
         heap.begin_derived(unrelated).unwrap();
         heap.commit_derived(unrelated, Value::NULL).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
         heap.invalidate_reactive(source, None).unwrap();
-        assert!(!heap.derived_is_current(output, None).unwrap());
-        assert!(heap.derived_is_current(unrelated, None).unwrap());
+        assert!(!heap.derived_is_current(output).unwrap());
+        assert!(heap.derived_is_current(unrelated).unwrap());
         assert!(heap.next_derived().unwrap().unwrap().same_bits(upstream));
-        assert!(!heap.derived_is_current(output, Some(upstream)).unwrap());
+        heap.claim_derived(upstream).unwrap();
+        assert!(!heap.derived_is_current(output).unwrap());
         heap.begin_derived(upstream).unwrap();
-        assert!(!heap.derived_is_current(output, None).unwrap());
+        assert!(!heap.derived_is_current(output).unwrap());
         heap.observe_read(source, None).unwrap();
         heap.commit_derived(upstream, Value::int(1)).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
         assert!(heap.next_derived().unwrap().is_none());
         heap.publish_host_property(
             PropertyId {
@@ -848,17 +885,17 @@ mod tests {
             Value::int(2),
         )
         .unwrap();
-        assert!(!heap.derived_is_current(output, None).unwrap());
+        assert!(!heap.derived_is_current(output).unwrap());
         assert!(heap.next_derived().unwrap().unwrap().same_bits(output));
         heap.begin_derived(output).unwrap();
         heap.observe_read(upstream, Some(0)).unwrap();
         heap.commit_derived(output, Value::int(2)).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
         assert!(heap.next_derived().unwrap().is_none());
         heap.begin_untracked(output).unwrap();
-        assert!(!heap.derived_is_current(output, None).unwrap());
+        assert!(!heap.derived_is_current(output).unwrap());
         heap.end_derived(output).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
+        assert!(heap.derived_is_current(output).unwrap());
     }
 
     fn model_fields(heap: &mut Heap, n: u32) -> Value {

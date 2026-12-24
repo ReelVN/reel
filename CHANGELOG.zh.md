@@ -8,7 +8,7 @@
 
 - 删除 `NativeContract` 和 `NativeSupport` 上未生效的 `standard_derived_commit` 字段以及两个 `compact_derived_*` 计数器。`derived_starts` 和 `derived_outputs` 统计实际执行次数。
 
-- `derive` 刷新失败或取消时保留原订阅。同一对象的多个字段共用一次订阅。
+- `Heap::derived_is_current` 只接收输出。`derive` 刷新失败或取消时保留原订阅。同一对象的多个字段共用一次订阅。若最后一个使用者在任务派发后、回调开始前解绑，刷新结果也将丢弃。
 
 - `Heap::alloc_record` 不再接受 `Dict` 和 `Instance`。字典用 `alloc_dict` 或 `alloc_ordered_dict` 创建。实例的 `ObjectInfo::len` 只统计继承字段和自身字段，通过 `instance_field_value` 和 `instance_field_write` 读写。
 
