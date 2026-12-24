@@ -66,7 +66,6 @@ impl Cursor {
         program: &VerifiedProgram,
         window: &mut crate::bytecode::CodeWindow,
         meter: &mut Meter,
-        #[cfg(feature = "profiling")] profile: &step_costs::State,
     ) -> Result<Option<BodyInstruction>, VmError> {
         if !meter.admits(0, 1, 0) {
             return Ok(None);
@@ -76,15 +75,10 @@ impl Cursor {
             (instruction, self.instruction_end)
         } else {
             // CodeStore allocation cannot collect Heap roots or relocate slots.
-            let Some(decoded) = step_cost!(
-                profile,
-                Fetch,
-                self.point(),
-                program.package().functions[self.function.index()]
+            let Some(decoded) = program.package().functions[self.function.index()]
                     .code
                     .fetch_budgeted(self.pc.index(), window, &mut |work, allocation| meter
-                        .take(0, work, allocation),)
-            )?
+                        .take(0, work, allocation),)?
             else {
                 return Ok(None);
             };
@@ -101,15 +95,6 @@ impl Cursor {
             next,
         }))
     }
-    #[cfg(feature = "profiling")]
-    fn point(&self) -> Option<step_costs::StepPoint> {
-        Some(step_costs::StepPoint {
-            function: self.function.0,
-            pc: self.pc.0,
-            native: None,
-            mode: 0,
-        })
-    }
 }
 
 struct Block<'a> {
@@ -125,10 +110,6 @@ struct Block<'a> {
     class_ic: &'a member_hints::ClassIc,
     method_bindings: &'a method_bindings::MethodBindings,
     script_binding_hits: &'a mut u64,
-    #[cfg(feature = "profiling")]
-    profile: &'a step_costs::State,
-    #[cfg(feature = "execution-counts")]
-    execution_counts: &'a execution_counts::State,
 }
 
 #[derive(Clone, Copy)]
@@ -166,11 +147,7 @@ impl Vm {
         meter: &mut Meter,
         now: Option<&mut dyn FnMut() -> u64>,
     ) -> Result<ScalarStep, VmError> {
-        #[cfg(feature = "profiling")]
-        let driver = self.step_costs.start_driver(step_costs::Phase::Scalar);
         let result = self.scalar_block(meter, now);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_driver(driver);
         result
     }
 
@@ -180,12 +157,7 @@ impl Vm {
         now: Option<&mut dyn FnMut() -> u64>,
     ) -> Result<ScalarStep, VmError> {
         let Some(Frame::Script(frame)) = self.active.frames.data.last() else {
-            return step_cost!(
-                self.step_costs,
-                Scalar,
-                self.step_profile_point(),
-                Ok(ScalarStep::General)
-            );
+            return Ok(ScalarStep::General);
         };
         if !matches!(frame.phase, ScriptPhase::Body) {
             unreachable!("non-Body Script phases execute in script_execution_block");
@@ -207,8 +179,6 @@ impl Vm {
         meter: &mut Meter,
         now: &mut dyn FnMut() -> u64,
     ) -> Result<ScalarStep, VmError> {
-        #[cfg(feature = "profiling")]
-        let driver = self.step_costs.start_driver(step_costs::Phase::Scalar);
         let mut cursor = Cursor::capture(working);
         let result = self.scalar_body(&mut cursor, Some(working), meter, Some(now));
         cursor.publish(working);
@@ -217,8 +187,6 @@ impl Vm {
         };
         cursor.publish(stored);
         let result = result.and_then(|exit| self.finish_scalar(exit, Some(working)));
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_driver(driver);
         result
     }
 
@@ -240,8 +208,6 @@ impl Vm {
             &self.program,
             &mut self.code_window,
             meter,
-            #[cfg(feature = "profiling")]
-            &self.step_costs,
         )?;
         let Some(instruction) = fetched else {
             return Ok(Exit::Budget);
@@ -293,10 +259,6 @@ impl Vm {
             class_ic: &self.class_ic,
             method_bindings: &self.method_bindings,
             script_binding_hits: &mut self.script_binding_hits,
-            #[cfg(feature = "profiling")]
-            profile: &self.step_costs,
-            #[cfg(feature = "execution-counts")]
-            execution_counts: &self.execution_counts,
         };
         let Some(Frame::Script(stored)) = self.active.frames.data.last_mut() else {
             unreachable!("a borrowed Body window retains its frame")
@@ -364,12 +326,7 @@ impl Block<'_> {
                 }
             }
             step += 1;
-            match step_cost!(
-                self.profile,
-                Scalar,
-                self.point(),
-                self.step(meter, first.take())
-            )? {
+            match self.step(meter, first.take())? {
                 Exit::Done => {}
                 exit => return Ok(exit),
             }
@@ -377,10 +334,6 @@ impl Block<'_> {
         Ok(Exit::Done)
     }
 
-    #[cfg(feature = "profiling")]
-    fn point(&self) -> Option<step_costs::StepPoint> {
-        self.cursor.point()
-    }
 
     fn step(&mut self, meter: &mut Meter, first: Option<BodyInstruction>) -> Result<Exit, VmError> {
         let decoded = if let Some(first) = first {
@@ -390,8 +343,6 @@ impl Block<'_> {
                 self.program,
                 self.code_window,
                 meter,
-                #[cfg(feature = "profiling")]
-                self.profile,
             )?
             else {
                 return Ok(Exit::Budget);
@@ -416,8 +367,6 @@ impl Block<'_> {
             if !meter.take(1, work, 0) {
                 return Ok(Exit::Budget);
             }
-            instruction_admitted!(self, op);
-            execution_count!(self, BytecodeExecutions, 1);
             let result = match op {
                 Opcode::Clear => self.registers.clear([a]),
                 Opcode::Clear2 => self.registers.clear([a, b]),
@@ -436,8 +385,6 @@ impl Block<'_> {
                 return Ok(Exit::General(op));
             };
             assert!(meter.take(1, 1, 0));
-            instruction_admitted!(self, op);
-            execution_count!(self, BytecodeExecutions, 1);
             self.cursor.advance(target);
             return Ok(Exit::Done);
         } else {
@@ -452,8 +399,6 @@ impl Block<'_> {
                 return Ok(Exit::General(op));
             };
             assert!(meter.take(1, 1, 0));
-            instruction_admitted!(self, op);
-            execution_count!(self, BytecodeExecutions, 1);
             if let Err(error) = self.registers.write(a, value) {
                 return Ok(Exit::Fault(heap_fault(error)));
             }

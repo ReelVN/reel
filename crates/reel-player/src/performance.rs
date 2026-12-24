@@ -11,18 +11,10 @@ pub(crate) mod recording;
 /// Disabled timing issues no observer clocks or timing-counter writes. The
 /// supplied VM budget clock and execution semantics retain their ordinary path.
 pub fn set_vm_profiling_enabled(enabled: bool) -> Result<bool, &'static str> {
-    #[cfg(feature = "vm-profiling")]
-    {
-        aside_vm::executor::set_profiling_enabled(enabled);
-        Ok(enabled)
-    }
-    #[cfg(not(feature = "vm-profiling"))]
-    {
-        if enabled {
-            Err("vm-timing=on requires reel-player/vm-profiling")
-        } else {
-            Ok(false)
-        }
+    if enabled {
+        Err("vm-timing=on is no longer supported")
+    } else {
+        Ok(false)
     }
 }
 

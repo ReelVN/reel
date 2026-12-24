@@ -9,8 +9,6 @@ struct Observation {
     caches: Vec<u8>,
     values: Vec<u8>,
     clocks: u32,
-    #[cfg(feature = "execution-counts")]
-    counts: ExecutionCounts,
 }
 
 fn observe(vm: &Vm, clocks: u32) -> Observation {
@@ -48,12 +46,6 @@ fn observe(vm: &Vm, clocks: u32) -> Observation {
         caches: postcard::to_allocvec(&caches).unwrap(),
         values: postcard::to_allocvec(&values).unwrap(),
         clocks,
-        #[cfg(feature = "execution-counts")]
-        counts: {
-            let mut counts = vm.execution_counts();
-            counts.heap_id = 0;
-            counts
-        },
     }
 }
 

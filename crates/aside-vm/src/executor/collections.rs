@@ -449,10 +449,6 @@ impl Vm {
             matched: false,
         });
         self.key_stack_push(key).map_err(vm_fault)?;
-        #[cfg(feature = "execution-counts")]
-        if s.dict_work.as_ref().unwrap().named_read(s.member_symbol) {
-            execution_count!(self, NamedDictStarts, 1);
-        }
         s.phase = ScriptPhase::DictValidate;
         Ok(())
     }
@@ -568,30 +564,13 @@ impl Vm {
                 || self.dict_version(self.value(s.env, 1)?, work.action)? != work.version,
         )
     }
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn dict_step(
         &mut self,
         s: &mut ScriptFrame,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(feature = "profiling")]
-        let span = self.step_costs.start_part(
-            if s.dict_work
-                .as_ref()
-                .is_some_and(|work| work.named_read(s.member_symbol))
-            {
-                if matches!(s.phase, ScriptPhase::DictValidate) {
-                    step_costs::Part::NamedValidate
-                } else {
-                    step_costs::Part::NamedScan
-                }
-            } else {
-                step_costs::Part::OtherDict
-            },
-        );
         let result = self.dict_step_inner(s, meter);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(span, None);
         result
     }
     fn dict_step_inner(&mut self, s: &mut ScriptFrame, meter: &mut Meter) -> Result<bool, VmError> {
@@ -612,7 +591,6 @@ impl Vm {
                 return Ok(false);
             }
             if named {
-                execution_count!(self, NamedDictSteps, 1);
             }
             // Validate the saved entry before resolving or refreshing its bound
             // source. Key validation may still own a rooted comparison stack.
@@ -736,7 +714,6 @@ impl Vm {
                 Err(error) => {
                     assert!(meter.take(0, cost.0, 0));
                     if named {
-                        execution_count!(self, NamedDictSteps, 1);
                     }
                     self.collection_fault(s, heap_fault(error))?;
                     return Ok(true);
@@ -790,18 +767,14 @@ impl Vm {
             return Ok(false);
         }
         if named {
-            execution_count!(self, NamedDictSteps, 1);
             if scan && !work.matched && work.entry == 0 && hint.is_none() {
-                execution_count!(self, NamedDictHintAbsent, 1);
             }
         }
         if let Some((entry, symbol, _, trusted)) = hint {
             if trusted || self.member_hint_matches(dict, entry, symbol)? {
                 if named {
                     if trusted {
-                        execution_count!(self, NamedDictHintTrusted, 1);
                     } else {
-                        execution_count!(self, NamedDictHintChecked, 1);
                     }
                 }
                 let lookup = s.dict_work.as_mut().unwrap();
@@ -811,7 +784,6 @@ impl Vm {
                 // resolves reactive reads and admits the original commit work.
                 return Ok(true);
             } else if named {
-                execution_count!(self, NamedDictHintRejected, 1);
             }
         }
         if let Some(read) = refresh {
@@ -836,7 +808,6 @@ impl Vm {
             self.dict_commit(s, host_method)?;
         } else {
             if named {
-                execution_count!(self, NamedDictCandidates, 1);
             }
             let key = self.value(s.env, 2)?;
             let candidate = self.heap.dict_key(dict, work.entry)?;
@@ -932,21 +903,13 @@ impl Vm {
         s.phase = ScriptPhase::DictScan;
         Ok(())
     }
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     fn dict_commit(
         &mut self,
         s: &mut ScriptFrame,
         host_method: Option<FunctionId>,
     ) -> Result<(), VmError> {
-        #[cfg(feature = "profiling")]
-        let span = s
-            .dict_work
-            .as_ref()
-            .filter(|work| work.named_read(s.member_symbol))
-            .and_then(|_| self.step_costs.start_part(step_costs::Part::NamedCommit));
         let result = self.dict_commit_inner(s, host_method);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(span, None);
         result
     }
     fn dict_commit_inner(
@@ -1065,7 +1028,6 @@ impl Vm {
                     };
                     self.put(s.regs, dest.0, value)?;
                     if work.named_read(s.member_symbol) {
-                        execution_count!(self, NamedHostMethods, 1);
                     }
                     s.dict_work = None;
                     self.clear(s.env, 1)?;

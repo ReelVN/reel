@@ -14,17 +14,13 @@ impl Vm {
             if let Some(instruction) = s.instruction.filter(|_| s.instruction_pc == s.pc) {
                 (instruction, s.instruction_end.index())
             } else {
-                let Some(decoded) = step_cost!(
-                    self,
-                    Fetch,
-                    self.program.package().functions[s.code.function.index()]
+                let Some(decoded) = self.program.package().functions[s.code.function.index()]
                         .code
                         .fetch_budgeted(
                             s.pc.index(),
                             &mut self.code_window,
                             &mut |work, allocation| m.take(0, work, allocation),
-                        )
-                )?
+                        )?
                 else {
                     return Ok(false);
                 };
@@ -54,8 +50,6 @@ impl Vm {
     ) -> Result<bool, VmError> {
         debug_assert!(matches!(s.phase, ScriptPhase::Body));
         debug_assert_eq!(s.instruction_pc, s.pc);
-        #[cfg(feature = "execution-counts")]
-        self.execution_counts.step(&s.phase);
         self.script_body_instruction(
             s,
             m,
@@ -85,8 +79,6 @@ impl Vm {
         s.instruction_end = next;
         s.member_symbol = matches!(op, Opcode::MemberGet | Opcode::MemberSet)
             .then_some(SymbolId(instruction.operands[2]));
-        #[cfg(feature = "execution-counts")]
-        let admitted_opcode = op;
         let [a, mut b, mut c] = instruction.operands;
         let mut index_work = 0;
         if matches!(op, Opcode::IndexGet | Opcode::IndexSet) {
@@ -124,7 +116,6 @@ impl Vm {
                     Ok(name) => name,
                     Err(kind) => {
                         assert!(m.take(1, index_work + 1, 0));
-                        instruction_admitted!(self, admitted_opcode);
                         self.collection_fault(s, kind)?;
                         self.publish_body_frame(top, s);
                         return Ok(true);
@@ -142,7 +133,7 @@ impl Vm {
             }
         }
         let mut plan = InstructionPlan::None;
-        if op == Opcode::Return && step_cost!(self, Execute, self.fast_script_return(s, Reg(a), m))?
+        if op == Opcode::Return && self.fast_script_return(s, Reg(a), m)?
         {
             return Ok(true);
         }
@@ -152,14 +143,13 @@ impl Vm {
             plan = InstructionPlan::TextMatch { branch, accepted };
             (work, 0)
         } else {
-            match step_cost!(self, Cost, self.instruction_cost(s, op, a, b, c, &mut plan)) {
+            match self.instruction_cost(s, op, a, b, c, &mut plan) {
                 Ok((work, allocation)) => (work + index_work, allocation),
                 Err(error) => {
                     if !m.take(1, 1 + index_work, 0) {
                         self.publish_body_frame(top, s);
                         return Ok(false);
                     }
-                    instruction_admitted!(self, admitted_opcode);
                     self.put(s.env, 1, Value::NULL)?;
                     self.clear(s.env, 2)?;
                     s.phase = ScriptPhase::Exit {
@@ -182,14 +172,8 @@ impl Vm {
         };
         let mut cost = (work, allocation);
         if matches!(op, Opcode::Call | Opcode::CallNoWait)
-            && step_cost!(
-                self,
-                Execute,
-                self.direct_native_leaf(s, Reg(a), DescriptorId(b), next, &plan, cost, m)
-            )?
+            && self.direct_native_leaf(s, Reg(a), DescriptorId(b), next, &plan, cost, m)?
         {
-            instruction_admitted!(self, admitted_opcode);
-            execution_count!(self, BytecodeExecutions, 1);
             self.publish_body_frame(top, s);
             return Ok(true);
         }
@@ -259,8 +243,6 @@ impl Vm {
             return Ok(false);
         }
         if let Some(read) = refresh {
-            instruction_admitted!(self, admitted_opcode);
-            execution_count!(self, ReactiveSuspensions, 1);
             self.publish_body_frame(top, s);
             if let Err(error) = self.push_reactive_read(s, read) {
                 self.collection_fault(s, vm_fault(error))?;
@@ -269,22 +251,13 @@ impl Vm {
             return Ok(true);
         }
         s.instruction = None;
-        instruction_admitted!(self, admitted_opcode);
-        execution_count!(self, BytecodeExecutions, 1);
         if let InstructionPlan::NamedRead(read) = &plan
-            && step_cost!(
-                self,
-                Execute,
-                self.direct_named_read(s, read, Reg(a), Reg(b), SymbolId(c), m)
-            )?
+            && self.direct_named_read(s, read, Reg(a), Reg(b), SymbolId(c), m)?
         {
             self.publish_body_frame(top, s);
             return Ok(true);
         }
-        let step = step_cost!(
-            self,
-            Execute,
-            match plan {
+        let step = match plan {
                 InstructionPlan::ClassRead(target, _) =>
                     self.execute_class_read(s, target, Reg(a), Pc(next_pc as u32)),
                 InstructionPlan::Callee(callee) =>
@@ -313,8 +286,7 @@ impl Vm {
                     })
                 }
                 InstructionPlan::None => self.execute(s, op, a, b, c, Pc(next_pc as u32)),
-            }
-        );
+            };
         match step {
             Ok(true) => {
                 // Call/await committed this cursor before pushing the successor.
@@ -401,31 +373,9 @@ impl Vm {
             return Ok(false);
         }
         assert!(m.take(1, total_work, 0));
-        instruction_admitted!(self, Opcode::Return);
-        execution_count!(self, BytecodeExecutions, 1);
-        #[cfg(feature = "execution-counts")]
-        {
-            self.execution_counts.step(&ScriptPhase::Exit {
-                origin: s.pc,
-                reason: ExitReason::Return,
-                skip: None,
-            });
-            self.execution_counts.step(&ScriptPhase::ExitApply {
-                origin: s.pc,
-                reason: ExitReason::Return,
-                handler: None,
-            });
-            self.execution_counts.step(&ScriptPhase::Release {
-                reason: ExitReason::Return,
-            });
-        }
         self.put(parent_regs, dest_reg.0, value)?;
-        part_cost!(
-            self.step_costs,
-            RootRelease,
-            self.slots
-                .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])
-        )?;
+        self.slots
+                .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])?;
         self.active.frames.data.pop();
         Ok(true)
     }

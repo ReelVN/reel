@@ -50,8 +50,6 @@ impl Vm {
         script.context.no_wait = true;
         script.phase = ScriptPhase::CompactBegin;
         self.publish_script_frame(top, &script);
-        #[cfg(feature = "profiling")]
-        self.step_costs.script_entry(script.code.function, true);
         self.derived_starts += 1;
         self.compact_derived_starts += 1;
         Ok(())
@@ -133,12 +131,7 @@ impl Vm {
             await_activation: None,
         };
         *self.active.frames.data.last_mut().unwrap() = Frame::Native(frame);
-        part_cost!(
-            self.step_costs,
-            RootRelease,
-            self.slots.release(&mut self.heap, script.regs)
-        )?;
-        execution_count!(self, CompactCommits, 1);
+        self.slots.release(&mut self.heap, script.regs)?;
         Ok(true)
     }
 }

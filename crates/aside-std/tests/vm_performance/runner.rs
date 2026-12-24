@@ -46,8 +46,6 @@ impl Mode {
 }
 
 pub struct Row {
-    #[cfg(feature = "execution-counts")]
-    pub counts: aside_vm::executor::ExecutionCounts,
     pub elapsed: std::time::Duration,
     pub instructions: u64,
     pub work: u64,
@@ -88,8 +86,6 @@ impl Machine {
         let vm = &mut self.vm;
         let function = super::support::function_id(vm.program(), name);
         let before = vm.stats();
-        #[cfg(feature = "execution-counts")]
-        let counts_before = vm.execution_counts();
         let mut progress = Progress::default();
         let start = Instant::now();
         let task = vm
@@ -103,8 +99,6 @@ impl Machine {
         );
         let after = vm.stats();
         Row {
-            #[cfg(feature = "execution-counts")]
-            counts: vm.execution_counts().checked_delta(&counts_before).unwrap(),
             elapsed,
             instructions: after.cumulative_instructions - before.cumulative_instructions,
             work: after.cumulative_work - before.cumulative_work,

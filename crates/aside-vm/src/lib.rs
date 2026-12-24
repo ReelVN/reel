@@ -32,8 +32,6 @@ pub use frame_slots::{
     FrameSlots, FrameSlotsLimits, FrameSlotsStats, RangePosition, RangeReleaseCursor,
     RangeReleaseProgress, RelocationCost, RootRanges,
 };
-#[cfg(feature = "execution-counts")]
-pub use gc::GC_WORK_NAMES;
 pub use gc::{GcBudget, GcPhase, GcProgress};
 pub use heap::{
     ChangeCursor, DictLookupProgress, DictLookupStatus, DictRead, DictStringLookup, Heap,

@@ -6,8 +6,6 @@ pub(in crate::executor) struct ClassReadContext<'a> {
     pub(in crate::executor) class_member_hints:
         &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
     pub(in crate::executor) class_ic: &'a member_hints::ClassIc,
-    #[cfg(feature = "profiling")]
-    pub(in crate::executor) profile: &'a step_costs::State,
 }
 
 impl ClassReadContext<'_> {
@@ -179,38 +177,15 @@ impl ClassReadContext<'_> {
         self.heap.get_field(fields, index)
     }
 
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(in crate::executor) fn class_read_from(
         &self,
         object: Value,
         read: ObjectRead<'_>,
         name: SymbolId,
         site: Option<(FunctionId, Pc)>,
-        #[cfg(feature = "profiling")] speculative: bool,
     ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
-        #[cfg(feature = "profiling")]
-        let span = self.profile.start_part(if speculative {
-            step_costs::Part::ClassSpecError
-        } else {
-            step_costs::Part::ClassFinalError
-        });
         let result = self.class_read_inner(object, read, name, site);
-        #[cfg(feature = "profiling")]
-        self.profile.finish_part(
-            span,
-            Some(match (&result, speculative) {
-                (Ok((target, _)), true) if target.cell.is_some() => {
-                    step_costs::Part::ClassSpecField
-                }
-                (Ok(_), true) => step_costs::Part::ClassSpecMethod,
-                (Ok((target, _)), false) if target.cell.is_some() => {
-                    step_costs::Part::ClassFinalField
-                }
-                (Ok(_), false) => step_costs::Part::ClassFinalMethod,
-                (Err(_), true) => step_costs::Part::ClassSpecError,
-                (Err(_), false) => step_costs::Part::ClassFinalError,
-            }),
-        );
         result
     }
     fn class_read_inner(

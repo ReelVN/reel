@@ -2,12 +2,6 @@
 //! VM slice is not a frame: retained samples include all intervening loop work.
 //! These are submission intervals and wall times, not display/GPU timestamps.
 use super::Row;
-#[cfg(feature = "vm-execution-counts")]
-#[path = "frames_counts.rs"]
-mod counts;
-#[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-#[path = "frames_vm.rs"]
-mod vm;
 use reel_core::profile::Phase;
 #[path = "frames_native.rs"]
 mod native;
@@ -113,10 +107,6 @@ struct Frame {
     thread: Option<reel_core::profile::ThreadSnapshot>,
     wall: Option<reel_core::profile::WallSnapshot>,
     native: Option<[u64; native::FIELDS]>,
-    #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-    vm: Option<vm::Observation>,
-    #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-    vm_invalid_reason: u8,
 }
 
 #[derive(Default)]
@@ -137,10 +127,6 @@ pub(super) struct Frames {
     previous_thread: Option<reel_core::profile::ThreadSnapshot>,
     previous_wall: Option<reel_core::profile::WallSnapshot>,
     previous_native: Option<[u64; native::FIELDS]>,
-    #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-    observed_vm: Option<vm::Observation>,
-    #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-    previous_vm: Option<vm::Observation>,
 }
 impl Frames {
     #[cfg(any(target_os = "vita", test))]
@@ -156,11 +142,6 @@ impl Frames {
     }
     /// Capture only at submission boundaries. The cumulative snapshot includes
     /// every intervening maintenance loop and host-side frame-slot API access.
-    #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-    pub(super) fn observe_vm(&mut self, story: Option<&super::StoryRuntime>) {
-        self.observed_vm =
-            story.map(|story| vm::Observation::capture(story.driver().adapter().vm()));
-    }
 
     pub(super) fn record(&mut self, title: &str, row: &Row) {
         if self.labels.back().is_none_or(|(_, label)| label != title) {
@@ -174,10 +155,6 @@ impl Frames {
             self.previous_thread = None;
             self.previous_wall = None;
             self.previous_native = None;
-            #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-            {
-                self.previous_vm = None;
-            }
             if self.labels.capacity() == 0 {
                 self.labels.reserve_exact(LABELS);
             }
@@ -244,21 +221,6 @@ impl Frames {
                 .and_then(|before| after.checked_delta(before))
         });
         self.previous_wall = after;
-        #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-        let (vm, vm_invalid_reason) = {
-            let observed = self.observed_vm.take();
-            let (delta, reason) = match (observed.as_ref(), self.previous_vm.as_ref()) {
-                (None, _) => (None, 2),
-                (Some(_), None) => (None, 1),
-                (Some(after), Some(before)) if !after.same_identity(before) => (None, 3),
-                (Some(after), Some(before)) => match after.checked_delta(before) {
-                    Some(delta) => (Some(delta), 0),
-                    None => (None, 4),
-                },
-            };
-            self.previous_vm = observed;
-            (delta, reason)
-        };
         self.rows.push_back(Frame {
             segment: self.segment,
             index: self.index,
@@ -274,10 +236,6 @@ impl Frames {
             thread,
             wall,
             native: None,
-            #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-            vm,
-            #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-            vm_invalid_reason,
         });
         self.index += presented;
     }
@@ -322,8 +280,8 @@ impl Frames {
             self.dropped,
             self.discarded_loops,
             self.pending.loops,
-            cfg!(feature = "vm-execution-counts"),
-            cfg!(feature = "vm-profiling"),
+            false,
+            false,
             cfg!(feature = "thread-profiling")
         )?;
         for (id, label) in &self.labels {
@@ -343,13 +301,9 @@ impl Frames {
         for phase in CALL_PHASES {
             write!(out, "\t{}_calls", reel_core::profile::NAMES[phase as usize])?;
         }
-        #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-        write!(out, "\tvm_counter_invalid_reason")?;
         wall::columns(out)?;
         native::columns(out)?;
         thread::columns(out)?;
-        #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-        vm::columns(out)?;
         writeln!(out)?;
         let mut rows: Vec<_> = self.slow.iter().chain(&self.rows).collect();
         rows.sort_unstable_by_key(|frame| (frame.segment, frame.index));
@@ -382,13 +336,9 @@ impl Frames {
             for value in frame.work.calls {
                 write!(out, "\t{value}")?;
             }
-            #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-            write!(out, "\t{}", frame.vm_invalid_reason)?;
             wall::values(out, frame.wall.as_ref())?;
             native::values(out, frame.native.as_ref())?;
             thread::values(out, frame.thread.as_ref())?;
-            #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-            vm::values(out, frame.vm.as_ref())?;
             writeln!(out)?;
         }
         writeln!(out, "[reel-frame-report] end")
@@ -398,19 +348,6 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "vm-execution-counts")]
-    use aside_vm::executor::ExecutionCounts;
-    #[cfg(feature = "vm-execution-counts")]
-    fn observation(counts: ExecutionCounts) -> vm::Observation {
-        vm::Observation {
-            gc: Default::default(),
-            counts,
-            #[cfg(feature = "vm-profiling")]
-            driver: Default::default(),
-            #[cfg(feature = "vm-profiling")]
-            steps: Default::default(),
-        }
-    }
     fn row(elapsed: u64, vm: u64, present: bool) -> Row {
         let mut row = Row {
             elapsed,
@@ -657,74 +594,5 @@ mod tests {
         assert_eq!((frame.update_begin, frame.update_end), (6, 6));
     }
 
-    #[cfg(feature = "vm-execution-counts")]
-    #[test]
-    fn vm_reason_codes_and_gc_counts_share_the_presentation_interval() {
-        let mut frames = Frames::default();
-        let mut counts = ExecutionCounts::default();
-        counts.heap_id = 1;
-        counts.epoch = 2;
-        let mut sample = observation(counts);
-        sample.gc.collections = 2;
-        sample.gc.units = 100;
-        sample.gc.work_units = [20, 40, 5, 30, 5];
-        frames.observed_vm = Some(sample);
-        frames.record("a", &row(1000, 0, true));
-        assert_eq!(frames.rows[0].vm_invalid_reason, 1);
-        sample.gc.collections = 3;
-        sample.gc.units = 145;
-        sample.gc.work_units = [24, 65, 6, 40, 10];
-        frames.observed_vm = Some(sample);
-        frames.record("a", &row(2000, 20, true));
-        assert_eq!(frames.rows[1].vm_invalid_reason, 0);
-        let gc = frames.rows[1].vm.unwrap().gc;
-        assert_eq!((gc.collections, gc.units), (1, 45));
-        assert_eq!(gc.work_units, [4, 25, 1, 10, 5]);
-        sample.counts.epoch = 3;
-        frames.observed_vm = Some(sample);
-        frames.record("a", &row(3000, 0, true));
-        assert_eq!(frames.rows[2].vm_invalid_reason, 3);
-        sample.gc.units = 140;
-        frames.observed_vm = Some(sample);
-        frames.record("a", &row(4000, 0, true));
-        assert_eq!(frames.rows[3].vm_invalid_reason, 4);
-        frames.record("a", &row(5000, 0, true));
-        assert_eq!(frames.rows[4].vm_invalid_reason, 2);
-        frames.observed_vm = Some(sample);
-        frames.record("a", &row(6000, 0, true));
-        assert_eq!(frames.rows[5].vm_invalid_reason, 1);
-    }
 
-    #[cfg(feature = "vm-execution-counts")]
-    #[test]
-    fn count_deltas_cross_maintenance_loops_and_reject_labels_and_vm_changes() {
-        let mut frames = Frames::default();
-        let mut counts = ExecutionCounts::default();
-        counts.heap_id = 1;
-        counts.epoch = 2;
-        counts.script_entries = 10;
-        frames.observed_vm = Some(observation(counts));
-        frames.record("a", &row(1000, 0, true));
-        assert!(frames.rows[0].vm.is_none());
-        frames.record("a", &row(2000, 0, false));
-        counts.script_entries = 17;
-        counts.named_dict_starts = 9;
-        frames.observed_vm = Some(observation(counts));
-        frames.record("a", &row(3000, 0, true));
-        assert_eq!(frames.rows[1].vm.unwrap().counts.script_entries, 7);
-        assert_eq!(frames.rows[1].vm.unwrap().counts.named_dict_starts, 9);
-        counts.script_entries = 19;
-        frames.observed_vm = Some(observation(counts));
-        frames.record("b", &row(4000, 0, true));
-        assert!(frames.rows[2].vm.is_none());
-        counts.heap_id = 3;
-        frames.observed_vm = Some(observation(counts));
-        frames.record("b", &row(5000, 0, true));
-        assert!(frames.rows[3].vm.is_none());
-        counts.script_entries = 23;
-        frames.observed_vm = Some(observation(counts));
-        frames.record("b", &row(6000, 0, true));
-        assert_eq!(frames.rows[4].vm.unwrap().counts.script_entries, 4);
-        assert!(frames.bytes() >= CAPACITY * size_of::<Frame>());
-    }
 }

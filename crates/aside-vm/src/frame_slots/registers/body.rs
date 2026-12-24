@@ -87,8 +87,6 @@ impl FrameSlots {
                 bitmap: &mut self.bitmap.as_mut().unwrap().data,
                 first_bit: start,
                 heap,
-                #[cfg(feature = "execution-counts")]
-                counts: &self.execution_counts,
             },
             env_window,
             globals_window,
@@ -118,19 +116,13 @@ impl RegisterWindow<'_> {
         environment: &EnvironmentWindow<'_>,
         index: u32,
     ) -> Result<Value, HeapError> {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::Reads, 1);
         self.peek_environment(environment, index)
     }
     pub(crate) fn peek(&self, index: u32) -> Result<Value, HeapError> {
         self.read_value(index)
     }
     pub(crate) fn count_peek_read(&self) {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::Reads, 1);
     }
     pub(crate) fn count_peek_pair(&self) {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::PairReads, 1);
     }
 }

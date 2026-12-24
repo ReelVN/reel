@@ -55,7 +55,6 @@ impl Vm {
             assert!(meter.take(0, 1, 0));
         }
         if frame.dict_work.unwrap().named_read(frame.member_symbol) {
-            execution_count!(self, NamedDictEqualitySteps, steps as u64);
         }
         // Both keys remain owned by the query/dictionary throughout this synchronous
         // comparison. The general equality walk's temporary roots are unnecessary.

@@ -79,17 +79,6 @@ impl FrameSlots {
             }
             remaining &= remaining - 1;
         }
-        #[cfg(feature = "execution-counts")]
-        {
-            self.execution_counts.add(
-                SlotCounter::Writes,
-                (3 * (values.len() - prefix) + values.len()) as u64,
-            );
-            self.execution_counts
-                .add(SlotCounter::ClearCalls, u64::from(locals != 0));
-            self.execution_counts
-                .add(SlotCounter::ClearValues, u64::from(locals.count_ones()));
-        }
         Ok(())
     }
 
@@ -136,9 +125,6 @@ impl FrameSlots {
             self.put(bound.base as usize + index, value, true);
             self.put(registers.base as usize + index, value, true);
         }
-        #[cfg(feature = "execution-counts")]
-        self.execution_counts
-            .add(SlotCounter::Writes, 4 * values.len() as u64);
         Ok(())
     }
 }

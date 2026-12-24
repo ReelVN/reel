@@ -51,7 +51,6 @@ impl Vm {
         self.clear(frame.env, 2).map_err(vm_fault)?;
         frame.pc = frame.instruction_end;
         frame.phase = ScriptPhase::Body;
-        execution_count!(self, NamedHostMethods, 1);
         Ok(true)
     }
 }

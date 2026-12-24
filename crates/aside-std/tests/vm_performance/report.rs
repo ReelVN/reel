@@ -138,9 +138,6 @@ impl Measurement {
             host_entries: row.host_entries,
             gc_units: row.gc_units,
             peak_heap_bytes: row.heap_peak,
-            #[cfg(feature = "execution-counts")]
-            counts: Some(details(&row.counts)),
-            #[cfg(not(feature = "execution-counts"))]
             counts: None,
         });
     }
@@ -163,30 +160,4 @@ fn median(values: &mut [f64]) -> f64 {
     } else {
         values[middle]
     }
-}
-
-#[cfg(feature = "execution-counts")]
-fn details(counts: &aside_vm::executor::ExecutionCounts) -> serde_json::Value {
-    use aside_vm::{bytecode::instruction_spec, executor::SCRIPT_STEP_NAMES};
-    let opcodes: BTreeMap<_, _> = counts
-        .opcode_admissions()
-        .filter(|(_, count)| *count > 0)
-        .map(|(op, count)| (instruction_spec(op as u16).unwrap().mnemonic, count))
-        .collect();
-    let phases: BTreeMap<_, _> = SCRIPT_STEP_NAMES
-        .into_iter()
-        .zip(counts.script_steps)
-        .collect();
-    serde_json::json!({
-        "opcodes":opcodes,
-        "script_steps":phases,
-        "script_entries":counts.script_entries,
-        "argument_copies":counts.argument_values_copied,
-        "bound_parameters":counts.parameters_prepared,
-        "binding_hits":counts.script_binding_hits,
-        "binding_misses":counts.script_binding_misses,
-        "window_opens":counts.slots.open_calls,
-        "window_releases":counts.slots.release_calls,
-        "slot_clears":counts.slots.clear_values,
-    })
 }

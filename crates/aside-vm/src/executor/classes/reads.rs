@@ -45,8 +45,6 @@ impl Vm {
             heap: &self.heap,
             class_member_hints: &self.class_member_hints,
             class_ic: &self.class_ic,
-            #[cfg(feature = "profiling")]
-            profile: &self.step_costs,
         }
     }
 
@@ -98,36 +96,17 @@ impl Vm {
             read,
             name,
             site,
-            #[cfg(feature = "profiling")]
-            false,
         )
     }
 
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn class_method_value(
         &mut self,
         receiver: Value,
         member: Value,
         effects: Effects,
     ) -> Result<Value, FaultKind> {
-        #[cfg(feature = "profiling")]
-        let span = self
-            .step_costs
-            .start_part(step_costs::Part::MethodScriptError);
-        #[cfg(feature = "profiling")]
-        let hits = self.script_binding_hits;
         let result = self.class_method_value_inner(receiver, member, effects);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(
-            span,
-            Some(if result.is_err() {
-                step_costs::Part::MethodScriptError
-            } else if self.script_binding_hits != hits {
-                step_costs::Part::MethodScriptHit
-            } else {
-                step_costs::Part::MethodScriptMiss
-            }),
-        );
         result
     }
     fn class_method_value_inner(
@@ -175,11 +154,7 @@ impl Vm {
         next: Pc,
     ) -> Result<bool, FaultKind> {
         let value = if let Some(cell) = target.cell {
-            part_cost!(
-                self.step_costs,
-                ClassFieldValue,
-                self.class_cell_value(cell)
-            )?
+            self.class_cell_value(cell)?
         } else {
             self.class_method_value(target.receiver, target.member, s.effects)?
         };

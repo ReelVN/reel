@@ -79,7 +79,7 @@ impl Vm {
     // Some(None) proves there is no receiver; None resolves at the original
     // point. Resolve failures use the ordinary wrapper, retaining quota order.
     #[allow(clippy::too_many_arguments)]
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn push_script_with_receiver(
         &mut self,
         function: FunctionId,
@@ -91,13 +91,9 @@ impl Vm {
         ret: ReturnTo,
         receiver: Option<Option<Value>>,
     ) -> Result<(), VmError> {
-        part_cost!(
-            self.step_costs,
-            CallPushScript,
-            self.push_script_with_receiver_inner(
+        self.push_script_with_receiver_inner(
                 function, closure, source, count, context, effects, ret, receiver
             )
-        )
     }
     #[allow(clippy::too_many_arguments)]
     fn push_script_with_receiver_inner(
@@ -208,18 +204,6 @@ impl Vm {
             };
             Ok(Some(Frame::Script(frame)))
         })?;
-        #[cfg(feature = "profiling")]
-        self.step_costs.script_entry(function, false);
-        execution_count!(self, ScriptEntries, 1);
-        execution_count!(self, ScriptRegisters, u64::from(layout.registers));
-        execution_count!(self, ScriptParameters, u64::from(layout.parameters));
-        execution_count!(
-            self,
-            ScriptBindings,
-            self.program.package().functions[function.index()]
-                .bindings
-                .len() as u64
-        );
         Ok(())
     }
     /// Whether a callable declares any parameters beyond its prebound receiver.
@@ -265,10 +249,6 @@ impl Vm {
         for (i, &v) in args.iter().enumerate() {
             self.put(arguments, i as u32 * 2, Value::int(-1))?;
             self.put(arguments, i as u32 * 2 + 1, v)?;
-            #[cfg(feature = "execution-counts")]
-            if matches!(frame, Frame::Script(_)) {
-                execution_count!(self, ArgumentCopies, 1);
-            }
         }
         let signature = self.program.package().functions[function.index()].signature;
         let rest = self.program.package().signatures[signature.index()]

@@ -163,26 +163,9 @@ impl Vm {
     /// Live bindings may be reused through the bounded weak cache shared with
     /// script methods. Collected or
     /// GC-unconfirmed bindings are recreated instead of revived.
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub fn bind_native(&mut self, receiver: Value, function: FunctionId) -> Result<Value, VmError> {
-        #[cfg(feature = "profiling")]
-        let span = self
-            .step_costs
-            .start_part(step_costs::Part::MethodNativeError);
-        #[cfg(feature = "profiling")]
-        let hits = self.native_binding_hits;
         let result = self.bind_native_inner(receiver, function);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(
-            span,
-            Some(if result.is_err() {
-                step_costs::Part::MethodNativeError
-            } else if self.native_binding_hits != hits {
-                step_costs::Part::MethodNativeHit
-            } else {
-                step_costs::Part::MethodNativeMiss
-            }),
-        );
         result
     }
     fn bind_native_inner(
@@ -469,7 +452,7 @@ impl Vm {
     ) -> Result<(), VmError> {
         self.push_native_bound(native, source, count, site, None)
     }
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn push_native_bound(
         &mut self,
         native: NativeId,
@@ -478,11 +461,7 @@ impl Vm {
         site: NativeSite,
         receiver: Option<Value>,
     ) -> Result<(), VmError> {
-        part_cost!(
-            self.step_costs,
-            CallPushNative,
-            self.push_native_bound_inner(native, source, count, site, receiver)
-        )
+        self.push_native_bound_inner(native, source, count, site, receiver)
     }
     fn push_native_bound_inner(
         &mut self,
@@ -589,7 +568,6 @@ impl Vm {
             };
             Ok(Some(Frame::Native(frame)))
         })?;
-        execution_count!(self, NativeFrames, 1);
         Ok(())
     }
     pub(super) fn positional_native_source(&self, source: ArgSource, count: u32) -> bool {

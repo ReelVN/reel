@@ -30,7 +30,7 @@ impl ScalarEntries {
 pub(crate) struct ValueEntry {
     pub(crate) locals: u64,
     pub(crate) bindings: u16,
-    #[cfg(any(test, feature = "execution-counts"))]
+    #[cfg(test)]
     pub(crate) clears: u16,
     pub(crate) primitive: bool,
     eligible: bool,
@@ -94,7 +94,7 @@ pub(super) fn build(
         if valid {
             values[index] = ValueEntry {
                 locals,
-                #[cfg(any(test, feature = "execution-counts"))]
+                #[cfg(test)]
                 clears,
                 bindings: f.bindings.len() as u16,
                 primitive: primitive_parameters && clears == 0 && f.bindings.len() <= 8,

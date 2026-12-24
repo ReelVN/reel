@@ -66,18 +66,6 @@ impl Phase {
         };
     }
 
-    #[cfg(feature = "profiling")]
-    fn point(self, frame: &ScriptFrame) -> Option<step_costs::StepPoint> {
-        Some(step_costs::StepPoint {
-            function: frame.code.function.0,
-            pc: frame.pc.0,
-            native: None,
-            mode: match self {
-                Self::Validate | Self::Scan => 19,
-                _ => 23,
-            },
-        })
-    }
 }
 
 #[inline]
@@ -144,18 +132,11 @@ impl Vm {
     ) -> Result<bool, VmError> {
         let index = self.active.frames.data.len() - 1;
         let phase = Phase::capture(&frame.phase).expect("eligible named read phase");
-        #[cfg(feature = "execution-counts")]
-        self.execution_counts.step(&frame.phase);
-        if !step_cost!(
-            self.step_costs,
-            Script,
-            phase.point(frame),
-            match phase {
+        if !match phase {
                 Phase::Validate | Phase::Scan => self.dict_step(frame, meter),
                 Phase::Equality { .. } | Phase::Cleanup { .. } =>
                     self.equality_phase_step(frame, meter),
-            }
-        )? {
+            }? {
             return Ok(false);
         }
         let Frame::Script(stored) = &mut self.active.frames.data[index] else {

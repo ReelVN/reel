@@ -25,7 +25,7 @@ impl Vm {
     }
 
     pub(super) fn release_script_frame(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
-        part_cost!(self.step_costs, RootRelease, self.release_script_roots(s))
+        self.release_script_roots(s)
     }
 
     fn release_script_roots(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
@@ -44,7 +44,7 @@ impl Vm {
     }
 
     fn release_native_frame(&mut self, n: &NativeFrame) -> Result<(), VmError> {
-        part_cost!(self.step_costs, RootRelease, self.release_native_roots(n))
+        self.release_native_roots(n)
     }
 
     fn release_native_roots(&mut self, n: &NativeFrame) -> Result<(), VmError> {
@@ -68,26 +68,13 @@ impl Vm {
         Ok(())
     }
 
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn equality_phase_step(
         &mut self,
         s: &mut ScriptFrame,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(feature = "profiling")]
-        let span = self.step_costs.start_part(
-            if s.dict_work
-                .as_ref()
-                .is_some_and(|work| work.named_read(s.member_symbol))
-            {
-                step_costs::Part::NamedEq
-            } else {
-                step_costs::Part::StructuralEq
-            },
-        );
         let result = self.equality_phase_inner(s, meter);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(span, None);
         result
     }
     fn equality_phase_inner(
@@ -97,13 +84,6 @@ impl Vm {
     ) -> Result<bool, VmError> {
         if !meter.take(0, 1, 0) {
             return Ok(false);
-        }
-        #[cfg(feature = "execution-counts")]
-        if s.dict_work
-            .as_ref()
-            .is_some_and(|work| work.named_read(s.member_symbol))
-        {
-            execution_count!(self, NamedDictEqualitySteps, 1);
         }
         match s.phase {
             ScriptPhase::Equality { dest, negated } => {
@@ -667,22 +647,13 @@ impl Vm {
         }
         Ok(true)
     }
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn native_step(
         &mut self,
         n: NativeFrame,
         m: &mut Meter,
     ) -> Result<Option<RunOutcome>, VmError> {
-        #[cfg(feature = "profiling")]
-        let span = self.step_costs.start_part(match n.phase {
-            NativePhase::Resume(_) | NativePhase::Issue(_) => step_costs::Part::NativeResume,
-            NativePhase::Commit(_) => step_costs::Part::NativeCommit,
-            NativePhase::Release(_) => step_costs::Part::NativeRelease,
-            _ => step_costs::Part::NativePrepare,
-        });
         let result = self.track_capacity_step(m, |vm, meter| vm.native_step_inner(n, meter));
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(span, None);
         result
     }
     fn native_step_inner(
@@ -690,8 +661,6 @@ impl Vm {
         mut n: NativeFrame,
         m: &mut Meter,
     ) -> Result<Option<RunOutcome>, VmError> {
-        #[cfg(feature = "execution-counts")]
-        self.execution_counts.native_step(&n.phase);
         let top = self.active.frames.data.len() - 1;
         match n.phase {
             NativePhase::PlannedCheck { source } => {
@@ -872,11 +841,6 @@ impl Vm {
                     self.active.frames.data[top] = Frame::Native(n);
                     return Ok(Some(RunOutcome::BudgetYield(m.usage)));
                 }
-                #[cfg(feature = "execution-counts")]
-                if batched > 1 {
-                    self.execution_counts
-                        .native_steps(&n.phase, u64::from(batched - 1));
-                }
                 // Leave the batch before a clock check or a different phase
                 // that can suspend, run script code, or deliver a fault.
                 if !matches!(
@@ -886,8 +850,6 @@ impl Vm {
                 {
                     break;
                 }
-                #[cfg(feature = "execution-counts")]
-                self.execution_counts.native_step(&n.phase);
             },
             NativePhase::Rest
             | NativePhase::DefaultCall { .. }
@@ -933,11 +895,7 @@ impl Vm {
                     } else {
                         self.slots.borrow_initialized(n.bound)?
                     };
-                    if let Some(value) = part_cost!(
-                        self.step_costs,
-                        NativeLeafInvoke,
-                        (leaf.invoke)(&self.heap, arguments)
-                    ) {
+                    if let Some(value) = (leaf.invoke)(&self.heap, arguments) {
                         self.put(n.roots, 0, value)?;
                         n.pending_fault = None;
                         n.phase = NativePhase::Commit(false);

@@ -116,13 +116,9 @@ impl PreparationFrame {
 }
 
 impl Vm {
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     pub(super) fn preparation_step(&mut self, m: &mut Meter) -> Result<bool, VmError> {
-        part_cost!(
-            self.step_costs,
-            ScriptPrepare,
-            self.preparation_step_inner(m)
-        )
+        self.preparation_step_inner(m)
     }
     fn preparation_step_inner(&mut self, m: &mut Meter) -> Result<bool, VmError> {
         let Some(Frame::Script(frame)) = self.active.frames.data.last() else {
@@ -139,11 +135,7 @@ impl Vm {
         m: &mut Meter,
     ) -> Result<bool, VmError> {
         let s = preparation.get_or_insert_with(|| PreparationFrame::capture(working));
-        let result = part_cost!(
-            self.step_costs,
-            ScriptPrepare,
-            self.preparation_context_step(s, m)
-        );
+        let result = self.preparation_context_step(s, m);
         // Fault publication belongs to the original helper and returns to the
         // driver before this retained preparation view can be used again.
         if !self.has_unbuilt_script_fault() {
@@ -172,7 +164,6 @@ impl Vm {
                         Ok((name, v)) => {
                             self.put(s.args, index * 2, name)?;
                             self.put(s.args, index * 2 + 1, v)?;
-                            execution_count!(self, ArgumentCopies, 1);
                             s.phase = PreparationPhase::Copy {
                                 source,
                                 index: index + 1,
@@ -318,7 +309,6 @@ impl Vm {
                     Ok(value) => {
                         self.put(s.bound, parameter, value)?;
                         self.put(s.regs, storage.reg().0, value)?;
-                        execution_count!(self, ParametersPrepared, 1);
                         s.phase = PreparationPhase::Defaults {
                             parameter: parameter + 1,
                         };
@@ -346,7 +336,6 @@ impl Vm {
                         };
                         break;
                     };
-                    execution_count!(self, InstallBindings, 1);
                     let clear = match (b.initialization, b.storage) {
                         (BindingInitialization::Explicit, BindingStorage::Value(reg)) => Some(reg),
                         _ => None,
@@ -360,7 +349,6 @@ impl Vm {
                         return Err(error);
                     }
                     if clear.is_some() {
-                        execution_count!(self, InstallClears, 1);
                     }
                     binding += 1;
                     s.phase = PreparationPhase::Install { binding };

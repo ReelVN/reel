@@ -96,36 +96,6 @@ impl Vm {
         {
             return false;
         }
-        execution_count!(self, ArgumentCopies, count as u64);
-        execution_count!(self, ParametersPrepared, count as u64);
-        execution_count!(self, InstallBindings, bindings as u64);
-        #[cfg(feature = "execution-counts")]
-        {
-            // The caller already observed the first Copy attempt. Retain the
-            // remaining logical phase admissions while removing their dispatch.
-            for _ in 0..count {
-                self.execution_counts.step(&ScriptPhase::Copy {
-                    source: ArgSource::Caller { frame, descriptor },
-                    index: 0,
-                });
-            }
-            for _ in 0..=count {
-                self.execution_counts
-                    .step(&ScriptPhase::Bind(ArgumentBinding::default()));
-                self.execution_counts
-                    .step(&ScriptPhase::Defaults { parameter: 0 });
-            }
-            for _ in 0..count {
-                self.execution_counts.step(&ScriptPhase::Parameter {
-                    parameter: 0,
-                    storage: BindingStorage::Value(Reg(0)),
-                });
-            }
-            for _ in 0..=bindings / 8 {
-                self.execution_counts
-                    .step(&ScriptPhase::Install { binding: 0 });
-            }
-        }
         s.phase = PreparationPhase::Body;
         true
     }

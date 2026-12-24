@@ -20,8 +20,6 @@ mod device;
 mod effects;
 mod frames;
 mod timeline;
-#[cfg(feature = "vm-profiling")]
-mod vm_hotspots;
 #[cfg(any(target_os = "vita", test))]
 pub(crate) use device::DeviceSample;
 static VM_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -61,46 +59,21 @@ static VM_SESSION: AtomicU32 = AtomicU32::new(0);
 static VM_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static VM_AT_MS: AtomicU64 = AtomicU64::new(0);
 static VM_SAMPLE: [AtomicU64; VM_NAMES.len()] = [const { AtomicU64::new(ABSENT) }; VM_NAMES.len()];
-#[cfg(feature = "vm-profiling")]
-const VM_COST_METRICS: usize = aside_vm::executor::StepCost::METRIC_NAMES.len();
-#[cfg(feature = "vm-profiling")]
-const VM_COST_FIELDS: usize = aside_vm::executor::STEP_NAMES.len() * VM_COST_METRICS;
-#[cfg(feature = "vm-profiling")]
-static VM_COSTS: [AtomicU64; VM_COST_FIELDS] = [const { AtomicU64::new(0) }; VM_COST_FIELDS];
 
 /// The live thread requests one snapshot per second. The event loop otherwise
 /// reads only the memory ledger and this flag, without walking VM task frames.
-fn publish_vm(story: Option<&StoryRuntime>, timing: bool) {
+fn publish_vm(story: Option<&StoryRuntime>, _timing: bool) {
     if !VM_REQUESTED.swap(false, Ordering::Relaxed) {
         return;
     }
     let sample = vm_sample(story);
-    #[cfg(feature = "vm-profiling")]
-    let costs = story
-        .filter(|_| timing)
-        .map(|story| story.driver().adapter().vm().step_costs())
-        .unwrap_or_default();
     VM_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     for (slot, value) in VM_SAMPLE.iter().zip(sample) {
         slot.store(value, Ordering::Relaxed);
     }
-    #[cfg(feature = "vm-profiling")]
-    for (row, cost) in VM_COSTS.as_chunks::<VM_COST_METRICS>().0.iter().zip(costs) {
-        for (slot, value) in row.iter().zip(cost.metrics()) {
-            slot.store(value, Ordering::Relaxed);
-        }
-    }
     let at_ms = VM_EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64;
     VM_AT_MS.store(at_ms, Ordering::Relaxed);
     VM_SEQUENCE.fetch_add(1, Ordering::Release);
-    #[cfg(feature = "vm-profiling")]
-    if timing && let Some(story) = story {
-        vm_hotspots::publish(
-            story.driver().adapter().vm(),
-            VM_SESSION.load(Ordering::Relaxed),
-            at_ms,
-        );
-    }
 }
 
 fn vm_sample(story: Option<&StoryRuntime>) -> [u64; VM_NAMES.len()] {
@@ -162,8 +135,6 @@ fn append_vm(line: &mut String) {
     let sample: [u64; VM_NAMES.len()] =
         std::array::from_fn(|i| VM_SAMPLE[i].load(Ordering::Relaxed));
     let at_ms = VM_AT_MS.load(Ordering::Relaxed);
-    #[cfg(feature = "vm-profiling")]
-    let costs: [u64; VM_COST_FIELDS] = std::array::from_fn(|i| VM_COSTS[i].load(Ordering::Relaxed));
     std::sync::atomic::fence(Ordering::Acquire);
     if sequence != VM_SEQUENCE.load(Ordering::Acquire) {
         return;
@@ -178,34 +149,6 @@ fn append_vm(line: &mut String) {
     for (name, value) in VM_NAMES.into_iter().zip(sample) {
         if value != ABSENT {
             let _ = write!(line, "{name}:{value},");
-        }
-    }
-    #[cfg(feature = "vm-profiling")]
-    {
-        let _ = write!(
-            line,
-            " vm_costs_stride={} vm_costs=",
-            aside_vm::executor::STEP_SAMPLE_STRIDE
-        );
-        for (name, row) in aside_vm::executor::STEP_NAMES
-            .iter()
-            .zip(costs.as_chunks::<VM_COST_METRICS>().0)
-        {
-            let [calls, samples, nanos] = [row[0], row[1], row[2]];
-            let _ = write!(line, "{name}:{calls}/{samples}/{nanos},");
-        }
-        line.push_str(" vm_step_observations=");
-        for (name, row) in aside_vm::executor::STEP_NAMES
-            .iter()
-            .zip(costs.as_chunks::<VM_COST_METRICS>().0)
-        {
-            for (metric, value) in aside_vm::executor::StepCost::METRIC_NAMES
-                .iter()
-                .zip(row)
-                .skip(3)
-            {
-                let _ = write!(line, "{name}.{metric}:{value},");
-            }
         }
     }
 }
@@ -234,9 +177,7 @@ impl Live {
                 let mut line = String::with_capacity(8192);
                 let mut effect_rows = Vec::with_capacity(reel_render::profiling::EFFECT_CAPACITY);
                 let mut next_live = Instant::now() + std::time::Duration::from_secs(1);
-                let interval = std::time::Duration::from_millis(if cfg!(feature = "vm-profiling") { 100 } else { 1000 });
-                #[cfg(feature = "vm-profiling")]
-                let mut vm_rows = Vec::with_capacity(aside_vm::executor::STEP_HOTSPOT_CAPACITY);
+                let interval = std::time::Duration::from_millis(1000);
                 eprintln!("[reel-probe] live sampling started; elapsed us and completed calls; nested phases overlap; VM counters cumulative, last_* latest slice; gc_phase idle=0 mark=1 weak=2 sweep=3; fn/pc identify the last selected task; vm_sample advances on main-thread snapshots; frame report pairs VM counters with submission timing");
                 while !stopped.load(Ordering::Relaxed) {
                     let deadline = Instant::now() + interval;
@@ -277,13 +218,9 @@ impl Live {
                     }
                     effects::print(&mut effect_rows, &mut line, start.elapsed().as_millis());
                     }
-                    #[cfg(feature = "vm-profiling")]
-                    vm_hotspots::print(&mut vm_rows, &mut line);
                     VM_REQUESTED.store(true, Ordering::Relaxed);
                 }
                 effects::print(&mut effect_rows, &mut line, start.elapsed().as_millis());
-                #[cfg(feature = "vm-profiling")]
-                vm_hotspots::print(&mut vm_rows, &mut line);
             })?;
         Ok(Self {
             stop,
@@ -510,10 +447,6 @@ impl Recording {
 
     fn record_row(&mut self, title: &str, row: Row, story: Option<&StoryRuntime>) -> bool {
         self.timeline.record(title, &row, story);
-        #[cfg(any(feature = "vm-execution-counts", feature = "vm-profiling"))]
-        if row.phases.calls[reel_core::profile::Phase::Present as usize] != 0 {
-            self.frames.observe_vm(story);
-        }
         self.frames.record(title, &row);
         self.total.add(row);
         self.pending.add(row);

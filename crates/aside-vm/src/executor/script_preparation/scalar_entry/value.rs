@@ -105,41 +105,10 @@ impl Vm {
         {
             return false;
         }
-        execution_count!(self, ArgumentCopies, explicit as u64);
-        execution_count!(self, ParametersPrepared, count as u64);
-        execution_count!(self, InstallBindings, u64::from(entry.bindings));
-        execution_count!(self, InstallClears, u64::from(entry.clears));
         #[cfg(test)]
         {
             self.value_entry_transactions += 1;
             self.value_entry_receivers += prefix as u64;
-        }
-        #[cfg(feature = "execution-counts")]
-        {
-            for _ in 0..explicit {
-                self.execution_counts.step(&ScriptPhase::Copy {
-                    source: ArgSource::Caller { frame, descriptor },
-                    index: 0,
-                });
-            }
-            for _ in 0..=explicit {
-                self.execution_counts
-                    .step(&ScriptPhase::Bind(ArgumentBinding::default()));
-            }
-            for _ in 0..=count {
-                self.execution_counts
-                    .step(&ScriptPhase::Defaults { parameter: 0 });
-            }
-            for _ in 0..count {
-                self.execution_counts.step(&ScriptPhase::Parameter {
-                    parameter: 0,
-                    storage: BindingStorage::Value(Reg(0)),
-                });
-            }
-            for _ in 0..=usize::from(entry.bindings) / 8 {
-                self.execution_counts
-                    .step(&ScriptPhase::Install { binding: 0 });
-            }
         }
         s.phase = PreparationPhase::Body;
         true

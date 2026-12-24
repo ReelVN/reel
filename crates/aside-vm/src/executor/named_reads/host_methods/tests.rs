@@ -333,18 +333,3 @@ fn repeated_lookups_yield_at_the_soft_deadline() {
     assert!(vm.delivery_value(resumed).unwrap().same_bits(method));
 }
 
-#[cfg(feature = "execution-counts")]
-#[test]
-fn cached_empty_host_methods_bypass_the_dict_cursor() {
-    let (mut vm, task, host, _, _) = load(true, false);
-    let previous = finish(&mut vm, task, 1024, false);
-    let method = vm.delivery_value(previous).unwrap();
-    let task = start(&mut vm, host);
-    let before = vm.execution_counts();
-    let result = finish(&mut vm, task, 1024, false);
-    let counts = vm.execution_counts().checked_delta(&before).unwrap();
-    assert!(vm.delivery_value(result).unwrap().same_bits(method));
-    assert_eq!(counts.named_host_methods, 1);
-    assert_eq!(counts.named_dict_starts, 0);
-    assert_eq!(counts.native_binding_misses, 0);
-}

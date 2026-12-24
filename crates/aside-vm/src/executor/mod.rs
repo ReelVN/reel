@@ -10,19 +10,6 @@ use crate::*;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-#[macro_use]
-mod step_costs;
-#[macro_use]
-pub(crate) mod execution_counts;
-#[cfg(feature = "execution-counts")]
-pub use execution_counts::{ExecutionCounts, NATIVE_STEP_NAMES, SCRIPT_STEP_NAMES, SlotCounts};
-#[cfg(feature = "profiling")]
-pub use step_costs::{
-    DRIVER_SAMPLE_STRIDE, DriverCost, FunctionEntries, LIFECYCLE_NAMES, LIFECYCLE_OUTER_NAMES,
-    LifecycleCost, LifecyclePart, STEP_HOTSPOT_CAPACITY, STEP_MODES, STEP_NAMES,
-    STEP_SAMPLE_STRIDE, StepCost, StepHotspot, StepPoint, set_profiling_enabled,
-};
-
 mod api;
 mod arguments;
 use arguments::{ArgumentBinding, ArgumentStep, ParameterNames};
@@ -559,10 +546,6 @@ pub struct Vm {
     compact_derived_outputs: u64,
 
     last_usage: SliceUsage,
-    #[cfg(feature = "execution-counts")]
-    execution_counts: execution_counts::State,
-    #[cfg(feature = "profiling")]
-    step_costs: step_costs::State,
     #[cfg(test)]
     value_entry_transactions: u64,
     #[cfg(test)]
@@ -803,52 +786,23 @@ impl Vm {
         budget: SliceBudget,
         mut now: impl FnMut() -> u64,
     ) -> Result<RunOutcome, VmError> {
-        #[cfg(feature = "profiling")]
-        let mut observation = self.step_costs.begin_slice();
-        #[cfg(feature = "profiling")]
-        if let Err(error) = self.select_task(task) {
-            self.step_costs.fail_entry(observation);
-            return Err(error);
-        }
-        #[cfg(not(feature = "profiling"))]
         self.select_task(task)?;
         self.slices += 1;
         let mut meter = Meter::new(budget);
-        #[cfg(feature = "profiling")]
-        {
-            meter.observe_clock = observation.is_some();
-            self.step_costs.begin_run(&mut observation);
-        }
         // The exclusive Vm borrow keeps Heap/provider ownership stable across
         // clock calls and read-only validators. Native tickets leave after Drop.
         let root_access = self.slots.begin_vm_access(&self.heap);
         let result = self.run(&mut meter, &mut now);
         drop(root_access);
-        #[cfg(feature = "profiling")]
-        self.step_costs.end_run(&mut observation);
         self.code_window = crate::bytecode::CodeWindow::default();
         self.cumulative_instructions += u64::from(meter.usage.instructions);
         self.cumulative_work += meter.usage.work;
         self.last_usage = meter.usage;
-        execution_count!(
-            self,
-            ActualBudgetClockQueries,
-            meter.actual_budget_clock_queries
-        );
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_slice(
-            observation,
-            meter.usage,
-            meter.actual_budget_clock_queries,
-            meter.budget_clock_ns,
-        );
         result
     }
     fn run(&mut self, m: &mut Meter, now: &mut impl FnMut() -> u64) -> Result<RunOutcome, VmError> {
         self.active.blocked = None;
         loop {
-            #[cfg(feature = "profiling")]
-            self.step_costs.control(step_costs::Control::Iteration);
             if let Some(blocked) = self.active.blocked {
                 return Ok(RunOutcome::ResourceBlocked(blocked));
             }
@@ -863,24 +817,18 @@ impl Vm {
                 return Ok(RunOutcome::BudgetYield(m.usage));
             }
             if let Cancellation::Retire(target) = self.active.cancellation {
-                #[cfg(feature = "profiling")]
-                self.step_costs.control(step_costs::Control::Cancelling);
                 if !self.retire_step(target, m)? {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
                 continue;
             }
             if self.active.fault_build.is_some() {
-                #[cfg(feature = "profiling")]
-                self.step_costs.control(step_costs::Control::FaultBuild);
                 if !self.track_capacity_step(m, Self::fault_build_step)? {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
                 continue;
             }
             if self.active.abort_equality {
-                #[cfg(feature = "profiling")]
-                self.step_costs.control(step_costs::Control::AbortEquality);
                 if !m.take(0, 3, 0) {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
@@ -895,9 +843,6 @@ impl Vm {
                 continue;
             }
             if matches!(self.active.cancellation, Cancellation::Cooperative) {
-                #[cfg(feature = "profiling")]
-                self.step_costs
-                    .control(step_costs::Control::CooperativeCancel);
                 if !m.take(
                     0,
                     2 * self.active.frames.data.len() as u64 + self.program_lookup_work() + 3,
@@ -910,8 +855,6 @@ impl Vm {
                 continue;
             }
             if let Some((frame, seed)) = self.unbuilt_fault() {
-                #[cfg(feature = "profiling")]
-                self.step_costs.control(step_costs::Control::UnbuiltFault);
                 if !m.take(0, self.active.caught.data.len() as u64 + 1, 0) {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
@@ -947,13 +890,11 @@ impl Vm {
                 scalars::ScalarStep::Budget => return Ok(RunOutcome::BudgetYield(m.usage)),
                 scalars::ScalarStep::General | scalars::ScalarStep::Body(_) => {}
             }
-            #[cfg(feature = "profiling")]
-            self.step_costs.begin_fallback();
             match self.active.frames.data.last() {
                 Some(Frame::Script(source)) => {
                     let depth = self.active.frames.data.len();
                     let mut working;
-                    if !step_cost!(self, Script, {
+                    if !{
                         working = self.script_working_copy(source);
                         match scalar {
                             scalars::ScalarStep::Body(opcode) => {
@@ -961,16 +902,16 @@ impl Vm {
                             }
                             _ => self.script_step(&mut working, m),
                         }
-                    })? || !self.script_block(&mut working, m, depth, now)?
+                    }? || !self.script_block(&mut working, m, depth, now)?
                     {
                         return Ok(RunOutcome::BudgetYield(m.usage));
                     }
                 }
                 Some(Frame::Native(n)) => {
-                    if let Some(out) = step_cost!(self, Native, {
+                    if let Some(out) = {
                         let n = *n;
                         self.native_step(n, m)
-                    })? {
+                    }? {
                         return Ok(out);
                     }
                 }

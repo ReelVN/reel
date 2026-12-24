@@ -6,10 +6,6 @@ rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Host-independent standard library for Aside"
 
-[features]
-# Diagnostic runs are separate from uninstrumented benchmark timings.
-execution-counts = ["aside-vm/execution-counts"]
-
 [dependencies]
 aside-host = { path = "../aside-host", default-features = false }
 fastrand = "=2.5.0"

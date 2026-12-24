@@ -7,36 +7,20 @@ impl Vm {
         s: &mut ScriptFrame,
         m: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(feature = "execution-counts")]
-        self.execution_counts.step(&s.phase);
         if matches!(s.phase, ScriptPhase::Body) {
             return self.script_body_step(s, m);
         }
         self.script_continuation_step(s, m)
     }
 
-    #[cfg_attr(not(feature = "profiling"), inline(always))]
+    #[inline(always)]
     fn script_continuation_step(
         &mut self,
         s: &mut ScriptFrame,
         m: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(feature = "profiling")]
-        let span = match s.phase {
-            ScriptPhase::Exit { .. }
-            | ScriptPhase::ExitApply { .. }
-            | ScriptPhase::Release { .. } => {
-                self.step_costs.start_part(step_costs::Part::ScriptExit)
-            }
-            ScriptPhase::DefaultCall { .. } | ScriptPhase::DefaultConstant { .. } => {
-                self.step_costs.start_part(step_costs::Part::ScriptPrepare)
-            }
-            _ => None,
-        };
         let result =
             self.track_capacity_step(m, |vm, meter| vm.script_continuation_inner(s, meter));
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_part(span, None);
         result
     }
     fn script_operation_step(
@@ -653,21 +637,6 @@ impl Vm {
                 let object_read = self.heap.read_object(object)?;
                 let info = object_read.info();
                 let kind = info.kind;
-                #[cfg(feature = "execution-counts")]
-                if op == Opcode::MemberGet && s.member_symbol.is_some() {
-                    let counter = match kind {
-                        ObjectKind::Dict => execution_counts::Counter::MemberGetDictCosts,
-                        ObjectKind::Host => execution_counts::Counter::MemberGetHostCosts,
-                        ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super => {
-                            execution_counts::Counter::MemberGetClassCosts
-                        }
-                        ObjectKind::PropertyRef => {
-                            execution_counts::Counter::MemberGetPropertyCosts
-                        }
-                        _ => execution_counts::Counter::MemberGetOtherCosts,
-                    };
-                    self.execution_counts.add(counter, 1);
-                }
                 if op == Opcode::MemberGet
                     && s.member_symbol.is_some()
                     && let Some(read) = self.prepare_named_read(object, info)

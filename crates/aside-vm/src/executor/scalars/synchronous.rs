@@ -44,14 +44,10 @@ impl Block<'_> {
         work: u64,
         allocation: u64,
     ) -> bool {
-        #[cfg(feature = "execution-counts")]
-        self.execution_counts.step(&ScriptPhase::Body);
         if !meter.take(1, work, allocation) {
             return false;
         }
         self.cursor.instruction = None;
-        instruction_admitted!(self, _opcode);
-        execution_count!(self, BytecodeExecutions, 1);
         true
     }
 
@@ -217,16 +213,12 @@ impl Block<'_> {
                 heap,
                 class_member_hints: self.class_hints,
                 class_ic: self.class_ic,
-                #[cfg(feature = "profiling")]
-                profile: self.profile,
             };
             let Ok((target, property)) = context.class_read_from(
                 object,
                 read,
                 SymbolId(name),
                 Some((self.cursor.function, self.cursor.pc)),
-                #[cfg(feature = "profiling")]
-                true,
             ) else {
                 return Ok(Exit::General(opcode));
             };
@@ -244,15 +236,10 @@ impl Block<'_> {
         };
         self.cursor.member_symbol = Some(SymbolId(name));
         self.registers.count_peek_read();
-        execution_count!(self, MemberGetClassCosts, 1);
         if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
             return Ok(Exit::Budget);
         }
-        let result = part_cost!(
-            self.profile,
-            ClassFieldValue,
-            self.registers.observed_cell_value(target)
-        )
+        let result = self.registers.observed_cell_value(target)
         .map_err(heap_fault)
         .and_then(|value| value.ok_or(FaultKind::UninitializedField))
         .and_then(|value| self.registers.write(destination, value).map_err(heap_fault));
@@ -297,8 +284,6 @@ impl Block<'_> {
                     heap,
                     class_member_hints: self.class_hints,
                     class_ic: self.class_ic,
-                    #[cfg(feature = "profiling")]
-                    profile: self.profile,
                 };
                 match context.cached_script_method(
                     target.receiver(),
@@ -312,18 +297,13 @@ impl Block<'_> {
         };
         self.cursor.member_symbol = Some(SymbolId(name));
         self.registers.count_peek_read();
-        execution_count!(self, MemberGetClassCosts, 1);
         if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
             return Ok(Exit::Budget);
         }
         *self.script_binding_hits += 1;
-        let result = part_cost!(
-            self.profile,
-            MethodScriptHit,
-            self.registers
+        let result = self.registers
                 .write(destination, callable)
-                .map_err(heap_fault)
-        );
+                .map_err(heap_fault);
         match result {
             Ok(()) => {
                 self.cursor.advance(decoded.next);
@@ -386,16 +366,12 @@ impl Block<'_> {
                 heap,
                 class_member_hints: self.class_hints,
                 class_ic: self.class_ic,
-                #[cfg(feature = "profiling")]
-                profile: self.profile,
             };
             let Ok((target, _)) = context.class_read_from(
                 object,
                 read,
                 SymbolId(name),
                 Some((self.cursor.function, self.cursor.pc)),
-                #[cfg(feature = "profiling")]
-                true,
             ) else {
                 return Ok(Exit::General(opcode));
             };
@@ -488,18 +464,6 @@ impl Block<'_> {
             }
             assert!(meter.take_fused_instruction(work, extra_steps));
             self.cursor.instruction = None;
-            instruction_admitted!(self, opcode);
-            execution_count!(self, BytecodeExecutions, 1);
-            #[cfg(feature = "execution-counts")]
-            {
-                self.execution_counts.step(&ScriptPhase::Body);
-                for _ in 0..extra_steps {
-                    self.execution_counts.step(&ScriptPhase::Equality {
-                        dest: Reg(dest),
-                        negated: opcode == Opcode::Ne,
-                    });
-                }
-            }
         }
         self.registers.count_peek_pair();
         let value = Value::bool((opcode == Opcode::Eq) == equal);

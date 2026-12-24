@@ -432,13 +432,6 @@ fn scalar_cell_skips_gray_queue_and_marks_a_later_object_write() {
     finish(&mut h, tiny());
     assert!(h.cell_read(cell).unwrap().same_bits(child));
     assert!(h.info(child).is_ok());
-
-    #[cfg(feature = "execution-counts")]
-    {
-        let work = h.gc_work_units();
-        assert_eq!(work, [u64::from(slots), 0, 0, 2, 0]);
-        assert_eq!(work.into_iter().sum::<u64>(), h.stats().gc_units);
-    }
 }
 
 #[test]

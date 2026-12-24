@@ -171,8 +171,6 @@ impl Runtime {
     /// Shutdown errors retain the application's original error when both fail.
     pub fn run<T>(application: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         let (native, backend) = NativeLoop::new()?;
-        #[cfg(feature = "vm-profiling")]
-        crate::set_vm_profiling_enabled(false)?;
         let mut runtime = Self { native, backend };
         let result = application(&mut runtime);
         let Self {

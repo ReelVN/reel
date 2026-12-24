@@ -257,39 +257,3 @@ fn resumed_points_read_current_values_and_reject_changed_structure_or_retired_ho
     }
 }
 
-#[cfg(feature = "execution-counts")]
-#[test]
-fn named_counts_distinguish_cold_trusted_and_cross_receiver_rejected_hints() {
-    let (mut vm, target, _) = load(false, false, false, true);
-    let before = vm.execution_counts();
-    run(&mut vm, target);
-    let cold = vm.execution_counts().checked_delta(&before).unwrap();
-    assert_eq!(cold.member_get_dict_costs, 1);
-    assert_eq!(cold.named_dict_starts, 1);
-    assert_eq!(cold.named_dict_hint_absent, 1);
-    assert_eq!(cold.named_dict_candidates, 6);
-    assert!(cold.named_dict_equality_steps > 0);
-    let before = vm.execution_counts();
-    run(&mut vm, target);
-    let warm = vm.execution_counts().checked_delta(&before).unwrap();
-    assert_eq!(warm.named_dict_hint_trusted, 1);
-    assert_eq!(warm.named_dict_steps, 3);
-    assert_eq!(warm.named_dict_candidates, 0);
-    assert_eq!(warm.named_dict_equality_steps, 0);
-    let other = vm.heap.alloc_dict().unwrap();
-    for (index, name) in ["position", "one", "two", "three", "four", "wrongkey"]
-        .into_iter()
-        .enumerate()
-    {
-        let key = vm.heap.alloc_string(name).unwrap();
-        vm.heap
-            .dict_store(other, index as u32, key, Value::int(42))
-            .unwrap();
-    }
-    let before = vm.execution_counts();
-    run(&mut vm, other);
-    let rejected = vm.execution_counts().checked_delta(&before).unwrap();
-    assert_eq!(rejected.named_dict_hint_rejected, 1);
-    assert_eq!(rejected.named_dict_candidates, 1);
-    assert_eq!(rejected.named_dict_starts, 1);
-}

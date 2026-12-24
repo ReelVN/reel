@@ -79,41 +79,23 @@ impl Vm {
                 preparation = None;
             }
             let progressed = if preparing {
-                #[cfg(feature = "execution-counts")]
-                self.execution_counts.step(&working.phase);
-                step_cost!(
-                    self,
-                    Script,
-                    self.preparation_working_step(working, &mut preparation, meter)
-                )
+                self.preparation_working_step(working, &mut preparation, meter)
             } else if matches!(working.phase, ScriptPhase::Body) {
                 match self.scalar_working_step(working, meter, now)? {
                     scalars::ScalarStep::Done => Ok(true),
                     scalars::ScalarStep::Budget => Ok(false),
                     scalars::ScalarStep::Body(opcode) => {
-                        #[cfg(feature = "profiling")]
-                        self.step_costs.begin_fallback();
-                        step_cost!(
-                            self,
-                            Script,
-                            self.script_body_decoded_step(working, meter, opcode)
-                        )
+                        self.script_body_decoded_step(working, meter, opcode)
                     }
                     scalars::ScalarStep::General => {
-                        #[cfg(feature = "profiling")]
-                        self.step_costs.begin_fallback();
-                        step_cost!(self, Script, self.script_step(working, meter))
+                        self.script_step(working, meter)
                     }
                 }
             } else if named_reads::eligible(working, meter) {
-                #[cfg(feature = "profiling")]
-                let span = self.step_costs.start_driver(step_costs::Phase::Script);
                 let result = self.named_read_working_step(working, meter);
-                #[cfg(feature = "profiling")]
-                self.step_costs.finish_driver(span);
                 result
             } else {
-                step_cost!(self, Script, self.script_step(working, meter))
+                self.script_step(working, meter)
             }?;
             if !progressed {
                 return Ok(false);

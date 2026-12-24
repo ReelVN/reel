@@ -34,12 +34,8 @@ impl OpeningFrame {
             .identity
             .expect("frame requires a task")
             .frame_owner();
-        let ranges = part_cost!(
-            vm.step_costs,
-            RootOpen,
-            vm.slots
-                .open_script_windows_vm(&mut vm.heap, owner, lengths)
-        )?;
+        let ranges = vm.slots
+                .open_script_windows_vm(&mut vm.heap, owner, lengths)?;
         self.ranges = ranges.map(Some);
         self.count = 4;
         Ok(ranges)
@@ -68,10 +64,7 @@ impl Vm {
     }
 
     pub(super) fn open(&mut self, kind: RootKind, len: u32) -> Result<RootRangeToken, VmError> {
-        Ok(part_cost!(
-            self.step_costs,
-            RootOpen,
-            self.slots.open_vm(
+        Ok(self.slots.open_vm(
                 &mut self.heap,
                 self.active
                     .identity
@@ -79,8 +72,7 @@ impl Vm {
                     .frame_owner(),
                 kind,
                 len
-            )
-        )?)
+            )?)
     }
     pub(super) fn release_cost(&self, count: u64) -> u64 {
         // Each release can add one span before binary search and up to three

@@ -173,14 +173,6 @@ impl FrameSlots {
             }
             self.active_values += total;
             self.active_ranges += 4;
-            #[cfg(feature = "execution-counts")]
-            {
-                let empty = lengths.iter().filter(|&&len| len == 0).count() as u64;
-                self.execution_counts.add(SlotCounter::Opens, 4);
-                self.execution_counts
-                    .add(SlotCounter::OpenValues, u64::from(total));
-                self.execution_counts.add(SlotCounter::EmptyOpens, empty);
-            }
             return Ok([
                 tokens[0].unwrap(),
                 tokens[1].unwrap(),
@@ -290,12 +282,6 @@ impl FrameSlots {
             }
             self.recycle(current);
         }
-        #[cfg(feature = "execution-counts")]
-        {
-            self.execution_counts.add(SlotCounter::Releases, N as u64);
-            self.execution_counts
-                .add(SlotCounter::ReleaseValues, u64::from(total_values));
-        }
         Ok(())
     }
 
@@ -308,12 +294,6 @@ impl FrameSlots {
     ) -> Result<&[Value], HeapError> {
         if !self.vm_access_active() {
             return self.borrow_initialized_window(range, start, len);
-        }
-        #[cfg(feature = "execution-counts")]
-        {
-            self.execution_counts.add(SlotCounter::Borrows, 1);
-            self.execution_counts
-                .add(SlotCounter::BorrowValues, u64::from(len));
         }
         let w = self.window_in::<true>(range)?;
         let end = start

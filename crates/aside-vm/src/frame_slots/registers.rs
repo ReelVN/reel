@@ -10,8 +10,6 @@ pub(crate) struct RegisterWindow<'a> {
     bitmap: &'a mut [bitmap::Word],
     first_bit: usize,
     heap: &'a mut Heap,
-    #[cfg(feature = "execution-counts")]
-    counts: &'a SlotState,
 }
 
 impl FrameSlots {
@@ -48,8 +46,6 @@ impl FrameSlots {
             bitmap: &mut self.bitmap.as_mut().unwrap().data[start / 64..end.div_ceil(64)],
             first_bit: start % 64,
             heap,
-            #[cfg(feature = "execution-counts")]
-            counts: &self.execution_counts,
         })
     }
 }
@@ -73,15 +69,11 @@ impl RegisterWindow<'_> {
 
     /// Read an initialized register, retaining its checked logical bounds.
     pub(crate) fn read(&self, register: u32) -> Result<Value, HeapError> {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::Reads, 1);
         self.read_value(register)
     }
 
     /// Read two operands in source order from the same validated mapping.
     pub(crate) fn read_pair(&self, first: u32, second: u32) -> Result<(Value, Value), HeapError> {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::PairReads, 1);
         Ok((self.read_value(first)?, self.read_value(second)?))
     }
 
@@ -146,8 +138,6 @@ impl RegisterWindow<'_> {
 
     /// Publish through the ordinary insertion barrier before setting its bitmap.
     pub(crate) fn write(&mut self, register: u32, value: Value) -> Result<(), HeapError> {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::Writes, 1);
         self.put(register, value, true)
     }
 
@@ -173,18 +163,11 @@ impl RegisterWindow<'_> {
         for bit in self.first_bit + start..self.first_bit + end {
             self.bitmap[bit / 64].set(bit, true);
         }
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::Writes, values.len() as u64);
         Ok(())
     }
 
     /// Clear operands in order; a later invalid operand retains the valid prefix.
     pub(crate) fn clear<const N: usize>(&mut self, registers: [u32; N]) -> Result<(), HeapError> {
-        #[cfg(feature = "execution-counts")]
-        {
-            self.counts.add(SlotCounter::ClearCalls, 1);
-            self.counts.add(SlotCounter::ClearValues, N as u64);
-        }
         for register in registers {
             self.put(register, Value::NULL, false)?;
         }

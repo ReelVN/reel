@@ -58,22 +58,6 @@ fn kernels_preserve_oracles_across_codec_gc_and_budget_boundaries() {
             for &name in CASES {
                 let result = vm.run(name, 7, mode, Value::int(oracle(name, 7)));
                 assert!(result.instructions > 0);
-                #[cfg(feature = "execution-counts")]
-                {
-                    let counts = result.counts;
-                    assert_eq!(counts.instructions, result.instructions);
-                    assert_eq!(counts.work, result.work);
-                    assert_eq!(counts.slices, result.slices);
-                    assert_eq!(counts.native_entries, result.host_entries);
-                    assert_eq!(counts.derived_starts, result.derived_starts);
-                    assert_eq!(
-                        counts.opcode_admissions().map(|(_, n)| n).sum::<u64>(),
-                        result.instructions,
-                        "{name} {mode:?} encoded={encoded}"
-                    );
-                    assert!(counts.bytecode_execute_steps <= counts.instructions);
-                    assert!(counts.script_entries > 0);
-                }
                 if mode == Mode::IncrementalGc {
                     assert!(result.gc_units > 0);
                 }

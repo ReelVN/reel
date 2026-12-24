@@ -905,7 +905,6 @@ impl Vm {
             vm.heap.set_field(generator, RESULT, Value::NULL)?;
             s.phase = ScriptPhase::Body;
             vm.publish_script_frame(parent, s);
-            execution_count!(vm, GeneratorResumes, 1);
             Ok(Some(Frame::Script(frame)))
         })?;
         Ok(true)

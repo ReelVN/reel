@@ -5,12 +5,6 @@ pub(super) struct Meter {
     pub(super) budget: SliceBudget,
     pub(super) usage: SliceUsage,
     pub(super) clock_steps: u8,
-    #[cfg(any(feature = "profiling", feature = "execution-counts"))]
-    pub(super) actual_budget_clock_queries: u64,
-    #[cfg(feature = "profiling")]
-    pub(super) observe_clock: bool,
-    #[cfg(feature = "profiling")]
-    pub(super) budget_clock_ns: u64,
 }
 
 impl Meter {
@@ -19,12 +13,6 @@ impl Meter {
             budget,
             usage: SliceUsage::default(),
             clock_steps: 0,
-            #[cfg(any(feature = "profiling", feature = "execution-counts"))]
-            actual_budget_clock_queries: 0,
-            #[cfg(feature = "profiling")]
-            observe_clock: false,
-            #[cfg(feature = "profiling")]
-            budget_clock_ns: 0,
         }
     }
 
@@ -57,17 +45,7 @@ impl Meter {
             return false;
         }
         self.clock_steps = 31;
-        #[cfg(any(feature = "profiling", feature = "execution-counts"))]
-        {
-            self.actual_budget_clock_queries += 1;
-        }
-        #[cfg(feature = "profiling")]
-        let start = self.observe_clock.then(std::time::Instant::now);
         let value = now();
-        #[cfg(feature = "profiling")]
-        if let Some(start) = start {
-            self.budget_clock_ns += start.elapsed().as_nanos() as u64;
-        }
         value >= deadline
     }
 

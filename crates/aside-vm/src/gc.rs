@@ -60,16 +60,12 @@ pub struct GcProgress {
 }
 
 /// Categories of charged GC work in collection order.
-#[cfg(feature = "execution-counts")]
-pub const GC_WORK_NAMES: [&str; 5] = ["roots", "mark", "weak", "sweep", "release"];
 
 #[derive(Default)]
 pub(crate) struct Collector {
     pub phase: GcPhase,
     pub cycle: u64,
     pub units: u64,
-    #[cfg(feature = "execution-counts")]
-    work_units: [u64; GC_WORK_NAMES.len()],
     pub allocated_objects: u64,
     pub allocated_bytes: u64,
     live_objects: u32,
@@ -100,10 +96,6 @@ impl Heap {
     }
 
     /// Cumulative work units for each category in [GC_WORK_NAMES].
-    #[cfg(feature = "execution-counts")]
-    pub fn gc_work_units(&self) -> [u64; GC_WORK_NAMES.len()] {
-        self.gc.work_units
-    }
 
     /// Whether allocation since the last cycle warrants another incremental cycle.
     /// This is a host scheduling hint; explicit collection always starts immediately.
@@ -179,8 +171,6 @@ impl Heap {
             return Err(HeapError::MissingRootProvider);
         }
         let mut p = GcProgress::default();
-        #[cfg(feature = "execution-counts")]
-        let mut completed_marks = 0;
         while p.units < budget.units {
             match self.gc.phase {
                 GcPhase::Idle => break,
@@ -260,10 +250,6 @@ impl Heap {
                         } else {
                             obj.queued = false;
                             self.gray.pop_front();
-                            #[cfg(feature = "execution-counts")]
-                            {
-                                completed_marks += 1;
-                            }
                         }
                         p.units += 1;
                     } else {
@@ -353,19 +339,6 @@ impl Heap {
         }
         p.phase = self.gc.phase;
         self.gc.units = self.gc.units.saturating_add(u64::from(p.units));
-        #[cfg(feature = "execution-counts")]
-        {
-            let marked = p.edges + completed_marks;
-            let release = p.units - p.roots - marked - p.weak - p.objects;
-            for (total, units) in self
-                .gc
-                .work_units
-                .iter_mut()
-                .zip([p.roots, marked, p.weak, p.objects, release])
-            {
-                *total = total.saturating_add(u64::from(units));
-            }
-        }
         Ok(p)
     }
 

@@ -66,15 +66,6 @@ impl Vm {
             assert!(meter.next_short_step());
             assert!(meter.take(0, work, 0));
         }
-        #[cfg(feature = "execution-counts")]
-        {
-            self.execution_counts.step(&ScriptPhase::DictValidate);
-            self.execution_counts.step(&ScriptPhase::DictScan);
-            self.execution_counts.step(&ScriptPhase::DictScan);
-        }
-        execution_count!(self, NamedDictStarts, 1);
-        execution_count!(self, NamedDictSteps, 3);
-        execution_count!(self, NamedDictHintTrusted, 1);
         self.member_hints.remember(
             frame.code.function,
             frame.pc,

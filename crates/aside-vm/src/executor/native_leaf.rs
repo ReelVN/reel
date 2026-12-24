@@ -148,11 +148,7 @@ impl Vm {
                 return Ok(false);
             }
         }
-        let Some(value) = part_cost!(
-            self.step_costs,
-            NativeLeafInvoke,
-            (leaf.invoke)(&self.heap, &arguments[..count])
-        ) else {
+        let Some(value) = (leaf.invoke)(&self.heap, &arguments[..count]) else {
             return Ok(false);
         };
         if value.tag() == ValueTag::Object || self.check_type(result_type, value).is_err() {

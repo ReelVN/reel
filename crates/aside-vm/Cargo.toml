@@ -8,9 +8,6 @@ description = "Aside value storage and bounded incremental object tracing"
 
 [features]
 test-support = []
-profiling = []
-# Integer-only execution diagnostics, independently enabled from timed profiling.
-execution-counts = []
 
 [dependencies]
 hashbrown.workspace = true

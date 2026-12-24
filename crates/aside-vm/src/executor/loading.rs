@@ -278,8 +278,6 @@ impl Vm {
             .position(|name| name == "init")
             .map(|i| SymbolId(i as u32));
         let task_index = ChargedVec::new(&usage, 1)?;
-        #[cfg(feature = "profiling")]
-        let step_costs = step_costs::State::new(&usage, p.functions.len())?;
         // Pay for accelerators only after required roots and slots are ready.
         // Snapshot restoration still needs this quota for its incoming data.
         if optional_index != 0
@@ -297,8 +295,6 @@ impl Vm {
             checks: type_checks.clone(),
         });
         heap.code = Some(program.clone());
-        #[cfg(feature = "execution-counts")]
-        slots.reset_execution_counts();
         Ok(Self {
             program,
             code_window: crate::bytecode::CodeWindow::default(),
@@ -342,10 +338,6 @@ impl Vm {
             compact_derived_outputs: 0,
 
             last_usage: SliceUsage::default(),
-            #[cfg(feature = "execution-counts")]
-            execution_counts: execution_counts::State::default(),
-            #[cfg(feature = "profiling")]
-            step_costs,
             #[cfg(test)]
             value_entry_transactions: 0,
             #[cfg(test)]
