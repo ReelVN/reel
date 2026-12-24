@@ -24,7 +24,7 @@ pub(crate) struct Dependencies {
     pub ancestor_reserved: u64,
 }
 impl Dependencies {
-    const INLINE_PAIRS: u32 = crate::payload::INLINE_VALUES as u32 / 2;
+    const INLINE_PAIRS: u32 = 4;
 
     fn contains_key(&self, key: (u64, u32)) -> bool {
         if !self.index.is_empty() {
@@ -97,13 +97,19 @@ impl Dependencies {
         }
     }
     pub fn pair_bytes(&self) -> Result<u64, HeapError> {
-        self.values
+        let next = self
+            .values
             .len
             .checked_add(2)
             .ok_or(HeapError::OutOfBounds)?;
-        Ok(Values::growth_bytes(self.values.len.into(), 2)
-            + Self::index_bytes(self.values.len / 2 + 1)
-            - self.index_reserved)
+        let inline_values = Self::INLINE_PAIRS * 2;
+        let val_extra = if next <= inline_values {
+            0
+        } else {
+            let from = self.values.len.max(inline_values);
+            Values::growth_bytes(from.into(), (next - from).into())
+        };
+        Ok(val_extra + Self::index_bytes(self.values.len / 2 + 1) - self.index_reserved)
     }
     // Both values and the index are admitted before this mutation. No fallible
     // operation can leave a published pair without its corresponding index entry.
@@ -124,7 +130,13 @@ impl Dependencies {
                 return Err(HeapError::WrongKind);
             }
         }
-        Ok(Values::growth_bytes(self.values.len.into(), 1)
+        let inline_values = Self::INLINE_PAIRS * 2;
+        let val_extra = if self.values.len < inline_values {
+            0
+        } else {
+            Values::growth_bytes(self.values.len.into(), 1)
+        };
+        Ok(val_extra
             + if self.values.len % 2 == 1 {
                 Self::index_bytes(self.values.len / 2 + 1) - self.index_reserved
             } else {

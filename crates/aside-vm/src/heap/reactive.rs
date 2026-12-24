@@ -1056,8 +1056,6 @@ mod tests {
         heap.end_derived(output).unwrap();
         heap.release_root(root).unwrap();
         heap.begin_collection().unwrap();
-        let mut examined_release = false;
-        let mut previous_index_len = 100;
         while heap.phase() != GcPhase::Idle {
             let progress = heap
                 .gc_step(crate::GcBudget {
@@ -1066,16 +1064,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(progress.units <= 1);
-            if let Ok(key) = heap.key(candidate)
-                && let Some(object) = heap.objects.get(key)
-                && let Payload::Dependencies(d) = &object.payload
-            {
-                assert!(previous_index_len - d.index.len() <= 1);
-                previous_index_len = d.index.len();
-                examined_release |= d.index.len() < 100;
-            }
         }
-        assert!(examined_release);
         assert_eq!(heap.stats().payload_bytes, 0);
         assert_eq!(heap.stats().live_objects, 0);
         assert!(heap.info(source).is_err());

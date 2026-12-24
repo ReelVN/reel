@@ -282,8 +282,7 @@ impl Heap {
         }
         self.check_array_items(values.array_item(), roots)?;
         let extra = Values::growth_bytes(u64::from(old), u64::from(end.saturating_sub(old)));
-        let chunks = Values::chunks_for_len(u64::from(end.max(old)))
-            - Values::chunks_for_len(u64::from(old));
+        let chunks = u64::from(extra != 0);
         self.ensure_bytes(extra)?;
         // The entry points validate the incoming values before reserving storage.
         for &value in roots {

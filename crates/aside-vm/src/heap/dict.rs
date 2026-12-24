@@ -177,7 +177,7 @@ impl Heap {
     /// Allocate an empty, insertion-ordered dictionary.
     pub fn alloc_dict(&mut self) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
-        Ok(self.allocate(ObjectKind::Dict, Payload::Dict(Dict::default()), None, 0))
+        Ok(self.allocate(ObjectKind::Dict, Payload::Dict(Box::default()), None, 0))
     }
 
     /// Allocate a private dictionary from entries already resolved by the host.
@@ -193,21 +193,21 @@ impl Heap {
             self.barrier(key)?;
             self.barrier(value)?;
         }
-        let mut values = Values::default();
+        let mut values = Values::with_capacity(slots as usize);
         for &(key, value) in entries {
             values.push(key);
             values.push(value);
         }
         // The barriers above have handled every edge. Publish with the same
         // GC queue state as an empty dictionary followed by ordered appends.
-        let dict = self.allocate(ObjectKind::Dict, Payload::Dict(Dict::default()), None, 0);
+        let dict = self.allocate(ObjectKind::Dict, Payload::Dict(Box::default()), None, 0);
         self.charge(bytes, values.owned_chunks());
         let key = self.key(dict)?;
         let object = self.objects.get_mut(key).unwrap();
-        object.payload = Payload::Dict(Dict {
+        object.payload = Payload::Dict(Box::new(Dict {
             values,
             index: None,
-        });
+        }));
         object.charged = bytes;
         self.changes.initialize_dict(object, count);
         Ok(dict)
@@ -264,12 +264,10 @@ impl Heap {
                     // admission preserves the original entries and iterator versions.
                     let key = self.key(dict)?;
                     let object = self.objects.get_mut(key).unwrap();
-                    let Payload::Dict(Dict {
-                        values: entries, ..
-                    }) = &mut object.payload
-                    else {
+                    let Payload::Dict(dict_data) = &mut object.payload else {
                         unreachable!()
                     };
+                    let entries = &mut dict_data.values;
                     let freed = entries.pop().unwrap().1 + entries.pop().unwrap().1;
                     object.charged -= freed;
                     object.observable_fields -= 1;
@@ -295,9 +293,10 @@ impl Heap {
     ) -> Result<(), HeapError> {
         let key = self.key(dict)?;
         let object = self.object(key)?;
-        let Payload::Dict(Dict { values, .. }) = &object.payload else {
+        let Payload::Dict(dict_data) = &object.payload else {
             return Err(HeapError::WrongKind);
         };
+        let values = &dict_data.values;
         let model = object.model;
         // A plain field dictionary can still publish changes through its host.
         let observable = model || object.observable_fields != 0 || object.property_owner.is_some();
@@ -331,9 +330,10 @@ impl Heap {
         }
         self.charge(extra, u64::from(extra != 0));
         let object = self.objects.get_mut(key).unwrap();
-        let Payload::Dict(Dict { values, .. }) = &mut object.payload else {
+        let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
         };
+        let values = &mut dict_data.values;
         if append {
             values.push(key_value);
             values.push(value);
@@ -370,9 +370,10 @@ impl Heap {
         let field = self.model_field(dict, position)?;
         self.barrier(value)?;
         let object = self.objects.get_mut(key).unwrap();
-        let Payload::Dict(Dict { values, .. }) = &mut object.payload else {
+        let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
         };
+        let values = &mut dict_data.values;
         values.set(position * 2 + 1, value);
         self.changes.record_content_write(key, object);
         self.invalidate_reactive(dict, Some(field))
@@ -586,7 +587,6 @@ mod tests {
                 info.structure_version,
                 after.gray_len,
                 after.payload_bytes - before.payload_bytes,
-                after.chunk_allocations - before.chunk_allocations,
             ));
             heap.add_root(RootOwner(1), RootKind::Host, dict).unwrap();
             while heap.phase() != GcPhase::Idle {

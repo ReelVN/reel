@@ -14,7 +14,7 @@ pub(crate) use reactive::DerivedSlot;
 mod dict;
 use crate::HeapBudgetUsage;
 use crate::gc::Collector;
-use crate::payload::{BYTE_CHUNK_BYTES, Bytes, Dict, Payload, Values};
+use crate::payload::{Bytes, Dict, Payload, Values};
 use crate::root_ranges::{BOOK_BYTES, RangeDescriptor};
 use crate::slots::{HeapKey, RangeKey, RootKey, Slots, heap_key, index};
 use crate::{GcPhase, HeapHandle, HeapId, SessionEpoch, Value, WeakHandle};
@@ -423,9 +423,9 @@ impl Heap {
         {
             return Err(HeapError::InvalidLimits);
         }
-        let initial_objects = limits.max_objects.min(256) as usize;
-        let initial_roots = limits.max_roots.min(64) as usize;
-        let initial_ranges = limits.max_root_ranges.min(64) as usize;
+        let initial_objects = limits.max_objects.min(16) as usize;
+        let initial_roots = limits.max_roots.min(16) as usize;
+        let initial_ranges = limits.max_root_ranges.min(16) as usize;
         let root_stride = std::mem::size_of::<crate::slots::Slot<Root>>()
             + 2 * std::mem::align_of::<crate::slots::Slot<Root>>().max(4);
         let range_stride = std::mem::size_of::<crate::slots::Slot<RangeDescriptor>>()
@@ -658,7 +658,8 @@ impl Heap {
     ) -> Value {
         // All capacity/budget/type validation and initial-edge barriers preceded this.
         let chunks = match &payload {
-            Payload::Values(v) | Payload::Dict(Dict { values: v, .. }) => v.owned_chunks(),
+            Payload::Values(v) => v.owned_chunks(),
+            Payload::Dict(d) => d.values.owned_chunks(),
             Payload::Bytes(b) => b.owned_chunks(),
             _ => 0,
         };
@@ -743,7 +744,7 @@ impl Heap {
                 self.shade(value);
             }
         }
-        let mut values = Values::default();
+        let mut values = Values::with_capacity(count as usize);
         for part in parts {
             values.extend_from_slice(part);
         }
@@ -1015,11 +1016,11 @@ impl Heap {
     fn allocate_bytes(&mut self, kind: ObjectKind, input: &[u8]) -> Result<Value, HeapError> {
         u32::try_from(input.len()).map_err(|_| HeapError::OutOfBounds)?;
         self.ensure_object_slot()?;
-        let chunks = Bytes::chunks_for_len(input.len() as u64);
-        self.ensure_bytes(chunks * BYTE_CHUNK_BYTES)?;
+        let charge = Bytes::growth_bytes(0, input.len() as u64);
+        self.ensure_bytes(charge)?;
         let mut bytes = Bytes::default();
         bytes.append(input);
-        Ok(self.allocate(kind, Payload::Bytes(bytes), None, chunks * BYTE_CHUNK_BYTES))
+        Ok(self.allocate(kind, Payload::Bytes(bytes), None, charge))
     }
     pub fn alloc_string(&mut self, value: &str) -> Result<Value, HeapError> {
         self.allocate_bytes(ObjectKind::String, value.as_bytes())
@@ -1268,14 +1269,14 @@ impl Heap {
             .ok()
             .and_then(|n| bytes.len.checked_add(n))
             .ok_or(HeapError::OutOfBounds)?;
-        let chunks = bytes.extra_chunks(input.len());
-        self.ensure_bytes(chunks * BYTE_CHUNK_BYTES)?;
-        self.charge(chunks * BYTE_CHUNK_BYTES, chunks);
+        let extra = Bytes::growth_bytes(bytes.len.into(), input.len() as u64);
+        self.ensure_bytes(extra)?;
+        self.charge(extra, u64::from(extra != 0));
         let obj = self.objects.get_mut(key).unwrap();
         if let Payload::Bytes(bytes) = &mut obj.payload {
             bytes.append(input);
         }
-        obj.charged += chunks * BYTE_CHUNK_BYTES;
+        obj.charged += extra;
         if !input.is_empty() {
             self.changes.record_content_write(key, obj);
         }

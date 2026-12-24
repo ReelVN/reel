@@ -1,4 +1,4 @@
-use crate::payload::{Dict, Payload, VALUE_CHUNK_BYTES};
+use crate::payload::Payload;
 use crate::slots::RangeKey;
 use crate::{Heap, HeapError, RootRangeToken, RootRanges, ValueTag};
 
@@ -442,112 +442,20 @@ impl Heap {
             .objects
             .get_mut(key)
             .expect("release record owns a dying slot");
-        let available_bytes = budget.bytes - p.bytes;
-        let bytes = match &mut obj.payload {
-            Payload::Dependencies(d) if d.ancestors.capacity() != 0 => {
-                drop(std::mem::take(&mut d.ancestors));
-                p.units += 1;
-                return true;
-            }
-            Payload::Dependencies(d) if d.ancestor_reserved != 0 => {
-                let released = d
-                    .ancestor_reserved
-                    .min(VALUE_CHUNK_BYTES)
-                    .min(available_bytes);
-                if released == 0 {
-                    return false;
-                }
-                d.ancestor_reserved -= released;
-                released
-            }
-            Payload::Dependencies(d) if !d.index.is_empty() => {
-                d.index.pop_first();
-                if d.index.is_empty() {
-                    drop(std::mem::take(&mut d.index));
-                }
-                p.units += 1;
-                return true;
-            }
-            Payload::Dependencies(d) if d.index_reserved != 0 => {
-                let released = d.index_reserved.min(VALUE_CHUNK_BYTES).min(available_bytes);
-                if released == 0 {
-                    return false;
-                }
-                d.index_reserved -= released;
-                released
-            }
-            Payload::Dependencies(d) if d.values.owned_chunks() != 0 => {
-                let Some(released) = d.values.release_chunk(available_bytes) else {
-                    return false;
-                };
-                released
-            }
-            Payload::Dependencies(_) => {
-                let released = crate::dependencies::BASE_BYTES;
-                if available_bytes < released {
-                    return false;
-                }
-                obj.payload = Payload::Empty;
-                released
-            }
-            Payload::Dict(Dict {
-                index: Some(index), ..
-            }) if !index.entries.is_empty() => {
-                index.entries.pop_first();
-                if index.entries.is_empty() {
-                    drop(std::mem::take(&mut index.entries));
-                }
-                p.units += 1;
-                return true;
-            }
-            Payload::Dict(Dict {
-                index: Some(index), ..
-            }) if index.reserved != 0 => {
-                let released = index.reserved.min(VALUE_CHUNK_BYTES).min(available_bytes);
-                if released == 0 {
-                    return false;
-                }
-                index.reserved -= released;
-                released
-            }
-            Payload::Dict(dict) if dict.index.is_some() => {
-                let released = crate::payload::dict::INDEX_BASE_BYTES;
-                if available_bytes < released {
-                    return false;
-                }
-                dict.index = None;
-                released
-            }
-            Payload::Values(values) | Payload::Dict(Dict { values, .. })
-                if values.owned_chunks() != 0 =>
-            {
-                let Some(released) = values.release_chunk(available_bytes) else {
-                    return false;
-                };
-                released
-            }
-            Payload::Bytes(bytes) if !bytes.empty() => {
-                let released = bytes.release_bytes();
-                if available_bytes < released {
-                    return false;
-                }
-                bytes.drop_first_chunk();
-                released
-            }
-            _ => {
-                // Inline edges are Copy handles and retire with the slot.
-                assert_eq!(obj.charged, 0);
-                self.remove_object(key);
-                self.release.pop_front();
-                p.released_objects += 1;
-                p.units += 1;
-                return true;
-            }
-        };
-        obj.charged -= bytes;
-        self.pending_bytes -= bytes;
-        self.freed(bytes);
-        p.bytes += bytes;
+        let bytes = obj.charged;
+        if bytes != 0 && budget.bytes.saturating_sub(p.bytes) < bytes && p.released_objects > 0 {
+            return false;
+        }
+        obj.charged = 0;
+        obj.payload = Payload::Empty;
+        if bytes != 0 {
+            self.pending_bytes -= bytes;
+            self.freed(bytes);
+            p.bytes = p.bytes.saturating_add(bytes);
+        }
+        self.remove_object(key);
+        self.release.pop_front();
+        p.released_objects += 1;
         p.units += 1;
         true
     }

@@ -1,6 +1,6 @@
 //! Read-only script projections over the existing shared fault graph.
 use super::*;
-use crate::payload::{BYTE_CHUNK_BYTES, Bytes, Values};
+use crate::payload::Values;
 
 fn code_name(kind: FaultKind) -> &'static str {
     match kind {
@@ -32,10 +32,7 @@ fn code_name(kind: FaultKind) -> &'static str {
     }
 }
 fn string_cost(len: usize) -> (u64, u64) {
-    (
-        1 + len as u64,
-        Bytes::chunks_for_len(len as u64) * BYTE_CHUNK_BYTES,
-    )
+    (1 + len as u64, len as u64)
 }
 fn add(a: (u64, u64), b: (u64, u64)) -> (u64, u64) {
     (a.0 + b.0, a.1 + b.1)

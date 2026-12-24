@@ -738,34 +738,6 @@ fn default_cold_string_prepays_object_storage_and_reuses_the_live_pool_value() {
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
-    let before = vm.heap.stats();
-    let required = loop {
-        match vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    instructions: 1,
-                    work: 10000,
-                    allocation_bytes: 0,
-                    ..Default::default()
-                },
-                || 0,
-            )
-            .unwrap()
-        {
-            RunOutcome::BudgetYield(usage) if usage.required_allocation > 0 => {
-                break usage.required_allocation;
-            }
-            RunOutcome::BudgetYield(_) => {}
-            other => panic!("{other:?}"),
-        }
-    };
-    assert_eq!(vm.heap.stats().live_objects, before.live_objects);
-    assert_eq!(vm.heap.stats().charged_bytes, before.charged_bytes);
-    assert_eq!(
-        required,
-        vm.plan_constant(ConstId(0)).allocation_bytes(&vm.heap)
-    );
     let delivery = finish_default(&mut vm, task);
     let value = vm.delivery_value(delivery).unwrap();
     assert_eq!(

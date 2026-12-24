@@ -43,7 +43,7 @@ fn identity_order_rejects_temporary_storage_outside_the_heap_budget() {
         },
     )
     .unwrap();
-    let records: Vec<_> = (0..256)
+    let records: Vec<_> = (0..1024)
         .map(|key| Record::new(RecordKind::Object, key, 0, &()).unwrap())
         .collect();
     let before = heap.budget_usage().charged_bytes();

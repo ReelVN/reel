@@ -333,10 +333,10 @@ pub(crate) fn allocate(
             }
             let payload = match meta.layout {
                 Layout::Cell(contract, _) if meta.kind == ObjectKind::Cell => {
-                    Payload::Cell(crate::cell::CellState {
+                    Payload::Cell(Box::new(crate::cell::CellState {
                         value: None,
                         contract,
-                    })
+                    }))
                 }
                 Layout::Fault(data)
                     if matches!(
@@ -347,7 +347,7 @@ pub(crate) fn allocate(
                             | ObjectKind::CoreError
                     ) =>
                 {
-                    Payload::Fault(crate::fault::FaultPayload {
+                    Payload::Fault(Box::new(crate::fault::FaultPayload {
                         data,
                         edges: [Value::NULL; 3],
                         code: heap
@@ -357,7 +357,7 @@ pub(crate) fn allocate(
                                 SnapshotError::Invalid("fault without code lease".into())
                             })?
                             .clone(),
-                    })
+                    }))
                 }
                 Layout::Values if meta.kind.values() => Payload::Values(Values::default()),
                 Layout::TypedArray(item) if meta.kind == ObjectKind::Array => {
@@ -390,7 +390,7 @@ pub(crate) fn allocate(
                     heap.ensure_bytes(crate::dependencies::BASE_BYTES)?;
                     Payload::Dependencies(Box::default())
                 }
-                Layout::Dict if meta.kind == ObjectKind::Dict => Payload::Dict(Dict::default()),
+                Layout::Dict if meta.kind == ObjectKind::Dict => Payload::Dict(Box::default()),
                 Layout::Bytes
                     if matches!(
                         meta.kind,
@@ -560,9 +560,9 @@ pub(crate) fn connect(
                 {
                     return Err(SnapshotError::Invalid("byte block offset/length".into()));
                 }
-                let extra = bytes.extra_chunks(record.data.len()) * BYTE_CHUNK_BYTES;
+                let extra = Bytes::growth_bytes(bytes.len.into(), record.data.len() as u64);
                 heap.ensure_bytes(extra)?;
-                heap.charge(extra, extra / BYTE_CHUNK_BYTES);
+                heap.charge(extra, u64::from(extra != 0));
                 let obj = heap.objects.get_mut(key).unwrap();
                 let Payload::Bytes(bytes) = &mut obj.payload else {
                     unreachable!()
@@ -584,10 +584,11 @@ pub(crate) fn connect(
                         heap.validate_host_flags(value)?;
                     }
                     let extra = match &heap.object(key)?.payload {
-                        Payload::Values(v) | Payload::Dict(Dict { values: v, .. })
-                            if v.len == offset =>
-                        {
+                        Payload::Values(v) if v.len == offset => {
                             Values::growth_bytes(v.len.into(), 1)
+                        }
+                        Payload::Dict(d) if d.values.len == offset => {
+                            Values::growth_bytes(d.values.len.into(), 1)
                         }
                         Payload::Dependencies(d) if d.values.len == offset => {
                             d.restore_bytes(value)?
@@ -597,14 +598,11 @@ pub(crate) fn connect(
                         _ => return Err(SnapshotError::Invalid("value block offset".into())),
                     };
                     heap.ensure_bytes(extra)?;
-                    let chunks = match &heap.object(key)?.payload {
-                        Payload::Dependencies(d) => u64::from(d.values.needs_chunk()),
-                        _ => u64::from(extra != 0),
-                    };
-                    heap.charge(extra, chunks);
+                    heap.charge(extra, u64::from(extra != 0));
                     let obj = heap.objects.get_mut(key).unwrap();
                     match &mut obj.payload {
-                        Payload::Values(v) | Payload::Dict(Dict { values: v, .. }) => v.push(value),
+                        Payload::Values(v) => v.push(value),
+                        Payload::Dict(d) => d.values.push(value),
                         Payload::Dependencies(d) => d.restore_push(value),
                         Payload::Cell(cell) => cell.value = Some(value),
                         Payload::Fault(fault) => fault.edges[offset as usize] = value,

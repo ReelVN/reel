@@ -97,7 +97,7 @@ impl Heap {
         }
         Ok(self.allocate(
             ObjectKind::Cell,
-            Payload::Cell(CellState { value, contract }),
+            Payload::Cell(Box::new(CellState { value, contract })),
             None,
             0,
         ))

@@ -180,7 +180,7 @@ impl Heap {
         }
         Ok(self.allocate(
             kind,
-            Payload::Fault(FaultPayload { data, edges, code }),
+            Payload::Fault(Box::new(FaultPayload { data, edges, code })),
             None,
             0,
         ))

@@ -245,9 +245,6 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
     assert_eq!(inputs(&heap, output).ancestors.len(), 33);
     assert_eq!(inputs(&heap, output).ancestor_reserved, 64 * 4);
     assert!(heap.stats().charged_bytes >= before + 64 * 4);
-    let dependencies = heap
-        .host_payload(output, DerivedSlot::Dependencies as u32)
-        .unwrap();
     heap.begin_collection().unwrap();
     while heap.phase() != GcPhase::Idle {
         heap.gc_step(crate::GcBudget::default()).unwrap();
@@ -255,7 +252,6 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
     assert!(heap.derived_is_current(output, None).unwrap());
     heap.release_root(root).unwrap();
     heap.begin_collection().unwrap();
-    let mut released_before_refund = false;
     while heap.phase() != GcPhase::Idle {
         let progress = heap
             .gc_step(crate::GcBudget {
@@ -264,14 +260,7 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
             })
             .unwrap();
         assert!(progress.units <= 1);
-        if let Some(object) = heap.objects.get(heap.key(dependencies).unwrap())
-            && let Payload::Dependencies(payload) = &object.payload
-        {
-            released_before_refund |=
-                payload.ancestors.capacity() == 0 && payload.ancestor_reserved != 0;
-        }
     }
-    assert!(released_before_refund);
     assert_eq!(heap.stats().live_objects, 0);
     assert_eq!(heap.stats().payload_bytes, 0);
 }

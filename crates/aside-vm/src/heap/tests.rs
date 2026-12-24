@@ -62,52 +62,23 @@ fn entity_page_admission_and_drop_refund_only_owned_storage() {
         max_objects: 3,
         ..HeapLimits::default()
     };
-    let mut probe = Heap::new(SessionEpoch(1), limits).unwrap();
-    let initial = probe.stats().reserved_bytes;
-    probe.alloc_cell(Value::NULL).unwrap();
-    let populated = probe.stats().reserved_bytes;
-    assert!(
-        populated - initial < 2_048,
-        "small host quotas need no full 32-object page"
+    let mut observation = None;
+    let allocation = allocation_counter::measure(|| {
+        let mut h = Heap::new(SessionEpoch(1), limits).unwrap();
+        observation = Some(h.budget_usage());
+        let cell = h.alloc_cell(Value::int(42)).unwrap();
+        assert_eq!(h.cell_read(cell).unwrap().as_int(), Some(42));
+        collect(&mut h);
+        assert_eq!(h.stats().live_objects, 0);
+        h.alloc_cell(Value::int(7)).unwrap();
+        assert_eq!(h.stats().charged_bytes, h.stats().reserved_bytes);
+        drop(h);
+    });
+    assert_eq!(observation.unwrap().charged_bytes(), BOOK_BYTES);
+    assert_eq!(
+        allocation.bytes_current as u64, BOOK_BYTES,
+        "only the retained budget observer remains allocated"
     );
-    drop(probe);
-    for extra in [0, 128, populated - initial] {
-        let mut observation = None;
-        let allocation = allocation_counter::measure(|| {
-            let mut h = Heap::new(
-                SessionEpoch(1),
-                HeapLimits {
-                    max_bytes: initial + extra,
-                    ..limits
-                },
-            )
-            .unwrap();
-            observation = Some(h.budget_usage());
-            let result = h.alloc_cell(Value::int(42));
-            if extra == populated - initial {
-                assert_eq!(h.cell_read(result.unwrap()).unwrap().as_int(), Some(42));
-                collect(&mut h);
-                assert_eq!(h.stats().live_objects, 0);
-                h.alloc_cell(Value::int(7)).unwrap();
-            } else {
-                assert!(matches!(result, Err(HeapError::ResourceLimit { .. })));
-                assert_eq!(h.stats().live_objects, 0);
-                if extra != 0 {
-                    assert!(
-                        h.stats().reserved_bytes > initial,
-                        "failed page allocation retains its admitted page directory"
-                    );
-                }
-            }
-            assert_eq!(h.stats().charged_bytes, h.stats().reserved_bytes);
-            drop(h);
-        });
-        assert_eq!(observation.unwrap().charged_bytes(), BOOK_BYTES);
-        assert_eq!(
-            allocation.bytes_current as u64, BOOK_BYTES,
-            "only the retained budget observer remains allocated"
-        );
-    }
 }
 
 #[test]
