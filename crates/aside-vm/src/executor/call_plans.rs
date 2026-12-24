@@ -222,6 +222,3 @@ impl Vm {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -8,7 +8,7 @@ impl Vm {
         m: &mut Meter,
         op: Opcode,
     ) -> Result<bool, VmError> {
-        debug_assert!(matches!(s.phase, ScriptPhase::Body));
+        debug_assert!(s.pending.is_none());
         debug_assert_eq!(s.instruction_pc, s.pc);
         let top = self.active.frames.data.len() - 1;
         let [a, b, c] = s.instruction.expect("fetched by the body loop").operands;
@@ -29,19 +29,19 @@ impl Vm {
                     }
                     self.put(s.env, 1, Value::NULL)?;
                     self.clear(s.env, 2)?;
-                    s.phase = ScriptPhase::Exit {
-                        origin: s.pc,
+                    s.pending = Some(Pending::Exit {
+                        origin: Some(s.pc),
                         reason: ExitReason::Throw(FaultSeed {
                             fault: None,
                             explicit: None,
-                            author_value: false,
+                            value_ready: false,
                             awaited: None,
 
                             kind: vm_fault(error),
                             location: self.loc(s.code, s.pc),
                         }),
                         skip: None,
-                    };
+                    });
                     self.publish_body_frame(top, s);
                     return Ok(true);
                 }
@@ -92,19 +92,19 @@ impl Vm {
                 self.abort_class(s)?;
                 self.put(s.env, 1, Value::NULL)?;
                 self.clear(s.env, 2)?;
-                s.phase = ScriptPhase::Exit {
-                    origin: s.pc,
+                s.pending = Some(Pending::Exit {
+                    origin: Some(s.pc),
                     reason: ExitReason::Throw(FaultSeed {
                         fault: None,
                         explicit: None,
-                        author_value: false,
+                        value_ready: false,
                         awaited: None,
 
                         kind,
                         location: self.loc(s.code, s.pc),
                     }),
                     skip: None,
-                };
+                });
             }
         }
         self.publish_body_frame(top, s);
@@ -136,16 +136,16 @@ impl Vm {
                 if f.regions.is_empty()
                     && !s.generator
                     && matches!(s.ret, ReturnTo::Register { .. })
-                    && meter.take(0, 4 + self.upvalue_work(s), 0)
+                    && meter.take(0, 1 + self.upvalue_work(s) + self.commit_work(s.ret), 0)
                 {
                     return self.complete_script(s, value, None, None);
                 }
                 self.put(s.env, 1, value)?;
-                s.phase = ScriptPhase::Exit {
-                    origin: s.pc,
+                s.pending = Some(Pending::Exit {
+                    origin: Some(s.pc),
                     reason: ExitReason::Return,
                     skip: None,
-                };
+                });
             }
             Err(kind) => self.collection_fault(s, kind)?,
         }

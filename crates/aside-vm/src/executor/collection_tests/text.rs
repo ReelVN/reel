@@ -74,7 +74,7 @@ fn string_join_roots_results_cancels_and_detects_mutated_sources() {
             let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
                 panic!()
             };
-            if matches!(s.phase, ScriptPhase::TextBuiltin(_)) {
+            if matches!(s.pending, Some(Pending::TextBuiltin(_))) {
                 let candidate = vm.value(s.env, 2).unwrap();
                 if vm.heap().info(candidate).unwrap().len >= 1024 {
                     assert_eq!(

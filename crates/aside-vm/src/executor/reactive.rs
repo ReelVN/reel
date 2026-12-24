@@ -130,14 +130,13 @@ impl Vm {
                 };
                 self.push_native(native, ArgSource::None, count, site)?;
                 self.initialize_frame(|vm| {
-                    let mut frame = vm.retain_observer_output(output)?;
+                    let frame = vm.retain_observer_output(output)?;
                     // Copy the observer's arguments directly into its admitted window.
                     for index in 0..count {
                         vm.put(frame.args, index * 2, Value::int(-1))?;
                         let value = vm.heap.sequence_get(arguments, index)?;
                         vm.put(frame.args, index * 2 + 1, value)?;
                     }
-                    frame.phase = NativePhase::Bind(ArgumentBinding::new(0));
                     *vm.active.frames.data.last_mut().unwrap() = Frame::Native(frame);
                     vm.heap.claim_derived(output)?;
                     vm.derived_starts += 1;

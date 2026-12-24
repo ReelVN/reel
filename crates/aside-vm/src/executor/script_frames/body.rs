@@ -1,25 +1,7 @@
-//! Bounded Body execution retains one working frame and canonical cursor exits.
+//! Publish the current frame cursor before calling another function.
 use super::*;
 
 impl Vm {
-    // Retain one working frame across the same bounded driver iterations.
-    // Roots and the canonical cursor still publish after every logical step.
-    #[inline]
-    pub(in crate::executor) fn script_block(
-        &mut self,
-        working: &mut ScriptFrame,
-        meter: &mut Meter,
-        depth: usize,
-        now: &mut impl FnMut() -> u64,
-    ) -> Result<bool, VmError> {
-        self.script_execution_working_block(working, meter, depth, now, false)
-    }
-
-    #[inline]
-    pub(in crate::executor) fn script_working_copy(&self, source: &ScriptFrame) -> ScriptFrame {
-        *source
-    }
-
     // Call/await still own their original canonical Script slot. Before push,
     // only the cursor changed; argument/root identities remain in that slot.
     #[inline]
@@ -32,7 +14,7 @@ impl Vm {
             unreachable!("call cursor publication retains its Script slot")
         };
         debug_assert!(stored.id == source.id);
-        debug_assert!(matches!(stored.phase, ScriptPhase::Body));
+        debug_assert!(stored.pending.is_none());
         copy_cursor(source, stored);
     }
 
@@ -41,14 +23,14 @@ impl Vm {
         // Ordinary opcodes mutate
         // the cursor/cache and roots; changes to roots use the existing slots.
         // Continuations, faults and variant replacement retain full publication.
-        if matches!(source.phase, ScriptPhase::Body)
+        if source.pending.is_none()
             && source.dict_work.is_none()
             && let Frame::Script(stored) = &mut self.active.frames.data[index]
         {
             // Only this instruction's captured top slot is published; calls
             // can push a successor without replacing their originating frame.
             debug_assert!(stored.id == source.id);
-            debug_assert!(matches!(stored.phase, ScriptPhase::Body));
+            debug_assert!(stored.pending.is_none());
             debug_assert!(stored.dict_work.is_none());
             copy_cursor(source, stored);
             return;

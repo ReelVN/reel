@@ -245,7 +245,7 @@ impl Vm {
             self.write(script.regs, dest, value)?;
             script.pc = next;
         } else {
-            script.phase = ScriptPhase::Constant(ConstantWork { dest, id, index: 0 });
+            script.pending = Some(Pending::Constant(ConstantWork { dest, id, index: 0 }));
         }
         Ok(false)
     }

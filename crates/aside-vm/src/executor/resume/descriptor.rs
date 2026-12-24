@@ -96,7 +96,7 @@ fn planned(
         ));
     };
     if script.code.version != table.program.package().content_version
-        || !matches!(script.phase, ScriptPhase::Body)
+        || script.pending.is_some()
         || script.dict_work.is_some()
     {
         return Err(
@@ -171,8 +171,9 @@ fn match_stack<'a>(
             Frame::Native(native)
                 if native.continuation_active
                     && matches!(
-                        native.phase,
-                        NativePhase::Callback { .. } | NativePhase::Continue
+                        native.action,
+                        NativeAction::Callback { .. }
+                            | NativeAction::Invoke(NativeInput::Continue { .. })
                     ) =>
             {
                 Some(index + 1)
@@ -184,7 +185,7 @@ fn match_stack<'a>(
         || state.caught.data.iter().any(|c| c.frame.0 > boundary.0)
         || state.fault_build.is_some()
         || state.is_retiring()
-        || state.terminal.is_some()
+        || state.execution.terminal().is_some()
     {
         return Err(ResumeError::new(
             "task is not at a stable ordinary call boundary",
@@ -292,9 +293,9 @@ pub(super) fn waiting<'a>(
             "resume capture requires a native waiting operation",
         ));
     };
-    let NativePhase::Waiting(wait) = native.phase else {
+    let Execution::Waiting(wait) = state.execution else {
         return Err(ResumeError::new(
-            "native callbacks and intermediate native phases are not logical points",
+            "only a suspended native wait is a logical point",
         ));
     };
     if native.continuation_active {

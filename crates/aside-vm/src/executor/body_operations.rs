@@ -92,24 +92,4 @@ impl Vm {
             }
         })
     }
-
-    /// Leave tuples and long byte sequences to the resumable comparison.
-    #[inline]
-    pub(super) fn point_equality(&self, left: Value, right: Value) -> Option<bool> {
-        let l = self.heap.read_object(left).ok()?;
-        let r = self.heap.read_object(right).ok()?;
-        match l.kind() {
-            ObjectKind::Tuple => None,
-            ObjectKind::String | ObjectKind::Bytes
-                if l.kind() != r.kind() || l.len() != r.len() =>
-            {
-                Some(false)
-            }
-            ObjectKind::String | ObjectKind::Bytes if l.len() <= 1024 => {
-                Some(self.heap.byte_slice(left).ok()? == self.heap.byte_slice(right).ok()?)
-            }
-            ObjectKind::String | ObjectKind::Bytes => None,
-            _ => Some(left.same_bits(right)),
-        }
-    }
 }

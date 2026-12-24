@@ -7,7 +7,7 @@ impl TaskState {
             return None;
         }
         match self.frames.data.last()? {
-            Frame::Native(frame) if matches!(frame.phase, NativePhase::Waiting(id) if id == wait) => {
+            Frame::Native(frame) if matches!(self.execution, Execution::Waiting(id) if id == wait) => {
                 Some(frame)
             }
             _ => None,
@@ -111,7 +111,7 @@ impl NativeFrame {
             },
             fault: activation.is_none().then_some(info.id),
             explicit: None,
-            author_value: true,
+            value_ready: true,
             awaited: activation.map(|activation| (info.id, activation)),
         }
     }

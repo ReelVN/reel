@@ -547,7 +547,7 @@ fn restore_rejects_missing_non_native_inactive_and_unrooted_callback_boundaries(
                     if forged == "fault count" {
                         inner.fault_count = u32::MAX;
                     } else {
-                        inner.phase = NativePhase::Callback { count: u32::MAX };
+                        inner.action = NativeAction::Callback { count: u32::MAX };
                     }
                 }
                 "unowned" => vm.active.identity = None,

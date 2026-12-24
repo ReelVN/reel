@@ -102,11 +102,10 @@ struct SavedTask {
     equality_cursors: usize,
     delivery: [Value; 2],
     identity: Option<TaskIdentity>,
-    terminal: Option<Terminal>,
+    execution: Execution,
     cancellation: Cancellation,
     fault_build: Option<FaultBuild>,
     blocked: Option<ResourceBlocked>,
-    abort_equality: bool,
     model_copy: bool,
 }
 
@@ -121,11 +120,10 @@ impl SavedTask {
             equality_cursors: task.equality_cursors.data.len(),
             delivery: task.delivery,
             identity: task.identity,
-            terminal: task.terminal,
+            execution: task.execution,
             cancellation: task.cancellation,
             fault_build: task.fault_build,
             blocked: task.blocked,
-            abort_equality: task.abort_equality,
             model_copy: task.model_copy.is_some(),
         }
     }
@@ -146,7 +144,6 @@ impl SavedTask {
             || self.equality_cursors != 0
             || self.fault_build.is_some()
             || self.blocked.is_some()
-            || self.abort_equality
             || self.model_copy;
         if self.frames == 0 && executing {
             return Err(SnapshotError::Invalid(
@@ -155,7 +152,7 @@ impl SavedTask {
         }
         let Some(identity) = self.identity else {
             if self.frames != 0
-                || self.terminal.is_some()
+                || !matches!(self.execution, Execution::Running)
                 || !matches!(self.cancellation, Cancellation::None)
             {
                 return Err(SnapshotError::Invalid(
@@ -170,7 +167,7 @@ impl SavedTask {
         {
             return Err(SnapshotError::Invalid("task identity".into()));
         }
-        if let Some(terminal) = self.terminal {
+        if let Some(terminal) = self.execution.terminal() {
             if self.frames != 0
                 || !matches!(self.cancellation, Cancellation::None)
                 || terminal.id.task != identity.id
@@ -187,7 +184,7 @@ impl SavedTask {
             .blocked
             .is_some_and(|blocked| blocked.task != identity.id)
             || (matches!(self.cancellation, Cancellation::Retire(_))
-                && (self.fault_build.is_some() || self.blocked.is_some() || self.abort_equality))
+                && (self.fault_build.is_some() || self.blocked.is_some()))
         {
             return Err(SnapshotError::Invalid("task control state".into()));
         }
@@ -202,9 +199,14 @@ impl SavedTask {
         if let Some(identity) = &mut self.identity {
             identity.id = map.task(identity.id)?;
         }
-        if let Some(terminal) = &mut self.terminal {
-            terminal.id = map.delivery(terminal.id)?;
-            rebase_fault_option(&mut terminal.fault, map)?;
+        match &mut self.execution {
+            Execution::Waiting(id) => *id = map.wait(*id)?,
+            Execution::Done(id) => *id = map.delivery(*id)?,
+            Execution::Fault(id, seed) => {
+                *id = map.delivery(*id)?;
+                rebase_fault(seed, map)?;
+            }
+            _ => {}
         }
         if let Some(build) = &mut self.fault_build {
             rebase_fault(&mut build.seed, map)?;
@@ -225,11 +227,10 @@ impl SavedTask {
         };
         task.delivery = self.delivery;
         task.identity = self.identity;
-        task.terminal = self.terminal;
+        task.execution = self.execution;
         task.cancellation = self.cancellation;
         task.fault_build = self.fault_build;
         task.blocked = self.blocked;
-        task.abort_equality = self.abort_equality;
         Ok(self.identity.map(|task| task.id))
     }
 }
@@ -817,6 +818,17 @@ impl VmRestore<'_> {
         {
             return Err(SnapshotError::Invalid("task record counts".into()));
         }
+        match task.execution {
+            Execution::HostCall { serial } | Execution::Waiting(WaitId { serial, .. }) => {
+                if !matches!(task.frames.data.last(), Some(Frame::Native(n)) if matches!(n.action, NativeAction::Invoke(_)) && n.id.0 < serial)
+                    || matches!(task.execution,Execution::Waiting(wait) if Some(wait.task) != task.identity.map(|id| id.id))
+                    || !matches!(task.cancellation, Cancellation::None)
+                {
+                    return Err(SnapshotError::Invalid("host call task".into()));
+                }
+            }
+            _ => {}
+        }
         if let Cancellation::Retire(target) = task.cancellation
             && let Some(boundary) = target.boundary()
         {
@@ -928,20 +940,14 @@ fn rebase_frame(
                 frame.instruction = Some(instruction);
                 frame.instruction_pc = frame.pc;
             }
-            match &mut frame.phase {
-                ScriptPhase::Exit { reason, .. }
-                | ScriptPhase::ExitApply { reason, .. }
-                | ScriptPhase::Release { reason } => rebase_exit(reason, map)?,
-                _ => (),
+            if let Some(Pending::Exit { reason, .. }) = &mut frame.pending {
+                rebase_exit(reason, map)?;
             }
         }
         Frame::Native(frame) => {
             rebase_id(&mut frame.callback_fault, map)?;
             frame.derived_output = frame.derived_output.map(|v| map.value(v)).transpose()?;
             rebase_fault_option(&mut frame.pending_fault, map)?;
-            if let NativePhase::Waiting(wait) = &mut frame.phase {
-                *wait = map.wait(*wait)?;
-            }
         }
     }
     Ok(())
@@ -962,11 +968,6 @@ fn validate_frame(
     let id = frame.id().0;
     if id <= identity.id.serial || id >= vm.next_id || parent.is_some_and(|f| f.id().0 >= id) {
         return Err(SnapshotError::Invalid("frame identity".into()));
-    }
-    if let Frame::Native(n) = frame {
-        if matches!(n.phase, NativePhase::Waiting(wait) if wait.task != identity.id) {
-            return Err(SnapshotError::Invalid("wait task identity".into()));
-        }
     }
     match frame {
         Frame::Script(frame) => {
@@ -991,8 +992,8 @@ fn validate_frame(
                 return Err(SnapshotError::Invalid("script frame code/registers".into()));
             }
             generators::validate_generator_frame(vm, task, *frame)?;
-            match frame.phase {
-                ScriptPhase::Constant(work) => {
+            match frame.pending {
+                Some(Pending::Constant(work)) => {
                     let instruction = code
                         .code
                         .instruction(frame.pc.index())
@@ -1012,14 +1013,20 @@ fn validate_frame(
                         [1, 2],
                     );
                 }
-                ScriptPhase::DefaultConstant { parameter, work } => {
+                Some(Pending::Arguments(c)) => {
                     let signature = &vm.program.package().signatures[code.signature.index()];
-                    return validate_default_constant_in_stack(
+                    if frame.bound.len as usize
+                        != signature.parameters.len() + usize::from(signature.rest.is_some())
+                        || frame.args.len as u64 != u64::from(frame.argument_count) * 2
+                    {
+                        return Err(SnapshotError::Invalid("script argument layout".into()));
+                    }
+                    return validate_arguments(
                         vm,
-                        &task.stack,
+                        task,
+                        c,
+                        frame.argument_count,
                         signature,
-                        parameter,
-                        work,
                         frame.env,
                         [1, 2],
                     );
@@ -1037,8 +1044,8 @@ fn validate_frame(
             if native.signature != frame.signature {
                 return Err(SnapshotError::Invalid("native continuation schema".into()));
             }
-            let arguments = match frame.phase {
-                NativePhase::Callback { count } => count,
+            let arguments = match frame.action {
+                NativeAction::Callback { count } => count,
                 _ => 0,
             };
             let signature = &vm.program.package().signatures[frame.signature.index()];
@@ -1071,9 +1078,7 @@ fn validate_frame(
                 if native != frame.native {
                     return Err(SnapshotError::Invalid("native argument plan callee".into()));
                 }
-                if let NativePhase::PlannedCopy { source, .. }
-                | NativePhase::PlannedCheck { source } = frame.phase
-                {
+                if let NativeAction::Arguments(CallArguments { source, .. }) = frame.action {
                     let ArgSource::Caller {
                         frame: caller,
                         descriptor: actual,
@@ -1114,8 +1119,7 @@ fn validate_frame(
                         "positional receiver argument schema".into(),
                     ));
                 }
-                if let NativePhase::PlannedCopy { source, .. }
-                | NativePhase::PlannedCheck { source } = frame.phase
+                if let NativeAction::Arguments(CallArguments { source, .. }) = frame.action
                     && !vm.positional_native_source(parent.as_ref(), source, frame.argument_count)
                 {
                     return Err(SnapshotError::Invalid(
@@ -1123,23 +1127,13 @@ fn validate_frame(
                     ));
                 }
             }
-            if matches!(frame.phase, NativePhase::PlannedCheck { .. })
-                && frame.argument_plan.is_none()
-            {
-                return Err(SnapshotError::Invalid("native argument plan entry".into()));
-            }
-            if let NativePhase::PlannedCopy { index, .. } = frame.phase
-                && (frame.argument_plan.is_none() || index > frame.argument_count)
-            {
-                return Err(SnapshotError::Invalid("native argument plan cursor".into()));
-            }
-            if let NativePhase::DefaultConstant { parameter, work } = frame.phase {
-                return validate_default_constant_in_stack(
+            if let NativeAction::Arguments(c) = frame.action {
+                return validate_arguments(
                     vm,
-                    &task.stack,
-                    &vm.program.package().signatures[frame.signature.index()],
-                    parameter,
-                    work,
+                    task,
+                    c,
+                    frame.argument_count,
+                    signature,
                     frame.roots,
                     [0, 1],
                 );
@@ -1149,15 +1143,26 @@ fn validate_frame(
     Ok(None)
 }
 
-fn validate_default_constant_in_stack(
+fn validate_arguments(
     vm: &Vm,
-    stack: &[Value],
+    task: &TaskState,
+    cursor: CallArguments,
+    count: u32,
     signature: &Signature,
-    parameter: u32,
-    work: constants::ConstantWork,
     roots: StackSlice,
     slots: [u32; 2],
 ) -> Result<Option<ConstantValidation>, SnapshotError> {
+    let parameter = cursor.parameter;
+    if count > vm.limits.max_arguments
+        || cursor.binding.index > count
+        || cursor.copied > count
+        || parameter as usize > signature.parameters.len() + usize::from(signature.rest.is_some())
+    {
+        return Err(SnapshotError::Invalid("argument cursor".into()));
+    }
+    let Some(work) = cursor.literal else {
+        return Ok(None);
+    };
     let Some(ParameterDefault::Constant(origin)) = signature
         .parameters
         .get(parameter as usize)
@@ -1170,7 +1175,7 @@ fn validate_default_constant_in_stack(
             "constant default destination".into(),
         ));
     }
-    validate_constant_cursor_in_stack(vm, stack, origin, work, roots, slots)
+    validate_constant_cursor_in_stack(vm, &task.stack, origin, work, roots, slots)
 }
 
 fn validate_constant_cursor_in_stack(

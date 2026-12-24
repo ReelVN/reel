@@ -20,8 +20,6 @@ mod verify;
 
 pub use crate::{HostCallableSupport, HostMethodSupport, HostTypeSupport};
 pub(crate) use code_residency::CodeWindow;
-#[cfg(test)]
-pub(crate) use code_residency::PAGE_WORDS;
 pub use code_residency::{CodeCacheStats, CodeStore};
 pub use codec::{decode, encode};
 pub use compact::{CompactCode, CompactIter, InstructionSequence, ResidentCodeReader};

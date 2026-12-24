@@ -60,6 +60,6 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 The current checkpoint format and the planned replay model have different restoration contracts.
 
-- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. The `std.random` v2 resource encodes its position as eight little-endian bytes with no graph edges. Earlier random descriptors and incompatible script changes can prevent restoration. The separate exact VM snapshot API uses format 7 to record task stacks, open captures, boxed integers, native stream state and fixed instance layouts.
+- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. The `std.random` v2 resource encodes its position as eight little-endian bytes with no graph edges. Earlier random descriptors and incompatible script changes can prevent restoration. The separate exact VM snapshot API uses format 8 to record execution state, task stacks, open captures, boxed integers, native stream state and fixed instance layouts.
 - **V2 target.** `StoryRunner` will replay a chapter from its entry data and recorded decisions in the same session. It will skip transient effects while seeking and reconcile stage and audio at commit. `story.record` and this replay model are planned interfaces.
 - **Persistent data.** `persistent` storage is independent of individual story slots and survives rollback.

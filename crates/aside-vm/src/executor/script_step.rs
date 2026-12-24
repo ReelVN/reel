@@ -1,369 +1,153 @@
-//! Resumable script preparation and instruction admission.
+//! Only operations with resumable data return here after instruction dispatch.
 use super::*;
 
 impl Vm {
-    pub(super) fn script_step(
-        &mut self,
-        s: &mut ScriptFrame,
-        m: &mut Meter,
-    ) -> Result<bool, VmError> {
-        self.track_capacity_step(m, |vm, meter| vm.script_continuation_inner(s, meter))
-    }
-    fn script_operation_step(
+    pub(super) fn resume_script(
         &mut self,
         s: &mut ScriptFrame,
         m: &mut Meter,
     ) -> Result<bool, VmError> {
         let top = self.active.frames.data.len() - 1;
-        let signature = self.program.package().functions[s.code.function.index()].signature;
-        match s.phase {
-            ScriptPhase::GeneratorCreate => {
-                if !self.generator_create_step(s, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::GeneratorCapture {
+        let progressed = match s.pending.unwrap() {
+            Pending::Arguments(_) => unreachable!(),
+            Pending::Exit {
+                origin,
+                reason,
+                skip,
+            } => self.resume_exit(s, origin, reason, skip, m)?,
+            Pending::GeneratorCapture {
                 part,
                 index,
                 created,
-            } => {
-                if !self.generator_capture_step(s, part, index, created, m)? {
-                    return Ok(false);
-                }
-                if self.active.frames.data.len() <= top {
-                    return Ok(true);
-                }
+            } => self.generator_capture_step(s, part, index, created, m)?,
+            Pending::GeneratorStart { action, call } => {
+                self.generator_start_step(s, action, call, m)?
             }
-            ScriptPhase::GeneratorStart { action, call } => {
-                self.publish_script_frame(top, s);
-                if !self.generator_start_step(s, action, call, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::GeneratorRestore {
+            Pending::GeneratorRestore {
                 part,
                 index,
                 closing,
-            } => {
-                if !self.generator_restore_step(s, part, index, closing, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Class(step) => {
-                if !self.class_step(s, step, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Copy { .. }
-            | ScriptPhase::Bind(_)
-            | ScriptPhase::Defaults { .. }
-            | ScriptPhase::Parameter { .. }
-            | ScriptPhase::Install { .. } => return self.preparation_step(m),
-            ScriptPhase::Rest => {
-                if !m.take(0, 1, 0) {
-                    return Ok(false);
-                }
-                let count = self.program.package().signatures[signature.index()]
-                    .parameters
-                    .len() as u32;
-                match self.heap.alloc_array(&[]) {
-                    Ok(rest) => {
-                        self.put(s.bound, count, rest)?;
-                        s.phase = ScriptPhase::Bind(ArgumentBinding::new(self.receiver_prefix(
-                            s.env,
-                            s.closure,
-                            s.shared_parameters,
-                        )?));
-                    }
-                    Err(error) => self.preparation_fault(s, heap_fault(error))?,
-                }
-            }
-            ScriptPhase::DefaultCall {
-                parameter,
-                function: default,
-            } => {
-                let (work, bytes) = self.script_push_cost(default, parameter);
-                if !m.take(0, work + 1, bytes) {
-                    return Ok(false);
-                }
-                let closure = if s.closure {
-                    Some(self.value(s.env, 0)?)
-                } else {
-                    None
-                };
-                self.publish_script_frame(top, s);
-                let prepared = self.push_script(
-                    default,
-                    closure,
-                    ArgSource::Prefix { frame: s.id },
-                    parameter,
-                    inherit(s.context, Context::NoWait),
-                    s.effects,
-                    ReturnTo::Default {
-                        frame: s.id,
-                        parameter,
-                        call: s.pc,
-                    },
-                );
-                match prepared {
-                    Ok(()) => return Ok(true),
-                    Err(e) => {
-                        let kind = language_fault(e)?;
-                        self.preparation_fault(s, kind)?;
-                    }
-                }
-            }
-            ScriptPhase::Body
-            | ScriptPhase::Exit { .. }
-            | ScriptPhase::ExitApply { .. }
-            | ScriptPhase::Release { .. } => {
-                unreachable!("Body and frame exit dispatch before operation continuations")
-            }
-            ScriptPhase::Constant(mut work) | ScriptPhase::DefaultConstant { mut work, .. } => {
-                let parameter = match s.phase {
-                    ScriptPhase::DefaultConstant { parameter, .. } => Some(parameter),
-                    _ => None,
-                };
+            } => self.generator_restore_step(s, part, index, closing, m)?,
+            Pending::Class(step) => self.class_step(s, step, m)?,
+            Pending::Constant(mut work) => {
                 match self.constant_step(s.env, [1, 2], &mut work, m)? {
                     constants::ConstantStep::Blocked => return Ok(false),
-                    constants::ConstantStep::Pending => {
-                        s.phase = if let Some(parameter) = parameter {
-                            ScriptPhase::DefaultConstant { parameter, work }
-                        } else {
-                            ScriptPhase::Constant(work)
-                        }
-                    }
+                    constants::ConstantStep::Pending => s.pending = Some(Pending::Constant(work)),
                     constants::ConstantStep::Ready(value) => {
-                        if let Some(parameter) = parameter {
-                            self.put(s.bound, parameter, value)?;
-                            self.finish_constant(s.env, [1, 2])?;
-                            s.phase = ScriptPhase::Defaults { parameter };
-                        } else {
-                            match self.write(s.regs, work.dest, value) {
-                                Ok(()) => {
-                                    self.finish_constant(s.env, [1, 2])?;
-                                    s.pc = s.instruction_end;
-                                    s.phase = ScriptPhase::Body;
-                                }
-                                Err(kind) => self.collection_fault(s, kind)?,
+                        match self.write(s.regs, work.dest, value) {
+                            Ok(()) => {
+                                self.finish_constant(s.env, [1, 2])?;
+                                s.pc = s.instruction_end;
+                                s.pending = None;
                             }
+                            Err(kind) => self.collection_fault(s, kind)?,
                         }
                     }
-                    constants::ConstantStep::Fault(kind) => {
-                        if parameter.is_some() {
-                            self.preparation_fault(s, kind)?;
-                        } else {
-                            self.collection_fault(s, kind)?;
-                        }
-                    }
+                    constants::ConstantStep::Fault(kind) => self.collection_fault(s, kind)?,
                 }
+                true
             }
-            ScriptPhase::Spread(work) => {
-                if !self.spread_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::DictSpread(work) => {
-                if !self.dict_spread_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::KeyPath { index } => {
-                if !self.key_path_step(s, index, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::DictValidate | ScriptPhase::DictScan => {
-                if !self.dict_step(s, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::PropertyInput { bytes, len } => {
-                if !self.property_input_step(s, bytes, len, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::HostMethod { object, dest } => {
-                if !self.host_method_step(s, object, dest, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Sequence {
+            Pending::Spread(work) => self.spread_step(s, work, m)?,
+            Pending::DictSpread(work) => self.dict_spread_step(s, work, m)?,
+            Pending::KeyPath { index } => self.key_path_step(s, index, m)?,
+            Pending::Dictionary => self.dict_step(s, m)?,
+            Pending::PropertyInput { bytes, len } => self.property_input_step(s, bytes, len, m)?,
+            Pending::HostMethod { object, dest } => self.host_method_step(s, object, dest, m)?,
+            Pending::Sequence {
                 dest,
                 window,
                 index,
                 tuple,
-            } => {
-                if !self.sequence_step(s, dest, window, index, tuple, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::TextFinish { .. } => {
-                if !self.text_finish_step(s, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::TextPush {
+            } => self.sequence_step(s, dest, window, index, tuple, m)?,
+            Pending::TextFinish { .. } => self.text_finish_step(s, m)?,
+            Pending::TextPush {
                 builder,
                 input,
                 offset,
-            } => {
-                if !self.text_push_step(s, builder, input, offset, m)? {
-                    return Ok(false);
-                }
+            } => self.text_push_step(s, builder, input, offset, m)?,
+            Pending::Builtin(_) => self.builtin_step(s, m)?,
+            Pending::Search(work) => self.search_step(s, work, m)?,
+            Pending::Predicate(work) => self.predicate_step(s, work, m)?,
+            Pending::EntryFactory { call, waiting } => {
+                self.entry_factory_step(s, call, waiting, m)?
             }
-            ScriptPhase::Builtin(_) => {
-                if !self.builtin_step(s, m)? {
-                    self.publish_script_frame(top, s);
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Search(work) => {
-                if !self.search_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Predicate(work) => {
-                if !self.predicate_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::EntryFactory { call, waiting } => {
-                if !self.entry_factory_step(s, call, waiting, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Sort(work) => {
-                if !self.sort_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Bulk(work) => {
-                if !self.bulk_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::TextBuiltin(work) => {
-                if !self.text_builtin_step(s, work, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Concat {
+            Pending::Sort(work) => self.sort_step(s, work, m)?,
+            Pending::Bulk(work) => self.bulk_step(s, work, m)?,
+            Pending::TextBuiltin(work) => self.text_builtin_step(s, work, m)?,
+            Pending::Concat {
                 dest,
                 left,
                 right,
                 offset,
-            } => {
-                if !self.concat_step(s, dest, left, right, offset, m)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Equality { .. } | ScriptPhase::EqualityCleanup { .. } => {
-                if !self.equality_phase_step(s, m)? {
-                    return Ok(false);
-                }
-            }
+            } => self.concat_step(s, dest, left, right, offset, m)?,
+            Pending::Equality { dest, negated } => self.compare_values(s, dest, negated, m)?,
+        };
+        if self.active.frames.data.len() > top {
+            self.publish_script_frame(top, s);
         }
-        self.publish_script_frame(top, s);
-        Ok(true)
+        Ok(progressed)
     }
 
-    // The exit phases occur on every return. Dispatch them before entering
-    // the larger operation helpers, retaining one admission per phase.
-    fn script_continuation_inner(
+    fn resume_exit(
         &mut self,
         s: &mut ScriptFrame,
+        origin: Option<Pc>,
+        reason: ExitReason,
+        skip: Option<RegionId>,
         m: &mut Meter,
     ) -> Result<bool, VmError> {
-        let top = self.active.frames.data.len() - 1;
-        match s.phase {
-            ScriptPhase::Exit {
-                origin,
-                reason,
-                skip,
-            } => {
-                let regions = self.program.package().functions[s.code.function.index()]
-                    .regions
-                    .len() as u64;
-                // The shared selector visits every region. A consumed-region
-                // check can compare up to three parent blocks with three child
-                // blocks. Admit this bound before making any selector call.
-                let work = regions * (if skip.is_some() { 32 } else { 8 }) + 1;
-                if !m.take(0, work, 0) {
-                    return Ok(false);
-                }
-                let handler = self.select_exit_handler(s, origin, reason, skip)?;
-                s.phase = ScriptPhase::ExitApply {
-                    origin,
-                    reason,
-                    handler,
-                };
+        let release = 1 + self.upvalue_work(s) + self.commit_work(s.ret);
+        let regions = self.program.package().functions[s.code.function.index()]
+            .regions
+            .len() as u64;
+        let Some(origin) =
+            origin.filter(|_| regions != 0 || matches!(reason, ExitReason::Leave(_)))
+        else {
+            if !m.take(0, release, 0) {
+                return Ok(false);
             }
-            ScriptPhase::ExitApply {
-                origin,
-                reason,
-                handler,
-            } => {
-                let superseded = self.superseded_unwind(s, origin, reason, handler);
-                let replacing_fault =
-                    superseded.is_some() && matches!(reason, ExitReason::Throw(_));
-                let work = 2 * self.active.caught.data.len() as u64
-                    + 12
-                    + if replacing_fault {
-                        self.program_lookup_work()
-                    } else {
-                        0
-                    };
-                let alloc = if replacing_fault {
-                    crate::fault::FAULT_NODE_BYTES
-                } else {
-                    0
-                };
-                if !m.take(0, work, alloc) {
-                    return Ok(false);
-                }
-                if !self.exit_step(s, origin, reason, handler, superseded)? {
-                    return Ok(false);
-                }
-            }
-            ScriptPhase::Release { reason } => {
-                let error = if let ExitReason::Throw(seed) = reason {
-                    Some(seed)
-                } else {
-                    None
-                };
-                let caught = self.active.caught.data.len() as u64;
-                let next = (caught + 2).max(1 + self.upvalue_work(s) + self.commit_work(s.ret));
-                if !m.take(0, caught + next, 0) {
-                    return Ok(false);
-                }
-                let index = self.active.caught.data.iter().position(|c| c.frame == s.id);
-                if let Some(index) = index {
-                    let record = self.active.caught.data.remove(index);
-                    self.clear(s.env, 4 + record.region.0 * 2)?;
-                    self.clear(s.env, 5 + record.region.0 * 2)?;
-                    self.publish_script_frame(top, s);
-                    return Ok(true);
-                }
-                let value = self.value(s.env, 1)?;
-                let cause = match reason {
-                    ExitReason::Throw(info) if info.fault.is_some() => Some(self.value(s.env, 2)?),
-                    _ => None,
-                };
-                return self.complete_script(s, value, cause, error);
-            }
-            _ => return self.script_operation_step(s, m),
-        }
-        // Exit selection and application can change only the phase and the
-        // handler PC. Root changes have already gone through the slot barrier.
-        let Frame::Script(stored) = &mut self.active.frames.data[top] else {
-            unreachable!("exit retains its script frame")
+            return self.finish_exit(s, reason);
         };
-        debug_assert!(stored.id == s.id);
-        stored.pc = s.pc;
-        stored.phase = s.phase;
-        Ok(true)
+        let scan = regions * (if skip.is_some() { 32 } else { 8 }) + 1;
+        if !m.take(0, scan, 0) {
+            return Ok(false);
+        }
+        let handler = self.select_exit_handler(s, origin, reason, skip)?;
+        let superseded = self.superseded_unwind(s, origin, reason, handler);
+        let (extra, bytes) = if superseded.is_some() && matches!(reason, ExitReason::Throw(_)) {
+            (self.program_lookup_work(), crate::fault::FAULT_NODE_BYTES)
+        } else if handler.is_none()
+            && superseded.is_none()
+            && !matches!(reason, ExitReason::Leave(_))
+        {
+            (release, 0)
+        } else {
+            (0, 0)
+        };
+        let apply = 2 * self.active.caught.data.len() as u64 + 12 + extra;
+        if !m.take(0, apply, bytes) {
+            m.usage.required_work += scan;
+            return Ok(false);
+        }
+        if scan + apply >= 32 {
+            m.clock_steps = 0;
+        }
+        self.exit_step(s, origin, reason, handler, superseded)
     }
+
+    pub(super) fn finish_exit(
+        &mut self,
+        s: &ScriptFrame,
+        reason: ExitReason,
+    ) -> Result<bool, VmError> {
+        let value = self.value(s.env, 1)?;
+        let (cause, error) = match reason {
+            ExitReason::Throw(seed) => (Some(self.value(s.env, 2)?), Some(seed)),
+            _ => (None, None),
+        };
+        self.complete_script(s, value, cause, error)
+    }
+
     pub(super) fn instruction_cost(
         &self,
         s: &ScriptFrame,
@@ -380,8 +164,6 @@ impl Vm {
                 *plan = InstructionPlan::Constant(load);
                 (1, load.allocation_bytes(&self.heap))
             }
-            Opcode::Clear2 => (2, 0),
-            Opcode::Clear3 => (3, 0),
             Opcode::CellWrite => {
                 let contract = self
                     .heap

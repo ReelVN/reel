@@ -172,7 +172,7 @@ impl Vm {
             }
         };
         work.mode = TextMode::Find(next);
-        s.phase = ScriptPhase::TextBuiltin(work);
+        s.pending = Some(Pending::TextBuiltin(work));
         Ok(true)
     }
 }

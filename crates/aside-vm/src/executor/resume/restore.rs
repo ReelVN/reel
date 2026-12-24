@@ -204,7 +204,9 @@ impl RestoreState {
         }
         let result = (|| {
             vm.select_task(self.task).map_err(error)?;
-            if vm.active.is_retiring() || vm.active.terminal.is_some() {
+            if !matches!(vm.active.execution, Execution::Running)
+                || !matches!(vm.active.cancellation, Cancellation::None)
+            {
                 return Err(ResumeError::new(
                     "partial resume task is no longer available",
                 ));
@@ -212,7 +214,7 @@ impl RestoreState {
             let restored = self.frame + usize::from(self.admitted);
             if vm.active.frames.data.len() != self.base + restored
                 || !matches!(vm.active.frames.data.get(self.base - 1), Some(Frame::Native(frame))
-                        if frame.id == self.native && frame.continuation_active && matches!(frame.phase, NativePhase::Continue))
+                        if frame.id == self.native && frame.continuation_active && matches!(frame.action, NativeAction::Invoke(NativeInput::Continue { .. })))
             {
                 return Err(ResumeError::new(
                     "resume callback's current native boundary changed",
@@ -223,7 +225,7 @@ impl RestoreState {
                 let (flow, site) = plan.frame(index);
                 if !matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
                         if frame.code.function == flow.function && frame.pc == site.entry
-                            && matches!(frame.phase, ScriptPhase::Body))
+                            && frame.pending.is_none())
                 {
                     return Err(ResumeError::new(
                         "partial callback advanced outside its construction cursor",
@@ -289,7 +291,7 @@ impl RestoreState {
                     unreachable!()
                 };
                 frame.pc = site.entry;
-                frame.phase = ScriptPhase::Body;
+                frame.pending = None;
                 self.admitted = true;
                 continue;
             }

@@ -7,7 +7,6 @@ use access::Exit;
 #[derive(Clone, Copy)]
 pub(super) enum ScalarStep {
     Done,
-    General,
     Body(Opcode),
     Budget,
 }
@@ -63,22 +62,6 @@ pub(super) fn write_val(stack: &mut [Value], base: usize, r: u32, v: Value) {
 }
 
 impl Vm {
-    pub(super) fn scalar_step_clocked(
-        &mut self,
-        meter: &mut Meter,
-        now: &mut dyn FnMut() -> u64,
-    ) -> Result<ScalarStep, VmError> {
-        self.run_body_loop(meter, None, now)
-    }
-
-    pub(super) fn scalar_working_step(
-        &mut self,
-        working: &mut ScriptFrame,
-        meter: &mut Meter,
-        now: &mut dyn FnMut() -> u64,
-    ) -> Result<ScalarStep, VmError> {
-        self.run_body_loop(meter, Some(working), now)
-    }
 
     #[inline(always)]
     fn local_work(&self, op: u8, function: usize, a: u32) -> u64 {
@@ -94,30 +77,23 @@ impl Vm {
         }
     }
 
-    /// Single tight canonical interpreter loop for `ScriptPhase::Body`.
+    /// Run verified instructions until a suspension or a slice boundary.
     /// Executes scalar ops, synchronous field/index/dict/binding ops, and
     /// inline script Call/Return directly against `TaskState.stack` and
     /// resident `CodePage` slices using a local fuel counter.
     #[allow(unused_assignments)]
-    fn run_body_loop(
+    pub(super) fn run_body_loop(
         &mut self,
         meter: &mut Meter,
-        mut working: Option<&mut ScriptFrame>,
         now: &mut dyn FnMut() -> u64,
     ) -> Result<ScalarStep, VmError> {
-        let top_idx = self.active.frames.data.len() - 1;
-        let Some(Frame::Script(mut frame)) = self.active.frames.data.get(top_idx).copied() else {
-            return Ok(ScalarStep::General);
+        let Some(Frame::Script(mut frame)) = self.active.frames.data.last().copied() else {
+            unreachable!()
         };
-        if !matches!(frame.phase, ScriptPhase::Body) {
-            return Ok(ScalarStep::General);
-        }
-
         let mut func_id = frame.code.function;
         let mut func_idx = func_id.index();
         let mut pc = frame.pc.0;
         let mut reg_base = frame.regs.base as usize;
-        let mut synchronous = frame.dict_work.is_none();
         let mut cached_inst = frame
             .instruction
             .filter(|_| frame.instruction_pc == frame.pc);
@@ -166,11 +142,34 @@ impl Vm {
                     stored.instruction_pc = Pc(pc);
                     stored.instruction_end = Pc($end);
                     stored.member_symbol = $sym;
-                    if let Some(w) = working.as_deref_mut() {
-                        *w = *stored;
-                    }
                 }
             };
+        }
+
+        macro_rules! fault {
+            ($kind:expr) => {{
+                executed += 1;
+                flush_fuel!();
+                sync_frame_pc!(None, pc, None);
+                return self.finish_fault($kind);
+            }};
+        }
+        macro_rules! read {
+            ($reg:expr) => {{
+                let value = self.active.stack[reg_base + $reg as usize];
+                if value.is_uninit() {
+                    fault!(FaultKind::Uninitialized);
+                }
+                value
+            }};
+        }
+        macro_rules! advance {
+            ($target:expr) => {{
+                pc = $target;
+                fuel -= 1;
+                executed += 1;
+                continue;
+            }};
         }
 
         loop {
@@ -269,6 +268,16 @@ impl Vm {
                             | OP_NOT
                             | OP_BIT_NOT
                             | OP_ITER_ADVANCE
+                            | OP_MOVE
+                            | OP_CLEAR
+                            | OP_BRANCH_BOOL
+                            | OP_BRANCH_NULL
+                            | OP_JUMP
+                            | OP_BIND_READ
+                            | OP_CELL_READ
+                            | OP_EQ
+                            | OP_NE
+                            | OP_EQ_NUMBER
                             | OP_BIND_INIT
                             | OP_BIND_WRITE
                             | OP_CAPTURE_READ
@@ -334,14 +343,11 @@ impl Vm {
                         Err(Exit::Fault(kind)) => {
                             flush_fuel!();
                             sync_frame_pc!(None, next_pc, None);
-                            return self.finish_fault(kind, working);
+                            return self.finish_fault(kind);
                         }
                         Err(Exit::Suspend) => {
                             flush_fuel!();
                             self.publish_script_frame(self.active.frames.data.len() - 1, &frame);
-                            if let Some(working) = working {
-                                *working = frame;
-                            }
                             return Ok(ScalarStep::Done);
                         }
                         Err(Exit::Budget) => unreachable!("already admitted"),
@@ -357,66 +363,38 @@ impl Vm {
                     };
                     if let Some(val) = val {
                         write_val(&mut self.active.stack, reg_base, a, val);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
+                        advance!(next_pc);
                     }
                 }
                 OP_MOVE => {
-                    let v = self.active.stack[reg_base + b as usize];
-                    if !v.is_uninit() {
-                        write_val(&mut self.active.stack, reg_base, a, v);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
+                    let value = read!(b);
+                    write_val(&mut self.active.stack, reg_base, a, value);
+                    advance!(next_pc);
                 }
                 OP_CLEAR => {
                     self.active.stack[reg_base + a as usize] = Value::UNINIT;
-                    fuel -= 1;
-                    executed += 1;
-                    pc = next_pc;
-                    continue;
+                    advance!(next_pc);
                 }
-                OP_JUMP => {
-                    fuel -= 1;
-                    executed += 1;
-                    pc = a;
-                    continue;
-                }
+                OP_JUMP => advance!(a),
                 OP_BRANCH_BOOL => {
-                    let cond = self.active.stack[reg_base + a as usize];
-                    if let Some(flag) = cond.as_bool() {
-                        fuel -= 1;
-                        executed += 1;
-                        pc = if flag { b } else { c };
-                        continue;
-                    }
+                    let Some(flag) = read!(a).as_bool() else {
+                        fault!(FaultKind::Type)
+                    };
+                    advance!(if flag { b } else { c });
                 }
                 OP_BRANCH_NULL => {
-                    let cond = self.active.stack[reg_base + a as usize];
-                    if !cond.is_uninit() {
-                        fuel -= 1;
-                        executed += 1;
-                        pc = if cond.tag() == ValueTag::Null { b } else { c };
-                        continue;
-                    }
+                    let cond = read!(a);
+                    advance!(if cond.tag() == ValueTag::Null { b } else { c });
                 }
                 OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR
                 | OP_BIT_XOR | OP_SHL | OP_SHR | OP_LT | OP_LE | OP_GT | OP_GE | OP_NEG
                 | OP_POS | OP_NOT | OP_BIT_NOT => {
-                    let left = self.active.stack[reg_base + b as usize];
-                    let result = if left.is_uninit() {
-                        Err(FaultKind::Uninitialized)
-                    } else if matches!(op_u8, OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT) {
+                    let left = read!(b);
+                    let result = if matches!(op_u8, OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT) {
                         unary(&self.heap, op_u8, left)
                     } else {
-                        let right = self.active.stack[reg_base + c as usize];
-                        if right.is_uninit() {
-                            Err(FaultKind::Uninitialized)
-                        } else if op_u8 == OP_ADD
+                        let right = read!(c);
+                        if op_u8 == OP_ADD
                             && left.tag() == ValueTag::Object
                             && right.tag() == ValueTag::Object
                         {
@@ -431,10 +409,7 @@ impl Vm {
                     let result = match result {
                         Ok(Scalar::Ready(value)) => {
                             write_val(&mut self.active.stack, reg_base, a, value);
-                            fuel -= 1;
-                            executed += 1;
-                            pc = next_pc;
-                            continue;
+                            advance!(next_pc);
                         }
                         Ok(Scalar::Wide(n)) => {
                             flush_fuel!();
@@ -447,11 +422,7 @@ impl Vm {
                             fuel = 0;
                             self.heap.int(n).map_err(heap_fault)
                         }
-                        Err(kind) => {
-                            executed += 1;
-                            flush_fuel!();
-                            Err(kind)
-                        }
+                        Err(kind) => fault!(kind),
                     };
                     match result {
                         Ok(value) => {
@@ -461,87 +432,84 @@ impl Vm {
                         }
                         Err(kind) => {
                             sync_frame_pc!(None, next_pc, None);
-                            return self.finish_fault(kind, working);
+                            return self.finish_fault(kind);
                         }
                     }
                 }
-                OP_EQ | OP_NE if synchronous => {
-                    let l = self.active.stack[reg_base + b as usize];
-                    let r = self.active.stack[reg_base + c as usize];
-                    if !l.is_uninit() && !r.is_uninit() {
-                        let l_obj = l.tag() == ValueTag::Object;
-                        let r_obj = r.tag() == ValueTag::Object;
-                        let equal = if l_obj && r_obj {
-                            self.point_equality(l, r)
-                        } else if l_obj != r_obj {
-                            Some(false)
-                        } else {
-                            Some(scalar_eq(&self.heap, l, r))
-                        };
-                        if let Some(equal) = equal {
-                            write_val(
-                                &mut self.active.stack,
-                                reg_base,
-                                a,
-                                Value::bool(equal == (op_u8 == OP_EQ)),
-                            );
-                            fuel -= 1;
-                            executed += 1;
-                            pc = next_pc;
-                            continue;
+                OP_EQ | OP_NE => {
+                    let left = read!(b);
+                    let right = read!(c);
+                    if left.tag() == ValueTag::Object && right.tag() == ValueTag::Object {
+                        executed += 1;
+                        flush_fuel!();
+                        match self.compare_pair(left, right, 0, meter)? {
+                            Some(Ok(equal)) => {
+                                write_val(
+                                    &mut self.active.stack,
+                                    reg_base,
+                                    a,
+                                    Value::bool(equal == (op_u8 == OP_EQ)),
+                                );
+                                pc = next_pc;
+                                fuel = compute_fuel(meter, first_step);
+                                continue;
+                            }
+                            Some(Err(kind)) => {
+                                sync_frame_pc!(None, next_pc, None);
+                                return self.finish_fault(kind);
+                            }
+                            None => {}
                         }
+                        frame.pc = Pc(pc);
+                        frame.instruction_end = Pc(next_pc);
+                        frame.instruction = None;
+                        frame.pending = Some(Pending::Equality {
+                            dest: Reg(a),
+                            negated: op_u8 == OP_NE,
+                        });
+                        self.publish_script_frame(self.active.frames.data.len() - 1, &frame);
+                        return Ok(ScalarStep::Done);
                     }
+                    let equal = scalar_eq(&self.heap, left, right);
+                    write_val(
+                        &mut self.active.stack,
+                        reg_base,
+                        a,
+                        Value::bool(equal == (op_u8 == OP_EQ)),
+                    );
+                    advance!(next_pc);
                 }
                 OP_EQ_NUMBER => {
-                    let v = self.active.stack[reg_base + b as usize];
-                    if !v.is_uninit() {
-                        let matched = number_matches(
-                            &self.heap,
-                            v,
-                            &self.program.package().constants[c as usize],
-                        );
-                        write_val(&mut self.active.stack, reg_base, a, Value::bool(matched));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
+                    let subject = read!(b);
+                    let matched = number_matches(
+                        &self.heap,
+                        subject,
+                        &self.program.package().constants[c as usize],
+                    );
+                    write_val(&mut self.active.stack, reg_base, a, Value::bool(matched));
+                    advance!(next_pc);
                 }
-                OP_BIND_READ => {
-                    let binding = &self.program.package().functions[func_idx].bindings[b as usize];
-                    let storage = binding.storage;
-                    let raw = self.active.stack[reg_base + storage.reg().0 as usize];
-                    if !raw.is_uninit() {
-                        let val = match storage {
-                            BindingStorage::Value(_) => Ok(raw),
-                            BindingStorage::Cell(_) => self.read_upvalue(raw),
-                        };
-                        if let Ok(val) = val {
-                            write_val(&mut self.active.stack, reg_base, a, val);
-                            fuel -= 1;
-                            executed += 1;
-                            pc = next_pc;
-                            continue;
-                        }
-                    }
-                }
-                OP_CELL_READ => {
-                    let cell = self.active.stack[reg_base + b as usize];
-                    if !cell.is_uninit()
-                        && let Ok(val) = self.read_upvalue(cell)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, val);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
+                OP_BIND_READ | OP_CELL_READ => {
+                    let storage = if op_u8 == OP_CELL_READ {
+                        BindingStorage::Cell(Reg(b))
+                    } else {
+                        self.program.package().functions[func_idx].bindings[b as usize].storage
+                    };
+                    let raw = read!(storage.reg().0);
+                    let value = match storage {
+                        BindingStorage::Value(_) => raw,
+                        BindingStorage::Cell(_) => match self.read_upvalue(raw) {
+                            Ok(v) => v,
+                            Err(e) => fault!(heap_fault(e)),
+                        },
+                    };
+                    write_val(&mut self.active.stack, reg_base, a, value);
+                    advance!(next_pc);
                 }
                 _ => {}
             }
 
-            // Reserve this step before a fused operation can spend the rest of the
-            // clock batch. Falling back to the frame driver keeps the same step.
+            // Remaining operations admit their own instruction and work.
             flush_fuel!();
             if has_deadline && !first_step && !meter.next_short_step() {
                 sync_frame_pc!(Some(instruction), next_pc, None);
@@ -568,9 +536,6 @@ impl Vm {
                     self.call_step(&mut frame, meter, op)?
                 };
                 if !progressed {
-                    if let Some(working) = working {
-                        *working = frame;
-                    }
                     return Ok(ScalarStep::Budget);
                 }
                 if capacity != self.active.stack.capacity() {
@@ -579,10 +544,7 @@ impl Vm {
                 let Some(Frame::Script(top)) = self.active.frames.data.last() else {
                     return Ok(ScalarStep::Done);
                 };
-                if !matches!(top.phase, ScriptPhase::Body) || self.active.blocked.is_some() {
-                    if let Some(working) = working {
-                        *working = *top;
-                    }
+                if top.pending.is_some() || self.active.blocked.is_some() {
                     return Ok(ScalarStep::Done);
                 }
                 frame = *top;
@@ -590,7 +552,6 @@ impl Vm {
                 func_idx = func_id.index();
                 pc = top.pc.0;
                 reg_base = top.regs.base as usize;
-                synchronous = top.dict_work.is_none();
                 cached_inst = top.instruction.filter(|_| top.instruction_pc == top.pc);
                 cached_end = top.instruction_end.0;
                 code_start = self.program.package().functions[func_idx].code.start() as usize;
@@ -618,9 +579,6 @@ impl Vm {
                     }
                     Err(Exit::Suspend) => {
                         self.publish_body_frame(top, &frame);
-                        if let Some(working) = working {
-                            *working = frame;
-                        }
                         return Ok(ScalarStep::Done);
                     }
                     Err(Exit::Fault(kind)) => {
@@ -628,7 +586,7 @@ impl Vm {
                         // its full cost is known. A refused step publishes nothing.
                         if meter.usage.instructions != before || meter.take(1, 1, 0) {
                             sync_frame_pc!(None, next_pc, frame.member_symbol);
-                            return self.finish_fault(kind, working);
+                            return self.finish_fault(kind);
                         }
                     }
                     Err(Exit::Budget) => {}
@@ -643,17 +601,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn finish_fault(
-        &mut self,
-        kind: FaultKind,
-        working: Option<&mut ScriptFrame>,
-    ) -> Result<ScalarStep, VmError> {
-        if let Some(working) = working {
-            self.collection_fault(working, kind)?;
-            let top = self.active.frames.data.len() - 1;
-            self.publish_script_frame(top, working);
-            return Ok(ScalarStep::Done);
-        }
+    fn finish_fault(&mut self, kind: FaultKind) -> Result<ScalarStep, VmError> {
         let Frame::Script(mut frame) = *self.active.frames.data.last().unwrap() else {
             unreachable!()
         };
@@ -662,31 +610,6 @@ impl Vm {
         self.publish_script_frame(top, &frame);
         Ok(ScalarStep::Done)
     }
-}
-
-pub(super) fn branch_target(
-    op: Opcode,
-    [a, b, c]: [u32; 3],
-    read: impl FnOnce(u32) -> Result<Value, FaultKind>,
-) -> Result<Pc, FaultKind> {
-    Ok(Pc(match op {
-        Opcode::Jump => a,
-        Opcode::BranchBool => {
-            if read(a)?.as_bool().ok_or(FaultKind::Type)? {
-                b
-            } else {
-                c
-            }
-        }
-        Opcode::BranchNull => {
-            if read(a)?.tag() == ValueTag::Null {
-                b
-            } else {
-                c
-            }
-        }
-        _ => unreachable!("only control-flow instructions use branch_target"),
-    }))
 }
 
 enum Scalar {
@@ -781,6 +704,3 @@ fn binary(heap: &Heap, op: u8, a: Value, b: Value) -> Result<Scalar, FaultKind> 
         _ => return Err(FaultKind::Type),
     })))
 }
-
-#[cfg(test)]
-mod tests;

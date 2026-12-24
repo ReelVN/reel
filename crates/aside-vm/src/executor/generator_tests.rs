@@ -176,6 +176,67 @@ fn escaped_fault_keeps_its_origin_and_closes_the_generator() {
     vm.heap.release_root(root).unwrap();
 }
 
+fn reload(vm: &Vm) -> (Vm, crate::snapshot::SnapshotMap) {
+    let registry = crate::snapshot::SnapshotRegistry::default();
+    let mut capture = vm.snapshot_begin(&registry).unwrap();
+    while !capture
+        .step(crate::snapshot::SnapshotBudget { units: 1 })
+        .unwrap()
+        .complete
+    {}
+    let image = capture.finish().unwrap();
+    let image = crate::snapshot::VmSnapshot::decode(&image.encode().unwrap()).unwrap();
+    let mut restore = Vm::restore_begin(
+        &image,
+        vm.program().clone(),
+        RuntimeSupport::default(),
+        VmLimits::default(),
+        SessionEpoch(98),
+        &registry,
+    )
+    .unwrap();
+    while !restore
+        .step(crate::snapshot::SnapshotBudget { units: 1 })
+        .unwrap()
+        .complete
+    {}
+    restore.finish().unwrap()
+}
+
+#[test]
+fn iterator_resume_checks_word_offsets_on_both_sides_of_the_call() {
+    for child in [false, true] {
+        let mut p = simple();
+        p.functions[2].code = vec![
+            op(Opcode::IterAdvance, 2, 0, 3),
+            op(Opcode::IterAdvance, 2, 0, 3),
+            op(Opcode::IterAdvance, 2, 0, 3),
+            op(Opcode::Return, 2, 0, 0),
+        ];
+        let mut vm = load(p);
+        let generator = call(&mut vm, 0, &[]);
+        let task = vm
+            .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
+            .unwrap();
+        let last = test_pc(&vm, 2, 2);
+        super::review_tests::reach(&mut vm, task, |v| {
+            let Some(Frame::Script(s)) = v.active.frames.data.last() else {
+                return false;
+            };
+            if child {
+                matches!(s.ret, ReturnTo::Generator {call,..} if call == last)
+            } else {
+                matches!(s.pending, Some(Pending::GeneratorStart { call,.. }) if call == last)
+            }
+        });
+        let (mut restored, map) = reload(&vm);
+        assert_eq!(
+            returned(&mut restored, map.task(task).unwrap()).as_bool(),
+            Some(true)
+        );
+    }
+}
+
 #[test]
 fn suspended_and_budget_paused_restore_preserve_cursor_and_gc_roots() {
     for pause_copy in [false, true] {
@@ -193,37 +254,14 @@ fn suspended_and_budget_paused_restore_preserve_cursor_and_gc_roots() {
             super::review_tests::reach(
                 &mut vm,
                 task,
-                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::GeneratorRestore { part: 1, index: 1, .. })),
+                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorRestore { part: 1, index: 1, .. }))),
             );
             Some(task)
         } else {
             None
         };
         collect(&mut vm);
-        let registry = crate::snapshot::SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture
-            .step(crate::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let image = capture.finish().unwrap();
-        let image = crate::snapshot::VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            vm.program().clone(),
-            RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(98),
-            &registry,
-        )
-        .unwrap();
-        while !restore
-            .step(crate::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let (mut restored, map) = restore.finish().unwrap();
+        let (mut restored, map) = reload(&vm);
         let generator = map.value(generator).unwrap();
         if let Some(task) = task {
             let value = returned(&mut restored, map.task(task).unwrap());
@@ -326,9 +364,8 @@ fn reentry_and_dynamic_helper_await_fail_at_the_actual_instruction() {
     }
 }
 
-#[test]
-fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
-    let mut vm = load(package(
+fn yield_in_catch() -> Vm {
+    load(package(
         vec![
             op(Opcode::LoadConst, 0, 1, 0),
             op(Opcode::Throw, 0, 0, 0),
@@ -350,7 +387,55 @@ fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
             }),
             finally: None,
         }],
-    ));
+    ))
+}
+
+#[test]
+fn cancelling_a_pending_yield_keeps_the_caught_fault() {
+    let mut vm = yield_in_catch();
+    let generator = call(&mut vm, 0, &[]);
+    let task = vm
+        .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
+        .unwrap();
+    super::review_tests::reach(
+        &mut vm,
+        task,
+        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorCapture { part: 3, .. }))),
+    );
+    let (mut resumed, map) = reload(&vm);
+    let id = map.task(task).unwrap();
+    let RunOutcome::BudgetYield(needed) = resumed.run_slice(id, tiny(), || 0).unwrap() else {
+        panic!()
+    };
+    let mut budget = tiny();
+    retry(&mut budget, needed);
+    resumed.run_slice(id, budget, || 0).unwrap();
+    assert!(
+        !matches!(resumed.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && resumed.active.caught.data.is_empty()),
+        "catch detached before yield publication"
+    );
+
+    vm.cancel_cooperatively(task).unwrap();
+    let RunOutcome::Fault(d) = run(&mut vm, task) else {
+        panic!("expected cancellation")
+    };
+    let info = vm.delivery_fault(d).unwrap().unwrap();
+    assert_eq!(info.kind, FaultKind::Cancelled);
+    let caught = vm
+        .heap
+        .fault_causes(info.id)
+        .unwrap()
+        .next(&vm.heap)
+        .unwrap()
+        .unwrap();
+    assert_eq!(caught.kind, crate::CauseKind::CaughtFault);
+    assert_eq!(caught.value.as_int(), Some(41));
+    vm.discard_delivery(d).unwrap();
+}
+
+#[test]
+fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
+    let mut vm = yield_in_catch();
     let generator = call(&mut vm, 0, &[]);
     let root = vm
         .heap
@@ -359,29 +444,7 @@ fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
     assert_eq!(pair(&mut vm, generator).1.as_int(), Some(41));
     assert!(vm.active.caught.data.is_empty());
     collect(&mut vm);
-    let registry = crate::snapshot::SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture
-        .step(crate::snapshot::SnapshotBudget { units: 1 })
-        .unwrap()
-        .complete
-    {}
-    let image = capture.finish().unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(98),
-        &registry,
-    )
-    .unwrap();
-    while !restore
-        .step(crate::snapshot::SnapshotBudget { units: 1 })
-        .unwrap()
-        .complete
-    {}
-    let (mut restored, map) = restore.finish().unwrap();
+    let (mut restored, map) = reload(&vm);
     let generator = map.value(generator).unwrap();
     let task = restored
         .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
@@ -403,13 +466,15 @@ fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
 }
 
 #[test]
-fn hard_cancellation_and_unreachable_gc_release_frames_without_running_finally() {
+fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
     let mut p = package(
         vec![
             op(Opcode::LoadConst, 1, 2, 0),
             op(Opcode::LoadConst, 2, 3, 0),
             op(Opcode::Yield, 3, 1, 0),
             op(Opcode::Jump, 3, 0, 0),
+            op(Opcode::LoadConst, 1, 2, 0),
+            op(Opcode::LoadConst, 2, 3, 0),
             op(Opcode::IndexSet, 0, 2, 1),
             op(Opcode::EndFinally, 0, 0, 0),
             op(Opcode::Return, 1, 0, 0),
@@ -422,7 +487,7 @@ fn hard_cancellation_and_unreachable_gc_release_frames_without_running_finally()
             catch: None,
             finally: Some(PcRange {
                 start: Pc(4),
-                end: Pc(6),
+                end: Pc(8),
             }),
         }],
     );
@@ -439,6 +504,25 @@ fn hard_cancellation_and_unreachable_gc_release_frames_without_running_finally()
     let mut vm = load(p);
     let log = vm.heap.alloc_array(&[Value::int(0)]).unwrap();
     let log_root = vm.heap.add_root(RootOwner(9), RootKind::Host, log).unwrap();
+    let creating = vm
+        .start(FunctionId(1), &[log], RootOwner(9), Context::Ordinary)
+        .unwrap();
+    super::review_tests::reach(
+        &mut vm,
+        creating,
+        |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if matches!(s.pending,Some(Pending::GeneratorCapture{created:true,..}))),
+    );
+    vm.cancel_cooperatively(creating).unwrap();
+    let RunOutcome::Fault(d) = run(&mut vm, creating) else {
+        panic!()
+    };
+    assert_eq!(
+        vm.delivery_fault(d).unwrap().unwrap().kind,
+        FaultKind::Cancelled
+    );
+    vm.discard_delivery(d).unwrap();
+    collect(&mut vm);
+    assert_eq!(vm.heap.sequence_get(log, 0).unwrap().as_int(), Some(0));
     let generator = call(&mut vm, 1, &[log]);
     let root = vm
         .heap
@@ -451,7 +535,7 @@ fn hard_cancellation_and_unreachable_gc_release_frames_without_running_finally()
     super::review_tests::reach(
         &mut vm,
         task,
-        |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && s.pc == test_pc(vm, s.code.function.0, 3) && matches!(s.phase, ScriptPhase::Body)),
+        |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && s.pc == test_pc(vm, s.code.function.0, 3) && s.pending.is_none()),
     );
     vm.cancel_task(task).unwrap();
     for _ in 0..2000 {
@@ -469,6 +553,33 @@ fn hard_cancellation_and_unreachable_gc_release_frames_without_running_finally()
     collect(&mut vm);
     assert!(vm.heap.info(abandoned).is_err());
     assert_eq!(vm.heap.sequence_get(log, 0).unwrap().as_int(), Some(0));
+    for entered in [false, true] {
+        let generator = call(&mut vm, 1, &[log]);
+        if entered {
+            assert_eq!(pair(&mut vm, generator).1.as_int(), Some(1));
+        }
+        let task = vm
+            .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
+            .unwrap();
+        super::review_tests::reach(
+            &mut vm,
+            task,
+            |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if matches!(s.pending,Some(Pending::GeneratorRestore{part:0,index:0,..}))),
+        );
+        vm.cancel_cooperatively(task).unwrap();
+        let RunOutcome::Fault(d) = run(&mut vm, task) else {
+            panic!()
+        };
+        assert_eq!(
+            vm.delivery_fault(d).unwrap().unwrap().kind,
+            FaultKind::Cancelled
+        );
+        assert_eq!(
+            vm.heap.sequence_get(log, 0).unwrap().as_int(),
+            Some(i64::from(entered))
+        );
+        vm.discard_delivery(d).unwrap();
+    }
     vm.heap.release_root(log_root).unwrap();
 }
 
@@ -594,16 +705,16 @@ fn restore_rejects_forged_suspended_bitmap_and_restore_cursor() {
             super::review_tests::reach(
                 &mut vm,
                 task,
-                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::GeneratorRestore { .. })),
+                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorRestore { .. }))),
             );
             let Some(Frame::Script(frame)) = vm.active.frames.data.last_mut() else {
                 unreachable!()
             };
-            frame.phase = ScriptPhase::GeneratorRestore {
+            frame.pending = Some(Pending::GeneratorRestore {
                 part: 99,
                 index: 0,
                 closing: false,
-            };
+            });
         }
         let registry = crate::snapshot::SnapshotRegistry::default();
         let mut capture = vm.snapshot_begin(&registry).unwrap();

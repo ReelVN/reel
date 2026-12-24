@@ -4,12 +4,44 @@
 use super::builtins::BuiltinCall;
 use super::*;
 pub(super) mod dict_index;
-mod key_compare;
 pub(super) mod query_cache;
 mod spread;
 pub(super) use spread::{CaptureKind, DictFinish, DictSpread, SpreadCapture};
 
 impl Vm {
+    pub(super) fn compare_values(
+        &mut self,
+        s: &mut ScriptFrame,
+        dest: Reg,
+        negated: bool,
+        meter: &mut Meter,
+    ) -> Result<bool, VmError> {
+        if !meter.take(0, 1, 0) {
+            return Ok(false);
+        }
+        if self.dict_changed(s)? {
+            self.collection_fault(s, FaultKind::ConcurrentModification)?;
+        } else if let Some(result) = self.compare_next(meter)? {
+            match result {
+                Err(kind) => self.collection_fault(s, kind)?,
+                Ok(equal) if s.dict_work.is_some() => {
+                    let work = s.dict_work.as_mut().unwrap();
+                    work.matched = equal;
+                    if !equal {
+                        work.entry += 1;
+                    }
+                    s.pending = Some(Pending::Dictionary);
+                }
+                Ok(equal) => {
+                    self.put(s.regs, dest.0, Value::bool(equal != negated))?;
+                    s.pc = s.instruction_end;
+                    s.pending = None;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn read_matched_member(
         &mut self,
         frame: &mut ScriptFrame,
@@ -58,9 +90,11 @@ impl Vm {
                     version: info.structure_version,
                     matched: false,
                 });
-                frame.phase = ScriptPhase::DictScan;
+                frame.pending = Some(Pending::Dictionary);
             }
-            Err(HeapError::RetiredHost) => frame.phase = ScriptPhase::HostMethod { object, dest },
+            Err(HeapError::RetiredHost) => {
+                frame.pending = Some(Pending::HostMethod { object, dest })
+            }
             Err(error) => return Err(heap_fault(error)),
         }
         Ok(())
@@ -113,7 +147,7 @@ impl Vm {
                 self.put(frame.regs, dest.0, value)?;
                 self.clear(frame.env, 2)?;
                 frame.pc = frame.instruction_end;
-                frame.phase = ScriptPhase::Body;
+                frame.pending = None;
             }
             Err(kind) => self.collection_fault(frame, kind)?,
         }
@@ -145,7 +179,7 @@ impl Vm {
                 Ok(()) => {
                     self.clear(s.env, 1)?;
                     s.pc = s.instruction_end;
-                    s.phase = ScriptPhase::Body;
+                    s.pending = None;
                 }
                 Err(kind) => self.collection_fault(s, kind)?,
             }
@@ -171,12 +205,12 @@ impl Vm {
         self.text_scratch.data.clear();
         match result {
             Ok(()) => {
-                s.phase = ScriptPhase::Concat {
+                s.pending = Some(Pending::Concat {
                     dest,
                     left,
                     right,
                     offset: offset + count as u32,
-                }
+                })
             }
             Err(error) => self.collection_fault(s, heap_fault(error))?,
         }
@@ -197,6 +231,7 @@ impl Vm {
         kind: FaultKind,
         message: &str,
     ) -> Result<(), VmError> {
+        self.active.clear_comparison();
         s.dict_work = None;
         self.abort_class(s)?;
         if kind != FaultKind::UnhashableKey {
@@ -205,33 +240,33 @@ impl Vm {
         self.clear(s.env, 2)?;
         self.clear(s.env, 3)?;
         let mut bytes = [[0; 32]; 2];
-        s.phase = if !message.is_empty()
+        s.pending = if !message.is_empty()
             && let Some(output) = bytes.as_flattened_mut().get_mut(..message.len())
         {
             output.copy_from_slice(message.as_bytes());
-            ScriptPhase::PropertyInput {
+            Some(Pending::PropertyInput {
                 bytes,
                 len: message.len() as u8,
-            }
+            })
         } else {
             self.collection_exit(s, kind)
         };
         Ok(())
     }
 
-    fn collection_exit(&self, s: &ScriptFrame, kind: FaultKind) -> ScriptPhase {
-        ScriptPhase::Exit {
-            origin: s.pc,
+    fn collection_exit(&self, s: &ScriptFrame, kind: FaultKind) -> Option<Pending> {
+        Some(Pending::Exit {
+            origin: Some(s.pc),
             reason: ExitReason::Throw(FaultSeed {
                 kind,
                 location: self.loc(s.code, s.pc),
                 fault: None,
                 explicit: None,
-                author_value: false,
+                value_ready: false,
                 awaited: None,
             }),
             skip: None,
-        }
+        })
     }
 
     pub(super) fn property_input_step(
@@ -254,7 +289,7 @@ impl Vm {
             .and_then(|message| self.heap.alloc_string(message).ok())
             .unwrap_or(Value::NULL);
         self.put(s.env, 1, details)?;
-        s.phase = self.collection_exit(s, FaultKind::Type);
+        s.pending = self.collection_exit(s, FaultKind::Type);
         Ok(true)
     }
 
@@ -293,15 +328,15 @@ impl Vm {
             Ok(()) if index == window.len => {
                 self.clear(s.env, 1)?;
                 s.pc = s.instruction_end;
-                s.phase = ScriptPhase::Body;
+                s.pending = None;
             }
             Ok(()) => {
-                s.phase = ScriptPhase::Sequence {
+                s.pending = Some(Pending::Sequence {
                     dest,
                     window,
                     index: index + 1,
                     tuple,
-                }
+                })
             }
         }
         Ok(true)
@@ -375,7 +410,7 @@ impl DictWork {
 
 impl Vm {
     fn key_stack_push(&mut self, key: Value) -> Result<(), VmError> {
-        self.active.push_comparison(key, key);
+        self.active.push_comparison(key, key, 0);
         Ok(())
     }
     pub(super) fn start_dict(
@@ -412,7 +447,7 @@ impl Vm {
             matched: false,
         });
         self.key_stack_push(key).map_err(vm_fault)?;
-        s.phase = ScriptPhase::DictValidate;
+        s.pending = Some(Pending::Dictionary);
         Ok(())
     }
     pub(super) fn next_dict_field(
@@ -430,7 +465,7 @@ impl Vm {
             self.clear(s.env, 2)?;
             s.dict_work = None;
             s.pc = s.instruction_end;
-            s.phase = ScriptPhase::Body;
+            s.pending = None;
             return Ok(());
         };
         match source {
@@ -547,17 +582,11 @@ impl Vm {
             if !meter.take(0, 1, 0) {
                 return Ok(false);
             }
-            // Validate the saved entry before resolving or refreshing its bound
-            // source. Key validation may still own a rooted comparison stack.
-            s.phase = ScriptPhase::EqualityCleanup {
-                dest: Reg(0),
-                negated: false,
-                result: Err(FaultKind::ConcurrentModification),
-            };
+            self.collection_fault(s, FaultKind::ConcurrentModification)?;
             return Ok(true);
         }
         let len = info.len;
-        if matches!(s.phase, ScriptPhase::DictScan)
+        if self.active.equality_cursors.data.is_empty()
             && !work.matched
             && work.entry == 0
             && let Some(key) = self.query_key(s, len)?
@@ -573,7 +602,7 @@ impl Vm {
             DictAction::Spread(spread) => spread.prefix_len,
             _ => len,
         };
-        let scan = matches!(s.phase, ScriptPhase::DictScan);
+        let scan = self.active.equality_cursors.data.is_empty();
         let hint = if scan && !work.matched && work.entry == 0 {
             s.member_symbol.and_then(|symbol| {
                 let (entry, trusted) =
@@ -749,14 +778,11 @@ impl Vm {
         } else {
             let key = self.value(s.env, 2)?;
             let candidate = self.heap.dict_key(dict, work.entry)?;
-            if self.compare_dict_text_key(s, key, candidate, meter)? {
-                return Ok(true);
-            }
-            self.active.push_comparison(key, candidate);
-            s.phase = ScriptPhase::Equality {
+            self.active.push_comparison(key, candidate, 0);
+            s.pending = Some(Pending::Equality {
                 dest: Reg(0),
                 negated: false,
-            };
+            });
         }
         Ok(true)
     }
@@ -778,11 +804,7 @@ impl Vm {
                             if self.active.equality_cursors.data.len()
                                 == self.limits.max_unwinds as usize
                             {
-                                s.phase = ScriptPhase::EqualityCleanup {
-                                    dest: Reg(0),
-                                    negated: false,
-                                    result: Err(FaultKind::Resource),
-                                };
+                                self.collection_fault(s, FaultKind::Resource)?;
                                 return Ok(());
                             }
                             let child = self.heap.get_field(key, index)?;
@@ -799,41 +821,15 @@ impl Vm {
             match self.heap.alloc_array(&[]) {
                 Ok(path) => {
                     self.put(s.env, 1, path)?;
-                    s.phase = ScriptPhase::KeyPath { index: 0 };
+                    s.pending = Some(Pending::KeyPath { index: 0 });
                 }
                 Err(error) => {
-                    s.phase = ScriptPhase::EqualityCleanup {
-                        dest: Reg(0),
-                        negated: false,
-                        result: Err(heap_fault(error)),
-                    }
+                    self.collection_fault(s, heap_fault(error))?;
                 }
             }
         } else if done {
             self.active.pop_comparison();
-            if self.active.equality_cursors.data.is_empty() {
-                s.phase = ScriptPhase::DictScan;
-            }
         }
-        Ok(())
-    }
-    pub(super) fn dict_comparison_done(
-        &mut self,
-        s: &mut ScriptFrame,
-        result: Result<bool, FaultKind>,
-    ) -> Result<(), VmError> {
-        if let Err(kind) = result {
-            return self.collection_fault(s, kind);
-        }
-        if self.dict_changed(s)? {
-            return self.collection_fault(s, FaultKind::ConcurrentModification);
-        }
-        let work = s.dict_work.as_mut().unwrap();
-        work.matched = result.unwrap();
-        if !work.matched {
-            work.entry += 1;
-        }
-        s.phase = ScriptPhase::DictScan;
         Ok(())
     }
     #[inline(always)]
@@ -883,10 +879,10 @@ impl Vm {
                     self.finish_dict_entry(s, call, value)?;
                 } else {
                     s.dict_work = None;
-                    s.phase = ScriptPhase::EntryFactory {
+                    s.pending = Some(Pending::EntryFactory {
                         call,
                         waiting: false,
-                    };
+                    });
                 }
                 return Ok(());
             }
@@ -915,7 +911,7 @@ impl Vm {
                 spread.destination_version = self.heap.info(dict)?.content_version;
                 s.dict_work = None;
                 self.clear(s.env, 2)?;
-                s.phase = ScriptPhase::DictSpread(spread);
+                s.pending = Some(Pending::DictSpread(spread));
                 return Ok(());
             }
             DictAction::PropertyRef { dest, object, .. }
@@ -956,7 +952,7 @@ impl Vm {
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = s.instruction_end;
-                    s.phase = ScriptPhase::Body;
+                    s.pending = None;
                     return Ok(());
                 }
                 let Some(value) = self.read_matched_member(s, dict, work.entry, Some(host))? else {
@@ -1091,7 +1087,7 @@ impl Vm {
         self.clear(s.env, 1)?;
         self.clear(s.env, 2)?;
         s.pc = s.instruction_end;
-        s.phase = ScriptPhase::Body;
+        s.pending = None;
         Ok(())
     }
 }
@@ -1115,21 +1111,13 @@ impl Vm {
         }
         if index == len {
             self.heap.seal_tuple(path)?;
-            s.phase = ScriptPhase::EqualityCleanup {
-                dest: Reg(0),
-                negated: false,
-                result: Err(FaultKind::UnhashableKey),
-            };
+            self.collection_fault(s, FaultKind::UnhashableKey)?;
         } else {
             let position = self.active.equality_cursors.data[index as usize] - 1;
             match self.heap.array_push(path, Value::int(position as i64)) {
-                Ok(()) => s.phase = ScriptPhase::KeyPath { index: index + 1 },
+                Ok(()) => s.pending = Some(Pending::KeyPath { index: index + 1 }),
                 Err(error) => {
-                    s.phase = ScriptPhase::EqualityCleanup {
-                        dest: Reg(0),
-                        negated: false,
-                        result: Err(heap_fault(error)),
-                    }
+                    self.collection_fault(s, heap_fault(error))?;
                 }
             }
         }

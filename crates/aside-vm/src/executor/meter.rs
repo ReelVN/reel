@@ -29,13 +29,6 @@ impl Meter {
         true
     }
 
-    /// Check a complete short sequence without consuming or extending the
-    /// current soft-clock batch. Insufficient room retains ordinary resumable
-    /// dispatch, including its original required-work result.
-    pub(super) fn admits_short_steps(&self, steps: u8) -> bool {
-        self.budget.deadline_ns.is_none() || self.clock_steps >= steps
-    }
-
     pub(super) fn deadline_reached(&mut self, now: &mut (impl FnMut() -> u64 + ?Sized)) -> bool {
         let Some(deadline) = self.budget.deadline_ns else {
             return false;
@@ -57,6 +50,18 @@ impl Meter {
             && allocation <= self.budget.allocation_bytes - self.usage.allocation_bytes
     }
 
+    /// The first byte is included in the admitted comparison. Charge the
+    /// remaining borrowed bytes together. A large chunk ends the clock batch.
+    pub(super) fn comparison_bytes(&mut self, available: usize) -> usize {
+        let room = (self.budget.work - self.usage.work).min(1023) as usize + 1;
+        let count = available.min(room);
+        self.usage.work += count.saturating_sub(1) as u64;
+        if count >= 32 {
+            self.clock_steps = 0;
+        }
+        count
+    }
+
     pub(super) fn take(&mut self, instructions: u32, work: u64, allocation: u64) -> bool {
         if !self.admits(instructions, work, allocation) {
             return false;
@@ -70,22 +75,6 @@ impl Meter {
         }
         self.usage.required_work = 0;
         self.usage.required_allocation = 0;
-        true
-    }
-
-    /// Admit zero-allocation, zero-instruction steps whose individual work
-    /// grants are all below 32. Their sum retains the original clock cadence.
-    pub(super) fn take_short_sequence(&mut self, work: u64, steps: u8) -> bool {
-        let extra = steps - 1;
-        if !self.admits_short_steps(extra) || !self.admits(0, work, 0) {
-            return false;
-        }
-        self.usage.work += work;
-        self.usage.required_work = 0;
-        self.usage.required_allocation = 0;
-        if self.budget.deadline_ns.is_some() {
-            self.clock_steps -= extra;
-        }
         true
     }
 }

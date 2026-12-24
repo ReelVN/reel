@@ -2,19 +2,11 @@
 use super::*;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-enum SearchPhase {
-    Next,
-    Compare,
-    Cleanup(Result<bool, FaultKind>),
-}
-
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(in crate::executor) struct SearchWork {
     call: BuiltinCall,
     index: u32,
     len: u32,
     version: u64,
-    phase: SearchPhase,
 }
 
 impl Vm {
@@ -25,13 +17,12 @@ impl Vm {
     ) -> Result<(), VmError> {
         let receiver = self.value(s.env, 1)?;
         let info = self.heap.info(receiver)?;
-        s.phase = ScriptPhase::Search(SearchWork {
+        s.pending = Some(Pending::Search(SearchWork {
             call,
             index: 0,
             len: info.len,
             version: info.content_version,
-            phase: SearchPhase::Next,
-        });
+        }));
         Ok(())
     }
 
@@ -46,54 +37,42 @@ impl Vm {
         }
         let receiver = self.value(s.env, 1)?;
         if self.heap.info(receiver)?.content_version != work.version {
-            work.phase = SearchPhase::Cleanup(Err(FaultKind::ConcurrentModification));
+            self.active.clear_comparison();
+            self.builtin_finish(s, work.call, Err(FaultKind::ConcurrentModification))?;
+            return Ok(true);
         }
-        match work.phase {
-            SearchPhase::Next if work.index == work.len => {
-                let result = if matches!(work.call.method, Builtin::Contains) {
-                    Value::bool(false)
-                } else {
-                    Value::NULL
-                };
-                self.builtin_finish(s, work.call, Ok(result))?;
-                return Ok(true);
-            }
-            SearchPhase::Next => {
-                let candidate = self.heap.sequence_get(receiver, work.index)?;
-                let value = self.builtin_argument(s, work.call, 0)?;
-                self.active.push_comparison(candidate, value);
-                work.phase = SearchPhase::Compare;
-            }
-            SearchPhase::Compare => {
-                if let Some(result) = self.equality_compare_step()? {
-                    work.phase = SearchPhase::Cleanup(result);
-                }
-            }
-            SearchPhase::Cleanup(result) => {
-                if !self.active.equality_cursors.data.is_empty() {
-                    self.active.pop_comparison();
-                } else {
-                    match result {
-                        Ok(false) => {
-                            work.index += 1;
-                            work.phase = SearchPhase::Next;
+        let contains = matches!(work.call.method, Builtin::Contains);
+        if work.index == work.len {
+            let result = if contains {
+                Value::bool(false)
+            } else {
+                Value::NULL
+            };
+            self.builtin_finish(s, work.call, Ok(result))?;
+            return Ok(true);
+        }
+        if self.active.equality_roots.is_empty() {
+            let candidate = self.heap.sequence_get(receiver, work.index)?;
+            let value = self.builtin_argument(s, work.call, 0)?;
+            self.active.push_comparison(candidate, value, 0);
+        }
+        if let Some(result) = self.compare_next(meter)? {
+            match result {
+                Ok(false) => work.index += 1,
+                other => {
+                    let result = other.map(|_| {
+                        if contains {
+                            Value::bool(true)
+                        } else {
+                            Value::int(i64::from(work.index))
                         }
-                        result => {
-                            let result = result.map(|_| {
-                                if matches!(work.call.method, Builtin::Contains) {
-                                    Value::bool(true)
-                                } else {
-                                    Value::int(i64::from(work.index))
-                                }
-                            });
-                            self.builtin_finish(s, work.call, result)?;
-                            return Ok(true);
-                        }
-                    }
+                    });
+                    self.builtin_finish(s, work.call, result)?;
+                    return Ok(true);
                 }
             }
         }
-        s.phase = ScriptPhase::Search(work);
+        s.pending = Some(Pending::Search(work));
         Ok(true)
     }
 }

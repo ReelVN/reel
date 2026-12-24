@@ -1,4 +1,4 @@
-//! FaultBuild, native retention and catch lifetime state machines.
+//! Fault values, stack records, native retention and catch lifetimes.
 use super::*;
 
 impl FaultSeed {
@@ -136,9 +136,13 @@ impl Vm {
     }
     pub fn cancel_cooperatively(&mut self, task: TaskId) -> Result<(), VmError> {
         self.select_task(task)?;
-        if self.active.terminal.is_some() || self.active.is_retiring() {
+        if self.active.execution.terminal().is_some() || self.active.is_retiring() {
             return Err(VmError::Idle);
         }
+        if matches!(self.active.execution, Execution::Waiting(_)) {
+            self.wait_revision = self.wait_revision.wrapping_add(1);
+        }
+        self.active.execution = Execution::Running;
         self.active.cancellation = Cancellation::Cooperative;
         Ok(())
     }
@@ -147,36 +151,20 @@ impl Vm {
         match self.active.frames.data[top] {
             Frame::Script(mut s) => {
                 let preparing = matches!(
-                    s.phase,
-                    ScriptPhase::Copy { .. }
-                        | ScriptPhase::Rest
-                        | ScriptPhase::Bind(_)
-                        | ScriptPhase::Defaults { .. }
-                        | ScriptPhase::DefaultCall { .. }
-                        | ScriptPhase::DefaultConstant { .. }
-                        | ScriptPhase::Parameter { .. }
-                        | ScriptPhase::Install { .. }
-                );
-                self.active.abort_equality |= matches!(
-                    s.phase,
-                    ScriptPhase::Equality { .. }
-                        | ScriptPhase::Search(_)
-                        | ScriptPhase::EqualityCleanup { .. }
-                        | ScriptPhase::DictValidate
-                        | ScriptPhase::KeyPath { .. }
-                );
-                let explicit = match s.phase {
-                    ScriptPhase::Exit {
+                    s.pending,
+                    Some(
+                        Pending::Arguments(_)
+                            | Pending::GeneratorCapture { created: true, .. }
+                            | Pending::Exit { origin: None, .. }
+                    )
+                ) || (s.pc == Pc(0)
+                    && matches!(s.pending, Some(Pending::GeneratorRestore { .. })));
+                self.active.clear_comparison();
+                let explicit = match s.pending {
+                    Some(Pending::Exit {
                         reason: ExitReason::Throw(seed),
                         ..
-                    }
-                    | ScriptPhase::ExitApply {
-                        reason: ExitReason::Throw(seed),
-                        ..
-                    }
-                    | ScriptPhase::Release {
-                        reason: ExitReason::Throw(seed),
-                    } => seed.fault,
+                    }) => seed.fault,
                     _ => None,
                 };
                 s.dict_work = None;
@@ -197,18 +185,14 @@ impl Vm {
                     },
                     fault: None,
                     explicit,
-                    author_value: false,
+                    value_ready: false,
                     awaited: None,
                 });
-                s.phase = if preparing {
-                    ScriptPhase::Release { reason }
-                } else {
-                    ScriptPhase::Exit {
-                        origin: s.pc,
-                        reason,
-                        skip: None,
-                    }
-                };
+                s.pending = Some(Pending::Exit {
+                    origin: (!preparing).then_some(s.pc),
+                    reason,
+                    skip: None,
+                });
                 self.publish_script_frame(top, &s);
             }
             Frame::Native(mut n) => {
@@ -224,10 +208,10 @@ impl Vm {
                     location: n.location,
                     fault: None,
                     explicit,
-                    author_value: false,
+                    value_ready: false,
                     awaited: None,
                 });
-                n.phase = NativePhase::Commit(true);
+                n.action = NativeAction::Return;
                 self.active.frames.data[top] = Frame::Native(n);
             }
         }
@@ -235,31 +219,17 @@ impl Vm {
     }
     pub(super) fn unbuilt_fault(&self) -> Option<(FrameId, FaultSeed)> {
         match self.active.frames.data.last()? {
-            Frame::Script(s) => match &s.phase {
-                ScriptPhase::Exit {
+            Frame::Script(s) => match s.pending {
+                Some(Pending::Exit {
                     reason: ExitReason::Throw(seed),
                     ..
-                }
-                | ScriptPhase::Release {
-                    reason: ExitReason::Throw(seed),
-                } if seed.fault.is_none() => Some((s.id, *seed)),
+                }) if seed.fault.is_none() => Some((s.id, seed)),
                 _ => None,
             },
-            Frame::Native(n) => {
-                if matches!(
-                    n.phase,
-                    NativePhase::Commit(true)
-                        | NativePhase::Release(true)
-                        | NativePhase::CallbackFaultBuild
-                        | NativePhase::WaitingFaultBuild
-                ) {
-                    n.pending_fault
-                        .filter(|s| s.fault.is_none())
-                        .map(|s| (n.id, s))
-                } else {
-                    None
-                }
-            }
+            Frame::Native(n) => n
+                .pending_fault
+                .filter(|s| s.fault.is_none())
+                .map(|seed| (n.id, seed)),
         }
     }
     pub(super) fn build_roots(&self, frame: FrameId) -> Result<(StackSlice, u32, u32), VmError> {
@@ -360,174 +330,119 @@ impl Vm {
     }
     pub(super) fn fault_build_step(&mut self, m: &mut Meter) -> Result<bool, VmError> {
         let mut build = self.active.fault_build.unwrap();
-        let alloc = match build.phase {
-            BuildPhase::ErrorValue
-                if !build.seed.author_value && build.seed.kind != FaultKind::Thrown =>
-            {
-                crate::fault::FAULT_NODE_BYTES
-            }
-            BuildPhase::Envelope => crate::fault::FAULT_NODE_BYTES,
-            BuildPhase::Stack(n)
-                if (n as usize) < self.active.frames.data.len() =>
-            {
-                crate::fault::FAULT_NODE_BYTES
-            }
-            BuildPhase::Cause if build.seed.explicit.or(build.implicit).is_some() => {
-                crate::fault::FAULT_NODE_BYTES
-            }
-            BuildPhase::Awaited if build.seed.awaited.is_some() => crate::fault::FAULT_NODE_BYTES,
-            _ => 0,
-        };
-        let work = match build.phase {
-            BuildPhase::Stack(n)
-                if (n as usize) < self.active.frames.data.len() =>
-            {
-                let function = match self.active.frames.data[n as usize] {
-                    Frame::Script(s) => s.code.function,
-                    Frame::Native(n) => n.location.code.function,
-                };
-                crate::bytecode::SourceMapSequence::lookup_work(
-                        &self.program.package().functions[function.index()].source_map,
-                    )
-            }
-            _ => 1,
-        };
         let (roots, value_slot, fault_slot) = self.build_roots(build.frame)?;
-        if !m.take(0, work, alloc) {
-            return Ok(false);
-        }
-        match build.phase {
-            BuildPhase::ErrorValue => {
-                if !build.seed.author_value && build.seed.kind != FaultKind::Thrown {
-                    let code = FaultCode::core(build.seed.kind);
-                    let details = self.value(roots, value_slot)?;
-                    match self.heap.alloc_fault_node(
-                        ObjectKind::CoreError,
-                        FaultData::Error(code),
-                        [details, Value::NULL, Value::NULL],
-                        self.program.clone(),
-                    ) {
-                        Ok(value) => self.put(roots, value_slot, value)?,
-                        Err(e) => {
-                            self.block_heap(e)?;
-                            return Ok(true);
-                        }
-                    }
-                }
-                build.phase = BuildPhase::Envelope;
+        let envelope = self.active.delivery[0];
+        let cursor = build.stack_index;
+        let bytes = crate::fault::FAULT_NODE_BYTES;
+        if !build.seed.value_ready && build.seed.kind != FaultKind::Thrown {
+            if !m.take(0, 1, bytes) {
+                return Ok(false);
             }
-            BuildPhase::Envelope => {
-                let value = self.value(roots, value_slot)?;
-                match self.heap.alloc_fault_node(
-                    ObjectKind::FaultEnvelope,
-                    FaultData::Envelope {
-                        code: FaultCode::core(build.seed.kind),
-                        origin: build.seed.location,
-                        complete: false,
+            let code = FaultCode::core(build.seed.kind);
+            let details = self.value(roots, value_slot)?;
+            match self.heap.alloc_fault_node(
+                ObjectKind::CoreError,
+                FaultData::Error(code),
+                [details, Value::NULL, Value::NULL],
+                self.program.clone(),
+            ) {
+                Ok(value) => self.put(roots, value_slot, value)?,
+                Err(e) => {
+                    self.block_heap(e)?;
+                    return Ok(true);
+                }
+            }
+            build.seed.value_ready = true;
+        } else if envelope.is_uninit() {
+            if !m.take(0, 1, bytes) {
+                return Ok(false);
+            }
+            let value = self.value(roots, value_slot)?;
+            match self.heap.alloc_fault_node(
+                ObjectKind::FaultEnvelope,
+                FaultData::Envelope {
+                    code: FaultCode::core(build.seed.kind),
+                    origin: build.seed.location,
+                    complete: false,
+                },
+                [value, Value::NULL, Value::NULL],
+                self.program.clone(),
+            ) {
+                Ok(envelope) => self.active.delivery[0] = envelope,
+                Err(e) => {
+                    self.block_heap(e)?;
+                    return Ok(true);
+                }
+            }
+        } else if let Some(frame) = self.active.frames.data.get(cursor as usize) {
+            let function = match frame {
+                Frame::Script(s) => s.code.function,
+                Frame::Native(n) => n.location.code.function,
+            };
+            let work = SourceMapSequence::lookup_work(
+                &self.program.package().functions[function.index()].source_map,
+            );
+            if !m.take(0, work, bytes) {
+                return Ok(false);
+            }
+            let tail = self.heap.unfinished_stack(envelope)?;
+            let entry = self.stack_entry(cursor as usize);
+            match self.heap.alloc_fault_node(
+                ObjectKind::FaultStack,
+                FaultData::Stack(entry),
+                [tail, Value::NULL, Value::NULL],
+                self.program.clone(),
+            ) {
+                Ok(block) => self.heap.fault_edge(envelope, 1, block)?,
+                Err(e) => {
+                    self.block_heap(e)?;
+                    return Ok(true);
+                }
+            }
+            build.stack_index += 1;
+        } else {
+            let cause = if let Some(id) = build.seed.explicit.take() {
+                Some((id, CauseKind::ExplicitCause, build.event))
+            } else if let Some(id) = build.implicit.take() {
+                Some((id, CauseKind::CaughtFault, build.event))
+            } else {
+                build.seed.awaited.take().map(|(id, activation)| {
+                    (id, CauseKind::AwaitedFault { activation }, activation)
+                })
+            };
+            if let Some((cause, kind, event)) = cause {
+                if !m.take(0, 1, bytes) {
+                    return Ok(false);
+                }
+                let id = FaultId(self.heap.handle(envelope)?);
+                if let Err(error) = self.heap.append_fault_cause(
+                    id,
+                    CauseInfo {
+                        event,
+                        kind,
+                        location: build.seed.location,
+                        fault: Some(cause),
+                        value: Value::NULL,
                     },
-                    [value, Value::NULL, Value::NULL],
                     self.program.clone(),
                 ) {
-                    Ok(envelope) => self.active.delivery[0] = envelope,
-                    Err(e) => {
-                        self.block_heap(e)?;
-                        return Ok(true);
-                    }
+                    self.block_heap(error)?;
+                    return Ok(true);
                 }
-                build.phase = BuildPhase::Stack(0);
-            }
-            BuildPhase::Stack(cursor) => {
-                if cursor as usize == self.active.frames.data.len() {
-                    build.phase = BuildPhase::Cause;
-                } else {
-                    let envelope = self.active.delivery[0];
-                    let tail = self.heap.unfinished_stack(envelope)?;
-                    let entry = self.stack_entry(cursor as usize);
-                    match self.heap.alloc_fault_node(
-                        ObjectKind::FaultStack,
-                        FaultData::Stack(entry),
-                        [tail, Value::NULL, Value::NULL],
-                        self.program.clone(),
-                    ) {
-                        Ok(block) => self.heap.fault_edge(envelope, 1, block)?,
-                        Err(e) => {
-                            self.block_heap(e)?;
-                            return Ok(true);
-                        }
-                    }
-                    build.phase = BuildPhase::Stack(cursor + 1);
+            } else {
+                if !m.take(0, 1, 0) {
+                    return Ok(false);
                 }
-            }
-            BuildPhase::Cause => {
-                if let Some(cause) = build.seed.explicit.or(build.implicit) {
-                    let value = self.active.delivery[0];
-                    let id = FaultId(self.heap.handle(value)?);
-                    let kind = if build.seed.explicit.is_some() {
-                        CauseKind::ExplicitCause
-                    } else {
-                        CauseKind::CaughtFault
-                    };
-                    if let Err(e) = self.heap.append_fault_cause(
-                        id,
-                        CauseInfo {
-                            event: build.event,
-                            kind,
-                            location: build.seed.location,
-                            fault: Some(cause),
-                            value: Value::NULL,
-                        },
-                        self.program.clone(),
-                    ) {
-                        self.block_heap(e)?;
-                        return Ok(true);
-                    }
-                }
-                build.phase = if build.seed.awaited.is_some() {
-                    BuildPhase::Awaited
-                } else {
-                    BuildPhase::Complete
-                };
-            }
-            BuildPhase::Awaited => {
-                if let Some((source, activation)) = build.seed.awaited {
-                    let envelope = self.active.delivery[0];
-                    let id = FaultId(self.heap.handle(envelope)?);
-                    if let Err(error) = self.heap.append_fault_cause(
-                        id,
-                        CauseInfo {
-                            event: activation,
-                            kind: CauseKind::AwaitedFault { activation },
-                            location: build.seed.location,
-                            fault: Some(source),
-                            value: Value::NULL,
-                        },
-                        self.program.clone(),
-                    ) {
-                        self.block_heap(error)?;
-                        return Ok(true);
-                    }
-                }
-                build.phase = BuildPhase::Complete;
-            }
-            BuildPhase::Complete => {
-                let envelope = self.active.delivery[0];
                 let id = self.heap.finish_fault(envelope)?;
                 self.put(roots, fault_slot, envelope)?;
                 build.seed.fault = Some(id);
                 let top = self.index(build.frame)?;
                 match self.active.frames.data[top] {
                     Frame::Script(mut s) => {
-                        s.phase = match s.phase {
-                            ScriptPhase::Exit { origin, skip, .. } => ScriptPhase::Exit {
-                                origin,
-                                reason: ExitReason::Throw(build.seed),
-                                skip,
-                            },
-                            ScriptPhase::Release { .. } => ScriptPhase::Release {
-                                reason: ExitReason::Throw(build.seed),
-                            },
-                            _ => return Err(VmError::Contract("FaultBuild script stage")),
+                        let Some(Pending::Exit { reason, .. }) = &mut s.pending else {
+                            return Err(VmError::Contract("fault without script exit"));
                         };
+                        *reason = ExitReason::Throw(build.seed);
                         self.publish_script_frame(top, &s);
                     }
                     Frame::Native(mut n) => {
@@ -537,12 +452,12 @@ impl Vm {
                 }
                 self.active.delivery[0] = Value::UNINIT;
                 self.active.fault_build = None;
-                self.active.blocked = None;
                 return Ok(true);
             }
         }
+        // Publish only after a successful node insertion. A denied grant or
+        // failed allocation leaves the previous cursor and source cause intact.
         self.active.fault_build = Some(build);
-        self.active.blocked = None;
         Ok(true)
     }
     pub(super) fn release_exited_catch(
@@ -563,8 +478,8 @@ impl Vm {
                 })
         }) {
             let c = self.active.caught.data.remove(index);
-            self.clear(s.env, 3 + c.region.0 * 2)?;
             self.clear(s.env, 4 + c.region.0 * 2)?;
+            self.clear(s.env, 5 + c.region.0 * 2)?;
             return Ok(true);
         }
         Ok(false)

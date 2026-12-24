@@ -16,6 +16,9 @@ const WINDOWS: u32 = 8;
 const CAUGHT: u32 = 10;
 const LOGICAL_ID: u32 = 11;
 const HEADER: usize = 12;
+pub(super) fn creation_cost() -> (u64, u64) {
+    (HEADER as u64 + 2, Values::allocation_bytes(HEADER as u64))
+}
 
 const NEW: i64 = 0;
 const SUSPENDED: i64 = 1;
@@ -136,10 +139,10 @@ impl GeneratorValidation {
                                 .copied()
                                 .filter(|v| !v.is_uninit())
                                 .ok_or_else(invalid)?;
-                            if call.0 as usize
-                                >= vm.program.package().functions[parent.code.function.index()]
-                                    .code
-                                    .len()
+                            if vm.program.package().functions[parent.code.function.index()]
+                                .code
+                                .previous_pc(parent.pc.index())
+                                != Some(call.index())
                                 || !generator_action_valid(action, parent.regs.len)
                                 || !parent_env1.same_bits(self.generator)
                             {
@@ -320,17 +323,12 @@ pub(super) fn validate_generator_frame(
             return Err(invalid());
         }
     }
-    match frame.phase {
-        ScriptPhase::GeneratorCreate => {
-            if code.kind != FunctionKind::Generator || frame.generator {
-                return Err(invalid());
-            }
-        }
-        ScriptPhase::GeneratorCapture {
+    match frame.pending {
+        Some(Pending::GeneratorCapture {
             part,
             index,
             created,
-        } => {
+        }) => {
             if code.kind != FunctionKind::Generator || created == frame.generator || part > 3 {
                 return Err(invalid());
             }
@@ -353,8 +351,8 @@ pub(super) fn validate_generator_frame(
                 return Err(invalid());
             }
         }
-        ScriptPhase::GeneratorStart { action, call } => {
-            if call.0.checked_add(1) != Some(frame.pc.0)
+        Some(Pending::GeneratorStart { action, call }) => {
+            if code.code.previous_pc(frame.pc.index()) != Some(call.index())
                 || !generator_action_valid(action, code.register_count)
                 || !vm.is_text(read_env(1)?, ObjectKind::Generator)
             {
@@ -368,26 +366,13 @@ pub(super) fn validate_generator_frame(
                 return Err(invalid());
             }
         }
-        ScriptPhase::GeneratorRestore { part, index, .. } => {
-            if !frame.generator || part > 5 {
+        Some(Pending::GeneratorRestore { part, index, .. }) => {
+            if !frame.generator || part > 2 {
                 return Err(invalid());
             }
             if part < 2 {
                 let range = [frame.regs, frame.env][part as usize];
                 if index > range.len {
-                    return Err(invalid());
-                }
-            } else if part < 5 {
-                let generator = read_env(vm.generator_slot(&frame))?;
-                let array = vm.heap.get_field(
-                    generator,
-                    if part == 2 {
-                        CAUGHT
-                    } else {
-                        WINDOWS + part - 3
-                    },
-                )?;
-                if index > vm.heap.info(array)?.len || (part == 2 && index % 3 != 0) {
                     return Err(invalid());
                 }
             } else if index != 0 {
@@ -425,7 +410,7 @@ impl Vm {
             location: info.location,
             fault: Some(id),
             explicit: None,
-            author_value: true,
+            value_ready: true,
             awaited: None,
         })
     }
@@ -448,7 +433,7 @@ impl Vm {
         }
         self.put(s.env, 1, generator).map_err(vm_fault)?;
         self.clear(s.env, 2).map_err(vm_fault)?;
-        s.phase = ScriptPhase::GeneratorStart { action, call: s.pc };
+        s.pending = Some(Pending::GeneratorStart { action, call: s.pc });
         s.pc = s.instruction_end;
         Ok(())
     }
@@ -506,7 +491,7 @@ impl Vm {
         }
         self.clear(parent.env, 1)?;
         self.clear(parent.env, 2)?;
-        parent.phase = ScriptPhase::Body;
+        parent.pending = None;
         self.publish_script_frame(i, &parent);
         Ok(true)
     }
@@ -521,18 +506,7 @@ impl Vm {
         self.generator_deliver(ret, true, value, cause, error)
     }
 
-    pub(super) fn generator_create_step(
-        &mut self,
-        s: &mut ScriptFrame,
-        meter: &mut Meter,
-    ) -> Result<bool, VmError> {
-        if !meter.take(
-            0,
-            HEADER as u64 + 2,
-            Values::allocation_bytes(HEADER as u64),
-        ) {
-            return Ok(false);
-        }
+    pub(super) fn create_generator(&mut self, s: &mut ScriptFrame) -> Result<(), VmError> {
         let context = i64::from(s.context.no_wait)
             | (i64::from(s.context.init) << 1)
             | (i64::from(s.context.derived) << 2);
@@ -553,15 +527,15 @@ impl Vm {
         match self.heap.alloc_record(ObjectKind::Generator, &fields) {
             Ok(generator) => {
                 self.put(s.env, self.generator_slot(s), generator)?;
-                s.phase = ScriptPhase::GeneratorCapture {
+                s.pending = Some(Pending::GeneratorCapture {
                     part: 0,
                     index: 0,
                     created: true,
-                };
+                });
             }
             Err(error) => self.preparation_fault(s, heap_fault(error))?,
         }
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn generator_capture_step(
@@ -619,20 +593,20 @@ impl Vm {
                     self.generator_capture_fault(s, created, error)?;
                     return Ok(true);
                 }
-                s.phase = ScriptPhase::GeneratorCapture {
+                s.pending = Some(Pending::GeneratorCapture {
                     part,
                     index: index + 1,
                     created,
-                };
+                });
             } else {
                 if !meter.take(0, 1, 0) {
                     return Ok(false);
                 }
-                s.phase = ScriptPhase::GeneratorCapture {
+                s.pending = Some(Pending::GeneratorCapture {
                     part: part + 1,
                     index: 0,
                     created,
-                };
+                });
             }
             return Ok(true);
         }
@@ -659,11 +633,11 @@ impl Vm {
             }
             if let Some(record) = record {
                 if record.frame != s.id {
-                    s.phase = ScriptPhase::GeneratorCapture {
+                    s.pending = Some(Pending::GeneratorCapture {
                         part,
                         index: index + 1,
                         created,
-                    };
+                    });
                     return Ok(true);
                 }
                 let saved = self
@@ -683,38 +657,29 @@ impl Vm {
                     self.generator_capture_fault(s, created, error)?;
                     return Ok(true);
                 }
-                s.phase = ScriptPhase::GeneratorCapture {
+                s.pending = Some(Pending::GeneratorCapture {
                     part,
                     index: index + 1,
                     created,
-                };
+                });
             } else {
-                s.phase = ScriptPhase::GeneratorCapture {
+                s.pending = Some(Pending::GeneratorCapture {
                     part: 3,
                     index: 0,
                     created,
-                };
+                });
             }
             return Ok(true);
         }
         let catches = self.active.caught.data.len() as u64;
-        if !meter.take(
-            0,
-            catches + (catches + 2).max(self.commit_work(s.ret) + 4),
-            0,
-        ) {
+        if !meter.take(0, catches + self.commit_work(s.ret) + 4, 0) {
             return Ok(false);
         }
-        if let Some(index) = self
-            .active
+        // The catch is visible to cancellation until this yield is published.
+        self.active
             .caught
             .data
-            .iter()
-            .position(|record| record.frame == s.id)
-        {
-            self.active.caught.data.remove(index);
-            return Ok(true);
-        }
+            .retain(|record| record.frame != s.id);
         self.heap
             .set_field(generator, PC, Value::int(i64::from(s.pc.0)))?;
         self.heap.set_field(
@@ -890,11 +855,11 @@ impl Vm {
                     derived: saved.derived || s.context.derived,
                 },
                 ret,
-                phase: ScriptPhase::GeneratorRestore {
+                pending: Some(Pending::GeneratorRestore {
                     part: 0,
                     index: 0,
                     closing: matches!(action, GeneratorAction::Close(_)),
-                },
+                }),
                 dict_work: None,
                 generator: true,
             };
@@ -910,7 +875,7 @@ impl Vm {
                 }),
             )?;
             self.heap.set_field(generator, RESULT, Value::NULL)?;
-            s.phase = ScriptPhase::Body;
+            s.pending = None;
             self.publish_script_frame(parent, s);
             Ok(frame)
         })();
@@ -938,7 +903,7 @@ impl Vm {
     ) -> Result<bool, VmError> {
         let generator = self.generator_value(s)?;
         if part < 2 {
-            if !meter.take(0, 4, 0) {
+            if !meter.take(0, 6, 0) {
                 return Ok(false);
             }
             let range = [s.regs, s.env][part as usize];
@@ -955,29 +920,36 @@ impl Vm {
                 } else if !(part == 1 && index == self.generator_slot(s)) {
                     self.clear(range, index)?;
                 }
-                s.phase = ScriptPhase::GeneratorRestore {
+                // Move the root as it is restored. The next yield reuses this cell.
+                self.heap.set_field(array, index * 2 + 1, Value::NULL)?;
+                s.pending = Some(Pending::GeneratorRestore {
                     part,
                     index: index + 1,
                     closing,
-                };
+                });
             } else {
-                s.phase = ScriptPhase::GeneratorRestore {
+                s.pending = Some(Pending::GeneratorRestore {
                     part: part + 1,
                     index: 0,
                     closing,
-                };
+                });
             }
             return Ok(true);
         }
         let caught = self.heap.get_field(generator, CAUGHT)?;
-        if part == 2 && index < self.heap.info(caught)?.len {
-            if !meter.take(0, 7, 0) {
+        let len = self.heap.info(caught)?.len;
+        if len != 0 {
+            if !meter.take(0, 10, 0) {
                 return Ok(false);
             }
             if self.active.caught.data.len() == self.limits.max_unwinds as usize {
                 self.collection_fault(s, FaultKind::Resource)?;
                 return Ok(true);
             }
+            // Catch lookup uses region and activation, independent of record order.
+            let index = len
+                .checked_sub(3)
+                .ok_or(VmError::Contract("generator catch"))?;
             let region = RegionId(
                 self.heap
                     .get_field(caught, index)?
@@ -995,63 +967,40 @@ impl Vm {
                 info,
                 activation,
             });
-            s.phase = ScriptPhase::GeneratorRestore {
-                part,
-                index: index + 3,
-                closing,
-            };
+            for _ in 0..3 {
+                self.heap.array_pop(caught)?;
+            }
             return Ok(true);
         }
         if !meter.take(0, 8, 0) {
             return Ok(false);
         }
-        // The arrays remain allocated for the next suspension, with stale edges
-        // cleared incrementally by the next stage before executing author code.
-        s.phase = if part < 3 {
-            ScriptPhase::GeneratorRestore {
-                part: 3,
-                index: 0,
-                closing,
-            }
-        } else if part < 5 {
-            let array = self.heap.get_field(generator, WINDOWS + part - 3)?;
-            if index < self.heap.info(array)?.len {
-                self.heap.set_field(array, index, Value::NULL)?;
-                ScriptPhase::GeneratorRestore {
-                    part,
-                    index: index + 1,
-                    closing,
-                }
-            } else {
-                ScriptPhase::GeneratorRestore {
-                    part: part + 1,
-                    index: 0,
-                    closing,
-                }
-            }
-        } else if self.heap.info(caught)?.len > 0 {
-            self.heap.array_pop(caught)?;
-            ScriptPhase::GeneratorRestore {
-                part,
-                index: 0,
-                closing,
-            }
+        s.pending = if matches!(self.active.cancellation, Cancellation::Cooperative) {
+            // Cancellation at a suspension unwinds from the yield, even when
+            // the next PC is outside its enclosing try block.
+            s.pc = Pc(self.program.package().functions[s.code.function.index()]
+                .code
+                .previous_pc(s.pc.index())
+                .expect("suspended yield") as u32);
+            None
         } else if closing {
             self.put(s.env, 1, Value::NULL)?;
             self.clear(s.env, 2)?;
-            ScriptPhase::Exit {
-                origin: Pc(self.program.package().functions[s.code.function.index()]
-                    .code
-                    .previous_pc(s.pc.index())
-                    .expect("generator origin PC") as u32),
+            Some(Pending::Exit {
+                origin: Some(Pc(
+                    self.program.package().functions[s.code.function.index()]
+                        .code
+                        .previous_pc(s.pc.index())
+                        .expect("generator origin PC") as u32,
+                )),
                 reason: ExitReason::GeneratorClose {
                     logical_id: self.generator_integer(generator, LOGICAL_ID)? as u64,
                     activation: s.id.0,
                 },
                 skip: None,
-            }
+            })
         } else {
-            ScriptPhase::Body
+            None
         };
         Ok(true)
     }
@@ -1106,11 +1055,11 @@ impl Vm {
             .map_err(heap_fault)?;
         self.write(s.regs, result, Value::NULL)?;
         s.pc = s.instruction_end;
-        s.phase = ScriptPhase::GeneratorCapture {
+        s.pending = Some(Pending::GeneratorCapture {
             part: 0,
             index: 0,
             created: false,
-        };
+        });
         Ok(())
     }
 }

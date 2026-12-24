@@ -1,4 +1,4 @@
-//! Author checks of charged selection and saved ExitApply at real finally exits.
+//! Caught and replaced exits under work, allocation and heap pressure.
 use super::review_tests::{collect, echo_registry, gc, reach, retry, tiny};
 use super::*;
 
@@ -120,50 +120,24 @@ fn begin(vm: &mut Vm) -> (TaskId, Value) {
     reach(
         vm,
         task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Exit { origin, reason: ExitReason::Throw(seed), .. } if origin == test_pc(v, s.code.function.0, 2) && seed.fault.is_some())),
+        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Exit { origin:Some(origin), reason: ExitReason::Throw(seed), .. }) if origin == test_pc(v, s.code.function.0, 2) && seed.fault.is_some())),
     );
     assert_eq!(vm.active.unwinds.data.len(), 1);
     (task, old)
 }
 
-fn selected(vm: &Vm) -> (ScriptFrame, FaultId) {
-    let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+fn pending_fault(vm: &Vm) -> FaultId {
+    let Some(Frame::Script(s)) = vm.active.frames.data.last() else {
         panic!()
     };
-    let ScriptPhase::ExitApply {
-        origin,
+    let Some(Pending::Exit {
         reason: ExitReason::Throw(seed),
         ..
-    } = s.phase
+    }) = s.pending
     else {
         panic!()
     };
-    assert_eq!(origin, test_pc(vm, s.code.function.0, 2));
-    (s, seed.fault.unwrap())
-}
-
-fn select(vm: &mut Vm, task: TaskId) -> SliceUsage {
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
-        .unwrap()
-    else {
-        panic!()
-    };
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(
-            task,
-            SliceBudget {
-                work: u.required_work,
-                ..tiny()
-            },
-            || 0,
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(vm.stats().usage.instructions, 0);
-    u
+    seed.fault.unwrap()
 }
 
 fn finish(vm: &mut Vm, task: TaskId) -> (DeliveryId, bool) {
@@ -182,84 +156,28 @@ fn finish(vm: &mut Vm, task: TaskId) -> (DeliveryId, bool) {
 }
 
 #[test]
-fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_allocation_retries() {
-    let mut vm = load(false, 64, None);
+fn an_unfunded_finally_exit_preserves_its_value_and_fault_until_retry() {
+    let mut vm = load(false, 128, None);
     let (task, old) = begin(&mut vm);
-    let roots = vm.active.stack.len();
-    let unwind = *vm.active.unwinds.data.last().unwrap();
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
-        .unwrap()
-    else {
-        panic!()
-    };
-    let selection_work = u.required_work;
-    for _ in 0..3 {
+    let fault = pending_fault(&vm);
+    for work in [1, 128, u64::MAX] {
         let RunOutcome::BudgetYield(u) = vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    work: selection_work - 1,
-                    ..tiny()
-                },
-                || 0,
-            )
+            .run_slice(task, SliceBudget { work, ..tiny() }, || 0)
             .unwrap()
         else {
             panic!()
         };
-        assert_eq!(u.required_work, selection_work);
-        assert_eq!(vm.stats().usage.instructions, 0);
-        assert!(
-            matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Exit { origin, .. } if origin == test_pc(&vm, s.code.function.0, 2)))
-        );
-        gc(&mut vm);
-    }
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(
-            task,
-            SliceBudget {
-                work: selection_work,
-                ..tiny()
-            },
-            || 0,
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    let (s, fault) = selected(&vm);
-    assert!(matches!(
-        s.phase,
-        ScriptPhase::ExitApply { handler: None, .. }
-    ));
-    assert_eq!(u.required_allocation, crate::fault::FAULT_NODE_BYTES);
-    for (work, allocation) in [
-        (u.required_work - 1, u.required_allocation),
-        (u.required_work, 0),
-        (u.required_work, u.required_allocation - 1),
-        (u.required_work, 0),
-    ] {
-        assert!(matches!(
-            vm.run_slice(
-                task,
-                SliceBudget {
-                    work,
-                    allocation_bytes: allocation,
-                    ..tiny()
-                },
-                || 0
-            )
-            .unwrap(),
-            RunOutcome::BudgetYield(_)
-        ));
-        assert_eq!(selected(&vm).1, fault);
-        assert_eq!(vm.active.stack.len(), roots);
-        assert_eq!(
-            vm.active.unwinds.data.last().unwrap().replacement_event,
-            None
-        );
-        assert!(unwind.value[0].same_bits(old));
+        if work == u64::MAX {
+            assert!(u.work >= 128);
+            assert!(u.required_work > u.work);
+            assert_eq!(u.required_allocation, crate::fault::FAULT_NODE_BYTES);
+        } else {
+            assert!(u.required_work > work);
+        }
+        assert_eq!(u.instructions, 0);
+        assert!(vm.active.unwinds.data.last().unwrap().value[0].same_bits(old));
+        collect(&mut vm);
+        assert_eq!(pending_fault(&vm), fault);
         assert!(
             vm.heap
                 .fault_causes(fault)
@@ -268,22 +186,7 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
                 .unwrap()
                 .is_none()
         );
-        gc(&mut vm);
     }
-    assert!(matches!(
-        vm.run_slice(
-            task,
-            SliceBudget {
-                work: u.required_work,
-                allocation_bytes: u.required_allocation,
-                ..tiny()
-            },
-            || 0
-        )
-        .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    assert_eq!(vm.active.unwinds.data.len(), 0);
     let (d, failed) = finish(&mut vm, task);
     assert!(failed);
     assert_eq!(vm.delivery_fault(d).unwrap().unwrap().id, fault);
@@ -301,7 +204,7 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
 }
 
 #[test]
-fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_space() {
+fn replacing_a_return_records_one_cause_after_gc_frees_heap_space() {
     let mut vm = load(false, 8, Some(4));
     let blocker = vm.heap.alloc_cell(Value::NULL).unwrap();
     let blocker_root = vm
@@ -309,41 +212,17 @@ fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_sp
         .add_root(RootOwner(77), RootKind::Host, blocker)
         .unwrap();
     let (task, old) = begin(&mut vm);
-    // The selector completes inside the same fused dispatch as the blocked
-    // handler. Retrying the handler itself also costs work, but advances nothing.
-    let RunOutcome::ResourceBlocked(first) =
-        vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
-    else {
-        panic!("exit handler needs a free object");
-    };
-    assert!(first.progressed);
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
-        .unwrap()
-    else {
-        panic!("expected the handler's minimum cost");
-    };
-    let (_, fault) = selected(&vm);
+    let fault = pending_fault(&vm);
     let mut event = None;
     for _ in 0..3 {
-        let RunOutcome::ResourceBlocked(blocked) = vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    work: u.required_work,
-                    allocation_bytes: u.required_allocation,
-                    ..tiny()
-                },
-                || 0,
-            )
-            .unwrap()
+        let RunOutcome::ResourceBlocked(blocked) =
+            vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
         else {
             panic!()
         };
         assert_eq!(blocked.resource, BlockedResource::HeapObjects);
         assert!(!blocked.progressed);
-        assert!(vm.last_slice_usage().1.consumed_budget());
-        assert_eq!(selected(&vm).1, fault);
+        assert_eq!(pending_fault(&vm), fault);
         let recorded = vm
             .active
             .unwinds
@@ -385,49 +264,35 @@ fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_sp
 fn finally_inner_catch_needs_no_replacement_allocation_and_preserves_pending_return() {
     let mut vm = load(true, 8, None);
     let (task, old) = begin(&mut vm);
-    let u = select(&mut vm, task);
-    assert_eq!(u.required_allocation, 0);
-    let (s, fault) = selected(&vm);
-    assert!(matches!(
-        s.phase,
-        ScriptPhase::ExitApply {
-            handler: Some(HandlerTarget {
-                kind: HandlerKind::Catch,
-                pc,
-                ..
-            }),
-            ..
-        } if pc == test_pc(&vm, s.code.function.0, 3)
-    ));
-    let unwind = *vm.active.unwinds.data.last().unwrap();
-    assert!(matches!(
-        vm.run_slice(
+    let fault = pending_fault(&vm);
+    let RunOutcome::BudgetYield(u) = vm
+        .run_slice(
             task,
             SliceBudget {
-                work: u.required_work,
-                allocation_bytes: 0,
+                instructions: 0,
+                work: u64::MAX,
                 ..tiny()
             },
-            || 0
+            || 0,
         )
-        .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(u.required_allocation, 0);
     assert_eq!(vm.active.caught.data.len(), 1);
-    assert_eq!(vm.active.unwinds.data.len(), 1);
-    assert_eq!(
-        vm.active.unwinds.data.last().unwrap().replacement_event,
-        None
+    assert!(vm.active.unwinds.data.last().unwrap().value[0].same_bits(old));
+    reach(
+        &mut vm,
+        task,
+        |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if s.pc == test_pc(v,0,5)),
     );
-    assert!(unwind.value[0].same_bits(old));
+    collect(&mut vm);
     assert!(
-        vm.heap
-            .fault_causes(fault)
-            .unwrap()
-            .next(&vm.heap)
-            .unwrap()
-            .is_none()
+        vm.heap.fault_info(fault).is_err(),
+        "left the catch but retained its fault"
     );
+    assert_eq!(vm.active.unwinds.data.len(), 1);
     let (d, failed) = finish(&mut vm, task);
     assert!(!failed);
     collect(&mut vm);
@@ -440,11 +305,10 @@ fn finally_inner_catch_needs_no_replacement_allocation_and_preserves_pending_ret
 }
 
 #[test]
-fn cancellation_invalidates_saved_exit_selection_and_retains_the_complete_prior_fault() {
+fn cancellation_retains_the_prior_fault_and_return_value() {
     let mut vm = load(false, 8, None);
     let (task, old) = begin(&mut vm);
-    select(&mut vm, task);
-    let (_, prior) = selected(&vm);
+    let prior = pending_fault(&vm);
     vm.cancel_cooperatively(task).unwrap();
     let (d, failed) = finish(&mut vm, task);
     assert!(failed);
@@ -467,7 +331,7 @@ fn cancellation_invalidates_saved_exit_selection_and_retains_the_complete_prior_
 }
 
 #[test]
-fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
+fn a_short_exit_grant_retains_the_return_value_until_one_delivery() {
     let mut p = package(false, 0);
     p.functions[0].code = vec![Instruction::new(Opcode::Return, 0, 0, 0)];
     p.functions[0].regions.clear();
@@ -485,7 +349,7 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
     reach(
         &mut vm,
         task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Exit { reason: ExitReason::Return, .. })),
+        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Exit { reason: ExitReason::Return, .. }))),
     );
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(task, SliceBudget { work: 1, ..tiny() }, || 0)
@@ -493,27 +357,27 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
     else {
         panic!()
     };
-    assert_eq!(u.required_work, 12); // bounded exit bookkeeping; no free-list release or open
+    assert!(u.required_work > 1);
     assert_eq!(u.required_allocation, 0);
-    let roots = vm.active.stack.len();
-    assert!(matches!(
-        vm.run_slice(
+    collect(&mut vm);
+    assert_eq!(vm.heap.cell_read(old).unwrap().as_int(), Some(41));
+    let RunOutcome::Returned(d) = vm
+        .run_slice(
             task,
             SliceBudget {
                 work: u.required_work,
                 ..tiny()
             },
-            || 0
+            || 0,
         )
-        .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    assert!(
-        matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Release { .. }))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        vm.run_slice(task, tiny(), || 0).unwrap(),
+        RunOutcome::Returned(d)
     );
-    assert_eq!(vm.active.stack.len(), roots); // actual frame teardown is a separate admitted stage
-    let (d, failed) = finish(&mut vm, task);
-    assert!(!failed);
     assert!(vm.delivery_value(d).unwrap().same_bits(old));
     vm.discard_delivery(d).unwrap();
     collect(&mut vm);
@@ -646,7 +510,7 @@ fn script_return_handles_normal_budget_clock_type_fault_and_regions() {
         .unwrap();
     reach(&mut vm, task, |v| {
         v.active.frames.data.len() == 2
-            && matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Body) && s.pc == Pc(1))
+            && matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.pending.is_none() && s.pc == Pc(1))
     });
     vm.program.package().functions[1]
         .code

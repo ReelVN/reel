@@ -922,7 +922,7 @@ fn detached_capture_cursor_interleaves_roots_and_rejects_an_advanced_wait() {
 }
 
 #[test]
-fn partial_restoration_cancellation_and_bad_roots_retire_the_candidate_task() {
+fn partial_restoration_retires_on_cancel_bad_roots_or_an_advanced_host_call() {
     let compiled = compile(&format!("{HEADER}{B}"), 2).unwrap();
     let descriptor = ContinuationDescriptor {
         frames: vec![
@@ -940,7 +940,7 @@ fn partial_restoration_cancellation_and_bad_roots_retire_the_candidate_task() {
             },
         ],
     };
-    for mode in 0..3 {
+    for mode in 0..4 {
         let mut current = vm(&compiled, 2);
         let (_, ticket) = flow_ticket(&mut current, 999);
         let table = current
@@ -1021,6 +1021,15 @@ fn partial_restoration_cancellation_and_bad_roots_retire_the_candidate_task() {
                     ResumeProgress::BudgetYield(_)
                 ));
                 restore.cancel(&mut current).unwrap();
+                assert!(
+                    restore
+                        .step(&mut current, SliceBudget::default(), || 0)
+                        .is_err()
+                );
+            } else if mode == 3 {
+                assert!(
+                    matches!(next(&mut current,ticket.task),RunOutcome::HostCall(t) if matches!(t.input,NativeInput::Continue{..}))
+                );
                 assert!(
                     restore
                         .step(&mut current, SliceBudget::default(), || 0)

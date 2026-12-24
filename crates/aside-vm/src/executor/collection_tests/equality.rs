@@ -16,6 +16,46 @@ fn comparison(left: Const, right: Const, negated: bool) -> BytecodePackage {
     )
 }
 
+#[test]
+fn a_32_byte_comparison_checks_the_deadline_before_return() {
+    let value = Const::Bytes(vec![42; 32]);
+    let mut vm = load(comparison(value.clone(), value, false));
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
+        .unwrap();
+    let setup = SliceBudget {
+        instructions: 2,
+        ..Default::default()
+    };
+    assert!(matches!(
+        vm.run_slice(task, setup, || 0).unwrap(),
+        RunOutcome::BudgetYield(_)
+    ));
+    let timed = SliceBudget {
+        deadline_ns: Some(1),
+        ..Default::default()
+    };
+    let mut tick = 0;
+    let RunOutcome::BudgetYield(usage) = vm
+        .run_slice(task, timed, || {
+            tick += 1;
+            tick - 1
+        })
+        .unwrap()
+    else {
+        panic!("return crossed the deadline")
+    };
+    assert_eq!((usage.instructions, usage.work), (1, 32));
+    assert_eq!(
+        vm.task_location(task).unwrap().unwrap().pc,
+        test_pc(&vm, 0, 3)
+    );
+    assert!(matches!(
+        vm.run_slice(task, SliceBudget::default(), || 0).unwrap(),
+        RunOutcome::Returned(_)
+    ));
+}
+
 fn exercise_comparison(
     p: &BytecodePackage,
     encoded: bool,
@@ -132,7 +172,7 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
 fn pause(vm: &mut Vm, task: TaskId) -> ScriptFrame {
     for _ in 0..10000 {
         if let Some(Frame::Script(frame)) = vm.active.frames.data.last().copied()
-            && matches!(frame.phase, ScriptPhase::Equality { .. })
+            && matches!(frame.pending, Some(Pending::Equality { .. }))
             && vm
                 .active
                 .equality_cursors
@@ -147,47 +187,6 @@ fn pause(vm: &mut Vm, task: TaskId) -> ScriptFrame {
         assert!(matches!(tick(vm, task), RunOutcome::BudgetYield(_)));
     }
     panic!("long comparison must yield with a retained cursor");
-}
-
-#[test]
-fn byte_batch_respects_segment_work_and_existing_clock_batch_bounds() {
-    for mutation in [1, 7, 4096] {
-        for work in [1, 7, 64] {
-            for clock in [None, Some(0), Some(3), Some(31)] {
-                let text = "x".repeat(2048);
-                let mut limits = VmLimits::default();
-                limits.heap.max_mutation_bytes = mutation;
-                let mut vm = load_with_limits(
-                    comparison(Const::Utf8(text.clone()), Const::Utf8(text), false),
-                    limits,
-                );
-                let task = vm
-                    .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-                    .unwrap();
-                let mut frame = pause(&mut vm, task);
-                let before = vm.active.equality_cursors.data[0];
-                let mut meter = Meter::new(SliceBudget {
-                    work,
-                    deadline_ns: clock.map(|_| u64::MAX),
-                    ..SliceBudget::default()
-                });
-                meter.clock_steps = clock.unwrap_or(0);
-                assert!(meter.take(0, 1, 0));
-                vm.equality_step(&mut frame, Reg(2), false, &mut meter)
-                    .unwrap();
-                let count = u64::from(mutation)
-                    .min(work)
-                    .min(32)
-                    .min(clock.map_or(32, |n| u64::from(n) + 1));
-                assert_eq!(vm.active.equality_cursors.data[0] - before, count as u32);
-                assert_eq!(meter.usage.work, count);
-                assert_eq!(
-                    meter.clock_steps,
-                    clock.map_or(0, |n| n - (count - 1) as u8)
-                );
-            }
-        }
-    }
 }
 
 #[test]

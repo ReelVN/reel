@@ -193,7 +193,7 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
             .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
             .unwrap();
         for _ in 0..2000 {
-            if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Sequence { .. }))
+            if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Sequence { .. })))
             {
                 break;
             }
@@ -202,7 +202,7 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
         let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
             panic!()
         };
-        assert!(matches!(s.phase, ScriptPhase::Sequence { .. }));
+        assert!(matches!(s.pending, Some(Pending::Sequence { .. })));
         assert!(vm.value(s.regs, 513).is_err());
         let before = vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len;
         let RunOutcome::BudgetYield(usage) = vm
@@ -417,7 +417,7 @@ fn cancellation_during_sequence_build_never_publishes_partial_result() {
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
     for _ in 0..2000 {
-        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Sequence { .. }))
+        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Sequence { .. })))
         {
             break;
         }
@@ -508,7 +508,7 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
             .unwrap();
         loop {
             if matches!(vm.active.frames.data.last(), Some(Frame::Script(s))
-                if s.pc == test_pc(&vm, s.code.function.0, 4) && matches!(s.phase, ScriptPhase::Body))
+                if s.pc == test_pc(&vm, s.code.function.0, 4) && s.pending.is_none())
             {
                 break;
             }
@@ -527,7 +527,7 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
         let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
             panic!()
         };
-        assert!(matches!(s.phase, ScriptPhase::Spread(_)));
+        assert!(matches!(s.pending, Some(Pending::Spread(_))));
         let source = vm.value(s.env, 2).unwrap();
         gc(&mut vm);
         match action {
@@ -556,7 +556,7 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
                     budget.work = usage.required_work.max(1);
                     budget.allocation_bytes = usage.required_allocation;
                     if matches!(vm.active.frames.data.last(), Some(Frame::Script(s))
-                        if s.code.function == FunctionId(1) && matches!(s.phase, ScriptPhase::Bind(_)))
+                        if s.code.function == FunctionId(1) && matches!(s.pending, Some(Pending::Arguments(c)) if c.copied==s.argument_count))
                     {
                         break;
                     }
@@ -875,7 +875,7 @@ fn reach_packed_append(vm: &mut Vm, task: TaskId, len: u32) -> Value {
     for _ in 0..10000 {
         if let Some(Frame::Script(s)) = vm.active.frames.data.last().copied()
             && s.pc == test_pc(vm, s.code.function.0, len + 2)
-            && matches!(s.phase, ScriptPhase::Body)
+            && s.pending.is_none()
         {
             return vm.value(s.regs, len).unwrap();
         }

@@ -112,7 +112,7 @@ impl Vm {
     pub(super) fn abort_class(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
         // Construction can fail inside its initiating instruction before it
         // publishes Class work. Other continuations use slot 3 as scratch.
-        if !matches!(s.phase, ScriptPhase::Body | ScriptPhase::Class(_)) {
+        if !matches!(s.pending, None | Some(Pending::Class(_))) {
             return Ok(());
         }
         let Ok(value) = self.value(s.env, 3) else {
@@ -150,19 +150,6 @@ impl Vm {
         }
         let receiver = read.field(1)?;
         Ok((!receiver.same_bits(Value::NULL)).then_some(receiver))
-    }
-    pub(super) fn receiver_prefix(
-        &self,
-        env: StackSlice,
-        closure: bool,
-        shared_parameters: bool,
-    ) -> Result<u32, VmError> {
-        if !closure || shared_parameters {
-            return Ok(0);
-        }
-        Ok(u32::from(
-            self.script_receiver(self.value(env, 0)?)?.is_some(),
-        ))
     }
     pub(super) fn enter_initializer(
         &mut self,
@@ -354,11 +341,11 @@ impl Vm {
                 .set_field(class, slot as u32, array)
                 .map_err(heap_fault)?;
         }
-        s.phase = ScriptPhase::Class(ClassStep::Build {
+        s.pending = Some(Pending::Class(ClassStep::Build {
             dest,
             phase: BuildPhase::Members,
             index: 0,
-        });
+        }));
         Ok(())
     }
     pub(super) fn class_field_count(&self, class: Value) -> Result<u32, HeapError> {
@@ -400,13 +387,13 @@ impl Vm {
         } else {
             ConstructPhase::Init
         };
-        s.phase = ScriptPhase::Class(ClassStep::Construct {
+        s.pending = Some(Pending::Class(ClassStep::Construct {
             dest,
             call,
             count,
             phase: initial_phase,
             index: 0,
-        });
+        }));
         Ok(())
     }
     fn member_closure(
@@ -738,20 +725,20 @@ impl Vm {
                     if key < prev_key {
                         self.heap.set_field(members, position - 1, value)?;
                         self.heap.set_field(members, position, prev)?;
-                        s.phase = ScriptPhase::Class(ClassStep::Insert {
+                        s.pending = Some(Pending::Class(ClassStep::Insert {
                             dest,
                             next,
                             index,
                             position: position - 1,
-                        });
+                        }));
                         return Ok(());
                     }
                 }
-                s.phase = ScriptPhase::Class(ClassStep::Build {
+                s.pending = Some(Pending::Class(ClassStep::Build {
                     dest,
                     phase: next,
                     index,
-                });
+                }));
                 Ok(())
             }
             ClassStep::Construct {
@@ -921,12 +908,12 @@ impl Vm {
                     let members = self.class_slot(class, ClassSlot::Members)?;
                     if old.same_bits(Value::NULL) {
                         self.heap.array_push(members, member)?;
-                        s.phase = ScriptPhase::Class(ClassStep::Insert {
+                        s.pending = Some(Pending::Class(ClassStep::Insert {
                             dest,
                             next: phase,
                             index: cursor,
                             position: self.heap.info(members)?.len - 1,
-                        });
+                        }));
                         return Ok(());
                     }
                     self.heap.set_field(members, position, member)?;
@@ -944,11 +931,11 @@ impl Vm {
                     if closure.same_bits(Value::NULL) {
                         return Err(HeapError::UninitializedField.into());
                     }
-                    s.phase = ScriptPhase::Class(ClassStep::Build {
+                    s.pending = Some(Pending::Class(ClassStep::Build {
                         dest,
                         phase: BuildPhase::StaticResult,
                         index,
-                    });
+                    }));
                     return self.class_call(*s, closure, ArgSource::None, 0);
                 }
             }
@@ -1002,15 +989,15 @@ impl Vm {
                 self.put(s.regs, dest.0, class)?;
                 self.clear(s.env, 3)?;
                 s.pc = s.instruction_end;
-                s.phase = ScriptPhase::Body;
+                s.pending = None;
                 return Ok(());
             }
         }
-        s.phase = ScriptPhase::Class(ClassStep::Build {
+        s.pending = Some(Pending::Class(ClassStep::Build {
             dest,
             phase: next,
             index: cursor,
-        });
+        }));
         Ok(())
     }
     fn construct_step(
@@ -1047,13 +1034,13 @@ impl Vm {
                         let values = [closure, instance, owner];
                         let bound = self.bind_script(values, self.cached_script(values))?;
                         self.put(s.env, 2, bound)?;
-                        s.phase = ScriptPhase::Class(ClassStep::Construct {
+                        s.pending = Some(Pending::Class(ClassStep::Construct {
                             dest,
                             call,
                             count,
                             phase: ConstructPhase::FieldResult,
                             index,
-                        });
+                        }));
                         return self.class_call(*s, bound, ArgSource::None, 0);
                     }
                 }
@@ -1079,13 +1066,13 @@ impl Vm {
                 match bound {
                     Ok(Some(bound)) => {
                         self.put(s.env, 2, bound)?;
-                        s.phase = ScriptPhase::Class(ClassStep::Construct {
+                        s.pending = Some(Pending::Class(ClassStep::Construct {
                             dest,
                             call,
                             count,
                             phase: ConstructPhase::Validate,
                             index: 0,
-                        });
+                        }));
                         return self.class_call(
                             *s,
                             bound,
@@ -1114,17 +1101,17 @@ impl Vm {
                 self.clear(s.env, 2)?;
                 self.clear(s.env, 3)?;
                 s.pc = s.instruction_end;
-                s.phase = ScriptPhase::Body;
+                s.pending = None;
                 return Ok(());
             }
         }
-        s.phase = ScriptPhase::Class(ClassStep::Construct {
+        s.pending = Some(Pending::Class(ClassStep::Construct {
             dest,
             call,
             count,
             phase: next,
             index: cursor,
-        });
+        }));
         Ok(())
     }
 }

@@ -28,7 +28,7 @@ fn spread_detects_overwrite_between_capture_steps() {
     let mut source = None;
     for _ in 0..1000 {
         if let Some(Frame::Script(s)) = vm.active.frames.data.last().copied()
-            && matches!(s.phase, ScriptPhase::Body)
+            && s.pending.is_none()
             && s.pc == test_pc(&vm, s.code.function.0, 4)
         {
             vm.run_slice(
@@ -44,7 +44,7 @@ fn spread_detects_overwrite_between_capture_steps() {
             let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
                 panic!()
             };
-            assert!(matches!(s.phase, ScriptPhase::Spread { .. }));
+            assert!(matches!(s.pending, Some(Pending::Spread { .. })));
             source = Some(vm.value(s.env, 2).unwrap());
             break;
         }
@@ -162,7 +162,7 @@ fn spread_destination_overwrite_and_odd_append_invalidate_resume() {
             let Some(Frame::Script(s)) = vm.active.frames.data.last().copied() else {
                 panic!()
             };
-            if s.pc == test_pc(&vm, s.code.function.0, 4) && matches!(s.phase, ScriptPhase::Body) {
+            if s.pc == test_pc(&vm, s.code.function.0, 4) && s.pending.is_none() {
                 vm.run_slice(
                     task,
                     SliceBudget {
@@ -177,8 +177,8 @@ fn spread_destination_overwrite_and_odd_append_invalidate_resume() {
                     panic!()
                 };
                 assert!(matches!(
-                    s.phase,
-                    ScriptPhase::Spread(collections::SpreadCapture { index: 1, .. })
+                    s.pending,
+                    Some(Pending::Spread(collections::SpreadCapture { index: 1, .. }))
                 ));
                 packed = Some(vm.value(s.env, 1).unwrap());
                 break;
@@ -259,7 +259,7 @@ fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() 
                 let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
                     panic!()
                 };
-                if matches!(s.phase, ScriptPhase::Bulk(_))
+                if matches!(s.pending, Some(Pending::Bulk(_)))
                     && vm.heap().info(vm.value(s.env, 2).unwrap()).unwrap().len >= 65
                 {
                     assert_eq!(vm.heap().dict_len(dict).unwrap(), 130);
@@ -374,7 +374,7 @@ fn bulk_edit_commit_cancel_and_concurrent_write_preserve_identity_and_gc_edges()
             let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
                 panic!()
             };
-            if matches!(s.phase, ScriptPhase::Bulk(_))
+            if matches!(s.pending, Some(Pending::Bulk(_)))
                 && vm.heap().info(vm.value(s.env, 2).unwrap()).unwrap().len >= 65
             {
                 for n in 0..130 {
@@ -541,18 +541,17 @@ fn collection_spread_detects_source_and_destination_mutation_and_cancels() {
                 let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
                     panic!()
                 };
-                if mode == 2
-                    && s.pc == test_pc(&vm, s.code.function.0, 1)
-                    && matches!(s.phase, ScriptPhase::Body)
-                {
+                if mode == 2 && s.pc == test_pc(&vm, s.code.function.0, 1) && s.pending.is_none() {
                     // Force the merge path and suspend inside its key scan.
                     let builder = vm.value(s.regs, 1).unwrap();
                     vm.heap_mut()
                         .dict_store(builder, 0, Value::int(-1), Value::NULL)
                         .unwrap();
                 }
-                if matches!(s.phase, ScriptPhase::Spread(_) | ScriptPhase::DictSpread(_))
-                    || (mode == 2 && s.dict_work.is_some())
+                if matches!(
+                    s.pending,
+                    Some(Pending::Spread(_)) | Some(Pending::DictSpread(_))
+                ) || (mode == 2 && s.dict_work.is_some())
                 {
                     let builder = vm.value(s.env, 1).unwrap();
                     if vm.heap().info(builder).unwrap().len > 0 {

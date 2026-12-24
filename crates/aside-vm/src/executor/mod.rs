@@ -67,23 +67,14 @@ struct FaultSeed {
     location: Location,
     fault: Option<FaultId>,
     explicit: Option<FaultId>,
-    author_value: bool,
+    value_ready: bool,
     awaited: Option<(FaultId, u64)>,
-}
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-enum BuildPhase {
-    ErrorValue,
-    Envelope,
-    Stack(u32),
-    Cause,
-    Awaited,
-    Complete,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct FaultBuild {
     frame: FrameId,
     seed: FaultSeed,
-    phase: BuildPhase,
+    stack_index: u32,
     implicit: Option<FaultId>,
     event: u64,
 }
@@ -166,8 +157,10 @@ enum ArgSource {
     },
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-enum ScriptPhase {
-    GeneratorCreate,
+// Only unfinished language operations keep data here. Uninterrupted instructions
+// execute directly from the PC. No cursor controls task scheduling.
+enum Pending {
+    Arguments(CallArguments),
     GeneratorCapture {
         part: u32,
         index: u32,
@@ -185,39 +178,13 @@ enum ScriptPhase {
     Search(builtins::SearchWork),
     Sort(builtins::SortWork),
     Class(classes::ClassStep),
-    Copy {
-        source: ArgSource,
-        index: u32,
-    },
-    Rest,
-    Bind(ArgumentBinding),
-    Defaults {
-        parameter: u32,
-    },
-    DefaultCall {
-        parameter: u32,
-        function: FunctionId,
-    },
-    Parameter {
-        parameter: u32,
-        storage: BindingStorage,
-    },
-    Install {
-        binding: u32,
-    },
-    Body,
     Constant(constants::ConstantWork),
-    DefaultConstant {
-        parameter: u32,
-        work: constants::ConstantWork,
-    },
     Spread(collections::SpreadCapture),
     DictSpread(collections::DictSpread),
     KeyPath {
         index: u32,
     },
-    DictValidate,
-    DictScan,
+    Dictionary,
     HostMethod {
         object: Reg,
         dest: Reg,
@@ -253,23 +220,11 @@ enum ScriptPhase {
         dest: Reg,
         negated: bool,
     },
-    EqualityCleanup {
-        dest: Reg,
-        negated: bool,
-        result: Result<bool, FaultKind>,
-    },
     Exit {
-        origin: Pc,
+        // Binding errors bypass handlers in code that has not started yet.
+        origin: Option<Pc>,
         reason: ExitReason,
         skip: Option<RegionId>,
-    },
-    ExitApply {
-        origin: Pc,
-        reason: ExitReason,
-        handler: Option<HandlerTarget>,
-    },
-    Release {
-        reason: ExitReason,
     },
     Predicate(builtins::PredicateWork),
     EntryFactory {
@@ -375,59 +330,16 @@ struct ScriptFrame {
     effects: Effects,
     context: ContextFlags,
     ret: ReturnTo,
-    phase: ScriptPhase,
+    pending: Option<Pending>,
     dict_work: Option<DictWork>,
     generator: bool,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-enum NativePhase {
-    PlannedCheck {
-        source: ArgSource,
-    },
-    PlannedCopy {
-        source: ArgSource,
-        index: u32,
-    },
-    Copy {
-        source: ArgSource,
-        index: u32,
-    },
-    Rest,
-    Bind(ArgumentBinding),
-    Defaults {
-        parameter: u32,
-    },
-    Parameter {
-        parameter: u32,
-        storage: BindingStorage,
-    },
-    DefaultCall {
-        parameter: u32,
-        function: FunctionId,
-    },
-    DefaultConstant {
-        parameter: u32,
-        work: constants::ConstantWork,
-    },
-    Project {
-        index: u32,
-        input: NativeInput,
-    },
-    Issue(NativeInput),
-    Issued {
-        serial: u64,
-        input: NativeInput,
-    },
-    Waiting(WaitId),
-    Continue,
-    Callback {
-        count: u32,
-    },
-    Resume(NativeInput),
-    CallbackFaultBuild,
-    WaitingFaultBuild,
-    Commit(bool),
-    Release(bool),
+enum NativeAction {
+    Arguments(CallArguments),
+    Invoke(NativeInput),
+    Callback { count: u32 },
+    Return,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum NativeArgumentPlan {
@@ -461,7 +373,7 @@ struct NativeFrame {
     derived_output: Option<Value>,
     fault_count: u32,
     pending_fault: Option<FaultSeed>,
-    phase: NativePhase,
+    action: NativeAction,
     await_activation: Option<u64>,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -487,6 +399,26 @@ struct Unwind {
     replacement_event: Option<u64>,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum Execution {
+    Running,
+    HostCall { serial: u64 },
+    Waiting(WaitId),
+    Fault(DeliveryId, FaultSeed),
+    Done(DeliveryId),
+}
+impl Execution {
+    fn terminal(self) -> Option<Terminal> {
+        match self {
+            Self::Done(id) => Some(Terminal { id, fault: None }),
+            Self::Fault(id, fault) => Some(Terminal {
+                id,
+                fault: Some(fault),
+            }),
+            _ => None,
+        }
+    }
+}
+
 struct Terminal {
     id: DeliveryId,
     fault: Option<FaultSeed>,
@@ -532,11 +464,10 @@ struct TaskState {
     equality_roots: Vec<[Value; 2]>,
     delivery: [Value; 2],
     identity: Option<TaskIdentity>,
-    terminal: Option<Terminal>,
+    execution: Execution,
     cancellation: Cancellation,
     fault_build: Option<FaultBuild>,
     blocked: Option<ResourceBlocked>,
-    abort_equality: bool,
     model_copy: Option<models::ModelCopy>,
 }
 impl TaskState {
@@ -550,14 +481,19 @@ impl TaskState {
         })
     }
 
-    fn push_comparison(&mut self, left: Value, right: Value) {
+    fn push_comparison(&mut self, left: Value, right: Value, offset: u32) {
         self.equality_roots.push([left, right]);
-        self.equality_cursors.data.push(0);
+        self.equality_cursors.data.push(offset);
     }
 
     fn pop_comparison(&mut self) {
         self.equality_cursors.data.pop();
         self.equality_roots.pop();
+    }
+
+    fn clear_comparison(&mut self) {
+        self.equality_cursors.data.clear();
+        self.equality_roots.clear();
     }
 
     fn is_retiring(&self) -> bool {
@@ -620,9 +556,8 @@ use meter::Meter;
 mod native_calls;
 mod scalars;
 mod script_body;
-mod script_execution;
 mod script_frames;
-mod script_preparation;
+use parameters::CallArguments;
 mod script_step;
 mod task_control;
 mod upvalues;
@@ -909,15 +844,8 @@ impl Vm {
         // Keep the final mark pass stable across short slices. Only gc_step
         // crosses the weak cutoff, so a host can still publish pending inputs.
         if self.heap.has_final_mark_work(self.tasks.data.len())
-            && self.active.terminal.is_none()
-            && !(matches!(self.active.cancellation, Cancellation::None)
-                && matches!(
-                    self.active.frames.data.last(),
-                    Some(Frame::Native(NativeFrame {
-                        phase: NativePhase::Issued { .. } | NativePhase::Waiting(_),
-                        ..
-                    }))
-                ))
+            && (matches!(self.active.execution, Execution::Running)
+                || !matches!(self.active.cancellation, Cancellation::None))
         {
             while self.heap.has_final_mark_work(self.tasks.data.len()) {
                 if m.deadline_reached(now) || !m.admits(0, 1, 0) {
@@ -939,12 +867,25 @@ impl Vm {
             if let Some(blocked) = self.active.blocked {
                 return Ok(RunOutcome::ResourceBlocked(blocked));
             }
-            if let Some(t) = self.active.terminal {
-                return Ok(if t.fault.is_some() {
-                    RunOutcome::Fault(t.id)
-                } else {
-                    RunOutcome::Returned(t.id)
-                });
+            match self.active.execution {
+                Execution::Running => {}
+                Execution::HostCall { serial } => {
+                    let Some(Frame::Native(native)) = self.active.frames.data.last() else {
+                        unreachable!()
+                    };
+                    let NativeAction::Invoke(input) = native.action else {
+                        unreachable!()
+                    };
+                    return Ok(RunOutcome::HostCall(self.make_ticket(
+                        native,
+                        self.active.identity.unwrap(),
+                        serial,
+                        input,
+                    )));
+                }
+                Execution::Waiting(id) => return Ok(RunOutcome::Waiting(id)),
+                Execution::Fault(id, _) => return Ok(RunOutcome::Fault(id)),
+                Execution::Done(id) => return Ok(RunOutcome::Returned(id)),
             }
             if m.deadline_reached(now) {
                 return Ok(RunOutcome::BudgetYield(m.usage));
@@ -961,18 +902,12 @@ impl Vm {
                 }
                 continue;
             }
-            if self.active.abort_equality {
-                if !m.take(0, 3, 0) {
-                    return Ok(RunOutcome::BudgetYield(m.usage));
-                }
-                if !self.active.equality_cursors.data.is_empty() {
-                    self.active.pop_comparison();
-                } else {
-                    self.active.abort_equality = false;
-                }
-                continue;
-            }
-            if matches!(self.active.cancellation, Cancellation::Cooperative) {
+            // A resumed generator's handlers must see the full saved environment.
+            // A fresh generator has not entered any protected range yet.
+            if matches!(self.active.cancellation, Cancellation::Cooperative)
+                && !matches!(self.active.frames.data.last(),Some(Frame::Script(s))
+                    if s.pc != Pc(0) && matches!(s.pending, Some(Pending::GeneratorRestore {..})))
+            {
                 if !m.take(
                     0,
                     2 * self.active.frames.data.len() as u64 + self.program_lookup_work() + 3,
@@ -1001,67 +936,65 @@ impl Vm {
                 self.active.fault_build = Some(FaultBuild {
                     frame,
                     seed,
-                    phase: BuildPhase::ErrorValue,
+                    stack_index: 0,
                     implicit,
                     event: self.serial()?,
                 });
                 continue;
             }
-            if matches!(self.active.frames.data.last(), Some(Frame::Script(frame)) if !matches!(frame.phase, ScriptPhase::Body))
-            {
-                if !self.script_execution_block(m, now)? {
-                    return Ok(RunOutcome::BudgetYield(m.usage));
+            let progressed = match self.active.frames.data.last() {
+                Some(Frame::Script(ScriptFrame {
+                    pending: Some(Pending::Arguments(cursor)),
+                    ..
+                }))
+                | Some(Frame::Native(NativeFrame {
+                    action: NativeAction::Arguments(cursor),
+                    ..
+                })) => {
+                    let cursor = *cursor;
+                    self.track_capacity_step(m, |vm, m| vm.prepare_call(cursor, m))?
                 }
-                continue;
-            }
-            let scalar = self.scalar_step_clocked(m, now)?;
-            match scalar {
-                scalars::ScalarStep::Done => continue,
-                scalars::ScalarStep::Budget => return Ok(RunOutcome::BudgetYield(m.usage)),
-                scalars::ScalarStep::General | scalars::ScalarStep::Body(_) => {}
-            }
-            match self.active.frames.data.last() {
-                Some(Frame::Script(source)) => {
-                    let depth = self.active.frames.data.len();
-                    let mut working;
-                    if !{
-                        working = self.script_working_copy(source);
-                        match scalar {
-                            scalars::ScalarStep::Body(opcode) => {
-                                self.script_body_decoded_step(&mut working, m, opcode)
-                            }
-                            _ => self.script_step(&mut working, m),
-                        }
-                    }? || !self.script_block(&mut working, m, depth, now)?
-                    {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
+                Some(Frame::Script(s)) if s.pending.is_some() => {
+                    let mut frame = *s;
+                    self.track_capacity_step(m, |vm, m| vm.resume_script(&mut frame, m))?
+                }
+                Some(Frame::Script(_)) => match self.run_body_loop(m, now)? {
+                    scalars::ScalarStep::Done => true,
+                    scalars::ScalarStep::Budget => false,
+                    scalars::ScalarStep::Body(opcode) => {
+                        let Frame::Script(mut frame) = *self.active.frames.data.last().unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        self.script_body_decoded_step(&mut frame, m, opcode)?
                     }
-                }
+                },
                 Some(Frame::Native(n)) => {
-                    if let Some(out) = {
-                        let n = *n;
-                        self.native_step(n, m)
-                    }? {
-                        return Ok(out);
-                    }
+                    let frame = *n;
+                    self.track_capacity_step(m, |vm, m| vm.run_native(frame, m))?
                 }
                 None => return Err(VmError::Idle),
+            };
+            if !progressed {
+                return Ok(RunOutcome::BudgetYield(m.usage));
             }
         }
     }
     fn preparation_fault(&mut self, s: &mut ScriptFrame, kind: FaultKind) -> Result<(), VmError> {
         self.put(s.env, 1, Value::NULL)?;
         self.clear(s.env, 2)?;
-        s.phase = ScriptPhase::Release {
+        s.pending = Some(Pending::Exit {
+            origin: None,
+            skip: None,
             reason: ExitReason::Throw(FaultSeed {
                 fault: None,
                 explicit: None,
-                author_value: false,
+                value_ready: false,
                 awaited: None,
                 kind,
                 location: self.binding_location(*s),
             }),
-        };
+        });
         Ok(())
     }
     fn native_fault(&mut self, n: &mut NativeFrame, kind: FaultKind) -> Result<(), VmError> {
@@ -1070,12 +1003,12 @@ impl Vm {
         n.pending_fault = Some(FaultSeed {
             fault: None,
             explicit: None,
-            author_value: false,
+            value_ready: false,
             awaited: None,
             kind,
             location: n.location,
         });
-        n.phase = NativePhase::Commit(true);
+        n.action = NativeAction::Return;
         Ok(())
     }
 }
@@ -1164,6 +1097,3 @@ fn test_pc(vm: &Vm, function: u32, ordinal: u32) -> Pc {
         |item| item.unwrap().0,
     ) as u32)
 }
-
-#[cfg(test)]
-mod native_plan_tests;

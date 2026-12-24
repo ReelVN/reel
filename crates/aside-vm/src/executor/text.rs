@@ -96,13 +96,13 @@ impl Vm {
         s: &mut ScriptFrame,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let ScriptPhase::TextFinish {
+        let Some(Pending::TextFinish {
             dest,
             input,
             offset,
             version,
             mut utf8,
-        } = s.phase
+        }) = s.pending
         else {
             unreachable!()
         };
@@ -124,7 +124,7 @@ impl Vm {
                 self.write(s.regs, dest, value)
                     .map_err(|_| VmError::Contract("text result register"))?;
                 s.pc = s.instruction_end;
-                s.phase = ScriptPhase::Body;
+                s.pending = None;
             }
             return Ok(true);
         }
@@ -136,13 +136,13 @@ impl Vm {
         if !valid {
             self.collection_fault(s, FaultKind::Type)?;
         } else {
-            s.phase = ScriptPhase::TextFinish {
+            s.pending = Some(Pending::TextFinish {
                 dest,
                 input,
                 offset: offset + count,
                 version,
                 utf8,
-            };
+            });
         }
         Ok(true)
     }
@@ -202,7 +202,7 @@ impl Vm {
         }
         if count == 0 {
             s.pc = s.instruction_end;
-            s.phase = ScriptPhase::Body;
+            s.pending = None;
             return Ok(true);
         }
         self.text_scratch.data.resize(count as usize, 0);
@@ -220,11 +220,11 @@ impl Vm {
         self.text_scratch.data.clear();
         match result {
             Ok(()) => {
-                s.phase = ScriptPhase::TextPush {
+                s.pending = Some(Pending::TextPush {
                     builder,
                     input,
                     offset: offset + count,
-                }
+                })
             }
             Err(error) => self.collection_fault(s, heap_fault(error))?,
         }

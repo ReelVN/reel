@@ -1310,9 +1310,9 @@ fn continued_wait_delivery_gets_its_own_fault_slot_before_continuation_values_ar
 }
 
 #[test]
-fn cooperative_cancel_aborts_deep_equality_and_cleanup_without_retaining_work_roots() {
+fn cancellation_before_and_after_a_deep_mismatch_releases_the_comparison_roots() {
     for caught in [false, true] {
-        for cleanup in [false, true] {
+        for finish_comparison in [false, true] {
             let mut p = binary_program(Opcode::Eq);
             if caught {
                 let f = &mut p.functions[0];
@@ -1369,7 +1369,7 @@ fn cooperative_cancel_aborts_deep_equality_and_cleanup_without_retaining_work_ro
                 };
                 work = u.required_work.max(1);
             }
-            if cleanup {
+            if finish_comparison {
                 let out = v
                     .run_slice(
                         task,
@@ -1382,7 +1382,7 @@ fn cooperative_cancel_aborts_deep_equality_and_cleanup_without_retaining_work_ro
                     )
                     .unwrap();
                 assert!(matches!(out, RunOutcome::BudgetYield(_)));
-                assert_eq!(v.stats().comparison_depth, 13);
+                assert_eq!(v.stats().comparison_depth, 0);
             }
             v.cancel_cooperatively(task).unwrap();
             let mut work = 1;

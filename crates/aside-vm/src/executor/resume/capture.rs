@@ -162,7 +162,7 @@ impl ResumeCaptureCursor {
             || state.frames.data.len() != self.base + self.plan.frame_count() + 1
             || !matches!(state.frames.data.get(self.base - 1), Some(Frame::Native(native))
                 if native.id == self.boundary && native.continuation_active)
-            || !matches!(state.frames.data.last(), Some(Frame::Native(native)) if matches!(native.phase, NativePhase::Waiting(wait) if wait == self.wait))
+            || state.waiting_frame(self.wait).is_none()
         {
             return Err(ResumeError::new(
                 "capture cursor's original wait has advanced",

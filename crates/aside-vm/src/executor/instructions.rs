@@ -119,11 +119,11 @@ impl Vm {
                 {
                     return Err(FaultKind::Type);
                 }
-                s.phase = ScriptPhase::TextPush {
+                s.pending = Some(Pending::TextPush {
                     builder: r(a),
                     input: r(b),
                     offset: 0,
-                };
+                });
                 return Ok(false);
             }
             Opcode::TextFinish => {
@@ -132,13 +132,13 @@ impl Vm {
                 if info.kind != ObjectKind::ByteBuffer {
                     return Err(FaultKind::Type);
                 }
-                s.phase = ScriptPhase::TextFinish {
+                s.pending = Some(Pending::TextFinish {
                     dest: r(a),
                     input: r(b),
                     offset: 0,
                     version: info.content_version,
                     utf8: Default::default(),
-                };
+                });
                 return Ok(false);
             }
             Opcode::ChildrenPush => {
@@ -216,12 +216,12 @@ impl Vm {
                 }
                 .map_err(heap_fault)?;
                 self.put(s.env, 1, builder).map_err(vm_fault)?;
-                s.phase = ScriptPhase::Sequence {
+                s.pending = Some(Pending::Sequence {
                     dest: r(a),
                     window,
                     index: 0,
                     tuple: op == Opcode::MakeTuple,
-                };
+                });
                 return Ok(false);
             }
             Opcode::MakeDict => {
@@ -270,25 +270,6 @@ impl Vm {
                 self.start_dict(s, fields, key, action)?;
                 return Ok(false);
             }
-            Opcode::Move => {
-                let v = self.read(s.regs, r(b))?;
-                self.write(s.regs, r(a), v)?;
-            }
-            Opcode::Clear | Opcode::Clear2 | Opcode::Clear3 => {
-                match op {
-                    Opcode::Clear => s.regs.slot_clear(self, a),
-                    Opcode::Clear2 => s
-                        .regs
-                        .slot_clear(self, a)
-                        .and_then(|()| s.regs.slot_clear(self, b)),
-                    _ => s
-                        .regs
-                        .slot_clear(self, a)
-                        .and_then(|()| s.regs.slot_clear(self, b))
-                        .and_then(|()| s.regs.slot_clear(self, c)),
-                }
-                .map_err(heap_fault)?;
-            }
             Opcode::CellNew => {
                 let binding = &f.bindings[a as usize];
                 let reg = binding.storage.reg();
@@ -304,24 +285,11 @@ impl Vm {
                         .map_err(heap_fault)?;
                 }
             }
-            Opcode::CellRead => {
-                let cell = self.read(s.regs, r(b))?;
-                let v = self.read_upvalue(cell).map_err(heap_fault)?;
-                self.write(s.regs, r(a), v)?;
-            }
             Opcode::CellWrite => {
                 let (cell, v) = self.read_pair(s.regs, a, b)?;
                 let contract = self.heap.cell_info(cell).map_err(heap_fault)?.contract;
                 self.check_cell_type(contract, v)?;
                 self.store_upvalue(cell, v, false).map_err(heap_fault)?;
-            }
-            Opcode::BindRead => {
-                let binding = f.bindings[b as usize].clone();
-                let mut v = self.read(s.regs, binding.storage.reg())?;
-                if matches!(binding.storage, BindingStorage::Cell(_)) {
-                    v = self.read_upvalue(v).map_err(heap_fault)?;
-                }
-                self.write(s.regs, r(a), v)?;
             }
             Opcode::GlobalInit | Opcode::GlobalWrite => {
                 let Descriptor::Global { module, global } = f.descriptors[b as usize] else {
@@ -344,48 +312,15 @@ impl Vm {
                 }
                 .map_err(heap_fault)?;
             }
-            Opcode::Jump | Opcode::BranchBool | Opcode::BranchNull => {
-                s.pc = scalars::branch_target(op, [a, b, c], |register| {
-                    self.read(s.regs, r(register))
-                })?;
-                return Ok(false);
-            }
             Opcode::Is => {
                 let v = self.read(s.regs, r(b))?;
                 let result = self.check_type(TypeId(c), v).is_ok();
                 self.write(s.regs, r(a), Value::bool(result))?;
             }
-            Opcode::EqNumber => {
-                let subject = self.read(s.regs, r(b))?;
-                let result = number_matches(
-                    &self.heap,
-                    subject,
-                    &self.program.package().constants[c as usize],
-                );
-                self.write(s.regs, r(a), Value::bool(result))?;
-            }
             Opcode::CheckType => self.check_type(TypeId(b), self.read(s.regs, r(a))?)?,
-            Opcode::Add | Opcode::Eq | Opcode::Ne => {
+            Opcode::Add => {
                 let (left, right) = self.read_pair(s.regs, b, c)?;
-                if matches!(op, Opcode::Eq | Opcode::Ne)
-                    && left.tag() == ValueTag::Object
-                    && right.tag() == ValueTag::Object
-                    && matches!(
-                        self.heap.read_object(left).map_err(heap_fault)?.kind(),
-                        ObjectKind::Tuple | ObjectKind::String | ObjectKind::Bytes
-                    )
-                {
-                    debug_assert!(self.active.equality_roots.is_empty());
-                    self.active.push_comparison(left, right);
-                    s.phase = ScriptPhase::Equality {
-                        dest: r(a),
-                        negated: op == Opcode::Ne,
-                    };
-                    return Ok(false);
-                }
-                if op == Opcode::Add
-                    && self.is_text(left, ObjectKind::String)
-                    && self.is_text(right, ObjectKind::String)
+                if self.is_text(left, ObjectKind::String) && self.is_text(right, ObjectKind::String)
                 {
                     if s.effects.0 & Effects::ALLOCATE == 0 {
                         return Err(FaultKind::Effect);
@@ -398,19 +333,15 @@ impl Vm {
                         .ok_or(FaultKind::Resource)?;
                     let builder = self.heap.alloc_byte_buffer(&[]).map_err(heap_fault)?;
                     self.put(s.env, 1, builder).map_err(vm_fault)?;
-                    s.phase = ScriptPhase::Concat {
+                    s.pending = Some(Pending::Concat {
                         dest: r(a),
                         left: r(b),
                         right: r(c),
                         offset: 0,
-                    };
+                    });
                     return Ok(false);
                 }
-                if op == Opcode::Add {
-                    return Err(FaultKind::Type);
-                }
-                let equal = scalar_eq(&self.heap, left, right);
-                self.write(s.regs, r(a), Value::bool(equal == (op == Opcode::Eq)))?;
+                return Err(FaultKind::Type);
             }
             Opcode::MakeClosure => {
                 let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
@@ -487,7 +418,7 @@ impl Vm {
                 }
                 self.put(s.env, 1, packed).map_err(vm_fault)?;
                 self.put(s.env, 2, source).map_err(vm_fault)?;
-                s.phase = ScriptPhase::Spread(collections::SpreadCapture {
+                s.pending = Some(Pending::Spread(collections::SpreadCapture {
                     kind: if named {
                         collections::CaptureKind::NamedArguments
                     } else if arguments {
@@ -501,7 +432,7 @@ impl Vm {
                     len: info.len,
                     version: info.content_version,
                     destination_version,
-                });
+                }));
                 return Ok(false);
             }
             Opcode::Await => {
@@ -538,18 +469,18 @@ impl Vm {
                 let v = self.read(s.regs, r(a))?;
                 self.put(s.env, 1, v).map_err(vm_fault)?;
                 self.clear(s.env, 2).map_err(vm_fault)?;
-                s.phase = ScriptPhase::Exit {
-                    origin: s.pc,
+                s.pending = Some(Pending::Exit {
+                    origin: Some(s.pc),
                     reason: ExitReason::Throw(FaultSeed {
                         kind: FaultKind::Thrown,
                         location: self.loc(s.code, s.pc),
                         fault: None,
                         explicit: None,
-                        author_value: true,
+                        value_ready: true,
                         awaited: None,
                     }),
                     skip: None,
-                };
+                });
                 return Ok(false);
             }
             Opcode::Rethrow => {
@@ -578,20 +509,20 @@ impl Vm {
                 let value = self.heap.fault_value(id).map_err(heap_fault)?;
                 self.put(s.env, 1, value).map_err(vm_fault)?;
                 self.put(s.env, 2, id.as_value()).map_err(vm_fault)?;
-                s.phase = ScriptPhase::Exit {
-                    origin: s.pc,
+                s.pending = Some(Pending::Exit {
+                    origin: Some(s.pc),
                     reason: ExitReason::Throw(seed),
                     skip: None,
-                };
+                });
                 return Ok(false);
             }
             Opcode::Leave => {
                 self.put(s.env, 1, Value::NULL).map_err(vm_fault)?;
-                s.phase = ScriptPhase::Exit {
-                    origin: s.pc,
+                s.pending = Some(Pending::Exit {
+                    origin: Some(s.pc),
                     reason: ExitReason::Leave(Pc(a)),
                     skip: None,
-                };
+                });
                 return Ok(false);
             }
             Opcode::EndFinally => {
@@ -612,11 +543,11 @@ impl Vm {
                     self.clear(s.env, 2).map_err(vm_fault)?;
                 }
                 self.active.unwinds.data.pop();
-                s.phase = ScriptPhase::Exit {
-                    origin: u.origin,
+                s.pending = Some(Pending::Exit {
+                    origin: Some(u.origin),
                     reason: u.reason,
                     skip: Some(u.region),
-                };
+                });
                 return Ok(false);
             }
             _ => return Err(FaultKind::InvalidState),

@@ -236,7 +236,7 @@ fn nested_tuple_dag_resumes_after_snapshot_with_gc_and_releases_on_cancel() {
         .unwrap();
     for _ in 0..500 {
         if matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
-            if matches!(frame.phase, ScriptPhase::Constant(ConstantWork { id: ConstId(20), index: 1, .. })))
+            if matches!(frame.pending, Some(Pending::Constant(ConstantWork { id: ConstId(20), index: 1, .. }))))
         {
             break;
         }
@@ -244,7 +244,7 @@ fn nested_tuple_dag_resumes_after_snapshot_with_gc_and_releases_on_cancel() {
     }
     assert!(
         matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
-        if matches!(frame.phase, ScriptPhase::Constant(ConstantWork { id: ConstId(20), index: 1, .. })))
+        if matches!(frame.pending, Some(Pending::Constant(ConstantWork { id: ConstId(20), index: 1, .. }))))
     );
     let registry = SnapshotRegistry::default();
     let mut capture = vm.snapshot_begin(&registry).unwrap();
@@ -516,6 +516,25 @@ fn assert_default_tuple_dag(vm: &Vm, value: Value, shared: bool) {
     assert!(vm.heap.stats().live_objects < 128);
 }
 
+fn default_cursor(vm: &Vm) -> Option<(CallArguments, StackSlice, [u32; 2])> {
+    match vm.active.frames.data.last()? {
+        Frame::Script(s) => {
+            if let Some(Pending::Arguments(c)) = s.pending {
+                Some((c, s.env, [1, 2]))
+            } else {
+                None
+            }
+        }
+        Frame::Native(n) => {
+            if let NativeAction::Arguments(c) = n.action {
+                Some((c, n.roots, [0, 1]))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 #[test]
 fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc_and_cancel() {
     for native in [false, true] {
@@ -563,30 +582,22 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
             let task = vm
                 .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
                 .unwrap();
-            let paused = |vm: &Vm| match vm.active.frames.data.last() {
-                Some(Frame::Script(frame)) => matches!(
-                    frame.phase,
-                    ScriptPhase::DefaultConstant {
-                        work: ConstantWork {
-                            id: ConstId(20),
-                            index: 1,
+            let paused = |vm: &Vm| {
+                matches!(
+                    default_cursor(vm),
+                    Some((
+                        CallArguments {
+                            literal: Some(ConstantWork {
+                                id: ConstId(20),
+                                index: 1,
+                                ..
+                            }),
                             ..
                         },
-                        ..
-                    }
-                ),
-                Some(Frame::Native(frame)) => matches!(
-                    frame.phase,
-                    NativePhase::DefaultConstant {
-                        work: ConstantWork {
-                            id: ConstId(20),
-                            index: 1,
-                            ..
-                        },
-                        ..
-                    }
-                ),
-                _ => false,
+                        _,
+                        _
+                    ))
+                )
             };
             for _ in 0..2000 {
                 if paused(&vm) {
@@ -750,9 +761,15 @@ fn default_cold_string_prepays_object_storage_and_reuses_the_live_pool_value() {
 }
 
 #[test]
-fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
+fn restore_rejects_invalid_argument_cursors_and_constant_parents() {
     for native in [false, true] {
-        for forged in ["phase", "parent_id", "parent_index", "parent_builder"] {
+        for forged in [
+            "parameter",
+            "no_literal",
+            "parent_id",
+            "parent_index",
+            "parent_builder",
+        ] {
             let constants = vec![
                 Const::Int(7),
                 Const::Tuple(vec![ConstId(0); 2]),
@@ -773,39 +790,17 @@ fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
                 .unwrap();
             let mut roots = None;
             for _ in 0..200 {
-                roots = match vm.active.frames.data.last() {
-                    Some(Frame::Script(frame))
-                        if matches!(
-                            frame.phase,
-                            ScriptPhase::DefaultConstant {
-                                work: ConstantWork {
-                                    id: ConstId(1),
-                                    index: 0,
-                                    ..
-                                },
-                                ..
-                            }
-                        ) =>
-                    {
-                        Some((frame.env, [1, 2]))
-                    }
-                    Some(Frame::Native(frame))
-                        if matches!(
-                            frame.phase,
-                            NativePhase::DefaultConstant {
-                                work: ConstantWork {
-                                    id: ConstId(1),
-                                    index: 0,
-                                    ..
-                                },
-                                ..
-                            }
-                        ) =>
-                    {
-                        Some((frame.roots, [0, 1]))
-                    }
-                    _ => None,
-                };
+                roots = default_cursor(&vm).and_then(|(cursor, roots, slots)| {
+                    matches!(
+                        cursor.literal,
+                        Some(ConstantWork {
+                            id: ConstId(1),
+                            index: 0,
+                            ..
+                        })
+                    )
+                    .then_some((roots, slots))
+                });
                 if roots.is_some() {
                     break;
                 }
@@ -814,17 +809,21 @@ fn restore_rejects_forged_constant_default_phase_and_each_parent_triple() {
             let (roots, slots) = roots.expect("paused in nested default");
             let parents = vm.value(roots, slots[1]).unwrap();
             match forged {
-                "phase" => match vm.active.frames.data.last_mut().unwrap() {
-                    Frame::Script(frame) => {
-                        if let ScriptPhase::DefaultConstant { parameter, .. } = &mut frame.phase {
-                            *parameter = 100;
+                "parameter" | "no_literal" => match vm.active.frames.data.last_mut().unwrap() {
+                    Frame::Script(ScriptFrame {
+                        pending: Some(Pending::Arguments(c)),
+                        ..
+                    })
+                    | Frame::Native(NativeFrame {
+                        action: NativeAction::Arguments(c),
+                        ..
+                    }) => {
+                        c.parameter = 100;
+                        if forged == "no_literal" {
+                            c.literal = None;
                         }
                     }
-                    Frame::Native(frame) => {
-                        if let NativePhase::DefaultConstant { parameter, .. } = &mut frame.phase {
-                            *parameter = 100;
-                        }
-                    }
+                    _ => unreachable!(),
                 },
                 "parent_id" => vm.heap.set_field(parents, 1, Value::int(1)).unwrap(),
                 "parent_index" => vm.heap.set_field(parents, 2, Value::int(0)).unwrap(),

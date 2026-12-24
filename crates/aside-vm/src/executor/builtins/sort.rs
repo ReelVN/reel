@@ -76,7 +76,7 @@ impl Vm {
         info.len.checked_mul(2).ok_or(FaultKind::Resource)?;
         let buffer = self.heap.alloc_array_like(receiver).map_err(heap_fault)?;
         self.put(s.env, 2, buffer).map_err(vm_fault)?;
-        s.phase = ScriptPhase::Sort(SortWork {
+        s.pending = Some(Pending::Sort(SortWork {
             call,
             comparator,
             version: info.content_version,
@@ -91,7 +91,7 @@ impl Vm {
             output: 0,
             text_offset: 0,
             phase: SortPhase::Copy,
-        });
+        }));
         Ok(())
     }
 
@@ -232,7 +232,7 @@ impl Vm {
             SortPhase::Compare => unreachable!(),
         };
         match result {
-            Ok(()) => s.phase = ScriptPhase::Sort(work),
+            Ok(()) => s.pending = Some(Pending::Sort(work)),
             Err(kind) => self.collection_fault(s, kind)?,
         }
         Ok(true)
@@ -252,7 +252,7 @@ impl Vm {
                 function,
                 callback,
                 2,
-                ScriptPhase::Sort(work),
+                Some(Pending::Sort(work)),
                 meter,
             );
         }
@@ -284,7 +284,7 @@ impl Vm {
             {
                 Some(self.heap.info(left)?.len.cmp(&self.heap.info(right)?.len))
             } else {
-                s.phase = ScriptPhase::Sort(work);
+                s.pending = Some(Pending::Sort(work));
                 return Ok(true);
             }
         } else {
@@ -292,7 +292,7 @@ impl Vm {
         };
         if let Some(order) = order {
             work.ordered(order);
-            s.phase = ScriptPhase::Sort(work);
+            s.pending = Some(Pending::Sort(work));
         } else {
             self.collection_fault(s, FaultKind::Type)?;
         }

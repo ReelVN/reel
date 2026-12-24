@@ -17,11 +17,10 @@ impl TaskState {
             equality_roots: Vec::new(),
             delivery: [Value::UNINIT; 2],
             identity: None,
-            terminal: None,
+            execution: Execution::Running,
             cancellation: Cancellation::None,
             fault_build: None,
             blocked: None,
-            abort_equality: false,
             model_copy: None,
         })
     }
@@ -201,7 +200,7 @@ impl Vm {
             .expect("live task identity is indexed");
         self.task_index.data.remove(index);
         self.active.cancellation = Cancellation::None;
-        self.active.terminal = None;
+        self.active.execution = Execution::Running;
         debug_assert!(self.active.open.is_empty());
         self.active.stack.clear();
     }
@@ -262,7 +261,8 @@ impl Vm {
     pub(super) fn delivery_check(&self, id: DeliveryId) -> Result<Terminal, VmError> {
         self.task(id.task)
             .map_err(|_| VmError::InvalidDelivery)?
-            .terminal
+            .execution
+            .terminal()
             .filter(|t| t.id == id)
             .ok_or(VmError::InvalidDelivery)
     }
@@ -356,8 +356,8 @@ impl Vm {
         self.wait_revision = self.wait_revision.wrapping_add(1);
         self.active.fault_build = None;
         self.active.blocked = None;
-        self.active.abort_equality = false;
-        self.active.terminal = None;
+        self.active.clear_comparison();
+        self.active.execution = Execution::Running;
         self.active.delivery = [Value::UNINIT; 2];
         Ok(())
     }
@@ -380,13 +380,6 @@ impl Vm {
                 return Ok(false);
             }
             self.active.caught.data.pop();
-            return Ok(true);
-        }
-        if !self.active.equality_cursors.data.is_empty() {
-            if !meter.take(0, 1, 0) {
-                return Ok(false);
-            }
-            self.active.pop_comparison();
             return Ok(true);
         }
         if let Some(unwind) = self.active.unwinds.data.last().copied()
@@ -421,7 +414,7 @@ impl Vm {
             self.clear_native_pending(native.roots)?;
             native.callback_fault = None;
             native.pending_fault = None;
-            native.phase = NativePhase::Resume(input);
+            native.action = NativeAction::Invoke(input);
             *self.active.frames.data.last_mut().unwrap() = Frame::Native(native);
             self.active.cancellation = Cancellation::None;
             return Ok(true);

@@ -236,13 +236,13 @@ impl Vm {
             effects,
             context,
             ret,
-            phase: ScriptPhase::Copy { source, index: 0 },
+            pending: Some(Pending::Arguments(CallArguments::new(source, prefix))),
             dict_work: None,
             generator: false,
         };
         self.put(env, 0, closure.unwrap_or(Value::NULL))?;
         if let Some((start, _)) = window {
-            frame.phase = ScriptPhase::Body;
+            frame.pending = None;
             let params = &self.program.package().signatures[signature.index()].parameters;
             for (index, param) in params.iter().enumerate() {
                 let value = if index < prefix as usize {
@@ -307,53 +307,19 @@ impl Vm {
             ReturnTo::Delivery,
         )?;
         self.initialize_frame(|vm| {
-            vm.bind_entry(function, args)?;
+            vm.bind_entry(args)?;
             prepare(vm)
         })
     }
-
-    fn bind_entry(&mut self, function: FunctionId, args: &[Value]) -> Result<(), VmError> {
-        let mut frame = *self.active.frames.data.last().unwrap();
-        match &mut frame {
-            Frame::Script(s) => {
-                for (i, &v) in args.iter().enumerate() {
-                    self.put(s.args, i as u32 * 2, Value::int(-1))?;
-                    self.put(s.args, i as u32 * 2 + 1, v)?;
-                }
-                let signature = self.program.package().functions[function.index()].signature;
-                let rest = self.program.package().signatures[signature.index()]
-                    .rest
-                    .is_some();
-                s.phase = if rest {
-                    ScriptPhase::Rest
-                } else {
-                    ScriptPhase::Bind(ArgumentBinding::new(self.receiver_prefix(
-                        s.env,
-                        s.closure,
-                        s.shared_parameters,
-                    )?))
-                };
-            }
-            Frame::Native(n) => {
-                for (i, &v) in args.iter().enumerate() {
-                    self.put(n.args, i as u32 * 2, Value::int(-1))?;
-                    self.put(n.args, i as u32 * 2 + 1, v)?;
-                }
-                let signature = self.program.package().functions[function.index()].signature;
-                let rest = self.program.package().signatures[signature.index()]
-                    .rest
-                    .is_some();
-                n.phase = if rest {
-                    NativePhase::Rest
-                } else {
-                    NativePhase::Bind(ArgumentBinding::new(u32::from(n.receiver)))
-                };
-            }
+    fn bind_entry(&mut self, args: &[Value]) -> Result<(), VmError> {
+        let target = match self.active.frames.data.last().unwrap() {
+            Frame::Script(s) => s.args,
+            Frame::Native(n) => n.args,
+        };
+        for (i, &v) in args.iter().enumerate() {
+            self.put(target, i as u32 * 2, Value::int(-1))?;
+            self.put(target, i as u32 * 2 + 1, v)?;
         }
-        *self.active.frames.data.last_mut().unwrap() = frame;
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

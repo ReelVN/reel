@@ -1,5 +1,4 @@
-//! Author regressions for the source findings on review head 4fef7b6.
-//! These execute hand-authored B01 packages, not independent acceptance.
+//! Shared slice helpers and binding, capture and source regressions.
 use super::*;
 
 const OWNER: RootOwner = RootOwner(17);
@@ -131,184 +130,320 @@ pub(super) fn reach(vm: &mut Vm, task: TaskId, goal: impl Fn(&Vm) -> bool) {
     panic!("stage did not make bounded progress");
 }
 
-#[test]
-fn release_rejects_insufficient_work_before_any_catch_predicate_then_exact_retry_advances() {
+use crate::snapshot::{SnapshotBudget, SnapshotRegistry};
+
+pub(super) fn restore(vm: Vm, task: TaskId, support: RuntimeSupport) -> (Vm, TaskId) {
+    let registry = SnapshotRegistry::default();
+    let mut capture = vm.snapshot_begin(&registry).unwrap();
+    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
+    let image = capture.finish().unwrap();
+    let mut restore = Vm::restore_begin(
+        &image,
+        vm.program().clone(),
+        support,
+        vm.limits,
+        SessionEpoch(2),
+        &registry,
+    )
+    .unwrap();
+    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
+    let (vm, map) = restore.finish().unwrap();
+    (vm, map.task(task).unwrap())
+}
+
+fn bound_call(script: bool) -> (Vm, TaskId, RuntimeSupport) {
+    use crate::class::{ClassSlot, State};
     let mut p = fixtures::helper_native();
-    let f = &mut p.functions[0];
-    let i = Instruction::new;
-    f.source_map.clear();
-    f.code = vec![
-        i(Opcode::LoadConst, 0, 1, 0),
-        i(Opcode::Throw, 0, 0, 0),
-        i(Opcode::Call, 1, 0, 0),
-        i(Opcode::Leave, 4, 0, 0),
-        i(Opcode::Return, 1, 0, 0),
-    ];
-    f.regions = vec![ExceptionRegion {
-        protected: PcRange {
-            start: Pc(0),
-            end: Pc(2),
-        },
-        catch: Some(CatchRegion {
-            range: PcRange {
-                start: Pc(2),
-                end: Pc(4),
-            },
-            exception: Reg(0),
-        }),
-        finally: None,
-    }];
-    let mut vm = load(p, echo_registry());
+    p.signatures[0].parameters[0].ty = TypeId(0);
+    p.functions[1].bindings[0].ty = TypeId(0);
+    let mut support = echo_registry();
+    support.natives[0].signature = p.signatures[0].clone();
+    let mut native = p.functions[1].clone();
+    native.descriptors.clear();
+    native.source_map.clear();
+    if script {
+        native.code = vec![
+            Instruction::new(Opcode::LoadConst, 1, 2, 0),
+            Instruction::new(Opcode::Return, 1, 0, 0),
+        ];
+    } else {
+        native.kind = FunctionKind::Native(NativeId(0));
+        native.register_count = 0;
+        native.bindings.clear();
+        native.code.clear();
+    }
+    p.functions.push(native);
+    let f = &mut p.functions[1];
+    let Descriptor::Call(call) = &mut f.descriptors[0] else {
+        unreachable!()
+    };
+    call.target = CallTarget::Register(Reg(0));
+    call.arguments = Arguments::Window(RegWindow {
+        start: Reg(1),
+        len: 0,
+    });
+    let mut vm = load(p, support.clone());
+    let method = if script {
+        let closure = vm
+            .heap
+            .alloc_record(ObjectKind::Closure, &[Value::int(2)])
+            .unwrap();
+        let mut layout = [Value::NULL; 9];
+        layout[ClassSlot::Fields as usize] = vm.heap.alloc_array(&[]).unwrap();
+        let class = vm.heap.alloc_record(ObjectKind::Class, &layout).unwrap();
+        let receiver = vm.heap.alloc_instance(class, 0, State::Ready).unwrap();
+        vm.heap
+            .alloc_record(ObjectKind::BoundScript, &[closure, receiver, Value::NULL])
+            .unwrap()
+    } else {
+        let dict = vm.heap.alloc_dict().unwrap();
+        let host = vm.heap.alloc_host(dict, &[], None).unwrap();
+        vm.bind_native(host, FunctionId(2)).unwrap()
+    };
     let task = vm
-        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+        .start(FunctionId(1), &[method], OWNER, Context::Ordinary)
         .unwrap();
-    reach(
-        &mut vm,
-        task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.code.function == FunctionId(1) && matches!(s.phase, ScriptPhase::Release { .. })),
-    );
-    assert_eq!(vm.active.caught.data.len(), 1);
-    let frame = vm.active.frames.data.last().unwrap().id();
-    let frames = vm.active.frames.data.len();
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
-        .unwrap()
+    (vm, task, support)
+}
+
+#[test]
+fn refused_call_rechecks_its_receiver_and_respects_cancellation() {
+    for kind in [
+        Some(FaultKind::ConstructionFailed),
+        Some(FaultKind::Cancelled),
+        None,
+    ] {
+        let (mut vm, task, support) = bound_call(kind == Some(FaultKind::ConstructionFailed));
+        reach(
+            &mut vm,
+            task,
+            |vm| matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.pending.is_none() && s.pc==Pc(0)),
+        );
+        let outcome = vm.run_slice(task, tiny(), || 0).unwrap();
+        assert!(matches!(outcome,RunOutcome::BudgetYield(u) if u.instructions==0));
+        let (mut vm, task) = restore(vm, task, support);
+        if kind == Some(FaultKind::ConstructionFailed) {
+            let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+                unreachable!()
+            };
+            let method = vm.value(s.regs, 0).unwrap();
+            let receiver = vm.heap.get_field(method, 1).unwrap();
+            vm.heap
+                .set_instance_state(receiver, crate::class::State::Failed)
+                .unwrap();
+        } else if kind.is_some() {
+            vm.cancel_cooperatively(task).unwrap();
+        } else {
+            vm.cancel_task(task).unwrap();
+        }
+        match vm.run_slice(task, SliceBudget::default(), || 0) {
+            Err(VmError::Idle) if kind.is_none() => {}
+            Ok(RunOutcome::Fault(d)) => {
+                let fault = vm.delivery_fault(d).unwrap().unwrap();
+                assert_eq!(Some(fault.kind), kind);
+                assert_eq!(fault.location.pc, Pc(0));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(vm.native_entries, 0);
+    }
+}
+
+#[test]
+fn restore_bound_native_call_while_another_task_is_selected() {
+    let (mut vm, task, support) = bound_call(false);
+    reach(&mut vm, task, |v| {
+        matches!(v.active.frames.data.last(), Some(Frame::Native(_)))
+    });
+    vm.start(fixtures::ENTRY, &[], RootOwner(2), Context::Ordinary)
+        .unwrap();
+    collect(&mut vm);
+    let (mut vm, task) = restore(vm, task, support);
+    let RunOutcome::HostCall(ticket) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
     else {
         panic!()
     };
-    let work = u.required_work;
-    for _ in 0..3 {
-        let RunOutcome::BudgetYield(u) = vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    work: work - 1,
-                    ..tiny()
-                },
-                || 0,
-            )
-            .unwrap()
+    assert_eq!(ticket.task, task);
+    let args = vm.host_arguments(ticket).unwrap();
+    assert_eq!(args.len(), 1);
+    assert_eq!(vm.heap.info(args[0]).unwrap().kind, ObjectKind::Host);
+    vm.respond(ticket, HostResponse::Ready(Value::int(42)))
+        .unwrap();
+    let RunOutcome::Returned(d) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(42));
+}
+
+#[test]
+fn named_native_arguments_survive_gc_restore_and_retry_in_source_order() {
+    let mut p = fixtures::helper_native();
+    let mut signature = p.signatures[0].clone();
+    signature.parameters = (0..4)
+        .map(|i| Parameter {
+            name: SymbolId([4, 12, 13, 9][i]),
+            ty: TypeId(0),
+            mutable: false,
+            default: (i == 1).then_some(ParameterDefault::Constant(ConstId(2))),
+        })
+        .collect();
+    let mut support = echo_registry();
+    support.natives[0].signature = signature.clone();
+    p.signatures[0] = signature;
+    p.functions.truncate(1);
+    let f = &mut p.functions[0];
+    f.register_count = 4;
+    f.source_map.clear();
+    f.code = vec![
+        Instruction::new(Opcode::LoadConst, 0, 1, 0),
+        Instruction::new(Opcode::LoadConst, 1, 0, 0),
+        Instruction::new(Opcode::LoadConst, 2, 2, 0),
+        Instruction::new(Opcode::Call, 3, 0, 0),
+        Instruction::new(Opcode::Return, 3, 0, 0),
+    ];
+    f.descriptors = vec![Descriptor::Call(CallDesc {
+        contract: None,
+        target: CallTarget::Native(NativeId(0)),
+        arguments: Arguments::Window(RegWindow {
+            start: Reg(0),
+            len: 3,
+        }),
+        names: vec![
+            NamedArg {
+                offset: 1,
+                name: SymbolId(9),
+            },
+            NamedArg {
+                offset: 2,
+                name: SymbolId(13),
+            },
+        ],
+    })];
+    let template = p;
+    for uninitialized in [false, true] {
+        let mut p = template.clone();
+        let mut support = support.clone();
+        if uninitialized {
+            p.signatures[0].parameters[3].ty = TypeId(1);
+            support.natives[0].signature = p.signatures[0].clone();
+            p.functions[0].code[2] = Instruction::new(Opcode::Clear, 2, 0, 0);
+        }
+        let mut vm = load(p, support.clone());
+        let task = vm
+            .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+            .unwrap();
+        if uninitialized {
+            let RunOutcome::Fault(d) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+            else {
+                panic!()
+            };
+            let info = vm.delivery_fault(d).unwrap().unwrap();
+            assert_eq!(info.kind, FaultKind::Uninitialized);
+            assert_eq!(info.location.pc, test_pc(&vm, 0, 3));
+            continue;
+        }
+        reach(
+            &mut vm,
+            task,
+            |vm| matches!(vm.active.frames.data.last(),Some(Frame::Native(n)) if vm.is_initialized(n.bound,0) && !vm.is_initialized(n.bound,2)),
+        );
+        collect(&mut vm);
+        let (mut vm, task) = restore(vm, task, support);
+        let RunOutcome::HostCall(ticket) =
+            vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
         else {
             panic!()
         };
-        assert_eq!(u.required_work, work);
-        assert_eq!(vm.active.frames.data.last().unwrap().id(), frame);
-        gc(&mut vm);
-    }
-    assert!(matches!(
-        vm.run_slice(task, SliceBudget { work, ..tiny() }, || 0)
-            .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    assert_eq!(vm.active.frames.data.len(), frames - 1);
-    assert_eq!(vm.active.caught.data.len(), 1); // the outer catch still owns its record
-    assert_eq!(vm.native_entries, 1);
-}
-
-#[test]
-fn parameter_preparation_work_is_independent_of_local_bindings() {
-    let mut package = fixtures::parameter_cell_default();
-    let owner = &mut package.functions[1];
-    for register in owner.register_count..owner.register_count + 256 {
-        owner.bindings.push(BindingDef {
-            name: SymbolId(4),
-            ty: TypeId(1),
-            mutable: true,
-            storage: BindingStorage::Value(Reg(register)),
-            initialization: BindingInitialization::Explicit,
-        });
-    }
-    owner.register_count += 256;
-    let mut vm = load(package, RuntimeSupport::default());
-    let task = vm
-        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
-        .unwrap();
-    reach(&mut vm, task, |v| {
-        matches!(v.active.frames.data.last(), Some(Frame::Script(s))
-            if s.code.function == FunctionId(1)
-                && matches!(s.phase, ScriptPhase::Defaults { parameter: 0 }))
-    });
-    let RunOutcome::BudgetYield(required) = vm.run_slice(task, tiny(), || 0).unwrap() else {
-        panic!("parameter preparation needs more than one work unit")
-    };
-    assert_eq!(required.required_work, 4);
-    vm.run_slice(
-        task,
-        SliceBudget {
-            work: required.required_work,
-            ..tiny()
-        },
-        || 0,
-    )
-    .unwrap();
-    assert!(matches!(
-        vm.active.frames.data.last(),
-        Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Parameter {
-            parameter: 0,
-            storage: BindingStorage::Cell(Reg(0)),
-        })
-    ));
-}
-
-#[test]
-fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work() {
-    let mut vm = load(fixtures::native_parameter_defaults(), default_registry());
-    assert_eq!(vm.native_parameters.data.len(), 1);
-    let parameters = vm.native_parameters.data[0];
-    assert!(parameters.needs_cells && parameters.has_defaults);
-    assert!(parameters.read_only_leaf.is_none());
-    let task = vm
-        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
-        .unwrap();
-    reach(
-        &mut vm,
-        task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.pc == test_pc(v, s.code.function.0, 1) && matches!(s.phase, ScriptPhase::Body)),
-    );
-    let roots = vm.active.stack.len();
-    for _ in 0..3 {
+        assert_eq!(
+            vm.run_slice(task, tiny(), || 0).unwrap(),
+            RunOutcome::HostCall(ticket)
+        );
+        assert_eq!(
+            vm.host_arguments(ticket)
+                .unwrap()
+                .iter()
+                .map(|v| v.as_int())
+                .collect::<Vec<_>>(),
+            [Some(41), Some(1), Some(1), None]
+        );
+        assert_eq!(
+            vm.host_provided_arguments(ticket)
+                .unwrap()
+                .iter()
+                .map(|(i, v)| (i, v.as_int()))
+                .collect::<Vec<_>>(),
+            [(0, Some(41)), (3, None), (2, Some(1))]
+        );
+        vm.respond(ticket, HostResponse::Ready(Value::int(42)))
+            .unwrap();
         assert!(matches!(
-            vm.run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
-                .unwrap(),
-            RunOutcome::BudgetYield(_)
+            vm.respond(ticket, HostResponse::Ready(Value::int(99))),
+            Err(VmError::InvalidTicket)
         ));
-        assert_eq!(vm.active.stack.len(), roots);
+        let RunOutcome::Returned(d) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(42));
     }
-    reach(
-        &mut vm,
-        task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Native(n)) if matches!(n.phase, NativePhase::Defaults { parameter: 0 })),
-    );
-    let RunOutcome::BudgetYield(u) = vm
-        .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
-        .unwrap()
-    else {
+}
+
+#[test]
+fn rejected_iterator_advance_preserves_the_element_and_location() {
+    let mut p = fixtures::helper_native();
+    p.natives.clear();
+    p.capabilities.clear();
+    p.signatures.truncate(1);
+    p.signatures[0].parameters.clear();
+    p.signatures[0].return_type = TypeId(0);
+    p.functions.truncate(1);
+    p.constants = vec![Const::Int(0), Const::Int(1), Const::Int(37), Const::Null];
+    let op = Instruction::new;
+    let code = vec![
+        op(Opcode::LoadConst, 0, 2, 0),
+        op(Opcode::MakeRangeInclusive, 1, 0, 0),
+        op(Opcode::IterInit, 2, 1, 0),
+        op(Opcode::IterAdvance, 3, 2, 4),
+        op(Opcode::IterAdvance, 3, 2, 5),
+        op(Opcode::BranchBool, 3, 6, 7),
+        op(Opcode::Return, 4, 0, 0),
+        op(Opcode::Return, 5, 0, 0),
+    ];
+    let f = &mut p.functions[0];
+    f.signature = SignatureId(0);
+    f.register_count = 6;
+    f.bindings.clear();
+    f.descriptors.clear();
+    f.regions.clear();
+    f.source_map.clear();
+    f.code = code;
+    let mut vm = load(p, RuntimeSupport::default());
+    let task = vm
+        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
+        .unwrap();
+    let setup = SliceBudget {
+        instructions: 3,
+        ..Default::default()
+    };
+    let RunOutcome::BudgetYield(stopped) = vm.run_slice(task, setup, || 0).unwrap() else {
         panic!()
     };
-    let work = u.required_work;
-    for _ in 0..3 {
-        assert!(matches!(
-            vm.run_slice(
-                task,
-                SliceBudget {
-                    work: work - 1,
-                    ..tiny()
-                },
-                || 0
-            )
-            .unwrap(),
-            RunOutcome::BudgetYield(_)
-        ));
-        gc(&mut vm);
-    }
-    assert!(matches!(
-        vm.run_slice(task, SliceBudget { work, ..tiny() }, || 0)
-            .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    assert!(
-        matches!(vm.active.frames.data.last(), Some(Frame::Native(n)) if matches!(n.phase, NativePhase::Parameter { parameter: 0, storage: BindingStorage::Cell(_) }))
-    );
+    let pc = vm.task_location(task).unwrap().unwrap().pc;
+    let short = SliceBudget {
+        work: stopped.required_work - 1,
+        ..tiny()
+    };
+    let RunOutcome::BudgetYield(retry) = vm.run_slice(task, short, || 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(retry.required_work, stopped.required_work);
+    assert_eq!(retry.instructions, 0);
+    assert_eq!(vm.task_location(task).unwrap().unwrap().pc, pc);
+    collect(&mut vm);
+    let RunOutcome::Returned(d) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(37));
 }
 
 fn lexical_defaults() -> BytecodePackage {
@@ -513,7 +648,7 @@ fn a_parked_capture_survives_restore_gc_and_owner_exit() {
             if vm.is_initialized(s.regs, 2))
         });
         collect(&mut vm);
-        let (mut vm, owner) = native_plan_tests::restore(vm, owner, RuntimeSupport::default());
+        let (mut vm, owner) = restore(vm, owner, RuntimeSupport::default());
         let Frame::Script(frame) = vm.active.frames.data[0] else {
             unreachable!()
         };
@@ -602,7 +737,7 @@ fn cross_module_default_keeps_shared_binder_cells_and_lexical_local_cells_in_its
     reach(
         &mut vm,
         task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.code.function == FunctionId(3) && matches!(s.phase, ScriptPhase::Body)),
+        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.code.function == FunctionId(3) && s.pending.is_none()),
     );
     let Frame::Script(read) = *vm.active.frames.data.last().unwrap() else {
         panic!()

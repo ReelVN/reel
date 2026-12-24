@@ -38,10 +38,10 @@ impl Vm {
             function,
             callback,
             0,
-            ScriptPhase::EntryFactory {
+            Some(Pending::EntryFactory {
                 call,
                 waiting: true,
-            },
+            }),
             meter,
         )
     }

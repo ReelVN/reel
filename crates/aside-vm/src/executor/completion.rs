@@ -66,197 +66,73 @@ impl Vm {
         Ok(())
     }
 
-    #[inline(always)]
-    pub(super) fn equality_phase_step(
+    // Callers admit one comparison. A pair is rooted only across a real
+    // suspension, or when descending into the next tuple element.
+    pub(super) fn compare_pair(
         &mut self,
-        s: &mut ScriptFrame,
-        meter: &mut Meter,
-    ) -> Result<bool, VmError> {
-        let result = self.equality_phase_inner(s, meter);
-        result
-    }
-    fn equality_phase_inner(
-        &mut self,
-        s: &mut ScriptFrame,
-        meter: &mut Meter,
-    ) -> Result<bool, VmError> {
-        if !meter.take(0, 1, 0) {
-            return Ok(false);
-        }
-        match s.phase {
-            ScriptPhase::Equality { dest, negated } => {
-                self.equality_step(s, dest, negated, meter)?
-            }
-            ScriptPhase::EqualityCleanup {
-                dest,
-                negated,
-                result,
-            } => {
-                if !self.active.equality_cursors.data.is_empty() {
-                    self.active.pop_comparison();
-                } else {
-                    if s.dict_work.is_some() {
-                        self.dict_comparison_done(s, result)?;
-                    } else {
-                        match result {
-                            Ok(equal) => {
-                                self.put(s.regs, dest.0, Value::bool(equal != negated))?;
-                                s.pc = s.instruction_end;
-                                s.phase = ScriptPhase::Body;
-                            }
-                            Err(kind) => {
-                                self.put(s.env, 1, Value::NULL)?;
-                                self.clear(s.env, 2)?;
-                                s.phase = ScriptPhase::Exit {
-                                    origin: s.pc,
-                                    reason: ExitReason::Throw(FaultSeed {
-                                        fault: None,
-                                        explicit: None,
-                                        author_value: false,
-                                        awaited: None,
-
-                                        kind,
-                                        location: self.loc(s.code, s.pc),
-                                    }),
-                                    skip: None,
-                                };
-                            }
-                        }
-                    }
-                }
-            }
-            _ => unreachable!("equality phase dispatch"),
-        }
-        Ok(true)
-    }
-
-    pub(super) fn equality_step(
-        &mut self,
-        s: &mut ScriptFrame,
-        dest: Reg,
-        negated: bool,
-        meter: &mut Meter,
-    ) -> Result<(), VmError> {
-        if self.dict_changed(s)? {
-            s.phase = ScriptPhase::EqualityCleanup {
-                dest,
-                negated,
-                result: Err(FaultKind::ConcurrentModification),
-            };
-            return Ok(());
-        }
-        if let Some(result) = self.equality_compare(Some(meter))? {
-            s.phase = ScriptPhase::EqualityCleanup {
-                dest,
-                negated,
-                result,
-            };
-        }
-        Ok(())
-    }
-
-    pub(super) fn equality_compare_step(
-        &mut self,
-    ) -> Result<Option<Result<bool, FaultKind>>, VmError> {
-        self.equality_compare(None)
-    }
-
-    fn equality_compare(
-        &mut self,
-        meter: Option<&mut Meter>,
-    ) -> Result<Option<Result<bool, FaultKind>>, VmError> {
-        let depth = self.active.equality_cursors.data.len() as u32 - 1;
-        let offset = self.active.equality_cursors.data[depth as usize];
-        let [left, right] = self.active.equality_roots[depth as usize];
-        let result = if left.tag() == ValueTag::Object && right.tag() == ValueTag::Object {
-            let l = self.heap.info(left)?;
-            let r = self.heap.info(right)?;
-            if l.kind != r.kind {
-                Some(false)
-            } else {
-                match l.kind {
-                    ObjectKind::String | ObjectKind::Bytes => {
-                        if l.len != r.len {
-                            Some(false)
-                        } else if offset == l.len {
-                            Some(true)
-                        } else if let Some(meter) = meter {
-                            self.equality_byte_batch(depth, left, right, offset, meter)?
-                        } else {
-                            let mut a = [0];
-                            let mut b = [0];
-                            self.heap.read_bytes(left, offset, &mut a)?;
-                            self.heap.read_bytes(right, offset, &mut b)?;
-                            self.active.equality_cursors.data[depth as usize] += 1;
-                            if a != b { Some(false) } else { None }
-                        }
-                    }
-                    ObjectKind::Tuple => {
-                        if l.len != r.len {
-                            Some(false)
-                        } else if offset == l.len {
-                            Some(true)
-                        } else {
-                            if self.active.equality_cursors.data.len()
-                                == self.limits.max_unwinds as usize
-                            {
-                                return Ok(Some(Err(FaultKind::Resource)));
-                            }
-                            let a = self.heap.get_field(left, offset)?;
-                            let b = self.heap.get_field(right, offset)?;
-                            self.active.equality_cursors.data[depth as usize] += 1;
-                            self.active.push_comparison(a, b);
-                            None
-                        }
-                    }
-                    _ => Some(left.same_bits(right)),
-                }
-            }
-        } else {
-            Some(scalar_eq(&self.heap, left, right))
-        };
-        if let Some(equal) = result {
-            if !equal {
-                return Ok(Some(Ok(false)));
-            } else {
-                self.active.pop_comparison();
-                if self.active.equality_cursors.data.is_empty() {
-                    return Ok(Some(Ok(true)));
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    fn equality_byte_batch(
-        &mut self,
-        depth: u32,
         left: Value,
         right: Value,
         offset: u32,
         meter: &mut Meter,
-    ) -> Result<Option<bool>, VmError> {
-        // The caller admitted the first logical byte. Fuse only the following
-        // short steps that fit both work and the existing clock batch. Borrowed
-        // immutable segments stay within this allocation/callback-free step.
-        let mut extra = 31.min(meter.budget.work - meter.usage.work);
-        if meter.budget.deadline_ns.is_some() {
-            extra = extra.min(u64::from(meter.clock_steps));
+    ) -> Result<Option<Result<bool, FaultKind>>, VmError> {
+        if left.tag() != ValueTag::Object || right.tag() != ValueTag::Object {
+            return Ok(Some(Ok(scalar_eq(&self.heap, left, right))));
         }
-        let a = self.heap.byte_segment(left, offset)?;
-        let b = self.heap.byte_segment(right, offset)?;
-        let count = (extra as usize + 1).min(a.len()).min(b.len());
-        let different = a[..count].iter().zip(&b[..count]).position(|(a, b)| a != b);
-        let compared = different.map_or(count, |index| index + 1);
-        for _ in 1..compared {
-            assert!(meter.next_short_step());
-            assert!(meter.take(0, 1, 0));
+        let a = self.heap.read_object(left)?;
+        let b = self.heap.read_object(right)?;
+        if a.kind() != b.kind() {
+            return Ok(Some(Ok(false)));
         }
-        self.active.equality_cursors.data[depth as usize] += compared as u32;
-        // Even a complete equal chunk retains the original separate end step,
-        // preserving its work charge, cursor and root-release boundaries.
-        Ok(different.map(|_| false))
+        let total = a.len();
+        match a.kind() {
+            ObjectKind::String | ObjectKind::Bytes | ObjectKind::Tuple if total != b.len() => {
+                return Ok(Some(Ok(false)));
+            }
+            ObjectKind::String | ObjectKind::Bytes => {
+                let first = self.heap.byte_segment(left, offset)?;
+                let second = self.heap.byte_segment(right, offset)?;
+                let n = meter.comparison_bytes(first.len().min(second.len()));
+                if first[..n] != second[..n] {
+                    return Ok(Some(Ok(false)));
+                }
+                let next = offset + n as u32;
+                if next == total {
+                    return Ok(Some(Ok(true)));
+                }
+                self.active.push_comparison(left, right, next);
+            }
+            ObjectKind::Tuple => {
+                if offset == total {
+                    return Ok(Some(Ok(true)));
+                }
+                if self.active.equality_roots.len() + 2 > self.limits.max_unwinds as usize {
+                    return Ok(Some(Err(FaultKind::Resource)));
+                }
+                let child = (a.field(offset)?, b.field(offset)?);
+                self.active.push_comparison(left, right, offset + 1);
+                self.active.push_comparison(child.0, child.1, 0);
+            }
+            _ => return Ok(Some(Ok(left.same_bits(right)))),
+        }
+        Ok(None)
     }
+
+    pub(super) fn compare_next(
+        &mut self,
+        meter: &mut Meter,
+    ) -> Result<Option<Result<bool, FaultKind>>, VmError> {
+        let [left, right] = self.active.equality_roots.pop().unwrap();
+        let offset = self.active.equality_cursors.data.pop().unwrap();
+        match self.compare_pair(left, right, offset, meter)? {
+            Some(Ok(true)) if !self.active.equality_roots.is_empty() => Ok(None),
+            Some(result) => {
+                self.active.clear_comparison();
+                Ok(Some(result))
+            }
+            None => Ok(None),
+        }
+    }
+
     pub(super) fn select_exit_handler(
         &self,
         s: &ScriptFrame,
@@ -434,7 +310,7 @@ impl Vm {
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = handler.pc;
-                    s.phase = ScriptPhase::Body;
+                    s.pending = None;
                 }
                 HandlerKind::Finally => {
                     if self.active.unwinds.data.len() == self.limits.max_unwinds as usize {
@@ -462,16 +338,16 @@ impl Vm {
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = handler.pc;
-                    s.phase = ScriptPhase::Body;
+                    s.pending = None;
                 }
             }
         } else {
             match reason {
                 ExitReason::Leave(target) => {
                     s.pc = target;
-                    s.phase = ScriptPhase::Body;
+                    s.pending = None;
                 }
-                _ => s.phase = ScriptPhase::Release { reason },
+                _ => return self.finish_exit(s, reason),
             }
         }
         Ok(true)
@@ -534,15 +410,16 @@ impl Vm {
             ReturnTo::Delivery => {
                 self.active.delivery = [value, cause.unwrap_or(Value::UNINIT)];
                 let serial = self.serial()?;
-                self.active.terminal = Some(Terminal {
-                    id: DeliveryId {
-                        task: self.active.identity.unwrap().id,
-                        heap: self.heap.id(),
-                        epoch: self.heap.epoch(),
-                        serial,
-                    },
-                    fault: error,
-                });
+                let id = DeliveryId {
+                    task: self.active.identity.unwrap().id,
+                    heap: self.heap.id(),
+                    epoch: self.heap.epoch(),
+                    serial,
+                };
+                self.active.execution = match error {
+                    Some(seed) => Execution::Fault(id, seed),
+                    None => Execution::Done(id),
+                };
             }
             ReturnTo::Register { frame, call, .. }
             | ReturnTo::Default { frame, call, .. }
@@ -565,16 +442,11 @@ impl Vm {
                     } else {
                         self.clear(parent.env, 2)?;
                     }
-                    parent.phase = match ret {
-                        ReturnTo::Default { .. } => ScriptPhase::Release {
-                            reason: ExitReason::Throw(info),
-                        },
-                        _ => ScriptPhase::Exit {
-                            origin: call,
-                            reason: ExitReason::Throw(info),
-                            skip: None,
-                        },
-                    };
+                    parent.pending = Some(Pending::Exit {
+                        origin: (!matches!(ret, ReturnTo::Default { .. })).then_some(call),
+                        reason: ExitReason::Throw(info),
+                        skip: None,
+                    });
                     self.active.frames.data[i] = Frame::Script(parent);
                 } else {
                     match ret {
@@ -583,10 +455,6 @@ impl Vm {
                         ReturnTo::ReactiveRead { .. } => {}
                         ReturnTo::Default { parameter, .. } => {
                             self.put(parent.bound, parameter, value)?;
-                            let Frame::Script(parent) = &mut self.active.frames.data[i] else {
-                                unreachable!("writing a default preserves the return target")
-                            };
-                            parent.phase = ScriptPhase::Defaults { parameter };
                         }
                         _ => unreachable!(),
                     }
@@ -605,7 +473,7 @@ impl Vm {
                 }
                 self.put(n.roots, 0, value)?;
                 self.clear_native_pending(n.roots)?;
-                n.phase = NativePhase::Resume(if error.is_some() {
+                n.action = NativeAction::Invoke(if error.is_some() {
                     NativeInput::CallbackFault
                 } else {
                     NativeInput::CallbackReturned
@@ -625,288 +493,99 @@ impl Vm {
                         cause.unwrap_or(Value::NULL),
                     )?;
                     n.pending_fault = Some(seed);
-                    n.phase = NativePhase::Commit(true);
+                    n.action = NativeAction::Return;
                 } else {
                     self.put(n.bound, parameter, value)?;
-                    n.phase = NativePhase::Defaults { parameter };
                 }
                 self.active.frames.data[i] = Frame::Native(n);
             }
         }
         Ok(true)
     }
-    #[inline(always)]
-    pub(super) fn native_step(
-        &mut self,
-        n: NativeFrame,
-        m: &mut Meter,
-    ) -> Result<Option<RunOutcome>, VmError> {
-        let result = self.track_capacity_step(m, |vm, meter| vm.native_step_inner(n, meter));
-        result
-    }
-    fn native_step_inner(
+    pub(super) fn run_native(
         &mut self,
         mut n: NativeFrame,
         m: &mut Meter,
-    ) -> Result<Option<RunOutcome>, VmError> {
+    ) -> Result<bool, VmError> {
         let top = self.active.frames.data.len() - 1;
-        match n.phase {
-            NativePhase::PlannedCheck { source } => {
-                let direct = matches!(
-                    n.argument_plan,
-                    Some(NativeArgumentPlan::PositionalReceiver)
-                ) && n.argument_count <= 1;
-                let direct_work = if direct {
-                    1 + u64::from(n.argument_count)
-                        * (2 + self.type_checks.argument_extra(n.signature))
-                } else {
-                    0
-                };
-                if !m.take(0, 1 + u64::from(n.argument_count) + direct_work, 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
+        match n.action {
+            NativeAction::Arguments(_) => unreachable!(),
+            NativeAction::Invoke(input) => {
+                let leaf = (input == NativeInput::Entry && n.bindings.is_none())
+                    .then(|| self.native_parameters.data[n.native.index()].read_only_leaf)
+                    .flatten();
+                let mut work = leaf.map_or(1, |leaf| u64::from(leaf.work));
+                if n.bindings.is_some() {
+                    work += u64::from(n.bound.len)
+                        * (self.native_layout_work()
+                            + 4
+                            + self.type_checks.argument_extra(n.signature));
                 }
-                let ArgSource::Caller { frame, descriptor } = source else {
-                    unreachable!()
-                };
-                let Frame::Script(caller) = self.active.frames.data[self.index(frame)?] else {
-                    unreachable!()
-                };
-                let Descriptor::Call(call) = &self.program.package().functions
-                    [caller.code.function.index()]
-                .descriptors[descriptor.index()] else {
-                    unreachable!()
-                };
-                let Arguments::Window(window) = call.arguments else {
-                    unreachable!()
-                };
-                match self.borrow_stack_window(caller.regs, window.start.0, window.len) {
-                    Ok(_) if direct => {
-                        let result = if n.argument_count == 0 {
-                            Ok(())
-                        } else {
-                            let ty = self.program.package().signatures[n.signature.index()]
-                                .parameters[1]
-                                .ty;
-                            self.argument(source, 0)
-                                .map_err(vm_fault)
-                                .and_then(|(_, value)| self.check_type(ty, value).map(|()| value))
-                                .and_then(|value| self.put(n.bound, 1, value).map_err(vm_fault))
-                        };
-                        match result {
-                            Ok(()) => {
-                                n.phase = if n.has_defaults {
-                                    NativePhase::Defaults { parameter: 0 }
-                                } else {
-                                    NativePhase::Resume(NativeInput::Entry)
-                                }
-                            }
-                            Err(kind) => self.native_fault(&mut n, kind)?,
-                        }
-                    }
-                    Ok(_) => n.phase = NativePhase::PlannedCopy { source, index: 0 },
-                    Err(error) => self.native_fault(&mut n, heap_fault(error))?,
+                if n.pending_fault.is_some() {
+                    work += u64::from(n.fault_count) + 1;
                 }
-            }
-            NativePhase::PlannedCopy { source, index } => {
-                if index < n.argument_count {
-                    if !m.take(0, 2 + self.type_checks.argument_extra(n.signature), 0) {
-                        return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                    }
-                    let position = match n.argument_plan.unwrap() {
-                        NativeArgumentPlan::Fixed(plan) => {
-                            self.program.native_call_slots(plan).unwrap()[index as usize]
-                        }
-                        NativeArgumentPlan::PositionalReceiver => index + 1,
-                    };
-                    let ty = self.program.package().signatures[n.signature.index()].parameters
-                        [position as usize]
-                        .ty;
-                    let result = self
-                        .argument(source, index)
-                        .map_err(vm_fault)
-                        .and_then(|(_, value)| self.check_type(ty, value).map(|()| value));
-                    match result {
-                        Ok(value) => {
-                            self.put(n.bound, position, value)?;
-                            n.phase = NativePhase::PlannedCopy {
-                                source,
-                                index: index + 1,
-                            };
-                        }
-                        Err(kind) => self.native_fault(&mut n, kind)?,
-                    }
-                } else {
-                    if !m.take(0, 1, 0) {
-                        return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                    }
-                    n.phase = if n.has_defaults {
-                        NativePhase::Defaults { parameter: 0 }
-                    } else {
-                        NativePhase::Resume(NativeInput::Entry)
-                    };
-                }
-            }
-            NativePhase::Copy { source, index } => {
-                if !m.take(0, self.argument_work(source, index), 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                }
-                if index < n.argument_count {
-                    match self.checked_argument(source, index) {
-                        Ok((name, value)) => {
-                            self.put(n.args, index * 2, name)?;
-                            self.put(n.args, index * 2 + 1, value)?;
-                            n.phase = NativePhase::Copy {
-                                source,
-                                index: index + 1,
-                            };
-                        }
-                        Err(e) => {
-                            let kind = language_fault(e)?;
-                            self.native_fault(&mut n, kind)?;
-                        }
-                    }
-                } else {
-                    n.phase = if self.program.package().signatures[n.signature.index()]
-                        .rest
-                        .is_some()
-                    {
-                        NativePhase::Rest
-                    } else {
-                        NativePhase::Bind(ArgumentBinding::new(u32::from(n.receiver)))
-                    };
-                }
-            }
-            NativePhase::Bind(mut binding) => {
-                if binding.index < n.argument_count {
-                    let result = self.bind_argument_step(
-                        n.signature,
-                        n.bound,
-                        n.args,
-                        &mut binding,
-                        m,
-                        true,
-                    )?;
-                    n.phase = NativePhase::Bind(binding);
-                    match result {
-                        ArgumentStep::Blocked => {
-                            self.active.frames.data[top] = Frame::Native(n);
-                            return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                        }
-                        ArgumentStep::Ready(Err(kind)) => self.native_fault(&mut n, kind)?,
-                        _ => {}
-                    }
-                } else {
-                    let sig = &self.program.package().signatures[n.signature.index()];
-                    // The no-default path checks the whole initialized window.
-                    if !m.take(0, sig.parameters.len() as u64 + 3, 0) {
-                        return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                    }
-                    if n.has_defaults || sig.rest.is_some() {
-                        n.phase = NativePhase::Defaults { parameter: 0 };
-                    } else if n.bound_arguments(&self.active.stack).is_err() {
-                        self.native_fault(&mut n, FaultKind::MissingArgument)?;
-                    } else {
-                        n.phase = NativePhase::Resume(NativeInput::Entry);
-                    }
-                }
-            }
-            NativePhase::Defaults { .. } | NativePhase::Parameter { .. } => loop {
-                let batched = if n.has_defaults
-                    && n.bindings.is_none()
-                    && let NativePhase::Defaults { parameter } = n.phase
-                {
-                    self.native_scalar_defaults(&mut n, m, parameter)?
-                } else {
-                    0
-                };
-                if batched == 0 && !self.native_parameter_step(&mut n, m)? {
-                    self.active.frames.data[top] = Frame::Native(n);
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                }
-                // Leave the batch before a clock check or a different phase
-                // that can suspend, run script code, or deliver a fault.
-                if !matches!(
-                    n.phase,
-                    NativePhase::Defaults { .. } | NativePhase::Parameter { .. }
-                ) || !m.next_short_step()
-                {
-                    break;
-                }
-            },
-            NativePhase::Rest
-            | NativePhase::DefaultCall { .. }
-            | NativePhase::DefaultConstant { .. }
-            | NativePhase::Project { .. } => {
-                if !self.native_parameter_step(&mut n, m)? {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                }
-            }
-            NativePhase::Resume(input) | NativePhase::Issue(input) => {
-                let projecting = matches!(n.phase, NativePhase::Resume(_)) && n.bindings.is_some();
-                let leaf = if input == NativeInput::Entry && !projecting {
-                    self.native_parameters.data[n.native.index()].read_only_leaf
-                } else {
-                    None
-                };
-                let work = leaf.map_or(1, |leaf| u64::from(leaf.work));
                 if !m.take(0, work, 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
+                    return Ok(false);
                 }
-                if projecting {
-                    n.phase = NativePhase::Project { index: 0, input };
-                    self.active.frames.data[top] = Frame::Native(n);
-                    return Ok(None);
+                if let Some(fault) = n.pending_fault {
+                    let id = fault
+                        .fault
+                        .ok_or(VmError::Contract("unbuilt native fault"))?;
+                    if !self.append_native_fault(&mut n, id)? {
+                        return Ok(true);
+                    }
+                    n.callback_fault = Some(id);
+                    n.pending_fault = None;
+                    self.clear_native_pending(n.roots)?;
                 }
-                if let Some(leaf) = leaf {
-                    let arguments = n.bound_arguments(&self.active.stack)?;
-                    if let Some(value) = (leaf.invoke)(&self.heap, arguments) {
-                        self.put(n.roots, 0, value)?;
-                        n.pending_fault = None;
-                        n.phase = NativePhase::Commit(false);
-                        self.active.frames.data[top] = Frame::Native(n);
-                        // Preserve the supplied-clock boundary after native work.
-                        m.clock_steps = 0;
-                        return Ok(None);
+                if let Some(bindings) = n.bindings {
+                    for i in 0..n.bound.len {
+                        let sig = &self.program.package().signatures[n.signature.index()];
+                        let ty = sig
+                            .parameters
+                            .get(i as usize)
+                            .or(sig.rest.as_ref())
+                            .unwrap()
+                            .ty;
+                        let binding = self.value(bindings, i)?;
+                        let value = match self.program.native_parameter_storage(n.native, i)? {
+                            BindingStorage::Cell(_) => self.heap.cell_read(binding)?,
+                            BindingStorage::Value(_) => binding,
+                        };
+                        if let Err(kind) = self.check_type(ty, value) {
+                            self.native_fault(&mut n, kind)?;
+                            self.active.frames.data[top] = Frame::Native(n);
+                            return Ok(true);
+                        }
+                        self.put(n.bound, i, value)?;
                     }
                 }
-                let serial = self.serial()?;
-                let ticket = self.make_ticket(&n, self.active.identity.unwrap(), serial, input);
-                if input == NativeInput::Entry {
-                    self.native_entries += 1;
+                if let Some(leaf) = leaf
+                    && let Some(value) =
+                        (leaf.invoke)(&self.heap, n.bound_arguments(&self.active.stack)?)
+                {
+                    self.put(n.roots, 0, value)?;
+                    n.action = NativeAction::Return;
+                    m.clock_steps = 0;
                 } else {
-                    self.native_resumes += 1;
+                    self.active.execution = Execution::HostCall {
+                        serial: self.serial()?,
+                    };
+                    if input == NativeInput::Entry {
+                        self.native_entries += 1;
+                    } else {
+                        self.native_resumes += 1;
+                    }
                 }
-                n.phase = NativePhase::Issued { serial, input };
-                self.active.frames.data[top] = Frame::Native(n);
-                return Ok(Some(RunOutcome::HostCall(ticket)));
             }
-            NativePhase::Issued { serial, input } => {
-                return Ok(Some(RunOutcome::HostCall(self.make_ticket(
-                    &n,
-                    self.active.identity.unwrap(),
-                    serial,
-                    input,
-                ))));
-            }
-            NativePhase::Waiting(wait) => return Ok(Some(RunOutcome::Waiting(wait))),
-            NativePhase::Continue => {
-                if !m.take(0, 1, 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                }
-                n.phase = NativePhase::Resume(NativeInput::Continue {
-                    version: n.continuation_version,
-                    stage: n.continuation_stage,
-                });
-            }
-            NativePhase::Callback { count } => {
+            NativeAction::Callback { count } => {
                 let closure = self.value(n.roots, 1)?;
                 let function = self.closure_function(closure)?;
                 let (work, bytes) = self.script_push_cost(function, count);
                 if !m.take(0, work, bytes) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
+                    return Ok(false);
                 }
-                self.active.frames.data[top] = Frame::Native(n);
-                let prepared = self.push_script(
+                if let Err(e) = self.push_script(
                     function,
                     Some(closure),
                     ArgSource::Native { frame: n.id },
@@ -914,105 +593,36 @@ impl Vm {
                     n.context,
                     n.effects,
                     ReturnTo::Native { frame: n.id },
-                );
-                match prepared {
-                    Ok(()) => return Ok(None),
-                    Err(e) => {
-                        let kind = language_fault(e)?;
-                        self.put(n.roots, 0, Value::NULL)?;
-                        n.pending_fault = Some(FaultSeed {
-                            fault: None,
-                            explicit: None,
-                            author_value: false,
-                            awaited: None,
-                            kind,
-                            location: n.location,
-                        });
-                        n.phase = NativePhase::CallbackFaultBuild;
-                    }
+                ) {
+                    self.native_fault(&mut n, language_fault(e)?)?;
+                    n.action = NativeAction::Invoke(NativeInput::CallbackFault);
                 }
             }
-            NativePhase::CallbackFaultBuild | NativePhase::WaitingFaultBuild => {
-                let id = n
-                    .pending_fault
-                    .and_then(|f| f.fault)
-                    .ok_or(VmError::Contract("unbuilt callback fault"))?;
-                if !m.take(0, n.fault_count as u64 + 1, 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                }
-                if !self.append_native_fault(&mut n, id)? {
-                    return Ok(None);
-                }
-                n.callback_fault = Some(id);
-                n.pending_fault = None;
-                self.clear_native_pending(n.roots)?;
-                n.phase =
-                    NativePhase::Resume(if matches!(n.phase, NativePhase::WaitingFaultBuild) {
-                        NativeInput::WaitingFault
-                    } else {
-                        NativeInput::CallbackFault
-                    });
-            }
-            NativePhase::Commit(error) => {
-                let extra = if error {
+            NativeAction::Return => {
+                let ty = self.program.package().signatures[n.signature.index()].return_type;
+                let extra = if n.pending_fault.is_none() {
+                    self.type_checks.extra(ty)
+                } else {
                     0
-                } else {
-                    self.type_checks
-                        .extra(self.program.package().signatures[n.signature.index()].return_type)
                 };
-                if !m.take(0, 1 + extra, 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
+                if !m.take(0, 2 + extra + self.commit_work(n.ret), 0) {
+                    return Ok(false);
                 }
                 let value = self.value(n.roots, 0)?;
-                if !error
-                    && self
-                        .check_type(
-                            self.program.package().signatures[n.signature.index()].return_type,
-                            value,
-                        )
-                        .is_err()
-                {
-                    self.put(n.roots, 0, Value::NULL)?;
-                    self.clear_native_pending(n.roots)?;
-                    n.pending_fault = Some(FaultSeed {
-                        fault: None,
-                        explicit: None,
-                        author_value: false,
-                        awaited: None,
-                        kind: FaultKind::Type,
-                        location: n.location,
-                    });
-                    n.phase = NativePhase::Release(true);
+                let error = n.pending_fault;
+                if error.is_none() && self.check_type(ty, value).is_err() {
+                    self.native_fault(&mut n, FaultKind::Type)?;
                 } else {
-                    n.phase = NativePhase::Release(error);
+                    let cause = error.and_then(|seed| seed.fault).map(FaultId::as_value);
+                    if self.commit(n.ret, value, cause, error)? {
+                        self.release_native_frame(&n)?;
+                        self.active.frames.data.pop();
+                    }
+                    return Ok(true);
                 }
-            }
-            NativePhase::Release(error) => {
-                let info = error.then(|| {
-                    n.pending_fault.unwrap_or(FaultSeed {
-                        fault: None,
-                        explicit: None,
-                        author_value: false,
-                        awaited: None,
-                        kind: FaultKind::Thrown,
-                        location: n.location,
-                    })
-                });
-                if !m.take(0, 1 + self.commit_work(n.ret), 0) {
-                    return Ok(Some(RunOutcome::BudgetYield(m.usage)));
-                }
-                let value = self.value(n.roots, 0)?;
-                let cause = info.and_then(|seed| seed.fault).map(FaultId::as_value);
-                if !self.commit(n.ret, value, cause, info)? {
-                    self.active.frames.data[top] = Frame::Native(n);
-                    return Ok(None);
-                }
-                self.release_native_frame(&n)?;
-                self.active.frames.data.remove(top);
-                return Ok(None);
             }
         }
         self.active.frames.data[top] = Frame::Native(n);
-        Ok(None)
+        Ok(true)
     }
 }

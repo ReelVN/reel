@@ -52,7 +52,7 @@ fn prepared(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, Runtim
     let (mut vm, task, support) = started(invoke);
     loop {
         if matches!(vm.active.frames.data.last(), Some(Frame::Native(n))
-            if matches!(n.phase, NativePhase::Resume(NativeInput::Entry) | NativePhase::Issue(NativeInput::Entry)))
+            if matches!(n.action,NativeAction::Invoke(NativeInput::Entry)))
         {
             break;
         }
@@ -139,11 +139,8 @@ fn read_only_leaf_obeys_work_and_restores_the_committed_result_once() {
         .unwrap();
     assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
     assert_eq!(CALLS.get(), 1);
-    assert!(
-        matches!(vm.active.frames.data.last(), Some(Frame::Native(n)) if matches!(n.phase, NativePhase::Commit(false)))
-    );
     review_tests::collect(&mut vm);
-    let (mut vm, task) = native_plan_tests::restore(vm, task, support);
+    let (mut vm, task) = review_tests::restore(vm, task, support);
     returned(&mut vm, task);
     assert_eq!(CALLS.get(), 1);
 }
@@ -172,9 +169,6 @@ fn read_only_leaf_keeps_entry_and_return_clock_boundaries() {
     ));
     assert_eq!(CALLS.get(), 1);
     assert_eq!(clocks, 2);
-    assert!(
-        matches!(vm.active.frames.data.last(), Some(Frame::Native(n)) if matches!(n.phase, NativePhase::Commit(false)))
-    );
     returned(&mut vm, task);
     assert_eq!(CALLS.get(), 1);
 }

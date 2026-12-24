@@ -542,11 +542,10 @@ impl Vm {
             derived_output: None,
             fault_count: 0,
             pending_fault: None,
-            phase: if argument_plan.is_some() {
-                NativePhase::PlannedCheck { source }
-            } else {
-                NativePhase::Copy { source, index: 0 }
-            },
+            action: NativeAction::Arguments(CallArguments::new(
+                source,
+                u32::from(receiver.is_some()),
+            )),
         }));
         Ok(())
     }
@@ -556,10 +555,6 @@ impl Vm {
         source: ArgSource,
         count: u32,
     ) -> bool {
-        #[cfg(test)]
-        if !self.program.positional_native_plans() {
-            return false;
-        }
         let ArgSource::Caller { frame, descriptor } = source else {
             return false;
         };
@@ -709,7 +704,9 @@ impl Vm {
         let Some(Frame::Native(frame)) = task.frames.data.last() else {
             return Err(VmError::InvalidTicket);
         };
-        let NativePhase::Issued { serial, input } = frame.phase else {
+        let (Execution::HostCall { serial }, NativeAction::Invoke(input)) =
+            (task.execution, frame.action)
+        else {
             return Err(VmError::InvalidTicket);
         };
         if self.make_ticket(frame, identity, serial, input) != ticket {
@@ -742,7 +739,8 @@ impl Vm {
                 if no_wait(n.context) || n.effects.0 & Effects::WAIT == 0 {
                     self.native_fault(&mut n, FaultKind::Effect)?;
                 } else {
-                    n.phase = NativePhase::Waiting(wait);
+                    self.active.execution = Execution::Waiting(wait);
+                    return Ok(());
                 }
             }
             HostResponse::Continue(continuation) => {
@@ -756,6 +754,7 @@ impl Vm {
                 self.save_continuation(&mut n, continuation, Some((closure, arguments)))?;
             }
         }
+        self.active.execution = Execution::Running;
         *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);
         Ok(())
     }
@@ -767,7 +766,8 @@ impl Vm {
         mut native: NativeFrame,
         result: Completion,
     ) -> Result<(), VmError> {
-        let resume = matches!(native.phase, NativePhase::Waiting(_)) && native.continuation_active;
+        let resume =
+            matches!(self.active.execution, Execution::Waiting(_)) && native.continuation_active;
         let (value, fault) = match result {
             Completion::Ready(value) => (value, None),
             Completion::Error(new) => {
@@ -777,7 +777,7 @@ impl Vm {
                     location: native.location,
                     fault: None,
                     explicit: new.cause,
-                    author_value: true,
+                    value_ready: true,
                     awaited: None,
                 };
                 (new.value, Some(seed))
@@ -800,11 +800,12 @@ impl Vm {
             self.clear_native_pending(native.roots)?;
         }
         native.pending_fault = fault;
-        native.phase = match (resume, fault.is_some()) {
-            (false, failed) => NativePhase::Commit(failed),
-            (true, false) => NativePhase::Resume(NativeInput::WaitingReturned),
-            (true, true) => NativePhase::WaitingFaultBuild,
+        native.action = match (resume, fault.is_some()) {
+            (false, _) => NativeAction::Return,
+            (true, false) => NativeAction::Invoke(NativeInput::WaitingReturned),
+            (true, true) => NativeAction::Invoke(NativeInput::WaitingFault),
         };
+        self.active.execution = Execution::Running;
         *self.active.frames.data.last_mut().unwrap() = Frame::Native(native);
         Ok(())
     }
@@ -821,6 +822,7 @@ impl Vm {
         self.heap.root_insertion_barrier(details)?;
         self.native_fault(&mut n, kind)?;
         self.put(n.roots, 0, details)?;
+        self.active.execution = Execution::Running;
         *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);
         Ok(())
     }
@@ -836,13 +838,16 @@ impl Vm {
         n.continuation_len = c.values.len() as u32;
         n.continuation_version = c.version;
         n.continuation_stage = c.stage;
-        if let Some((_, arguments)) = callback {
-            n.phase = NativePhase::Callback {
+        n.action = if let Some((_, arguments)) = callback {
+            NativeAction::Callback {
                 count: arguments.len() as u32,
-            };
+            }
         } else {
-            n.phase = NativePhase::Continue;
-        }
+            NativeAction::Invoke(NativeInput::Continue {
+                version: c.version,
+                stage: c.stage,
+            })
+        };
         Ok(())
     }
 }

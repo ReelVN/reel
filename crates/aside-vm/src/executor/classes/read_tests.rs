@@ -282,7 +282,7 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     if matches!(case, 8 | 9) {
         frame.effects = Effects(frame.effects.0 & !Effects::ALLOCATE);
     }
-    frame.phase = ScriptPhase::Body;
+    frame.pending = None;
     vm.put(frame.regs, 0, object).unwrap();
     if case == 10 {
         let key = vm.heap.alloc_string("x").unwrap();
@@ -359,7 +359,7 @@ fn trace(
                     && !changed
                     && usage.instructions == 0
                     && matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
-                        if frame.pc == Pc(0) && matches!(frame.phase, ScriptPhase::Body))
+                        if frame.pc == Pc(0) && frame.pending.is_none())
                 {
                     if case == 1 {
                         vm.heap.cell_write(cell, Value::int(99)).unwrap();
@@ -543,7 +543,7 @@ fn read(vm: &mut Vm, object: Value) -> Result<i64, FaultKind> {
     let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
         unreachable!()
     };
-    frame.phase = ScriptPhase::Body;
+    frame.pending = None;
     vm.put(frame.regs, 0, object).unwrap();
     *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
     finish(vm, task)
@@ -796,7 +796,7 @@ fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
         let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
             unreachable!()
         };
-        frame.phase = ScriptPhase::Body;
+        frame.pending = None;
         vm.put(frame.regs, 0, instance).unwrap();
         vm.put(frame.regs, 2, key).unwrap();
         *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
