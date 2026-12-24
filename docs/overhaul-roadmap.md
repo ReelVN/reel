@@ -73,7 +73,7 @@
 - [x] **M1-05 紧凑对象**　24–48 B 槽与稀疏冷元数据。Array 用 Vec，Dict 用 hashbrown 下标与有序条目，Instance 用 ShapeId 与紧凑字段。核对扩缩容、插入顺序、继承和可观察写入。
 - [x] **M1-06 五态执行**　38 个 ScriptPhase 与 20 个 NativePhase 收敛成 Running、HostCall、Waiting、Fault、Done。fuel 覆盖回边、调用、分配、大容器及长直线段。同步删除 scalars/tests、call_plans/tests、script_frames/tests、native_plan_tests 四处旧对照实现与专测，保留行为验证。
 - [x] **M1-07 响应式图**　精简 bind、derive 的依赖记录与传播，验证动态依赖替换、周期错误、同值写和撤销。
-- [ ] **M1-G 阶段验收**　Value 恰为 8 B，ObjectSlot ≤48 B，`frame_slots*` 为零，基准和 2 ms 模式双提速。执行通用验收与五项汇报。
+- [x] **M1-G 阶段验收**　Value 恰为 8 B，ObjectSlot ≤48 B，`frame_slots*` 为零，基准和 2 ms 模式双提速。执行通用验收与五项汇报。
 
 ## M2 编译器、字节码和大剧本
 
