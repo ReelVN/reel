@@ -7,7 +7,8 @@ mod clock;
 fn synchronous_class_fields_and_scalar_equality_share_one_body_context() {
     for derived in [false, true] {
         for deadline in [false, true] {
-            let (mut vm, task, cell) = loaded(true, 11, derived);
+            let (mut vm, task, _cell) = loaded(true, 11, derived);
+            let expected = object(&vm);
             assert!(matches!(
                 vm.run_slice(
                     task,
@@ -35,10 +36,12 @@ fn synchronous_class_fields_and_scalar_equality_share_one_body_context() {
                     unreachable!()
                 };
                 assert_eq!(capture.values.len, 2);
-                assert!(capture.values.get(0).unwrap().same_bits(cell));
+                assert!(capture.values.get(0).unwrap().same_bits(expected));
                 assert_eq!(capture.values.get(1).unwrap().as_int(), Some(0));
                 vm.heap.commit_derived(output, Value::int(42)).unwrap();
-                vm.heap.cell_write(cell, Value::int(43)).unwrap();
+                vm.heap
+                    .instance_field_write(expected, 0, Value::int(43))
+                    .unwrap();
                 assert!(vm.heap.derived_is_queued(output).unwrap());
             }
         }
@@ -63,7 +66,7 @@ fn derived_output(vm: &Vm) -> Value {
 
 #[test]
 fn zero_instruction_grant_retains_field_pc_and_reloads_on_resume() {
-    let (mut vm, task, cell) = loaded(true, 0, false);
+    let (mut vm, task, _cell) = loaded(true, 0, false);
     let RunOutcome::BudgetYield(usage) = vm
         .run_slice(
             task,
@@ -85,14 +88,18 @@ fn zero_instruction_grant_retains_field_pc_and_reloads_on_resume() {
         unreachable!()
     };
     assert_eq!(frame.pc, Pc(0));
-    vm.heap.cell_write(cell, Value::int(99)).unwrap();
+    let instance = object(&vm);
+    vm.heap
+        .instance_field_write(instance, 0, Value::int(99))
+        .unwrap();
     assert_eq!(finish(&mut vm, task), Ok(99));
 }
 
 #[test]
 fn derived_class_sources_leave_the_window_before_refresh_even_when_dirty() {
     for dirty in [false, true] {
-        let (mut vm, _, cell) = loaded(true, 0, true);
+        let (mut vm, _, _cell) = loaded(true, 0, true);
+        let instance = object(&vm);
         let upstream = vm.heap.alloc_derived(Value::NULL).unwrap();
         vm.heap.begin_derived(upstream).unwrap();
         vm.heap.commit_derived(upstream, Value::int(42)).unwrap();
@@ -109,7 +116,7 @@ fn derived_class_sources_leave_the_window_before_refresh_even_when_dirty() {
         vm.heap
             .bind_host_property(
                 crate::PropertyId {
-                    host: cell,
+                    host: instance,
                     field: 0,
                 },
                 reference,
@@ -212,6 +219,13 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
         .alloc_record(ObjectKind::Class, &[Value::NULL; 9])
         .unwrap();
     vm.heap
+        .set_class_fields(
+            class,
+            vec![crate::CellContract::untyped_mutable()].into_boxed_slice(),
+            false,
+        )
+        .unwrap();
+    vm.heap
         .set_field(
             class,
             ClassSlot::State as u32,
@@ -256,7 +270,6 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
             ObjectKind::Instance,
             &[
                 class,
-                fields,
                 Value::int(if case == 4 {
                     State::Failed
                 } else if case == 5 {
@@ -265,9 +278,17 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
                     State::Ready
                 } as i64),
                 Value::NULL,
+                if case == 5 {
+                    Value::UNINIT
+                } else {
+                    Value::int(42)
+                },
             ],
         )
         .unwrap();
+    if derived {
+        vm.heap.observe_model_object(instance).unwrap();
+    }
     if case == 2 {
         // A super read keeps the derived receiver while looking in its base.
         let mut layout = [Value::NULL; 9];
@@ -398,7 +419,14 @@ fn trace(
                     && matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
                         if frame.pc == Pc(0) && matches!(frame.phase, ScriptPhase::Body))
                 {
-                    vm.heap.cell_write(cell, Value::int(99)).unwrap();
+                    if case == 1 {
+                        vm.heap.cell_write(cell, Value::int(99)).unwrap();
+                    } else {
+                        let inst = object(&vm);
+                        vm.heap
+                            .instance_field_write(inst, 0, Value::int(99))
+                            .unwrap();
+                    }
                     changed = true;
                 }
                 budget.work = work.max(usage.required_work);
@@ -580,7 +608,7 @@ fn read(vm: &mut Vm, object: Value) -> Result<i64, FaultKind> {
 
 #[test]
 fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
-    let (mut vm, task, cell) = loaded(true, 0, false);
+    let (mut vm, task, _cell) = loaded(true, 0, false);
     let instance = object(&vm);
     vm.heap
         .add_root(RootOwner(8), RootKind::Host, instance)
@@ -612,7 +640,7 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
     assert_eq!(read(&mut vm, class), Ok(77)); // Same layout/site, different static bit.
     assert_eq!(read(&mut vm, class), Ok(77));
     assert_eq!(read(&mut vm, instance), Ok(42));
-    vm.heap.cell_write(cell, Value::int(99)).unwrap();
+    vm.heap.instance_field_write(instance, 0, Value::int(99)).unwrap();
     assert_eq!(read(&mut vm, instance), Ok(99));
     vm.heap
         .set_field(
@@ -622,15 +650,9 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
         )
         .unwrap();
     assert_eq!(read(&mut vm, instance), Err(FaultKind::ConstructionFailed));
-    let fields = vm
-        .heap
-        .get_field(instance, InstanceSlot::Fields as u32)
+    vm.heap
+        .store_instance_field_value(instance, 0, Value::UNINIT)
         .unwrap();
-    let uninitialized = vm
-        .heap
-        .alloc_language_cell(crate::CellContract::untyped_mutable())
-        .unwrap();
-    vm.heap.set_field(fields, 0, uninitialized).unwrap();
     vm.heap
         .set_field(
             instance,
@@ -663,12 +685,33 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         vm.heap.info(members).unwrap().content_version,
     );
     assert_eq!(read(&mut vm, instance), Ok(42));
-    let fields = vm
+    let two_field_instance = vm
         .heap
-        .get_field(instance, InstanceSlot::Fields as u32)
+        .alloc_record(
+            ObjectKind::Instance,
+            &[
+                class,
+                Value::int(State::Ready as i64),
+                Value::NULL,
+                Value::int(42),
+                Value::int(88),
+            ],
+        )
         .unwrap();
-    let new_cell = vm.heap.alloc_cell(Value::int(88)).unwrap();
-    vm.heap.array_push(fields, new_cell).unwrap();
+    vm.heap
+        .add_root(RootOwner(8), RootKind::Host, two_field_instance)
+        .unwrap();
+    vm.heap
+        .set_class_fields(
+            class,
+            vec![
+                crate::CellContract::untyped_mutable(),
+                crate::CellContract::untyped_mutable(),
+            ]
+            .into_boxed_slice(),
+            false,
+        )
+        .unwrap();
     let replacement = vm
         .heap
         .alloc_tuple(&[
@@ -680,8 +723,8 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         ])
         .unwrap();
     vm.heap.set_field(members, 0, replacement).unwrap();
-    assert_eq!(read(&mut vm, instance), Ok(88));
-    assert_eq!(read(&mut vm, instance), Ok(88));
+    assert_eq!(read(&mut vm, two_field_instance), Ok(88));
+    assert_eq!(read(&mut vm, two_field_instance), Ok(88));
     let prefix = vm
         .heap
         .alloc_tuple(&[
@@ -709,8 +752,8 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         vm.heap.info(members).is_err(),
         "the position hint must not retain its old member array"
     );
-    assert_eq!(read(&mut vm, instance), Ok(88));
-    assert_eq!(read(&mut vm, instance), Ok(88));
+    assert_eq!(read(&mut vm, two_field_instance), Ok(88));
+    assert_eq!(read(&mut vm, two_field_instance), Ok(88));
 }
 
 #[test]

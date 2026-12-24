@@ -48,7 +48,7 @@ impl Report {
             target: format!("{}-{}", env::consts::ARCH, env::consts::OS),
             revision,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            instrumented: cfg!(feature = "execution-counts"),
+            instrumented: false,
             warmup,
             results: BTreeMap::new(),
         }

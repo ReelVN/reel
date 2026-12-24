@@ -162,19 +162,24 @@ impl ClassReadContext<'_> {
         Ok(self.heap.read_object(value).is_ok().then_some(value))
     }
 
-    pub(super) fn member_cell_from(
+    pub(super) fn member_storage_from(
         &self,
+        receiver_val: Value,
         receiver: ObjectRead<'_>,
         member: ObjectRead<'_>,
         index: u32,
-    ) -> Result<Value, HeapError> {
-        let fields = if receiver.kind() == ObjectKind::Class {
+    ) -> Result<FieldStorage, HeapError> {
+        if receiver.kind() == ObjectKind::Class {
             let owner = member.field(MemberSlot::Owner as u32)?;
-            self.heap.get_field(owner, ClassSlot::Statics as u32)?
+            let statics = self.heap.get_field(owner, ClassSlot::Statics as u32)?;
+            Ok(FieldStorage::StaticCell(self.heap.get_field(statics, index)?))
         } else {
-            receiver.field(InstanceSlot::Fields as u32)?
-        };
-        self.heap.get_field(fields, index)
+            Ok(FieldStorage::InstanceField {
+                instance: receiver_val,
+                offset: index,
+                contract: None,
+            })
+        }
     }
 
     #[inline(always)]
@@ -228,28 +233,28 @@ impl ClassReadContext<'_> {
                         ClassRead {
                             receiver: object,
                             member,
-                            cell: None,
+                            storage: FieldStorage::Method,
                             work: u64::from(hit.work),
                             method_cache: Some((hit.closure_raw, hit.owner_raw)),
                         },
                         None,
                     ));
                 }
-                let fields = read
-                    .field(InstanceSlot::Fields as u32)
-                    .map_err(heap_fault)?;
-                let cell = self.heap.get_field(fields, hit.offset).map_err(heap_fault)?;
-                let property = (self.heap.reactive_evaluating()
-                    && self.heap.is_model_cell(cell).map_err(heap_fault)?)
-                .then_some(crate::PropertyId {
-                    host: cell,
-                    field: 0,
-                });
+                let property = (self.heap.reactive_evaluating() && read.is_model()).then_some(
+                    crate::PropertyId {
+                        host: object,
+                        field: hit.offset,
+                    },
+                );
                 return Ok((
                     ClassRead {
                         receiver: object,
                         member,
-                        cell: Some(cell),
+                        storage: FieldStorage::InstanceField {
+                            instance: object,
+                            offset: hit.offset,
+                            contract: Some((hit.mutable, hit.builtin_ty, hit.type_id)),
+                        },
                         work: u64::from(hit.work),
                         method_cache: None,
                     },
@@ -292,6 +297,9 @@ impl ClassReadContext<'_> {
                     name: name.0,
                     offset: index as u32,
                     is_method: true,
+                    mutable: false,
+                    builtin_ty: BuiltinType::Any,
+                    type_id: None,
                     work: target.work as u32,
                     member_raw,
                     closure_raw,
@@ -302,7 +310,7 @@ impl ClassReadContext<'_> {
                 ClassRead {
                     receiver: target.receiver,
                     member: target.member,
-                    cell: None,
+                    storage: FieldStorage::Method,
                     work: target.work,
                     method_cache,
                 },
@@ -315,6 +323,7 @@ impl ClassReadContext<'_> {
             .map_err(heap_fault)?
             .as_int()
             .unwrap() as u32;
+        let mut cached_contract = None;
         if ic_enabled
             && read.kind() == ObjectKind::Instance
             && let Some((function, pc)) = site
@@ -324,7 +333,9 @@ impl ClassReadContext<'_> {
                 == Some(State::Ready as i64)
             && let Some((_, class_raw)) = class.object_parts()
             && let Some((_, member_raw)) = target.member.object_parts()
+            && let Ok(contract) = self.heap.class_field_contract(class, index)
         {
+            cached_contract = Some((contract.mutable, contract.ty, contract.type_id));
             self.class_ic.remember(member_hints::ClassIcSlot {
                 function: function.0,
                 pc: pc.0,
@@ -333,26 +344,50 @@ impl ClassReadContext<'_> {
                 name: name.0,
                 offset: index,
                 is_method: false,
+                mutable: contract.mutable,
+                builtin_ty: contract.ty,
+                type_id: contract.type_id,
                 work: target.work as u32,
                 member_raw,
                 closure_raw: 0,
                 owner_raw: 0,
             });
         }
-        let cell = self
-            .member_cell_from(target.receiver_read, target.member_read, index)
+        let mut storage = self
+            .member_storage_from(target.receiver, target.receiver_read, target.member_read, index)
             .map_err(heap_fault)?;
-        let property = (self.heap.reactive_evaluating()
-            && self.heap.is_model_cell(cell).map_err(heap_fault)?)
-        .then_some(crate::PropertyId {
-            host: cell,
-            field: 0,
-        });
+        if let FieldStorage::InstanceField {
+            ref mut contract, ..
+        } = storage
+        {
+            *contract = cached_contract;
+        }
+        let property = if self.heap.reactive_evaluating() {
+            match storage {
+                FieldStorage::InstanceField {
+                    instance, offset, ..
+                } if target.receiver_read.is_model() => Some(crate::PropertyId {
+                    host: instance,
+                    field: offset,
+                }),
+                FieldStorage::StaticCell(cell)
+                    if self.heap.is_model_cell(cell).map_err(heap_fault)? =>
+                {
+                    Some(crate::PropertyId {
+                        host: cell,
+                        field: 0,
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         Ok((
             ClassRead {
                 receiver: target.receiver,
                 member: target.member,
-                cell: Some(cell),
+                storage,
                 work: target.work,
                 method_cache: None,
             },

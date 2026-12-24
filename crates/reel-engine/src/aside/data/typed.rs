@@ -349,7 +349,7 @@ pub(super) struct CaptureContext<'a> {
 pub(super) struct CaptureState {
     metadata: Metadata,
     types: BTreeMap<u32, u32>,
-    cells: HashMap<HeapHandle, (Value, u32)>,
+    instances: std::collections::HashSet<HeapHandle>,
 }
 impl CaptureState {
     pub(super) fn add_binding_target(&mut self, id: u32) -> Result<(), AdapterError> {
@@ -379,9 +379,10 @@ impl CaptureState {
                 reason: "derive must be rebuilt by the current view factory".into(),
             });
         }
-        if let Some(&(owner, index)) = self.cells.get(&heap.handle(source.host)?) {
+        if self.instances.contains(&heap.handle(source.host)?) {
+            let index = source.field;
             return Ok((
-                owner,
+                source.host,
                 Property {
                     address: match heap.property_mapping(reference)? {
                         Some((scale, offset)) => Address::MappedState(index, scale, offset),
@@ -486,12 +487,11 @@ impl CaptureState {
         charge: &mut HeapReservation,
     ) -> Result<(), SchemaError> {
         let class = context.registry.class_for_instance(heap, value)?;
-        let cell = heap.instance_field(value, index as u32)?.cell;
         charge.resize(charge.bytes() + 256)?;
-        self.cells
+        self.instances
             .try_reserve(1)
             .map_err(|_| SchemaError::Allocation)?;
-        self.cells.insert(heap.handle(cell)?, (value, index as u32));
+        self.instances.insert(heap.handle(value)?);
         let schema = self.types[&class] as usize;
         if self.metadata.schemas[schema].fields.len() == index {
             let field = &context.registry.schema(class)?.fields[index];
@@ -676,8 +676,8 @@ impl RestoreState {
                 return Ok(());
             };
             aside_vm::PropertyId {
-                host: heap.instance_field(value, current)?.cell,
-                field: 0,
+                host: value,
+                field: current,
             }
         } else {
             if !heap.is_model_dict(value)? || position >= heap.dict_len(value)? {
@@ -734,8 +734,8 @@ impl RestoreState {
                         "binding source State field was removed",
                     ))?;
                 aside_vm::PropertyId {
-                    host: heap.instance_field(source, current)?.cell,
-                    field: 0,
+                    host: source,
+                    field: current,
                 }
             }
         };

@@ -35,7 +35,7 @@ pub(super) fn field(vm: &SessionVm, value: Value, name: &str) -> Value {
     (0..heap.instance_field_count(value).unwrap())
         .find_map(|i| {
             let f = heap.instance_field(value, i).unwrap();
-            (f.name == name).then(|| heap.cell_read(f.cell).unwrap())
+            (f.name == name).then_some(f.value)
         })
         .unwrap()
 }

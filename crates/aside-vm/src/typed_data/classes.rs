@@ -244,18 +244,10 @@ impl Registry {
     pub fn begin_instance(&self, heap: &mut Heap, class: u32) -> Result<Value, SchemaError> {
         self.schema(class)?;
         let value = heap.sequence_get(heap.root_value(self.root)?, class)?;
-        let fields = heap.alloc_array(&[])?;
-        Ok(heap.alloc_record(
-            ObjectKind::Instance,
-            &[
-                value,
-                fields,
-                Value::int(State::Constructing as i64),
-                Value::NULL,
-            ],
-        )?)
+        let field_count = self.classes[class as usize].fields.len() as u32;
+        Ok(heap.alloc_instance(value, field_count, State::Constructing)?)
     }
-    /// Allocate one current-layout Cell. The caller roots the instance before yielding.
+    /// Validate one current-layout field slot (flat Instance allocates all slots upfront).
     pub fn allocate_field(
         &self,
         heap: &mut Heap,
@@ -263,15 +255,14 @@ impl Registry {
         instance: Value,
         index: u32,
     ) -> Result<(), SchemaError> {
-        let fields = heap.get_field(instance, InstanceSlot::Fields as u32)?;
-        if heap.sequence_len(fields)? != index {
+        let len = self.classes[class as usize].fields.len() as u32;
+        if index >= len
+            || heap.info(instance)?.len != crate::class::INSTANCE_HEADER_LEN + len
+        {
             return Err(SchemaError::Contract(
                 "State fields must be allocated in current layout order",
             ));
         }
-        let cell =
-            heap.alloc_language_cell(self.classes[class as usize].fields[index as usize].contract)?;
-        heap.array_push(fields, cell)?;
         Ok(())
     }
     /// Initialize one restored field using the current complete language contract.
@@ -298,11 +289,7 @@ impl Registry {
                 reason: "restored value violates the current field type",
             });
         }
-        let cell = heap.get_field(
-            heap.get_field(instance, InstanceSlot::Fields as u32)?,
-            index,
-        )?;
-        heap.cell_initialize(cell, value)?;
+        heap.initialize_instance_field(instance, index, value)?;
         Ok(())
     }
     pub fn default(&self, class: u32, index: u32) -> Result<&DefaultPlan, SchemaError> {
@@ -326,14 +313,14 @@ impl Registry {
         cursor: &mut u32,
         work: u32,
     ) -> Result<bool, SchemaError> {
-        let fields = heap.get_field(instance, InstanceSlot::Fields as u32)?;
-        if heap.sequence_len(fields)? as usize != self.classes[class as usize].fields.len() {
+        let field_count = self.classes[class as usize].fields.len() as u32;
+        if heap.info(instance)?.len != crate::class::INSTANCE_HEADER_LEN + field_count {
             return Err(SchemaError::Contract(
                 "State field allocation is incomplete",
             ));
         }
         for _ in 0..work {
-            if *cursor == heap.sequence_len(fields)? {
+            if *cursor == field_count {
                 heap.set_field(
                     instance,
                     InstanceSlot::State as u32,
@@ -341,18 +328,13 @@ impl Registry {
                 )?;
                 if observable {
                     heap.observe_model_object(instance)?;
-                    heap.observe_model_object(fields)?;
                 }
                 return Ok(true);
             }
-            let cell = heap.get_field(fields, *cursor)?;
-            if !heap.cell_info(cell)?.initialized {
+            if !heap.instance_field_initialized(instance, *cursor)? {
                 return Err(SchemaError::Contract(
                     "State has an uninitialized restored field",
                 ));
-            }
-            if observable {
-                heap.observe_model_object(cell)?;
             }
             *cursor += 1;
         }

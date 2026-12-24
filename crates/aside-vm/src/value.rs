@@ -54,6 +54,12 @@ pub struct Value {
 
 impl Value {
     pub const NULL: Self = Self::scalar(ValueTag::Null, 0);
+    /// Internal uninitialized slot sentinel (never exposed to Aside scripts).
+    pub(crate) const UNINIT: Self = Self::scalar(ValueTag::Null, 1);
+    #[inline]
+    pub(crate) const fn is_uninit(self) -> bool {
+        matches!(self.tag, ValueTag::Null) && self.payload == 1
+    }
     const fn scalar(tag: ValueTag, payload: u64) -> Self {
         Self {
             payload,
@@ -163,6 +169,7 @@ impl<'de> serde::Deserialize<'de> for Value {
         let (tag, bits) = <(u8, u64) as serde::Deserialize>::deserialize(d)?;
         Ok(match tag {
             0 if bits == 0 => Self::NULL,
+            0 if bits == 1 => Self::UNINIT,
             1 if bits <= 1 => Self::bool(bits != 0),
             2 => Self::int(bits as i64),
             3 => Self::float(f64::from_bits(bits)),

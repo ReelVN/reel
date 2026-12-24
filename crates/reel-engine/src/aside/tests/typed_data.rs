@@ -26,7 +26,7 @@ fn field(vm: &SessionVm, value: Value, name: &str) -> Value {
     for index in 0..heap.instance_field_count(value).unwrap() {
         let field = heap.instance_field(value, index).unwrap();
         if field.name == name {
-            return heap.cell_read(field.cell).unwrap();
+            return field.value;
         }
     }
     panic!("missing {name}")

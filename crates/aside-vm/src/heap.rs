@@ -312,6 +312,8 @@ pub(crate) struct ObjectExtras {
     pub evaluation: u64,
     pub property_generation: u64,
     pub weak: Option<HeapHandle>,
+    pub class_fields: Option<Box<[crate::CellContract]>>,
+    pub class_has_initializers: bool,
 }
 
 impl Default for ObjectExtras {
@@ -331,6 +333,8 @@ impl Default for ObjectExtras {
             evaluation: 0,
             property_generation: 0,
             weak: None,
+            class_fields: None,
+            class_has_initializers: false,
         }
     }
 }
@@ -652,7 +656,7 @@ impl Heap {
             allocation_queue_len: self.allocations.len() as u32,
         }
     }
-    fn ensure_bytes(&self, bytes: u64) -> Result<(), HeapError> {
+    pub(crate) fn ensure_bytes(&self, bytes: u64) -> Result<(), HeapError> {
         self.usage.ensure(bytes)
     }
     fn charge(&mut self, bytes: u64, chunks: u64) {
@@ -1012,6 +1016,19 @@ impl Heap {
                 return Err(HeapError::OutOfBounds);
             }
             let contract = self.cell_info(host)?.contract;
+            let accepted = if let (Some(ty), Some(code)) = (contract.type_id, &self.code) {
+                code.checks.accepts(code.package(), self, ty, value)?
+            } else {
+                self.accepts_builtin(contract.ty, value)?
+            };
+            return if accepted {
+                Ok(())
+            } else {
+                Err(HeapError::TypeMismatch)
+            };
+        }
+        if receiver.kind() == ObjectKind::Instance {
+            let contract = self.instance_field_contract(host, index)?;
             let accepted = if let (Some(ty), Some(code)) = (contract.type_id, &self.code) {
                 code.checks.accepts(code.package(), self, ty, value)?
             } else {

@@ -172,9 +172,6 @@ fn run(opts: Options) -> Result<(), String> {
         .as_deref()
         .map(|path| report.baseline(path))
         .transpose()?;
-    if cfg!(feature = "execution-counts") {
-        eprintln!("Diagnostic build with counters. Timings are not comparable to release.");
-    }
     println!(
         "{:<22} {:>8} {:>11} {:>10} {:>14} {:>11} {:>9}",
         "workload", "n", "median ms", "MAD ms", "instructions", "peak MiB", "change"

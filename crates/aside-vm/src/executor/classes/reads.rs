@@ -4,11 +4,22 @@ use crate::heap::ObjectRead;
 mod context;
 pub(in crate::executor) use context::ClassReadContext;
 
+#[derive(Clone, Copy)]
+pub(in crate::executor) enum FieldStorage {
+    InstanceField {
+        instance: Value,
+        offset: u32,
+        contract: Option<(bool, BuiltinType, Option<TypeId>)>,
+    },
+    StaticCell(Value),
+    Method,
+}
+
 /// Logical owners for one admission only; no borrowed storage crosses a yield.
 pub(in crate::executor) struct ClassRead {
     receiver: Value,
     member: Value,
-    cell: Option<Value>,
+    storage: FieldStorage,
     work: u64,
     method_cache: Option<(u64, u64)>,
 }
@@ -20,8 +31,8 @@ impl ClassRead {
     pub(in crate::executor) fn member(&self) -> Value {
         self.member
     }
-    pub(in crate::executor) fn cell(&self) -> Option<Value> {
-        self.cell
+    pub(in crate::executor) fn storage(&self) -> FieldStorage {
+        self.storage
     }
     pub(in crate::executor) fn work(&self) -> u64 {
         self.work
@@ -66,12 +77,16 @@ impl Vm {
         Ok((target.receiver, target.member))
     }
 
-    pub(super) fn member_cell(&self, receiver: Value, member: Value) -> Result<Value, HeapError> {
+    pub(super) fn member_storage(
+        &self,
+        receiver: Value,
+        member: Value,
+    ) -> Result<FieldStorage, HeapError> {
         let member = self.heap.read_object(member)?;
         let index = member.field(MemberSlot::Offset as u32)?.as_int().unwrap() as u32;
-        let receiver = self.heap.read_object(receiver)?;
+        let receiver_read = self.heap.read_object(receiver)?;
         self.class_read_context()
-            .member_cell_from(receiver, member, index)
+            .member_storage_from(receiver, receiver_read, member, index)
     }
 
     pub(in crate::executor) fn class_read_plan(
@@ -153,10 +168,18 @@ impl Vm {
         dest: Reg,
         next: Pc,
     ) -> Result<bool, FaultKind> {
-        let value = if let Some(cell) = target.cell {
-            self.class_cell_value(cell)?
-        } else {
-            self.class_method_value(target.receiver, target.member, s.effects)?
+        let value = match target.storage {
+            FieldStorage::InstanceField {
+                instance, offset, ..
+            } => self
+                .heap
+                .observed_instance_field(instance, offset)
+                .map_err(heap_fault)?
+                .ok_or(FaultKind::UninitializedField)?,
+            FieldStorage::StaticCell(cell) => self.class_cell_value(cell)?,
+            FieldStorage::Method => {
+                self.class_method_value(target.receiver, target.member, s.effects)?
+            }
         };
         self.write(s.regs, dest, value)?;
         s.pc = next;

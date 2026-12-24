@@ -577,7 +577,6 @@ mod tests {
                 ObjectKind::Instance,
                 &[
                     Value::NULL,
-                    Value::NULL,
                     Value::int(crate::class::State::Ready as i64),
                     Value::NULL,
                 ],

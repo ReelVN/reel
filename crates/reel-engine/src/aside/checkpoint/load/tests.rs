@@ -212,7 +212,7 @@ fn restored_clock_resumed_before_adoption_settles_future_rounds() {
         let timer = (0..heap.instance_field_count(world).unwrap())
             .find_map(|index| {
                 let field = heap.instance_field(world, index).unwrap();
-                (field.name == "timer").then(|| heap.cell_read(field.cell).unwrap())
+                (field.name == "timer").then_some(field.value)
             })
             .unwrap();
         let references = crate::aside::stage::resources::SceneCapture {

@@ -135,6 +135,21 @@ impl RegisterWindow<'_> {
     pub(crate) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
         self.heap.observed_cell_value(cell)
     }
+    pub(crate) fn observed_instance_field(
+        &mut self,
+        instance: Value,
+        index: u32,
+    ) -> Result<Option<Value>, HeapError> {
+        self.heap.observed_instance_field(instance, index)
+    }
+    pub(crate) fn write_plain_instance_field(
+        &mut self,
+        instance: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.write_plain_instance_field(instance, index, value)
+    }
 
     /// Publish through the ordinary insertion barrier before setting its bitmap.
     pub(crate) fn write(&mut self, register: u32, value: Value) -> Result<(), HeapError> {

@@ -370,7 +370,7 @@ fn cached_script_method_reads_hit_in_scalar_blocks_and_keep_admission_and_effect
             .heap
             .alloc_record(
                 ObjectKind::Instance,
-                &[class, fields, Value::int(State::Ready as i64), Value::NULL],
+                &[class, Value::int(State::Ready as i64), Value::NULL],
             )
             .unwrap();
         let task = vm
@@ -501,6 +501,9 @@ fn synchronous_member_set_updates_initialized_fields_and_preserves_fault_and_bud
             .heap
             .alloc_record(ObjectKind::Class, &[Value::NULL; 9])
             .unwrap();
+        vm.heap
+            .set_class_fields(class, vec![contract].into_boxed_slice(), false)
+            .unwrap();
         let member = vm
             .heap
             .alloc_tuple(&[
@@ -527,7 +530,12 @@ fn synchronous_member_set_updates_initialized_fields_and_preserves_fault_and_bud
             .heap
             .alloc_record(
                 ObjectKind::Instance,
-                &[class, fields, Value::int(State::Ready as i64), Value::NULL],
+                &[
+                    class,
+                    Value::int(State::Ready as i64),
+                    Value::NULL,
+                    Value::int(7),
+                ],
             )
             .unwrap();
         let task = vm
@@ -563,14 +571,20 @@ fn synchronous_member_set_updates_initialized_fields_and_preserves_fault_and_bud
             };
             assert_eq!(usage.required_work, 12);
             assert_eq!(vm.task_location(task).unwrap().unwrap().pc, pc);
-            assert_eq!(vm.heap.cell_read(cell).unwrap().as_int(), Some(7));
+            assert_eq!(
+                vm.heap.instance_field_value(instance, 0).unwrap().as_int(),
+                Some(7)
+            );
             let RunOutcome::Returned(delivery) =
                 vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
             else {
                 panic!("expected MemberSet to succeed");
             };
             assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(99));
-            assert_eq!(vm.heap.cell_read(cell).unwrap().as_int(), Some(99));
+            assert_eq!(
+                vm.heap.instance_field_value(instance, 0).unwrap().as_int(),
+                Some(99)
+            );
         } else {
             let RunOutcome::Fault(delivery) =
                 vm.run_slice(task, SliceBudget::default(), || 0).unwrap()

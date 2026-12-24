@@ -41,7 +41,7 @@ impl Capture {
         let field = if heap.is_model_dict(host)? {
             heap.model_field(host, position as u32)?
         } else {
-            0 // State cells each own a single property.
+            position as u32
         };
         let binding = heap.property_binding(aside_vm::PropertyId { host, field })?;
         if binding.same_bits(Value::NULL) {

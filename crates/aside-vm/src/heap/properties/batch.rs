@@ -202,7 +202,7 @@ impl<'a> PropertyRead<'a> {
         Ok(())
     }
     pub(super) fn validate(&self, property: PropertyId, value: Value) -> Result<(), HeapError> {
-        if self.heap.is_model_cell(property.host)? {
+        if self.heap.is_model_cell(property.host)? || self.heap.is_model_instance(property.host)? {
             self.heap
                 .validate_host_property(property.host, property.field, value)
         } else if let Some(validate) = self

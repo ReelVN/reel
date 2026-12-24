@@ -223,26 +223,34 @@ impl Block<'_> {
                 return Ok(Exit::General(opcode));
             };
             let work = target.work() * if heap.reactive_evaluating() { 2 } else { 1 };
-            let Some(cell) = target.cell() else {
+            let storage = target.storage();
+            if matches!(storage, classes::FieldStorage::Method) {
                 return self.synchronous_method(meter, decoded, target, work);
-            };
+            }
             if let Some(property) = property {
                 match heap.reactive_derived_source(property) {
                     Ok(None) => {}
                     _ => return Ok(Exit::General(opcode)),
                 }
             }
-            (cell, work)
+            (storage, work)
         };
         self.cursor.member_symbol = Some(SymbolId(name));
         self.registers.count_peek_read();
         if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
             return Ok(Exit::Budget);
         }
-        let result = self.registers.observed_cell_value(target)
-        .map_err(heap_fault)
-        .and_then(|value| value.ok_or(FaultKind::UninitializedField))
-        .and_then(|value| self.registers.write(destination, value).map_err(heap_fault));
+        let value = match target {
+            classes::FieldStorage::InstanceField {
+                instance, offset, ..
+            } => self.registers.observed_instance_field(instance, offset),
+            classes::FieldStorage::StaticCell(cell) => self.registers.observed_cell_value(cell),
+            classes::FieldStorage::Method => unreachable!(),
+        };
+        let result = value
+            .map_err(heap_fault)
+            .and_then(|value| value.ok_or(FaultKind::UninitializedField))
+            .and_then(|value| self.registers.write(destination, value).map_err(heap_fault));
         match result {
             Ok(()) => {
                 self.cursor.advance(decoded.next);
@@ -330,7 +338,7 @@ impl Block<'_> {
         let Ok(value) = self.registers.peek(value_reg) else {
             return Ok(Exit::General(opcode));
         };
-        let (cell, work) = {
+        let (target_write, work) = {
             let heap = self.registers.heap_read();
             let Ok(read) = heap.read_object(object) else {
                 return Ok(Exit::General(opcode));
@@ -375,34 +383,95 @@ impl Block<'_> {
             ) else {
                 return Ok(Exit::General(opcode));
             };
-            let Some(cell) = target.cell() else {
-                return Ok(Exit::General(opcode));
-            };
-            if !matches!(heap.is_model_cell(cell), Ok(false)) {
-                return Ok(Exit::General(opcode));
+            match target.storage() {
+                classes::FieldStorage::InstanceField {
+                    instance,
+                    offset,
+                    contract,
+                } => {
+                    let Ok(inst_read) = heap.read_object(instance) else {
+                        return Ok(Exit::General(opcode));
+                    };
+                    if inst_read.is_model() {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let Ok(current) = inst_read.field(crate::class::INSTANCE_HEADER_LEN + offset)
+                    else {
+                        return Ok(Exit::General(opcode));
+                    };
+                    if current.is_uninit() {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let (mutable, builtin_ty, type_id) = match contract {
+                        Some(cached) => cached,
+                        None => {
+                            let Ok(c) = heap.instance_field_contract(instance, offset) else {
+                                return Ok(Exit::General(opcode));
+                            };
+                            (c.mutable, c.ty, c.type_id)
+                        }
+                    };
+                    if !mutable {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let accepted = match type_id {
+                        Some(ty) => self.types.accepts(self.program.package(), heap, ty, value),
+                        None => heap.accepts_builtin(builtin_ty, value),
+                    };
+                    if !matches!(accepted, Ok(true)) {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let extra = type_id.map_or(0, |ty| self.types.extra(ty));
+                    (
+                        classes::FieldStorage::InstanceField {
+                            instance,
+                            offset,
+                            contract,
+                        },
+                        target.work() + extra,
+                    )
+                }
+                classes::FieldStorage::StaticCell(cell) => {
+                    if !matches!(heap.is_model_cell(cell), Ok(false)) {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let Ok(info) = heap.cell_info(cell) else {
+                        return Ok(Exit::General(opcode));
+                    };
+                    if !info.initialized {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let accepted = match info.contract.type_id {
+                        Some(ty) => self.types.accepts(self.program.package(), heap, ty, value),
+                        None => heap.accepts_builtin(info.contract.ty, value),
+                    };
+                    if !matches!(accepted, Ok(true)) {
+                        return Ok(Exit::General(opcode));
+                    }
+                    let extra = info.contract.type_id.map_or(0, |ty| self.types.extra(ty));
+                    (
+                        classes::FieldStorage::StaticCell(cell),
+                        target.work() + extra,
+                    )
+                }
+                classes::FieldStorage::Method => return Ok(Exit::General(opcode)),
             }
-            let Ok(info) = heap.cell_info(cell) else {
-                return Ok(Exit::General(opcode));
-            };
-            if !info.initialized {
-                return Ok(Exit::General(opcode));
-            }
-            let accepted = match info.contract.type_id {
-                Some(ty) => self.types.accepts(self.program.package(), heap, ty, value),
-                None => heap.accepts_builtin(info.contract.ty, value),
-            };
-            if !matches!(accepted, Ok(true)) {
-                return Ok(Exit::General(opcode));
-            }
-            let extra = info.contract.type_id.map_or(0, |ty| self.types.extra(ty));
-            (cell, target.work() + extra)
         };
         self.cursor.member_symbol = Some(SymbolId(name));
         if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
             return Ok(Exit::Budget);
         }
         self.registers.count_peek_pair();
-        match self.registers.cell_write(cell, value).map_err(heap_fault) {
+        let write_result = match target_write {
+            classes::FieldStorage::InstanceField {
+                instance, offset, ..
+            } => self
+                .registers
+                .write_plain_instance_field(instance, offset, value),
+            classes::FieldStorage::StaticCell(cell) => self.registers.cell_write(cell, value),
+            classes::FieldStorage::Method => unreachable!(),
+        };
+        match write_result.map_err(heap_fault) {
             Ok(()) => {
                 self.cursor.advance(decoded.next);
                 Ok(Exit::Done)

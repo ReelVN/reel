@@ -46,7 +46,7 @@ fn script_closure_from_in(
 use crate::class::{ClassSlot, InstanceSlot, MemberSlot, State};
 
 mod reads;
-pub(super) use reads::{ClassRead, ClassReadContext};
+pub(super) use reads::{ClassRead, ClassReadContext, FieldStorage};
 
 #[cfg(test)]
 mod read_tests;
@@ -85,7 +85,6 @@ pub(super) enum BuildPhase {
 }
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum ConstructPhase {
-    Allocate,
     Fields,
     FieldResult,
     Init,
@@ -189,7 +188,12 @@ impl Vm {
             return Err(HeapError::AlreadyInitialized.into());
         }
         let owner = self.heap.get_field(closure, 2)?;
-        let calls = self.instance_slot(instance, InstanceSlot::Initializers)?;
+        let mut calls = self.instance_slot(instance, InstanceSlot::Initializers)?;
+        if calls.same_bits(Value::NULL) {
+            calls = self.heap.alloc_array(&[])?;
+            self.heap
+                .set_field(instance, InstanceSlot::Initializers as u32, calls)?;
+        }
         for index in 0..self.heap.info(calls)?.len {
             if self.heap.get_field(calls, index)?.same_bits(owner) {
                 return Err(HeapError::AlreadyInitialized.into());
@@ -262,20 +266,56 @@ impl Vm {
             }
             return self.class_method_value(receiver, member, effects);
         }
-        let cell = self.member_cell(receiver, member).map_err(heap_fault)?;
-        if let Some(value) = write {
-            let info = self.heap.cell_info(cell).map_err(heap_fault)?;
-            if !self.heap.is_model_cell(cell).map_err(heap_fault)? {
-                self.check_cell_type(info.contract, value)?;
+        match self.member_storage(receiver, member).map_err(heap_fault)? {
+            FieldStorage::InstanceField {
+                instance, offset, ..
+            } => {
+                if let Some(value) = write {
+                    let initialized = self
+                        .heap
+                        .instance_field_initialized(instance, offset)
+                        .map_err(heap_fault)?;
+                    let contract = self
+                        .heap
+                        .instance_field_contract(instance, offset)
+                        .map_err(heap_fault)?;
+                    if !self.heap.is_model_instance(instance).map_err(heap_fault)? {
+                        self.check_cell_type(contract, value)?;
+                    }
+                    if initialized {
+                        self.heap
+                            .instance_field_write(instance, offset, value)
+                            .map_err(heap_fault)?;
+                    } else {
+                        self.heap
+                            .initialize_instance_field(instance, offset, value)
+                            .map_err(heap_fault)?;
+                    }
+                    Ok(value)
+                } else {
+                    self.heap
+                        .observed_instance_field(instance, offset)
+                        .map_err(heap_fault)?
+                        .ok_or(FaultKind::UninitializedField)
+                }
             }
-            if info.initialized {
-                self.heap.cell_write(cell, value).map_err(heap_fault)?;
-            } else {
-                self.heap.cell_initialize(cell, value).map_err(heap_fault)?;
+            FieldStorage::StaticCell(cell) => {
+                if let Some(value) = write {
+                    let info = self.heap.cell_info(cell).map_err(heap_fault)?;
+                    if !self.heap.is_model_cell(cell).map_err(heap_fault)? {
+                        self.check_cell_type(info.contract, value)?;
+                    }
+                    if info.initialized {
+                        self.heap.cell_write(cell, value).map_err(heap_fault)?;
+                    } else {
+                        self.heap.cell_initialize(cell, value).map_err(heap_fault)?;
+                    }
+                    Ok(value)
+                } else {
+                    self.class_cell_value(cell)
+                }
             }
-            Ok(value)
-        } else {
-            self.class_cell_value(cell)
+            FieldStorage::Method => unreachable!(),
         }
     }
 
@@ -299,11 +339,19 @@ impl Vm {
         {
             return Err(FaultKind::Type);
         }
-        let cell = self.member_cell(receiver, member).map_err(heap_fault)?;
-        Ok(crate::PropertyId {
-            host: cell,
-            field: 0,
-        })
+        match self.member_storage(receiver, member).map_err(heap_fault)? {
+            FieldStorage::InstanceField {
+                instance, offset, ..
+            } => Ok(crate::PropertyId {
+                host: instance,
+                field: offset,
+            }),
+            FieldStorage::StaticCell(cell) => Ok(crate::PropertyId {
+                host: cell,
+                field: 0,
+            }),
+            FieldStorage::Method => Err(FaultKind::Type),
+        }
     }
     pub(super) fn class_member_cost(&self, object: Value) -> Result<u64, VmError> {
         let class = match self.heap.read_object(object)?.kind() {
@@ -321,9 +369,15 @@ impl Vm {
         let extra = self
             .member_target(object, name)
             .ok()
-            .and_then(|(receiver, member)| self.member_cell(receiver, member).ok())
-            .and_then(|cell| self.heap.cell_info(cell).ok())
-            .and_then(|info| info.contract.type_id)
+            .and_then(|(receiver, member)| self.member_storage(receiver, member).ok())
+            .and_then(|storage| match storage {
+                FieldStorage::InstanceField {
+                    instance, offset, ..
+                } => self.heap.instance_field_contract(instance, offset).ok(),
+                FieldStorage::StaticCell(cell) => self.heap.cell_info(cell).ok().map(|i| i.contract),
+                FieldStorage::Method => None,
+            })
+            .and_then(|contract| contract.type_id)
             .map_or(0, |ty| self.type_checks.extra(ty));
         Ok(extra)
     }
@@ -429,30 +483,29 @@ impl Vm {
         {
             return Err(FaultKind::Uninitialized);
         }
+        let layout = self
+            .class_slot(class, ClassSlot::Fields)
+            .map_err(heap_fault)?;
+        let field_count = self.heap.info(layout).map_err(heap_fault)?.len;
+        let has_initializers = self
+            .heap
+            .class_has_initializers(class)
+            .map_err(heap_fault)?;
         let instance = self
             .heap
-            .alloc_record(
-                ObjectKind::Instance,
-                &[
-                    class,
-                    Value::NULL,
-                    Value::int(State::Constructing as i64),
-                    Value::NULL,
-                ],
-            )
+            .alloc_instance(class, field_count, State::Constructing)
             .map_err(heap_fault)?;
         self.put(s.env, 3, instance).map_err(vm_fault)?;
-        for slot in [InstanceSlot::Fields, InstanceSlot::Initializers] {
-            let array = self.heap.alloc_array(&[]).map_err(heap_fault)?;
-            self.heap
-                .set_field(instance, slot as u32, array)
-                .map_err(heap_fault)?;
-        }
+        let initial_phase = if has_initializers {
+            ConstructPhase::Fields
+        } else {
+            ConstructPhase::Init
+        };
         s.phase = ScriptPhase::Class(ClassStep::Construct {
             dest,
             call,
             count,
-            phase: ConstructPhase::Allocate,
+            phase: initial_phase,
             index: 0,
         });
         Ok(())
@@ -578,23 +631,6 @@ impl Vm {
                 class_growth(ClassSlot::Types)?
             }
             ClassStep::Construct {
-                phase: ConstructPhase::Allocate,
-                index,
-                ..
-            } => {
-                if index
-                    < self
-                        .heap
-                        .info(self.class_slot(class, ClassSlot::Fields)?)?
-                        .len
-                {
-                    let fields = self.instance_slot(root, InstanceSlot::Fields)?;
-                    Values::growth_bytes(self.heap.info(fields)?.len.into(), 1)
-                } else {
-                    0
-                }
-            }
-            ClassStep::Construct {
                 phase: ConstructPhase::Fields,
                 ..
             } => Values::allocation_bytes(3),
@@ -603,8 +639,12 @@ impl Vm {
                 ..
             } => {
                 let calls = self.instance_slot(root, InstanceSlot::Initializers)?;
-                Values::allocation_bytes(3)
-                    + Values::growth_bytes(self.heap.info(calls)?.len.into(), 1)
+                let growth = if calls.same_bits(Value::NULL) {
+                    Values::allocation_bytes(1)
+                } else {
+                    Values::growth_bytes(self.heap.info(calls)?.len.into(), 1)
+                };
+                Values::allocation_bytes(3) + growth
             }
             _ => 0,
         };
@@ -739,32 +779,28 @@ impl Vm {
             work += call_work + 4;
             bytes += call_bytes;
         }
-        let result_cell = match step {
+        let result_type = match step {
             ClassStep::Build {
                 phase: BuildPhase::StaticResult,
                 index,
                 ..
-            } => Some(
-                self.heap
-                    .get_field(self.class_slot(class, ClassSlot::Statics)?, index)?,
-            ),
+            } => self
+                .heap
+                .cell_info(
+                    self.heap
+                        .get_field(self.class_slot(class, ClassSlot::Statics)?, index)?,
+                )?
+                .contract
+                .type_id,
             ClassStep::Construct {
                 phase: ConstructPhase::FieldResult,
                 index,
                 ..
-            } => Some(
-                self.heap
-                    .get_field(self.instance_slot(root, InstanceSlot::Fields)?, index)?,
-            ),
+            } => self.heap.instance_field_contract(root, index)?.type_id,
             _ => None,
         };
-        if let Some(cell) = result_cell {
-            work += self
-                .heap
-                .cell_info(cell)?
-                .contract
-                .type_id
-                .map_or(0, |ty| self.type_checks.extra(ty));
+        if let Some(ty) = result_type {
+            work += self.type_checks.extra(ty);
         }
         if !meter.take(0, work, bytes) {
             return Ok(false);
@@ -1028,6 +1064,31 @@ impl Vm {
                 next = BuildPhase::Statics;
             }
             BuildPhase::Finish => {
+                let layout = self.class_slot(class, ClassSlot::Fields)?;
+                let len = self.heap.info(layout)?.len;
+                let mut contracts = Vec::with_capacity(len as usize);
+                let mut has_initializers = false;
+                for i in 0..len {
+                    let member = self.heap.get_field(layout, i)?;
+                    let owner = self.heap.get_field(member, MemberSlot::Owner as u32)?;
+                    let field_index = self
+                        .heap
+                        .get_field(member, MemberSlot::Index as u32)?
+                        .as_int()
+                        .unwrap() as usize;
+                    let field = &self.class_desc(owner)?.fields[field_index];
+                    if field.initializer.is_some() {
+                        has_initializers = true;
+                    }
+                    let function = self
+                        .class_slot(owner, ClassSlot::Function)?
+                        .as_int()
+                        .unwrap() as usize;
+                    let module = self.program.package().functions[function].module;
+                    contracts.push(self.contract(module, field.ty, field.mutable));
+                }
+                self.heap
+                    .set_class_fields(class, contracts.into_boxed_slice(), has_initializers)?;
                 self.heap.set_field(
                     class,
                     ClassSlot::State as u32,
@@ -1058,36 +1119,10 @@ impl Vm {
     ) -> Result<(), VmError> {
         let (dest, call, count) = site;
         let layout = self.class_slot(class, ClassSlot::Fields)?;
-        let fields = self.instance_slot(instance, InstanceSlot::Fields)?;
         let len = self.heap.info(layout)?.len;
         let mut next = phase;
         let mut cursor = index + 1;
         match phase {
-            ConstructPhase::Allocate => {
-                if index == len {
-                    next = ConstructPhase::Fields;
-                    cursor = 0;
-                } else {
-                    let member = self.heap.get_field(layout, index)?;
-                    let owner = self.heap.get_field(member, MemberSlot::Owner as u32)?;
-                    let field_index = self
-                        .heap
-                        .get_field(member, MemberSlot::Index as u32)?
-                        .as_int()
-                        .unwrap() as usize;
-                    let field = &self.class_desc(owner)?.fields[field_index];
-                    let function = self
-                        .class_slot(owner, ClassSlot::Function)?
-                        .as_int()
-                        .unwrap();
-                    let cell = self.heap.alloc_language_cell(self.contract(
-                        self.program.package().functions[function as usize].module,
-                        field.ty,
-                        field.mutable,
-                    ))?;
-                    self.heap.array_push(fields, cell)?;
-                }
-            }
             ConstructPhase::Fields => {
                 if index == len {
                     next = ConstructPhase::Init;
@@ -1118,11 +1153,11 @@ impl Vm {
                 }
             }
             ConstructPhase::FieldResult => {
-                let cell = self.heap.get_field(fields, index)?;
+                let contract = self.heap.instance_field_contract(instance, index)?;
                 let value = self.value(s.env, 2)?;
-                self.check_cell_type(self.heap.cell_info(cell)?.contract, value)
+                self.check_cell_type(contract, value)
                     .map_err(|_| VmError::Heap(HeapError::TypeMismatch))?;
-                self.heap.cell_initialize(cell, value)?;
+                self.heap.initialize_instance_field(instance, index, value)?;
                 self.clear(s.env, 2)?;
                 next = ConstructPhase::Fields;
             }
@@ -1159,31 +1194,27 @@ impl Vm {
                 }
             }
             ConstructPhase::Validate => {
-                if index == len {
-                    self.heap.set_field(
-                        instance,
-                        InstanceSlot::State as u32,
-                        Value::int(State::Ready as i64),
-                    )?;
-                    self.heap.set_field(
-                        instance,
-                        InstanceSlot::Initializers as u32,
-                        Value::NULL,
-                    )?;
-                    self.put(s.regs, dest.0, instance)?;
-                    self.clear(s.env, 2)?;
-                    self.clear(s.env, 3)?;
-                    s.pc = s.instruction_end;
-                    s.phase = ScriptPhase::Body;
-                    return Ok(());
+                for i in index..len {
+                    if !self.heap.instance_field_initialized(instance, i)? {
+                        return Err(HeapError::UninitializedField.into());
+                    }
                 }
-                if !self
-                    .heap
-                    .cell_info(self.heap.get_field(fields, index)?)?
-                    .initialized
-                {
-                    return Err(HeapError::UninitializedField.into());
-                }
+                self.heap.set_field(
+                    instance,
+                    InstanceSlot::State as u32,
+                    Value::int(State::Ready as i64),
+                )?;
+                self.heap.set_field(
+                    instance,
+                    InstanceSlot::Initializers as u32,
+                    Value::NULL,
+                )?;
+                self.put(s.regs, dest.0, instance)?;
+                self.clear(s.env, 2)?;
+                self.clear(s.env, 3)?;
+                s.pc = s.instruction_end;
+                s.phase = ScriptPhase::Body;
+                return Ok(());
             }
         }
         s.phase = ScriptPhase::Class(ClassStep::Construct {

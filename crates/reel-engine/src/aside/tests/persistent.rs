@@ -159,11 +159,10 @@ fn instance_capture_checks_field_cells_and_releases_cancelled_scratch() {
         for _ in 0..5 {
             assert!(!capture.step(vm.vm.heap(), 1, 1).unwrap().0);
         }
-        let cell = vm.vm.heap().instance_field(value, 0).unwrap().cell;
         let before_write = vm.vm.heap().stats().charged_bytes;
         vm.vm
             .heap_mut()
-            .cell_write(cell, Value::float(0.3))
+            .instance_field_write(value, 0, Value::float(0.3))
             .unwrap();
         let write_storage = vm.vm.heap().stats().charged_bytes - before_write;
         let error = loop {
@@ -207,7 +206,7 @@ fn instance_capture_rejects_unfinished_failed_and_executable_data() {
 }
 
 #[test]
-fn instance_capture_includes_unread_field_edits_at_its_consistent_capture_point() {
+fn instance_capture_rejects_mid_capture_field_edits_atomically() {
     let code = r#"
         class Settings { let first: int = 1; let mut second: int = 2; }
         fn opening() { persistent.write("settings", model(Settings())); }
@@ -215,27 +214,12 @@ fn instance_capture_includes_unread_field_edits_at_its_consistent_capture_point(
     let (_, mut vm, _, value) = pending_write(code, true);
     let mut capture = Capture::new(vm.vm.heap(), value).unwrap();
     assert!(!capture.step(vm.vm.heap(), 1, 4096).unwrap().0);
-    let field = vm.vm.heap().instance_field(value, 1).unwrap().cell;
-    vm.vm.heap_mut().cell_write(field, Value::int(3)).unwrap();
-    while !capture.step(vm.vm.heap(), 1, 1).unwrap().0 {}
-    let (document, charge) = capture.finish().unwrap();
-    let owner = vm.root_owner;
-    let mut restore = crate::aside::data::Restore::new(vm.vm.heap_mut(), owner, document).unwrap();
-    let record = loop {
-        if let Some(value) = restore.step(vm.vm.heap_mut(), 1, 1).unwrap() {
-            break value;
-        }
-    };
-    assert_eq!(
-        vm.vm.heap().dict_entry(record, 0).unwrap().1.as_int(),
-        Some(1)
-    );
-    assert_eq!(
-        vm.vm.heap().dict_entry(record, 1).unwrap().1.as_int(),
-        Some(3)
-    );
-    restore.release(vm.vm.heap_mut()).unwrap();
-    drop(charge);
+    vm.vm
+        .heap_mut()
+        .instance_field_write(value, 1, Value::int(3))
+        .unwrap();
+    let error = capture.step(vm.vm.heap(), 1, 1).unwrap_err();
+    assert!(error.to_string().contains("changed during capture"));
 }
 
 #[test]

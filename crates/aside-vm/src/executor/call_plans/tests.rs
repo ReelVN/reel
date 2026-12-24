@@ -75,7 +75,6 @@ fn loaded(case: u8, encoded: bool) -> (Vm, TaskId, Value) {
                 ObjectKind::Instance,
                 &[
                     Value::NULL,
-                    Value::NULL,
                     Value::int(if case == 5 {
                         State::Failed
                     } else {

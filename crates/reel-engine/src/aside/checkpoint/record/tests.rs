@@ -200,7 +200,7 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
         (0..heap.instance_field_count(state).unwrap())
             .find_map(|index| {
                 let field = heap.instance_field(state, index).unwrap();
-                (field.name == name).then(|| heap.cell_read(field.cell).unwrap())
+                (field.name == name).then_some(field.value)
             })
             .unwrap()
     };

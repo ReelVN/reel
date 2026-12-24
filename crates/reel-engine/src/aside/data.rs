@@ -492,14 +492,13 @@ impl Capture {
                         if !complete {
                             continue;
                         }
-                        self.watch_cell(heap, field.cell)?;
                         if let (Some(state), Some(context)) = (&mut self.typed, context) {
                             state
                                 .field(heap, context, value, offset, &mut self.charge)
                                 .map_err(TypedDataError::from)?;
-                            self.capture_model_binding(heap, context, field.cell, object, offset)?;
+                            self.capture_model_binding(heap, context, value, object, offset)?;
                         }
-                        (key, heap.cell_read(field.cell)?)
+                        (key, field.value)
                     } else {
                         if let Some(context) = context {
                             self.capture_model_binding(heap, context, value, object, offset)?;

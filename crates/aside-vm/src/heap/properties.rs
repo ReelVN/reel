@@ -148,9 +148,8 @@ impl Heap {
         if !binding.field(0)?.same_bits(Value::NULL) {
             return Err(HeapError::WrongKind);
         }
+        let writable = writable && self.property_access(property)? && binding.len() == 4;
         let (owner, _) = self.property_location(property)?;
-        let writable =
-            writable && property.field < owner.observable_writable() && binding.len() == 4;
         let generation = owner.property_generation();
         self.barrier(property.host)?;
         let key = self.key(reference)?;
@@ -214,6 +213,9 @@ impl Heap {
 
     fn property_access(&self, property: PropertyId) -> Result<bool, HeapError> {
         let (owner, _) = self.property_location(property)?;
+        if owner.kind == ObjectKind::Instance {
+            return Ok(self.instance_field_contract(property.host, property.field)?.mutable);
+        }
         Ok(property.field < owner.observable_writable())
     }
 
@@ -342,6 +344,10 @@ impl Heap {
             ObjectKind::Cell if receiver.is_model() => {
                 self.property_access(property)?;
                 return self.cell_read(property.host);
+            }
+            ObjectKind::Instance if receiver.is_model() => {
+                self.property_access(property)?;
+                return self.instance_field_value(property.host, property.field);
             }
             ObjectKind::Dict if receiver.is_model() => (
                 property.host,
@@ -634,6 +640,10 @@ impl Heap {
         if receiver.kind() == ObjectKind::Cell {
             if !self.cell_read(property.host)?.same_bits(value) {
                 self.store_cell_value(property.host, value)?;
+            }
+        } else if receiver.kind() == ObjectKind::Instance {
+            if !self.instance_field_value(property.host, property.field)?.same_bits(value) {
+                self.store_instance_field_value(property.host, property.field, value)?;
             }
         } else {
             let position = receiver.model_position(self, property.field)?;

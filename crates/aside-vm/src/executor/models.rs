@@ -1,6 +1,6 @@
 //! Resumable data graph copying, owned by the calling native activation.
 use super::*;
-use crate::class::{InstanceSlot, State};
+use crate::class::State;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -170,16 +170,8 @@ impl ModelCopy {
             ObjectKind::TextBuffer => heap.alloc_text_buffer("")?,
             ObjectKind::ByteBuffer => heap.alloc_byte_buffer(&[])?,
             ObjectKind::Instance => {
-                let (class, _) = heap.instance_data(value)?;
-                heap.alloc_record(
-                    ObjectKind::Instance,
-                    &[
-                        class,
-                        Value::NULL,
-                        Value::int(State::Ready as i64),
-                        Value::NULL,
-                    ],
-                )?
+                let (class, count) = heap.instance_data(value)?;
+                heap.alloc_instance(class, count, State::Ready)?
             }
             ObjectKind::Cell => {
                 let cell = heap.cell_info(value)?;
@@ -222,7 +214,9 @@ impl ModelCopy {
             self.cursor += 1;
             return Ok(false);
         }
-        let len = if matches!(item.kind, ObjectKind::Instance | ObjectKind::Cell) {
+        let len = if item.kind == ObjectKind::Instance {
+            info.len.saturating_sub(crate::class::INSTANCE_HEADER_LEN)
+        } else if item.kind == ObjectKind::Cell {
             1
         } else {
             info.len
@@ -236,9 +230,8 @@ impl ModelCopy {
         }
         match item.kind {
             ObjectKind::Instance => {
-                let (_, fields) = heap.instance_data(item.source)?;
-                let fields = self.copy_value(heap, fields)?;
-                heap.set_field(item.target, InstanceSlot::Fields as u32, fields)?;
+                let value = self.copy_value(heap, heap.instance_field_value(item.source, item.index)?)?;
+                heap.store_instance_field_value(item.target, item.index, value)?;
                 item.index += 1;
             }
             ObjectKind::Cell => {

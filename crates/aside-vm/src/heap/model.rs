@@ -14,7 +14,11 @@ enum ModelSlot {
 
 impl ObjectRead<'_> {
     fn uses_model_properties(self) -> bool {
-        self.is_model() && matches!(self.kind(), ObjectKind::Dict | ObjectKind::Cell)
+        self.is_model()
+            && matches!(
+                self.kind(),
+                ObjectKind::Dict | ObjectKind::Instance | ObjectKind::Cell
+            )
     }
 
     pub(super) fn property_fields(self, host: Value) -> Result<Value, HeapError> {
@@ -152,6 +156,15 @@ impl Heap {
             extras.property_owner = Some(key);
             extras.observable_fields = fields;
             extras.observable_writable = fields;
+        } else if object.kind == ObjectKind::Instance {
+            let fields = object
+                .payload
+                .len()
+                .saturating_sub(crate::class::INSTANCE_HEADER_LEN);
+            let extras = object.extras_mut();
+            extras.property_owner = Some(key);
+            extras.observable_fields = fields;
+            extras.observable_writable = fields;
         } else if let Payload::Cell(cell) = &object.payload {
             let mutable = u32::from(cell.contract.mutable);
             let extras = object.extras_mut();
@@ -163,7 +176,7 @@ impl Heap {
         Ok(())
     }
 
-    pub(super) fn adopt_model_value(
+    pub(crate) fn adopt_model_value(
         &mut self,
         owner: Value,
         value: Value,
@@ -266,11 +279,12 @@ impl Heap {
         let object = self.object(self.key(value)?)?;
         if object.kind == ObjectKind::Instance {
             // Class layouts contain methods/statics and are shared, not data edges.
-            Ok(if edge == 0 {
-                Some(self.instance_data(value)?.1)
+            let (_, count) = self.instance_data(value)?;
+            if edge < count {
+                Ok(Some(self.instance_field_value(value, edge)?))
             } else {
-                None
-            })
+                Ok(None)
+            }
         } else {
             Ok(object.payload.edge(edge))
         }
