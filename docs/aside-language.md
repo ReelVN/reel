@@ -25,7 +25,7 @@ Aside is a dynamic embedded scripting language implemented in safe Rust (`#![for
 
 ## 3. Functions, classes, and modules
 
-- **Calls**: Positional arguments precede named arguments; spreads (`...items`, `...dict`) and per-call defaults evaluate in parameter order.
+- **Calls** follow source order for argument expressions and spreads (`...items`, `...dict`). Positional arguments precede named arguments. Names bind to the matching parameters. Missing defaults evaluate in parameter order on each call.
 - **Classes**: Single acyclic inheritance (`class Child: Parent`), `let` / `let mut` fields, `init(self, ...)`, `super`, and `static` members. Reading a method binds its receiver.
 - **Modules**: Static imports resolved in topological SCC order during module initialization (`NoWait`).
 

@@ -1403,7 +1403,7 @@ impl Vm {
         else {
             return Ok(false);
         };
-        if desc.contract.is_some() {
+        if desc.contract.is_some() || !desc.names.is_empty() {
             return Ok(false);
         }
         let Arguments::Window(window) = desc.arguments else {

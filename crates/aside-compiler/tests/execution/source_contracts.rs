@@ -299,6 +299,35 @@ fn patterns_guards_and_enum_payloads() {
 }
 
 #[test]
+fn named_arguments_bind_by_name_after_source_order_evaluation() {
+    let compiled = compile_source(
+        r#"fn pair(a, b) { a * 10 + b }
+        fn main() {
+            let mut n = 0;
+            fn next() { n += 1; n }
+            if pair(b: next(), a: next()) != 21 { throw "evaluation order"; }
+            pair(b: 2, a: 1)
+        }"#,
+    );
+    let main = function_id(compiled.program.package(), "main");
+    let mut vm = load_initialized(compiled.program, compiled.entry, false);
+    for deadline_ns in [None, Some(2_000_000)] {
+        let task = vm
+            .start(main, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        let budget = SliceBudget {
+            deadline_ns,
+            ..Default::default()
+        };
+        let RunOutcome::Returned(id) = vm.run_slice(task, budget, || 0).unwrap() else {
+            panic!("named call failed with deadline {deadline_ns:?}");
+        };
+        assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(12));
+        vm.discard_delivery(id).unwrap();
+    }
+}
+
+#[test]
 fn named_spreads_and_builtin_argument_binding() {
     for (source, expected) in [
         (

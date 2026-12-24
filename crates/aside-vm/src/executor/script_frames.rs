@@ -185,6 +185,7 @@ impl Vm {
                 && let Descriptor::Call(desc) = &self.program.package().functions
                     [caller.code.function.index()]
                 .descriptors[descriptor.index()]
+                && desc.names.is_empty()
                 && let Arguments::Window(window) = desc.arguments
                 && window.len == count
             {

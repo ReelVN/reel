@@ -47,7 +47,7 @@
 
 范围为 `aside-vm`、`aside-compiler`、`aside-host`、`aside-std` 及受影响的 `reel-{engine,player,cli,dev}`。本阶段以现有 B01 与 REELCHK2 路径复现和修复，旧链按 M3 删除。
 
-- [ ] **M0.5-01 具名实参**　在 `executor/script_frames.rs` 与 `executor/scalars.rs` 两个窗口入口排除有名称的调用。验证源码求值顺序及 `pair(b: 2, a: 1) == 12`，有无截止时间均正确，位置实参与默认值保持正常。
+- [x] **M0.5-01 具名实参**　在 `executor/script_frames.rs` 与 `executor/scalars.rs` 两个窗口入口排除有名称的调用。验证源码求值顺序及 `pair(b: 2, a: 1) == 12`，有无截止时间均正确，位置实参与默认值保持正常。
 - [ ] **M0.5-02 增量 GC**　`executor/mod.rs` 与 `gc.rs` 按稳定任务槽扫描，标记收尾重扫活跃栈，处理新建、复用与开放捕获。双任务仅用参数持有数组时在增量步骤间换任务，逐根预算及默认预算下两者均存活。
 - [ ] **M0.5-03 跨任务读取**　从 `executor/resume/capture.rs` 显式读取目标任务栈，查清其他非活动任务读取。原 15 个越界场景全部通过，栈长度相同也不能串值。
 - [ ] **M0.5-04 容量配额**　`payload.rs`、`heap.rs` 与 `heap/dict/index.rs` 按实际容量增长与释放收费。复测 storage 的活数组用例和 3 MiB 下 8 个受根保护数组轮流 push/pop 65,537 个元素。不能留下未计费容量，拒绝扩容时保持原值。

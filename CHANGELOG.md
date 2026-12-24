@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Fixed Aside calls that bound named arguments by position when the argument order differed from the parameter order.
+
 ## 0.5.0 — 2026-12-23
 
 ### Before upgrading
