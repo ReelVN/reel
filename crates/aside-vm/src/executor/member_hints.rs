@@ -11,7 +11,85 @@ use std::cell::Cell;
 
 const SLOTS: usize = 256;
 pub(super) const CLASS_SLOTS: usize = 64;
+const CLASS_IC_SLOTS: usize = 256;
 pub(super) const MAX_KEY_BYTES: usize = 64;
+
+#[derive(Clone, Copy)]
+pub(in crate::executor) struct ClassIcSlot {
+    pub function: u32,
+    pub pc: u32,
+    pub class_raw: u64,
+    pub layout_version: u64,
+    pub name: u32,
+    pub offset: u32,
+    pub is_method: bool,
+    pub work: u32,
+    pub member_raw: u64,
+    pub closure_raw: u64,
+    pub owner_raw: u64,
+}
+
+impl Default for ClassIcSlot {
+    fn default() -> Self {
+        Self {
+            function: u32::MAX,
+            pc: 0,
+            class_raw: 0,
+            layout_version: 0,
+            name: 0,
+            offset: 0,
+            is_method: false,
+            work: 0,
+            member_raw: 0,
+            closure_raw: 0,
+            owner_raw: 0,
+        }
+    }
+}
+
+pub(in crate::executor) struct ClassIc {
+    entries: Box<[Cell<ClassIcSlot>; CLASS_IC_SLOTS]>,
+}
+
+impl Default for ClassIc {
+    fn default() -> Self {
+        Self {
+            entries: Box::new(std::array::from_fn(|_| Cell::new(ClassIcSlot::default()))),
+        }
+    }
+}
+
+impl ClassIc {
+    #[inline]
+    fn slot(function: FunctionId, pc: Pc) -> usize {
+        (function.0.wrapping_mul(0x9e37_79b9) ^ pc.0.wrapping_mul(0x85eb_ca6b)) as usize
+            & (CLASS_IC_SLOTS - 1)
+    }
+
+    #[inline]
+    pub(in crate::executor) fn get(
+        &self,
+        function: FunctionId,
+        pc: Pc,
+        class_raw: u64,
+        layout_version: u64,
+        name: u32,
+    ) -> Option<ClassIcSlot> {
+        let entry = self.entries[Self::slot(function, pc)].get();
+        (entry.function == function.0
+            && entry.pc == pc.0
+            && entry.class_raw == class_raw
+            && entry.layout_version == layout_version
+            && entry.name == name)
+            .then_some(entry)
+    }
+
+    #[inline]
+    pub(in crate::executor) fn remember(&self, slot: ClassIcSlot) {
+        let idx = Self::slot(FunctionId(slot.function), Pc(slot.pc));
+        self.entries[idx].set(slot);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Hint {

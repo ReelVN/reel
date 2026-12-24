@@ -123,6 +123,23 @@ impl RegisterWindow<'_> {
     ) -> Result<(), HeapError> {
         self.heap.set_field(object, index, value)
     }
+    pub(crate) fn dict_store(
+        &mut self,
+        dict: Value,
+        position: u32,
+        key: Value,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.dict_store(dict, position, key, value)
+    }
+    pub(crate) fn dict_overwrite_plain(
+        &mut self,
+        dict: Value,
+        position: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.dict_overwrite_plain(dict, position, value)
+    }
     pub(crate) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
         self.heap.observed_cell_value(cell)
     }

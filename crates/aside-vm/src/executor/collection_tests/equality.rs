@@ -154,7 +154,7 @@ fn byte_batch_respects_segment_work_and_existing_clock_batch_bounds() {
     for mutation in [1, 7, 4096] {
         for work in [1, 7, 64] {
             for clock in [None, Some(0), Some(3), Some(31)] {
-                let text = "x".repeat(1024);
+                let text = "x".repeat(2048);
                 let mut limits = VmLimits::default();
                 limits.heap.max_mutation_bytes = mutation;
                 let mut vm = load_with_limits(

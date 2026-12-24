@@ -10,6 +10,7 @@ pub(in crate::executor) struct ClassRead {
     member: Value,
     cell: Option<Value>,
     work: u64,
+    method_cache: Option<(u64, u64)>,
 }
 
 impl ClassRead {
@@ -24,6 +25,9 @@ impl ClassRead {
     }
     pub(in crate::executor) fn work(&self) -> u64 {
         self.work
+    }
+    pub(in crate::executor) fn method_cache(&self) -> Option<(u64, u64)> {
+        self.method_cache
     }
 }
 
@@ -40,6 +44,7 @@ impl Vm {
         ClassReadContext {
             heap: &self.heap,
             class_member_hints: &self.class_member_hints,
+            class_ic: &self.class_ic,
             #[cfg(feature = "profiling")]
             profile: &self.step_costs,
         }

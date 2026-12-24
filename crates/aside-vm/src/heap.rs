@@ -353,6 +353,7 @@ pub(crate) struct Object {
     pub metadata_scanned: bool,
     pub queued: bool,
     pub dying: bool,
+    pub class_members: bool,
     watched: bool,
 }
 
@@ -484,6 +485,7 @@ pub struct Heap {
     pub(crate) changes: changes::Changes,
     host_retirement_revision: u64,
     host_write_revision: u64,
+    pub(crate) class_layout_version: u64,
     validating_properties: bool,
     pub(crate) limits: HeapLimits,
     reserved: u64,
@@ -588,6 +590,7 @@ impl Heap {
             changes: Default::default(),
             host_retirement_revision: 0,
             host_write_revision: 0,
+            class_layout_version: 1,
             validating_properties: false,
             limits,
             reserved: estimate,
@@ -796,6 +799,7 @@ impl Heap {
             metadata_scanned: false,
             queued,
             dying: false,
+            class_members: false,
             watched: false,
         });
         self.allocations.push_back(key);
@@ -835,7 +839,21 @@ impl Heap {
         for part in parts {
             values.extend_from_slice(part);
         }
-        Ok(self.allocate(kind, Payload::Values(values), None, bytes))
+        let value = self.allocate(kind, Payload::Values(values), None, bytes);
+        if kind == ObjectKind::Class {
+            for part in parts {
+                for &v in part {
+                    if v.tag() == crate::ValueTag::Object
+                        && let Ok(vk) = self.key(v)
+                        && let Some(vobj) = self.objects.get_mut(vk)
+                        && vobj.kind == ObjectKind::Array
+                    {
+                        vobj.class_members = true;
+                    }
+                }
+            }
+        }
+        Ok(value)
     }
     pub fn alloc_array(&mut self, values: &[Value]) -> Result<Value, HeapError> {
         self.allocate_values(ObjectKind::Array, [values])
@@ -1207,12 +1225,26 @@ impl Heap {
         self.adopt_model_value(target, value)?;
         self.barrier(value)?;
         let obj = self.objects.get_mut(key).unwrap();
+        let is_class = obj.kind == ObjectKind::Class;
+        let is_class_members = obj.class_members;
         match &mut obj.payload {
             Payload::Values(values) => values.set(position, value),
             Payload::Cell(_) => unreachable!(),
             _ => unreachable!(),
         }
         self.changes.record_content_write(key, obj);
+        if is_class {
+            if value.tag() == crate::ValueTag::Object
+                && let Ok(vk) = self.key(value)
+                && let Some(vobj) = self.objects.get_mut(vk)
+                && vobj.kind == ObjectKind::Array
+            {
+                vobj.class_members = true;
+            }
+            self.class_layout_version = self.class_layout_version.wrapping_add(1);
+        } else if is_class_members {
+            self.class_layout_version = self.class_layout_version.wrapping_add(1);
+        }
         self.invalidate_reactive(target, None)?;
         Ok(())
     }

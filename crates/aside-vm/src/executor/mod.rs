@@ -538,6 +538,7 @@ pub struct Vm {
     member_hints: member_hints::MemberHints,
     dict_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
+    class_ic: member_hints::ClassIc,
     method_bindings: method_bindings::MethodBindings,
     heap: Heap,
     limits: VmLimits,

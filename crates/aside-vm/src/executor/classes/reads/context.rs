@@ -5,6 +5,7 @@ pub(in crate::executor) struct ClassReadContext<'a> {
     pub(in crate::executor) heap: &'a Heap,
     pub(in crate::executor) class_member_hints:
         &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
+    pub(in crate::executor) class_ic: &'a member_hints::ClassIc,
     #[cfg(feature = "profiling")]
     pub(in crate::executor) profile: &'a step_costs::State,
 }
@@ -219,20 +220,116 @@ impl ClassReadContext<'_> {
         name: SymbolId,
         site: Option<(FunctionId, Pc)>,
     ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
+        // Fast direct-IC path for Instance reads/writes: skips class, members, and member lookups.
+        #[cfg(test)]
+        let ic_enabled = self.class_member_hints.identities;
+        #[cfg(not(test))]
+        let ic_enabled = true;
+        if ic_enabled
+            && read.kind() == ObjectKind::Instance
+            && let Some((function, pc)) = site
+        {
+            if read
+                .field(InstanceSlot::State as u32)
+                .map_err(heap_fault)?
+                .as_int()
+                == Some(State::Failed as i64)
+            {
+                return Err(FaultKind::ConstructionFailed);
+            }
+            let class = read.field(InstanceSlot::Class as u32).map_err(heap_fault)?;
+            if let Some((_, class_raw)) = class.object_parts()
+                && let Some(hit) = self.class_ic.get(
+                    function,
+                    pc,
+                    class_raw,
+                    self.heap.class_layout_version,
+                    name.0,
+                )
+            {
+                let member = Value::object(self.heap.id(), hit.member_raw);
+                if hit.is_method {
+                    return Ok((
+                        ClassRead {
+                            receiver: object,
+                            member,
+                            cell: None,
+                            work: u64::from(hit.work),
+                            method_cache: Some((hit.closure_raw, hit.owner_raw)),
+                        },
+                        None,
+                    ));
+                }
+                let fields = read
+                    .field(InstanceSlot::Fields as u32)
+                    .map_err(heap_fault)?;
+                let cell = self.heap.get_field(fields, hit.offset).map_err(heap_fault)?;
+                let property = (self.heap.reactive_evaluating()
+                    && self.heap.is_model_cell(cell).map_err(heap_fault)?)
+                .then_some(crate::PropertyId {
+                    host: cell,
+                    field: 0,
+                });
+                return Ok((
+                    ClassRead {
+                        receiver: object,
+                        member,
+                        cell: Some(cell),
+                        work: u64::from(hit.work),
+                        method_cache: None,
+                    },
+                    property,
+                ));
+            }
+        }
         let target = self.read_member_target(object, read, name, site)?;
-        if target
+        let is_method = target
             .member_read
             .field(MemberSlot::Method as u32)
             .map_err(heap_fault)?
             .as_bool()
-            == Some(true)
-        {
+            == Some(true);
+        if is_method {
+            let mut method_cache = None;
+            if ic_enabled
+                && read.kind() == ObjectKind::Instance
+                && let Some((function, pc)) = site
+                && let Ok(class) = read.field(InstanceSlot::Class as u32)
+                && let Ok(class_read) = self.heap.read_object(class)
+                && class_read.field(ClassSlot::State as u32).ok().and_then(Value::as_int)
+                    == Some(State::Ready as i64)
+                && let Some((_, class_raw)) = class.object_parts()
+                && let Some((_, member_raw)) = target.member.object_parts()
+                && let Ok(owner) = target.member_read.field(MemberSlot::Owner as u32)
+                && let Some((_, owner_raw)) = owner.object_parts()
+                && let Ok(index_val) = target.member_read.field(MemberSlot::Index as u32)
+                && let Some(index) = index_val.as_int()
+                && let Ok(closures) = self.heap.get_field(owner, ClassSlot::Closures as u32)
+                && let Ok(closure) = self.heap.get_field(closures, index as u32)
+                && let Some((_, closure_raw)) = closure.object_parts()
+            {
+                method_cache = Some((closure_raw, owner_raw));
+                self.class_ic.remember(member_hints::ClassIcSlot {
+                    function: function.0,
+                    pc: pc.0,
+                    class_raw,
+                    layout_version: self.heap.class_layout_version,
+                    name: name.0,
+                    offset: index as u32,
+                    is_method: true,
+                    work: target.work as u32,
+                    member_raw,
+                    closure_raw,
+                    owner_raw,
+                });
+            }
             return Ok((
                 ClassRead {
                     receiver: target.receiver,
                     member: target.member,
                     cell: None,
                     work: target.work,
+                    method_cache,
                 },
                 None,
             ));
@@ -243,6 +340,30 @@ impl ClassReadContext<'_> {
             .map_err(heap_fault)?
             .as_int()
             .unwrap() as u32;
+        if ic_enabled
+            && read.kind() == ObjectKind::Instance
+            && let Some((function, pc)) = site
+            && let Ok(class) = read.field(InstanceSlot::Class as u32)
+            && let Ok(class_read) = self.heap.read_object(class)
+            && class_read.field(ClassSlot::State as u32).ok().and_then(Value::as_int)
+                == Some(State::Ready as i64)
+            && let Some((_, class_raw)) = class.object_parts()
+            && let Some((_, member_raw)) = target.member.object_parts()
+        {
+            self.class_ic.remember(member_hints::ClassIcSlot {
+                function: function.0,
+                pc: pc.0,
+                class_raw,
+                layout_version: self.heap.class_layout_version,
+                name: name.0,
+                offset: index,
+                is_method: false,
+                work: target.work as u32,
+                member_raw,
+                closure_raw: 0,
+                owner_raw: 0,
+            });
+        }
         let cell = self
             .member_cell_from(target.receiver_read, target.member_read, index)
             .map_err(heap_fault)?;
@@ -258,6 +379,7 @@ impl ClassReadContext<'_> {
                 member: target.member,
                 cell: Some(cell),
                 work: target.work,
+                method_cache: None,
             },
             property,
         ))

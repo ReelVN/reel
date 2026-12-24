@@ -208,12 +208,12 @@ impl Heap {
         self.charge(bytes, values.owned_chunks());
         let key = self.key(dict)?;
         let object = self.objects.get_mut(key).unwrap();
-        object.payload = Payload::Dict(Box::new(Dict {
-            values,
-            index: None,
-        }));
+        object.payload = Payload::Dict(Box::new(Dict { values, fast: None }));
         object.charged = bytes;
         self.changes.initialize_dict(object, count);
+        if count >= crate::payload::dict::HASH_THRESHOLD {
+            self.dict_index_rebuild(key);
+        }
         Ok(dict)
     }
 
@@ -273,6 +273,7 @@ impl Heap {
                     };
                     let entries = &mut dict_data.values;
                     let freed = entries.pop().unwrap().1 + entries.pop().unwrap().1;
+                    dict_data.fast = None;
                     object.charged -= freed;
                     let extras = object.extras_mut();
                     extras.observable_fields -= 1;
@@ -354,6 +355,9 @@ impl Heap {
         }
         self.changes.record_content_write(key, object);
         object.charged += extra;
+        if append {
+            self.dict_index_on_append(key, position, key_value);
+        }
         if observable {
             let field = if model {
                 self.model_field(dict, position)?
@@ -398,7 +402,6 @@ pub struct DictStringLookup<'a> {
     entry: u32,
     offset: Option<u32>,
     result: Option<Option<Value>>,
-    fingerprint: Option<u64>,
 }
 /// State of a sliced string key lookup in a dictionary.
 #[derive(Clone, Copy, Debug)]
@@ -430,7 +433,6 @@ impl Heap {
             entry: 0,
             offset: None,
             result: None,
-            fingerprint: None,
         })
     }
     /// Each examined entry, compared byte, and completion costs one work unit.
@@ -451,23 +453,17 @@ impl Heap {
         let len = entries.len();
         let mut work = 0;
         while work < budget && cursor.result.is_none() {
-            if cursor.offset.is_none()
-                && cursor.key.len() <= crate::payload::dict::KEY_BYTES
-                && let Some(index) = &entries.data.index
-                && cursor.entry < index.scanned
-            {
-                let hash_work = if cursor.fingerprint.is_none() {
-                    2 * cursor.key.len() as u32 + 1
+            if cursor.offset.is_none() && cursor.entry == 0 {
+                if let Some(pos) = self.dict_fast_find_str(entries.data, cursor.key) {
+                    work += 1;
+                    cursor.entry = pos;
+                    cursor.result = Some(Some(entries.value(pos)?));
+                    break;
                 } else {
-                    0
-                };
-                let probe_work = crate::payload::dict::search_work(len) as u32;
-                if hash_work + probe_work < budget - work {
-                    let hash = *cursor.fingerprint.get_or_insert_with(|| {
-                        crate::payload::dict::text_hash(true, cursor.key.as_bytes())
-                    });
-                    cursor.entry = index.candidate(hash, cursor.entry);
-                    work += hash_work + probe_work;
+                    work += 1;
+                    cursor.entry = len;
+                    cursor.result = Some(None);
+                    break;
                 }
             }
             work += 1;

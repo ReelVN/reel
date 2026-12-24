@@ -122,6 +122,7 @@ struct Block<'a> {
     header: Header,
     types: &'a crate::type_checks::TypeChecks,
     class_hints: &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
+    class_ic: &'a member_hints::ClassIc,
     method_bindings: &'a method_bindings::MethodBindings,
     script_binding_hits: &'a mut u64,
     #[cfg(feature = "profiling")]
@@ -289,6 +290,7 @@ impl Vm {
             header,
             types: &self.type_checks,
             class_hints: &self.class_member_hints,
+            class_ic: &self.class_ic,
             method_bindings: &self.method_bindings,
             script_binding_hits: &mut self.script_binding_hits,
             #[cfg(feature = "profiling")]

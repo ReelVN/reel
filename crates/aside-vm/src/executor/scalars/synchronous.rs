@@ -55,6 +55,7 @@ impl Block<'_> {
         true
     }
 
+    #[inline(never)]
     pub(super) fn synchronous_step(
         &mut self,
         meter: &mut Meter,
@@ -171,6 +172,7 @@ impl Block<'_> {
         }
     }
 
+    #[inline(never)]
     fn synchronous_field(
         &mut self,
         meter: &mut Meter,
@@ -188,6 +190,23 @@ impl Block<'_> {
             let Ok(read) = heap.read_object(object) else {
                 return Ok(Exit::General(opcode));
             };
+            if read.kind() == ObjectKind::Dict {
+                let name_str = &self.program.package().symbols[name as usize];
+                if let Some(value) = heap.dict_plain_get_str(object, name_str) {
+                    if !self.admit_general(meter, opcode, 1, 0) {
+                        return Ok(Exit::Budget);
+                    }
+                    self.registers.count_peek_read();
+                    return match self.registers.write(destination, value).map_err(heap_fault) {
+                        Ok(()) => {
+                            self.cursor.advance(decoded.next);
+                            Ok(Exit::Done)
+                        }
+                        Err(kind) => Ok(Exit::Fault(kind)),
+                    };
+                }
+                return Ok(Exit::General(opcode));
+            }
             if !matches!(
                 read.kind(),
                 ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
@@ -197,6 +216,7 @@ impl Block<'_> {
             let context = classes::ClassReadContext {
                 heap,
                 class_member_hints: self.class_hints,
+                class_ic: self.class_ic,
                 #[cfg(feature = "profiling")]
                 profile: self.profile,
             };
@@ -260,19 +280,34 @@ impl Block<'_> {
         }
         let callable = {
             let heap = self.registers.heap_read();
-            let context = classes::ClassReadContext {
-                heap,
-                class_member_hints: self.class_hints,
-                #[cfg(feature = "profiling")]
-                profile: self.profile,
-            };
-            match context.cached_script_method(
-                target.receiver(),
-                target.member(),
-                self.method_bindings,
-            ) {
-                Ok(Some(callable)) => callable,
-                _ => return Ok(Exit::General(opcode)),
+            let direct = target.method_cache().and_then(|(closure_raw, owner_raw)| {
+                let (_, receiver_raw) = target.receiver().object_parts()?;
+                let raw = self.method_bindings.get(method_bindings::MethodKey::script(
+                    closure_raw,
+                    receiver_raw,
+                    owner_raw,
+                ))?;
+                let value = Value::object(heap.id(), raw);
+                heap.read_object(value).is_ok().then_some(value)
+            });
+            if let Some(callable) = direct {
+                callable
+            } else {
+                let context = classes::ClassReadContext {
+                    heap,
+                    class_member_hints: self.class_hints,
+                    class_ic: self.class_ic,
+                    #[cfg(feature = "profiling")]
+                    profile: self.profile,
+                };
+                match context.cached_script_method(
+                    target.receiver(),
+                    target.member(),
+                    self.method_bindings,
+                ) {
+                    Ok(Some(callable)) => callable,
+                    _ => return Ok(Exit::General(opcode)),
+                }
             }
         };
         self.cursor.member_symbol = Some(SymbolId(name));
@@ -320,6 +355,27 @@ impl Block<'_> {
             let Ok(read) = heap.read_object(object) else {
                 return Ok(Exit::General(opcode));
             };
+            if read.kind() == ObjectKind::Dict {
+                let name_str = &self.program.package().symbols[name as usize];
+                if let Some(pos) = heap.dict_plain_overwrite_str(object, name_str) {
+                    if !self.admit_general(meter, opcode, 1, 0) {
+                        return Ok(Exit::Budget);
+                    }
+                    self.registers.count_peek_pair();
+                    return match self
+                        .registers
+                        .dict_overwrite_plain(object, pos, value)
+                        .map_err(heap_fault)
+                    {
+                        Ok(()) => {
+                            self.cursor.advance(decoded.next);
+                            Ok(Exit::Done)
+                        }
+                        Err(kind) => Ok(Exit::Fault(kind)),
+                    };
+                }
+                return Ok(Exit::General(opcode));
+            }
             if !matches!(
                 read.kind(),
                 ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
@@ -329,6 +385,7 @@ impl Block<'_> {
             let context = classes::ClassReadContext {
                 heap,
                 class_member_hints: self.class_hints,
+                class_ic: self.class_ic,
                 #[cfg(feature = "profiling")]
                 profile: self.profile,
             };
@@ -406,24 +463,14 @@ impl Block<'_> {
             } else if matches!(lk, ObjectKind::String | ObjectKind::Bytes) {
                 if lk != rk || l.len() != r.len() {
                     (false, 4, 3)
-                } else if l.len() <= 24 {
-                    let len = l.len() as usize;
-                    let Ok(a) = heap.byte_segment(left, 0) else {
+                } else if l.len() <= 1024 {
+                    let Ok(a) = heap.byte_slice(left) else {
                         return Ok(Exit::General(opcode));
                     };
-                    let Ok(b) = heap.byte_segment(right, 0) else {
+                    let Ok(b) = heap.byte_slice(right) else {
                         return Ok(Exit::General(opcode));
                     };
-                    if a.len() != len || b.len() != len {
-                        return Ok(Exit::General(opcode));
-                    }
-                    if let Some(pos) = a.iter().zip(b).position(|(x, y)| x != y) {
-                        (false, pos as u64 + 4, pos as u8 + 3)
-                    } else if len == 0 {
-                        (true, 3, 2)
-                    } else {
-                        (true, len as u64 + 3, len as u8 + 2)
-                    }
+                    (a == b, 1, 0)
                 } else {
                     return Ok(Exit::General(opcode));
                 }
@@ -514,10 +561,7 @@ impl Block<'_> {
         let Ok(object) = self.registers.peek(object_reg) else {
             return Ok(Exit::General(opcode));
         };
-        let Ok(index) = self.registers.peek(index_reg) else {
-            return Ok(Exit::General(opcode));
-        };
-        let Some(index) = index.as_int().and_then(|value| u32::try_from(value).ok()) else {
+        let Ok(index_val) = self.registers.peek(index_reg) else {
             return Ok(Exit::General(opcode));
         };
         let value = {
@@ -528,17 +572,34 @@ impl Block<'_> {
             let Ok(info) = heap.info(object) else {
                 return Ok(Exit::General(opcode));
             };
-            if index >= info.len {
-                return Ok(Exit::General(opcode));
-            }
             match info.kind {
+                ObjectKind::Dict => {
+                    let Some(value) = heap.dict_plain_get(object, index_val) else {
+                        return Ok(Exit::General(opcode));
+                    };
+                    value
+                }
                 ObjectKind::Array | ObjectKind::Tuple => {
+                    let Some(index) = index_val.as_int().and_then(|value| u32::try_from(value).ok())
+                    else {
+                        return Ok(Exit::General(opcode));
+                    };
+                    if index >= info.len {
+                        return Ok(Exit::General(opcode));
+                    }
                     let Ok(value) = heap.get_field(object, index) else {
                         return Ok(Exit::General(opcode));
                     };
                     value
                 }
                 ObjectKind::Bytes => {
+                    let Some(index) = index_val.as_int().and_then(|value| u32::try_from(value).ok())
+                    else {
+                        return Ok(Exit::General(opcode));
+                    };
+                    if index >= info.len {
+                        return Ok(Exit::General(opcode));
+                    }
                     let mut byte = [0];
                     if heap.read_bytes(object, index, &mut byte).is_err() {
                         return Ok(Exit::General(opcode));
@@ -575,13 +636,41 @@ impl Block<'_> {
         let Ok(object) = self.registers.peek(object_reg) else {
             return Ok(Exit::General(opcode));
         };
-        let Ok(index) = self.registers.peek(index_reg) else {
+        let Ok(index_val) = self.registers.peek(index_reg) else {
             return Ok(Exit::General(opcode));
         };
         let Ok(value) = self.registers.peek(value_reg) else {
             return Ok(Exit::General(opcode));
         };
-        let Some(index) = index.as_int().and_then(|value| u32::try_from(value).ok()) else {
+        let dict_target = {
+            let heap = self.registers.heap_read();
+            heap.dict_plain_set_lookup(object, index_val)
+        };
+        if let Some((pos, len)) = dict_target {
+            let extra = if pos == len {
+                Values::growth_bytes(u64::from(len) * 2, 2)
+            } else {
+                0
+            };
+            if !self.admit_general(meter, opcode, 1, extra) {
+                return Ok(Exit::Budget);
+            }
+            self.registers.count_peek_pair();
+            self.registers.count_peek_read();
+            let result = if pos < len {
+                self.registers.dict_overwrite_plain(object, pos, value)
+            } else {
+                self.registers.dict_store(object, pos, index_val, value)
+            };
+            return match result.map_err(heap_fault) {
+                Ok(()) => {
+                    self.cursor.advance(decoded.next);
+                    Ok(Exit::Done)
+                }
+                Err(kind) => Ok(Exit::Fault(kind)),
+            };
+        }
+        let Some(index) = index_val.as_int().and_then(|value| u32::try_from(value).ok()) else {
             return Ok(Exit::General(opcode));
         };
         let work = {

@@ -121,7 +121,7 @@ fn partially_indexed_dict_restores_and_finishes_with_the_same_order() {
             && frame.dict_work.is_some()
         {
             let dict = vm.value(frame.env, 1).unwrap();
-            if vm.heap.dict_index_bytes(dict).unwrap() < crate::payload::dict::INDEX_BASE_BYTES {
+            if vm.heap.dict_len(dict).unwrap() >= crate::payload::dict::HASH_THRESHOLD {
                 indexed = true;
                 break;
             }

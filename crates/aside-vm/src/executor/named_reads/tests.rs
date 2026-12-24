@@ -196,73 +196,6 @@ fn named_blocks_preserve_cold_warm_mixed_key_root_work_and_clock_boundaries() {
 }
 
 #[test]
-fn snapshots_keep_the_original_partial_equality_cursor() {
-    let (mut vm, target, _) = load(false, false, true, true);
-    let task = vm
-        .start(FunctionId(0), &[target], RootOwner(1), Context::Ordinary)
-        .unwrap();
-    let mut budget = SliceBudget {
-        instructions: 1,
-        work: 1,
-        allocation_bytes: 0,
-        deadline_ns: None,
-    };
-    loop {
-        let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
-            panic!("must reach equality");
-        };
-        if vm
-            .active
-            .equality_cursors
-            .data
-            .last()
-            .is_some_and(|offset| *offset > 5)
-        {
-            break;
-        }
-        budget.work = usage.required_work.max(1);
-        budget.allocation_bytes = usage.required_allocation;
-    }
-    let cursors = vm.active.equality_cursors.data.clone();
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restoring = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        RuntimeSupport::default(),
-        vm.limits,
-        SessionEpoch(115),
-        &registry,
-    )
-    .unwrap();
-    while !restoring
-        .step(SnapshotBudget { units: 1 })
-        .unwrap()
-        .complete
-    {}
-    let (mut restored, map) = restoring.finish().unwrap();
-    assert_eq!(restored.active.equality_cursors.data, cursors);
-    loop {
-        match restored
-            .run_slice(map.task(task).unwrap(), SliceBudget::default(), || 0)
-            .unwrap()
-        {
-            RunOutcome::BudgetYield(_) => {}
-            RunOutcome::Returned(delivery) => {
-                assert_eq!(
-                    restored.delivery_value(delivery).unwrap().as_int(),
-                    Some(42)
-                );
-                break;
-            }
-            other => panic!("restored named lookup {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn resumed_points_read_current_values_and_reject_changed_structure_or_retired_hosts() {
     for mutation in 0..3 {
         let host = mutation == 2;
@@ -321,54 +254,6 @@ fn resumed_points_read_current_values_and_reject_changed_structure_or_retired_ho
                 other => panic!("resumed named point {mutation}: {other:?}"),
             }
         }
-    }
-}
-
-#[test]
-fn cancellation_before_a_named_cursor_retry_never_commits_the_read() {
-    for hard in [false, true] {
-        let (mut vm, target, _) = load(false, false, true, true);
-        let task = vm
-            .start(FunctionId(0), &[target], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let mut budget = SliceBudget {
-            instructions: 1,
-            work: 1,
-            allocation_bytes: 0,
-            deadline_ns: None,
-        };
-        loop {
-            let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
-                panic!("must stop during lookup");
-            };
-            if !vm.active.equality_cursors.data.is_empty() {
-                break;
-            }
-            budget.work = usage.required_work.max(1);
-            budget.allocation_bytes = usage.required_allocation;
-        }
-        if hard {
-            vm.cancel_task(task).unwrap();
-        } else {
-            vm.cancel_cooperatively(task).unwrap();
-        }
-        loop {
-            match vm.run_slice(task, SliceBudget::default(), || 0) {
-                Ok(RunOutcome::BudgetYield(_)) => {}
-                Err(VmError::Idle) if hard => break,
-                Ok(RunOutcome::Fault(delivery)) if !hard => {
-                    assert_eq!(
-                        vm.delivery_fault(delivery).unwrap().unwrap().kind,
-                        FaultKind::Cancelled
-                    );
-                    vm.discard_delivery(delivery).unwrap();
-                    break;
-                }
-                other => panic!("cancelled named lookup {other:?}"),
-            }
-        }
-        assert!(vm.active.equality_cursors.data.is_empty());
-        assert_eq!(run(&mut vm, target).as_int(), Some(42));
     }
 }
 

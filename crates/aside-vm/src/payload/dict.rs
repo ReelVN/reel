@@ -1,54 +1,86 @@
-//! Ordered dictionary edges with an incremental, non-owning text-key index.
+//! Ordered dictionary edges backed by a fast `hashbrown::HashTable<u32>` index.
 use super::Values;
-use std::collections::BTreeSet;
-use std::hash::{DefaultHasher, Hasher};
+use crate::{Value, ValueTag};
+use hashbrown::HashTable;
+use std::cmp::Ordering;
 
-pub(crate) const MIN_INDEX_LEN: u32 = 16;
-pub(crate) const KEY_BYTES: usize = 64;
-// Covers tree nodes, including sparse internal nodes. The boxed header also
-// reserves the first node, which is larger than one entry's amortized charge.
-pub(crate) const INDEX_ENTRY_BYTES: u64 = 128;
-pub(crate) const INDEX_BASE_BYTES: u64 = size_of::<TextIndex>() as u64 + 512;
+pub(crate) const HASH_THRESHOLD: u32 = 8;
 
-pub(crate) fn text_hash(string: bool, bytes: &[u8]) -> u64 {
-    let mut hash = DefaultHasher::new();
-    hash.write_u8(u8::from(string));
-    hash.write(bytes);
-    hash.finish()
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+
+#[inline]
+pub(crate) fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
 }
 
-pub(crate) fn search_work(len: u32) -> u64 {
-    12 * u64::from(len.max(1).ilog2() / 2 + 1)
+#[inline]
+pub(crate) fn fast_hash_bytes(tag: u8, bytes: &[u8]) -> u64 {
+    let mut h: u64 = (tag as u64).wrapping_mul(FX_K) ^ (bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in chunks.by_ref() {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        h = (h.rotate_left(5) ^ word).wrapping_mul(FX_K);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        let word = u64::from_le_bytes(tail);
+        h = (h.rotate_left(5) ^ word).wrapping_mul(FX_K);
+    }
+    mix64(h)
+}
+
+#[inline]
+pub(crate) fn fast_hash_scalar(value: Value) -> Option<u64> {
+    match value.tag() {
+        ValueTag::Null => Some(mix64(0x1111_2222_3333_4444)),
+        ValueTag::Bool => Some(mix64(
+            0x243f_6a88_85a3_08d3 ^ u64::from(value.as_bool().unwrap()),
+        )),
+        ValueTag::Int => Some(mix64(
+            0x9e37_79b9_7f4a_7c15 ^ (value.as_int().unwrap() as u64),
+        )),
+        ValueTag::Float => {
+            let f = value.as_float().unwrap();
+            if f.is_nan() {
+                return None;
+            }
+            if f == 0.0 {
+                return Some(mix64(0x9e37_79b9_7f4a_7c15));
+            }
+            if f.fract() == 0.0 && f >= (i64::MIN as f64) && f < 9_223_372_036_854_775_808.0 {
+                let i = f as i64;
+                if Value::int(i).numeric_cmp(value) == Some(Ordering::Equal) {
+                    return Some(mix64(0x9e37_79b9_7f4a_7c15 ^ (i as u64)));
+                }
+            }
+            Some(mix64(0xb7e1_5162_8aed_2a6a ^ f.to_bits()))
+        }
+        ValueTag::Object => None,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FastIndex {
+    pub table: HashTable<u32>,
 }
 
 #[derive(Default)]
 pub(crate) struct Dict {
     pub values: Values,
-    pub index: Option<Box<TextIndex>>,
+    pub fast: Option<Box<FastIndex>>,
 }
 
 impl Dict {
     /// Logical entries in the alternating key/value storage.
+    #[inline]
     pub fn len(&self) -> u32 {
         self.values.len / 2
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct TextIndex {
-    pub entries: BTreeSet<(u64, u32)>,
-    // Every earlier key has been inspected, including keys outside this index's
-    // text domain. Appending extends the unindexed suffix; overwrites retain it.
-    pub scanned: u32,
-    pub reserved: u64,
-}
-
-impl TextIndex {
-    pub fn candidate(&self, hash: u64, from: u32) -> u32 {
-        self.entries
-            .range((hash, from)..=(hash, u32::MAX))
-            .next()
-            .map_or(self.scanned.max(from), |&(_, position)| position)
     }
 }
 
@@ -57,35 +89,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn index_reservation_covers_tree_growth_and_sparse_release() {
-        for count in [1, 12, 64, 1024, 100_000] {
-            let mut index = None;
-            let allocation = allocation_counter::measure(|| {
-                let tree = index.insert(Box::<TextIndex>::default());
-                for position in 0..count {
-                    tree.entries
-                        .insert((u64::from(position).reverse_bits(), position));
-                }
-            });
-            assert!(
-                allocation.bytes_max as u64
-                    <= INDEX_BASE_BYTES + u64::from(count) * INDEX_ENTRY_BYTES
-            );
-            let tree = index.as_mut().unwrap();
-            while tree.entries.pop_first().is_some() {}
-        }
-    }
-
-    #[test]
-    fn hash_collisions_visit_each_candidate_in_insertion_order() {
-        let index = TextIndex {
-            entries: [(5, 1), (5, 4), (7, 2)].into(),
-            scanned: 6,
-            reserved: 0,
-        };
-        assert_eq!(index.candidate(5, 0), 1);
-        assert_eq!(index.candidate(5, 2), 4);
-        assert_eq!(index.candidate(5, 5), 6);
-        assert_eq!(index.candidate(8, 0), 6);
+    fn numeric_key_hashes_match_numeric_equality() {
+        assert_eq!(
+            fast_hash_scalar(Value::int(0)),
+            fast_hash_scalar(Value::float(0.0))
+        );
+        assert_eq!(
+            fast_hash_scalar(Value::int(0)),
+            fast_hash_scalar(Value::float(-0.0))
+        );
+        assert_eq!(
+            fast_hash_scalar(Value::int(42)),
+            fast_hash_scalar(Value::float(42.0))
+        );
+        assert_eq!(
+            fast_hash_scalar(Value::int(-99)),
+            fast_hash_scalar(Value::float(-99.0))
+        );
+        assert!(fast_hash_scalar(Value::float(f64::NAN)).is_none());
     }
 }
