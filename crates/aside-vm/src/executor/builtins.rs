@@ -292,7 +292,7 @@ impl Vm {
         let extra = if matches!(call.method, Builtin::Split | Builtin::Replace) {
             Values::allocation_bytes(4)
         } else if appending {
-            Values::growth_bytes(self.heap.info(receiver)?.len.into(), 1)
+            self.heap.append_growth(receiver, 1)?
         } else {
             0
         };

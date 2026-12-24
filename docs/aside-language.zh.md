@@ -42,7 +42,7 @@ Aside VM 是一个纯粹的寄存器字节码解释器，不含任何宿主或�
 
 - **值与堆对象**采用连续存储，覆盖数组、按插入顺序排列的字典条目和自有字节缓冲区。堆配额计入已分配容量和字典索引。删除数组元素时，释放底层内存后才归还额度。扩容失败保留原内容。8 字节 NaN-boxing 值和按形状布局的实例字段是 Reel 2.0 的目标。
 - **连续调用栈与字节码**：每个任务持有一条连续 `Vec<Value>` 寄存器栈与零拷贝重叠调用帧，捕获变量使用 Lua 风格 upvalue，指令为定宽 32 位编码（`ABC`/`ABx`/`AsBx`/`sAx`）并配内联缓存——无需显式 `Clear` 指令或栈写屏障。
-- **协作预算与 GC**：`Vm::run_slice` 在控制流回边、函数调用、堆分配和大型批量操作（`sort`/`map`/`filter`）处检查粗粒度 `fuel` 计数器，通过 `BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked` 返回。增量三色标记清扫 GC 约束配置的堆内存上限。
+- **协作预算与 GC**：`Vm::run_slice` 在控制流回边、函数调用、堆分配和大型批量操作（`sort`/`map`/`filter`）处检查粗粒度 `fuel` 计数器，通过 `BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked` 返回。增量三色标记清扫 GC 约束配置的堆内存上限。 清扫时，每块连续载荷一次性释放。`GcBudget.bytes` 不足时载荷仍待释放，继续全额占用配额。宿主可在每步前调用 `Heap::gc_budget()`，在下一块待释放载荷超过默认 16 KiB 时按其实际字节数安排预算。
 
 ## 6. 宿主集成
 

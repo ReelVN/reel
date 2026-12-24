@@ -126,7 +126,7 @@ impl Vm {
             return self.sort_compare(s, work, meter);
         }
         let extra = if matches!(work.phase, SortPhase::Copy) && work.position < work.len * 2 {
-            Values::growth_bytes(work.position.into(), 1)
+            self.heap.append_growth(buffer, 1)?
         } else {
             0
         };

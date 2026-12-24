@@ -86,9 +86,6 @@ impl Vm {
         mut matched: u32,
         meter: &mut Meter,
     ) -> Result<Option<(u32, u32)>, FaultKind> {
-        if !meter.take(0, 4, Values::growth_bytes(index.into(), 1)) {
-            return Ok(None);
-        }
         if index != 0 {
             let byte = self.heap.byte_segment(pattern, index).map_err(heap_fault)?[0];
             let candidate = self
@@ -99,8 +96,15 @@ impl Vm {
                 matched += 1;
             } else if matched != 0 {
                 // KMP shortens a partial match without restarting the scan.
+                if !meter.take(0, 4, 0) {
+                    return Ok(None);
+                }
                 return Ok(Some((index, self.literal_fallback(prefix, matched)?)));
             }
+        }
+        let extra = self.heap.append_growth(prefix, 1).map_err(heap_fault)?;
+        if !meter.take(0, 4, extra) {
+            return Ok(None);
         }
         self.heap
             .array_push(prefix, Value::int(i64::from(matched)))
@@ -287,8 +291,7 @@ impl Vm {
                     s.phase = ScriptPhase::TextBuiltin(work);
                     return Ok(true);
                 }
-                let extra =
-                    Values::growth_bytes(self.heap.info(result).map_err(heap_fault)?.len.into(), 1);
+                let extra = self.heap.append_growth(result, 1).map_err(heap_fault)?;
                 if !meter.take(0, 3, extra) {
                     return Ok(false);
                 }

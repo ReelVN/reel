@@ -90,8 +90,7 @@ fn forged_odd_packed_destinations_fail_before_any_half_pair_or_allocation() {
 }
 #[test]
 fn packed_pair_allocation_is_admitted_before_either_element_is_published() {
-    for len in [8u32, 32, 96] {
-        let allocation = Values::growth_bytes(len.into(), 2);
+    for len in [8u32, 32, 128] {
         for opcode in [Opcode::ArgsPush, Opcode::ArgsNamed, Opcode::ArgsSpread] {
             let mut vm = load(packed_destination_package(len, opcode));
             let task = vm
@@ -99,6 +98,8 @@ fn packed_pair_allocation_is_admitted_before_either_element_is_published() {
                 .unwrap();
             let packed = reach_packed_append(&mut vm, task, len);
             let version = vm.heap().info(packed).unwrap().content_version;
+            let allocation = vm.heap().append_growth(packed, 2).unwrap();
+            assert!(allocation > 0);
             for _ in 0..3 {
                 let RunOutcome::BudgetYield(usage) = vm
                     .run_slice(
@@ -122,6 +123,7 @@ fn packed_pair_allocation_is_admitted_before_either_element_is_published() {
                 assert_eq!(info.content_version, version);
                 gc(&mut vm);
             }
+            let before = vm.heap().stats().payload_bytes;
             let RunOutcome::BudgetYield(usage) = vm
                 .run_slice(
                     task,
@@ -138,6 +140,7 @@ fn packed_pair_allocation_is_admitted_before_either_element_is_published() {
                 panic!()
             };
             assert_eq!(usage.allocation_bytes, allocation);
+            assert_eq!(vm.heap().stats().payload_bytes - before, allocation);
             assert_eq!(vm.heap().info(packed).unwrap().len, len + 2);
             assert_eq!(
                 vm.heap().sequence_get(packed, len).unwrap().as_int(),

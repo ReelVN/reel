@@ -127,7 +127,7 @@ impl Vm {
         let layout = self.script_layout(function, count);
         let needed_full = layout.values();
         if self.active.stack.len() as u64 + needed_full > self.limits.slots.max_capacity as u64 {
-            return Err(VmError::Heap(HeapError::AllocationFailure));
+            return Err(VmError::Heap(HeapError::WindowCapacity));
         }
         if !matches!(source, ArgSource::Prefix { .. })
             && let Some(closure) = closure
@@ -192,6 +192,15 @@ impl Vm {
                 let param_count = sig.parameters.len();
                 let mut valid = true;
                 for p_idx in 0..param_count {
+                    // Cell parameters require an individually admitted heap allocation.
+                    if matches!(
+                        self.program
+                            .script_parameter_storage(function, p_idx as u32),
+                        BindingStorage::Cell(_)
+                    ) {
+                        valid = false;
+                        break;
+                    }
                     let arg_val = if let Some(recv) = resolved_receiver {
                         if p_idx == 0 {
                             recv
@@ -246,19 +255,7 @@ impl Vm {
                             let storage = self
                                 .program
                                 .script_parameter_storage(function, p_idx as u32);
-                            let final_val = match storage {
-                                BindingStorage::Value(_) => arg_val,
-                                BindingStorage::Cell(_) => {
-                                    let p = &self.program.package().signatures[sig_id.index()]
-                                        .parameters[p_idx];
-                                    let contract =
-                                        self.contract(ModuleId(parameter_module.0), p.ty, p.mutable);
-                                    let cell = self.heap.alloc_language_cell(contract)?;
-                                    self.heap.cell_initialize(cell, arg_val)?;
-                                    cell
-                                }
-                            };
-                            self.put(regs, storage.reg().0, final_val)?;
+                            self.put(regs, storage.reg().0, arg_val)?;
                         }
                         Ok(())
                     })();

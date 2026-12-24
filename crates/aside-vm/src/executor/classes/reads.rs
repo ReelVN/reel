@@ -51,7 +51,7 @@ struct ReadTarget<'a> {
 }
 
 impl Vm {
-    fn class_read_context(&self) -> ClassReadContext<'_> {
+    pub(in crate::executor) fn class_read_context(&self) -> ClassReadContext<'_> {
         ClassReadContext {
             heap: &self.heap,
             class_member_hints: &self.class_member_hints,

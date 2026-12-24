@@ -547,12 +547,11 @@ fn inherited_context_flags_accumulate_and_derived_write_fails_under_nowait_or_in
 }
 
 #[test]
-fn reused_task_admission_reserves_execution_windows_and_respects_the_host_ceiling() {
-    for maximum in [1024, u32::MAX] {
+fn reused_tasks_respect_the_per_task_stack_limit() {
+    for maximum in [1024, 2048] {
         let mut package = fixtures::helper_native();
-        // Keep the live caller close to the ceiling after static native calls
-        // remove their duplicated name/value argument window.
-        package.functions[0].register_count = 494;
+        package.functions[0].register_count = 768;
+        package.functions[1].register_count = 512;
         let mut limits = VmLimits::default();
         limits.slots.initial_capacity = 1024;
         limits.slots.max_capacity = maximum;
@@ -564,9 +563,6 @@ fn reused_task_admission_reserves_execution_windows_and_respects_the_host_ceilin
             SessionEpoch(4),
         )
         .unwrap();
-        // The initial pooled task and every subsequent activation reuse the
-        // same slot. Caller registers and permanent roots exercise the ceiling.
-        let capacity = vm.stats().slots.capacity;
         let pooled = vm.pooled_root_ranges();
         for _ in 0..3 {
             vm.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
@@ -596,14 +592,12 @@ fn reused_task_admission_reserves_execution_windows_and_respects_the_host_ceilin
                     vm.delivery_fault(result).unwrap().unwrap().kind,
                     FaultKind::Resource
                 );
-                assert_eq!(vm.stats().slots.capacity, capacity);
             } else {
                 assert_eq!(vm.delivery_fault(result).unwrap(), None);
                 assert_eq!(
                     vm.delivery_value(result).unwrap().as_int(),
                     Some(fixtures::ECHO_RESULT)
                 );
-                assert!(vm.stats().slots.capacity > capacity);
             }
             vm.discard_delivery(result).unwrap();
             assert_eq!(vm.stats().slots.active_ranges, pooled);
@@ -612,13 +606,15 @@ fn reused_task_admission_reserves_execution_windows_and_respects_the_host_ceilin
 }
 
 #[test]
-fn admitted_tasks_can_enter_native_calls_after_other_tasks_consume_the_pool() {
+fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
     use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry};
     let mut package = fixtures::helper_native();
-    // Exercise actual callee storage instead of the retired 523-slot leaf cost.
     package.functions[1].register_count = 256;
-    let mut limits = VmLimits::default();
-    limits.slots.initial_capacity = 1024;
+    let mut limits = VmLimits {
+        max_unwinds: 1,
+        ..Default::default()
+    };
+    limits.slots.initial_capacity = 64;
     limits.slots.max_window_len = 1024;
     let mut vm = Vm::load(
         verify(package.clone(), Limits::default()).unwrap(),
@@ -635,64 +631,41 @@ fn admitted_tasks_can_enter_native_calls_after_other_tasks_consume_the_pool() {
         })
         .collect();
     let mut waits = Vec::new();
-    let mut growths = 0;
+    let mut retried = false;
+    let small = SliceBudget {
+        instructions: 1,
+        allocation_bytes: 0,
+        ..Default::default()
+    };
     for &task in &tasks {
+        let mut budget = small;
         let ticket = loop {
-            let outcome = vm
-                .run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: 1,
-                        allocation_bytes: 0,
-                        ..SliceBudget::default()
-                    },
-                    || 0,
-                )
-                .unwrap();
-            gc(&mut vm);
-            match outcome {
-                RunOutcome::HostCall(ticket) => break ticket,
-                RunOutcome::BudgetYield(usage) if usage.required_allocation != 0 => {
-                    let before = vm.stats();
-                    let denied = vm
-                        .run_slice(
-                            task,
-                            SliceBudget {
-                                work: usage.required_work - 1,
-                                allocation_bytes: usage.required_allocation,
-                                ..SliceBudget::default()
-                            },
-                            || 0,
-                        )
-                        .unwrap();
-                    assert!(matches!(denied, RunOutcome::BudgetYield(_)));
-                    assert_eq!(vm.stats().slots.capacity, before.slots.capacity);
-                    assert_eq!(vm.stats().slots.active_ranges, before.slots.active_ranges);
-                    assert_eq!(vm.stats().native_entries, before.native_entries);
-                    let granted = vm
-                        .run_slice(
-                            task,
-                            SliceBudget {
-                                instructions: 1,
-                                work: usage.required_work,
-                                allocation_bytes: usage.required_allocation,
-                                ..SliceBudget::default()
-                            },
-                            || 0,
-                        )
-                        .unwrap();
-                    assert!(matches!(granted, RunOutcome::BudgetYield(_)));
-                    assert!(
-                        vm.stats().slots.capacity > before.slots.capacity
-                            || vm.stats().slots.metadata_bytes > before.slots.metadata_bytes
-                    );
-                    assert_eq!(vm.stats().usage.allocation_bytes, usage.required_allocation);
-                    growths += usize::from(vm.stats().slots.capacity > before.slots.capacity);
+            let before = vm.stats();
+            match vm.run_slice(task, budget, || 0).unwrap() {
+                RunOutcome::BudgetYield(u) if u.required_allocation != 0 => {
+                    assert_eq!(u.allocation_bytes, 0);
+                    let short = SliceBudget {
+                        work: u.required_work - 1,
+                        allocation_bytes: u.required_allocation,
+                        ..small
+                    };
+                    let retry = vm.run_slice(task, short, || 0).unwrap();
+                    assert!(matches!(retry, RunOutcome::BudgetYield(usage)
+                        if usage.instructions == 0 && usage.required_work == u.required_work));
+                    assert_eq!(before.slots.active_ranges, vm.stats().slots.active_ranges);
+                    assert_eq!(before.native_entries, vm.stats().native_entries);
+                    assert_eq!(budget.allocation_bytes, 0, "minimum did not admit the call");
+                    budget.work = u.required_work;
+                    budget.allocation_bytes = u.required_allocation;
+                    retried = true;
                 }
-                RunOutcome::BudgetYield(_) => {}
+                RunOutcome::BudgetYield(_) => budget = small,
+                RunOutcome::HostCall(ticket) => break ticket,
                 other => panic!("{other:?}"),
             }
         };
+        assert_eq!(vm.stats().native_entries, waits.len() as u64 + 1);
+        collect(&mut vm);
         assert_eq!(
             vm.host_arguments(ticket).unwrap()[0].as_int(),
             Some(fixtures::ECHO_ARGUMENT)
@@ -701,7 +674,10 @@ fn admitted_tasks_can_enter_native_calls_after_other_tasks_consume_the_pool() {
         vm.respond(ticket, HostResponse::Pending(wait)).unwrap();
         waits.push(wait);
     }
-    assert!(growths > 0);
+    assert!(
+        retried,
+        "one native call must need a larger allocation grant"
+    );
     let registry = SnapshotRegistry::default();
     let mut capture = vm.snapshot_begin(&registry).unwrap();
     while !capture.step(SnapshotBudget::default()).unwrap().complete {}
@@ -779,7 +755,6 @@ fn one_slice_can_admit_a_deep_script_call_chain_and_its_native_continuation() {
     let task = vm
         .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
-    let before = vm.stats().slots.capacity;
     let budget = SliceBudget {
         instructions: 100_000,
         work: 10_000_000,
@@ -789,7 +764,7 @@ fn one_slice_can_admit_a_deep_script_call_chain_and_its_native_continuation() {
     let RunOutcome::HostCall(ticket) = vm.run_slice(task, budget, || 0).unwrap() else {
         panic!("deep call did not reach the native");
     };
-    assert!(vm.stats().slots.capacity > before);
+    assert_eq!(vm.stats().frames, 22);
     assert_eq!(
         vm.host_arguments(ticket).unwrap()[0].as_int(),
         Some(fixtures::ECHO_ARGUMENT)

@@ -57,7 +57,7 @@ fn collect(h: &mut Heap) {
     }
 }
 #[test]
-fn entity_page_admission_and_drop_refund_only_owned_storage() {
+fn cell_allocation_and_heap_drop_refund_only_owned_storage() {
     let limits = HeapLimits {
         max_objects: 3,
         ..HeapLimits::default()
@@ -70,8 +70,9 @@ fn entity_page_admission_and_drop_refund_only_owned_storage() {
         assert_eq!(h.cell_read(cell).unwrap().as_int(), Some(42));
         collect(&mut h);
         assert_eq!(h.stats().live_objects, 0);
-        h.alloc_cell(Value::int(7)).unwrap();
         assert_eq!(h.stats().charged_bytes, h.stats().reserved_bytes);
+        h.alloc_cell(Value::int(7)).unwrap();
+        assert_eq!(h.stats().payload_bytes, crate::cell::CELL_BYTES);
         drop(h);
     });
     assert_eq!(observation.unwrap().charged_bytes(), BOOK_BYTES);

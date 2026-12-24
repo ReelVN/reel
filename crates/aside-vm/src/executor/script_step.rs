@@ -489,7 +489,10 @@ impl Vm {
                             .as_ref()
                             .is_ok_and(|read| read.kind() == ObjectKind::Class)
                         {
-                            allocation = Values::allocation_bytes(4);
+                            let fields = self.class_field_count(target)?;
+                            allocation = Values::allocation_bytes(
+                                u64::from(crate::class::INSTANCE_HEADER_LEN) + u64::from(fields),
+                            );
                             (24, 0)
                         } else {
                             let bound = target_read
@@ -539,6 +542,7 @@ impl Vm {
                     cost.1,
                 )
             }
+            Opcode::CellNew => (1, crate::cell::CELL_BYTES),
             Opcode::MakeClosure => {
                 let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
                     unreachable!()
@@ -637,20 +641,29 @@ impl Vm {
                         )
                     {
                         let work = target.work();
+                        let bytes = if matches!(target.storage(), classes::FieldStorage::Method)
+                            && self
+                                .class_read_context()
+                                .cached_script_method(
+                                    target.receiver(),
+                                    target.member(),
+                                    &self.method_bindings,
+                                )?
+                                .is_none()
+                        {
+                            Values::allocation_bytes(3)
+                        } else {
+                            0
+                        };
                         *plan = InstructionPlan::ClassRead(target, property);
-                        // Three-slot bound methods currently use inline Values;
-                        // this preserves their existing payload admission.
-                        return Ok((work, Values::allocation_bytes(3)));
+                        return Ok((work, bytes));
                     }
                     let extra = if op == Opcode::MemberSet {
                         self.class_write_cost(object, SymbolId(c))?
                     } else {
                         0
                     };
-                    return Ok((
-                        self.class_member_cost(object)? + extra,
-                        Values::allocation_bytes(3),
-                    ));
+                    return Ok((self.class_member_cost(object)? + extra, 0));
                 }
                 (
                     1,
@@ -670,11 +683,10 @@ impl Vm {
             Opcode::ChildrenPush | Opcode::ArrayPush => {
                 let array = self.value(s.regs, _a)?;
                 let value = self.value(s.regs, b)?;
-                let len = self.heap.info(array)?.len;
                 (
                     1 + self.heap.array_item_work(array)?,
                     if op == Opcode::ArrayPush || !value.same_bits(Value::NULL) {
-                        Values::growth_bytes(len.into(), 1)
+                        self.heap.append_growth(array, 1)?
                     } else {
                         0
                     },
@@ -682,8 +694,8 @@ impl Vm {
             }
             Opcode::ArgsPush | Opcode::ArgsNamed => {
                 let packed = self.value(s.regs, _a)?;
-                let len = self.heap.packed_array_len(packed)?;
-                (2, Values::growth_bytes(len.into(), 2))
+                self.heap.packed_array_len(packed)?;
+                (2, self.heap.append_growth(packed, 2)?)
             }
             _ => (1, 0),
         })

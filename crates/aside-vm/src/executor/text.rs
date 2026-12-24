@@ -171,35 +171,31 @@ impl Vm {
             kind == Some(ObjectKind::String)
         };
         let limit = self.text_scratch.data.capacity() as u32;
-        let remaining = if is_string {
-            self.heap.info(input_value)?.len - offset
-        } else {
-            327 - offset
-        };
-        let bound = remaining.min(limit);
-        let old_len = u64::from(self.heap.info(buffer)?.len);
-        let extra = Bytes::growth_bytes(old_len, bound.into());
-        let work = u64::from(bound) * 2 + 1 + if is_string { 0 } else { 327 };
-        if !meter.take(0, work, extra) {
-            return Ok(false);
-        }
         let scalar = if is_string {
             None
         } else {
+            if !meter.admits(0, 328, 0) {
+                return Ok(false);
+            }
             match ScalarText::new(input_value, message) {
                 Ok(text) => Some(text),
                 Err(kind) => {
+                    meter.take(0, 328, 0);
                     self.collection_fault(s, kind)?;
                     return Ok(true);
                 }
             }
         };
-        let len = if let Some(scalar) = &scalar {
-            scalar.len as u32
+        let (len, work) = if let Some(text) = &scalar {
+            (text.len as u32, 328)
         } else {
-            self.heap.info(input_value)?.len
+            (self.heap.info(input_value)?.len, 1)
         };
         let count = (len - offset).min(limit);
+        let extra = self.heap.append_growth(buffer, count)?;
+        if !meter.take(0, work + 2 * u64::from(count), extra) {
+            return Ok(false);
+        }
         if count == 0 {
             s.pc = s.instruction_end;
             s.phase = ScriptPhase::Body;

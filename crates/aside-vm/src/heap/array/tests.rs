@@ -85,7 +85,7 @@ fn validation_and_growth_failure_publish_no_partial_prefix() {
         Err(HeapError::OutOfBounds)
     );
     let used = heap.budget_usage().charged_bytes();
-    let extra = Values::growth_bytes(8, 1);
+    let extra = heap.append_growth(target, 1).unwrap();
     let reservation = heap
         .budget_usage()
         .reserve(heap.budget_usage().limit() - used - extra + 1)

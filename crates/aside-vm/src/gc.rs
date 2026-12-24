@@ -11,8 +11,8 @@ pub enum GcPhase {
     Sweep,
 }
 
-/// Independent quotas; bytes include the charged payload and chunk metadata.
-/// A byte quota smaller than one chunk cannot free that chunk and reports blocked.
+/// Independent work limits. Payloads are released whole, including their backing
+/// storage. A pending allocation larger than the byte limit stays charged.
 #[derive(Clone, Copy, Debug)]
 pub struct GcBudget {
     /// Root scan operations. A range operation reads one descriptor/value or
@@ -22,7 +22,7 @@ pub struct GcBudget {
     pub weak: u32,
     pub objects: u32,
     pub bytes: u64,
-    /// Total work, including one unit per released value block.
+    /// Total work, including one unit per released object.
     pub units: u32,
 }
 impl Default for GcBudget {
@@ -98,8 +98,6 @@ impl Heap {
         self.gc.cycle - u64::from(self.gc.phase == GcPhase::Mark)
     }
 
-    /// Cumulative work units for each category in [GC_WORK_NAMES].
-
     /// Whether allocation since the last cycle warrants another incremental cycle.
     /// This is a host scheduling hint; explicit collection always starts immediately.
     pub fn collection_due(&self) -> bool {
@@ -162,9 +160,18 @@ impl Heap {
         }
     }
 
-    /// Run only at the host's single-threaded safe points; never calls script/native code.
-    /// Each operation is an edge, slot, occupancy word or chunk, with a total
-    /// units cap between clock checks.
+    /// Default budget for the next step, large enough to release the first
+    /// pending payload. Call this at each safe point when collecting to completion.
+    pub fn gc_budget(&self) -> GcBudget {
+        let mut budget = GcBudget::default();
+        if let Some(&key) = self.release.front() {
+            budget.bytes = budget.bytes.max(self.objects.get(key).unwrap().charged);
+        }
+        budget
+    }
+
+    /// Run at a single-threaded safe point without calling script or native code.
+    /// If the byte limit blocks release, retry with [Self::gc_budget] or a larger limit.
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, HeapError> {
         self.gc_step_impl(budget, None, |_| None)
     }
@@ -464,7 +471,7 @@ impl Heap {
             .get_mut(key)
             .expect("release record owns a dying slot");
         let bytes = obj.charged;
-        if bytes != 0 && budget.bytes.saturating_sub(p.bytes) < bytes && p.released_objects > 0 {
+        if bytes > budget.bytes - p.bytes {
             return false;
         }
         obj.charged = 0;
@@ -472,7 +479,7 @@ impl Heap {
         if bytes != 0 {
             self.pending_bytes -= bytes;
             self.freed(bytes);
-            p.bytes = p.bytes.saturating_add(bytes);
+            p.bytes += bytes;
         }
         self.remove_object(key);
         self.release.pop_front();

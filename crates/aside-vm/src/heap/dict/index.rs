@@ -132,14 +132,12 @@ impl Heap {
         if count < HASH_THRESHOLD {
             return Ok(table);
         }
-        // Reject an impossible request before allocating buckets. Hashbrown
-        // reports the exact layout, including control bytes, once reserved.
-        let keys = u64::from(count) * size_of::<u32>() as u64;
-        self.ensure_bytes(pending + keys.saturating_sub(old_bytes))?;
+        let bytes = crate::payload::dict::index_bytes(count);
+        self.ensure_bytes(pending + (bytes - old_bytes))?;
         table
             .try_reserve(count as usize, |_| unreachable!())
             .map_err(|_| HeapError::AllocationFailure)?;
-        self.ensure_bytes(pending + (table.allocation_size() as u64 - old_bytes))?;
+        debug_assert_eq!(table.allocation_size() as u64, bytes);
         for pos in 0..values.len / 2 {
             if let Some(hash) = self.fast_key_hash(values.get(pos * 2).unwrap()) {
                 table.insert_unique(hash, pos, |_| unreachable!("reserved for all keys"));

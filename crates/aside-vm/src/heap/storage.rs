@@ -40,6 +40,19 @@ fn grow_index<T: Copy + Default>(
 }
 
 impl Heap {
+    /// Admit only the extra backing storage needed by the pending append.
+    /// Dictionary keys and values occupy two adjacent slots per entry.
+    #[inline]
+    pub(crate) fn append_growth(&self, target: Value, count: u32) -> Result<u64, HeapError> {
+        match &self.object(self.key(target)?)?.payload {
+            Payload::Values(values) => Ok(values.growth(count)),
+            Payload::Bytes(bytes) => Ok(bytes.growth(count as usize)),
+            Payload::Dict(dict) => Ok(dict.append_growth() + self.model_append_bytes(target)?),
+            Payload::Dependencies(capture) => Ok(capture.values.growth(count)),
+            _ => Err(HeapError::WrongKind),
+        }
+    }
+
     pub(crate) fn ensure_weak_slot(&mut self) -> Result<(), HeapError> {
         if self.weak_refs.len() == self.weak_refs.capacity() {
             let capacity = self.weak_refs.len().saturating_mul(2).max(4);

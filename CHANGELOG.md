@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
+
 - Fixed a story getting stuck when it awaited the last particle emission to finish, including after the window resumed.
 
 - Heap limits now include spare array and buffer capacity and dictionary index storage. Empty arrays release their backing allocation.

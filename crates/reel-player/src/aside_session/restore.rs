@@ -3,7 +3,7 @@ use super::{AsideSessionUi, Error};
 use reel_engine::{
     SessionIdentity,
     aside::{
-        CollectionRetry, GcBudget, NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm,
+        CollectionRetry, NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm,
         SliceBudget,
         checkpoint::{CheckpointError, CheckpointLoad, CheckpointRecord},
     },
@@ -171,7 +171,7 @@ impl Restore {
     ) -> Result<bool, Error> {
         let driver = &mut self.driver;
         if driver.vm.vm().heap().phase() != aside_vm::GcPhase::Idle {
-            driver.vm.gc_step(GcBudget::default())?;
+            driver.vm.gc_step(driver.vm.vm().heap().gc_budget())?;
             return Ok(false);
         }
         driver

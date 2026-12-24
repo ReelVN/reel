@@ -35,6 +35,7 @@ pub(crate) struct CellState {
     pub value: Option<Value>,
     pub contract: CellContract,
 }
+pub(crate) const CELL_BYTES: u64 = size_of::<CellState>() as u64;
 
 impl Heap {
     /// Shared builtin value contract for script bindings and host properties.
@@ -92,6 +93,7 @@ impl Heap {
         value: Option<Value>,
     ) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
+        self.ensure_bytes(CELL_BYTES)?;
         if let Some(value) = value {
             self.shade(value);
         }
@@ -99,7 +101,7 @@ impl Heap {
             ObjectKind::Cell,
             Payload::Cell(Box::new(CellState { value, contract })),
             None,
-            0,
+            CELL_BYTES,
         ))
     }
     pub fn cell_info(&self, cell: Value) -> Result<CellInfo, HeapError> {

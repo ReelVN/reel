@@ -427,12 +427,15 @@ fn cached_script_method_reads_hit_in_scalar_blocks_and_keep_admission_and_effect
             panic!("expected BudgetYield on short work for cached method read");
         };
         assert_eq!(usage.required_work, 12);
-        assert_eq!(usage.required_allocation, Values::allocation_bytes(3));
+        assert_eq!(usage.required_allocation, 0);
         assert_eq!(vm.task_location(task).unwrap().unwrap().pc, second_pc);
         assert_eq!(vm.script_binding_hits, 0);
 
-        let RunOutcome::Returned(delivery) =
-            vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+        let no_allocation = SliceBudget {
+            allocation_bytes: 0,
+            ..SliceBudget::default()
+        };
+        let RunOutcome::Returned(delivery) = vm.run_slice(task, no_allocation, || 0).unwrap()
         else {
             panic!("expected cached method read to succeed");
         };

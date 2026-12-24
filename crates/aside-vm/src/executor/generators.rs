@@ -593,10 +593,11 @@ impl Vm {
             }
             if index < len {
                 let stored = self.heap.info(array)?.len;
-                let extra = Values::growth_bytes(
-                    u64::from(stored),
-                    if stored <= index * 2 { 2 } else { 0 },
-                );
+                let extra = if stored <= index * 2 {
+                    self.heap.append_growth(array, 2)?
+                } else {
+                    0
+                };
                 if !meter.take(0, 4, extra) {
                     return Ok(false);
                 }
@@ -648,10 +649,9 @@ impl Vm {
                 }
                 return Ok(true);
             }
-            let len = self.heap.info(caught)?.len;
             let record = self.active.caught.data.get(index as usize).copied();
             let extra = if record.is_some_and(|record| record.frame == s.id) {
-                Values::growth_bytes(len.into(), 3)
+                self.heap.append_growth(caught, 3)?
             } else {
                 0
             };
@@ -851,7 +851,7 @@ impl Vm {
         };
         if self.active.stack.len() as u64 + values > self.limits.slots.max_capacity as u64 {
             s.pc = call;
-            self.collection_fault(s, heap_fault(HeapError::AllocationFailure))?;
+            self.collection_fault(s, heap_fault(HeapError::WindowCapacity))?;
             return Ok(true);
         }
         let parent = self.index(s.id)?;

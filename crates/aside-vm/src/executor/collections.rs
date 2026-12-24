@@ -142,7 +142,7 @@ impl Vm {
         let count = (remaining as usize)
             .min(self.limits.heap.max_mutation_bytes as usize)
             .min(BYTE_CHUNK_LEN);
-        let bytes = Bytes::growth_bytes(offset.into(), count as u64);
+        let bytes = self.heap.append_growth(builder, count as u32)?;
         if !meter.take(0, count as u64 * 2 + 1, bytes) {
             return Ok(false);
         }
@@ -225,7 +225,7 @@ impl Vm {
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
         let count = u64::from(len).min(bytes.as_flattened().len() as u64);
-        if !meter.take(0, 1 + count, Bytes::growth_bytes(0, count)) {
+        if !meter.take(0, 1 + count, Bytes::default().growth(count as usize)) {
             return Ok(false);
         }
         let message = bytes
@@ -250,16 +250,14 @@ impl Vm {
         tuple: bool,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let extra = if index < window.len {
-            Values::growth_bytes(index.into(), 1)
-        } else {
-            0
-        };
         let builder = self.value(s.env, 1)?;
-        let work = if index < window.len {
-            1 + self.heap.array_item_work(builder)?
+        let (work, extra) = if index < window.len {
+            (
+                1 + self.heap.array_item_work(builder)?,
+                self.heap.append_growth(builder, 1)?,
+            )
         } else {
-            1
+            (1, 0)
         };
         if !meter.take(0, work, extra) {
             return Ok(false);
@@ -686,7 +684,7 @@ impl Vm {
         {
             Values::allocation_bytes(6)
         } else if store && !matches!(work.action, DictAction::SetHost { .. }) && !work.matched {
-            Values::growth_bytes(u64::from(len) * 2, 2) + self.heap.model_append_bytes(dict)?
+            self.heap.append_growth(dict, 2)?
         } else {
             0
         };
@@ -1193,15 +1191,15 @@ impl Vm {
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
         let len = self.active.equality_cursors.data.len() as u32 - 1;
+        let path = self.value(s.env, 1)?;
         let extra = if index < len {
-            Values::growth_bytes(index.into(), 1)
+            self.heap.append_growth(path, 1)?
         } else {
             0
         };
         if !meter.take(0, 1, extra) {
             return Ok(false);
         }
-        let path = self.value(s.env, 1)?;
         if index == len {
             self.heap.seal_tuple(path)?;
             s.phase = ScriptPhase::EqualityCleanup {

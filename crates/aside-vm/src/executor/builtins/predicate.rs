@@ -97,7 +97,7 @@ impl Vm {
             let output = self.value(s.env, 2)?;
             (
                 6 + self.heap.array_item_work(output)?,
-                Values::growth_bytes(work.call.index.into(), 1),
+                self.heap.append_growth(output, 1)?,
             )
         } else {
             (3, 0)

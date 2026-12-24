@@ -57,7 +57,7 @@
 - [x] **M0.5-05 截止时间**　取消 Call/Return 在 deadline 下绕开内联的分支，按 `clock_steps` 定期验时。对照无截止与真实 2 ms 切片的结果、调用耗时、最长让出时间，保证取消与超时不多执行操作。
 - [x] **M0.5-06 存档复制**　定位 `project_scenario_copies_saved_state_without_capturing_current_state` 的 90 秒超时，确保复制已存状态且不捕获当前局。复跑 CLI 全部九个项目场景。
 - [x] **M0.5-07 粒子等待**　复测窗口暂停、恢复后生产者仍能推进，等待者被唤醒，故事能进入 Finished。
-- [ ] **M0.5-08 清理失效测试并修完余项**　删除 `execution/source_contracts.rs` 的旧分块计数断言，保留求和与 Unicode 插值结果。逐一复核 classes、execution、extension、executor、storage 和引擎、播放器剩余失败，保留故障、预算、取消与终态语义。
+- [x] **M0.5-08 清理失效测试并修完余项**　删除 `execution/source_contracts.rs` 的旧分块计数断言，保留求和与 Unicode 插值结果。逐一复核 classes、execution、extension、executor、storage 和引擎、播放器剩余失败，保留故障、预算、取消与终态语义。
 - [ ] **M0.5-09 宿主字段回归**　定位 `named_host_fields` 约 50% 的耗时增长，改主路径。按相同输入与版本交替复测，核对宿主方法及 reactive，给出对照原始样本。
 - [ ] **M0.5-10 文档与复核**　纠正引擎与语言核心中英文文档的现状和目标界线。确保四组独立复现、43 项、2 ms、内存和分项行数均有可复跑命令。
 - [ ] **M0.5-G 阶段验收**　全工作区和文档测试零失败，具名参数、增量 GC、跨任务存档、物理容量四组独立复现全过。核对起点 41 项处置及本阶段非测试净减，提交五项汇报后再进入 M1。

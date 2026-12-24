@@ -47,7 +47,7 @@ fn gc(vm: &mut Vm) {
     }
     vm.gc_step(GcBudget {
         units: 1,
-        ..GcBudget::default()
+        ..vm.heap().gc_budget()
     })
     .unwrap();
 }

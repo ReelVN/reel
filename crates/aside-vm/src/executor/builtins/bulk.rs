@@ -11,7 +11,6 @@ pub(in crate::executor) struct BulkWork {
     offset: u32,
     receiver_version: u64,
     source_version: Option<u64>,
-    model_fields: u32,
 }
 
 impl Vm {
@@ -34,7 +33,6 @@ impl Vm {
             offset: 0,
             receiver_version: info.content_version,
             source_version: None,
-            model_fields: 0,
         };
         match call.method {
             Builtin::Insert => {
@@ -96,19 +94,17 @@ impl Vm {
         let info = self.heap.info(receiver).map_err(heap_fault)?;
         let buffer = self.heap.alloc_dict().map_err(heap_fault)?;
         self.put(s.env, 2, buffer).map_err(vm_fault)?;
-        let model_fields = self
-            .heap
+        self.heap
             .prepare_model_dict_remove(receiver, buffer)
             .map_err(heap_fault)?;
         s.phase = ScriptPhase::Bulk(BulkWork {
             call,
             index: 0,
-            len: (info.len - 1).max(model_fields),
+            len: info.len - 1,
             original_len: info.len,
             offset,
             receiver_version: info.content_version,
             source_version: None,
-            model_fields,
         });
         Ok(())
     }
@@ -139,7 +135,7 @@ impl Vm {
                 && meter.take(
                     0,
                     6 + u64::from(count) + item_work,
-                    Values::growth_bytes(work.index.into(), count.into()),
+                    self.heap.append_growth(buffer, count)?,
                 )
             {
                 let result = self.builtin_argument(s, work.call, 1).and_then(|value| {
@@ -159,18 +155,9 @@ impl Vm {
         }
         let removing_dict = matches!(work.call.method, Builtin::DictRemove);
         let extra = if !changed && work.index < work.len && removing_dict {
-            let copying = work.index < work.original_len - 1;
-            (if copying {
-                Values::growth_bytes(u64::from(work.index) * 2, 2)
-            } else {
-                0
-            }) + if work.model_fields != 0 {
-                Values::growth_bytes(work.index.into(), 1)
-            } else {
-                0
-            }
+            self.heap.append_growth(buffer, 2)?
         } else if !changed && work.index < work.len {
-            Values::growth_bytes(work.index.into(), 1)
+            self.heap.append_growth(buffer, 1)?
                 + if matches!(work.call.method, Builtin::Entries) {
                     Values::allocation_bytes(2)
                 } else {
@@ -227,11 +214,9 @@ impl Vm {
         } else {
             let result = if removing_dict {
                 (|| {
-                    if work.index < work.original_len - 1 {
-                        let source = work.index + u32::from(work.index >= work.offset);
-                        let (key, value) = self.heap.dict_entry(receiver, source)?;
-                        self.heap.dict_store(buffer, work.index, key, value)?;
-                    }
+                    let source = work.index + u32::from(work.index >= work.offset);
+                    let (key, value) = self.heap.dict_entry(receiver, source)?;
+                    self.heap.dict_store(buffer, work.index, key, value)?;
                     self.heap
                         .model_dict_remove_step(receiver, buffer, work.offset, work.index)
                 })()

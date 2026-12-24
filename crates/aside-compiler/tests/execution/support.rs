@@ -59,7 +59,7 @@ pub(super) fn collect_step(vm: &mut Vm) {
     }
     vm.gc_step(GcBudget {
         units: 1,
-        ..Default::default()
+        ..vm.heap().gc_budget()
     })
     .unwrap();
 }

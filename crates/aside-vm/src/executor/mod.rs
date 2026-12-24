@@ -905,9 +905,9 @@ impl Vm {
         let base = self.active.stack.len();
         let new_len = base
             .checked_add(len as usize)
-            .ok_or(VmError::Heap(HeapError::AllocationFailure))?;
+            .ok_or(VmError::Heap(HeapError::WindowCapacity))?;
         if new_len > self.limits.slots.max_capacity as usize {
-            return Err(VmError::Heap(HeapError::AllocationFailure));
+            return Err(VmError::Heap(HeapError::WindowCapacity));
         }
         self.active.stack.resize(new_len, Value::UNINIT);
         Ok(StackSlice {

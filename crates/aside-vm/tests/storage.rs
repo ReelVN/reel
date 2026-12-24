@@ -50,30 +50,31 @@ fn default_storage_grows_past_old_content_quotas_during_each_gc_phase() {
 
 #[test]
 fn failed_growth_keeps_published_values_and_accounts_for_retained_capacity() {
-    let mut probe = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    for _ in 0..256 {
-        probe.alloc_cell(Value::NULL).unwrap();
-    }
-    let baseline = probe.stats().reserved_bytes;
     let mut h = Heap::new(
         SessionEpoch(1),
         HeapLimits {
-            max_bytes: baseline + 8_192,
-            ..HeapLimits::default()
+            max_bytes: 64 * 1024,
+            ..Default::default()
         },
     )
     .unwrap();
     let first = h.alloc_cell(Value::int(42)).unwrap();
     let token = root(&mut h, first);
-    for _ in 1..256 {
-        h.alloc_cell(Value::NULL).unwrap();
+    let mut live = 1;
+    loop {
+        match h.alloc_cell(Value::NULL) {
+            Ok(_) => live += 1,
+            Err(HeapError::ResourceLimit { .. }) => break,
+            Err(error) => panic!("{error:?}"),
+        }
     }
-    assert!(matches!(
-        h.alloc_cell(Value::NULL),
-        Err(HeapError::ResourceLimit { .. })
-    ));
-    assert_eq!(h.stats().live_objects, 256);
-    assert_eq!(h.stats().charged_bytes, h.stats().reserved_bytes);
+    let stats = h.stats();
+    assert_eq!(stats.live_objects, live);
+    assert_eq!(
+        stats.charged_bytes,
+        stats.reserved_bytes + stats.payload_bytes
+    );
+    assert!(stats.charged_bytes <= h.budget_usage().limit());
     assert_eq!(
         h.cell_read(h.root_value(token).unwrap()).unwrap().as_int(),
         Some(42)
@@ -526,12 +527,13 @@ fn weak_stage_new_allocations_do_not_displace_old_sweep_records() {
 }
 
 #[test]
-fn large_container_and_utf8_buffer_release_obey_chunk_and_byte_budgets() {
+fn large_array_and_utf8_buffer_release_require_their_full_capacity() {
     let mut h = heap(8);
     let array = h.alloc_array(&[]).unwrap();
     for n in 0..4096 {
         h.array_push(array, Value::int(n)).unwrap();
     }
+    let array_bytes = h.stats().payload_bytes;
     let text = h.alloc_text_buffer("序\0").unwrap();
     let line = "e\u{301}👩‍👩‍👧‍👦对白";
     for _ in 0..4096 {
@@ -543,46 +545,31 @@ fn large_container_and_utf8_buffer_release_obey_chunk_and_byte_budgets() {
     assert_eq!(read, 64);
     h.begin_collection().unwrap();
     reach_phase(&mut h, GcPhase::Sweep);
-    let before = h.stats().payload_bytes;
-    let p = h
-        .gc_step(GcBudget {
-            objects: 1,
-            bytes: 0,
-            units: 1,
-            ..tiny()
-        })
-        .unwrap();
-    assert_eq!(p.invalidated_objects, 1);
-    assert_eq!(h.info(array).unwrap_err(), HeapError::InvalidHandle);
-    assert_eq!(h.stats().pending_bytes, 512 + 64 * VALUE_CHUNK_BYTES);
-    assert_eq!(h.stats().payload_bytes, before);
-    for bytes in [512, VALUE_CHUNK_BYTES] {
+    let text_bytes = h.stats().payload_bytes - array_bytes;
+    for (target, bytes) in [(array, array_bytes), (text, text_bytes)] {
         let before = h.stats();
-        let p = h
-            .gc_step(GcBudget {
-                objects: 0,
-                bytes: bytes - 1,
-                units: 128,
-                ..tiny()
-            })
-            .unwrap();
-        assert_eq!((p.units, p.bytes), (0, 0));
-        assert!(p.blocked);
-        let blocked = h.stats();
-        assert_eq!(blocked.pending_bytes, before.pending_bytes);
-        assert_eq!(blocked.charged_bytes, before.charged_bytes);
-        let p = h
-            .gc_step(GcBudget {
-                objects: 0,
-                bytes,
-                units: 1,
-                ..tiny()
-            })
-            .unwrap();
-        assert_eq!((p.units, p.bytes), (1, bytes));
-        let released = h.stats();
-        assert_eq!(released.pending_bytes, before.pending_bytes - bytes);
-        assert_eq!(released.charged_bytes, before.charged_bytes - bytes);
+        let progress = h.gc_step(GcBudget { bytes: 0, ..tiny() }).unwrap();
+        assert_eq!(progress.invalidated_objects, 1);
+        assert_eq!(h.info(target).unwrap_err(), HeapError::InvalidHandle);
+        assert_eq!(h.stats().pending_bytes, bytes);
+
+        for limit in [0, bytes - 1] {
+            let p = h
+                .gc_step(GcBudget {
+                    objects: 0,
+                    bytes: limit,
+                    ..tiny()
+                })
+                .unwrap();
+            assert!(p.blocked);
+            assert_eq!((p.units, p.bytes), (0, 0));
+            assert_eq!(h.stats().charged_bytes, before.charged_bytes);
+        }
+        let budget = h.gc_budget();
+        assert_eq!(budget.bytes, bytes);
+        let p = h.gc_step(GcBudget { units: 1, ..budget }).unwrap();
+        assert_eq!((p.released_objects, p.bytes), (1, bytes));
+        assert_eq!(h.stats().charged_bytes, before.charged_bytes - bytes);
     }
     finish(&mut h, tiny());
     assert_eq!(h.stats().pending_bytes, 0);
@@ -591,7 +578,7 @@ fn large_container_and_utf8_buffer_release_obey_chunk_and_byte_budgets() {
 }
 
 #[test]
-fn host_clear_preserves_readonly_collection_identity_and_reclaims_detached_chunks() {
+fn host_clear_preserves_readonly_identity_and_reclaims_detached_storage() {
     for dict in [false, true] {
         for phase in [GcPhase::Idle, GcPhase::Mark, GcPhase::Sweep] {
             let mut h = heap(32);
@@ -613,17 +600,13 @@ fn host_clear_preserves_readonly_collection_identity_and_reclaims_detached_chunk
                 h.begin_collection().unwrap();
                 reach_phase(&mut h, phase);
             }
-            let charged = h.stats().payload_bytes;
+            let detached = h.stats().payload_bytes;
             h.clear_collection(collection).unwrap();
             assert!(h.root_value(token).unwrap().same_bits(collection));
             assert_eq!(h.info(collection).unwrap().len, 0);
             assert!(h.collection_is_readonly(collection).unwrap());
             assert!(h.info(collection).unwrap().content_version > before.content_version);
-            assert_eq!(
-                h.stats().payload_bytes,
-                charged,
-                "release remains incremental"
-            );
+            assert!(h.stats().payload_bytes >= detached);
 
             let retained = h.alloc_string("next chapter").unwrap();
             if dict {
@@ -632,6 +615,7 @@ fn host_clear_preserves_readonly_collection_identity_and_reclaims_detached_chunk
             } else {
                 h.array_push(collection, retained).unwrap();
             }
+            let live = h.stats().payload_bytes - detached;
             if phase != GcPhase::Idle {
                 finish(&mut h, tiny());
             }
@@ -639,11 +623,12 @@ fn host_clear_preserves_readonly_collection_identity_and_reclaims_detached_chunk
             finish(&mut h, tiny());
             assert!(matches!(h.info(removed), Err(HeapError::InvalidHandle)));
             assert!(h.info(retained).is_ok());
-            assert_eq!(h.stats().payload_bytes, 0);
+            assert_eq!(h.stats().payload_bytes, live);
             assert_eq!(h.stats().live_objects, 2);
             h.release_root(token).unwrap();
             collect(&mut h);
             assert_eq!(h.stats().live_objects, 0);
+            assert_eq!(h.stats().payload_bytes, 0);
         }
     }
 }
@@ -712,17 +697,18 @@ fn budgets_include_reserved_queues_pending_payload_and_backpressure() {
         Err(HeapError::ResourceLimit { .. })
     ));
     let mut probe = heap(2);
-    probe.alloc_array(&[]).unwrap(); // Admit the entity page independently of payload.
-    let reserved = probe.stats().reserved_bytes;
+    probe.alloc_array(&[]).unwrap();
+    probe.alloc_array(&[]).unwrap();
+    let payload = 64 * size_of::<Value>() as u64;
     let limits = HeapLimits {
         max_objects: 2,
         max_roots: 32,
-        max_bytes: reserved + 512 + VALUE_CHUNK_BYTES,
+        max_bytes: probe.stats().reserved_bytes + payload,
         ..HeapLimits::default()
     };
     let mut h = Heap::new(SessionEpoch(1), limits).unwrap();
     h.alloc_array(&[Value::int(1); 64]).unwrap();
-    assert_eq!(h.stats().payload_bytes, 512 + VALUE_CHUNK_BYTES);
+    assert_eq!(h.stats().payload_bytes, payload);
     assert!(matches!(
         h.alloc_array(&[Value::NULL; 64]),
         Err(HeapError::ResourceLimit { .. })
@@ -852,61 +838,33 @@ fn live_arrays_return_all_payload_allocations_when_the_last_element_is_removed()
 }
 
 #[test]
-fn compacted_entities_release_peak_capacity_without_payload_bytes_or_allocations() {
-    for count in [3_000, 10_000] {
-        let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let mut survivors = Vec::new();
-        let mut stale = None;
-        for i in 0..count {
-            let value = h.alloc_cell(Value::int(i)).unwrap();
-            if [0, 31, 32, 63, 64, count - 1].contains(&i) {
-                survivors.push((i, value, root(&mut h, value)));
-            } else if i == 1 {
-                stale = Some(h.handle(value).unwrap());
-            }
-        }
-        let peak = h.stats().reserved_bytes;
-        let started = std::time::Instant::now();
-        let allocations = allocation_counter::measure(|| {
-            h.begin_collection().unwrap();
-            finish(&mut h, GcBudget { bytes: 0, ..tiny() });
-        });
-        assert_eq!(allocations.count_total, 0, "compaction only frees storage");
-        assert_eq!(
-            -allocations.bytes_current as u64,
-            peak - h.stats().reserved_bytes
-        );
-        assert_eq!(
-            h.import_handle(stale.unwrap()).unwrap_err(),
-            HeapError::InvalidHandle
-        );
-        assert_eq!(h.stats().live_objects as usize, survivors.len());
-        for (i, value, token) in survivors {
-            assert!(h.root_value(token).unwrap().same_bits(value));
-            assert_eq!(h.cell_read(value).unwrap().as_int(), Some(i));
-            h.release_root(token).unwrap();
-        }
-        h.begin_collection().unwrap();
-        finish(&mut h, GcBudget { bytes: 0, ..tiny() });
-        let empty = h.stats();
-        assert_eq!(empty.live_objects, 0);
-        assert_eq!(empty.charged_bytes, empty.reserved_bytes);
-        assert!(
-            empty.reserved_bytes < peak / 4,
-            "only thin indices/queues remain"
-        );
-        eprintln!(
-            "{count} compacted cells: peak_reserved={peak}, empty_reserved={}, collect={:?}",
-            empty.reserved_bytes,
-            started.elapsed()
-        );
-        let replacement = h.alloc_cell(Value::int(77)).unwrap();
-        assert_eq!(h.cell_read(replacement).unwrap().as_int(), Some(77));
-        assert_eq!(
-            h.import_handle(stale.unwrap()).unwrap_err(),
-            HeapError::InvalidHandle
-        );
+fn cell_collection_refunds_the_allocations_and_rejects_stale_handles() {
+    let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let first = h.alloc_cell(Value::NULL).unwrap();
+    let stale = h.handle(first).unwrap();
+    for i in 1..10_000 {
+        h.alloc_cell(Value::int(i)).unwrap();
     }
+    let peak = h.stats();
+    let allocations = allocation_counter::measure(|| collect(&mut h));
+    assert_eq!(allocations.count_total, 0);
+    let empty = h.stats();
+    assert_eq!(empty.live_objects, 0);
+    assert_eq!(empty.charged_bytes, empty.reserved_bytes);
+    assert_eq!(
+        -allocations.bytes_current as u64,
+        peak.charged_bytes - empty.charged_bytes
+    );
+    assert_eq!(
+        h.import_handle(stale).unwrap_err(),
+        HeapError::InvalidHandle
+    );
+    let replacement = h.alloc_cell(Value::int(77)).unwrap();
+    assert_eq!(h.cell_read(replacement).unwrap().as_int(), Some(77));
+    assert_eq!(
+        h.import_handle(stale).unwrap_err(),
+        HeapError::InvalidHandle
+    );
 }
 
 #[test]
@@ -917,12 +875,10 @@ fn sweep_growth_reuses_identities_without_invalidating_moved_or_new_entities() {
         old.push(h.alloc_cell(Value::int(i)).unwrap());
     }
     let anchor = root(&mut h, old[128]);
-    let before = h.stats().reserved_bytes;
     h.begin_collection().unwrap();
-    while h.stats().reserved_bytes == before {
-        assert_ne!(h.phase(), GcPhase::Idle);
-        h.gc_step(GcBudget { bytes: 0, ..tiny() }).unwrap();
-    }
+    reach_phase(&mut h, GcPhase::Sweep);
+    assert_eq!(h.gc_step(tiny()).unwrap().invalidated_objects, 1);
+    assert_eq!(h.gc_step(tiny()).unwrap().released_objects, 1);
     assert_eq!(h.phase(), GcPhase::Sweep);
     assert_eq!(
         h.cell_read(h.root_value(anchor).unwrap()).unwrap().as_int(),
@@ -933,7 +889,7 @@ fn sweep_growth_reuses_identities_without_invalidating_moved_or_new_entities() {
         let value = h.alloc_cell(Value::int(i + 1_000)).unwrap();
         fresh.push((value, root(&mut h, value)));
     }
-    finish(&mut h, GcBudget { bytes: 0, ..tiny() });
+    finish(&mut h, tiny());
     collect(&mut h);
     for value in &old[..128] {
         assert!(h.info(*value).is_err());

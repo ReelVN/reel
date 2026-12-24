@@ -216,13 +216,14 @@ fn soft_deadline_expiry_retains_the_next_instruction_for_resumption() {
 #[test]
 fn slice_deadline_allocation_and_work_limits_preserve_unexecuted_operation() {
     let mut package = fixtures::cell_closures();
-    // A closure with six captures crosses the inline payload boundary.
+    // Force a separately allocated capture vector.
     let Descriptor::Closure { captures, .. } = &mut package.functions[0].descriptors[0] else {
         unreachable!()
     };
     captures.resize(6, CaptureSource::Binding(BindingId(0)));
     package.functions[1].captures.resize(6, CaptureKind::Cell);
     let mut v = vm(package);
+    warm_code(&v);
     v.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
     let initial = v.stats();
@@ -239,42 +240,38 @@ fn slice_deadline_allocation_and_work_limits_preserve_unexecuted_operation() {
         RunOutcome::BudgetYield(_)
     ));
     assert_eq!(initial.frames, v.stats().frames);
-    // Admit the initial frame windows before isolating the closure's payload.
-    assert!(matches!(
-        v.run_slice(
-            v.task_id().unwrap(),
-            SliceBudget {
-                instructions: 1,
-                ..SliceBudget::default()
-            },
-            || 0,
-        )
-        .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    loop {
-        let out = v
-            .run_slice(
-                v.task_id().unwrap(),
-                SliceBudget {
-                    instructions: 1,
-                    allocation_bytes: 0,
-                    ..SliceBudget::default()
-                },
-                || 0,
-            )
-            .unwrap();
-        match out {
+    // Each denied allocation must leave the instruction and its payload untouched.
+    let mut allocations = 0;
+    let id = loop {
+        let before = v.heap().stats().payload_bytes;
+        let budget = SliceBudget {
+            instructions: 1,
+            allocation_bytes: 0,
+            ..SliceBudget::default()
+        };
+        let task = v.task_id().unwrap();
+        match v.run_slice(task, budget, || 0).unwrap() {
             RunOutcome::BudgetYield(u) if u.required_allocation > 0 => {
                 assert_eq!(u.allocation_bytes, 0);
-                assert_eq!(u.required_allocation, 32 * size_of::<Value>() as u64);
-                break;
+                assert_eq!(v.heap().stats().payload_bytes, before);
+                let grant = SliceBudget {
+                    allocation_bytes: u.required_allocation,
+                    ..budget
+                };
+                let out = v.run_slice(task, grant, || 0).unwrap();
+                assert!(matches!(out, RunOutcome::BudgetYield(_)));
+                assert_eq!(
+                    v.heap().stats().payload_bytes - before,
+                    u.required_allocation
+                );
+                allocations += 1;
             }
             RunOutcome::BudgetYield(_) => {}
+            RunOutcome::Returned(id) => break id,
             o => panic!("{o:?}"),
         }
-    }
-    let id = finish(&mut v);
+    };
+    assert_eq!(allocations, 3); // One cell and two capture vectors.
     assert_eq!(
         v.heap().info(v.delivery_value(id).unwrap()).unwrap().kind,
         ObjectKind::Closure
@@ -408,9 +405,8 @@ fn tasks_share_cells_globals_gc_and_have_independent_tickets_deliveries_and_canc
 fn task_pool_growth_failure_releases_partial_roots_and_preserves_the_live_task() {
     let p = fixtures::helper_native();
     let mut limits = VmLimits::default();
-    // Module/pool (4) + caller (4) + first new pool range (1). The next
-    // delivery range cannot be admitted and must roll back the new range.
-    limits.heap.max_root_ranges = 9;
+    // The next task can open work roots but cannot reserve its delivery.
+    limits.heap.max_root_ranges = 5;
     let mut v = Vm::load(
         verify(p.clone(), Limits::default()).unwrap(),
         support(&p),
@@ -459,9 +455,8 @@ fn adaptive_call_precharge_covers_partial_window_rollback() {
         max_tasks: 1,
         ..VmLimits::default()
     };
-    // Four pooled roots + four caller roots + one successful child open;
-    // the second child open fails and must release the first before faulting.
-    limits.heap.max_root_ranges = 9;
+    // Only the first native root range fits.
+    limits.heap.max_root_ranges = 5;
     let mut v = Vm::load(
         verify(p.clone(), Limits::default()).unwrap(),
         support(&p),
@@ -497,7 +492,8 @@ fn adaptive_call_precharge_covers_partial_window_rollback() {
     let d = delivery.expect("partial construction rollback must finish under reported grants");
     let info = v.delivery_fault(d).unwrap().unwrap();
     assert_eq!(info.kind, FaultKind::Resource);
-    assert_instruction(&v, info.location, 1);
+    assert_eq!(info.location.code.function, FunctionId(1));
+    assert_instruction(&v, info.location, 0);
     assert_eq!(v.stats().native_entries, 0);
     assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     v.discard_delivery(d).unwrap();

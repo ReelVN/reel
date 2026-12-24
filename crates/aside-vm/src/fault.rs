@@ -175,6 +175,7 @@ impl Heap {
         code: Rc<CodeLease>,
     ) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
+        self.ensure_bytes(FAULT_NODE_BYTES)?;
         for edge in edges {
             self.root_insertion_barrier(edge)?;
         }
@@ -182,7 +183,7 @@ impl Heap {
             kind,
             Payload::Fault(Box::new(FaultPayload { data, edges, code })),
             None,
-            0,
+            FAULT_NODE_BYTES,
         ))
     }
     pub(crate) fn fault_edge(

@@ -162,7 +162,7 @@ fn class_indices_require_string_names_when_the_class_is_known() {
 }
 
 #[test]
-fn dynamic_field_updates_reuse_storage_and_charge_lookup_work() {
+fn dynamic_field_updates_charge_lookup_work() {
     let source = "class Counter{let mut value:int=0;}let counter=Counter();let key=\"value\";fn main(){for i in 0..10000{counter[key]+=1;}counter[key]}fn direct(){for i in 0..10000{counter.value+=1;}counter.value}";
     let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
         .unwrap()
@@ -200,32 +200,23 @@ fn dynamic_field_updates_reuse_storage_and_charge_lookup_work() {
         .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
     finish(&mut vm, init, false);
-    let chunks = vm.heap().stats().chunk_allocations;
     let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
-    let started = std::time::Instant::now();
+    let before = vm.heap().stats().payload_bytes;
     let (answer, indexed_work) = measured(&mut vm, task);
+    let after = vm.heap().stats().payload_bytes;
     assert_eq!(answer.as_int(), Some(10000));
-    let indexed_elapsed = started.elapsed();
     let task = vm
         .start(direct, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
     let (answer, direct_work) = measured(&mut vm, task);
+    assert_eq!(after - before, vm.heap().stats().payload_bytes - after);
     assert_eq!(answer.as_int(), Some(20000));
     assert!(
         indexed_work >= direct_work + 20001 * lookup_work,
         "each dynamic read/write charges its symbol lookup: indexed={indexed_work}, direct={direct_work}, lookup={lookup_work}"
     );
-    assert_eq!(
-        vm.heap().stats().chunk_allocations,
-        chunks,
-        "dynamic names and typed field updates allocate no payload blocks"
-    );
-    println!(
-        "10000 dynamic typed field increments: chunks=0, work={indexed_work}, direct_work={direct_work}, elapsed={indexed_elapsed:?}"
-    );
-
     fn measured(vm: &mut Vm, task: TaskId) -> (Value, u64) {
         let mut budget = SliceBudget::default();
         let mut work = 0;

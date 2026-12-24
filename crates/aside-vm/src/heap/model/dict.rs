@@ -58,14 +58,13 @@ impl Heap {
         &mut self,
         dict: Value,
         prepared: Value,
-    ) -> Result<u32, HeapError> {
+    ) -> Result<(), HeapError> {
         if !self.is_model_dict(dict)? {
-            return Ok(0);
+            return Ok(());
         }
         let metadata = self.model_metadata(prepared)?;
         let fields = self.alloc_array(&[])?;
-        self.set_field(metadata, ModelSlot::Fields as u32, fields)?;
-        Ok(self.dict_len(dict)? - 1)
+        self.set_field(metadata, ModelSlot::Fields as u32, fields)
     }
 
     pub(in crate::heap) fn finish_model_dict_remove(
@@ -160,9 +159,7 @@ impl Heap {
     }
 
     pub(crate) fn model_append_bytes(&self, dict: Value) -> Result<u64, HeapError> {
-        if !self.is_model_dict(dict)? {
-            return Ok(0);
-        }
+        // A remove operation builds a new field map before publishing the model.
         let fields = self.model_slot(dict, ModelSlot::Fields)?;
         if fields.same_bits(Value::NULL) {
             return Ok(0);
@@ -230,13 +227,11 @@ mod tests {
     fn prepare_remove(heap: &mut Heap, dict: Value, position: u32) -> Value {
         let before = heap.info(dict).unwrap();
         let prepared = heap.alloc_dict().unwrap();
-        let fields = heap.prepare_model_dict_remove(dict, prepared).unwrap();
-        for index in 0..(before.len - 1).max(fields) {
-            if index < before.len - 1 {
-                let source = index + u32::from(index >= position);
-                let (key, value) = heap.dict_entry(dict, source).unwrap();
-                heap.dict_store(prepared, index, key, value).unwrap();
-            }
+        heap.prepare_model_dict_remove(dict, prepared).unwrap();
+        for index in 0..before.len - 1 {
+            let source = index + u32::from(index >= position);
+            let (key, value) = heap.dict_entry(dict, source).unwrap();
+            heap.dict_store(prepared, index, key, value).unwrap();
             heap.model_dict_remove_step(dict, prepared, position, index)
                 .unwrap();
         }

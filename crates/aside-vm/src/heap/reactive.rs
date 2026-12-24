@@ -792,7 +792,7 @@ mod tests {
         while heap.object(key).unwrap().mark != heap.gc.cycle || heap.object(key).unwrap().queued {
             heap.gc_step(crate::GcBudget {
                 units: 1,
-                ..Default::default()
+                ..heap.gc_budget()
             })
             .unwrap();
         }
@@ -805,7 +805,7 @@ mod tests {
         while heap.phase() != GcPhase::Idle {
             heap.gc_step(crate::GcBudget {
                 units: 1,
-                ..Default::default()
+                ..heap.gc_budget()
             })
             .unwrap();
         }
@@ -1025,11 +1025,14 @@ mod tests {
             heap.observe_read(source, Some(field)).unwrap();
         }
         let bytes = heap.stats().charged_bytes;
+        let candidate = heap
+            .host_payload(output, DerivedSlot::Candidate as u32)
+            .unwrap();
         let reserved = heap
             .budget_usage()
             .reserve(
                 heap.budget_usage().remaining_bytes()
-                    - Values::growth_bytes(8, 2)
+                    - heap.append_growth(candidate, 2).unwrap()
                     - crate::dependencies::INDEX_ENTRY_BYTES
                     + 1,
             )
@@ -1065,7 +1068,7 @@ mod tests {
             let progress = heap
                 .gc_step(crate::GcBudget {
                     units: 1,
-                    ..Default::default()
+                    ..heap.gc_budget()
                 })
                 .unwrap();
             assert!(progress.units <= 1);
@@ -1231,7 +1234,7 @@ mod tests {
         while heap.phase() != GcPhase::Idle {
             heap.gc_step(crate::GcBudget {
                 units: 1,
-                ..Default::default()
+                ..heap.gc_budget()
             })
             .unwrap();
         }

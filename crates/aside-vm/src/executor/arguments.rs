@@ -178,7 +178,7 @@ impl Vm {
             parameter
         };
         let bytes = if tail {
-            Values::growth_bytes(self.heap.info(self.value(bound, slot)?)?.len.into(), 1)
+            self.heap.append_growth(self.value(bound, slot)?, 1)?
         } else {
             0
         };

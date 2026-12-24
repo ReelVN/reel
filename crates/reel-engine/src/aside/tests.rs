@@ -124,7 +124,7 @@ fn collect(vm: &mut SessionVm) {
     while vm.vm.heap().phase() != aside_vm::GcPhase::Idle {
         vm.gc_step(GcBudget {
             units: 1,
-            ..Default::default()
+            ..vm.vm.heap().gc_budget()
         })
         .unwrap();
     }

@@ -632,7 +632,10 @@ fn unexpected_drop_or_wrong_provider_never_silently_collects_and_close_preserves
     ));
     assert!(h.info(v).is_ok()); // No destructive sweep ran through the missing provider.
     drop(f);
-    assert_eq!(usage.charged_bytes(), h.stats().reserved_bytes);
+    assert_eq!(
+        usage.charged_bytes(),
+        h.stats().reserved_bytes + h.stats().payload_bytes
+    );
     drop(h);
     assert!(usage.charged_bytes() > 0); // The observation's Rc book is still physically owned.
 }

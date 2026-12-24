@@ -13,7 +13,7 @@ use crate::{
     reading::checkpoint::{DisplayPage, ReadingInstall},
 };
 use aside_vm::{
-    GcBudget, GcPhase, HeapReservation,
+    GcPhase, HeapReservation,
     executor::NativeInput,
     resume::{ContinuationDescriptor, ResumeProgress},
 };
@@ -207,8 +207,8 @@ impl CheckpointLoad {
             ));
         }
         candidate.live(session)?;
-        if candidate.vm.heap().phase() != GcPhase::Idle {
-            candidate.gc_step(GcBudget::default())?;
+        if heap.phase() != GcPhase::Idle {
+            candidate.gc_step(heap.gc_budget())?;
             return Ok(false);
         }
         let budget = SessionBudget::RetryMinimum(budget);

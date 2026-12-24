@@ -681,7 +681,7 @@ fn shared_method_tables_are_charged_once_and_add_no_per_object_graph() {
 }
 
 #[test]
-fn direct_method_calls_leave_no_retained_bindings_or_payload_blocks() {
+fn direct_method_calls_release_receivers_and_bindings() {
     let fixture = fixture("fn main(){let object=make(2);for i in 0..10000{object.read();}42}");
     let mut vm = Vm::load(
         fixture.program.clone(),
@@ -695,8 +695,7 @@ fn direct_method_calls_leave_no_retained_bindings_or_payload_blocks() {
         .unwrap();
     drive(&mut vm, init, &fixture, false, false).unwrap();
     let mut retained = None;
-    for round in 0..2 {
-        let before = vm.heap().stats().chunk_allocations;
+    for _ in 0..2 {
         let task = vm
             .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
@@ -706,21 +705,13 @@ fn direct_method_calls_leave_no_retained_bindings_or_payload_blocks() {
                 .as_int(),
             Some(42)
         );
-        assert_eq!(
-            vm.heap().stats().chunk_allocations,
-            before,
-            "temporary BoundNative values use inline payloads"
-        );
         collect(&mut vm);
-        let live = vm.heap().stats().live_objects;
+        let stats = vm.heap().stats();
+        let live = (stats.live_objects, stats.payload_bytes);
         if let Some(previous) = retained {
-            assert_eq!(
-                live, previous,
-                "the second round retains no method values or receivers"
-            );
+            assert_eq!(live, previous, "method calls retained objects or payloads");
         }
         retained = Some(live);
-        println!("10000 direct host method calls: round={round}, chunks=0, live_after_gc={live}");
     }
 }
 

@@ -841,8 +841,8 @@ fn exhausted_unwind_roots_preserve_the_complete_fault_until_hard_teardown() {
     let p = finally_program(true);
     let registry = support(&p);
     let mut limits = VmLimits::default();
-    // Four permanent pooled/module ranges plus five activation/unwind ranges.
-    limits.heap.max_root_ranges = 9;
+    // Leave space for the first finally, but not its nested handler.
+    limits.heap.max_root_ranges = 5;
     let mut v = Vm::load(
         verify(p, Limits::default()).unwrap(),
         registry,
@@ -1546,10 +1546,6 @@ fn readonly_value_native_defaults_use_no_cell_environment_and_allow_ready_in_now
         .unwrap();
     let t = task_ticket(&mut v, task);
     collect(&mut v);
-    assert_eq!(
-        v.stats().slots.active_ranges,
-        v.pooled_root_ranges() + 4 + 3
-    );
     assert_eq!(v.heap().stats().live_objects, 1); // Only the native's empty rest array.
     for value in &v.host_arguments(t).unwrap()[..3] {
         assert_eq!(value.as_int(), Some(41));

@@ -1,5 +1,5 @@
 use aside_vm::{
-    GcBudget, GcPhase, RootOwner, Value, bytecode as bc,
+    GcPhase, RootOwner, Value, bytecode as bc,
     executor::{HostResponse, RunOutcome, SliceBudget, TaskId, Vm},
 };
 use std::time::Instant;
@@ -133,7 +133,7 @@ impl Host {
             // Leaving it off would let large AWFY workloads accumulate all their garbage.
             if mode == Mode::Benchmark && vm.heap().collection_due() {
                 vm.begin_collection().unwrap();
-                while !vm.gc_step(GcBudget::default()).unwrap().cycle_complete {}
+                while !vm.gc_step(vm.heap().gc_budget()).unwrap().cycle_complete {}
             }
             if mode == Mode::IncrementalGc
                 && (progress.slices == 1 || progress.slices.is_multiple_of(8))
@@ -141,11 +141,7 @@ impl Host {
                 if vm.heap().phase() == GcPhase::Idle {
                     vm.begin_collection().unwrap();
                 }
-                vm.gc_step(GcBudget {
-                    units: 256,
-                    ..Default::default()
-                })
-                .unwrap();
+                vm.gc_step(vm.heap().gc_budget()).unwrap();
             }
             match outcome {
                 RunOutcome::BudgetYield(usage) => {

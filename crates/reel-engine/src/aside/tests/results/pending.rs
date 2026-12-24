@@ -188,7 +188,7 @@ fn result_pending_weak_registration_releases_unobserved_results_and_idle_work() 
         drive(&mut vm, &mut session, false);
         vm.gc_step(GcBudget {
             units: 64,
-            ..Default::default()
+            ..vm.vm.heap().gc_budget()
         })
         .unwrap();
     }

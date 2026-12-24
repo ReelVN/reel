@@ -1,9 +1,7 @@
 //! Event-loop scheduling for the existing Aside session driver, without native handles.
 use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState, restore::Restore};
 use reel_core::clock::MonoTime;
-use reel_engine::aside::{
-    CollectionRetry, GcBudget, RunOutcome, SliceBudget, source::StoryFunction,
-};
+use reel_engine::aside::{CollectionRetry, RunOutcome, SliceBudget, source::StoryFunction};
 use std::time::Duration;
 #[cfg(test)]
 mod checkpoints;
@@ -884,7 +882,8 @@ impl StoryRuntime {
 
     fn advance_collection(&mut self) -> Result<(), Error> {
         let forced = self.gc_turn == Some(CollectionTurn::BeforeRetry);
-        if self.driver.gc_step(GcBudget::default())?.cycle_complete {
+        let budget = self.driver().adapter().vm().heap().gc_budget();
+        if self.driver.gc_step(budget)?.cycle_complete {
             if forced {
                 self.script.wake();
             }

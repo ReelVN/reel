@@ -237,7 +237,7 @@ impl Block<'_> {
         };
         self.cursor.member_symbol = Some(SymbolId(name));
         self.registers.count_peek_read();
-        if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
+        if !self.admit_general(meter, opcode, work, 0) {
             return Ok(Exit::Budget);
         }
         let value = match target {
@@ -305,7 +305,7 @@ impl Block<'_> {
         };
         self.cursor.member_symbol = Some(SymbolId(name));
         self.registers.count_peek_read();
-        if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
+        if !self.admit_general(meter, opcode, work, 0) {
             return Ok(Exit::Budget);
         }
         *self.script_binding_hits += 1;
@@ -458,7 +458,7 @@ impl Block<'_> {
             }
         };
         self.cursor.member_symbol = Some(SymbolId(name));
-        if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
+        if !self.admit_general(meter, opcode, work, 0) {
             return Ok(Exit::Budget);
         }
         self.registers.count_peek_pair();
@@ -678,7 +678,7 @@ impl Block<'_> {
         };
         if let Some((pos, len)) = dict_target {
             let extra = if pos == len {
-                Values::growth_bytes(u64::from(len) * 2, 2)
+                self.registers.heap_read().append_growth(object, 2)?
             } else {
                 0
             };

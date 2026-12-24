@@ -394,7 +394,7 @@ impl Vm {
             return Ok((0, 0));
         }
         let len = u64::from(self.heap.info(calls)?.len);
-        Ok((len + 3, Values::growth_bytes(len, 1)))
+        Ok((len + 3, self.heap.append_growth(calls, 1)?))
     }
     pub(super) fn start_class(
         &mut self,
@@ -463,6 +463,10 @@ impl Vm {
         });
         Ok(())
     }
+    pub(super) fn class_field_count(&self, class: Value) -> Result<u32, HeapError> {
+        self.heap
+            .sequence_len(self.class_slot(class, ClassSlot::Fields)?)
+    }
     pub(super) fn start_construct(
         &mut self,
         s: &mut ScriptFrame,
@@ -483,10 +487,7 @@ impl Vm {
         {
             return Err(FaultKind::Uninitialized);
         }
-        let layout = self
-            .class_slot(class, ClassSlot::Fields)
-            .map_err(heap_fault)?;
-        let field_count = self.heap.info(layout).map_err(heap_fault)?.len;
+        let field_count = self.class_field_count(class).map_err(heap_fault)?;
         let has_initializers = self
             .heap
             .class_has_initializers(class)
@@ -601,7 +602,7 @@ impl Vm {
         let mut work = 24;
         let class_growth = |slot| -> Result<u64, VmError> {
             let values = self.class_slot(class, slot)?;
-            Ok(Values::growth_bytes(self.heap.info(values)?.len.into(), 1))
+            Ok(self.heap.append_growth(values, 1)?)
         };
         let mut bytes = match step {
             ClassStep::Build {
@@ -629,22 +630,6 @@ impl Vm {
                 ..
             } if index < self.program.package().types.len().div_ceil(64) as u32 => {
                 class_growth(ClassSlot::Types)?
-            }
-            ClassStep::Construct {
-                phase: ConstructPhase::Fields,
-                ..
-            } => Values::allocation_bytes(3),
-            ClassStep::Construct {
-                phase: ConstructPhase::Init,
-                ..
-            } => {
-                let calls = self.instance_slot(root, InstanceSlot::Initializers)?;
-                let growth = if calls.same_bits(Value::NULL) {
-                    Values::allocation_bytes(1)
-                } else {
-                    Values::growth_bytes(self.heap.info(calls)?.len.into(), 1)
-                };
-                Values::allocation_bytes(3) + growth
             }
             _ => 0,
         };
@@ -698,7 +683,9 @@ impl Vm {
                 }
                 if let Some(is_static) = field {
                     bytes += class_growth(ClassSlot::Statics)?;
-                    if !is_static {
+                    if is_static {
+                        bytes += crate::cell::CELL_BYTES;
+                    } else {
                         bytes += class_growth(ClassSlot::Fields)?;
                     }
                 }
@@ -778,6 +765,17 @@ impl Vm {
             let (call_work, call_bytes) = self.script_push_cost(function, count);
             work += call_work + 4;
             bytes += call_bytes;
+            if let ClassStep::Construct { phase, .. } = step {
+                bytes += Values::allocation_bytes(3);
+                if matches!(phase, ConstructPhase::Init) {
+                    let calls = self.instance_slot(root, InstanceSlot::Initializers)?;
+                    bytes += if calls.same_bits(Value::NULL) {
+                        Values::default().growth(1)
+                    } else {
+                        self.heap.append_growth(calls, 1)?
+                    };
+                }
+            }
         }
         let result_type = match step {
             ClassStep::Build {

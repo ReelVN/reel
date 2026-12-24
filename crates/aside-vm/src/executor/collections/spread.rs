@@ -76,13 +76,13 @@ impl Vm {
             && work.index < work.len
             && !current_child.is_some_and(|child| child.same_bits(Value::NULL))
         {
-            Values::growth_bytes(
-                destination.len.into(),
+            self.heap.append_growth(
+                target,
                 match work.kind {
                     CaptureKind::Elements | CaptureKind::Children => 1,
                     CaptureKind::PositionalArguments | CaptureKind::NamedArguments => 2,
                 },
-            )
+            )?
         } else {
             0
         };
@@ -179,7 +179,7 @@ impl Vm {
         let changed = destination.content_version != work.destination_version
             || self.heap.info(source)?.content_version != work.version;
         let extra = if !changed && work.prefix_len == 0 && work.index < work.len {
-            Values::growth_bytes(u64::from(destination.len) * 2, 2)
+            self.heap.append_growth(target, 2)?
         } else {
             0
         };

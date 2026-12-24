@@ -504,8 +504,7 @@ impl Vm {
         meter: &mut Meter,
     ) -> Result<Option<u32>, FaultKind> {
         let count = (range.end - range.start).min(self.text_scratch.data.capacity() as u32);
-        let old_len = u64::from(self.heap.info(buffer).map_err(heap_fault)?.len);
-        let bytes = Bytes::growth_bytes(old_len, count.into());
+        let bytes = self.heap.append_growth(buffer, count).map_err(heap_fault)?;
         if !meter.take(0, u64::from(count) * 3 + 1, bytes) {
             return Ok(None);
         }

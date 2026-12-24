@@ -52,11 +52,6 @@ impl Values {
         len.saturating_mul(size_of::<Value>() as u64)
     }
 
-    #[inline]
-    pub fn growth_bytes(len: u64, additional: u64) -> u64 {
-        Self::allocation_bytes(len.saturating_add(additional)) - Self::allocation_bytes(len)
-    }
-
     pub fn growth(&self, additional: u32) -> u64 {
         let end = self.len as u64 + u64::from(additional);
         let cap = self.data.capacity() as u64;
@@ -169,18 +164,6 @@ impl Default for Bytes {
 }
 
 impl Bytes {
-    #[inline]
-    pub fn growth_bytes(len: u64, additional: u64) -> u64 {
-        let new_len = len.saturating_add(additional);
-        if new_len <= SSO_CAP as u64 {
-            0
-        } else if len <= SSO_CAP as u64 {
-            new_len
-        } else {
-            additional
-        }
-    }
-
     pub fn growth(&self, additional: usize) -> u64 {
         let end = self.len as u64 + additional as u64;
         match &self.storage {

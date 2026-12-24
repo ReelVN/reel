@@ -356,6 +356,7 @@ pub(crate) fn allocate(
             }
             let payload = match meta.layout {
                 Layout::Cell(contract, _) if meta.kind == ObjectKind::Cell => {
+                    heap.ensure_bytes(crate::cell::CELL_BYTES)?;
                     Payload::Cell(Box::new(crate::cell::CellState {
                         value: None,
                         contract,
@@ -370,6 +371,7 @@ pub(crate) fn allocate(
                             | ObjectKind::CoreError
                     ) =>
                 {
+                    heap.ensure_bytes(crate::fault::FAULT_NODE_BYTES)?;
                     Payload::Fault(Box::new(crate::fault::FaultPayload {
                         data,
                         edges: [Value::NULL; 3],
@@ -457,6 +459,8 @@ pub(crate) fn allocate(
                     .transpose()?
             };
             let charged = match &payload {
+                Payload::Cell(_) => crate::cell::CELL_BYTES,
+                Payload::Fault(_) => crate::fault::FAULT_NODE_BYTES,
                 Payload::Dependencies(_) => crate::dependencies::BASE_BYTES,
                 Payload::Dict(_) => size_of::<Dict>() as u64,
                 _ => 0,

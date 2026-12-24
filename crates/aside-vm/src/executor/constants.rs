@@ -109,12 +109,15 @@ impl Vm {
         let depth = self.heap.info(parents)?.len;
         let allocation = match next {
             Some(ConstantLoad::Tuple(_)) => {
-                Values::growth_bytes(depth.into(), 3) + self.heap.object_allocation_bytes(1)
+                self.heap.append_growth(parents, 3)? + self.heap.object_allocation_bytes(1)
             }
-            Some(load) => Values::growth_bytes(index.into(), 1) + load.allocation_bytes(&self.heap),
+            Some(load) => {
+                let builder = self.value(roots, slots[0])?;
+                self.heap.append_growth(builder, 1)? + load.allocation_bytes(&self.heap)
+            }
             None if depth != 0 => {
                 let parent = self.heap.get_field(parents, depth - 3)?;
-                Values::growth_bytes(self.heap.info(parent)?.len.into(), 1)
+                self.heap.append_growth(parent, 1)?
             }
             None => 0,
         };

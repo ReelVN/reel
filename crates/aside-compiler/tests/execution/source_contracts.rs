@@ -574,6 +574,41 @@ fn collection_mutation_spreads_and_tuple_contracts() {
 }
 
 #[test]
+fn dictionary_index_growth_waits_for_the_full_allocation_budget() {
+    with_source_vm("fn main(d) { d[7] = 42; d[7] }", |vm, entry, _| {
+        let dict = vm.heap_mut().alloc_dict().unwrap();
+        for i in 0..7 {
+            vm.heap_mut()
+                .dict_store(dict, i, Value::int(i.into()), Value::NULL)
+                .unwrap();
+        }
+        let task = vm
+            .start(entry, &[dict], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        let before = vm.heap().stats().payload_bytes;
+        let mut budget = SliceBudget {
+            allocation_bytes: 0,
+            ..Default::default()
+        };
+        let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
+            panic!("insertion must wait for the new index");
+        };
+        assert_eq!(vm.heap().dict_len(dict).unwrap(), 7);
+        assert_eq!(vm.heap().stats().payload_bytes, before);
+        budget.allocation_bytes = usage.required_allocation;
+        let RunOutcome::Returned(id) = vm.run_slice(task, budget, || 0).unwrap() else {
+            panic!("the advertised allocation must cover insertion");
+        };
+        assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(42));
+        assert_eq!(
+            vm.heap().stats().payload_bytes - before,
+            budget.allocation_bytes
+        );
+        vm.discard_delivery(id).unwrap();
+    });
+}
+
+#[test]
 fn ranges_dicts_and_control_flow() {
     for (source, expected) in [
         (
@@ -774,20 +809,41 @@ fn trailing_children_collect_composable_hosts_in_order() {
 }
 
 #[test]
-fn range_iteration_keeps_the_cursor_inline() {
-    let source = "fn main() { let mut total=0; for i in 0..1024 { total+=i; } total }";
-    with_source_vm(source, |vm, entry, tiny| {
-        let task = vm
-            .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
-            .unwrap();
-        let before = vm.heap().stats().chunk_allocations;
-        assert_eq!(finish(vm, task, tiny).as_int(), Some(523776));
-        assert_eq!(vm.heap().stats().chunk_allocations, before);
-    });
+fn retained_methods_reuse_the_receiver_and_binding() {
+    for annotation in ["", ":fn(int)->int"] {
+        let source = format!(
+            r#"class Counter {{
+                let mut value:int=0;
+                fn increment(self,step:int)->int {{ self.value+=step; self.value }}
+            }}
+            let counter=Counter();
+            let increment{annotation}=counter.increment;
+            fn main(n) {{ while counter.value < n {{ increment(1); }} counter.value }}"#
+        );
+        with_source_vm(&source, |vm, main, tiny| {
+            let n = if tiny { 42 } else { 10_000 };
+            let before = vm.heap().stats().payload_bytes;
+            let task = vm
+                .start(main, &[Value::int(n)], RootOwner(1), bc::Context::Ordinary)
+                .unwrap();
+            assert_eq!(finish(vm, task, tiny).as_int(), Some(n));
+            if !tiny {
+                assert_eq!(vm.heap().stats().payload_bytes, before);
+            }
+        });
+    }
 }
 
 #[test]
-fn interpolation_allocates_only_the_final_payload() {
+fn range_iteration_sums_all_values() {
+    assert_source_result(
+        "fn main() { let mut total=0; for i in 0..1024 { total+=i; } total }",
+        523_776,
+    );
+}
+
+#[test]
+fn interpolation_preserves_repeated_unicode_fragments() {
     let fragment = "中文🙂".repeat(100);
     for parts in [1, 32, 128] {
         let source = format!(
@@ -795,27 +851,12 @@ fn interpolation_allocates_only_the_final_payload() {
             "{fragment}".repeat(parts),
             fragment.repeat(parts),
         );
-        let bytes = parts * fragment.len();
-        with_source_vm(&source, |vm, entry, tiny| {
-            let task = vm
-                .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            let before = vm.heap().stats().chunk_allocations;
-            assert_eq!(finish(vm, task, tiny).as_int(), Some(42));
-            let chunks = vm.heap().stats().chunk_allocations - before;
-            assert_eq!(
-                chunks,
-                bytes.div_ceil(aside_vm::BYTE_CHUNK_LEN) as u64,
-                "parts={parts}, tiny={tiny}"
-            );
-        });
+        assert_source_result(&source, 42);
     }
 }
 
 #[test]
-fn unicode_slices_cross_byte_chunk_boundaries() {
-    // Every UTF-8 scalar width crosses the heap's byte-chunk boundary; the
-    // standard library supplies the expected byte/scalar slices independently.
+fn unicode_slices_match_byte_and_scalar_offsets() {
     for padding in 1021..=1025 {
         let text = format!("{}中🙂é👩‍🚀{}", "x".repeat(padding), "尾".repeat(700));
         let head: String = text.chars().take(padding + 6).collect();

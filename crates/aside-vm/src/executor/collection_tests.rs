@@ -879,7 +879,17 @@ fn reach_packed_append(vm: &mut Vm, task: TaskId, len: u32) -> Value {
         {
             return vm.value(s.regs, len).unwrap();
         }
-        assert!(matches!(tick(vm, task), RunOutcome::BudgetYield(_)));
+        let budget = SliceBudget {
+            instructions: 1,
+            work: vm.last_usage.required_work.max(1),
+            allocation_bytes: vm.last_usage.required_allocation,
+            deadline_ns: None,
+        };
+        let out = vm.run_slice(task, budget, || 0).unwrap();
+        assert!(
+            matches!(out, RunOutcome::BudgetYield(_)),
+            "len={len} {out:?}"
+        );
     }
     panic!("did not reach packed append");
 }

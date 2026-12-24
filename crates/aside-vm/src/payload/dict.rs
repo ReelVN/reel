@@ -71,7 +71,42 @@ pub(crate) struct Dict {
     pub index: HashTable<u32>,
 }
 
+// The pinned hashbrown 0.17.2 table holds one u32 and one control byte per
+// bucket plus a trailing control group. From eight keys on the load limit is 7/8.
+// Keep this preflight in sync with HashTable::allocation_size on each target.
+pub(crate) fn index_bytes(entries: u32) -> u64 {
+    if entries < HASH_THRESHOLD {
+        return 0;
+    }
+    let group = if cfg!(all(
+        target_feature = "sse2",
+        any(target_arch = "x86", target_arch = "x86_64")
+    )) {
+        16
+    } else if cfg!(any(
+        target_pointer_width = "64",
+        target_arch = "wasm32",
+        target_arch = "aarch64",
+        target_arch = "x86_64"
+    )) {
+        8
+    } else {
+        4
+    };
+    let buckets = (u64::from(entries) * 8 / 7).next_power_of_two();
+    buckets * (size_of::<u32>() as u64 + 1) + group
+}
+
 impl Dict {
+    pub(crate) fn append_growth(&self) -> u64 {
+        let count = self.len() + 1;
+        let mut bytes = self.values.growth(2);
+        if count >= HASH_THRESHOLD && count as usize > self.index.capacity() {
+            bytes += index_bytes(count) - self.index.allocation_size() as u64;
+        }
+        bytes
+    }
+
     /// Logical entries in the alternating key/value storage.
     #[inline]
     pub fn len(&self) -> u32 {

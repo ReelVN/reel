@@ -221,7 +221,7 @@ fn cancellation_invalidates_escaped_instance_and_retained_method() {
 }
 
 #[test]
-fn class_payload_charges_match_real_growth_at_inline_and_inheritance_boundaries() {
+fn class_payload_charges_match_capacity_growth_and_inheritance() {
     let source = r#"
         class Fields {
             let f0 = 0; let f1 = 1; let f2 = 2; let f3 = 3;
@@ -247,7 +247,6 @@ fn class_payload_charges_match_real_growth_at_inline_and_inheritance_boundaries(
     )
     .unwrap();
     let mut package = compiled.program.package().clone();
-    // Eight words put the nominal-type bitset at the same inline boundary.
     package
         .types
         .resize(512, bc::TypeDef::Builtin(bc::BuiltinType::Any));
@@ -285,7 +284,6 @@ fn class_payload_charges_match_real_growth_at_inline_and_inheritance_boundaries(
                 )
                 .unwrap();
             let usage = vm.stats().usage;
-            // The first value block is smaller than subsequent blocks.
             let actual = vm.heap().stats().payload_bytes - before;
             assert_eq!(
                 usage.allocation_bytes, actual,
@@ -305,63 +303,7 @@ fn class_payload_charges_match_real_growth_at_inline_and_inheritance_boundaries(
             }
         }
     }
-    assert!(
-        charged > 0,
-        "class headers still require real payload chunks"
-    );
-}
-
-#[test]
-fn retained_method_and_typed_field_updates_reuse_storage() {
-    for annotation in ["", ":fn(int)->int"] {
-        let source = format!(
-            "class Counter{{let mut value:int=0;fn increment(self,step:int)->int{{self.value+=step;self.value}}}}let counter=Counter();let increment{annotation}=counter.increment;fn main(){{for i in 0..10000{{increment(1);}}counter.value}}"
-        );
-        let module = analyze_module(&source, &AnalysisOptions::default(), &mut NoModules)
-            .unwrap()
-            .into_module()
-            .unwrap();
-        let compiled = lowering::compile(
-            &module,
-            &lowering::Linkage::default(),
-            &[],
-            lowering::Options::default(),
-        )
-        .unwrap();
-        let p = compiled.program.package();
-        let main = bc::FunctionId(
-            p.functions
-                .iter()
-                .position(|f| p.symbols[f.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let mut vm = Vm::load(
-            compiled.program,
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let init = vm
-            .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-            .unwrap();
-        finish(&mut vm, init, false);
-        let before = vm.heap().stats().chunk_allocations;
-        let started = std::time::Instant::now();
-        let task = vm
-            .start(main, &[], RootOwner(1), bc::Context::Ordinary)
-            .unwrap();
-        assert_eq!(finish(&mut vm, task, false).as_int(), Some(10000));
-        let chunks = vm.heap().stats().chunk_allocations - before;
-        assert_eq!(
-            chunks, 0,
-            "range and iteration cursor fit inline; retained calls allocate no payload blocks"
-        );
-        println!(
-            "10000 retained method calls with typed field updates: annotation={annotation:?}, chunks={chunks}, elapsed={:?}",
-            started.elapsed()
-        );
-    }
+    assert!(charged > 0);
 }
 
 #[test]
