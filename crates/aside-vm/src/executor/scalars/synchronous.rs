@@ -102,14 +102,14 @@ impl Block<'_> {
                 // Only inspect before admission. Generators may push a frame,
                 // and invalid or stale iterators retain the checked fault path.
                 let Ok(iterator) = self.registers.peek(b) else {
-                    return Ok(Exit::General(opcode));
+                    return Ok(Exit::General);
                 };
                 let heap = self.registers.heap_read();
                 let Ok(step) = heap
                     .read_object(iterator)
                     .and_then(|read| iterators::Iteration::peek(heap, read))
                 else {
-                    return Ok(Exit::General(opcode));
+                    return Ok(Exit::General);
                 };
                 if !self.admit_general(meter, opcode, iterators::ADVANCE_WORK, 0) {
                     return Ok(Exit::Budget);
@@ -129,10 +129,10 @@ impl Block<'_> {
                 // Structural object comparisons retain their original cursors,
                 // roots and per-step budgets in general continuation dispatch.
                 let Ok(left) = self.registers.peek(b) else {
-                    return Ok(Exit::General(opcode));
+                    return Ok(Exit::General);
                 };
                 let Ok(right) = self.registers.peek(c) else {
-                    return Ok(Exit::General(opcode));
+                    return Ok(Exit::General);
                 };
                 let left_obj = left.tag() == ValueTag::Object;
                 let right_obj = right.tag() == ValueTag::Object;
@@ -179,12 +179,12 @@ impl Block<'_> {
         // Speculation is read-only and uncounted. The checked general path owns
         // errors, methods, dictionaries and refreshes that require another script frame.
         let Ok(object) = self.registers.peek(source) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let (target, work) = {
             let heap = self.registers.heap_read();
             let Ok(read) = heap.read_object(object) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             if read.kind() == ObjectKind::Dict {
                 let name_str = &self.program.package().symbols[name as usize];
@@ -201,13 +201,13 @@ impl Block<'_> {
                         Err(kind) => Ok(Exit::Fault(kind)),
                     };
                 }
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             if !matches!(
                 read.kind(),
                 ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
             ) {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             let context = classes::ClassReadContext {
                 heap,
@@ -220,7 +220,7 @@ impl Block<'_> {
                 SymbolId(name),
                 Some((self.cursor.function, self.cursor.pc)),
             ) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             let work = target.work() * if heap.reactive_evaluating() { 2 } else { 1 };
             let storage = target.storage();
@@ -230,7 +230,7 @@ impl Block<'_> {
             if let Some(property) = property {
                 match heap.reactive_derived_source(property) {
                     Ok(None) => {}
-                    _ => return Ok(Exit::General(opcode)),
+                    _ => return Ok(Exit::General),
                 }
             }
             (storage, work)
@@ -271,7 +271,7 @@ impl Block<'_> {
         let [destination, _, name] = decoded.instruction.operands;
         let opcode = decoded.opcode;
         if self.header.effects.0 & Effects::ALLOCATE == 0 {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         }
         let callable = {
             let heap = self.registers.heap_read();
@@ -299,7 +299,7 @@ impl Block<'_> {
                     self.method_bindings,
                 ) {
                     Ok(Some(callable)) => callable,
-                    _ => return Ok(Exit::General(opcode)),
+                    _ => return Ok(Exit::General),
                 }
             }
         };
@@ -330,18 +330,18 @@ impl Block<'_> {
         let [object_reg, value_reg, name] = decoded.instruction.operands;
         let opcode = decoded.opcode;
         if self.header.context.derived || self.header.effects.0 & Effects::WRITE == 0 {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         }
         let Ok(object) = self.registers.peek(object_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(value) = self.registers.peek(value_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let (target_write, work) = {
             let heap = self.registers.heap_read();
             let Ok(read) = heap.read_object(object) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             if read.kind() == ObjectKind::Dict {
                 let name_str = &self.program.package().symbols[name as usize];
@@ -362,13 +362,13 @@ impl Block<'_> {
                         Err(kind) => Ok(Exit::Fault(kind)),
                     };
                 }
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             if !matches!(
                 read.kind(),
                 ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
             ) {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             let context = classes::ClassReadContext {
                 heap,
@@ -381,7 +381,7 @@ impl Block<'_> {
                 SymbolId(name),
                 Some((self.cursor.function, self.cursor.pc)),
             ) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             match target.storage() {
                 classes::FieldStorage::InstanceField {
@@ -390,36 +390,36 @@ impl Block<'_> {
                     contract,
                 } => {
                     let Ok(inst_read) = heap.read_object(instance) else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     if inst_read.is_model() {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let Ok(current) = inst_read.field(crate::class::INSTANCE_HEADER_LEN + offset)
                     else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     if current.is_uninit() {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let (mutable, builtin_ty, type_id) = match contract {
                         Some(cached) => cached,
                         None => {
                             let Ok(c) = heap.instance_field_contract(instance, offset) else {
-                                return Ok(Exit::General(opcode));
+                                return Ok(Exit::General);
                             };
                             (c.mutable, c.ty, c.type_id)
                         }
                     };
                     if !mutable {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let accepted = match type_id {
                         Some(ty) => self.types.accepts(self.program.package(), heap, ty, value),
                         None => heap.accepts_builtin(builtin_ty, value),
                     };
                     if !matches!(accepted, Ok(true)) {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let extra = type_id.map_or(0, |ty| self.types.extra(ty));
                     (
@@ -433,20 +433,20 @@ impl Block<'_> {
                 }
                 classes::FieldStorage::StaticCell(cell) => {
                     if !matches!(heap.is_model_cell(cell), Ok(false)) {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let Ok(info) = heap.cell_info(cell) else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     if !info.initialized {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let accepted = match info.contract.type_id {
                         Some(ty) => self.types.accepts(self.program.package(), heap, ty, value),
                         None => heap.accepts_builtin(info.contract.ty, value),
                     };
                     if !matches!(accepted, Ok(true)) {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let extra = info.contract.type_id.map_or(0, |ty| self.types.extra(ty));
                     (
@@ -454,7 +454,7 @@ impl Block<'_> {
                         target.work() + extra,
                     )
                 }
-                classes::FieldStorage::Method => return Ok(Exit::General(opcode)),
+                classes::FieldStorage::Method => return Ok(Exit::General),
             }
         };
         self.cursor.member_symbol = Some(SymbolId(name));
@@ -493,10 +493,10 @@ impl Block<'_> {
         let (equal, work, extra_steps) = {
             let heap = self.registers.heap_read();
             let Ok(l) = heap.read_object(left) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             let Ok(r) = heap.read_object(right) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             let lk = l.kind();
             let rk = r.kind();
@@ -510,17 +510,17 @@ impl Block<'_> {
                     (false, 4, 3)
                 } else if l.len() <= 1024 {
                     let Ok(a) = heap.byte_slice(left) else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     let Ok(b) = heap.byte_slice(right) else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     (a == b, 1, 0)
                 } else {
-                    return Ok(Exit::General(opcode));
+                    return Ok(Exit::General);
                 }
             } else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
         };
         if extra_steps == 0 {
@@ -529,7 +529,7 @@ impl Block<'_> {
             }
         } else {
             if !meter.admits_short_steps(extra_steps) || !meter.admits(1, work, 0) {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             assert!(meter.take_fused_instruction(work, extra_steps));
             self.cursor.instruction = None;
@@ -556,16 +556,16 @@ impl Block<'_> {
         let Descriptor::Global { module, global } = self.program.package().functions
             [self.cursor.function.index()]
         .descriptors[desc_index as usize] else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(binding) = self.program.global_binding(module, global) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(cell) = self.slots.read_vm(at(self.globals, binding.offset)) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(value) = self.registers.heap_read().cell_read(cell) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         if !self.admit_general(meter, opcode, 1, 0) {
             return Ok(Exit::Budget);
@@ -589,54 +589,54 @@ impl Block<'_> {
         let [dest, object_reg, index_reg] = decoded.instruction.operands;
         let opcode = decoded.opcode;
         let Ok(object) = self.registers.peek(object_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(index_val) = self.registers.peek(index_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let value = {
             let heap = self.registers.heap_read();
             if heap.reactive_evaluating() {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             let Ok(info) = heap.info(object) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             match info.kind {
                 ObjectKind::Dict => {
                     let Some(value) = heap.dict_plain_get(object, index_val) else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     value
                 }
                 ObjectKind::Array | ObjectKind::Tuple => {
                     let Some(index) = index_val.as_int().and_then(|value| u32::try_from(value).ok())
                     else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     if index >= info.len {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let Ok(value) = heap.get_field(object, index) else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     value
                 }
                 ObjectKind::Bytes => {
                     let Some(index) = index_val.as_int().and_then(|value| u32::try_from(value).ok())
                     else {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     };
                     if index >= info.len {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     let mut byte = [0];
                     if heap.read_bytes(object, index, &mut byte).is_err() {
-                        return Ok(Exit::General(opcode));
+                        return Ok(Exit::General);
                     }
                     Value::int(i64::from(byte[0]))
                 }
-                _ => return Ok(Exit::General(opcode)),
+                _ => return Ok(Exit::General),
             }
         };
         if !self.admit_general(meter, opcode, 1, 0) {
@@ -661,16 +661,16 @@ impl Block<'_> {
         let [object_reg, index_reg, value_reg] = decoded.instruction.operands;
         let opcode = decoded.opcode;
         if self.header.context.derived || self.header.effects.0 & Effects::WRITE == 0 {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         }
         let Ok(object) = self.registers.peek(object_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(index_val) = self.registers.peek(index_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let Ok(value) = self.registers.peek(value_reg) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let dict_target = {
             let heap = self.registers.heap_read();
@@ -701,21 +701,21 @@ impl Block<'_> {
             };
         }
         let Some(index) = index_val.as_int().and_then(|value| u32::try_from(value).ok()) else {
-            return Ok(Exit::General(opcode));
+            return Ok(Exit::General);
         };
         let work = {
             let heap = self.registers.heap_read();
             let Ok(info) = heap.info(object) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             if info.kind != ObjectKind::Array || index >= info.len {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             if !matches!(heap.collection_is_readonly(object), Ok(false)) {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             }
             let Ok(item_work) = heap.array_item_work(object) else {
-                return Ok(Exit::General(opcode));
+                return Ok(Exit::General);
             };
             1 + item_work
         };

@@ -151,7 +151,7 @@ pub(super) enum ScalarStep {
 
 enum Exit {
     Done,
-    General(Opcode),
+    General,
     Budget,
     Fault(FaultKind),
 }
@@ -331,7 +331,9 @@ impl Vm {
         let mut env_len = initial.env.len;
         let mut stack_base = initial.stack_base;
         let mut synchronous = initial.dict_work.is_none();
-        let mut cached_inst = initial.instruction.filter(|_| initial.instruction_pc == initial.pc);
+        let mut cached_inst = initial
+            .instruction
+            .filter(|_| initial.instruction_pc == initial.pc);
         let mut cached_end = initial.instruction_end.0;
         let mut code_start = self.program.package().functions[func_idx].code.start() as usize;
 
@@ -358,8 +360,8 @@ impl Vm {
                     meter.usage.instructions += executed as u32;
                     meter.usage.work += executed;
                     if has_deadline {
-                        let used = executed.saturating_sub(u64::from(first_step));
-                        meter.clock_steps = meter.clock_steps.saturating_sub(used as u8);
+                        let used = executed - u64::from(first_step);
+                        meter.clock_steps -= used as u8;
                         first_step = false;
                     }
                     meter.usage.required_work = 0;
@@ -381,25 +383,6 @@ impl Vm {
                         *w = *stored;
                     }
                 }
-            };
-        }
-
-        macro_rules! reload_top_frame {
-            () => {
-                let Frame::Script(top) = *self.active.frames.data.last().unwrap() else {
-                    unreachable!("inline frame switch retains Script frame");
-                };
-                func_id = top.code.function;
-                func_idx = func_id.index();
-                pc = top.pc.0;
-                reg_base = top.regs.base as usize;
-                reg_len = top.regs.len;
-                env_base = top.env.base as usize;
-                env_len = top.env.len;
-                stack_base = top.stack_base;
-                synchronous = top.dict_work.is_none();
-                cached_inst = None;
-                code_start = self.program.package().functions[func_idx].code.start() as usize;
             };
         }
 
@@ -448,9 +431,11 @@ impl Vm {
                     flush_fuel!();
                     let Some((inst, end)) = self.program.package().functions[func_idx]
                         .code
-                        .fetch_budgeted(pc as usize, &mut self.code_window, &mut |work, alloc| {
-                            meter.take(0, work, alloc)
-                        })?
+                        .fetch_budgeted(
+                            pc as usize,
+                            &mut self.code_window,
+                            &mut |work, alloc| meter.take(0, work, alloc),
+                        )?
                     else {
                         sync_frame_pc!(None, 0, None);
                         return Ok(ScalarStep::Budget);
@@ -473,129 +458,51 @@ impl Vm {
                 }
             };
 
-            if budget_starved {
-                let op = instruction_spec(u16::from(op_u8)).unwrap().opcode;
-                sync_frame_pc!(
-                    Some(Instruction {
-                        opcode: u16::from(op_u8),
-                        flags: 0,
-                        operands: [a, b, c],
-                    }),
-                    next_pc,
-                    matches!(op, Opcode::MemberGet | Opcode::MemberSet).then_some(SymbolId(c))
-                );
-                return Ok(ScalarStep::Body(op));
-            }
-
+            let instruction = Instruction {
+                opcode: u16::from(op_u8),
+                flags: 0,
+                operands: [a, b, c],
+            };
             match op_u8 {
+                _ if budget_starved => {}
                 OP_LOAD_CONST => {
                     let val = match self.program.package().constants[b as usize] {
-                        Const::Null => Value::NULL,
-                        Const::Bool(v) => Value::bool(v),
-                        Const::Int(v) => Value::int(v),
-                        Const::FloatBits(v) => Value::float(f64::from_bits(v)),
-                        _ => {
-                            flush_fuel!();
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                None
-                            );
-                            return Ok(ScalarStep::Body(Opcode::LoadConst));
-                        }
+                        Const::Null => Some(Value::NULL),
+                        Const::Bool(v) => Some(Value::bool(v)),
+                        Const::Int(v) => Some(Value::int(v)),
+                        Const::FloatBits(v) => Some(Value::float(f64::from_bits(v))),
+                        _ => None,
                     };
-                    write_scalar(&mut self.active.stack, reg_base, a, val);
-                    fuel -= 1;
-                    executed += 1;
-                    pc = next_pc;
+                    if let Some(val) = val {
+                        write_scalar(&mut self.active.stack, reg_base, a, val);
+                        fuel -= 1;
+                        executed += 1;
+                        pc = next_pc;
+                        continue;
+                    }
                 }
                 OP_MOVE => {
                     let v = self.active.stack[reg_base + b as usize];
-                    if v.is_uninit() {
-                        flush_fuel!();
-                        sync_frame_pc!(
-                            Some(Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            }),
-                            next_pc,
-                            None
-                        );
-                        return Ok(ScalarStep::Body(Opcode::Move));
+                    if !v.is_uninit() {
+                        write_val(&mut self.active.stack, &mut self.heap, reg_base, a, v);
+                        fuel -= 1;
+                        executed += 1;
+                        pc = next_pc;
+                        continue;
                     }
-                    write_val(&mut self.active.stack, &mut self.heap, reg_base, a, v);
-                    fuel -= 1;
-                    executed += 1;
-                    pc = next_pc;
                 }
                 OP_CLEAR => {
                     self.active.stack[reg_base + a as usize] = Value::UNINIT;
                     fuel -= 1;
                     executed += 1;
                     pc = next_pc;
-                }
-                OP_CLEAR2 => {
-                    flush_fuel!();
-                    if !meter.take(1, 2, 0) {
-                        sync_frame_pc!(
-                            Some(Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            }),
-                            next_pc,
-                            None
-                        );
-                        return Ok(ScalarStep::Budget);
-                    }
-                    self.active.stack[reg_base + a as usize] = Value::UNINIT;
-                    self.active.stack[reg_base + b as usize] = Value::UNINIT;
-                    pc = next_pc;
-                    if has_deadline {
-                        if first_step {
-                            first_step = false;
-                        } else {
-                            meter.clock_steps = meter.clock_steps.saturating_sub(1);
-                        }
-                    }
-                    fuel = compute_fuel(meter, first_step);
-                }
-                OP_CLEAR3 => {
-                    flush_fuel!();
-                    if !meter.take(1, 3, 0) {
-                        sync_frame_pc!(
-                            Some(Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            }),
-                            next_pc,
-                            None
-                        );
-                        return Ok(ScalarStep::Budget);
-                    }
-                    self.active.stack[reg_base + a as usize] = Value::UNINIT;
-                    self.active.stack[reg_base + b as usize] = Value::UNINIT;
-                    self.active.stack[reg_base + c as usize] = Value::UNINIT;
-                    pc = next_pc;
-                    if has_deadline {
-                        if first_step {
-                            first_step = false;
-                        } else {
-                            meter.clock_steps = meter.clock_steps.saturating_sub(1);
-                        }
-                    }
-                    fuel = compute_fuel(meter, first_step);
+                    continue;
                 }
                 OP_JUMP => {
                     fuel -= 1;
                     executed += 1;
                     pc = a;
+                    continue;
                 }
                 OP_BRANCH_BOOL => {
                     let cond = self.active.stack[reg_base + a as usize];
@@ -603,38 +510,17 @@ impl Vm {
                         fuel -= 1;
                         executed += 1;
                         pc = if flag { b } else { c };
-                    } else {
-                        flush_fuel!();
-                        sync_frame_pc!(
-                            Some(Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            }),
-                            next_pc,
-                            None
-                        );
-                        return Ok(ScalarStep::Body(Opcode::BranchBool));
+                        continue;
                     }
                 }
                 OP_BRANCH_NULL => {
                     let cond = self.active.stack[reg_base + a as usize];
-                    if cond.is_uninit() {
-                        flush_fuel!();
-                        sync_frame_pc!(
-                            Some(Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            }),
-                            next_pc,
-                            None
-                        );
-                        return Ok(ScalarStep::Body(Opcode::BranchNull));
+                    if !cond.is_uninit() {
+                        fuel -= 1;
+                        executed += 1;
+                        pc = if cond.tag() == ValueTag::Null { b } else { c };
+                        continue;
                     }
-                    fuel -= 1;
-                    executed += 1;
-                    pc = if cond.tag() == ValueTag::Null { b } else { c };
                 }
                 OP_ADD => {
                     let l = self.active.stack[reg_base + b as usize];
@@ -665,17 +551,6 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(Opcode::Add));
                 }
                 OP_SUB => {
                     let l = self.active.stack[reg_base + b as usize];
@@ -704,17 +579,6 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(Opcode::Sub));
                 }
                 OP_MUL => {
                     let l = self.active.stack[reg_base + b as usize];
@@ -743,17 +607,6 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(Opcode::Mul));
                 }
                 OP_LT | OP_LE | OP_GT | OP_GE => {
                     let l = self.active.stack[reg_base + b as usize];
@@ -794,17 +647,6 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(op));
                 }
                 OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR | OP_BIT_XOR | OP_SHL | OP_SHR => {
                     let l = self.active.stack[reg_base + b as usize];
@@ -822,17 +664,6 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(op));
                 }
                 OP_EQ | OP_NE if synchronous => {
                     let l = self.active.stack[reg_base + b as usize];
@@ -875,93 +706,18 @@ impl Vm {
                             continue;
                         }
                     }
-                    // Both objects (or uninit): delegate to synchronous object equality handler.
-                    flush_fuel!();
-                    let op = if op_u8 == OP_EQ {
-                        Opcode::Eq
-                    } else {
-                        Opcode::Ne
-                    };
-                    let res = self.run_one_synchronous(
-                        meter,
-                        func_id,
-                        pc,
-                        reg_base,
-                        reg_len,
-                        env_base,
-                        env_len,
-                        BodyInstruction {
-                            instruction: Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            },
-                            opcode: op,
-                            next: Pc(next_pc),
-                        },
-                    )?;
-                    match res {
-                        Exit::Done => {
-                            pc = next_pc;
-                            if has_deadline {
-                                if first_step {
-                                    first_step = false;
-                                } else {
-                                    meter.clock_steps = meter.clock_steps.saturating_sub(1);
-                                }
-                            }
-                            fuel = compute_fuel(meter, first_step);
-                        }
-                        Exit::Budget => {
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                None
-                            );
-                            return Ok(ScalarStep::Budget);
-                        }
-                        Exit::General(general_op) => {
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                None
-                            );
-                            return Ok(ScalarStep::Body(general_op));
-                        }
-                        Exit::Fault(kind) => {
-                            sync_frame_pc!(None, next_pc, None);
-                            return self.finish_fault(kind, working);
-                        }
-                    }
                 }
                 OP_EQ_NUMBER => {
                     let v = self.active.stack[reg_base + b as usize];
-                    if v.is_uninit() {
-                        flush_fuel!();
-                        sync_frame_pc!(
-                            Some(Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            }),
-                            next_pc,
-                            None
-                        );
-                        return Ok(ScalarStep::Body(Opcode::EqNumber));
+                    if !v.is_uninit() {
+                        let matched =
+                            number_matches(v, &self.program.package().constants[c as usize]);
+                        write_scalar(&mut self.active.stack, reg_base, a, Value::bool(matched));
+                        fuel -= 1;
+                        executed += 1;
+                        pc = next_pc;
+                        continue;
                     }
-                    let matched = number_matches(v, &self.program.package().constants[c as usize]);
-                    write_scalar(&mut self.active.stack, reg_base, a, Value::bool(matched));
-                    fuel -= 1;
-                    executed += 1;
-                    pc = next_pc;
                 }
                 OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT => {
                     let v = self.active.stack[reg_base + b as usize];
@@ -975,21 +731,10 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(op));
                 }
                 OP_BIND_READ => {
-                    let storage = self.program.package().functions[func_idx].bindings[b as usize]
-                        .storage;
+                    let storage =
+                        self.program.package().functions[func_idx].bindings[b as usize].storage;
                     let raw = self.active.stack[reg_base + storage.reg().0 as usize];
                     if !raw.is_uninit() {
                         let val = match storage {
@@ -1004,17 +749,6 @@ impl Vm {
                             continue;
                         }
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(Opcode::BindRead));
                 }
                 OP_CELL_READ => {
                     let cell = self.active.stack[reg_base + b as usize];
@@ -1027,17 +761,6 @@ impl Vm {
                         pc = next_pc;
                         continue;
                     }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(Opcode::CellRead));
                 }
                 OP_BIND_INIT | OP_BIND_WRITE if synchronous => {
                     let binding = &self.program.package().functions[func_idx].bindings[a as usize];
@@ -1077,222 +800,118 @@ impl Vm {
                             continue;
                         }
                     }
-                    // Cell binding, complex type, or fault: run one synchronous step.
-                    flush_fuel!();
-                    let op = if op_u8 == OP_BIND_INIT {
-                        Opcode::BindInit
-                    } else {
-                        Opcode::BindWrite
-                    };
-                    let res = self.run_one_synchronous(
-                        meter,
-                        func_id,
-                        pc,
-                        reg_base,
-                        reg_len,
-                        env_base,
-                        env_len,
-                        BodyInstruction {
-                            instruction: Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            },
-                            opcode: op,
-                            next: Pc(next_pc),
-                        },
-                    )?;
-                    match res {
-                        Exit::Done => {
-                            pc = next_pc;
-                            if has_deadline {
-                                if first_step {
-                                    first_step = false;
-                                } else {
-                                    meter.clock_steps = meter.clock_steps.saturating_sub(1);
-                                }
-                            }
-                            fuel = compute_fuel(meter, first_step);
-                        }
-                        Exit::Budget => {
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                None
-                            );
-                            return Ok(ScalarStep::Budget);
-                        }
-                        Exit::General(general_op) => {
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                None
-                            );
-                            return Ok(ScalarStep::Body(general_op));
-                        }
-                        Exit::Fault(kind) => {
-                            sync_frame_pc!(None, next_pc, None);
-                            return self.finish_fault(kind, working);
-                        }
-                    }
                 }
-                OP_CAPTURE_READ
-                | OP_GLOBAL_READ
-                | OP_MEMBER_GET
-                | OP_MEMBER_SET
-                | OP_INDEX_GET
-                | OP_INDEX_SET
-                | OP_ITER_ADVANCE
-                    if synchronous =>
-                {
-                    flush_fuel!();
-                    let op = instruction_spec(u16::from(op_u8)).unwrap().opcode;
-                    let sym = matches!(op, Opcode::MemberGet | Opcode::MemberSet)
-                        .then_some(SymbolId(c));
-                    let res = self.run_one_synchronous(
-                        meter,
-                        func_id,
-                        pc,
-                        reg_base,
-                        reg_len,
-                        env_base,
-                        env_len,
-                        BodyInstruction {
-                            instruction: Instruction {
-                                opcode: u16::from(op_u8),
-                                flags: 0,
-                                operands: [a, b, c],
-                            },
-                            opcode: op,
-                            next: Pc(next_pc),
-                        },
-                    )?;
-                    match res {
-                        Exit::Done => {
-                            pc = next_pc;
-                            if has_deadline {
-                                if first_step {
-                                    first_step = false;
-                                } else {
-                                    meter.clock_steps = meter.clock_steps.saturating_sub(1);
-                                }
-                            }
-                            fuel = compute_fuel(meter, first_step);
-                        }
-                        Exit::Budget => {
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                sym
-                            );
-                            return Ok(ScalarStep::Budget);
-                        }
-                        Exit::General(general_op) => {
-                            sync_frame_pc!(
-                                Some(Instruction {
-                                    opcode: u16::from(op_u8),
-                                    flags: 0,
-                                    operands: [a, b, c],
-                                }),
-                                next_pc,
-                                sym
-                            );
-                            return Ok(ScalarStep::Body(general_op));
-                        }
-                        Exit::Fault(kind) => {
-                            sync_frame_pc!(None, next_pc, sym);
-                            return self.finish_fault(kind, working);
-                        }
-                    }
-                }
-                OP_CALL | OP_CALL_NO_WAIT if synchronous => {
-                    if self.try_inline_call(
-                        meter,
-                        &mut executed,
-                        op_u8,
-                        a,
-                        b,
-                        pc,
-                        next_pc,
-                        func_idx,
-                        reg_base,
-                        has_deadline,
-                    )? {
-                        reload_top_frame!();
-                        fuel = compute_fuel(meter, first_step);
-                        continue;
-                    }
-                    flush_fuel!();
-                    let op = if op_u8 == OP_CALL {
-                        Opcode::Call
-                    } else {
-                        Opcode::CallNoWait
-                    };
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(op));
-                }
-                OP_RETURN if synchronous => {
-                    if self.try_inline_return(
-                        meter,
-                        &mut executed,
-                        a,
-                        func_idx,
-                        reg_base,
-                        env_base,
-                        stack_base,
-                        has_deadline,
-                    )? {
-                        reload_top_frame!();
-                        fuel = compute_fuel(meter, first_step);
-                        continue;
-                    }
-                    flush_fuel!();
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(Opcode::Return));
-                }
-                _ => {
-                    flush_fuel!();
-                    let op = instruction_spec(u16::from(op_u8)).unwrap().opcode;
-                    sync_frame_pc!(
-                        Some(Instruction {
-                            opcode: u16::from(op_u8),
-                            flags: 0,
-                            operands: [a, b, c],
-                        }),
-                        next_pc,
-                        None
-                    );
-                    return Ok(ScalarStep::Body(op));
+                _ => {}
+            }
+
+            // Reserve this step before a fused operation can spend the rest of the
+            // clock batch. Falling back to the frame driver keeps the same step.
+            flush_fuel!();
+            if has_deadline && !first_step && !meter.next_short_step() {
+                sync_frame_pc!(Some(instruction), next_pc, None);
+                let Some(clock) = now.as_deref_mut() else {
+                    return Ok(ScalarStep::Done);
+                };
+                if meter.deadline_reached(clock) {
+                    return Ok(ScalarStep::Budget);
                 }
             }
+            first_step = false;
+            if !budget_starved && matches!(op_u8, OP_CLEAR2 | OP_CLEAR3) {
+                let work = if op_u8 == OP_CLEAR2 { 2 } else { 3 };
+                if !meter.take(1, work, 0) {
+                    sync_frame_pc!(Some(instruction), next_pc, None);
+                    return Ok(ScalarStep::Budget);
+                }
+                self.active.stack[reg_base + a as usize] = Value::UNINIT;
+                self.active.stack[reg_base + b as usize] = Value::UNINIT;
+                if op_u8 == OP_CLEAR3 {
+                    self.active.stack[reg_base + c as usize] = Value::UNINIT;
+                }
+                pc = next_pc;
+                fuel = compute_fuel(meter, false);
+                continue;
+            }
+            if !budget_starved
+                && synchronous
+                && matches!(op_u8, OP_CALL | OP_CALL_NO_WAIT | OP_RETURN)
+            {
+                let inlined = if op_u8 == OP_RETURN {
+                    self.try_inline_return(meter, a, func_idx, reg_base, env_base, stack_base)
+                } else {
+                    self.try_inline_call(meter, op_u8, a, b, pc, next_pc, func_idx, reg_base)?
+                };
+                if inlined {
+                    let Frame::Script(top) = *self.active.frames.data.last().unwrap() else {
+                        unreachable!("inline frame switch retains Script frame");
+                    };
+                    func_id = top.code.function;
+                    func_idx = func_id.index();
+                    pc = top.pc.0;
+                    reg_base = top.regs.base as usize;
+                    reg_len = top.regs.len;
+                    env_base = top.env.base as usize;
+                    env_len = top.env.len;
+                    stack_base = top.stack_base;
+                    synchronous = top.dict_work.is_none();
+                    cached_inst = None;
+                    code_start = self.program.package().functions[func_idx].code.start() as usize;
+                    fuel = compute_fuel(meter, false);
+                    continue;
+                }
+            }
+            let op = instruction_spec(instruction.opcode).unwrap().opcode;
+            let sym = matches!(op, Opcode::MemberGet | Opcode::MemberSet).then_some(SymbolId(c));
+            if !budget_starved
+                && synchronous
+                && matches!(
+                    op_u8,
+                    OP_EQ
+                        | OP_NE
+                        | OP_BIND_INIT
+                        | OP_BIND_WRITE
+                        | OP_CAPTURE_READ
+                        | OP_GLOBAL_READ
+                        | OP_MEMBER_GET
+                        | OP_MEMBER_SET
+                        | OP_INDEX_GET
+                        | OP_INDEX_SET
+                        | OP_ITER_ADVANCE
+                )
+            {
+                let res = self.run_one_synchronous(
+                    meter,
+                    func_id,
+                    pc,
+                    reg_base,
+                    reg_len,
+                    env_base,
+                    env_len,
+                    BodyInstruction {
+                        instruction,
+                        opcode: op,
+                        next: Pc(next_pc),
+                    },
+                )?;
+                match res {
+                    Exit::Done => {
+                        pc = next_pc;
+                        fuel = compute_fuel(meter, false);
+                        continue;
+                    }
+                    Exit::Budget => {
+                        sync_frame_pc!(Some(instruction), next_pc, sym);
+                        return Ok(ScalarStep::Budget);
+                    }
+                    Exit::General => {}
+                    Exit::Fault(kind) => {
+                        sync_frame_pc!(None, next_pc, sym);
+                        return self.finish_fault(kind, working);
+                    }
+                }
+            }
+            sync_frame_pc!(Some(instruction), next_pc, sym);
+            return Ok(ScalarStep::Body(op));
         }
     }
 
@@ -1343,7 +962,10 @@ impl Vm {
             )
         } else if env_end <= reg_base {
             let (head, tail) = self.active.stack.split_at_mut(reg_base);
-            (&mut tail[..reg_len as usize], Some(&head[env_base..env_end]))
+            (
+                &mut tail[..reg_len as usize],
+                Some(&head[env_base..env_end]),
+            )
         } else {
             (&mut self.active.stack[reg_base..reg_end], None)
         };
@@ -1381,7 +1003,6 @@ impl Vm {
     fn try_inline_call(
         &mut self,
         meter: &mut Meter,
-        executed: &mut u64,
         op_u8: u8,
         dest: u32,
         desc_idx: u32,
@@ -1389,17 +1010,13 @@ impl Vm {
         next_pc: u32,
         caller_func_idx: usize,
         caller_reg_base: usize,
-        has_deadline: bool,
     ) -> Result<bool, VmError> {
-        if has_deadline {
-            // Preserve exact soft-clock cadence on deadline-metered calls.
-            return Ok(false);
-        }
         if self.active.frames.data.len() >= self.limits.max_frames as usize {
             return Ok(false);
         }
         let package = self.program.package();
-        let Descriptor::Call(desc) = &package.functions[caller_func_idx].descriptors[desc_idx as usize]
+        let Descriptor::Call(desc) =
+            &package.functions[caller_func_idx].descriptors[desc_idx as usize]
         else {
             return Ok(false);
         };
@@ -1496,19 +1113,18 @@ impl Vm {
             return Ok(false);
         }
 
-        // Check budget (account for already-executed local fuel).
-        let call_work = u64::from(reg_len + env_len + window.len * 2 + sig.parameters.len() as u32 + 5);
-        let rem_inst = u64::from(meter.budget.instructions - meter.usage.instructions)
-            .saturating_sub(*executed);
-        let rem_work = (meter.budget.work - meter.usage.work).saturating_sub(*executed);
-        if rem_inst == 0 || rem_work < call_work {
+        let call_work =
+            u64::from(reg_len + env_len + window.len * 2 + sig.parameters.len() as u32 + 5);
+        if call_work > meter.budget.work - meter.usage.work {
             return Ok(false);
         }
 
         // Validate arguments & ensure all parameters use direct Value storage (no Cell allocation).
         let param_count = sig.parameters.len();
         for p_idx in 0..param_count {
-            let storage = self.program.script_parameter_storage(callee_id, p_idx as u32);
+            let storage = self
+                .program
+                .script_parameter_storage(callee_id, p_idx as u32);
             if matches!(storage, BindingStorage::Cell(_)) {
                 return Ok(false);
             }
@@ -1516,14 +1132,16 @@ impl Vm {
                 if p_idx == 0 {
                     recv
                 } else {
-                    let v = self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32 - 1) as usize];
+                    let v = self.active.stack
+                        [caller_reg_base + (window.start.0 + p_idx as u32 - 1) as usize];
                     if v.is_uninit() {
                         return Ok(false);
                     }
                     v
                 }
             } else {
-                let v = self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32) as usize];
+                let v =
+                    self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32) as usize];
                 if v.is_uninit() {
                     return Ok(false);
                 }
@@ -1539,14 +1157,15 @@ impl Vm {
             }
         }
 
-        // Commit fuel + call cost.
-        let total_inst = *executed as u32 + 1;
-        let total_work = *executed + call_work;
-        meter.usage.instructions += total_inst;
-        meter.usage.work += total_work;
-        meter.usage.required_work = 0;
-        meter.usage.required_allocation = 0;
-        *executed = 0;
+        if !meter.take(1, call_work, 0) {
+            return Ok(false);
+        }
+
+        if new_stack_len > self.active.stack.capacity()
+            || self.active.frames.data.len() == self.active.frames.data.capacity()
+        {
+            meter.clock_steps = 0;
+        }
 
         // Publish caller's next PC before pushing callee.
         let caller_top = self.active.frames.data.len() - 1;
@@ -1563,7 +1182,12 @@ impl Vm {
         let mut context = caller_context;
         if op_u8 == OP_CALL_NO_WAIT
             || (!self.active.unwinds.data.is_empty()
-                && self.active.unwinds.data.iter().any(|u| u.frame == caller_id))
+                && self
+                    .active
+                    .unwinds
+                    .data
+                    .iter()
+                    .any(|u| u.frame == caller_id))
         {
             context = inherit(context, Context::NoWait);
         }
@@ -1590,7 +1214,8 @@ impl Vm {
                 if p_idx == 0 {
                     recv
                 } else {
-                    self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32 - 1) as usize]
+                    self.active.stack
+                        [caller_reg_base + (window.start.0 + p_idx as u32 - 1) as usize]
                 }
             } else {
                 self.active.stack[caller_reg_base + (window.start.0 + p_idx as u32) as usize]
@@ -1653,26 +1278,21 @@ impl Vm {
     fn try_inline_return(
         &mut self,
         meter: &mut Meter,
-        executed: &mut u64,
         src_reg: u32,
         func_idx: usize,
         reg_base: usize,
         env_base: usize,
         stack_base: u32,
-        has_deadline: bool,
-    ) -> Result<bool, VmError> {
-        if has_deadline {
-            return Ok(false);
-        }
+    ) -> bool {
         let depth = self.active.frames.data.len();
         if depth < 2 {
-            return Ok(false);
+            return false;
         }
         let Frame::Script(current) = self.active.frames.data[depth - 1] else {
-            return Ok(false);
+            return false;
         };
         if current.generator {
-            return Ok(false);
+            return false;
         }
         let ReturnTo::Register {
             frame: caller_id,
@@ -1680,52 +1300,42 @@ impl Vm {
             ..
         } = current.ret
         else {
-            return Ok(false);
+            return false;
         };
         let Frame::Script(parent) = self.active.frames.data[depth - 2] else {
-            return Ok(false);
+            return false;
         };
         if parent.id != caller_id {
-            return Ok(false);
+            return false;
         }
         let package = self.program.package();
         let f = &package.functions[func_idx];
         if !f.regions.is_empty() {
-            return Ok(false);
+            return false;
         }
         if !self.active.stack[env_base + 3].is_uninit() {
-            return Ok(false);
+            return false;
         }
         let value = self.active.stack[reg_base + src_reg as usize];
         if value.is_uninit() {
-            return Ok(false);
+            return false;
         }
         let return_type = package.signatures[f.signature.index()].return_type;
         let return_work = 1 + self.type_checks.extra(return_type);
         if return_work >= 32 {
-            return Ok(false);
-        }
-        let total_work = return_work + 4;
-        let rem_inst = u64::from(meter.budget.instructions - meter.usage.instructions)
-            .saturating_sub(*executed);
-        let rem_work = (meter.budget.work - meter.usage.work).saturating_sub(*executed);
-        if rem_inst == 0 || rem_work < total_work {
-            return Ok(false);
+            return false;
         }
         if !self
             .type_checks
             .accepts(package, &self.heap, return_type, value)
             .unwrap_or(false)
         {
-            return Ok(false);
+            return false;
         }
 
-        // Commit fuel + return cost, pop frame, deliver result to parent register.
-        meter.usage.instructions += *executed as u32 + 1;
-        meter.usage.work += *executed + total_work;
-        meter.usage.required_work = 0;
-        meter.usage.required_allocation = 0;
-        *executed = 0;
+        if !meter.take(1, return_work + 4, 0) {
+            return false;
+        }
 
         let parent_reg_base = parent.regs.base as usize;
         if self.heap.gc_marking() {
@@ -1734,7 +1344,7 @@ impl Vm {
         self.active.stack[parent_reg_base + dest_reg.0 as usize] = value;
         self.active.stack.truncate(stack_base as usize);
         self.active.frames.data.pop();
-        Ok(true)
+        true
     }
 }
 
