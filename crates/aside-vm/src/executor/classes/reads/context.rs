@@ -177,7 +177,7 @@ impl ClassReadContext<'_> {
                 return Err(FaultKind::ConstructionFailed);
             }
             let class = read.field(InstanceSlot::Class as u32).map_err(heap_fault)?;
-            if let Some((_, class_raw)) = class.object_parts()
+            if let Some(class_raw) = class.object_key()
                 && let Some(hit) = self.class_ic.get(
                     function,
                     pc,
@@ -190,9 +190,9 @@ impl ClassReadContext<'_> {
                     return Ok((
                         ClassRead {
                             storage: FieldStorage::Method([
-                                Value::object(self.heap.id(), hit.closure_raw),
+                                Value::object(hit.closure_raw),
                                 object,
-                                Value::object(self.heap.id(), hit.owner_raw),
+                                Value::object(hit.owner_raw),
                             ]),
                             work: u64::from(hit.work),
                         },
@@ -256,9 +256,9 @@ impl ClassReadContext<'_> {
                     .ok()
                     .and_then(Value::as_int)
                     == Some(State::Ready as i64)
-                && let Some((_, class_raw)) = class.object_parts()
-                && let Some((_, owner_raw)) = owner.object_parts()
-                && let Some((_, closure_raw)) = closure.object_parts()
+                && let Some(class_raw) = class.object_key()
+                && let Some(owner_raw) = owner.object_key()
+                && let Some(closure_raw) = closure.object_key()
             {
                 self.class_ic.remember(member_hints::ClassIcSlot {
                     function: function.0,
@@ -302,7 +302,7 @@ impl ClassReadContext<'_> {
                 .ok()
                 .and_then(Value::as_int)
                 == Some(State::Ready as i64)
-            && let Some((_, class_raw)) = class.object_parts()
+            && let Some(class_raw) = class.object_key()
             && let Ok(contract) = self.heap.class_field_contract(class, index)
         {
             cached_contract = Some((contract.mutable, contract.ty, contract.type_id));

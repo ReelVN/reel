@@ -138,7 +138,8 @@ fn independent_library_preserves_streams_methods_and_faults_across_bytecode_and_
         let mut oracle = fastrand::Rng::with_seed((-42i64) as u64);
         for index in 0..32 {
             assert_eq!(
-                vm.heap().sequence_get(values, index * 2).unwrap().as_int(),
+                vm.heap()
+                    .as_int(vm.heap().sequence_get(values, index * 2).unwrap()),
                 Some(oracle.i64(-9223372036854775807..9223372036854775807))
             );
             assert_eq!(
@@ -154,7 +155,8 @@ fn independent_library_preserves_streams_methods_and_faults_across_bytecode_and_
         let mut detached = fastrand::Rng::with_seed(19);
         for index in 64..66 {
             assert_eq!(
-                vm.heap().sequence_get(values, index).unwrap().as_int(),
+                vm.heap()
+                    .as_int(vm.heap().sequence_get(values, index).unwrap()),
                 Some(detached.i64(0..1000))
             );
         }
@@ -190,7 +192,7 @@ fn independent_library_preserves_streams_methods_and_faults_across_bytecode_and_
             panic!("resume");
         };
         assert_eq!(
-            vm.delivery_value(last).unwrap().as_int(),
+            vm.heap().as_int(vm.delivery_value(last).unwrap()),
             Some(oracle.i64(0..100))
         );
         vm.discard_delivery(last).unwrap();

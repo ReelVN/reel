@@ -145,7 +145,7 @@ aside_host::native_documentation! {
         "reel::mask::smoothstep";
     }
 }
-use aside_vm::{Heap, HeapError, HeapHandle, ObjectKind, Value};
+use aside_vm::{Heap, HeapError, RootHandle, ObjectKind, Value};
 use reel_ui::stage::{MaskChannel, MaskOp, MaskProgram};
 use smallvec::{SmallVec, smallvec};
 use std::{collections::HashMap, sync::Arc};
@@ -173,8 +173,8 @@ pub(super) fn parameter_index(name: &str) -> Option<u8> {
     }
 }
 
-fn scalar(value: Value) -> Result<f32, AdapterError> {
-    let number = stage::number(value)? as f32;
+fn scalar(heap: &Heap, value: Value) -> Result<f32, AdapterError> {
+    let number = stage::number(heap, value)? as f32;
     if !number.is_finite() {
         return Err(AdapterError::Input(
             "mask number must be representable as finite f32",
@@ -184,7 +184,7 @@ fn scalar(value: Value) -> Result<f32, AdapterError> {
 }
 
 pub(super) fn validate(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    if scalar(value).is_ok() {
+    if scalar(heap, value).is_ok() {
         return Ok(());
     }
     if heap.info(value)?.kind == ObjectKind::Host
@@ -232,13 +232,13 @@ pub(super) fn create(
         }
         Pow => {
             validate(heap, args[0])?;
-            if scalar(args[1])? < 0. {
+            if scalar(heap, args[1])? < 0. {
                 return Err(AdapterError::Input("mask power must be nonnegative"));
             }
         }
         Clamp => {
             validate(heap, args[0])?;
-            if scalar(args[1])? > scalar(args[2])? {
+            if scalar(heap, args[1])? > scalar(heap, args[2])? {
                 return Err(AdapterError::Input("mask clamp minimum exceeds maximum"));
             }
         }
@@ -261,7 +261,7 @@ pub(super) fn project(heap: &Heap, root: Value) -> Result<Arc<MaskProgram>, Adap
     let mut charge = heap.budget_usage().reserve(
         (size_of::<Vec<MaskOp>>()
             + size_of::<Vec<Arc<str>>>()
-            + size_of::<HashMap<HeapHandle, u32>>()
+            + size_of::<HashMap<RootHandle, u32>>()
             + size_of::<HashMap<u32, u32>>()
             + size_of::<Vec<(Value, bool)>>()
             + size_of::<(Value, bool)>()) as u64,
@@ -269,11 +269,11 @@ pub(super) fn project(heap: &Heap, root: Value) -> Result<Arc<MaskProgram>, Adap
     use Constructor::*;
     let mut operations = Vec::new();
     let mut sources = Vec::<Arc<str>>::new();
-    let mut nodes = HashMap::<HeapHandle, u32>::new();
+    let mut nodes = HashMap::<RootHandle, u32>::new();
     let mut constants = HashMap::<u32, u32>::new();
     let mut pending = vec![(root, false)];
     while let Some((value, ready)) = pending.pop() {
-        if let Ok(number) = scalar(value) {
+        if let Ok(number) = scalar(heap, value) {
             if !constants.contains_key(&number.to_bits()) {
                 charge.resize(
                     charge.bytes()
@@ -307,7 +307,7 @@ pub(super) fn project(heap: &Heap, root: Value) -> Result<Arc<MaskProgram>, Adap
             // the bounded operand work stack against the VM's existing heap budget.
             let overhead = 4
                 * (size_of::<MaskOp>()
-                    + size_of::<(HeapHandle, u32)>()
+                    + size_of::<(RootHandle, u32)>()
                     + size_of::<Arc<str>>()
                     + 6 * size_of::<(Value, bool)>()
                     + 32);
@@ -317,7 +317,7 @@ pub(super) fn project(heap: &Heap, root: Value) -> Result<Arc<MaskProgram>, Adap
             continue;
         }
         let index = |value: Value| -> Result<u32, AdapterError> {
-            Ok(if let Ok(number) = scalar(value) {
+            Ok(if let Ok(number) = scalar(heap, value) {
                 constants[&number.to_bits()]
             } else {
                 nodes[&heap.handle(value)?]
@@ -353,11 +353,11 @@ pub(super) fn project(heap: &Heap, root: Value) -> Result<Arc<MaskProgram>, Adap
             Add => MaskOp::Add(index(args[0])?, index(args[1])?),
             Subtract => MaskOp::Subtract(index(args[0])?, index(args[1])?),
             Multiply => MaskOp::Multiply(index(args[0])?, index(args[1])?),
-            Pow => MaskOp::Pow(index(args[0])?, scalar(args[1])?.to_bits()),
+            Pow => MaskOp::Pow(index(args[0])?, scalar(heap, args[1])?.to_bits()),
             Clamp => MaskOp::Clamp(
                 index(args[0])?,
-                scalar(args[1])?.to_bits(),
-                scalar(args[2])?.to_bits(),
+                scalar(heap, args[1])?.to_bits(),
+                scalar(heap, args[2])?.to_bits(),
             ),
             Smoothstep => MaskOp::Smoothstep(index(args[0])?, index(args[1])?, index(args[2])?),
         };

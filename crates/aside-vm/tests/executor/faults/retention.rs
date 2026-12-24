@@ -164,6 +164,8 @@ fn full_native_fault_identity_survives_continue_wait_and_repeated_callbacks_then
             info.location.code.version
         );
         let mut stack = v.heap().fault_stack(root.id()).unwrap();
+        let other = Heap::new(SessionEpoch(7), HeapLimits::default()).unwrap();
+        assert!(matches!(stack.next(&other), Err(HeapError::WrongHeap)));
         let mut entries = Vec::new();
         while let Some(e) = stack.next(v.heap()).unwrap() {
             entries.push(e);
@@ -429,6 +431,8 @@ fn one_fault_preserves_both_its_caught_fault_and_the_return_it_replaces() {
     collect(&mut v);
     let info = v.delivery_fault(d).unwrap().unwrap();
     let mut causes = v.heap().fault_causes(info.id).unwrap();
+    let other = Heap::new(SessionEpoch(3), HeapLimits::default()).unwrap();
+    assert!(matches!(causes.next(&other), Err(HeapError::WrongHeap)));
     let replaced = causes.next(v.heap()).unwrap().unwrap();
     let caught = causes.next(v.heap()).unwrap().unwrap();
     assert_eq!(replaced.kind, CauseKind::ReplacedExit(ReplacedExit::Return));

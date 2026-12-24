@@ -168,8 +168,8 @@ fn read_control(heap: &Heap, item: Value) -> Result<Binding, AdapterError> {
         }
         (
             heap.sequence_get(item, 0)?,
-            number(heap.sequence_get(item, 1)?)? as f32,
-            number(heap.sequence_get(item, 2)?)? as f32,
+            number(heap, heap.sequence_get(item, 1)?)? as f32,
+            number(heap, heap.sequence_get(item, 2)?)? as f32,
         )
     };
     checked_binding(with_string(heap, name, parse_control)?, scale, dead_zone)
@@ -594,8 +594,8 @@ pub(crate) fn binding(
 ) -> Result<Value, AdapterError> {
     let binding = checked_binding(
         parse_control(&control)?,
-        number(scale)? as f32,
-        number(dead_zone)? as f32,
+        number(context.vm.heap(), scale)? as f32,
+        number(context.vm.heap(), dead_zone)? as f32,
     )?;
     let heap = context.vm.heap_mut();
     let control = heap.alloc_string(&control)?;

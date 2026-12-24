@@ -15,7 +15,7 @@ pub use curve::{
 mod math;
 mod number;
 mod random;
-pub use random::{allocate_random_resource, connect_random_resource, random_resource_state};
+pub use random::{allocate_random_resource, random_resource_state};
 mod resume;
 mod source;
 mod time;

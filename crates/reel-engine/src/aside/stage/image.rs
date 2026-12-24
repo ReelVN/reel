@@ -71,15 +71,15 @@ impl Geometry {
             source,
             fit: read_fit(heap, get(ImageField::Fit)?)?,
             slice: self.slice,
-            slice_scale: nonnegative(get(ImageField::SliceScale)?)?,
+            slice_scale: nonnegative(heap, get(ImageField::SliceScale)?)?,
             repeat: self.repeat,
-            tile_scale: positive(get(ImageField::TileScale)?)?,
+            tile_scale: positive(heap, get(ImageField::TileScale)?)?,
             corner_colors: read_corner_colors(heap, get(ImageField::CornerColors)?)?,
             corners: self.corners,
             warp: self.warp,
             slice_center: boolean(get(ImageField::SliceCenter)?)?,
             adjustment: ImageColorAdjustment {
-                saturation: drawing_component(get(ImageField::Saturation)?, true)?,
+                saturation: drawing_component(heap, get(ImageField::Saturation)?, true)?,
                 gain: drawing_rgb(heap, get(ImageField::Brightness)?, true)?,
                 offset: drawing_rgb(heap, get(ImageField::ColorOffset)?, false)?,
             },
@@ -128,8 +128,8 @@ pub(super) fn validate_corner_colors(heap: &Heap, value: Value) -> Result<(), He
     check_type(read_corner_colors(heap, value))
 }
 
-pub(super) fn validate_saturation(_: &Heap, value: Value) -> Result<(), HeapError> {
-    check_type(drawing_component(value, true))
+pub(super) fn validate_saturation(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    check_type(drawing_component(heap, value, true))
 }
 
 pub(super) fn validate_brightness(heap: &Heap, value: Value) -> Result<(), HeapError> {

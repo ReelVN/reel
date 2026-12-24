@@ -52,6 +52,7 @@ fn metrics(vm: &mut SessionVm, s: &mut Session, content: Size, offset: f64) {
     let (_, scroll) = ids(vm);
     let host = vm.stage.value(vm.vm.heap(), scroll).unwrap();
     let previous = stage::number(
+        vm.vm.heap(),
         vm.vm
             .heap()
             .host_property(aside_vm::PropertyId {
@@ -84,6 +85,7 @@ fn click(vm: &mut SessionVm, s: &mut Session, label: &str) {
 fn value(vm: &SessionVm, scroll: reel_ui::stage::NodeId) -> f64 {
     let host = vm.stage.value(vm.vm.heap(), scroll).unwrap();
     stage::number(
+        vm.vm.heap(),
         vm.vm
             .heap()
             .host_property(aside_vm::PropertyId {

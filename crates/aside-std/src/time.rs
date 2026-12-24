@@ -61,7 +61,8 @@ pub(super) fn parts(
     .enumerate()
     {
         let key = heap.alloc_string(name)?;
-        heap.dict_store(result, index as u32, key, Value::int(value))?;
+        let item = heap.int(value)?;
+        heap.dict_store(result, index as u32, key, item)?;
     }
     Ok(result)
 }

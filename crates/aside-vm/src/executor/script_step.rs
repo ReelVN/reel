@@ -443,7 +443,7 @@ impl Vm {
                 } else {
                     (
                         captures.len() as u64 + 1,
-                        Values::allocation_bytes(captures.len() as u64 + 3),
+                        Values::allocation_bytes(captures.len() as u64 + 1),
                     )
                 }
             }
@@ -495,10 +495,22 @@ impl Vm {
                 }
             }
             Opcode::ArgsNew => (1, 0),
-            Opcode::IterInit
-            | Opcode::IterNext
-            | Opcode::MakeRange
-            | Opcode::MakeRangeInclusive => (4, Values::allocation_bytes(3)),
+            Opcode::IterNext => {
+                let next = self
+                    .read(s.regs, Reg(b))
+                    .ok()
+                    .and_then(|v| self.heap.get_field(v, 1).ok())
+                    .and_then(|v| self.heap.as_int(v))
+                    .and_then(|n| n.checked_add(1));
+                let extra = usize::from(next.is_some_and(|n| Value::try_int(n).is_none()));
+                (
+                    4,
+                    Values::allocation_bytes(2) + self.heap.object_allocation_bytes(1 + extra),
+                )
+            }
+            Opcode::IterInit | Opcode::MakeRange | Opcode::MakeRangeInclusive => {
+                (4, Values::allocation_bytes(3))
+            }
             Opcode::ChildrenPush | Opcode::ArrayPush => {
                 let array = self.value(s.regs, _a)?;
                 let value = self.value(s.regs, b)?;

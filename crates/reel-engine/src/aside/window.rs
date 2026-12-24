@@ -239,7 +239,10 @@ impl SessionVm {
             return Ok(());
         }
         if symbol == "reel::stage::move_pointer" {
-            let position = [stage::number(args[0])?, stage::number(args[1])?];
+            let position = [
+                stage::number(self.vm.heap(), args[0])?,
+                stage::number(self.vm.heap(), args[1])?,
+            ];
             let owner = args[2];
             let id = self.stage.id(self.vm.heap(), owner)?;
             self.submit_window(
@@ -256,7 +259,7 @@ impl SessionVm {
             if value.tag() == ValueTag::Null {
                 return Ok(None);
             }
-            let value = stage::number(value)?;
+            let value = stage::number(self.vm.heap(), value)?;
             if value <= 0. {
                 return Err(AdapterError::Input("window dimensions must be positive"));
             }

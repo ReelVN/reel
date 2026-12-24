@@ -1,7 +1,7 @@
 //! Action descriptions and occurrence progress in the shared logical graph.
 use super::*;
 use crate::aside::data::{LogicalReference, TypedDataError};
-use aside_vm::{HeapHandle, HeapReservation};
+use aside_vm::{RootHandle, HeapReservation};
 use std::borrow::Cow;
 mod descriptions;
 mod progress;
@@ -89,8 +89,8 @@ impl Resource {
         if let Self::Activity(activity) = kind
             && !activity.terminal()
         {
-            header.payload = root_get(heap, value, RootSlot::Serial)?
-                .as_int()
+            header.payload = heap
+                .as_int(root_get(heap, value, RootSlot::Serial)?)
                 .unwrap()
                 .to_le_bytes()
                 .to_vec();
@@ -162,7 +162,7 @@ impl Resource {
             5 if !finished => (
                 "finish_in_reading".into(),
                 Value::bool(
-                    root_get(heap, value, RootSlot::SkipReading)?.as_int()
+                    heap.as_int(root_get(heap, value, RootSlot::SkipReading)?)
                         == Some(source.reading.0 as i64),
                 ),
             ),
@@ -180,7 +180,7 @@ enum LaunchOrder {
 }
 
 struct Pending {
-    handle: HeapHandle,
+    handle: RootHandle,
     saved: State,
     root_scope: bool,
     finish_in_reading: bool,
@@ -197,7 +197,7 @@ pub(super) struct Restoring {
     entries: BTreeMap<u64, Pending>,
     // Reassign session-local serials in original launch order even when a
     // checkpoint reaches dependent activities through a reversed object graph.
-    launch_order: BTreeMap<(LaunchOrder, u64), HeapHandle>,
+    launch_order: BTreeMap<(LaunchOrder, u64), RootHandle>,
     adopt_after: Option<u64>,
     charge: Option<HeapReservation>,
     default_owner: Option<Value>,
@@ -391,13 +391,13 @@ impl Activities {
                 pending.progress = field;
             }
             "ticks" => {
-                if !field.as_int().is_some_and(|v| v >= 0) {
+                if !heap.as_int(field).is_some_and(|v| v >= 0) {
                     return Err(TypedDataError::Contract("invalid clock ticks"));
                 }
                 observable::publish(heap, value, CLOCK_TICKS, field)?;
             }
             "clock_elapsed" => {
-                stage::nonnegative(field)?;
+                stage::nonnegative(heap, field)?;
                 observable::publish(heap, value, CLOCK_ELAPSED, field)?;
             }
             _ => return Err(TypedDataError::Contract("unknown activity resource field")),
@@ -488,12 +488,8 @@ impl Activities {
                     .serial
                     .checked_add(1)
                     .ok_or(AdapterError::Input("activity identity exhausted"))?;
-                root_set(
-                    heap,
-                    value,
-                    RootSlot::Serial,
-                    Value::int(self.serial as i64),
-                )?;
+                let serial = heap.int(self.serial as i64)?;
+                root_set(heap, value, RootSlot::Serial, serial)?;
             }
             self.logical.launch_order.remove(&key);
             work -= 1;
@@ -571,12 +567,8 @@ impl Activities {
                     )?;
                 }
                 if pending.finish_in_reading {
-                    root_set(
-                        heap,
-                        value,
-                        RootSlot::SkipReading,
-                        Value::int(reading.0 as i64),
-                    )?;
+                    let reading = heap.int(reading.0 as i64)?;
+                    root_set(heap, value, RootSlot::SkipReading, reading)?;
                 }
                 root_set(heap, value, RootSlot::State, Value::int(saved as i64))?;
             }

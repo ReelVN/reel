@@ -679,7 +679,7 @@ impl SessionVm {
             let change = args[0];
             let target_value = args[1];
             let target = self.transition_target(target_value)?;
-            let duration = stage::nonnegative(args[2])?;
+            let duration = stage::nonnegative(self.vm.heap(), args[2])?;
             let skip_reading =
                 activity::skip_finishes(self.vm.heap(), args[10])?.then_some(session.reading_id);
             let duration = if skip_reading.is_some() && session.skipping_effects() == skip_reading {
@@ -694,12 +694,12 @@ impl SessionVm {
                 .then(|| masks::project(self.vm.heap(), mask_value))
                 .transpose()?
                 .filter(|_| duration > 0.);
-            let mask_softness = stage::nonnegative(args[5])?;
+            let mask_softness = stage::nonnegative(self.vm.heap(), args[5])?;
             let mask_invert = args[6]
                 .as_bool()
                 .ok_or(AdapterError::Input("mask_invert requires bool"))?;
-            let mask_x = stage::mask_offset(args[7])?;
-            let mask_y = stage::mask_offset(args[8])?;
+            let mask_x = stage::mask_offset(self.vm.heap(), args[7])?;
+            let mask_y = stage::mask_offset(self.vm.heap(), args[8])?;
             let owner = self.activity_owner(ticket.task, args[9])?;
             if self.vm.callable_has_parameters(change)? {
                 return Err(AdapterError::Input(

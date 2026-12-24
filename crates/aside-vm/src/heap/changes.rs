@@ -1,7 +1,7 @@
 //! Bounded, non-owning mutation history for host projections.
 use super::{
-    Heap, HeapBudgetUsage, HeapError, HeapHandle, HeapId, HeapKey, Object, ObjectKind,
-    SessionEpoch, Value,
+    Heap, HeapBudgetUsage, HeapError, RootHandle, HeapId, ObjRef, Object, ObjectKind, SessionEpoch,
+    Value,
 };
 use slotmap::Key;
 
@@ -17,7 +17,7 @@ pub struct ChangeCursor {
 }
 
 struct Log {
-    keys: [HeapKey; CAPACITY],
+    keys: [ObjRef; CAPACITY],
     revision: u64,
     _charge: crate::HeapReservation,
 }
@@ -58,13 +58,13 @@ impl Changes {
 
     /// The writer owns structural changes and reactive invalidation.
     #[inline]
-    pub(crate) fn record_content_write(&mut self, key: HeapKey, object: &mut Object) {
+    pub(crate) fn record_content_write(&mut self, key: ObjRef, object: &mut Object) {
         self.advance_content_version(object);
         self.notify_watchers(key, object);
     }
 
     /// Report the old generation before its slot becomes available for reuse.
-    pub(super) fn record_retirement(&mut self, key: HeapKey, object: &Object) {
+    pub(super) fn record_retirement(&mut self, key: ObjRef, object: &Object) {
         self.invalidate();
         self.notify_watchers(key, object);
     }
@@ -73,7 +73,7 @@ impl Changes {
         if self.watched.is_none() {
             let charge = usage.reserve(size_of::<Log>() as u64)?;
             self.watched = Some(Box::new(Log {
-                keys: [HeapKey::null(); CAPACITY],
+                keys: [ObjRef::null(); CAPACITY],
                 revision: 0,
                 _charge: charge,
             }));
@@ -82,7 +82,7 @@ impl Changes {
         Ok(())
     }
 
-    fn notify_watchers(&mut self, key: HeapKey, object: &Object) {
+    fn notify_watchers(&mut self, key: ObjRef, object: &Object) {
         if object.watched {
             let log = self
                 .watched
@@ -97,7 +97,7 @@ impl Changes {
         self.watched.as_ref().map_or(0, |log| log.revision)
     }
 
-    fn keys_since(&self, revision: u64) -> Option<impl Iterator<Item = HeapKey> + '_> {
+    fn keys_since(&self, revision: u64) -> Option<impl Iterator<Item = ObjRef> + '_> {
         let count = self.watched_revision().checked_sub(revision)?;
         if count > CAPACITY as u64 {
             return None;
@@ -123,7 +123,7 @@ impl Heap {
     /// Observe content writes and retirement of an object without retaining it.
     /// The shared 512-entry history is charged to the heap on first use. Repeated
     /// observation is allocation-free; observation ends when the object retires.
-    pub fn watch_object(&mut self, value: Value) -> Result<HeapHandle, HeapError> {
+    pub fn watch_object(&mut self, value: Value) -> Result<RootHandle, HeapError> {
         let key = self.key(value)?;
         if !self.object(key)?.watched {
             let object = self.objects.get_mut(key).expect("validated object");
@@ -147,7 +147,7 @@ impl Heap {
     pub fn changes_since(
         &self,
         cursor: ChangeCursor,
-    ) -> Option<impl Iterator<Item = HeapHandle> + '_> {
+    ) -> Option<impl Iterator<Item = RootHandle> + '_> {
         if cursor.heap != self.id || cursor.epoch != self.epoch {
             return None;
         }

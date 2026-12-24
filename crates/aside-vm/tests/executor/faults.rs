@@ -446,7 +446,7 @@ fn defaults_read_definition_cell_after_defining_frame_is_gone() {
         .add_root(OWNER, RootKind::Host, Value::NULL)
         .unwrap();
     v.take_delivery_root(id, root).unwrap();
-    let cell = v.heap().get_field(closure, 3).unwrap();
+    let cell = v.heap().get_field(closure, 1).unwrap();
     v.heap_mut().cell_write(cell, Value::int(99)).unwrap();
     collect(&mut v);
     v.start_closure(closure, &[], OWNER, Context::Ordinary)
@@ -1471,8 +1471,8 @@ fn exact_b01_parameter_cell_fixture_shares_default_closure_and_body_but_ordinary
         v.heap().get_field(owner_result, 0).unwrap().as_int(),
         Some(43)
     );
-    let owner_cell = v.heap().get_field(owner_closure, 3).unwrap();
-    let ordinary_cell = v.heap().get_field(ordinary_closure, 3).unwrap();
+    let owner_cell = v.heap().get_field(owner_closure, 1).unwrap();
+    let ordinary_cell = v.heap().get_field(ordinary_closure, 1).unwrap();
     assert!(!owner_cell.same_bits(ordinary_cell));
     assert_eq!(v.heap().cell_read(owner_cell).unwrap().as_int(), Some(43));
     assert_eq!(
@@ -1659,7 +1659,7 @@ fn native_arguments_are_reprojected_after_default_closure_callbacks_and_continue
                             assert_eq!(args[0].as_int(), Some(43));
                             assert!(args[1].same_bits(args[2]));
                             closure = Some(args[1]);
-                            cell = Some(v.heap().get_field(args[1], 3).unwrap());
+                            cell = Some(v.heap().get_field(args[1], 1).unwrap());
                             v.respond(
                                 t,
                                 HostResponse::CallScript {

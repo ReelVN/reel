@@ -70,8 +70,8 @@ pub(super) fn binding() -> NativeBinding<NativeWork, NativeError> {
     }
 }
 
-fn finite(value: Value) -> Result<f64, NativeError> {
-    let number = super::math::Number::read(value)?.0;
+fn finite(heap: &Heap, value: Value) -> Result<f64, NativeError> {
+    let number = super::math::Number::read(heap, value)?.0;
     if !number.is_finite() {
         return Err(NativeError::Input("curve numbers must be finite"));
     }
@@ -111,8 +111,8 @@ fn read_key(heap: &mut Heap, record: Value) -> Result<Key, NativeError> {
     for index in 0..count {
         let (name, field) = heap.dict_entry(record, index)?;
         match short_text(heap, name) {
-            Some(b"time") => time = Some(finite(field)?),
-            Some(b"value") => value = Some(finite(field)?),
+            Some(b"time") => time = Some(finite(heap, field)?),
+            Some(b"value") => value = Some(finite(heap, field)?),
             Some(b"mode") => {
                 mode = match short_text(heap, field) {
                     Some(b"linear") => LINEAR,
@@ -125,8 +125,8 @@ fn read_key(heap: &mut Heap, record: Value) -> Result<Key, NativeError> {
                     }
                 };
             }
-            Some(b"in_tangent") => incoming = finite(field)?,
-            Some(b"out_tangent") => outgoing = finite(field)?,
+            Some(b"in_tangent") => incoming = finite(heap, field)?,
+            Some(b"out_tangent") => outgoing = finite(heap, field)?,
             _ => return Err(FIELDS),
         }
     }
@@ -298,7 +298,7 @@ pub(super) fn sample(
 }
 
 fn sample_value(heap: &Heap, receiver: Value, time: Value) -> Result<f64, NativeError> {
-    let time = finite(time)?;
+    let time = finite(heap, time)?;
     Ok(sample_curve(heap, receiver, time)?)
 }
 

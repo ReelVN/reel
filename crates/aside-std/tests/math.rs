@@ -51,7 +51,7 @@ fn drive(
 }
 
 #[test]
-fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors() {
+fn math_preserves_full_precision_immediate_allocation_limits_and_source_errors() {
     let mut resolver = support::resolver();
     assert!(
         aside_compiler::analyze_module(
@@ -152,7 +152,7 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
                 .is_nan()
         );
         vm.discard_delivery(id).unwrap();
-        let precise = Value::int(9_007_199_254_740_993);
+        let precise = vm.heap_mut().int(9_007_199_254_740_993).unwrap();
         let rounded = Value::float(9_007_199_254_740_992.);
         let zero = Value::int(0);
         let one = Value::int(1);
@@ -182,7 +182,10 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
         for (args, expected) in [
             ([fraction, zero, one], Some(fraction)),
             ([precise, zero, rounded], Some(rounded)),
-            ([rounded, precise, Value::int(i64::MAX)], Some(precise)),
+            (
+                [rounded, precise, vm.heap_mut().int(i64::MAX).unwrap()],
+                Some(precise),
+            ),
             ([nan, zero, one], Some(nan)),
             ([zero, one, zero], None),
             ([zero, nan, one], None),
@@ -207,10 +210,10 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
             vm.discard_delivery(id).unwrap();
         }
         for (input, expected) in [
-            (Value::int(i64::MIN), Some(i64::MIN)),
-            (Value::int(i64::MAX), Some(i64::MAX)),
+            (vm.heap_mut().int(i64::MIN).unwrap(), Some(i64::MIN)),
+            (vm.heap_mut().int(i64::MAX).unwrap(), Some(i64::MAX)),
             (
-                Value::int(9_007_199_254_740_993),
+                vm.heap_mut().int(9_007_199_254_740_993).unwrap(),
                 Some(9_007_199_254_740_993),
             ),
             (Value::float(2.9), Some(2)),
@@ -234,10 +237,14 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
             let task = vm
                 .start(convert, &[input], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
-            let outcome = drive(&mut vm, &library, task, expected.is_some());
+            let immediate = expected.is_some_and(|n| Value::try_int(n).is_some());
+            let outcome = drive(&mut vm, &library, task, immediate);
             let id = match (outcome, expected) {
                 (RunOutcome::Returned(id), Some(expected)) => {
-                    assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(expected));
+                    assert_eq!(
+                        vm.heap().as_int(vm.delivery_value(id).unwrap()),
+                        Some(expected)
+                    );
                     id
                 }
                 (RunOutcome::Fault(id), None) => {

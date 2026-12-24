@@ -29,13 +29,10 @@ impl Heap {
         self.sequence_get(plan, slot as u32)
     }
     fn adoption_number(&self, plan: Value, slot: Slot) -> Result<u64, HeapError> {
-        Ok(self
-            .adoption_get(plan, slot)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)? as u64)
+        self.counter(self.adoption_get(plan, slot)?)
     }
     fn adoption_set(&mut self, plan: Value, slot: Slot, value: u64) -> Result<(), HeapError> {
-        self.set_field(plan, slot as u32, Value::int(value as i64))
+        self.set_counter(plan, slot as u32, value)
     }
     pub(in crate::heap) fn begin_model_adoption(
         &mut self,
@@ -80,10 +77,8 @@ impl Heap {
             self.adoption_get(plan, Slot::Visited)?,
             index.checked_mul(2).ok_or(HeapError::OutOfBounds)?,
         )?;
-        let expected = self
-            .sequence_get(self.adoption_get(plan, Slot::Versions)?, index)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)? as u64;
+        let expected =
+            self.counter(self.sequence_get(self.adoption_get(plan, Slot::Versions)?, index)?)?;
         let object = self.object(self.key(current)?)?;
         // Another complete adoption already observes all current data edges.
         // Subsequent mutations use the ordinary model assignment hooks.
@@ -130,7 +125,8 @@ impl Heap {
                     {
                         let version = self.info(pending)?.content_version;
                         let versions = self.adoption_get(plan, Slot::Versions)?;
-                        self.array_push(versions, Value::int(version as i64))?;
+                        let version = self.int(version as i64)?;
+                        self.array_push(versions, version)?;
                     }
                     self.set_field(plan, Slot::Pending as u32, Value::NULL)?;
                     self.adoption_set(plan, Slot::Phase, 1)?;

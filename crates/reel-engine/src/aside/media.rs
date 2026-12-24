@@ -503,27 +503,27 @@ fn response(heap: &Heap, value: Value) -> Result<Option<Completion>, AdapterErro
         })
     }))
 }
-pub(super) fn volume(value: Value) -> Result<f64, AdapterError> {
-    let value = stage::number(value)?;
+pub(super) fn volume(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = stage::number(heap, value)?;
     if value < 0. {
         return Err(AdapterError::Input("audio volume must be nonnegative"));
     }
     Ok(value)
 }
-fn duration(value: Value) -> Result<std::time::Duration, AdapterError> {
-    std::time::Duration::try_from_secs_f64(stage::number(value)?)
+fn duration(heap: &Heap, value: Value) -> Result<std::time::Duration, AdapterError> {
+    std::time::Duration::try_from_secs_f64(stage::number(heap, value)?)
         .map_err(|_| AdapterError::Input("audio duration must be finite and nonnegative"))
 }
-fn pan(value: Value) -> Result<f64, AdapterError> {
-    let value = stage::number(value)?;
+fn pan(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = stage::number(heap, value)?;
     if !(-1.0..=1.0).contains(&value) {
         return Err(AdapterError::Input("audio pan must be between -1 and 1"));
     }
     Ok(value)
 }
 
-fn rate(value: Value) -> Result<ContentRate, AdapterError> {
-    ContentRate::try_from(super::stage::number(value)?).map_err(AdapterError::Input)
+fn rate(heap: &Heap, value: Value) -> Result<ContentRate, AdapterError> {
+    ContentRate::try_from(super::stage::number(heap, value)?).map_err(AdapterError::Input)
 }
 text::word_options! {
     GROUP_CHOICES, group_word, fn parse_group -> AudioGroup {
@@ -752,7 +752,7 @@ impl SessionVm {
         let target = args[0];
         let voice = args[1];
         let gain = args[2];
-        let attack = duration(args[3])?;
+        let attack = duration(self.vm.heap(), args[3])?;
         let release = args[4];
         let heap = self.vm.heap_mut();
         let link = heap.alloc_tuple(&[target, gain, release])?;
@@ -770,7 +770,7 @@ impl SessionVm {
         } else {
             Some(group(self.vm.heap(), args[0])?)
         };
-        let duration = duration(args[2])?;
+        let duration = duration(self.vm.heap(), args[2])?;
         let result = if args[1].tag() == ValueTag::Null {
             if !duration.is_zero() {
                 return Err(AdapterError::Input(
@@ -785,7 +785,7 @@ impl SessionVm {
                 .map(Value::float)
                 .map_err(str::to_owned)
         } else {
-            let value = volume(args[1])?;
+            let value = volume(self.vm.heap(), args[1])?;
             self.media
                 .backend
                 .active_mut()
@@ -805,18 +805,18 @@ impl SessionVm {
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let volume = volume(args[2])?;
+        let volume = volume(self.vm.heap(), args[2])?;
         let owner = self.activity_owner(ticket.task, args[3])?;
         let group = group(self.vm.heap(), args[4])?;
-        let pan = pan(args[5])?;
-        let fade_in = duration(args[6])?;
-        let start_position = duration(args[7])?;
-        let end_position = audio_end(start_position, args[8])?;
-        let loop_region = audio_loop(args[1], args[9], args[10])?;
+        let pan = pan(self.vm.heap(), args[5])?;
+        let fade_in = duration(self.vm.heap(), args[6])?;
+        let start_position = duration(self.vm.heap(), args[7])?;
+        let end_position = audio_end(self.vm.heap(), start_position, args[8])?;
+        let loop_region = audio_loop(self.vm.heap(), args[1], args[9], args[10])?;
         let paused = args[11]
             .as_bool()
             .ok_or(AdapterError::Input("paused must be bool"))?;
-        let rate = crate::audio::AudioRate::constant(rate(args[12])?.into());
+        let rate = crate::audio::AudioRate::constant(rate(self.vm.heap(), args[12])?.into());
         let omit = omit_during_skip(self.vm.heap(), args[13])?;
         if omit && group != AudioGroup::Voice {
             return self.media_error(ticket, "audio skip omit requires group voice");
@@ -853,12 +853,12 @@ impl SessionVm {
         let looping = args[1]
             .as_bool()
             .ok_or(AdapterError::Input("looping must be bool"))?;
-        let volume = volume(args[2])?;
-        let start_position = duration(args[3])?;
+        let volume = volume(self.vm.heap(), args[2])?;
+        let start_position = duration(self.vm.heap(), args[3])?;
         let end_position = if args[4].tag() == ValueTag::Null {
             None
         } else {
-            Some(duration(args[4])?)
+            Some(duration(self.vm.heap(), args[4])?)
         };
         if end_position.is_some_and(|end| end <= start_position) {
             return Err(AdapterError::Input("video end must follow start"));
@@ -871,7 +871,7 @@ impl SessionVm {
             source,
             looping,
             volume,
-            rate: rate(args[7])?,
+            rate: rate(self.vm.heap(), args[7])?,
             start_position,
             end_position,
         };
@@ -917,30 +917,30 @@ impl SessionVm {
             PlaybackCall::Await => return self.await_media(ticket, value),
             PlaybackCall::Queue => {
                 let source = text::read_string(self.vm.heap(), args[1])?;
-                let start_position = duration(args[2])?;
+                let start_position = duration(self.vm.heap(), args[2])?;
                 let item = crate::audio::AudioQueueItem {
                     source,
                     start_position,
-                    end_position: audio_end(start_position, args[3])?,
-                    loop_region: audio_loop(args[4], args[5], args[6])?,
+                    end_position: audio_end(self.vm.heap(), start_position, args[3])?,
+                    loop_region: audio_loop(self.vm.heap(), args[4], args[5], args[6])?,
                 };
                 return self.queue_audio(ticket, value, item);
             }
-            PlaybackCall::Seek => MediaCommand::Seek(duration(args[1])?),
+            PlaybackCall::Seek => MediaCommand::Seek(duration(self.vm.heap(), args[1])?),
             PlaybackCall::Volume => MediaCommand::Volume {
-                value: volume(args[1])?,
-                duration: duration(args[2])?,
+                value: volume(self.vm.heap(), args[1])?,
+                duration: duration(self.vm.heap(), args[2])?,
             },
             PlaybackCall::Pan => MediaCommand::Pan {
-                value: pan(args[1])?,
-                duration: duration(args[2])?,
+                value: pan(self.vm.heap(), args[1])?,
+                duration: duration(self.vm.heap(), args[2])?,
             },
             PlaybackCall::Rate => MediaCommand::Rate {
-                value: rate(args[1])?,
-                duration: duration(args[2])?,
+                value: rate(self.vm.heap(), args[1])?,
+                duration: duration(self.vm.heap(), args[2])?,
             },
             PlaybackCall::Stop => {
-                let fade = duration(args[1])?;
+                let fade = duration(self.vm.heap(), args[1])?;
                 if fade.is_zero() {
                     MediaCommand::Stop
                 } else {
@@ -1058,7 +1058,7 @@ impl SessionVm {
     ) -> Result<(), AdapterError> {
         let seconds = seconds
             .as_float()
-            .or_else(|| seconds.as_int().map(|value| value as f64))
+            .or_else(|| self.vm.heap().as_int(seconds).map(|value| value as f64))
             .filter(|value| value.is_finite() && *value >= 0.)
             .ok_or(AdapterError::Input(
                 "media position target must be finite and nonnegative",
@@ -1250,11 +1250,11 @@ impl Media {
     }
 }
 
-fn audio_end(start: Duration, end: Value) -> Result<Option<Duration>, AdapterError> {
+fn audio_end(heap: &Heap, start: Duration, end: Value) -> Result<Option<Duration>, AdapterError> {
     if end.tag() == ValueTag::Null {
         return Ok(None);
     }
-    let end = duration(end)?;
+    let end = duration(heap, end)?;
     if end <= start {
         return Err(AdapterError::Input("audio end must follow start"));
     }
@@ -1262,6 +1262,7 @@ fn audio_end(start: Duration, end: Value) -> Result<Option<Duration>, AdapterErr
 }
 
 fn audio_loop(
+    heap: &Heap,
     looping: Value,
     start: Value,
     end: Value,
@@ -1269,11 +1270,11 @@ fn audio_loop(
     let looping = looping
         .as_bool()
         .ok_or(AdapterError::Input("looping must be bool"))?;
-    let start = duration(start)?;
+    let start = duration(heap, start)?;
     let end = if end.tag() == ValueTag::Null {
         None
     } else {
-        Some(duration(end)?)
+        Some(duration(heap, end)?)
     };
     if looping {
         if end.is_some_and(|end| end <= start) {

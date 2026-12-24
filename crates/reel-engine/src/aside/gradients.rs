@@ -63,7 +63,7 @@ pub(super) fn contract() -> aside_host::NativeContract {
 pub(super) fn create(heap: &mut Heap, args: &[Value]) -> Result<Value, AdapterError> {
     let from = stage::color(heap, args[0])?;
     let to = stage::color(heap, args[1])?;
-    let angle = stage::number(args[2])?;
+    let angle = stage::number(heap, args[2])?;
     if !angle.is_finite() {
         return Err(AdapterError::Input("gradient angle must be finite"));
     }

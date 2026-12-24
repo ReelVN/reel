@@ -2,7 +2,6 @@
 use super::Values;
 use crate::{Value, ValueTag};
 use hashbrown::HashTable;
-use std::cmp::Ordering;
 
 pub(crate) const HASH_THRESHOLD: u32 = 8;
 
@@ -36,28 +35,20 @@ pub(crate) fn fast_hash_bytes(tag: u8, bytes: &[u8]) -> u64 {
 }
 
 #[inline]
-pub(crate) fn fast_hash_scalar(value: Value) -> Option<u64> {
+pub(crate) fn fast_hash_scalar(heap: &crate::Heap, value: Value) -> Option<u64> {
     match value.tag() {
         ValueTag::Null => Some(mix64(0x1111_2222_3333_4444)),
         ValueTag::Bool => Some(mix64(
             0x243f_6a88_85a3_08d3 ^ u64::from(value.as_bool().unwrap()),
         )),
-        ValueTag::Int => Some(mix64(
-            0x9e37_79b9_7f4a_7c15 ^ (value.as_int().unwrap() as u64),
-        )),
+        ValueTag::Int => Some(mix64(0x9e37_79b9_7f4a_7c15 ^ (heap.as_int(value)? as u64))),
         ValueTag::Float => {
             let f = value.as_float().unwrap();
             if f.is_nan() {
                 return None;
             }
-            if f == 0.0 {
-                return Some(mix64(0x9e37_79b9_7f4a_7c15));
-            }
-            if f.fract() == 0.0 && f >= (i64::MIN as f64) && f < 9_223_372_036_854_775_808.0 {
-                let i = f as i64;
-                if Value::int(i).numeric_cmp(value) == Some(Ordering::Equal) {
-                    return Some(mix64(0x9e37_79b9_7f4a_7c15 ^ (i as u64)));
-                }
+            if f.fract() == 0.0 && ((i64::MIN as f64)..9_223_372_036_854_775_808.0).contains(&f) {
+                return Some(mix64(0x9e37_79b9_7f4a_7c15 ^ (f as i64 as u64)));
             }
             Some(mix64(0xb7e1_5162_8aed_2a6a ^ f.to_bits()))
         }
@@ -120,22 +111,23 @@ mod tests {
 
     #[test]
     fn numeric_key_hashes_match_numeric_equality() {
+        let heap = crate::Heap::new(crate::SessionEpoch(1), Default::default()).unwrap();
         assert_eq!(
-            fast_hash_scalar(Value::int(0)),
-            fast_hash_scalar(Value::float(0.0))
+            fast_hash_scalar(&heap, Value::int(0)),
+            fast_hash_scalar(&heap, Value::float(0.0))
         );
         assert_eq!(
-            fast_hash_scalar(Value::int(0)),
-            fast_hash_scalar(Value::float(-0.0))
+            fast_hash_scalar(&heap, Value::int(0)),
+            fast_hash_scalar(&heap, Value::float(-0.0))
         );
         assert_eq!(
-            fast_hash_scalar(Value::int(42)),
-            fast_hash_scalar(Value::float(42.0))
+            fast_hash_scalar(&heap, Value::int(42)),
+            fast_hash_scalar(&heap, Value::float(42.0))
         );
         assert_eq!(
-            fast_hash_scalar(Value::int(-99)),
-            fast_hash_scalar(Value::float(-99.0))
+            fast_hash_scalar(&heap, Value::int(-99)),
+            fast_hash_scalar(&heap, Value::float(-99.0))
         );
-        assert!(fast_hash_scalar(Value::float(f64::NAN)).is_none());
+        assert!(fast_hash_scalar(&heap, Value::float(f64::NAN)).is_none());
     }
 }

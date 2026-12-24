@@ -73,18 +73,18 @@ fn read_view(h: &Heap, fields: Value) -> Result<(ScrollBarView, PropertyId), Ada
     let fixed = value(ScrollBarField::ThumbSize)?;
     let mut view = ScrollBarView {
         axis,
-        min_thumb_size: nonnegative(value(ScrollBarField::MinThumbSize)?)?,
+        min_thumb_size: nonnegative(h, value(ScrollBarField::MinThumbSize)?)?,
         thumb_size: if fixed.tag() == ValueTag::Null {
             None
         } else {
-            Some(positive(fixed).map_err(|_| {
+            Some(positive(h, fixed).map_err(|_| {
                 AdapterError::Input("scrollbar thumb_size must be a positive finite number")
             })?)
         },
-        step: positive(value(ScrollBarField::Step)?)
+        step: positive(h, value(ScrollBarField::Step)?)
             .map_err(|_| AdapterError::Input("scrollbar step must be a positive finite number"))?,
-        inset_start: nonnegative(value(ScrollBarField::InsetStart)?)?,
-        inset_end: nonnegative(value(ScrollBarField::InsetEnd)?)?,
+        inset_start: nonnegative(h, value(ScrollBarField::InsetStart)?)?,
+        inset_end: nonnegative(h, value(ScrollBarField::InsetEnd)?)?,
         ..Default::default()
     };
     let horizontal = axis == ScrollAxis::Horizontal;
@@ -102,19 +102,24 @@ fn read_view(h: &Heap, fields: Value) -> Result<(ScrollBarView, PropertyId), Ada
         Err(e) => return Err(e.into()),
     };
     if !horizontal {
-        view.snap = scroll::snap(field(h, target_fields, scroll::ScrollField::SnapY.index())?)?;
+        view.snap = scroll::snap(
+            h,
+            field(h, target_fields, scroll::ScrollField::SnapY.index())?,
+        )?;
     }
     let metrics = scroll::ScrollField::PROPERTIES.len()
         + NodeProperty::PROPERTIES.len()
         + interaction::Field::NAMES.len();
-    view.viewport = nonnegative(field(h, target_fields, metrics + usize::from(!horizontal))?)?;
-    view.content = nonnegative(field(
+    view.viewport = nonnegative(
         h,
-        target_fields,
-        metrics + 2 + usize::from(!horizontal),
-    )?)?;
+        field(h, target_fields, metrics + usize::from(!horizontal))?,
+    )?;
+    view.content = nonnegative(
+        h,
+        field(h, target_fields, metrics + 2 + usize::from(!horizontal))?,
+    )?;
     view.live = true;
-    view.value = number(h.host_property(property)?)?.clamp(0., view.maximum());
+    view.value = number(h, h.host_property(property)?)?.clamp(0., view.maximum());
     Ok((view, property))
 }
 pub(super) fn kind(h: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {

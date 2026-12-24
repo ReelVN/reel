@@ -152,6 +152,8 @@ enum ByteStorage {
 pub(crate) struct Bytes {
     storage: ByteStorage,
     pub len: u32,
+    // A restored byte buffer cannot index keys from the new heap.
+    pub local_index: bool,
 }
 
 impl Default for Bytes {
@@ -159,6 +161,7 @@ impl Default for Bytes {
         Self {
             storage: ByteStorage::Inline([0; SSO_CAP]),
             len: 0,
+            local_index: false,
         }
     }
 }
@@ -198,6 +201,7 @@ impl Bytes {
         Self {
             storage: ByteStorage::Shared(code, id),
             len,
+            local_index: false,
         }
     }
 
@@ -267,6 +271,7 @@ impl Bytes {
 }
 
 pub(crate) enum Payload {
+    BigInt(i64),
     Cell(Box<crate::cell::CellState>),
     Fault(Box<crate::fault::FaultPayload>),
     Values(Values),
@@ -280,14 +285,12 @@ impl Payload {
     #[inline]
     pub fn has_edges(&self) -> bool {
         match self {
-            Self::Cell(cell) => cell
-                .value
-                .is_some_and(|value| value.tag() == crate::ValueTag::Object),
+            Self::Cell(cell) => cell.value.is_some_and(|value| value.reference().is_some()),
             Self::Values(values) => values.len != 0,
             Self::Dict(dict) => dict.values.len != 0,
             Self::Dependencies(dependencies) => dependencies.values.len != 0,
             Self::Fault(_) => true,
-            Self::Bytes(_) | Self::Empty => false,
+            Self::BigInt(_) | Self::Bytes(_) | Self::Empty => false,
         }
     }
 
@@ -323,7 +326,7 @@ impl Payload {
             Self::Dependencies(d) => d.values.len,
             Self::Fault(_) => 3,
             Self::Bytes(b) => b.len,
-            Self::Empty => 0,
+            Self::BigInt(_) | Self::Empty => 0,
         }
     }
 }

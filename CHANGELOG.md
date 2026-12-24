@@ -6,7 +6,9 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - The VM uses one value stack per task. Set `VmLimits::max_stack_values` to bound its size. The `FrameSlots` and root range APIs have been removed. Collect a VM through `Vm::gc_step`.
 
-- The exact VM snapshot format is now 5 to retain task stacks and open closure captures. Earlier exact snapshots are rejected. The `REELCHK2` story save format is unchanged.
+- Aside values now occupy 8 bytes. Hosts use `Heap::int` and `Heap::as_int` for the full signed 64-bit range and `RootHandle` to exchange object identities.
+
+- Exact VM snapshots now use format 6 for task stacks, open captures and boxed integers. Earlier exact snapshots are rejected. The `REELCHK2` container format is unchanged. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
 
 - VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
 

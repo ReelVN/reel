@@ -547,7 +547,7 @@ impl SessionVm {
                     for index in 0..heap.dict_len(args[2])? {
                         let (key, value) = heap.dict_entry(args[2], index)?;
                         let name = text::read_string(heap, key)?;
-                        let value = if let Some(value) = value.as_int() {
+                        let value = if let Some(value) = heap.as_int(value) {
                             FluentValue::from(value)
                         } else if let Some(value) = value.as_float() {
                             FluentValue::from(value)

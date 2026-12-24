@@ -18,21 +18,21 @@ pub(in crate::aside) enum ProgressField {
 pub(super) fn progress_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let get =
         |field: ProgressField| Ok::<_, HeapError>(heap.dict_entry(fields, field.index() as u32)?.1);
-    let max = progress_max(get(ProgressField::Max)?)?;
-    let value = number(get(ProgressField::Value)?)?.clamp(0., max);
+    let max = progress_max(heap, get(ProgressField::Max)?)?;
+    let value = number(heap, get(ProgressField::Value)?)?.clamp(0., max);
     Ok(NodeKind::ProgressBar { value, max })
 }
 
-fn progress_max(value: Value) -> Result<f64, AdapterError> {
-    let max = number(value)?;
+fn progress_max(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let max = number(heap, value)?;
     if max <= 0. {
         return Err(AdapterError::Input("progress bar max must be positive"));
     }
     Ok(max)
 }
 
-fn validate_progress_max(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(progress_max(value))
+fn validate_progress_max(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(progress_max(heap, value))
 }
 
 #[derive(aside_host::Properties)]
@@ -146,16 +146,16 @@ fn validate_step(heap: &Heap, value: Value) -> Result<(), HeapError> {
         return Ok(());
     }
     validate_number(heap, value)?;
-    if number(value).map_err(|_| HeapError::TypeMismatch)? <= 0. {
+    if number(heap, value).map_err(|_| HeapError::TypeMismatch)? <= 0. {
         return Err(HeapError::TypeMismatch);
     }
     Ok(())
 }
-fn validate_thumb_width(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(thumb_width(value))
+fn validate_thumb_width(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(thumb_width(heap, value))
 }
-fn thumb_width(value: Value) -> Result<f64, AdapterError> {
-    let width = number(value)?;
+fn thumb_width(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let width = number(heap, value)?;
     if width <= 0. {
         return Err(AdapterError::Input("slider thumb_width must be positive"));
     }
@@ -179,17 +179,17 @@ fn slider_values(
     let step = if step.tag() == ValueTag::Null {
         None
     } else {
-        Some(number(step)?)
+        Some(number(heap, step)?)
     };
     let range = SliderRange::new(
-        number(get(SliderField::Min)?)?,
-        number(get(SliderField::Max)?)?,
+        number(heap, get(SliderField::Min)?)?,
+        number(heap, get(SliderField::Max)?)?,
         step,
     )
     .map_err(|_| {
         AdapterError::Input("slider requires a finite increasing range and positive optional step")
     })?;
-    let value = number(get(SliderField::Value)?)?;
+    let value = number(heap, get(SliderField::Value)?)?;
     if !range.contains(value) {
         return Err(AdapterError::Input("slider value must be within its range"));
     }
@@ -222,6 +222,7 @@ pub(super) fn slider_kind(heap: &Heap, fields: Value) -> Result<NodeKind, Adapte
             track: part(SliderField::Track)?,
             thumb: part(SliderField::Thumb)?,
             thumb_width: thumb_width(
+                heap,
                 heap.dict_entry(fields, SliderField::ThumbWidth.index() as u32)?
                     .1,
             )?,
@@ -341,7 +342,7 @@ impl StageBinding {
         };
         let (_, old) = heap.dict_entry(fields, index as u32)?;
         let equal = if slider {
-            number(old)? == number(value)?
+            number(heap, old)? == number(heap, value)?
         } else if radio {
             super::super::keys::compare(heap, old, value)?.is_eq()
         } else {
@@ -376,7 +377,7 @@ impl StageBinding {
         }
         let mut kind = node.kind.clone();
         match &mut kind {
-            NodeKind::Slider { value: current, .. } => *current = number(value)?,
+            NodeKind::Slider { value: current, .. } => *current = number(heap, value)?,
             NodeKind::Toggle { value: current, .. } => *current = value.as_bool().unwrap(),
             NodeKind::Radio { selected, .. } => *selected = true,
             _ => unreachable!(),

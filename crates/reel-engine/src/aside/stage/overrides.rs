@@ -177,8 +177,8 @@ pub(super) fn apply_offsets(
         let offsets = heap.sequence_get(state, OFFSETS)?;
         for index in 0..heap.sequence_len(offsets)? {
             let fields = heap.host_fields(heap.sequence_get(offsets, index)?)?;
-            props.x += number(heap.dict_entry(fields, 0)?.1)?;
-            props.y += number(heap.dict_entry(fields, 1)?.1)?;
+            props.x += number(heap, heap.dict_entry(fields, 0)?.1)?;
+            props.y += number(heap, heap.dict_entry(fields, 1)?.1)?;
         }
     }
     Ok(())

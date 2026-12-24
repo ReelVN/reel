@@ -36,18 +36,18 @@ pub(in crate::aside) enum ScrollField {
     #[aside(name = "snap_y", ty = Any, doc_type = aside_host::source::nullable(aside_host::source::number()), default = null, readonly, validate = validate_snap)]
     SnapY,
 }
-pub(super) fn snap(value: Value) -> Result<Option<f64>, AdapterError> {
+pub(super) fn snap(heap: &Heap, value: Value) -> Result<Option<f64>, AdapterError> {
     if value.tag() == ValueTag::Null {
         return Ok(None);
     }
-    let step = number(value)?;
+    let step = number(heap, value)?;
     if step <= 0. {
         return Err(AdapterError::Input("scroll snap_y must be positive"));
     }
     Ok(Some(step))
 }
-fn validate_snap(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(snap(value))
+fn validate_snap(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(snap(heap, value))
 }
 pub(super) const METRICS: [(&str, &str); 6] = [
     (
@@ -112,8 +112,11 @@ pub(super) fn kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError>
         overscroll: overscroll(heap, get(ScrollField::Overscroll)?)?,
         follow_end: boolean(get(ScrollField::FollowEnd)?)?,
         align: align(heap, get(ScrollField::ContentAlign)?)?,
-        offset: Vec2::new(number(get(ScrollField::X)?)?, number(get(ScrollField::Y)?)?),
-        snap_y: snap(get(ScrollField::SnapY)?)?,
+        offset: Vec2::new(
+            number(heap, get(ScrollField::X)?)?,
+            number(heap, get(ScrollField::Y)?)?,
+        ),
+        snap_y: snap(heap, get(ScrollField::SnapY)?)?,
     })
 }
 pub(super) fn validate(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
@@ -151,7 +154,7 @@ impl OffsetWrite {
         property: PropertyId,
         previous: f64,
     ) -> Result<Option<Self>, AdapterError> {
-        let current = number(heap.host_property(property)?)?;
+        let current = number(heap, heap.host_property(property)?)?;
         let Some(write) = Self::correction(property, current, previous) else {
             return Ok(None);
         };
@@ -208,7 +211,7 @@ impl StageBinding {
             .zip([event.offset.x, event.offset.y])
         {
             let property = PropertyId { host, field };
-            let current = number(heap.host_property(property)?)?;
+            let current = number(heap, heap.host_property(property)?)?;
             let write = if event.input {
                 OffsetWrite::TakeOver(property)
             } else if let Some(write) = OffsetWrite::correction(property, current, requested) {
@@ -237,7 +240,7 @@ impl StageBinding {
                 host,
                 field: metrics + i as u32,
             };
-            if number(heap.host_property(property)?)? != value {
+            if number(heap, heap.host_property(property)?)? != value {
                 heap.publish_host_property(property, Value::float(value))?;
                 changed = true;
             }

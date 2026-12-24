@@ -16,12 +16,12 @@ pub(in crate::aside) use runtime::{Command, contracts, dispatch, documentation};
 /// handles are weak, even while an older frame still displays its own string.
 #[derive(Clone, Copy)]
 pub(super) struct Source {
-    displayed: Option<HeapHandle>,
-    published: HeapHandle,
+    displayed: Option<RootHandle>,
+    published: RootHandle,
 }
 
 impl Source {
-    pub(super) fn displayed(value: HeapHandle) -> Self {
+    pub(super) fn displayed(value: RootHandle) -> Self {
         Self {
             displayed: Some(value),
             published: value,
@@ -37,12 +37,12 @@ impl NodeBinding {
         }
     }
 
-    fn text_model_current(&self, value: HeapHandle) -> bool {
+    fn text_model_current(&self, value: RootHandle) -> bool {
         self.text_source()
             .is_some_and(|source| source.published == value)
     }
 
-    fn commit_text_value(&mut self, value: HeapHandle) {
+    fn commit_text_value(&mut self, value: RootHandle) {
         self.source = NodeSource::TextInput(Source {
             displayed: self.text_source().and_then(|source| source.displayed),
             published: value,
@@ -137,7 +137,7 @@ impl SelectionReset {
         heap: &mut Heap,
         host: Value,
         binding: &mut NodeBinding,
-        value: HeapHandle,
+        value: RootHandle,
     ) -> Result<(), HeapError> {
         set_revision(heap, host, self.revision)?;
         binding.text_history = None;

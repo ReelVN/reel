@@ -374,7 +374,7 @@ impl StageBinding {
         heap: &mut Heap,
         node: NodeId,
         task: TaskId,
-        change: Option<(HeapHandle, Remap)>,
+        change: Option<(RootHandle, Remap)>,
     ) -> Result<(), AdapterError> {
         let binding = self
             .handles

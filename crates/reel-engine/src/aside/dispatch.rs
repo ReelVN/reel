@@ -104,7 +104,7 @@ impl SessionVm {
             }
             ScrollbarOffset { relative } => {
                 let args = self.vm.host_arguments(ticket)?;
-                let (bar, amount) = (args[0], stage::number(args[1])?);
+                let (bar, amount) = (args[0], stage::number(self.vm.heap(), args[1])?);
                 let value =
                     self.stage
                         .scrollbar_offset(self.vm.heap_mut(), bar, amount, relative)?;

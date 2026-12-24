@@ -180,7 +180,7 @@ impl Heap {
                 let version = self
                     .info(self.property_fields(source.host)?)?
                     .content_version;
-                self.set_field(resolved, offset + INPUT_VERSION, Value::int(version as i64))?;
+                self.set_counter(resolved, offset + INPUT_VERSION, version)?;
             }
         }
         if access.as_bool().is_none() {
@@ -289,10 +289,10 @@ impl Heap {
         }
         self.cursor_set(plan, State::ValidationWork, 64)?;
         if validation_work != 0 {
-            self.set_field(
+            self.set_counter(
                 self.cursor_entries(plan)?,
                 cursor * FIELDS + VALIDATION,
-                Value::int(grant as i64),
+                grant,
             )?;
             self.cursor_set(
                 plan,

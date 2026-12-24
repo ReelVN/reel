@@ -30,30 +30,31 @@ pub(in crate::aside) enum PlaneField {
     #[aside(name = "distance", ty = Any, doc_type = aside_host::source::number(), default = 600, validate = validate_number, animatable)]
     Distance,
 }
-fn zoom(value: Value) -> Result<f64, HeapError> {
-    match number(value) {
+fn zoom(heap: &Heap, value: Value) -> Result<f64, HeapError> {
+    match number(heap, value) {
         Ok(value) if value > 0. => Ok(value),
         _ => Err(HeapError::TypeMismatch),
     }
 }
-fn validate_zoom(_: &Heap, value: Value) -> Result<(), HeapError> {
-    zoom(value).map(|_| ())
+fn validate_zoom(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    zoom(heap, value).map(|_| ())
 }
 pub(super) fn kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let get = |field: CameraField| -> Result<Value, HeapError> {
         Ok(heap.dict_entry(fields, field.index() as u32)?.1)
     };
     Ok(NodeKind::Camera(CameraView {
-        x: number(get(CameraField::X)?)?,
-        y: number(get(CameraField::Y)?)?,
-        zoom: zoom(get(CameraField::Zoom)?)?,
-        rotation: number(get(CameraField::Rotation)?)?,
-        z: number(get(CameraField::Z)?)?,
-        focal_length: zoom(get(CameraField::FocalLength)?)?,
+        x: number(heap, get(CameraField::X)?)?,
+        y: number(heap, get(CameraField::Y)?)?,
+        zoom: zoom(heap, get(CameraField::Zoom)?)?,
+        rotation: number(heap, get(CameraField::Rotation)?)?,
+        z: number(heap, get(CameraField::Z)?)?,
+        focal_length: zoom(heap, get(CameraField::FocalLength)?)?,
     }))
 }
 pub(super) fn plane_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let distance = number(
+        heap,
         heap.dict_entry(fields, PlaneField::Distance.index() as u32)?
             .1,
     )?;

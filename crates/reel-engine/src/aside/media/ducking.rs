@@ -27,13 +27,13 @@ fn read_link(
         return Err(HeapError::TypeMismatch.into());
     }
     let target = heap.sequence_get(link, 0)?;
-    let gain = volume(heap.sequence_get(link, 1)?)?;
+    let gain = volume(heap, heap.sequence_get(link, 1)?)?;
     if !is_media(heap, target) || target.same_bits(voice) || gain > 1. {
         return Err(AdapterError::Input(
             "audio duck requires distinct playbacks and gain in 0..1",
         ));
     }
-    Ok((target, gain, duration(heap.sequence_get(link, 2)?)?))
+    Ok((target, gain, duration(heap, heap.sequence_get(link, 2)?)?))
 }
 
 impl Media {

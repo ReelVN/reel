@@ -23,10 +23,10 @@ impl FaultCode {
 }
 /// Complete envelope identity, including heap, epoch and full slot generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct FaultId(pub(crate) HeapHandle);
+pub struct FaultId(pub(crate) RootHandle);
 impl FaultId {
     pub fn as_value(self) -> Value {
-        Value::object(self.0.heap, self.0.key)
+        Value::object(self.0.key)
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -256,16 +256,25 @@ impl Heap {
         };
         Ok((info, &p.edges[0]))
     }
+    fn fault_link(&self, next: Value) -> Result<Option<RootHandle>, HeapError> {
+        if next.tag() == ValueTag::Null {
+            Ok(None)
+        } else {
+            self.handle(next).map(Some)
+        }
+    }
+
+    /// Walk the stack in the heap which owns the fault.
     pub fn fault_stack(&self, id: FaultId) -> Result<FaultStackCursor, HeapError> {
         self.fault_info(id)?;
         Ok(FaultStackCursor {
-            next: self.fault_payload(id.as_value())?.edges[1],
+            next: self.fault_link(self.fault_payload(id.as_value())?.edges[1])?,
         })
     }
     pub fn fault_causes(&self, id: FaultId) -> Result<FaultCauseCursor, HeapError> {
         self.fault_info(id)?;
         Ok(FaultCauseCursor {
-            next: self.fault_payload(id.as_value())?.edges[2],
+            next: self.fault_link(self.fault_payload(id.as_value())?.edges[2])?,
         })
     }
     pub fn core_error_info(&self, value: Value) -> Result<CoreErrorInfo, HeapError> {
@@ -337,31 +346,31 @@ pub struct CoreErrorInfo {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct FaultStackCursor {
-    next: Value,
+    next: Option<RootHandle>,
 }
 impl FaultStackCursor {
     pub fn next(&mut self, heap: &Heap) -> Result<Option<StackEntry>, HeapError> {
-        if self.next.tag() == ValueTag::Null {
+        let Some(link) = self.next else {
             return Ok(None);
         };
-        let p = heap.fault_payload(self.next)?;
+        let p = heap.fault_payload(heap.import_handle(link)?)?;
         let FaultData::Stack(entry) = p.data else {
             return Err(HeapError::WrongKind);
         };
-        self.next = p.edges[0];
+        self.next = heap.fault_link(p.edges[0])?;
         Ok(Some(entry))
     }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct FaultCauseCursor {
-    next: Value,
+    next: Option<RootHandle>,
 }
 impl FaultCauseCursor {
     pub fn next(&mut self, heap: &Heap) -> Result<Option<CauseInfo>, HeapError> {
-        if self.next.tag() == ValueTag::Null {
+        let Some(link) = self.next else {
             return Ok(None);
         };
-        let p = heap.fault_payload(self.next)?;
+        let p = heap.fault_payload(heap.import_handle(link)?)?;
         let FaultData::Cause {
             event,
             kind,
@@ -387,7 +396,7 @@ impl FaultCauseCursor {
         } else {
             p.edges[1]
         };
-        self.next = p.edges[0];
+        self.next = heap.fault_link(p.edges[0])?;
         Ok(Some(CauseInfo {
             event,
             kind,

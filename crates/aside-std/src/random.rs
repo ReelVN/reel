@@ -3,12 +3,6 @@ use aside_host::aside_vm::{Heap, HeapError, Value, bytecode::Effects};
 use aside_host::source::named;
 use aside_host::{CallContext, native};
 
-const TAG: i64 = 0x4153494445524e47;
-enum Slot {
-    Tag,
-    State,
-}
-
 pub(super) static READONLY: aside_host::aside_vm::HostPropertyValidator =
     aside_host::aside_vm::HostPropertyValidator::new("std.random", 1, readonly);
 
@@ -37,45 +31,23 @@ pub(super) fn random(
     #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(default = null)] seed: Option<i64>,
 ) -> Result<Value, NativeError> {
-    let state = seed.unwrap_or_else(|| fastrand::Rng::new().get_seed() as i64);
-    Ok(allocate(context.vm.heap_mut(), state)?)
+    let state = seed.map_or_else(|| fastrand::Rng::new().get_seed(), |s| s as u64);
+    Ok(allocate_random_resource(context.vm.heap_mut(), state)?)
 }
 
-fn allocate(heap: &mut Heap, state: i64) -> Result<Value, HeapError> {
+/// Recreate a standard random stream at its saved native position.
+pub fn allocate_random_resource(heap: &mut Heap, state: u64) -> Result<Value, HeapError> {
     let ty = heap.host_type(crate::source::RANDOM)?;
     let fields = heap.alloc_dict()?;
-    let object = heap.alloc_host(
-        fields,
-        &[Value::int(TAG), Value::int(state)],
-        Some(&READONLY),
-    )?;
-    heap.set_host_type(object, ty)?;
-    Ok(object)
+    let stream = heap.alloc_host(fields, &[], Some(&READONLY))?;
+    heap.set_host_type(stream, ty)?;
+    heap.set_host_state(stream, state)?;
+    Ok(stream)
 }
 
-/// Read the current position of a standard random stream as an opaque integer.
-pub fn random_resource_state(heap: &Heap, stream: Value) -> Result<i64, HeapError> {
-    if heap.host_payload(stream, Slot::Tag as u32)?.as_int() != Some(TAG) {
-        return Err(HeapError::TypeMismatch);
-    }
-    heap.host_payload(stream, Slot::State as u32)?
-        .as_int()
-        .ok_or(HeapError::TypeMismatch)
-}
-
-/// Allocate a random stream for logical restore using the current host type and methods.
-pub fn allocate_random_resource(heap: &mut Heap) -> Result<Value, HeapError> {
-    allocate(heap, 0)
-}
-
-/// Connect a saved stream position to a random stream allocated for logical restore.
-pub fn connect_random_resource(
-    heap: &mut Heap,
-    stream: Value,
-    state: i64,
-) -> Result<(), HeapError> {
-    random_resource_state(heap, stream)?;
-    set_state(heap, stream, state)
+/// Read the native position without allocating an Aside integer.
+pub fn random_resource_state(heap: &Heap, stream: Value) -> Result<u64, HeapError> {
+    heap.host_state(stream, &READONLY)
 }
 
 fn generator(heap: &Heap, receiver: Value) -> Result<fastrand::Rng, NativeError> {
@@ -83,15 +55,11 @@ fn generator(heap: &Heap, receiver: Value) -> Result<fastrand::Rng, NativeError>
         HeapError::TypeMismatch => NativeError::Input("expected a random stream"),
         error => error.into(),
     })?;
-    Ok(fastrand::Rng::with_seed(state as u64))
-}
-
-fn set_state(heap: &mut Heap, stream: Value, state: i64) -> Result<(), HeapError> {
-    heap.set_host_payload(stream, Slot::State as u32, Value::int(state))
+    Ok(fastrand::Rng::with_seed(state))
 }
 
 fn commit(heap: &mut Heap, receiver: Value, generator: fastrand::Rng) -> Result<(), NativeError> {
-    set_state(heap, receiver, generator.get_seed() as i64)?;
+    heap.set_host_state(receiver, generator.get_seed())?;
     Ok(())
 }
 

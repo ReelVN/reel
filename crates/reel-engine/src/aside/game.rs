@@ -160,7 +160,7 @@ impl SessionVm {
         if args[4].tag() != ValueTag::Null {
             let speed = args[4]
                 .as_float()
-                .or_else(|| args[4].as_int().map(|n| n as f64))
+                .or_else(|| self.vm.heap().as_int(args[4]).map(|n| n as f64))
                 .filter(|n| n.is_finite() && *n >= 0.)
                 .ok_or(AdapterError::Input(
                     "text_speed must be finite and nonnegative",
@@ -170,7 +170,7 @@ impl SessionVm {
         if args[5].tag() != ValueTag::Null {
             let rate = args[5]
                 .as_float()
-                .or_else(|| args[5].as_int().map(|n| n as f64))
+                .or_else(|| self.vm.heap().as_int(args[5]).map(|n| n as f64))
                 .filter(|rate| *rate == 0. || (1.0..=1000.).contains(rate));
             next.frame_rate_millihertz = match rate {
                 Some(0.) => None,

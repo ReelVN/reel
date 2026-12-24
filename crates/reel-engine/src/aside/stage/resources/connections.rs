@@ -5,7 +5,7 @@ use super::*;
 // private node payload chains only reconstruction work and is cleared on finish.
 #[derive(Default)]
 pub(in crate::aside::stage) struct Restoring {
-    head: Option<HeapHandle>,
+    head: Option<RootHandle>,
     field: u32,
     binding: u32,
 }

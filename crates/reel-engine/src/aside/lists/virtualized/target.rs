@@ -95,7 +95,7 @@ impl SessionVm {
             }
             let expected = field(self.vm.heap(), t, T::Expected)?;
             if expected.tag() != ValueTag::Null
-                && stage::number(expected)? == event.requested.y
+                && stage::number(self.vm.heap(), expected)? == event.requested.y
                 && event.requested.y != event.offset.y
             {
                 self.virtual_target_invalidate(s)?;
@@ -252,7 +252,7 @@ impl SessionVm {
             && expected.tag() != ValueTag::Null
         {
             let actual = self.vm.heap().host_property(property)?;
-            if stage::number(actual)? != stage::number(expected)? {
+            if stage::number(self.vm.heap(), actual)? != stage::number(self.vm.heap(), expected)? {
                 self.virtual_target_cancel(s)?;
                 return Ok(None);
             }
@@ -336,7 +336,9 @@ impl SessionVm {
         let mut target = get(self.vm.heap(), s, S::Target)?;
         if target.tag() != ValueTag::Null {
             let expected = field(self.vm.heap(), target, T::Expected)?;
-            if expected.tag() != ValueTag::Null && stage::number(expected)? != event.offset.y {
+            if expected.tag() != ValueTag::Null
+                && stage::number(self.vm.heap(), expected)? != event.offset.y
+            {
                 self.virtual_target_cancel(s)?;
                 target = Value::NULL;
                 changed = true;
@@ -443,6 +445,7 @@ impl SessionVm {
 }
 fn gap_padding(h: &Heap, s: Value) -> Result<f64, AdapterError> {
     stage::number(
+        h,
         h.dict_entry(
             h.host_fields(node(h, s)?)?,
             stage::NodeProperty::Padding.index() as u32,

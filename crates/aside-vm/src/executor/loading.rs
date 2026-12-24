@@ -100,9 +100,9 @@ impl Vm {
             limits.max_arguments.max(
                 p.functions
                     .iter()
-                    .map(|f| f.captures.len() as u32 + 3)
+                    .map(|f| f.captures.len() as u32 + 1)
                     .max()
-                    .unwrap_or(3),
+                    .unwrap_or(1),
             ) as usize,
         )?;
         let text_scratch = ChargedVec::new(
@@ -169,14 +169,8 @@ impl Vm {
                 if !slot.is_uninit() {
                     continue;
                 }
-                let value = heap.alloc_record(
-                    ObjectKind::Closure,
-                    &[
-                        Value::int(i64::from(id.0)),
-                        Value::int(p.content_version as i64),
-                        Value::int(i64::from(function.module.0)),
-                    ],
-                )?;
+                let value =
+                    heap.alloc_record(ObjectKind::Closure, &[Value::int(i64::from(id.0))])?;
                 *slot = value;
             }
         }
@@ -210,11 +204,7 @@ impl Vm {
                             } else {
                                 heap.alloc_record(
                                     ObjectKind::Closure,
-                                    &[
-                                        Value::int(f.0 as i64),
-                                        Value::int(p.content_version as i64),
-                                        Value::int(mi as i64),
-                                    ],
+                                    &[Value::int(i64::from(f.0))],
                                 )?
                             };
                         if !type_checks.accepts(p, &heap, global.ty, closure)? {

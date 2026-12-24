@@ -352,7 +352,7 @@ impl DefaultBuild {
             let value = match &code.package().constants[id.index()] {
                 Const::Null => Value::NULL,
                 Const::Bool(v) => Value::bool(*v),
-                Const::Int(v) => Value::int(*v),
+                Const::Int(v) => heap.int(*v)?,
                 Const::FloatBits(v) => Value::float(f64::from_bits(*v)),
                 Const::Utf8(_) | Const::Text { .. } => {
                     heap.alloc_constant_bytes(crate::ObjectKind::String, code.clone(), id)?
@@ -391,7 +391,7 @@ impl DefaultBuild {
         let value = match &code.package().constants[id.index()] {
             Const::Null => Value::NULL,
             Const::Bool(v) => Value::bool(*v),
-            Const::Int(v) => Value::int(*v),
+            Const::Int(v) => heap.int(*v)?,
             Const::FloatBits(v) => Value::float(f64::from_bits(*v)),
             Const::Utf8(_) | Const::Text { .. } => {
                 heap.alloc_constant_bytes(crate::ObjectKind::String, code.clone(), id)?

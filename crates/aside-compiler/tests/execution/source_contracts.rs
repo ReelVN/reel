@@ -20,6 +20,14 @@ fn sequence_search_mapping_and_records() {
                 let nan = (1e308*1e308)-(1e308*1e308);
                 if [nan].contains(nan) || [(nan,)].contains((nan,)) {throw "nan equality";}
                 if [9007199254740993].contains(9007199254740992.0) {throw "exact integer comparison";}
+                let indexed = {};
+                for i in 0..16 { indexed[i] = i; }
+                let wide = 1 << 53;
+                indexed[wide] = 17;
+                indexed[wide+1] = 18;
+                indexed[9007199254740992.0] = 19;
+                if indexed[wide] != 19 || indexed[9007199254740993] != 18 || indexed.len() != 18 {throw "wide keys";}
+                if f"{wide+1}" != "9007199254740993" {throw "wide text";}
                 let mut rejected=0;
                 fn unknown(value){value}
                 let dynamic=unknown(values);

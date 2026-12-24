@@ -65,7 +65,7 @@ impl Vm {
         let value = self.read(frame.env, Reg(0))?;
         let closure = classes::script_closure_value(&self.heap, value).map_err(vm_fault)?;
         self.heap
-            .get_field(closure, capture + 3)
+            .get_field(closure, capture + 1)
             .map_err(heap_fault)
     }
     #[inline]

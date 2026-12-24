@@ -185,9 +185,14 @@ fn reach_phase(h: &mut Heap, phase: GcPhase) {
 
 #[test]
 fn scalar_boundaries_nan_negative_zero_and_copy_are_lossless() {
-    assert_eq!(std::mem::size_of::<Value>(), 16);
+    assert_eq!(std::mem::size_of::<Value>(), 8);
     assert_eq!(std::mem::align_of::<Value>(), std::mem::align_of::<u64>());
+    let mut h = heap(16);
     for n in [
+        -(1 << 47) - 1,
+        -(1 << 47),
+        (1 << 47) - 1,
+        1 << 47,
         i64::MIN,
         i64::MIN + 1,
         -(1 << 53) - 1,
@@ -197,8 +202,9 @@ fn scalar_boundaries_nan_negative_zero_and_copy_are_lossless() {
         (1 << 53) + 1,
         i64::MAX,
     ] {
-        let v = Value::int(n);
-        assert_eq!(v.as_int(), Some(n));
+        let v = h.int(n).unwrap();
+        assert_eq!(h.as_int(v), Some(n));
+        assert_eq!(v.as_int().is_some(), (-(1 << 47)..(1 << 47)).contains(&n));
         assert!(v.as_float().is_none());
         assert!(v.same_bits(v));
     }
@@ -215,12 +221,16 @@ fn scalar_boundaries_nan_negative_zero_and_copy_are_lossless() {
         0x7fff_ffff_ffff_ffff,
     ] {
         let value = Value::float(f64::from_bits(bits));
-        assert_eq!(value.as_float().unwrap().to_bits(), bits);
+        let expected = if f64::from_bits(bits).is_nan() {
+            0x7ff8_0000_0000_0000
+        } else {
+            bits
+        };
+        assert_eq!(value.as_float().unwrap().to_bits(), expected);
     }
     assert!(Value::NULL.as_bool().is_none());
     assert_eq!(Value::bool(false).as_bool(), Some(false));
     assert_eq!(Value::bool(true).as_bool(), Some(true));
-    let mut h = heap(8);
     let a = h.alloc_array(&[]).unwrap();
     let info = allocation_counter::measure(|| {
         let mut copied = a;
@@ -242,11 +252,9 @@ fn full_handle_round_trip_and_foreign_or_restored_sessions_are_rejected() {
     let handle = a.handle(v).unwrap();
     assert!(a.import_handle(handle).unwrap().same_bits(v));
     assert_eq!(b.import_handle(handle).unwrap_err(), HeapError::WrongHeap);
-    assert_eq!(b.alloc_cell(v).unwrap_err(), HeapError::WrongHeap);
-    assert_eq!(
-        b.add_root(RootOwner(1), RootKind::Host, v).unwrap_err(),
-        HeapError::WrongHeap
-    );
+    let local = b.alloc_array(&[]).unwrap();
+    assert_eq!(b.handle(local).unwrap().key, handle.key);
+    assert_eq!(b.import_handle(handle).unwrap_err(), HeapError::WrongHeap);
     let mut wrong_epoch = handle;
     wrong_epoch.epoch = SessionEpoch(8);
     assert_eq!(
@@ -275,19 +283,18 @@ fn full_handle_round_trip_and_foreign_or_restored_sessions_are_rejected() {
 #[test]
 fn shared_cells_tuple_aliases_and_cycles_are_real_storage() {
     let mut h = heap(32);
-    let cell = h.alloc_cell(Value::int(i64::MAX)).unwrap();
+    let max = h.int(i64::MAX).unwrap();
+    let cell = h.alloc_cell(max).unwrap();
     let left = h.alloc_record(ObjectKind::Closure, &[cell]).unwrap();
     let right = h.alloc_record(ObjectKind::Closure, &[cell]).unwrap();
     let pair = h.alloc_tuple(&[left, right, cell]).unwrap();
     let token = root(&mut h, pair);
-    h.set_field(h.get_field(left, 0).unwrap(), 0, Value::int(i64::MIN))
-        .unwrap();
-    assert_eq!(
-        h.get_field(h.get_field(right, 0).unwrap(), 0)
-            .unwrap()
-            .as_int(),
-        Some(i64::MIN)
-    );
+    let min = h.int(i64::MIN).unwrap();
+    h.set_field(h.get_field(left, 0).unwrap(), 0, min).unwrap();
+    collect(&mut h);
+    let shared = h.get_field(h.get_field(right, 0).unwrap(), 0).unwrap();
+    assert_eq!(h.as_int(shared), Some(i64::MIN));
+    assert_eq!(h.as_int(max), None);
     assert_eq!(
         h.set_field(pair, 0, Value::NULL).unwrap_err(),
         HeapError::WrongKind

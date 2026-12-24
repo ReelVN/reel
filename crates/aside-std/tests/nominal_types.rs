@@ -20,8 +20,10 @@ fn untyped(value) {value}
 fn tuple_identity(value:tuple)->tuple {value}
 fn exact(value:tuple)->(int,string) {value}
 fn main() {
-    let rng:Random=stream(random(seed:37));
-    let other=random(37);
+    let boundary = 140737488355327;
+    let wide = boundary + 1;
+    let rng:Random=stream(random(seed:wide));
+    let other=random(140737488355328);
     if !(rng is Random) || rng is Curve {throw "random nominal type";}
     let draw=rng.int;
     let alias=draw;
@@ -29,6 +31,7 @@ fn main() {
     for index in 0..3 {
         if draw(min:0,max:1000)!=other.int(0,1000) || rng.float()!=other.float() {throw "stream state";}
     }
+    if wide - 1 != boundary || exact((wide,"test"))[0] != 140737488355328 {throw "boxed restore";}
     let item={n:7};
     if rng.pick(items:(item,))!=item || rng.pick([item])!=item {throw "pick identity";}
     let path:Curve=motion(curve(({time:0,value:0},{time:1,value:10})));

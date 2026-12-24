@@ -375,7 +375,7 @@ fn clock_ticks(heap: &Heap, clock: Value) -> Result<i64, HeapError> {
         host: clock,
         field: CLOCK_TICKS,
     })?;
-    Ok(ticks.as_int().expect("clock ticks are integers"))
+    heap.as_int(ticks).ok_or(HeapError::TypeMismatch)
 }
 
 #[derive(Clone, Copy)]

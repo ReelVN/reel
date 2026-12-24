@@ -29,9 +29,7 @@ fn id(host: Value, field: u32) -> PropertyId {
     PropertyId { host, field }
 }
 fn get(heap: &Heap, host: Value, field: u32) -> i64 {
-    heap.host_property(id(host, field))
-        .unwrap()
-        .as_int()
+    heap.as_int(heap.host_property(id(host, field)).unwrap())
         .unwrap()
 }
 
@@ -355,21 +353,18 @@ fn aliased_endpoints_reject_conflicting_values_and_coalesce_identical_values() {
         ],
         [1, 1, 1]
     );
-    heap.write_host_properties(
-        &[
-            (id(target, 1), Value::int(4)),
-            (id(target, 0), Value::int(4)),
-        ],
-        true,
-    )
-    .unwrap();
+    let a = heap.int(1 << 50).unwrap();
+    let b = heap.int(1 << 50).unwrap();
+    assert!(!a.same_bits(b));
+    heap.write_host_properties(&[(id(target, 1), a), (id(target, 0), b)], true)
+        .unwrap();
     assert_eq!(
         [
             get(&heap, source, 0),
             get(&heap, target, 0),
             get(&heap, target, 1)
         ],
-        [4, 4, 4]
+        [1 << 50; 3]
     );
 }
 #[test]

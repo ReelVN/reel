@@ -34,14 +34,14 @@ pub(super) enum NodeSource {
     /// Compared by bits only. The old option may have been collected.
     Radio(Value),
     Text {
-        handle: HeapHandle,
+        handle: RootHandle,
         listening: bool,
     },
     TextInput(text_input::Source),
-    Image(HeapHandle),
+    Image(RootHandle),
     Skin {
-        handle: HeapHandle,
-        selected: Option<HeapHandle>,
+        handle: RootHandle,
+        selected: Option<RootHandle>,
     },
 }
 
@@ -91,18 +91,18 @@ impl NodeSource {
         matches!(self, Self::Radio(previous) if previous.same_bits(option))
     }
 
-    pub(super) fn shows_text(&self, current: HeapHandle) -> bool {
+    pub(super) fn shows_text(&self, current: RootHandle) -> bool {
         matches!(self, Self::Text { handle, .. } if *handle == current)
     }
 
-    pub(super) fn skin(&self) -> Option<HeapHandle> {
+    pub(super) fn skin(&self) -> Option<RootHandle> {
         match self {
             Self::Skin { handle, .. } => Some(*handle),
             _ => None,
         }
     }
 
-    fn asset(&self) -> Option<HeapHandle> {
+    fn asset(&self) -> Option<RootHandle> {
         match self {
             Self::Image(handle) => Some(*handle),
             Self::Skin { selected, .. } => *selected,
@@ -294,7 +294,7 @@ impl StageBinding {
                 }
                 NodeKind::Particles(batch) => {
                     let mut batch = batch.clone();
-                    batch.size_scale = nonnegative(heap.dict_entry(fields, 2)?.1)?;
+                    batch.size_scale = nonnegative(heap, heap.dict_entry(fields, 2)?.1)?;
                     NodeKind::Particles(batch)
                 }
                 NodeKind::Image {

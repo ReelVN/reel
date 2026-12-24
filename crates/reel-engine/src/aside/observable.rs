@@ -17,13 +17,13 @@ aside_host::native_documentation! {
         "reel::unbind";
     }
 }
-use aside_vm::{Heap, HeapError, HeapHandle, PropertyId, Value};
+use aside_vm::{Heap, HeapError, RootHandle, PropertyId, Value};
 use hashbrown::HashMap;
 
 /// Static field names are shared by live records, without keeping retired
 /// records or their schemas alive. Restore starts a fresh weak cache.
 #[derive(Default)]
-pub(super) struct SchemaKeys(HashMap<&'static str, HeapHandle>);
+pub(super) struct SchemaKeys(HashMap<&'static str, RootHandle>);
 
 impl SchemaKeys {
     pub fn key(&mut self, heap: &mut Heap, name: &'static str) -> Result<Value, HeapError> {

@@ -116,7 +116,7 @@ fn defaults(heap: &mut Heap, container: Value) -> Result<Value, HeapError> {
         let value = match (property.default)() {
             Const::Null => Value::NULL,
             Const::Bool(v) => Value::bool(v),
-            Const::Int(v) => Value::int(v),
+            Const::Int(v) => heap.int(v)?,
             Const::FloatBits(v) => Value::float(f64::from_bits(v)),
             Const::Utf8(v) => heap.alloc_string(&v)?,
             _ => unreachable!("scalar image and stage property default"),

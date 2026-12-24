@@ -171,7 +171,7 @@ impl<'de> Deserialize<'de> for VmSnapshot {
 }
 impl VmSnapshot {
     /// Version of the VM records, also checked by embedding snapshot containers.
-    pub const FORMAT_VERSION: u32 = 5;
+    pub const FORMAT_VERSION: u32 = 6;
 
     pub(crate) fn new(heap: &Heap, code: [u8; 32]) -> Self {
         Self {
@@ -333,22 +333,29 @@ impl SnapshotMap {
         Ok(())
     }
     pub fn value(&self, value: Value) -> Result<Value, SnapshotError> {
-        let Some((heap, key)) = value.object_parts() else {
+        let Some(key) = value.reference() else {
             return Ok(value);
         };
-        self.check(heap, None)?;
-        self.objects
+        let mapped = self
+            .objects
             .get(&key)
             .copied()
-            .ok_or_else(|| SnapshotError::Invalid(format!("missing object {key}")))
+            .ok_or_else(|| SnapshotError::Invalid(format!("missing object {key}")))?;
+        if value.tag() != mapped.tag() {
+            return Err(SnapshotError::Invalid("invalid reference tag".into()));
+        }
+        Ok(mapped)
     }
-    pub fn handle(&self, handle: HeapHandle) -> Result<HeapHandle, SnapshotError> {
+    pub fn handle(&self, handle: RootHandle) -> Result<RootHandle, SnapshotError> {
         self.check(handle.heap, Some(handle.epoch))?;
-        let value = self.value(Value::object(handle.heap, handle.key))?;
-        Ok(HeapHandle {
+        let value = self
+            .objects
+            .get(&handle.key)
+            .ok_or(HeapError::InvalidHandle)?;
+        Ok(RootHandle {
             heap: self.heap,
             epoch: self.epoch,
-            key: value.object_parts().unwrap().1,
+            key: value.reference().unwrap(),
             _thread: std::marker::PhantomData,
         })
     }

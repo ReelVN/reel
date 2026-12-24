@@ -12,9 +12,8 @@ use std::cmp::Ordering;
 pub(super) struct Number(pub(super) f64);
 
 impl Number {
-    pub(super) fn read(value: Value) -> Result<Self, aside_host::Error> {
-        value
-            .as_int()
+    pub(super) fn read(heap: &Heap, value: Value) -> Result<Self, aside_host::Error> {
+        heap.as_int(value)
             .map(|value| value as f64)
             .or_else(|| value.as_float())
             .map(Self)
@@ -24,8 +23,8 @@ impl Number {
 
 impl FromValue for Number {
     const TYPE: BuiltinType = BuiltinType::Any;
-    fn from_value(_: &Heap, value: Value) -> Result<Self, aside_host::Error> {
-        Self::read(value)
+    fn from_value(heap: &Heap, value: Value) -> Result<Self, aside_host::Error> {
+        Self::read(heap, value)
     }
 }
 
@@ -37,8 +36,8 @@ macro_rules! unary {
         $(#[doc = $doc])*
         /// Accept int or float, converting integer input to float64. Return float.
         #[native(symbol = $symbol, abi = 1, effects = Effects(0),
-            read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-                Number::read(args[0]).ok().map(|value| Value::float(value.$name()))
+            read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+                Number::read(heap, args[0]).ok().map(|value| Value::float(value.$name()))
             } })]
         fn $name(
             #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
@@ -113,8 +112,8 @@ impl Number {
 /// Return the signed angle of `(x, y)` in radians, preserving the quadrant.
 /// Accept int or float inputs, converting integers to float64. Return float.
 #[native(symbol = "std::math::atan2", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        Some(Value::float(Number::read(args[0]).ok()?.atan2(Number::read(args[1]).ok()?)))
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        Some(Value::float(Number::read(heap, args[0]).ok()?.atan2(Number::read(heap, args[1]).ok()?)))
     } })]
 fn atan2(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
@@ -127,8 +126,8 @@ fn atan2(
 /// Return the Euclidean length of `(x, y)` with scaled intermediate arithmetic.
 /// Accept int or float inputs, converting integers to float64. Return float.
 #[native(symbol = "std::math::hypot", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        Some(Value::float(Number::read(args[0]).ok()?.hypot(Number::read(args[1]).ok()?)))
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        Some(Value::float(Number::read(heap, args[0]).ok()?.hypot(Number::read(heap, args[1]).ok()?)))
     } })]
 fn hypot(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
@@ -141,8 +140,8 @@ fn hypot(
 /// Raise `base` to `exponent`, returning a float.
 /// Accept int or float inputs, converting integers to float64.
 #[native(symbol = "std::math::pow", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        Some(Value::float(Number::read(args[0]).ok()?.pow(Number::read(args[1]).ok()?)))
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        Some(Value::float(Number::read(heap, args[0]).ok()?.pow(Number::read(heap, args[1]).ok()?)))
     } })]
 fn pow(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
@@ -155,8 +154,8 @@ fn pow(
 /// Interpolate from `a` to `b` as `a + (b - a) * weight`. Weights outside
 /// `[0, 1]` extrapolate. Accept int or float and return float64.
 #[native(symbol = "std::math::mix", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        let [a, b, weight] = [Number::read(args[0]).ok()?, Number::read(args[1]).ok()?, Number::read(args[2]).ok()?];
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        let [a, b, weight] = [Number::read(heap, args[0]).ok()?, Number::read(heap, args[1]).ok()?, Number::read(heap, args[2]).ok()?];
         Some(Value::float(a.mix(b, weight)))
     } })]
 fn mix(
@@ -172,10 +171,10 @@ fn mix(
 /// to `edge1`. Descending edges reverse the ramp. Equal edges return 1 for
 /// `value >= edge0`, otherwise 0. Accept int or float and return float64.
 #[native(symbol = "std::math::smoothstep", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        let edge0 = Number::read(args[0]).ok()?;
-        let edge1 = Number::read(args[1]).ok()?;
-        let value = Number::read(args[2]).ok()?;
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        let edge0 = Number::read(heap, args[0]).ok()?;
+        let edge1 = Number::read(heap, args[1]).ok()?;
+        let value = Number::read(heap, args[2]).ok()?;
         Some(Value::float(edge0.smoothstep(edge1, value)))
     } })]
 fn smoothstep(
@@ -191,9 +190,9 @@ fn smoothstep(
 /// follows the sign of the divisor for finite inputs. Zero divisors and
 /// non-finite operands yield NaN. Accept int or float and return float64.
 #[native(symbol = "std::math::modulo", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        let value = Number::read(args[0]).ok()?;
-        let divisor = Number::read(args[1]).ok()?;
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        let value = Number::read(heap, args[0]).ok()?;
+        let divisor = Number::read(heap, args[1]).ok()?;
         Some(Value::float(value.modulo(divisor)))
     } })]
 fn modulo(
@@ -208,40 +207,40 @@ fn modulo(
 /// Equal inputs select a. If one input is NaN, select the other.
 #[native(symbol = "std::math::min", abi = 1, effects = Effects(0),
     doc_result = aside_host::source::number(),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        extremum(args[0], args[1], Ordering::Greater).ok()
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        extremum(heap, args[0], args[1], Ordering::Greater).ok()
     } })]
 fn min(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] a: Value,
     #[aside(doc_type = aside_host::source::number())] b: Value,
 ) -> Result<Value, NativeError> {
-    extremum(a, b, Ordering::Greater)
+    extremum(_context.vm.heap(), a, b, Ordering::Greater)
 }
 
 /// Return the larger numeric input, preserving its type and precision.
 /// Equal inputs select a. If one input is NaN, select the other.
 #[native(symbol = "std::math::max", abi = 1, effects = Effects(0),
     doc_result = aside_host::source::number(),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        extremum(args[0], args[1], Ordering::Less).ok()
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        extremum(heap, args[0], args[1], Ordering::Less).ok()
     } })]
 fn max(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] a: Value,
     #[aside(doc_type = aside_host::source::number())] b: Value,
 ) -> Result<Value, NativeError> {
-    extremum(a, b, Ordering::Less)
+    extremum(_context.vm.heap(), a, b, Ordering::Less)
 }
 
-fn extremum(a: Value, b: Value, replace: Ordering) -> Result<Value, NativeError> {
+fn extremum(heap: &Heap, a: Value, b: Value, replace: Ordering) -> Result<Value, NativeError> {
     if !matches!(a.tag(), ValueTag::Int | ValueTag::Float)
         || !matches!(b.tag(), ValueTag::Int | ValueTag::Float)
     {
         return Err(NativeError::Input("min and max require numbers"));
     }
     Ok(
-        if a.numeric_cmp(b) == Some(replace) || a.as_float().is_some_and(f64::is_nan) {
+        if heap.numeric_cmp(a, b) == Some(replace) || a.as_float().is_some_and(f64::is_nan) {
             b
         } else {
             a
@@ -260,8 +259,8 @@ fn extremum(a: Value, b: Value, replace: Ordering) -> Result<Value, NativeError>
 /// ```
 #[native(symbol = "std::math::clamp", abi = 1, effects = Effects(0),
     doc_result = aside_host::source::number(),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        clamp_value(args[0], args[1], args[2]).ok()
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        clamp_value(heap, args[0], args[1], args[2]).ok()
     } })]
 fn clamp(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
@@ -269,31 +268,38 @@ fn clamp(
     #[aside(doc_type = aside_host::source::number())] minimum: Value,
     #[aside(doc_type = aside_host::source::number())] maximum: Value,
 ) -> Result<Value, NativeError> {
-    clamp_value(value, minimum, maximum)
+    clamp_value(_context.vm.heap(), value, minimum, maximum)
 }
 
-fn clamp_value(value: Value, minimum: Value, maximum: Value) -> Result<Value, NativeError> {
+fn clamp_value(
+    heap: &Heap,
+    value: Value,
+    minimum: Value,
+    maximum: Value,
+) -> Result<Value, NativeError> {
     if !matches!(value.tag(), ValueTag::Int | ValueTag::Float) {
         return Err(NativeError::Input("clamp requires a number"));
     }
     if !matches!(
-        minimum.numeric_cmp(maximum),
+        heap.numeric_cmp(minimum, maximum),
         Some(Ordering::Less | Ordering::Equal)
     ) {
         return Err(NativeError::Input("clamp requires ordered numeric bounds"));
     }
-    Ok(if value.numeric_cmp(minimum) == Some(Ordering::Less) {
-        minimum
-    } else if value.numeric_cmp(maximum) == Some(Ordering::Greater) {
-        maximum
-    } else {
-        value
-    })
+    Ok(
+        if heap.numeric_cmp(value, minimum) == Some(Ordering::Less) {
+            minimum
+        } else if heap.numeric_cmp(value, maximum) == Some(Ordering::Greater) {
+            maximum
+        } else {
+            value
+        },
+    )
 }
 
 /// Convert a number to int, truncating fractional values toward zero.
 /// Integer inputs retain all 64 bits. Non-finite or out-of-range floats raise
-/// Type at the call site. The conversion allocates no script data.
+/// Type at the call site. Large results may require a boxed integer.
 ///
 /// ```aside
 /// use std::math::to_int;
@@ -303,18 +309,18 @@ fn clamp_value(value: Value, minimum: Value, maximum: Value) -> Result<Value, Na
 /// }
 /// ```
 #[native(symbol = "std::math::to_int", abi = 1, effects = Effects(0),
-    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |_, args| {
-        to_int_value(args[0]).ok().map(Value::int)
+    read_only_leaf = ReadOnlyLeaf { work: 1, invoke: |heap, args| {
+        if args[0].tag() == ValueTag::Int { Some(args[0]) } else { to_int_value(heap, args[0]).ok().and_then(Value::try_int) }
     } })]
 fn to_int(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] value: Value,
 ) -> Result<i64, NativeError> {
-    to_int_value(value)
+    to_int_value(_context.vm.heap(), value)
 }
 
-fn to_int_value(value: Value) -> Result<i64, NativeError> {
-    if let Some(integer) = value.as_int() {
+fn to_int_value(heap: &Heap, value: Value) -> Result<i64, NativeError> {
+    if let Some(integer) = heap.as_int(value) {
         return Ok(integer);
     }
     let value = value

@@ -561,7 +561,7 @@ impl Vm {
             && !work.matched
             && work.entry == 0
             && let Some(key) = self.query_key(s, len)?
-            && let Some(entry) = self.dict_queries.get(dict, key, work.version)
+            && let Some(entry) = self.dict_queries.get(&self.heap, dict, key, work.version)
         {
             work.entry = entry;
             work.matched = entry < len;
@@ -854,7 +854,7 @@ impl Vm {
         ) && self.query_key(s, self.heap.dict_len(dict)?)?.is_some()
         {
             self.dict_queries
-                .remember(dict, key, work.version, work.entry);
+                .remember(&self.heap, dict, key, work.version, work.entry);
         }
         if (work.matched || matches!(work.action, DictAction::MemberGet { .. }))
             && let Some(symbol) = s.member_symbol

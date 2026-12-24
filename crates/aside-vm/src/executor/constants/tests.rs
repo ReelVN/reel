@@ -121,8 +121,7 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
         println!(
             "external={external} text_bytes={body_bytes} asb_bytes={encoded_bytes} heap_payload={} weak_cache_bytes={}",
             vm.heap.stats().payload_bytes,
-            vm.constant_cache.data.capacity()
-                * std::mem::size_of::<Option<crate::slots::HeapKey>>()
+            vm.constant_cache.data.capacity() * std::mem::size_of::<Option<crate::slots::ObjRef>>()
         );
         let registry = SnapshotRegistry::default();
         let mut capture = vm.snapshot_begin(&registry).unwrap();
@@ -486,7 +485,7 @@ fn assert_default_tuple_dag(vm: &Vm, value: Value, shared: bool) {
     let mut pending = vec![(value, 60)];
     let mut seen = std::collections::HashSet::new();
     while let Some((value, depth)) = pending.pop() {
-        if !seen.insert((value.object_parts().unwrap(), depth)) {
+        if !seen.insert((value.object_key().unwrap(), depth)) {
             continue;
         }
         if depth == 0 {

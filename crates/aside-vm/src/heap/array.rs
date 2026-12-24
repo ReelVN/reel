@@ -325,7 +325,7 @@ impl Heap {
         self.write_private_array(array, ArrayWrite::AppendRepeated { value, count })
     }
 
-    fn private_array(&self, key: HeapKey) -> Result<(&Values, u32), HeapError> {
+    fn private_array(&self, key: ObjRef) -> Result<(&Values, u32), HeapError> {
         let object = self.object(key)?;
         if object.kind != ObjectKind::Array
             || object.observable()

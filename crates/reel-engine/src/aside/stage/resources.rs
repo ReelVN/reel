@@ -113,8 +113,8 @@ impl CaptureReferences for SceneCapture<'_> {
             if curve::recognizes(heap, value) {
                 return Some(Ok(LogicalReference::v1(curve::KIND, 3)));
             }
-            if random::recognizes(heap, value) {
-                return Some(Ok(LogicalReference::v1(random::KIND, 1)));
+            if let Ok(state) = aside_std::random_resource_state(heap, value) {
+                return Some(Ok(random::capture(state)));
             }
             return ActivityResource::capture(heap, value).transpose();
         };
@@ -145,7 +145,7 @@ impl CaptureReferences for SceneCapture<'_> {
             Resource::RichText => return rich_text::resource_field(heap, value, index),
             Resource::Curve => return curve::field(heap, value, index),
             Resource::Random => {
-                return random::field(aside_std::random_resource_state(heap, value)?, index);
+                return Err(TypedDataError::Contract("random streams have no fields"));
             }
             Resource::Media(kind) => {
                 return self.media.resource_field(
@@ -223,7 +223,7 @@ impl RestoreReferences for SceneRestore<'_> {
         _: u32,
         reference: &LogicalReference,
     ) -> Result<Value, TypedDataError> {
-        if reference.version != 1 {
+        if reference.version != if reference.kind == random::KIND { 2 } else { 1 } {
             return Err(TypedDataError::Contract(
                 "unsupported scene resource version",
             ));
@@ -266,7 +266,9 @@ impl RestoreReferences for SceneRestore<'_> {
             Resource::Speech => return dialogue::connect_speech_resource(heap, value, name, field),
             Resource::RichText => return rich_text::connect_resource(heap, value, name, field),
             Resource::Curve => return curve::connect(heap, value, name, field),
-            Resource::Random => return random::connect(heap, value, name, field),
+            Resource::Random => {
+                return Err(TypedDataError::Contract("random streams have no fields"));
+            }
             Resource::Media(kind) => {
                 return self
                     .media
@@ -557,7 +559,7 @@ fn default_value(
     Ok(match value {
         None | Some(Const::Null) => Value::NULL,
         Some(Const::Bool(v)) => Value::bool(*v),
-        Some(Const::Int(v)) => Value::int(*v),
+        Some(Const::Int(v)) => heap.int(*v)?,
         Some(Const::FloatBits(v)) => Value::float(f64::from_bits(*v)),
         Some(Const::Utf8(v)) => heap.alloc_string(v)?,
         _ => return Err(HeapError::TypeMismatch),

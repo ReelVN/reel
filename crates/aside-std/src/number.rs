@@ -102,7 +102,8 @@ fn render(
     precision: usize,
     mode: Mode,
 ) -> Result<Value, NativeError> {
-    if value.as_int().is_none() && value.as_float().is_none() {
+    let integer = heap.as_int(value);
+    if integer.is_none() && value.as_float().is_none() {
         return Err(NativeError::Input("number format requires int or float"));
     }
     let buffer = heap.alloc_byte_buffer(&[])?;
@@ -112,7 +113,7 @@ fn render(
         chunk,
         error: None,
     };
-    let result = if let Some(integer) = value.as_int() {
+    let result = if let Some(integer) = integer {
         match mode {
             Mode::Fixed => write!(output, "{integer}").and_then(|()| {
                 if precision == 0 {

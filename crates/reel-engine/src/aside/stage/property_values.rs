@@ -100,10 +100,7 @@ pub(in crate::aside) fn read_source_rect(
     let mut values = [0.; 4];
     for (index, output) in values.iter_mut().enumerate() {
         let value = heap.sequence_get(value, index as u32)?;
-        *output = value
-            .as_float()
-            .or_else(|| value.as_int().map(|n| n as f64))
-            .ok_or_else(invalid)?;
+        *output = heap.as_number(value).ok_or_else(invalid)?;
         if !(*output as f32).is_finite() {
             return Err(invalid());
         }
@@ -154,9 +151,7 @@ pub(super) fn read_image_corners(
         }
         let component = |index| {
             let value = heap.sequence_get(pair, index)?;
-            value
-                .as_float()
-                .or_else(|| value.as_int().map(|n| n as f64))
+            heap.as_number(value)
                 .filter(|number| (*number as f32).is_finite())
                 .ok_or_else(invalid)
         };
@@ -203,7 +198,7 @@ pub(in crate::aside) fn read_slice(
         return Ok(None);
     }
     if matches!(value.tag(), ValueTag::Int | ValueTag::Float) {
-        let border = nonnegative(value)?;
+        let border = nonnegative(heap, value)?;
         return Ok(Some(Insets::uniform(border)));
     }
     if !matches!(
@@ -216,10 +211,10 @@ pub(in crate::aside) fn read_slice(
         ));
     }
     Ok(Some(Insets::new(
-        nonnegative(heap.sequence_get(value, 0)?)?,
-        nonnegative(heap.sequence_get(value, 1)?)?,
-        nonnegative(heap.sequence_get(value, 2)?)?,
-        nonnegative(heap.sequence_get(value, 3)?)?,
+        nonnegative(heap, heap.sequence_get(value, 0)?)?,
+        nonnegative(heap, heap.sequence_get(value, 1)?)?,
+        nonnegative(heap, heap.sequence_get(value, 2)?)?,
+        nonnegative(heap, heap.sequence_get(value, 3)?)?,
     )))
 }
 
@@ -258,8 +253,8 @@ pub(in crate::aside) fn read_image_repeat(
     Ok(repeat)
 }
 
-pub(in crate::aside) fn positive(value: Value) -> Result<f64, AdapterError> {
-    let value = nonnegative(value)?;
+pub(in crate::aside) fn positive(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = nonnegative(heap, value)?;
     if value == 0. {
         return Err(AdapterError::Input("image tile_scale must be positive"));
     }
@@ -291,15 +286,13 @@ pub(in crate::aside) fn read_corner_colors(
 }
 
 pub(in crate::aside) fn drawing_component(
+    heap: &Heap,
     value: Value,
     nonnegative: bool,
 ) -> Result<f32, AdapterError> {
-    let value = value
-        .as_float()
-        .or_else(|| value.as_int().map(|v| v as f64))
-        .ok_or(AdapterError::Input(
-            "image color adjustment requires numbers",
-        ))?;
+    let value = heap.as_number(value).ok_or(AdapterError::Input(
+        "image color adjustment requires numbers",
+    ))?;
     let component = value as f32;
     if !component.is_finite() || nonnegative && value < 0. {
         return Err(AdapterError::Input(
@@ -315,7 +308,7 @@ pub(in crate::aside) fn drawing_rgb(
     nonnegative: bool,
 ) -> Result<[f32; 3], AdapterError> {
     if matches!(value.tag(), ValueTag::Int | ValueTag::Float) {
-        return Ok([drawing_component(value, nonnegative)?; 3]);
+        return Ok([drawing_component(heap, value, nonnegative)?; 3]);
     }
     if !matches!(
         heap.info(value)?.kind,
@@ -328,7 +321,7 @@ pub(in crate::aside) fn drawing_rgb(
     }
     let mut rgb = [0.; 3];
     for (index, component) in rgb.iter_mut().enumerate() {
-        *component = drawing_component(heap.sequence_get(value, index as u32)?, nonnegative)?;
+        *component = drawing_component(heap, heap.sequence_get(value, index as u32)?, nonnegative)?;
     }
     Ok(rgb)
 }
@@ -377,32 +370,31 @@ pub(in crate::aside) fn validate_callback(heap: &Heap, value: Value) -> Result<(
     }
 }
 
-pub(in crate::aside) fn number(value: Value) -> Result<f64, AdapterError> {
-    let value = value
-        .as_float()
-        .or_else(|| value.as_int().map(|n| n as f64))
+pub(in crate::aside) fn number(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = heap
+        .as_number(value)
         .ok_or(AdapterError::Input("node property requires a number"))?;
     if !value.is_finite() {
         return Err(AdapterError::Input("node geometry must be finite"));
     }
     Ok(value)
 }
-pub(in crate::aside) fn nonnegative(value: Value) -> Result<f64, AdapterError> {
-    let value = number(value)?;
+pub(in crate::aside) fn nonnegative(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = number(heap, value)?;
     if value < 0. {
         return Err(AdapterError::Input("node size must be nonnegative"));
     }
     Ok(value)
 }
-pub(in crate::aside) fn dimension(value: Value) -> Result<Option<f64>, AdapterError> {
+pub(in crate::aside) fn dimension(heap: &Heap, value: Value) -> Result<Option<f64>, AdapterError> {
     if value.tag() == ValueTag::Null {
         Ok(None)
     } else {
-        nonnegative(value).map(Some)
+        nonnegative(heap, value).map(Some)
     }
 }
-pub(in crate::aside) fn opacity(value: Value) -> Result<f64, AdapterError> {
-    let value = number(value)?;
+pub(in crate::aside) fn opacity(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = number(heap, value)?;
     if !(0. ..=1.).contains(&value) {
         return Err(AdapterError::Input("opacity must be between zero and one"));
     }
@@ -466,21 +458,21 @@ pub(in crate::aside) fn validation<T>(result: Result<T, AdapterError>) -> Result
         _ => HeapError::TypeMismatch,
     })
 }
-pub(in crate::aside) fn validate_number(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(number(value))
+pub(in crate::aside) fn validate_number(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(number(heap, value))
 }
-pub(in crate::aside) fn validate_dimension(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(dimension(value))
+pub(in crate::aside) fn validate_dimension(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(dimension(heap, value))
 }
-pub(in crate::aside) fn invert(value: Value) -> Result<f64, AdapterError> {
-    let value = number(value)?;
+pub(in crate::aside) fn invert(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = number(heap, value)?;
     if !(0. ..=1.).contains(&value) {
         return Err(AdapterError::Input("invert must be between zero and one"));
     }
     Ok(value)
 }
-pub(in crate::aside) fn validate_invert(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(invert(value))
+pub(in crate::aside) fn validate_invert(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(invert(heap, value))
 }
 text::word_options! {
     BLEND_CHOICES, blend_word, pub(in crate::aside) fn blend -> BlendMode {
@@ -501,11 +493,11 @@ text::word_options! {
 pub(in crate::aside) fn validate_blend(heap: &Heap, value: Value) -> Result<(), HeapError> {
     blend(heap, value).map(|_| ())
 }
-pub(in crate::aside) fn validate_opacity(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(opacity(value))
+pub(in crate::aside) fn validate_opacity(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(opacity(heap, value))
 }
-pub(in crate::aside) fn mask_progress(value: Value) -> Result<f64, AdapterError> {
-    let value = number(value)?;
+pub(in crate::aside) fn mask_progress(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = number(heap, value)?;
     if !(0. ..=1.).contains(&value) {
         return Err(AdapterError::Input(
             "mask_progress must be between zero and one",
@@ -513,8 +505,8 @@ pub(in crate::aside) fn mask_progress(value: Value) -> Result<f64, AdapterError>
     }
     Ok(value)
 }
-pub(in crate::aside) fn mask_offset(value: Value) -> Result<f64, AdapterError> {
-    let value = number(value)?;
+pub(in crate::aside) fn mask_offset(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let value = number(heap, value)?;
     if !(value as f32).is_finite() {
         return Err(AdapterError::Input(
             "mask offset must be representable as finite f32",
@@ -522,11 +514,11 @@ pub(in crate::aside) fn mask_offset(value: Value) -> Result<f64, AdapterError> {
     }
     Ok(value)
 }
-pub(in crate::aside) fn validate_mask_offset(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(mask_offset(value))
+pub(in crate::aside) fn validate_mask_offset(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(mask_offset(heap, value))
 }
-pub(in crate::aside) fn validate_mask_progress(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(mask_progress(value))
+pub(in crate::aside) fn validate_mask_progress(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(mask_progress(heap, value))
 }
 pub(in crate::aside) fn validate_mask(heap: &Heap, value: Value) -> Result<(), HeapError> {
     if value.tag() == ValueTag::Null || effects::mask_effect(heap, value)? {
@@ -543,8 +535,8 @@ fn validate_fixed_mask(heap: &Heap, value: Value) -> Result<(), HeapError> {
         super::super::masks::validate(heap, value)
     }
 }
-pub(in crate::aside) fn font_weight(value: Value) -> Result<f64, AdapterError> {
-    let weight = number(value)?;
+pub(in crate::aside) fn font_weight(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let weight = number(heap, value)?;
     if (1. ..=1000.).contains(&weight) {
         Ok(weight)
     } else {
@@ -553,17 +545,17 @@ pub(in crate::aside) fn font_weight(value: Value) -> Result<f64, AdapterError> {
         ))
     }
 }
-pub(in crate::aside) fn validate_font_weight(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(font_weight(value))
+pub(in crate::aside) fn validate_font_weight(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(font_weight(heap, value))
 }
 pub(in crate::aside) fn validate_effect_resolution_scale(
-    _: &Heap,
+    heap: &Heap,
     value: Value,
 ) -> Result<(), HeapError> {
-    validation(effect_resolution_scale(value).map(|_| ()))
+    validation(effect_resolution_scale(heap, value).map(|_| ()))
 }
-fn effect_resolution_scale(value: Value) -> Result<f64, AdapterError> {
-    let scale = number(value)?;
+fn effect_resolution_scale(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let scale = number(heap, value)?;
     if scale > 0. && scale <= 1. {
         Ok(scale)
     } else {
@@ -572,8 +564,8 @@ fn effect_resolution_scale(value: Value) -> Result<f64, AdapterError> {
         ))
     }
 }
-pub(in crate::aside) fn text_spacing(value: Value) -> Result<f64, AdapterError> {
-    let spacing = number(value)?;
+pub(in crate::aside) fn text_spacing(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    let spacing = number(heap, value)?;
     if (spacing as f32).is_finite() {
         Ok(spacing)
     } else {
@@ -582,14 +574,14 @@ pub(in crate::aside) fn text_spacing(value: Value) -> Result<f64, AdapterError> 
         ))
     }
 }
-pub(in crate::aside) fn validate_text_spacing(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(text_spacing(value))
+pub(in crate::aside) fn validate_text_spacing(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(text_spacing(heap, value))
 }
-pub(super) fn validate_positive(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(positive(value))
+pub(super) fn validate_positive(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(positive(heap, value))
 }
-pub(in crate::aside) fn validate_nonnegative(_: &Heap, value: Value) -> Result<(), HeapError> {
-    validation(nonnegative(value))
+pub(in crate::aside) fn validate_nonnegative(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(nonnegative(heap, value))
 }
 pub(in crate::aside) fn validate_color(heap: &Heap, value: Value) -> Result<(), HeapError> {
     validation(color(heap, value))
@@ -649,15 +641,22 @@ pub(in crate::aside) fn validate_optional_number(
         validate_number(heap, value)
     }
 }
-pub(in crate::aside) fn validate_byte_index(_: &Heap, value: Value) -> Result<(), HeapError> {
-    if value.as_int().is_some_and(|n| usize::try_from(n).is_ok()) {
+pub(in crate::aside) fn validate_byte_index(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    if heap
+        .as_int(value)
+        .is_some_and(|n| usize::try_from(n).is_ok())
+    {
         Ok(())
     } else {
         Err(HeapError::TypeMismatch)
     }
 }
-pub(in crate::aside) fn validate_reveal(_: &Heap, value: Value) -> Result<(), HeapError> {
-    if value.tag() == ValueTag::Null || value.as_int().is_some_and(|n| usize::try_from(n).is_ok()) {
+pub(in crate::aside) fn validate_reveal(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    if value.tag() == ValueTag::Null
+        || heap
+            .as_int(value)
+            .is_some_and(|n| usize::try_from(n).is_ok())
+    {
         Ok(())
     } else {
         Err(HeapError::TypeMismatch)
@@ -713,7 +712,7 @@ pub(in crate::aside) fn validate_stretch(heap: &Heap, value: Value) -> Result<()
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MaskSource {
-    Fixed(HeapHandle),
+    Fixed(RootHandle),
     Effect(effects::InstanceKey),
 }
 
@@ -734,7 +733,7 @@ impl PropertyState {
         [self.effect, mask]
     }
 
-    pub(super) fn effect_handles(self) -> [Option<HeapHandle>; 2] {
+    pub(super) fn effect_handles(self) -> [Option<RootHandle>; 2] {
         self.effects().map(|key| key.map(|(handle, _)| handle))
     }
 }
@@ -831,23 +830,24 @@ pub(super) fn read_props(
     let mut props = NodeProps {
         semantics: reel_ui::stage::NodeSemantics::Generic,
         effect,
-        effect_resolution_scale: effect_resolution_scale(get(
-            NodeProperty::EffectResolutionScale,
-        )?)?,
+        effect_resolution_scale: effect_resolution_scale(
+            heap,
+            get(NodeProperty::EffectResolutionScale)?,
+        )?,
         mask_effect,
-        flex: nonnegative(get(NodeProperty::Flex)?)?,
-        x: number(get(NodeProperty::X)?)?,
-        y: number(get(NodeProperty::Y)?)?,
-        width: dimension(get(NodeProperty::Width)?)?,
-        height: dimension(get(NodeProperty::Height)?)?,
+        flex: nonnegative(heap, get(NodeProperty::Flex)?)?,
+        x: number(heap, get(NodeProperty::X)?)?,
+        y: number(heap, get(NodeProperty::Y)?)?,
+        width: dimension(heap, get(NodeProperty::Width)?)?,
+        height: dimension(heap, get(NodeProperty::Height)?)?,
         stretch: stretch(heap, get(NodeProperty::Stretch)?)?,
-        max_width: dimension(get(NodeProperty::MaxWidth)?)?,
-        max_height: dimension(get(NodeProperty::MaxHeight)?)?,
-        align_x: opacity(get(NodeProperty::AlignX)?)?,
-        align_y: opacity(get(NodeProperty::AlignY)?)?,
-        opacity: opacity(get(NodeProperty::Opacity)?)?,
-        invert: invert(get(NodeProperty::Invert)?)?,
-        feedback_alpha: opacity(get(NodeProperty::FeedbackAlpha)?)?,
+        max_width: dimension(heap, get(NodeProperty::MaxWidth)?)?,
+        max_height: dimension(heap, get(NodeProperty::MaxHeight)?)?,
+        align_x: opacity(heap, get(NodeProperty::AlignX)?)?,
+        align_y: opacity(heap, get(NodeProperty::AlignY)?)?,
+        opacity: opacity(heap, get(NodeProperty::Opacity)?)?,
+        invert: invert(heap, get(NodeProperty::Invert)?)?,
+        feedback_alpha: opacity(heap, get(NodeProperty::FeedbackAlpha)?)?,
         feedback_paused: boolean(get(NodeProperty::FeedbackPaused)?)?,
         blend: blend(heap, get(NodeProperty::Blend)?)?,
         visible: boolean(get(NodeProperty::Visible)?)?,
@@ -856,25 +856,25 @@ pub(super) fn read_props(
         modal: boolean(get(NodeProperty::Modal)?)?,
         clip: boolean(get(NodeProperty::Clip)?)?,
         decorated: boolean(get(NodeProperty::Decorated)?)?,
-        reveal: get(NodeProperty::Reveal)?.as_int().map(|v| v as usize),
+        reveal: heap.as_int(get(NodeProperty::Reveal)?).map(|v| v as usize),
         reveal_fade: if get(NodeProperty::RevealFade)?.tag() == ValueTag::Null {
             None
         } else {
-            Some(number(get(NodeProperty::RevealFade)?)?)
+            Some(number(heap, get(NodeProperty::RevealFade)?)?)
         },
-        reveal_fade_from: get(NodeProperty::RevealFadeFrom)?.as_int().unwrap() as usize,
-        reveal_fade_step: nonnegative(get(NodeProperty::RevealFadeStep)?)?,
+        reveal_fade_from: heap.as_int(get(NodeProperty::RevealFadeFrom)?).unwrap() as usize,
+        reveal_fade_step: nonnegative(heap, get(NodeProperty::RevealFadeStep)?)?,
         reveal_fades: super::text_fades::project(
             heap,
             get(NodeProperty::RevealFades)?,
             previous.map(|(props, _)| &props.reveal_fades),
         )?,
-        gap: nonnegative(get(NodeProperty::Gap)?)?,
-        padding: nonnegative(get(NodeProperty::Padding)?)?,
-        font_size: nonnegative(get(NodeProperty::FontSize)?)?,
-        font_weight: font_weight(get(NodeProperty::FontWeight)?)?,
-        letter_spacing: text_spacing(get(NodeProperty::LetterSpacing)?)?,
-        word_spacing: text_spacing(get(NodeProperty::WordSpacing)?)?,
+        gap: nonnegative(heap, get(NodeProperty::Gap)?)?,
+        padding: nonnegative(heap, get(NodeProperty::Padding)?)?,
+        font_size: nonnegative(heap, get(NodeProperty::FontSize)?)?,
+        font_weight: font_weight(heap, get(NodeProperty::FontWeight)?)?,
+        letter_spacing: text_spacing(heap, get(NodeProperty::LetterSpacing)?)?,
+        word_spacing: text_spacing(heap, get(NodeProperty::WordSpacing)?)?,
         font: text::read_shared_string(heap, get(NodeProperty::Font)?, font)?,
         text_align: text::enum_input(
             text_align(heap, get(NodeProperty::TextAlign)?),
@@ -885,18 +885,18 @@ pub(super) fn read_props(
             "writing_mode must be horizontal-tb, vertical-rl or vertical-lr",
         )?,
         text_wrap: boolean(get(NodeProperty::TextWrap)?)?,
-        line_height: nonnegative(get(NodeProperty::LineHeight)?)?,
+        line_height: nonnegative(heap, get(NodeProperty::LineHeight)?)?,
         text_fit: match text::enum_input(
             text_fit(heap, get(NodeProperty::TextFit)?),
             "text_fit must be none, shrink or wrap_shrink",
         )? {
             None => TextFit::None,
-            Some(fit) => fit(nonnegative(get(NodeProperty::MinFontSize)?)? as f32),
+            Some(fit) => fit(nonnegative(heap, get(NodeProperty::MinFontSize)?)? as f32),
         },
-        text_outline: nonnegative(get(NodeProperty::TextOutline)?)?,
+        text_outline: nonnegative(heap, get(NodeProperty::TextOutline)?)?,
         text_outline_color: color(heap, get(NodeProperty::TextOutlineColor)?)?,
-        text_shadow_x: number(get(NodeProperty::TextShadowX)?)?,
-        text_shadow_y: number(get(NodeProperty::TextShadowY)?)?,
+        text_shadow_x: number(heap, get(NodeProperty::TextShadowX)?)?,
+        text_shadow_y: number(heap, get(NodeProperty::TextShadowY)?)?,
         text_shadow_color: color(heap, get(NodeProperty::TextShadowColor)?)?,
         color: color(heap, get(NodeProperty::Color)?)?,
         text_gradient: super::super::gradients::project(heap, get(NodeProperty::TextGradient)?)?,
@@ -905,21 +905,21 @@ pub(super) fn read_props(
         } else {
             Some(color(heap, background)?)
         },
-        border_width: nonnegative(get(NodeProperty::BorderWidth)?)?,
+        border_width: nonnegative(heap, get(NodeProperty::BorderWidth)?)?,
         border_color: color(heap, get(NodeProperty::BorderColor)?)?,
-        corner_radius: nonnegative(get(NodeProperty::CornerRadius)?)?,
-        rotation: number(get(NodeProperty::Rotation)?)?,
-        scale_x: number(get(NodeProperty::ScaleX)?)?,
-        scale_y: number(get(NodeProperty::ScaleY)?)?,
-        anchor_x: number(get(NodeProperty::AnchorX)?)?,
-        anchor_y: number(get(NodeProperty::AnchorY)?)?,
+        corner_radius: nonnegative(heap, get(NodeProperty::CornerRadius)?)?,
+        rotation: number(heap, get(NodeProperty::Rotation)?)?,
+        scale_x: number(heap, get(NodeProperty::ScaleX)?)?,
+        scale_y: number(heap, get(NodeProperty::ScaleY)?)?,
+        anchor_x: number(heap, get(NodeProperty::AnchorX)?)?,
+        anchor_y: number(heap, get(NodeProperty::AnchorY)?)?,
         mask,
         appearance_origin,
-        mask_progress: mask_progress(get(NodeProperty::MaskProgress)?)?,
-        mask_softness: nonnegative(get(NodeProperty::MaskSoftness)?)?,
+        mask_progress: mask_progress(heap, get(NodeProperty::MaskProgress)?)?,
+        mask_softness: nonnegative(heap, get(NodeProperty::MaskSoftness)?)?,
         mask_invert: boolean(get(NodeProperty::MaskInvert)?)?,
-        mask_x: mask_offset(get(NodeProperty::MaskX)?)?,
-        mask_y: mask_offset(get(NodeProperty::MaskY)?)?,
+        mask_x: mask_offset(heap, get(NodeProperty::MaskX)?)?,
+        mask_y: mask_offset(heap, get(NodeProperty::MaskY)?)?,
     };
     if props.mask_effect.is_none()
         && let Some(mask) = &props.mask

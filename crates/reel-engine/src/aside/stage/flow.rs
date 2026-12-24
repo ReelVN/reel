@@ -52,11 +52,11 @@ fn validate_columns(_: &Heap, value: Value) -> Result<(), HeapError> {
         Err(HeapError::TypeMismatch)
     }
 }
-fn optional(value: Value) -> Result<Option<f32>, AdapterError> {
+fn optional(heap: &Heap, value: Value) -> Result<Option<f32>, AdapterError> {
     if value.tag() == ValueTag::Null {
         Ok(None)
     } else {
-        Ok(Some(nonnegative(value)? as f32))
+        Ok(Some(nonnegative(heap, value)? as f32))
     }
 }
 pub(super) fn flow_kind(heap: &Heap, fields: Value, row: bool) -> Result<NodeKind, AdapterError> {
@@ -65,7 +65,7 @@ pub(super) fn flow_kind(heap: &Heap, fields: Value, row: bool) -> Result<NodeKin
     let options = FlowOptions {
         wrap: boolean(get(FlowField::Wrap)?)?,
         justify: justify(heap, get(FlowField::Justify)?)?,
-        line_gap: optional(get(FlowField::LineGap)?)?,
+        line_gap: optional(heap, get(FlowField::LineGap)?)?,
     };
     Ok(if row {
         NodeKind::Row(options)
@@ -80,9 +80,9 @@ pub(super) fn grid_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterE
     validate_columns(heap, columns)?;
     Ok(NodeKind::Grid(GridOptions {
         columns: columns.as_int().unwrap() as u16,
-        column_width: optional(get(GridField::ColumnWidth)?)?,
-        row_height: optional(get(GridField::RowHeight)?)?,
-        column_gap: optional(get(GridField::ColumnGap)?)?,
-        row_gap: optional(get(GridField::RowGap)?)?,
+        column_width: optional(heap, get(GridField::ColumnWidth)?)?,
+        row_height: optional(heap, get(GridField::RowHeight)?)?,
+        column_gap: optional(heap, get(GridField::ColumnGap)?)?,
+        row_gap: optional(heap, get(GridField::RowGap)?)?,
     }))
 }

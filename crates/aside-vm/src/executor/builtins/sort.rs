@@ -184,7 +184,7 @@ impl Vm {
                 Ok(())
             }
             SortPhase::Callback => {
-                let order = self.value(s.env, 3)?.as_int();
+                let order = self.heap.as_int(self.value(s.env, 3)?);
                 self.clear(s.env, 3)?;
                 order.map_or(Err(FaultKind::Type), |order| {
                     work.ordered(order.cmp(&0));
@@ -288,7 +288,7 @@ impl Vm {
                 return Ok(true);
             }
         } else {
-            left.numeric_cmp(right)
+            self.heap.numeric_cmp(left, right)
         };
         if let Some(order) = order {
             work.ordered(order);

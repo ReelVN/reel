@@ -70,7 +70,7 @@ fn track_input(
     Ok(AudioRequest {
         source,
         loop_region: None,
-        volume: media::volume(gain)?,
+        volume: media::volume(heap, gain)?,
         rate: AudioRate::default(),
         group: AudioGroup::Voice,
         pan: 0.,

@@ -380,6 +380,6 @@ pub(crate) fn accepts_nominal(heap: &Heap, value: Value, ty: TypeId) -> Result<b
     }
     let class = heap.get_field(value, InstanceSlot::Class as u32)?;
     let types = heap.get_field(class, ClassSlot::Types as u32)?;
-    let bits = heap.get_field(types, ty.0 / 64)?.as_int().unwrap();
-    Ok(bits & (1i64 << (ty.0 % 64)) != 0)
+    let bits = heap.get_field(types, ty.0 / 32)?.as_int().unwrap();
+    Ok(bits & (1i64 << (ty.0 % 32)) != 0)
 }

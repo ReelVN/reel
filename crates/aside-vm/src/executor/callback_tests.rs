@@ -148,10 +148,7 @@ fn ticket(vm: &mut Vm, task: TaskId) -> HostTicket {
 fn callback(vm: &mut Vm, ticket: HostTicket) {
     let closure = vm
         .heap_mut()
-        .alloc_record(
-            ObjectKind::Closure,
-            &[Value::int(2), Value::int(1), Value::int(0)],
-        )
+        .alloc_record(ObjectKind::Closure, &[Value::int(2)])
         .unwrap();
     vm.respond(
         ticket,
@@ -487,8 +484,7 @@ fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage(
     let outer = ticket(&mut vm, task);
     callback(&mut vm, outer);
     let inner = ticket(&mut vm, task);
-    let mut foreign = Heap::new(SessionEpoch(1), Default::default()).unwrap();
-    let value = foreign.alloc_array(&[]).unwrap();
+    let value = Value::object((1 << 32) | u64::from(u32::MAX));
     assert!(vm.finish_host_callback(task, outer.frame, value).is_err());
     assert!(matches!(vm.active.cancellation, Cancellation::None));
     assert_eq!(vm.host_arguments(inner).unwrap()[0].as_int(), Some(41));

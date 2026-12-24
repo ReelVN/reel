@@ -214,7 +214,7 @@ pub(in crate::aside) fn finish_speech_resource(
     heap: &Heap,
     value: Value,
 ) -> Result<(), super::data::TypedDataError> {
-    if heap.host_payload(value, 1)?.as_int().is_none() {
+    if heap.as_int(heap.host_payload(value, 1)?).is_none() {
         return Err(super::data::TypedDataError::Contract(
             "Speech generation must be an integer",
         ));
@@ -270,7 +270,8 @@ impl SessionVm {
     ) -> Result<Value, AdapterError> {
         #[cfg(test)]
         let objects = self.vm.heap().stats().live_objects;
-        let value = allocate_speech(self.vm.heap_mut(), Value::int(id.generation() as i64))?;
+        let generation = self.vm.heap_mut().int(id.generation() as i64)?;
+        let value = allocate_speech(self.vm.heap_mut(), generation)?;
         #[cfg(test)]
         {
             self.speech_costs[0] += 1;
@@ -318,8 +319,7 @@ impl SessionVm {
             return Err(AdapterError::Input("expected a speech handle"));
         }
         let generation = heap
-            .host_payload(args[0], 1)?
-            .as_int()
+            .as_int(heap.host_payload(args[0], 1)?)
             .ok_or(AdapterError::Input("invalid speech handle"))? as u64;
         let id = crate::InteractionId {
             identity: session.identity(),

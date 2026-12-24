@@ -39,7 +39,7 @@ fn default_order_stability_callbacks_and_atomic_failures_survive_small_slices_an
             let first = items[0];
             items.sort(compare: ByKey().compare);
             if items[0].id != 1 || items[1].id != 3 || items[2] != first || items[3].id != 2 {{ throw "stable method"; }}
-            let direction = -1;
+            let direction = -281474976710656;
             items.sort(|a, b| (a.key - b.key) * direction);
             if items[0] != first || items[1].id != 2 || items[2].id != 1 || items[3].id != 3 {{ throw "stable closure"; }}
             let source = [3, 2, 1];

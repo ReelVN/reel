@@ -26,10 +26,9 @@ impl Vm {
             self.heap.sequence_len(source)?;
             Value::int(0)
         };
-        self.heap.alloc_record(
-            ObjectKind::Iterator,
-            &[source, cursor, Value::int(info.structure_version as i64)],
-        )
+        let version = self.heap.int(info.structure_version as i64)?;
+        self.heap
+            .alloc_record(ObjectKind::Iterator, &[source, cursor, version])
     }
 }
 
@@ -64,26 +63,25 @@ impl Iteration {
                 }),
             });
         }
-        let cursor = iterator.field(1)?.as_int().ok_or(HeapError::WrongKind)?;
+        let current = iterator.field(1)?;
+        let cursor = heap.as_int(current).ok_or(HeapError::WrongKind)?;
         let (done, value, next) = match source {
             None => (true, Value::NULL, None),
             Some(source) if source.kind() == ObjectKind::Range => {
-                let end = source.field(1)?.as_int().ok_or(HeapError::WrongKind)?;
+                let end = heap.as_int(source.field(1)?).ok_or(HeapError::WrongKind)?;
                 let inclusive = source.field(2)?.as_bool().ok_or(HeapError::WrongKind)?;
                 let done = cursor > end || (!inclusive && cursor == end);
                 (
                     done,
-                    if done {
-                        Value::NULL
-                    } else {
-                        Value::int(cursor)
-                    },
+                    if done { Value::NULL } else { current },
                     cursor.checked_add(1),
                 )
             }
             Some(source) => {
                 let info = source.info();
-                let version = iterator.field(2)?.as_int().ok_or(HeapError::WrongKind)? as u64;
+                let version = heap
+                    .as_int(iterator.field(2)?)
+                    .ok_or(HeapError::WrongKind)? as u64;
                 if info.structure_version != version {
                     return Err(HeapError::ConcurrentModification);
                 }
@@ -107,13 +105,21 @@ impl Iteration {
             chain_next: None,
         })
     }
-    pub(super) fn cursor_update(self) -> (u32, Value) {
+    pub(super) fn cursor_bytes(&self, heap: &Heap) -> u64 {
+        if !self.done && self.next.is_some_and(|n| Value::try_int(n).is_none()) {
+            heap.object_allocation_bytes(1)
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn cursor_update(&self, heap: &mut Heap) -> Result<(u32, Value), HeapError> {
         if let Some(next) = self.chain_next {
-            return (1, next);
+            return Ok((1, next));
         }
-        match (self.done, self.next) {
-            (false, Some(next)) => (1, Value::int(next)),
+        Ok(match (self.done, self.next) {
+            (false, Some(next)) => (1, heap.int(next)?),
             _ => (0, Value::NULL),
-        }
+        })
     }
 }

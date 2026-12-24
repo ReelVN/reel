@@ -176,8 +176,8 @@ impl Activities {
         Ok(EventKey {
             deadline: deadline.to_bits(),
             phase,
-            serial: root_get(heap, activity, RootSlot::Serial)?
-                .as_int()
+            serial: heap
+                .as_int(root_get(heap, activity, RootSlot::Serial)?)
                 .unwrap() as u64,
             index: int(heap, leaf, Slot::Index)? as u32,
             timing,
@@ -335,8 +335,9 @@ impl Activities {
             if ticks >= i64::MAX as f64 {
                 return Err(AdapterError::Input("clock tick count overflow"));
             }
+            let tick_value = heap.int(ticks as i64)?;
             self.remove_event(heap, leaf)?;
-            observable::publish(heap, activity, CLOCK_TICKS, Value::int(ticks as i64))?;
+            observable::publish(heap, activity, CLOCK_TICKS, tick_value)?;
             let elapsed = Value::float(ticks * interval);
             observable::publish(heap, activity, CLOCK_ELAPSED, elapsed)?;
             return self.schedule(heap, leaf);
@@ -380,14 +381,14 @@ impl Activities {
                 get(heap, current, Slot::ChildCount)?,
             )?;
             let iteration = if forcing && kind(heap, current)? == Kind::Repeat {
-                payload(heap, action, action::TIMES)?
-                    .as_int()
+                heap.as_int(payload(heap, action, action::TIMES)?)
                     .unwrap_or(1)
                     .saturating_sub(1)
             } else {
                 0
             };
-            set(heap, current, Slot::Iteration, Value::int(iteration))?;
+            let iteration = heap.int(iteration)?;
+            set(heap, current, Slot::Iteration, iteration)?;
             let parent_index = int(heap, current, Slot::Parent)?;
             let sibling = int(heap, current, Slot::Sibling)?;
             if parent_index >= 0
@@ -445,7 +446,7 @@ impl Activities {
                     field,
                 })?
             };
-            if stage::number(start).is_err()
+            if stage::number(heap, start).is_err()
                 || present(explicit)
                     && heap
                         .validate_property_write(
@@ -506,25 +507,25 @@ impl Activities {
             let field = track(heap, tracks, i, Track::Field)?.as_int().unwrap() as u32;
             let explicit =
                 heap.sequence_get(goals, i / Track::LEN as u32 * action::GOAL_LEN as u32 + 1)?;
-            let start = stage::number(if present(explicit) {
-                explicit
-            } else {
-                heap.host_property(PropertyId {
-                    host: target,
-                    field,
-                })?
-            })?;
+            let start = stage::number(
+                heap,
+                if present(explicit) {
+                    explicit
+                } else {
+                    heap.host_property(PropertyId {
+                        host: target,
+                        field,
+                    })?
+                },
+            )?;
             let initial = if action_kind == Kind::Spring {
                 0.
             } else {
                 start
             };
             heap.set_field(tracks, i + Track::Start as u32, Value::float(initial))?;
-            heap.set_field(
-                tracks,
-                i + Track::Version as u32,
-                Value::int(heap.host_write_version(target, field)? as i64),
-            )?;
+            let version = heap.int(heap.host_write_version(target, field)? as i64)?;
+            heap.set_field(tracks, i + Track::Version as u32, version)?;
             let source = heap
                 .property_source(PropertyId {
                     host: target,
@@ -618,7 +619,7 @@ impl Activities {
             }
             Kind::Repeat => {
                 let action = get(heap, parent, Slot::Action)?;
-                let times = payload(heap, action, action::TIMES)?.as_int();
+                let times = heap.as_int(payload(heap, action, action::TIMES)?);
                 let iteration = int(heap, parent, Slot::Iteration)?;
                 if times.is_some_and(|count| iteration >= count - 1) {
                     return self.node_done(heap, parent, time);
@@ -632,7 +633,8 @@ impl Activities {
                     } else {
                         iteration + 1
                     };
-                    set(heap, parent, Slot::Iteration, Value::int(next))?;
+                    let next = heap.int(next)?;
+                    set(heap, parent, Slot::Iteration, next)?;
                 }
                 self.queue(heap, current, Job::Activate, time, false)
             }
@@ -783,7 +785,9 @@ impl Activities {
             let tracks = get(heap, current, Slot::Tracks)?;
             for i in (0..heap.sequence_len(tracks)?).step_by(Track::LEN) {
                 let field = track(heap, tracks, i, Track::Field)?.as_int().unwrap() as u32;
-                let version = track(heap, tracks, i, Track::Version)?.as_int().unwrap() as u64;
+                let version = heap
+                    .as_int(track(heap, tracks, i, Track::Version)?)
+                    .unwrap() as u64;
                 if heap.host_write_version(target, field)? != version {
                     return self.begin_cleanup(heap, activity, State::Stopped, None);
                 }
@@ -911,7 +915,7 @@ impl Activities {
                     self.round = Some(Round::Reconcile(Self::scan_next(heap, scan)?, skipping));
                     self.reconcile(heap, scan.activity, current)?;
                     if let Some(reading) = skipping
-                        && root_get(heap, scan.activity, RootSlot::SkipReading)?.as_int()
+                        && heap.as_int(root_get(heap, scan.activity, RootSlot::SkipReading)?)
                             == Some(reading.0 as i64)
                         && state(heap, scan.activity)? == State::Running
                     {

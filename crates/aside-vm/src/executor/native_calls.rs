@@ -87,7 +87,7 @@ impl Vm {
         read: crate::heap::ObjectRead<'_>,
     ) -> Result<Option<Value>, VmError> {
         match read.kind() {
-            ObjectKind::BoundNative => Ok(Some(read.field(3)?)),
+            ObjectKind::BoundNative => Ok(Some(read.field(1)?)),
             ObjectKind::Host => {
                 read.host_call()?;
                 Ok(Some(value))
@@ -118,11 +118,11 @@ impl Vm {
     }
 
     fn cached_native(&self, receiver: Value, function: FunctionId) -> Option<Value> {
-        let (_, key) = receiver.object_parts()?;
+        let key = receiver.object_key()?;
         let raw = self
             .method_bindings
             .get(method_bindings::MethodKey::native(key, function))?;
-        let value = Value::object(self.heap.id(), raw);
+        let value = Value::object(raw);
         self.heap.read_object(value).ok().map(|_| value)
     }
 
@@ -135,7 +135,7 @@ impl Vm {
             if self.cached_native(host, function).is_some() {
                 0
             } else {
-                Values::allocation_bytes(4)
+                Values::allocation_bytes(2)
             },
         )
     }
@@ -166,22 +166,14 @@ impl Vm {
             return Ok(value);
         }
         self.native_binding_misses += 1;
-        let p = self.program.package();
-        let f = &p.functions[function.index()];
-
         let value = self.heap.alloc_record(
             ObjectKind::BoundNative,
-            &[
-                Value::int(function.0 as i64),
-                Value::int(p.content_version as i64),
-                Value::int(f.module.0 as i64),
-                receiver,
-            ],
+            &[Value::int(i64::from(function.0)), receiver],
         )?;
-        if let Some((_, key)) = receiver.object_parts() {
+        if let Some(key) = receiver.object_key() {
             self.method_bindings.remember(
                 method_bindings::MethodKey::native(key, function),
-                value.object_parts().unwrap().1,
+                value.object_key().unwrap(),
             );
         }
         Ok(value)
@@ -294,29 +286,16 @@ impl Vm {
             .as_int()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or(VmError::Contract("invalid closure code"))?;
-        let version = fields
-            .get(1)
-            .copied()
-            .ok_or(HeapError::OutOfBounds)?
-            .as_int()
-            .ok_or(VmError::Contract("invalid closure version"))? as u64;
         let f = self
             .program
             .package()
             .functions
             .get(fi as usize)
             .ok_or(VmError::Contract("foreign closure code"))?;
-        if version != self.program.package().content_version
-            || fields
-                .get(2)
-                .copied()
-                .ok_or(HeapError::OutOfBounds)?
-                .as_int()
-                != Some(f.module.0 as i64)
-            || fields.len() != f.captures.len() + 3 + usize::from(bound)
+        if fields.len() != f.captures.len() + 1 + usize::from(bound)
             || (bound && !matches!(f.kind, FunctionKind::Native(_)))
         {
-            return Err(VmError::Contract("foreign closure environment/version"));
+            return Err(VmError::Contract("invalid closure environment"));
         }
         Ok(CalleeRead {
             function: FunctionId(fi),

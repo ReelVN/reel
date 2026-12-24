@@ -2,13 +2,12 @@
 use crate::{HeapBudgetUsage, HeapError};
 use slotmap::{Key, KeyData, SlotMap, new_key_type};
 
-new_key_type! { pub(crate) struct HeapKey; pub(crate) struct RootKey; }
+new_key_type! { pub(crate) struct ObjRef; pub(crate) struct RootKey; }
 
 #[inline]
-pub(crate) fn heap_key(raw: u64) -> Option<HeapKey> {
+pub(crate) fn heap_key(raw: u64) -> Option<ObjRef> {
     let data = KeyData::from_ffi(raw);
-    // from_ffi normalizes even generations: reject anything not a genuine round trip.
-    (data.as_ffi() == raw).then(|| data.into())
+    (raw >> 48 == 0 && raw as u32 != 0 && data.as_ffi() == raw).then(|| data.into())
 }
 
 #[inline]
@@ -30,16 +29,14 @@ pub(crate) struct Slots<K: Key, T> {
     map: Option<SlotMap<K, Slot<T>>>,
     limit: usize,
     retired: usize,
-    retirement_version: u32,
 }
 
 impl<K: Key, T> Slots<K, T> {
-    pub fn new(initial: usize, limit: usize, retirement_version: u32) -> Self {
+    pub fn new(initial: usize, limit: usize) -> Self {
         Self {
             map: Some(SlotMap::with_capacity_and_key(initial)),
             limit,
             retired: 0,
-            retirement_version,
         }
     }
 
@@ -105,20 +102,17 @@ impl<K: Key, T> Slots<K, T> {
     }
 
     pub fn remove(&mut self, key: K) -> Option<T> {
-        if generation(key) >= self.retirement_version {
-            let slot = self.map.as_mut().unwrap().get_mut(key)?;
-            match std::mem::replace(slot, Slot::Retired) {
-                Slot::Occupied(v) => {
-                    self.retired += 1;
-                    Some(v)
-                }
-                Slot::Retired => None,
-            }
+        let map = self.map.as_mut().unwrap();
+        let slot = if generation(key) == u32::from(u16::MAX) {
+            let old = std::mem::replace(map.get_mut(key)?, Slot::Retired);
+            self.retired += usize::from(matches!(old, Slot::Occupied(_)));
+            old
         } else {
-            match self.map.as_mut().unwrap().remove(key)? {
-                Slot::Occupied(v) => Some(v),
-                Slot::Retired => unreachable!(),
-            }
+            map.remove(key)?
+        };
+        match slot {
+            Slot::Occupied(value) => Some(value),
+            Slot::Retired => None,
         }
     }
 

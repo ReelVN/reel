@@ -103,7 +103,18 @@ macro_rules! scalar {
         }
     };
 }
-scalar!(i64, Int, as_int, int);
+impl FromValue for i64 {
+    const TYPE: BuiltinType = BuiltinType::Int;
+    fn from_value(heap: &Heap, value: Value) -> Result<Self, Error> {
+        heap.as_int(value).ok_or(HeapError::TypeMismatch.into())
+    }
+}
+impl IntoValue for i64 {
+    const TYPE: BuiltinType = BuiltinType::Int;
+    fn into_value(self, heap: &mut Heap) -> Result<Value, Error> {
+        Ok(heap.int(self)?)
+    }
+}
 scalar!(f64, Float, as_float, float);
 scalar!(bool, Bool, as_bool, bool);
 impl IntoValue for () {

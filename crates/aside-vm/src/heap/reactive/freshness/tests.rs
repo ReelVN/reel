@@ -296,10 +296,7 @@ fn freshness_snapshot_rebuilds_cached_aliases_from_remapped_sources() {
     let registry = SnapshotRegistry::default();
     let (mut restored, map) = roundtrip_heap(&heap, &registry);
     let source2 = map.value(source).unwrap();
-    assert_ne!(
-        source.object_parts().unwrap().1,
-        source2.object_parts().unwrap().1
-    );
+    assert_ne!(source.object_key().unwrap(), source2.object_key().unwrap());
     let output = map.value(output).unwrap();
     assert_eq!(inputs(&restored, output).ancestor_revision, 0);
     assert_eq!(inputs(&restored, output).ancestors.capacity(), 0);

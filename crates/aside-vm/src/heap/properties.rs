@@ -23,7 +23,7 @@ pub struct PropertyId {
 impl PropertyId {
     // Both property indexes use the full object key and stable field identity.
     fn index_key(self) -> (u64, u32) {
-        let (_, key) = self.host.object_parts().expect("validated property host");
+        let key = self.host.object_key().expect("validated property host");
         (key, self.field)
     }
 
@@ -84,10 +84,8 @@ fn replacement_revisions(previous: Value) -> u64 {
     1 + u64::from(!previous.same_bits(Value::NULL))
 }
 
-fn binding_number(value: Value) -> Result<f64, HeapError> {
-    value
-        .as_float()
-        .or_else(|| value.as_int().map(|v| v as f64))
+fn binding_number(heap: &Heap, value: Value) -> Result<f64, HeapError> {
+    heap.as_number(value)
         .filter(|v| v.is_finite())
         .ok_or(HeapError::PropertyInput(
             "numeric binding requires finite numbers",
@@ -150,7 +148,7 @@ impl Heap {
         }
         let writable = writable && self.property_access(property)? && binding.len() == 4;
         let (owner, _) = self.property_location(property)?;
-        let generation = owner.property_generation();
+        let generation = self.int(owner.property_generation() as i64)?;
         self.barrier(property.host)?;
         let key = self.key(reference)?;
         let object = self.objects.get_mut(key).unwrap();
@@ -161,7 +159,7 @@ impl Heap {
             property.host,
             Value::int(i64::from(property.field)),
             Value::bool(writable),
-            Value::int(generation as i64),
+            generation,
         ]
         .into_iter()
         .enumerate()
@@ -240,13 +238,15 @@ impl Heap {
         writable: bool,
     ) -> Result<Value, HeapError> {
         let writable = writable && self.property_access(property)?;
+        let generation =
+            self.int(self.object(self.key(property.host)?)?.property_generation() as i64)?;
         self.alloc_record(
             ObjectKind::PropertyRef,
             &[
                 property.host,
                 Value::int(i64::from(property.field)),
                 Value::bool(writable),
-                Value::int(self.object(self.key(property.host)?)?.property_generation() as i64),
+                generation,
             ],
         )
     }
@@ -265,7 +265,7 @@ impl Heap {
             field: reference.field(1)?.as_int().unwrap() as u32,
         };
         let (owner, _) = self.property_location(property)?;
-        if reference.field(3)?.as_int() != Some(owner.property_generation() as i64) {
+        if self.as_int(reference.field(3)?) != Some(owner.property_generation() as i64) {
             return Err(HeapError::RetiredHost);
         }
         Ok((property, reference.field(2)?.as_bool().unwrap()))
@@ -277,8 +277,10 @@ impl Heap {
         scale: Value,
         offset: Value,
     ) -> Result<Value, HeapError> {
-        let reference =
-            self.alloc_numeric_property_ref_shell(binding_number(scale)?, binding_number(offset)?)?;
+        let reference = self.alloc_numeric_property_ref_shell(
+            binding_number(self, scale)?,
+            binding_number(self, offset)?,
+        )?;
         self.initialize_property_ref(reference, property, false)?;
         self.map_property_value(reference, self.host_property(property)?)?;
         Ok(reference)
@@ -306,7 +308,7 @@ impl Heap {
         let Some((scale, offset)) = self.property_mapping(reference)? else {
             return Ok(value);
         };
-        let result = binding_number(value)? * scale + offset;
+        let result = binding_number(self, value)? * scale + offset;
         if !result.is_finite() {
             return Err(HeapError::PropertyInput(
                 "numeric binding result must be finite",
@@ -569,7 +571,7 @@ impl Heap {
             return None;
         }
         let owner = self.object(self.key(dict).ok()?).ok()?.property_owner()?;
-        let host = Value::object(self.id, owner.data().as_ffi());
+        let host = Value::object(owner.data().as_ffi());
         let field = self.model_field(host, field).ok()?;
         let property = PropertyId { host, field };
         let (source, value) = self.property_work[0];
@@ -638,17 +640,20 @@ impl Heap {
         let receiver = self.read_object(property.host)?;
         let fields = receiver.property_fields(property.host)?;
         if receiver.kind() == ObjectKind::Cell {
-            if !self.cell_read(property.host)?.same_bits(value) {
+            if !self.same_value(self.cell_read(property.host)?, value) {
                 self.store_cell_value(property.host, value)?;
             }
         } else if receiver.kind() == ObjectKind::Instance {
-            if !self.instance_field_value(property.host, property.field)?.same_bits(value) {
+            if !self.same_value(
+                self.instance_field_value(property.host, property.field)?,
+                value,
+            ) {
                 self.store_instance_field_value(property.host, property.field, value)?;
             }
         } else {
             let position = receiver.model_position(self, property.field)?;
             let old = self.dict_read(fields)?.value(position)?;
-            if !old.same_bits(value) {
+            if !self.same_value(old, value) {
                 self.store_prepared_property_value(fields, position, value)?;
             }
         }

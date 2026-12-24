@@ -186,7 +186,7 @@ pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_
 }
 
 use aside_vm::{
-    Heap, HeapError, HeapHandle, ObjectKind, PropertyId, RootKind, RootOwner, RootToken, Value,
+    Heap, HeapError, RootHandle, ObjectKind, PropertyId, RootKind, RootOwner, RootToken, Value,
     ValueTag,
 };
 use reel_ui::stage::{NodeId, NodeKind, NodeProps, Stage};
@@ -490,7 +490,7 @@ pub(super) struct StageBinding {
 }
 struct NodeBinding {
     shape: shape::Shape,
-    handle: HeapHandle,
+    handle: RootHandle,
     interaction_offset: u32,
     properties: property_values::PropertyState,
     fields_version: u64,

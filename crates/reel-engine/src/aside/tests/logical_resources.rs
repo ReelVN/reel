@@ -618,7 +618,12 @@ fn default_root_scope_owner_reconnects_current_identity_at_adoption() {
     old_registry.release(old.vm.heap_mut()).unwrap();
     let (session, mut current, ticket, _) = pending_resource_write(source, false);
     let current_owner = current.default_activity_owner(ticket.task).unwrap();
-    assert!(!current_owner.same_bits(old_owner));
+    let prior = old.vm.heap().handle(old_owner).unwrap();
+    assert_ne!(current.vm.heap().handle(current_owner).unwrap(), prior);
+    assert!(matches!(
+        current.vm.heap().import_handle(prior),
+        Err(aside_vm::HeapError::WrongHeap)
+    ));
     let (root, loaded) = restore_document(&mut current, document);
     let motion = field(&current, loaded, "motion");
     assert_eq!(

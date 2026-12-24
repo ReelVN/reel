@@ -38,13 +38,10 @@ impl Heap {
         self.sequence_get(cursor, slot as u32)
     }
     fn graph_number(&self, cursor: Value, slot: Slot) -> Result<u64, HeapError> {
-        Ok(self
-            .graph_get(cursor, slot)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)? as u64)
+        self.counter(self.graph_get(cursor, slot)?)
     }
     fn graph_set(&mut self, cursor: Value, slot: Slot, value: u64) -> Result<(), HeapError> {
-        self.set_field(cursor, slot as u32, Value::int(value as i64))
+        self.set_counter(cursor, slot as u32, value)
     }
     fn begin_property_graph(
         &mut self,
@@ -128,7 +125,7 @@ impl Heap {
             owner,
             Value::int(i64::from(kind)),
             reference,
-            Value::int(version as i64),
+            self.int(version as i64)?,
         ] {
             self.array_push(versions, value)?;
         }
@@ -158,10 +155,7 @@ impl Heap {
             .as_int()
             .ok_or(HeapError::TypeMismatch)? as u32;
         let reference = versions.sequence_get(offset + 2)?;
-        let expected = versions
-            .sequence_get(offset + 3)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)? as u64;
+        let expected = self.counter(versions.sequence_get(offset + 3)?)?;
         if kind == HOST_VERSION {
             return Ok(self.info(owner)?.content_version == expected);
         }
@@ -585,10 +579,7 @@ mod tests {
             let registry = SnapshotRegistry::default();
             let (mut restored, map) = roundtrip_heap(&heap, &registry);
             let cursor2 = map.value(cursor).unwrap();
-            assert_ne!(
-                cursor.object_parts().unwrap().1,
-                cursor2.object_parts().unwrap().1
-            );
+            assert_ne!(cursor.object_key().unwrap(), cursor2.object_key().unwrap());
             // The cumulative counter precedes this pause; only the remaining work
             // is returned by resumed steps, without repeating dependency evaluation.
             let previous = restored.property_graph_work(cursor2).unwrap();

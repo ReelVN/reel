@@ -150,10 +150,7 @@ fn native_leaf_roots_grow_atomically_for_real_continuations_callbacks_gc_and_res
             let retained = values[0];
             let closure = vm
                 .heap
-                .alloc_record(
-                    ObjectKind::Closure,
-                    &[Value::int(1), Value::int(1), Value::int(0)],
-                )
+                .alloc_record(ObjectKind::Closure, &[Value::int(1)])
                 .unwrap();
             vm.respond(
                 resumed,

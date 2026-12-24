@@ -2,7 +2,7 @@
 use super::{AdapterError, budget::MAX_TRANSFER_BYTES};
 use aside_vm::typed_data::DataType;
 use aside_vm::{
-    Heap, HeapHandle, HeapReservation, InstanceField, ObjectKind, RootKind, RootOwner, RootToken,
+    Heap, RootHandle, HeapReservation, InstanceField, ObjectKind, RootKind, RootOwner, RootToken,
     Value, ValueTag, bytecode::SymbolId,
 };
 use serde::{Deserialize, Serialize};
@@ -149,7 +149,7 @@ struct Source {
 pub(super) struct Capture {
     document: DataDocument,
     sources: Vec<Source>,
-    ids: HashMap<HeapHandle, u32>,
+    ids: HashMap<RootHandle, u32>,
     names: HashMap<SymbolId, u32>,
     resource_names: HashMap<std::borrow::Cow<'static, str>, u32>,
     bindings: Vec<usize>,
@@ -197,7 +197,10 @@ impl Capture {
         Ok(match value.tag() {
             ValueTag::Null => Atom::Null,
             ValueTag::Bool => Atom::Bool(value.as_bool().unwrap()),
-            ValueTag::Int => Atom::Int(value.as_int().unwrap()),
+            ValueTag::Int => Atom::Int(
+                heap.as_int(value)
+                    .ok_or(aside_vm::HeapError::InvalidHandle)?,
+            ),
             ValueTag::Float => Atom::Float(value.as_float().unwrap().to_bits()),
             ValueTag::Object => {
                 let handle = heap.handle(value)?;
@@ -237,7 +240,7 @@ impl Capture {
                 let overhead = 4
                     * (size_of::<Object>()
                         + size_of::<Source>()
-                        + size_of::<(HeapHandle, u32)>()
+                        + size_of::<(RootHandle, u32)>()
                         + 16);
                 self.charge
                     .resize(self.charge.bytes() + (overhead + len * unit) as u64)?;
@@ -638,11 +641,11 @@ impl Restore {
             _charge: charge,
         })
     }
-    fn value(heap: &Heap, values: Value, atom: Atom) -> Result<Value, AdapterError> {
+    fn value(heap: &mut Heap, values: Value, atom: Atom) -> Result<Value, AdapterError> {
         Ok(match atom {
             Atom::Null => Value::NULL,
             Atom::Bool(v) => Value::bool(v),
-            Atom::Int(v) => Value::int(v),
+            Atom::Int(v) => heap.int(v)?,
             Atom::Float(v) => Value::float(f64::from_bits(v)),
             Atom::Object(id) => heap.sequence_get(values, id)?,
         })
@@ -785,31 +788,27 @@ impl Restore {
                     self.offset = end;
                 }
                 Object::Array(entries) | Object::Tuple(entries) => {
-                    heap.array_push(value, Self::value(heap, values, entries[self.offset])?)?;
+                    let item = Self::value(heap, values, entries[self.offset])?;
+                    heap.array_push(value, item)?;
                     self.offset += 1;
                 }
                 Object::TypedArray(array) => {
-                    heap.push_restored_array_value(
-                        value,
-                        Self::value(heap, values, array.values[self.offset])?,
-                    )?;
+                    let item = Self::value(heap, values, array.values[self.offset])?;
+                    heap.push_restored_array_value(value, item)?;
                     self.offset += 1;
                 }
                 Object::Dict(entries) => {
                     let (key, entry) = entries[self.offset];
-                    heap.dict_store(
-                        value,
-                        self.offset as u32,
-                        Self::value(heap, values, key)?,
-                        Self::value(heap, values, entry)?,
-                    )?;
+                    let key = Self::value(heap, values, key)?;
+                    let item = Self::value(heap, values, entry)?;
+                    heap.dict_store(value, self.offset as u32, key, item)?;
                     self.offset += 1;
                 }
             }
         }
         Ok(false)
     }
-    fn output(&self, heap: &Heap) -> Result<Value, AdapterError> {
+    fn output(&self, heap: &mut Heap) -> Result<Value, AdapterError> {
         Self::value(heap, heap.root_value(self.root)?, self.document.root)
     }
     pub fn value_root(&self, heap: &mut Heap, owner: RootOwner) -> Result<RootToken, AdapterError> {

@@ -9,7 +9,7 @@ use crate::aside::{
 };
 use crate::audio::AudioQueueItem;
 use crate::video::VideoPlaybackState;
-use aside_vm::{HeapHandle, HeapReservation, RootOwner};
+use aside_vm::{RootHandle, HeapReservation, RootOwner};
 use std::{borrow::Cow, cell::Cell, collections::BTreeMap};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -390,7 +390,7 @@ enum RestoredMedia {
 }
 
 struct Pending {
-    handle: HeapHandle,
+    handle: RootHandle,
     media: RestoredMedia,
     root_scope: bool,
 }
@@ -552,10 +552,10 @@ impl Media {
         match name {
             "position" => {
                 if cue {
-                    duration(field)?;
+                    duration(heap, field)?;
                     heap.set_host_payload(value, Slot::Position as u32, field)?;
                 } else {
-                    publish_position(heap, value, duration(field)?)?;
+                    publish_position(heap, value, duration(heap, field)?)?;
                 }
             }
             "root_scope" => {

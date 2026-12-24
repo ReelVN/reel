@@ -585,7 +585,7 @@ pub struct Vm {
     init_symbol: Option<SymbolId>,
     globals: Vec<Value>,
     constants: Vec<Value>,
-    constant_cache: ChargedVec<Option<crate::slots::HeapKey>>,
+    constant_cache: ChargedVec<Option<crate::slots::ObjRef>>,
     member_hints: member_hints::MemberHints,
     dict_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
@@ -1138,101 +1138,19 @@ fn vm_fault(e: VmError) -> FaultKind {
         _ => FaultKind::Resource,
     }
 }
-fn unary(op: Opcode, v: Value) -> Result<Value, FaultKind> {
-    Ok(match op {
-        Opcode::Not => Value::bool(!v.as_bool().ok_or(FaultKind::Type)?),
-        Opcode::BitNot => Value::int(!v.as_int().ok_or(FaultKind::Type)?),
-        Opcode::Pos if matches!(v.tag(), ValueTag::Int | ValueTag::Float) => v,
-        Opcode::Neg => {
-            if let Some(i) = v.as_int() {
-                Value::int(i.checked_neg().ok_or(FaultKind::Overflow)?)
-            } else {
-                Value::float(-v.as_float().ok_or(FaultKind::Type)?)
-            }
-        }
-        _ => return Err(FaultKind::Type),
-    })
-}
-fn number_matches(subject: Value, literal: &Const) -> bool {
-    subject.numeric_cmp(literal.numeric_value().expect("verified numeric literal"))
+fn number_matches(heap: &Heap, subject: Value, literal: &Const) -> bool {
+    heap.number(subject)
+        .and_then(|n| n.compare(literal.numeric_value()?))
         == Some(Ordering::Equal)
 }
 
-fn binary(op: Opcode, a: Value, b: Value) -> Result<Value, FaultKind> {
-    use Opcode::*;
-    if matches!(op, Eq | Ne) {
-        let equal = if matches!(a.tag(), ValueTag::Int | ValueTag::Float)
-            && matches!(b.tag(), ValueTag::Int | ValueTag::Float)
-        {
-            a.numeric_cmp(b) == Some(Ordering::Equal)
-        } else {
-            a.same_bits(b)
-        };
-        return Ok(Value::bool(if op == Eq { equal } else { !equal }));
+#[inline]
+fn scalar_eq(heap: &Heap, a: Value, b: Value) -> bool {
+    if matches!(a.tag(), ValueTag::Int | ValueTag::Float) {
+        heap.numeric_cmp(a, b) == Some(Ordering::Equal)
+    } else {
+        a.same_bits(b)
     }
-    if matches!(op, Lt | Le | Gt | Ge) {
-        if !matches!(a.tag(), ValueTag::Int | ValueTag::Float)
-            || !matches!(b.tag(), ValueTag::Int | ValueTag::Float)
-        {
-            return Err(FaultKind::Type);
-        }
-        let order = a.numeric_cmp(b);
-        return Ok(Value::bool(match op {
-            Lt => order == Some(Ordering::Less),
-            Le => matches!(order, Some(Ordering::Less | Ordering::Equal)),
-            Gt => order == Some(Ordering::Greater),
-            Ge => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
-            _ => unreachable!(),
-        }));
-    }
-    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-        return Ok(Value::int(match op {
-            Add => x.checked_add(y).ok_or(FaultKind::Overflow)?,
-            Sub => x.checked_sub(y).ok_or(FaultKind::Overflow)?,
-            Mul => x.checked_mul(y).ok_or(FaultKind::Overflow)?,
-            Div | Rem => {
-                if y == 0 {
-                    return Err(FaultKind::DivisionByZero);
-                }
-                if x == i64::MIN && y == -1 {
-                    return Err(FaultKind::Overflow);
-                }
-                if op == Div { x / y } else { x % y }
-            }
-            BitAnd => x & y,
-            BitOr => x | y,
-            BitXor => x ^ y,
-            Shl | Shr => {
-                if !(0..64).contains(&y) {
-                    return Err(FaultKind::Type);
-                }
-                if op == Shl {
-                    x.wrapping_shl(y as u32)
-                } else {
-                    x >> y
-                }
-            }
-            _ => return Err(FaultKind::Type),
-        }));
-    }
-    let numeric = |v: Value| {
-        v.as_float()
-            .or_else(|| v.as_int().map(|n| n as f64))
-            .ok_or(FaultKind::Type)
-    };
-    let (x, y) = (numeric(a)?, numeric(b)?);
-    Ok(Value::float(match op {
-        Add => x + y,
-        Sub => x - y,
-        Mul => x * y,
-        Div | Rem => {
-            if y == 0.0 {
-                return Err(FaultKind::DivisionByZero);
-            }
-            if op == Div { x / y } else { x % y }
-        }
-        _ => return Err(FaultKind::Type),
-    }))
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ impl Heap {
     #[inline]
     pub(crate) fn fast_key_hash(&self, key: Value) -> Option<u64> {
         if key.tag() != crate::ValueTag::Object {
-            return fast_hash_scalar(key);
+            return fast_hash_scalar(self, key);
         }
         let object = self.object(self.key(key).ok()?).ok()?;
         let tag = match object.kind {
@@ -32,7 +32,7 @@ impl Heap {
         if at != crate::ValueTag::Object && bt != crate::ValueTag::Object {
             return matches!(at, crate::ValueTag::Int | crate::ValueTag::Float)
                 && matches!(bt, crate::ValueTag::Int | crate::ValueTag::Float)
-                && a.numeric_cmp(b) == Some(Ordering::Equal);
+                && self.numeric_cmp(a, b) == Some(Ordering::Equal);
         }
         if at != crate::ValueTag::Object || bt != crate::ValueTag::Object {
             return false;
@@ -150,7 +150,7 @@ impl Heap {
     // and leaves the original index, insertion order and values untouched.
     pub(in crate::heap) fn reserve_dict_index(
         &mut self,
-        key: HeapKey,
+        key: ObjRef,
         count: u32,
         pending: u64,
     ) -> Result<(), HeapError> {

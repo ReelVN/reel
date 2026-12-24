@@ -71,7 +71,7 @@ fn put(h: &mut Heap, s: Value, f: S, v: Value) -> Result<(), HeapError> {
     h.set_field(s, f as u32, v)
 }
 fn num(h: &Heap, s: Value, f: S) -> Result<f64, AdapterError> {
-    stage::number(get(h, s, f)?)
+    stage::number(h, get(h, s, f)?)
 }
 fn int(h: &Heap, s: Value, f: S) -> Result<i64, HeapError> {
     Ok(get(h, s, f)?.as_int().unwrap())
@@ -113,7 +113,7 @@ pub(in crate::aside) fn project(h: &Heap, host: Value) -> Result<VirtualListView
                     .unwrap() as u64,
             ),
             index: h.sequence_get(projection, i + 1)?.as_int().unwrap() as usize,
-            offset: stage::number(h.sequence_get(projection, i + 2)?)?,
+            offset: stage::number(h, h.sequence_get(projection, i + 2)?)?,
         });
     }
     let nav = h.sequence_get(projection, 3)?;
@@ -130,7 +130,7 @@ pub(in crate::aside) fn project(h: &Heap, host: Value) -> Result<VirtualListView
     };
     Ok(VirtualListView {
         revision: h.sequence_get(projection, 0)?.as_int().unwrap() as u64,
-        total_height: stage::number(h.sequence_get(projection, 1)?)?,
+        total_height: stage::number(h, h.sequence_get(projection, 1)?)?,
         total_rows: h.sequence_get(projection, 2)?.as_int().unwrap() as usize,
         rows: Arc::from(rows),
         navigation,
@@ -373,7 +373,10 @@ impl SessionVm {
                         let e = self.vm.heap().sequence_get(w.entries, w.index)?;
                         let epoch = int(self.vm.heap(), w.state, S::Epoch)?;
                         if self.vm.heap().sequence_get(e, EPOCH)?.as_int() == Some(epoch) {
-                            let value = stage::number(self.vm.heap().sequence_get(e, HEIGHT)?)?;
+                            let value = stage::number(
+                                self.vm.heap(),
+                                self.vm.heap().sequence_get(e, HEIGHT)?,
+                            )?;
                             add(
                                 self.vm.heap_mut(),
                                 w.pending_layout,

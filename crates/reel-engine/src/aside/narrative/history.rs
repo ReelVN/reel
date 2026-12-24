@@ -1,5 +1,5 @@
 use super::*;
-use aside_vm::HeapHandle;
+use aside_vm::RootHandle;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +59,7 @@ pub(super) struct History {
     #[serde(skip)]
     keys: super::super::observable::SchemaKeys,
     #[serde(skip)]
-    empty_media: Option<HeapHandle>,
+    empty_media: Option<RootHandle>,
 }
 
 pub(super) struct LineMedia {

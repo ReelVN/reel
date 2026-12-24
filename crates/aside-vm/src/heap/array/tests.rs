@@ -71,12 +71,11 @@ fn prefix_updates_charge_only_allocated_capacity() {
 fn validation_and_growth_failure_publish_no_partial_prefix() {
     let mut heap = heap(8);
     let target = heap.alloc_array(&[Value::int(0); 8]).unwrap();
-    let mut other = super::tests::heap(8);
-    let foreign = other.alloc_array(&[]).unwrap();
+    let stale = Value::object(target.object_key().unwrap() ^ (2 << 32));
     let version = heap.info(target).unwrap().content_version;
     assert_eq!(
-        heap.array_write(target, 0, &[Value::int(4), foreign]),
-        Err(HeapError::WrongHeap)
+        heap.array_write(target, 0, &[Value::int(4), stale]),
+        Err(HeapError::InvalidHandle)
     );
     assert_eq!(heap.info(target).unwrap().content_version, version);
     assert_eq!(heap.sequence_get(target, 0).unwrap().as_int(), Some(0));

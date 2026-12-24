@@ -434,7 +434,7 @@ fn virtual_list_old_feedback_does_not_override_a_new_script_scroll() {
         .unwrap();
     assert!(!vm.virtual_feedback(&old).unwrap());
     assert_eq!(
-        stage::number(vm.vm.heap().host_property(property).unwrap()).unwrap(),
+        stage::number(vm.vm.heap(), vm.vm.heap().host_property(property).unwrap()).unwrap(),
         9000.
     );
 }

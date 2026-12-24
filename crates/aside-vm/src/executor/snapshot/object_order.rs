@@ -58,7 +58,7 @@ impl ObjectOrder {
             1 => {
                 if let Some(record) = records.get(self.cursor) {
                     if record.kind == RecordKind::Object {
-                        // HeapHandle.key uses this u64 order. Slotmap's KeyData
+                        // RootHandle.key uses this u64 order. Slotmap's KeyData
                         // Ord instead puts slot index before generation.
                         self.entries.push(Reverse((record.key, self.cursor)));
                     }

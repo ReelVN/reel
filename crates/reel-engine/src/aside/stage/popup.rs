@@ -67,7 +67,7 @@ pub(super) fn kind(
     };
     Ok(NodeKind::Popup(PopupView {
         placement: placement(heap, get(PopupField::Placement)?)?,
-        offset: number(get(PopupField::Offset)?)?,
+        offset: number(heap, get(PopupField::Offset)?)?,
         listening,
         hint,
     }))

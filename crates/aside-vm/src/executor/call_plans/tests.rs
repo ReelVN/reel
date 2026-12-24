@@ -64,10 +64,7 @@ fn loaded(case: u8, encoded: bool) -> (Vm, TaskId, Value) {
     let function = if case == 4 { 2 } else { 1 };
     let closure = vm
         .heap
-        .alloc_record(
-            ObjectKind::Closure,
-            &[Value::int(function), Value::int(1), Value::int(0)],
-        )
+        .alloc_record(ObjectKind::Closure, &[Value::int(function)])
         .unwrap();
     let receiver = if matches!(case, 1 | 5) {
         vm.heap

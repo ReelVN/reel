@@ -355,9 +355,9 @@ impl Vm {
             Builtin::Swap => {
                 let a = self.builtin_argument(s, call, 0)?;
                 let b = self.builtin_argument(s, call, 1)?;
-                index(a)
+                index(&self.heap, a)
                     .and_then(|a| {
-                        index(b)
+                        index(&self.heap, b)
                             .and_then(|b| self.heap.array_swap(receiver, a, b).map_err(heap_fault))
                     })
                     .map(|()| receiver)
@@ -438,8 +438,14 @@ impl Vm {
         if !self.is_text(range, ObjectKind::Range) {
             return Err(FaultKind::Type);
         }
-        let begin = index(self.heap.get_field(range, 0).map_err(heap_fault)?)?;
-        let mut end = index(self.heap.get_field(range, 1).map_err(heap_fault)?)?;
+        let begin = index(
+            &self.heap,
+            self.heap.get_field(range, 0).map_err(heap_fault)?,
+        )?;
+        let mut end = index(
+            &self.heap,
+            self.heap.get_field(range, 1).map_err(heap_fault)?,
+        )?;
         if self
             .heap
             .get_field(range, 2)
@@ -456,7 +462,7 @@ impl Vm {
     }
 }
 
-fn index(value: Value) -> Result<u32, FaultKind> {
-    let value = value.as_int().ok_or(FaultKind::Type)?;
+fn index(heap: &Heap, value: Value) -> Result<u32, FaultKind> {
+    let value = heap.as_int(value).ok_or(FaultKind::Type)?;
     u32::try_from(value).map_err(|_| FaultKind::OutOfBounds)
 }

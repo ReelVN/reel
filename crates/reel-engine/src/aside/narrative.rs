@@ -1346,7 +1346,7 @@ impl Narrative {
                 } else {
                     let seconds = args[2]
                         .as_float()
-                        .or_else(|| args[2].as_int().map(|n| n as f64))
+                        .or_else(|| heap.as_int(args[2]).map(|n| n as f64))
                         .ok_or(AdapterError::Input("auto delay requires seconds"))?;
                     Some(
                         std::time::Duration::try_from_secs_f64(seconds).map_err(|_| {

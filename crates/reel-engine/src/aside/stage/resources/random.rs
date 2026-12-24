@@ -1,44 +1,26 @@
-//! Version 1 stores the generator position in the integer `state` edge.
-//! The current standard library supplies the restored stream's methods.
+//! Random streams save their native word without allocating a graph edge.
 use super::*;
 
 pub(super) const KIND: &str = "std.random";
 
-pub(super) fn recognizes(heap: &Heap, value: Value) -> bool {
-    aside_std::random_resource_state(heap, value).is_ok()
-}
-
-pub(super) fn field(
-    state: i64,
-    index: u32,
-) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
-    if index != 0 {
-        return Err(TypedDataError::Contract("invalid random stream field"));
+pub(super) fn capture(state: u64) -> LogicalReference {
+    LogicalReference {
+        kind: KIND.into(),
+        version: 2,
+        fields: 0,
+        payload: state.to_le_bytes().to_vec(),
     }
-    Ok(("state".into(), Value::int(state)))
 }
 
 pub(super) fn allocate(
     heap: &mut Heap,
     reference: &LogicalReference,
 ) -> Result<Value, TypedDataError> {
-    if reference.fields != 1 || !reference.payload.is_empty() {
+    let (0, Ok(bytes)) = (reference.fields, reference.payload.as_slice().try_into()) else {
         return Err(TypedDataError::Contract("invalid random stream descriptor"));
-    }
-    Ok(aside_std::allocate_random_resource(heap)?)
-}
-
-pub(super) fn connect(
-    heap: &mut Heap,
-    stream: Value,
-    name: &str,
-    value: Value,
-) -> Result<(), TypedDataError> {
-    if name != "state" {
-        return Err(TypedDataError::Contract("unknown random stream field"));
-    }
-    let state = value.as_int().ok_or(TypedDataError::Contract(
-        "random stream state must be an integer",
-    ))?;
-    Ok(aside_std::connect_random_resource(heap, stream, state)?)
+    };
+    Ok(aside_std::allocate_random_resource(
+        heap,
+        u64::from_le_bytes(bytes),
+    )?)
 }

@@ -101,8 +101,8 @@ pub(in crate::aside::activity) fn validate(
             return Err(AdapterError::Input("blend_pose additive must be a boolean"));
         }
     } else {
-        let frequency = stage::number(heap.sequence_get(inputs, 0)?)?;
-        let damping = stage::number(heap.sequence_get(inputs, 1)?)?;
+        let frequency = stage::number(heap, heap.sequence_get(inputs, 0)?)?;
+        let damping = stage::number(heap, heap.sequence_get(inputs, 1)?)?;
         if !(0.01..=60.).contains(&frequency) || !(0.01..=1.).contains(&damping) {
             return Err(AdapterError::Input(
                 "spring requires frequency in 0.01..60 Hz and damping in 0.01..1",
@@ -140,7 +140,7 @@ pub(in crate::aside::activity) fn check_inputs(
     }
     for slot in source_slots(kind, heap.sequence_len(inputs)?) {
         let input = heap.sequence_get(inputs, slot)?;
-        stage::number(heap.property_argument(input)?)?;
+        stage::number(heap, heap.property_argument(input)?)?;
         if heap.is_property_ref(input) {
             let source = heap.property_source(heap.property_ref(input)?.0)?.0;
             if writers[..count as usize]
@@ -202,7 +202,10 @@ impl SpringStep {
 }
 
 fn read(heap: &Heap, inputs: Value, index: u32) -> Result<f64, AdapterError> {
-    stage::number(heap.property_argument(heap.sequence_get(inputs, index)?)?)
+    stage::number(
+        heap,
+        heap.property_argument(heap.sequence_get(inputs, index)?)?,
+    )
 }
 
 pub(in crate::aside::activity) fn sample(
@@ -247,13 +250,13 @@ pub(in crate::aside::activity) fn sample(
             let goal = read(heap, inputs, 2 + channel as u32)?;
             // Continuous actions never interpolate from a fixed starting
             // point. Retain velocity in its saved per-occurrence scalar.
-            let velocity = stage::number(track(heap, tracks, i, Track::Start)?)?;
+            let velocity = stage::number(heap, track(heap, tracks, i, Track::Start)?)?;
             let Some(step) = &spring else {
                 // A script write wakes a settled follower without advancing its clock.
-                moving |= stage::number(current)? != goal || velocity != 0.;
+                moving |= stage::number(heap, current)? != goal || velocity != 0.;
                 continue;
             };
-            let (position, speed) = step.advance(stage::number(current)?, velocity, goal);
+            let (position, speed) = step.advance(stage::number(heap, current)?, velocity, goal);
             if !speed.is_finite() {
                 return Err(AdapterError::Input("spring velocity overflow"));
             }

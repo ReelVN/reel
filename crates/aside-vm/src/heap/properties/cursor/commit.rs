@@ -73,7 +73,7 @@ impl Heap {
         for offset in (0..self.sequence_len(inputs)?).step_by(INPUT_FIELDS as usize) {
             self.charge_property_work(16);
             let record = self.read_object(inputs)?;
-            if let Some(version) = record.sequence_get(offset + INPUT_VERSION)?.as_int() {
+            if let Some(version) = self.as_int(record.sequence_get(offset + INPUT_VERSION)?) {
                 let source = record.cursor_key(offset)?.0;
                 if self
                     .info(self.property_fields(source.host)?)?
@@ -101,9 +101,10 @@ impl Heap {
             let entries = self.cursor_records(plan)?;
             let offset = index * FIELDS;
             let (property, flags) = entries.cursor_key(offset)?;
-            let expected = entries.cursor_integer(offset + VERSION)? as u64;
+            let expected = self.counter(entries.sequence_get(offset + VERSION)?)?;
             let reactive = entries.sequence_get(offset + REACTIVE)?;
-            let reactive_version = entries.cursor_integer(offset + REACTIVE_VERSION)? as u64;
+            let reactive_version =
+                self.counter(entries.sequence_get(offset + REACTIVE_VERSION)?)?;
             let actual_reactive = self
                 .object(self.key(property.host)?)?
                 .reactive_subscribers();
@@ -163,7 +164,7 @@ impl Heap {
         for index in 0..self.cursor_len(plan)? {
             let entries = self.cursor_entries(plan)?;
             let records = self.read_object(entries)?;
-            let grant = records.cursor_integer(index * FIELDS + VALIDATION)? as u64;
+            let grant = self.counter(records.sequence_get(index * FIELDS + VALIDATION)?)?;
             if grant == 0 {
                 continue;
             }
@@ -176,11 +177,7 @@ impl Heap {
             });
             self.charge_property_work(validation_work + self.property_index_work.get());
             if let Some(next) = validation_retry(grant, result)? {
-                self.set_field(
-                    entries,
-                    index * FIELDS + VALIDATION,
-                    Value::int(next as i64),
-                )?;
+                self.set_counter(entries, index * FIELDS + VALIDATION, next)?;
                 let revised = required + next - grant;
                 self.cursor_set(plan, State::CommitWork, revised)?;
                 return Ok(Some(revised));

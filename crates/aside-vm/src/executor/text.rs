@@ -65,7 +65,7 @@ impl Write for ScalarText {
     }
 }
 impl ScalarText {
-    fn new(value: Value, message: Option<&str>) -> Result<Self, FaultKind> {
+    fn new(heap: &Heap, value: Value, message: Option<&str>) -> Result<Self, FaultKind> {
         let mut text = Self {
             bytes: [0; 327],
             len: 0,
@@ -76,7 +76,11 @@ impl ScalarText {
             match value.tag() {
                 ValueTag::Null => text.write_str("null"),
                 ValueTag::Bool => write!(text, "{}", value.as_bool().unwrap()),
-                ValueTag::Int => write!(text, "{}", value.as_int().unwrap()),
+                ValueTag::Int => write!(
+                    text,
+                    "{}",
+                    heap.as_int(value).ok_or(FaultKind::InvalidState)?
+                ),
                 ValueTag::Float => write!(text, "{}", value.as_float().unwrap()),
                 _ => return Err(FaultKind::Type),
             }
@@ -177,7 +181,7 @@ impl Vm {
             if !meter.admits(0, 328, 0) {
                 return Ok(false);
             }
-            match ScalarText::new(input_value, message) {
+            match ScalarText::new(&self.heap, input_value, message) {
                 Ok(text) => Some(text),
                 Err(kind) => {
                     meter.take(0, 328, 0);

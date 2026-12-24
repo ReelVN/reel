@@ -142,7 +142,7 @@ impl<const N: usize> MemberHints<N> {
         version: u64,
     ) -> Option<(u32, bool)> {
         let hint = self.entries[Self::slot(function, pc)].get();
-        let trusted = hint.dict == dict.object_parts().unwrap().1 && hint.version == version;
+        let trusted = hint.dict == dict.object_key().unwrap() && hint.version == version;
         #[cfg(test)]
         let trusted = trusted && self.identities;
         (hint.function == function.0 && hint.pc == pc.0).then_some((hint.entry, trusted))
@@ -160,7 +160,7 @@ impl<const N: usize> MemberHints<N> {
             function: function.0,
             pc: pc.0,
             entry,
-            dict: dict.object_parts().unwrap().1,
+            dict: dict.object_key().unwrap(),
             version,
         });
     }
@@ -257,8 +257,8 @@ mod tests {
             ),
             Some((0, false))
         );
-        let (_, bits) = dict.object_parts().unwrap();
-        let next_generation = Value::object(heap.id(), bits ^ (1u64 << 32));
+        let bits = dict.object_key().unwrap();
+        let next_generation = Value::object(bits ^ (2u64 << 32));
         assert_eq!(
             hints.get(FunctionId(0), Pc(1), next_generation, version),
             Some((0, false))

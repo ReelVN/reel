@@ -205,15 +205,15 @@ impl Vm {
     // Reuse only live bindings; the weak cache retains neither receiver nor class.
     fn script_method_key([closure, receiver, owner]: [Value; 3]) -> method_bindings::MethodKey {
         method_bindings::MethodKey::script(
-            closure.object_parts().unwrap().1,
-            receiver.object_parts().map_or(0, |(_, key)| key),
-            owner.object_parts().unwrap().1,
+            closure.object_key().unwrap(),
+            receiver.object_key().unwrap_or(0),
+            owner.object_key().unwrap(),
         )
     }
 
     fn cached_script(&self, values: [Value; 3]) -> Option<Value> {
         let raw = self.method_bindings.get(Self::script_method_key(values))?;
-        let value = Value::object(self.heap.id(), raw);
+        let value = Value::object(raw);
         self.heap.read_object(value).is_ok().then_some(value)
     }
 
@@ -228,10 +228,8 @@ impl Vm {
         }
         self.script_binding_misses += 1;
         let value = self.heap.alloc_record(ObjectKind::BoundScript, &values)?;
-        self.method_bindings.remember(
-            Self::script_method_key(values),
-            value.object_parts().unwrap().1,
-        );
+        self.method_bindings
+            .remember(Self::script_method_key(values), value.object_key().unwrap());
         Ok(value)
     }
     pub(super) fn super_ref(&mut self, s: ScriptFrame) -> Result<Value, FaultKind> {
@@ -435,11 +433,7 @@ impl Vm {
             return Ok(Value::NULL);
         };
         self.scratch.data.clear();
-        self.scratch.data.extend([
-            Value::int(function.0 as i64),
-            Value::int(s.code.version as i64),
-            Value::int(self.program.package().functions[function.index()].module.0 as i64),
-        ]);
+        self.scratch.data.push(Value::int(i64::from(function.0)));
         let f = &self.program.package().functions[s.code.function.index()];
         // The descriptor belongs to the current class-building frame.
         let Descriptor::Class(desc) = &f.descriptors[self
@@ -461,7 +455,7 @@ impl Vm {
                 }
                 CaptureSource::Capture(id) => self
                     .heap
-                    .get_field(self.script_closure(self.value(s.env, 0)?)?, id.0 + 3)?,
+                    .get_field(self.script_closure(self.value(s.env, 0)?)?, id.0 + 1)?,
             };
             self.scratch.data.push(value);
         }
@@ -535,7 +529,7 @@ impl Vm {
                 phase: BuildPhase::Types,
                 index,
                 ..
-            } if index < self.program.package().types.len().div_ceil(64) as u32 => {
+            } if index < self.program.package().types.len().div_ceil(32) as u32 => {
                 class_growth(ClassSlot::Types)?
             }
             _ => 0,
@@ -547,7 +541,7 @@ impl Vm {
                 ..
             }
         ) {
-            work += 64;
+            work += 32;
         }
         if let ClassStep::Build {
             phase: BuildPhase::OwnFields | BuildPhase::Methods,
@@ -577,7 +571,7 @@ impl Vm {
             if let Some((captures, has_closure, field, name, is_static)) = captures {
                 work += captures as u64;
                 if has_closure {
-                    bytes += Values::allocation_bytes(captures as u64 + 3);
+                    bytes += Values::allocation_bytes(captures as u64 + 1);
                 }
                 bytes += class_growth(ClassSlot::Closures)? + Values::allocation_bytes(5);
                 let member_growth = class_growth(ClassSlot::Members)?;
@@ -806,7 +800,7 @@ impl Vm {
                 }
             }
             BuildPhase::Types => {
-                if index < self.program.package().types.len().div_ceil(64) as u32 {
+                if index < self.program.package().types.len().div_ceil(32) as u32 {
                     let base = self.class_slot(class, ClassSlot::Base)?;
                     let inherited = if base.same_bits(Value::NULL) {
                         0
@@ -820,8 +814,8 @@ impl Vm {
                         let p = self.program.package();
                         p.types
                             .iter()
-                            .skip(index as usize * 64)
-                            .take(64)
+                            .skip(index as usize * 32)
+                            .take(32)
                             .enumerate()
                             .fold(0, |bits, (bit, ty)| {
                                 if *ty == p.types[nominal.index()] {

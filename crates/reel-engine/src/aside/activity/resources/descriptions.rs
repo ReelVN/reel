@@ -104,7 +104,7 @@ pub(super) fn connect(
         }
         "duration" if kind != action::Kind::Clock => {
             let duration = if present(field) {
-                Value::float(stage::nonnegative(field)?)
+                Value::float(stage::nonnegative(heap, field)?)
             } else if kind.is_leaf() && !kind.is_driver() {
                 return Err(TypedDataError::Contract(
                     "finite action duration is missing",
@@ -128,7 +128,7 @@ pub(super) fn connect(
             heap.set_host_payload(value, PARAMETERS, field)?;
         }
         "interval" if kind == action::Kind::Clock => {
-            stage::positive(field)?;
+            stage::positive(heap, field)?;
             heap.set_host_payload(value, action::TIMES, field)?;
         }
         "children" if !kind.is_leaf() => {
@@ -136,7 +136,7 @@ pub(super) fn connect(
             heap.set_host_payload(value, GOALS, field)?;
         }
         "times" if kind == action::Kind::Repeat => {
-            if present(field) && !field.as_int().is_some_and(|n| n >= 0) {
+            if present(field) && !heap.as_int(field).is_some_and(|n| n >= 0) {
                 return Err(TypedDataError::Contract("invalid action repeat count"));
             }
             heap.set_host_payload(value, action::TIMES, field)?;
@@ -158,7 +158,7 @@ pub(super) fn connect(
                     ));
                 }
                 if present(field) {
-                    stage::number(field)?;
+                    stage::number(heap, field)?;
                     heap.set_field(goals, len - 2, field)?;
                 }
                 return Ok(());
@@ -167,7 +167,7 @@ pub(super) fn connect(
                 .strip_prefix("goal.")
                 .ok_or(TypedDataError::Contract("unknown tween resource field"))?;
             let field_index = stage.resource_property_index(heap, target, name)?;
-            let end = stage::number(field)?;
+            let end = stage::number(heap, field)?;
             heap.validate_property_write(
                 PropertyId {
                     host: target,
@@ -204,9 +204,9 @@ pub(super) fn finish(
             let count = heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32;
             action::motion::driver::validate(heap, kind, payload(heap, value, PARAMETERS)?, count)?;
         } else if kind == action::Kind::Clock {
-            stage::positive(payload(heap, value, action::TIMES)?)?;
+            stage::positive(heap, payload(heap, value, action::TIMES)?)?;
         } else {
-            stage::nonnegative(payload(heap, value, DURATION)?)?;
+            stage::nonnegative(heap, payload(heap, value, DURATION)?)?;
         }
         if kind == action::Kind::Tween {
             let easing = payload(heap, value, PARAMETERS)?;

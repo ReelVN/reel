@@ -163,10 +163,7 @@ fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot
     let (mut restored, map) = roundtrip_heap(&heap, &registry);
     let plan2 = map.value(plan).unwrap();
     let source2 = map.value(source).unwrap();
-    assert_ne!(
-        plan.object_parts().unwrap().1,
-        plan2.object_parts().unwrap().1
-    );
+    assert_ne!(plan.object_key().unwrap(), plan2.object_key().unwrap());
     let previous = restored.model_adoption_work(plan2).unwrap();
     let (remaining, _) = finish(&mut restored, plan2);
     assert_eq!(

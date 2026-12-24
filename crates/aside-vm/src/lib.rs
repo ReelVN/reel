@@ -39,8 +39,8 @@ pub use payload::{
     BYTE_CHUNK_BYTES, BYTE_CHUNK_LEN, CHUNK_METADATA_BYTES, VALUE_CHUNK_BYTES, VALUE_CHUNK_LEN,
 };
 pub use budget::{HeapBudgetUsage, Reservation as HeapReservation, SharedHeapReservation};
-pub use value::{HeapHandle, HeapId, SessionEpoch, Value, ValueTag, WeakHandle};
+pub use value::{RootHandle, HeapId, SessionEpoch, Value, ValueTag, WeakHandle};
 
 // Enforced by both native and 32-bit cross compilation, without runtime linking.
-const _: () = assert!(std::mem::size_of::<Value>() == 16);
+const _: () = assert!(std::mem::size_of::<Value>() == 8);
 const _: () = assert!(std::mem::align_of::<Value>() == std::mem::align_of::<u64>());

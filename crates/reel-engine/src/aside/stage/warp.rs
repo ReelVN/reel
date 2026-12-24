@@ -9,10 +9,10 @@ use std::rc::Rc;
 const MAX_SHAPES: usize = 8;
 pub(super) const FIT_MESSAGE: &str = "warp excludes corners, nine-slicing and repetition";
 type Offset = [f32; 2];
-type Version = (HeapHandle, u64);
+type Version = (RootHandle, u64);
 
 pub(super) struct Stamp {
-    descriptor: HeapHandle,
+    descriptor: RootHandle,
     points: Version,
     mix: Option<Rc<Mix>>,
     pose_version: u64,
@@ -20,7 +20,7 @@ pub(super) struct Stamp {
 }
 
 struct Mix {
-    pose: HeapHandle,
+    pose: RootHandle,
     structure_version: u64,
     channels: Vec<Channel>,
     _charge: HeapReservation,
@@ -31,7 +31,7 @@ struct Channel {
     offsets: Vec<Offset>,
 }
 
-pub(super) fn pose(stamp: Option<&Stamp>) -> Option<HeapHandle> {
+pub(super) fn pose(stamp: Option<&Stamp>) -> Option<RootHandle> {
     Some(stamp?.mix.as_ref()?.pose)
 }
 
@@ -180,8 +180,8 @@ fn offset(heap: &Heap, pair: Value) -> Result<Offset, AdapterError> {
     if info.kind != ObjectKind::Tuple || info.len != 2 {
         return Err(invalid());
     }
-    let x = number(heap.sequence_get(pair, 0)?)?;
-    let y = number(heap.sequence_get(pair, 1)?)?;
+    let x = number(heap, heap.sequence_get(pair, 0)?)?;
+    let y = number(heap, heap.sequence_get(pair, 1)?)?;
     if x.abs() > 2. || y.abs() > 2. {
         return Err(invalid());
     }
@@ -243,7 +243,7 @@ fn channel_position(heap: &Heap, pose: Value, key: Value) -> Result<Option<u32>,
     let Some((position, value)) = model::entry(heap, pose, &name)? else {
         return Ok(None);
     };
-    number(value)?;
+    number(heap, value)?;
     Ok(Some(position))
 }
 
@@ -271,14 +271,14 @@ pub(super) fn validate_grid(heap: &Heap, value: Value) -> Result<(), HeapError> 
         })
 }
 
-pub(super) fn validate_weight(_: &Heap, value: Value) -> Result<(), HeapError> {
-    weight(value)
+pub(super) fn validate_weight(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    weight(heap, value)
         .map(|_| ())
         .map_err(|_| HeapError::TypeMismatch)
 }
 
-fn weight(value: Value) -> Result<f32, AdapterError> {
-    let strength = number(value)?;
+fn weight(heap: &Heap, value: Value) -> Result<f32, AdapterError> {
+    let strength = number(heap, value)?;
     if strength.abs() > 1. {
         return Err(AdapterError::Input("warp_weight must be between -1 and 1"));
     }
@@ -291,7 +291,7 @@ impl Mix {
         let mut weights = [0.; MAX_SHAPES];
         for (weight, channel) in weights.iter_mut().zip(&self.channels) {
             if let Some(index) = channel.position {
-                *weight = number(dict.value(index)?)?.clamp(-1., 1.) as f32;
+                *weight = number(heap, dict.value(index)?)?.clamp(-1., 1.) as f32;
             }
         }
         Ok(weights)
@@ -341,7 +341,7 @@ pub(super) fn project(
     ordinary_fit: bool,
     previous: Option<(&ImageWarp, &Stamp)>,
 ) -> Result<(Option<ImageWarp>, Option<Stamp>), AdapterError> {
-    let weight = weight(strength)?;
+    let weight = weight(heap, strength)?;
     if value.tag() == ValueTag::Null {
         return Ok((None, None));
     }

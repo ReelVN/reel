@@ -127,7 +127,9 @@ pub(super) fn set(
     Ok(heap.set_field(node, field as u32, value)?)
 }
 pub(super) fn int(heap: &Heap, node: Value, field: Slot) -> Result<i64, AdapterError> {
-    Ok(get(heap, node, field)?.as_int().unwrap())
+    Ok(heap
+        .as_int(get(heap, node, field)?)
+        .ok_or(HeapError::TypeMismatch)?)
 }
 pub(super) fn node(heap: &Heap, activity: Value, index: i64) -> Result<Value, AdapterError> {
     Ok(heap.sequence_get(root_get(heap, activity, RootSlot::Graph)?, index as u32)?)
@@ -151,7 +153,7 @@ struct Conflict {
 pub(super) struct Build {
     pub activity: Value,
     branches: Vec<Branch>,
-    writers: HashMap<(aside_vm::HeapHandle, u32), u32>,
+    writers: HashMap<(aside_vm::RootHandle, u32), u32>,
     conflict: Option<Conflict>,
     started: bool,
 }
@@ -207,7 +209,7 @@ impl Build {
             let goals = payload(heap, action, GOALS)?;
             for i in (0..heap.sequence_len(goals)?).step_by(action::GOAL_LEN) {
                 let field = field_id(heap, heap.sequence_get(goals, i)?)?;
-                let end = Value::float(stage::number(heap.sequence_get(goals, i + 2)?)?);
+                let end = Value::float(stage::number(heap, heap.sequence_get(goals, i + 2)?)?);
                 for value in [
                     Value::int(i64::from(field)),
                     Value::NULL,

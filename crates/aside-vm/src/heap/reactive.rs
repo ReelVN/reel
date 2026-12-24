@@ -95,7 +95,7 @@ impl Heap {
 
     fn dependency_payload(
         &self,
-        key: HeapKey,
+        key: ObjRef,
     ) -> Result<&crate::dependencies::Dependencies, HeapError> {
         let Payload::Dependencies(dependencies) = &self.object(key)?.payload else {
             unreachable!()
@@ -111,18 +111,16 @@ impl Heap {
     }
 
     fn begin_capture(&mut self, output: Value, candidate: Value) -> Result<(), HeapError> {
+        let evaluation = self.evaluation.wrapping_add(1).max(1);
+        let stamp = self.int(evaluation as i64)?;
         self.set_host_payload(output, DerivedSlot::Candidate as u32, candidate)?;
         self.set_host_payload(
             output,
             DerivedSlot::Parent as u32,
             self.reactive_capture.unwrap_or(Value::NULL),
         )?;
-        self.evaluation = self.evaluation.wrapping_add(1).max(1);
-        self.set_host_payload(
-            output,
-            DerivedSlot::Evaluation as u32,
-            Value::int(self.evaluation as i64),
-        )?;
+        self.set_host_payload(output, DerivedSlot::Evaluation as u32, stamp)?;
+        self.evaluation = evaluation;
         self.reactive_capture = Some(output);
         Ok(())
     }
@@ -170,7 +168,7 @@ impl Heap {
             let generation = self
                 .host_payload(output, DerivedSlot::Evaluation as u32)
                 .ok()
-                .and_then(Value::as_int);
+                .and_then(|v| self.as_int(v));
             self.key(target)
                 .ok()
                 .and_then(|key| self.objects.get(key))
@@ -196,10 +194,7 @@ impl Heap {
         }
         let object = self.object(self.key(value)?)?;
         let (source, object) = if let Some(owner) = object.property_owner() {
-            (
-                Value::object(self.id, owner.data().as_ffi()),
-                self.object(owner)?,
-            )
+            (Value::object(owner.data().as_ffi()), self.object(owner)?)
         } else if object.model || object.observable_fields() != 0 {
             (value, object)
         } else {
@@ -210,11 +205,8 @@ impl Heap {
         // their observable identity is shared and must still be tracked.
         if !object.derived
             && (object.observable_writable() != 0 || object.model && !object.readonly_collection)
-            && object.evaluation() as i64
-                == self
-                    .host_payload(output, DerivedSlot::Evaluation as u32)?
-                    .as_int()
-                    .unwrap()
+            && object.evaluation()
+                == self.counter(self.host_payload(output, DerivedSlot::Evaluation as u32)?)?
         {
             return Ok(());
         }
@@ -262,7 +254,7 @@ impl Heap {
         let object = self.object(self.key(value)?)?;
         let source = object
             .property_owner()
-            .map_or(value, |owner| Value::object(self.id, owner.data().as_ffi()));
+            .map_or(value, |owner| Value::object(owner.data().as_ffi()));
         if object.property_owner().is_none() && !object.model && object.observable_fields() == 0 {
             return Ok(());
         }
@@ -449,7 +441,7 @@ impl Heap {
             host: output,
             field: 0,
         };
-        if !self.host_property(property)?.same_bits(result) {
+        if !self.same_value(self.host_property(property)?, result) {
             self.publish_host_property(property, result)?;
         }
         self.end_derived(output)
@@ -503,7 +495,7 @@ impl Heap {
         while let Some(output) = active {
             let dependencies = self.host_payload(output, DerivedSlot::Candidate as u32)?;
             if !dependencies.same_bits(Value::NULL) {
-                let source_value = Value::object(self.id, source.data().as_ffi());
+                let source_value = Value::object(source.data().as_ffi());
                 let capture = self.dependency_payload(self.key(dependencies)?)?;
                 if capture.overlaps(source_value, field) {
                     self.enqueue_derived(self.key(output)?);
@@ -1194,10 +1186,7 @@ mod tests {
             .host_payload(idle, DerivedSlot::Candidate as u32)
             .unwrap();
         assert_eq!(restored.sequence_len(scratch).unwrap(), 0);
-        assert_ne!(
-            source.object_parts().unwrap().1,
-            source2.object_parts().unwrap().1
-        );
+        assert_ne!(source.object_key().unwrap(), source2.object_key().unwrap());
         let outer = map.value(outer).unwrap();
         let inner = map.value(inner).unwrap();
         restored

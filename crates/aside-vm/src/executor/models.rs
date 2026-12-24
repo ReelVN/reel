@@ -27,7 +27,7 @@ pub(super) struct ModelCopy {
     roots: Value,
     result: Value,
     objects: Vec<CopyObject>,
-    identities: HashMap<crate::HeapHandle, usize>,
+    identities: HashMap<crate::RootHandle, usize>,
     cursor: usize,
     validating: bool,
     charge: u64,
@@ -133,7 +133,7 @@ impl ModelCopy {
         }
         let count = (self.objects.len() * 2).max(8);
         // Include both the old and replacement hash allocation during growth.
-        let stride = size_of::<CopyObject>() + 4 * size_of::<(crate::HeapHandle, usize)>() + 32;
+        let stride = size_of::<CopyObject>() + 4 * size_of::<(crate::RootHandle, usize)>() + 32;
         self.usage.ensure((count * stride + 64) as u64)?;
         self.objects
             .try_reserve_exact(count - self.objects.len())
@@ -141,7 +141,7 @@ impl ModelCopy {
         let map_result = self.identities.try_reserve(count - self.identities.len());
         // std's hash table load factor and control bytes fit within two slots per entry.
         let charge = (self.objects.capacity() * size_of::<CopyObject>()
-            + 2 * (self.identities.capacity() + 1) * (size_of::<(crate::HeapHandle, usize)>() + 1)
+            + 2 * (self.identities.capacity() + 1) * (size_of::<(crate::RootHandle, usize)>() + 1)
             + 64) as u64;
         self.usage.charge(charge - self.charge);
         self.charge = charge;

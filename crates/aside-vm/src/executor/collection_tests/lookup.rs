@@ -304,11 +304,13 @@ fn dynamic_queries_reuse_positions_and_observe_value_and_shape_changes() {
         let populate = |vm: &mut Vm, position: u32, value: i64| {
             for index in 0..64 {
                 let key = if integer {
-                    Value::int(if index == position {
-                        i64::MAX
-                    } else {
-                        i64::from(index)
-                    })
+                    vm.heap_mut()
+                        .int(if index == position {
+                            i64::MAX
+                        } else {
+                            i64::from(index)
+                        })
+                        .unwrap()
                 } else {
                     let name = if index == position {
                         "position".to_owned()

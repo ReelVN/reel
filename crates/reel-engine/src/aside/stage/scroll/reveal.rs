@@ -26,14 +26,17 @@ impl SessionVm {
         match ticket.input {
             NativeInput::Entry => {
                 let node = args[1];
-                let margins = [nonnegative(args[2])?, nonnegative(args[3])?];
+                let margins = [
+                    nonnegative(self.vm.heap(), args[2])?,
+                    nonnegative(self.vm.heap(), args[3])?,
+                ];
                 let owner = if args[6].tag() == ValueTag::Null {
                     viewport
                 } else {
                     args[6]
                 };
                 super::super::super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-                nonnegative(args[4])?;
+                nonnegative(self.vm.heap(), args[4])?;
                 let viewport_id = self.stage.id(self.vm.heap(), viewport)?;
                 let target = self.stage.id(self.vm.heap(), node)?;
                 let mut cursor = self.stage.scene.node(target).unwrap().parent;
@@ -60,7 +63,7 @@ impl SessionVm {
                 self.respond_ready(ticket, activity)
             }
             _ => {
-                let duration = number(args[4])?;
+                let duration = number(self.vm.heap(), args[4])?;
                 let easing = args[5];
                 let owner = if args[6].tag() == ValueTag::Null {
                     viewport
@@ -76,10 +79,10 @@ impl SessionVm {
                         host: viewport,
                         field: field.index() as u32,
                     };
-                    let current = number(heap.host_property(property)?)?;
-                    let requested = number(heap.sequence_get(plan, i as u32)?)?;
-                    let rendered = number(heap.sequence_get(plan, i as u32 + 2)?)?;
-                    let target = number(heap.sequence_get(plan, i as u32 + 4)?)?;
+                    let current = number(heap, heap.host_property(property)?)?;
+                    let requested = number(heap, heap.sequence_get(plan, i as u32)?)?;
+                    let rendered = number(heap, heap.sequence_get(plan, i as u32 + 2)?)?;
+                    let target = number(heap, heap.sequence_get(plan, i as u32 + 4)?)?;
                     if current != target && (current == requested || current == rendered) {
                         if duration == 0. {
                             OffsetWrite::TakeOver(property).apply(heap, target)?;

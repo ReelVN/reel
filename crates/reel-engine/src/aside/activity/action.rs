@@ -179,7 +179,7 @@ pub(in crate::aside) fn compose(
 }
 
 pub(super) fn delay(heap: &mut Heap, seconds: Value) -> Result<Value, AdapterError> {
-    let seconds = stage::number(seconds)?;
+    let seconds = stage::number(heap, seconds)?;
     if seconds < 0. {
         return Err(AdapterError::Input("delay seconds must be nonnegative"));
     }
@@ -187,7 +187,7 @@ pub(super) fn delay(heap: &mut Heap, seconds: Value) -> Result<Value, AdapterErr
 }
 
 pub(super) fn clock(heap: &mut Heap, interval: Value) -> Result<Value, AdapterError> {
-    let interval = stage::number(interval)?;
+    let interval = stage::number(heap, interval)?;
     if interval <= 0. {
         return Err(AdapterError::Input("clock interval must be positive"));
     }
@@ -211,8 +211,7 @@ pub(in crate::aside) fn repeat(
         None
     } else {
         Some(
-            times
-                .as_int()
+            heap.as_int(times)
                 .filter(|&value| value >= 0)
                 .ok_or(AdapterError::Input(
                     "repeat times must be a nonnegative integer or null",
@@ -243,7 +242,7 @@ pub(in crate::aside) fn tween(
 ) -> Result<Value, AdapterError> {
     let target = args[0];
     stage.animation_target(heap, target)?;
-    let duration = stage::number(args[1])?;
+    let duration = stage::number(heap, args[1])?;
     if duration < 0. {
         return Err(AdapterError::Input("duration must be nonnegative"));
     }
@@ -259,7 +258,7 @@ pub(in crate::aside) fn tween(
             continue;
         }
         stage::validate_layout_property(heap, index as u32, value)?;
-        stage::number(value)?;
+        stage::number(heap, value)?;
         let field = stage.animation_field(heap, target, index)?;
         heap.array_push(goals, Value::int(i64::from(field)))?;
         heap.array_push(goals, Value::NULL)?;
@@ -279,7 +278,7 @@ pub(in crate::aside) fn tween(
             }
             check_prefix(stage, heap, target, kind)?;
             property.validate(heap, value)?;
-            stage::number(value)?;
+            stage::number(heap, value)?;
             heap.array_push(goals, Value::int(index as i64))?;
             heap.array_push(goals, Value::NULL)?;
             heap.array_push(goals, value)?;
@@ -314,7 +313,7 @@ pub(in crate::aside) fn tween(
                     "tween from keys require matching animation endpoints",
                 ));
             }
-            let start = Value::float(stage::number(value)?);
+            let start = Value::float(stage::number(heap, value)?);
             property.validate(heap, start)?;
             let goal = args[3..3 + index]
                 .iter()

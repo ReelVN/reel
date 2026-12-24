@@ -213,12 +213,7 @@ impl Vm {
                 }
             }
         } else {
-            Some(
-                binary(Opcode::Eq, left, right)
-                    .map_err(|_| VmError::Contract("equality scalar"))?
-                    .as_bool()
-                    .unwrap(),
-            )
+            Some(scalar_eq(&self.heap, left, right))
         };
         if let Some(equal) = result {
             if !equal {

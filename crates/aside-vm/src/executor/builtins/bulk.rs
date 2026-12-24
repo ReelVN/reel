@@ -36,20 +36,20 @@ impl Vm {
         };
         match call.method {
             Builtin::Insert => {
-                work.offset = index(argument(0)?)?;
+                work.offset = index(&self.heap, argument(0)?)?;
                 if work.offset > info.len {
                     return Err(FaultKind::OutOfBounds);
                 }
                 work.len = info.len.checked_add(1).ok_or(FaultKind::OutOfBounds)?;
             }
             Builtin::Remove => {
-                work.offset = index(argument(0)?)?;
+                work.offset = index(&self.heap, argument(0)?)?;
                 if work.offset >= info.len {
                     return Err(FaultKind::OutOfBounds);
                 }
                 work.len -= 1;
             }
-            Builtin::Resize => work.len = index(argument(0)?)?,
+            Builtin::Resize => work.len = index(&self.heap, argument(0)?)?,
             Builtin::Clear => work.len = 0,
             Builtin::Extend => {
                 let source = argument(0)?;

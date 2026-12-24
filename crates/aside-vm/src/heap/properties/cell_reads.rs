@@ -32,25 +32,15 @@ fn heap() -> Heap {
 #[test]
 fn validated_cells_preserve_kinds_identity_initialization_and_contracts() {
     let mut heap = heap();
-    let mut foreign = self::heap();
     let uninitialized = heap
         .alloc_language_cell(CellContract::untyped_mutable())
         .unwrap();
     let null = heap.alloc_cell(Value::NULL).unwrap();
     let integer = heap.alloc_cell(Value::int(41)).unwrap();
     let array = heap.alloc_array(&[Value::int(41)]).unwrap();
-    let foreign = foreign.alloc_cell(Value::int(41)).unwrap();
-    let (_, key) = integer.object_parts().unwrap();
-    let forged = Value::object(heap.id(), key ^ (1 << 32));
-    for value in [
-        uninitialized,
-        null,
-        integer,
-        array,
-        foreign,
-        forged,
-        Value::NULL,
-    ] {
+    let key = integer.object_key().unwrap();
+    let forged = Value::object(key ^ (2 << 32));
+    for value in [uninitialized, null, integer, array, forged, Value::NULL] {
         same(heap.cell_read(value), ordinary_reference(&heap, value));
         let expected = observed_reference(&mut heap, value);
         let actual = heap.observed_cell_value(value);

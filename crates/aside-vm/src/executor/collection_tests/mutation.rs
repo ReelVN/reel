@@ -708,14 +708,13 @@ fn dict_merge_scans_only_the_original_prefix_and_retains_overwrite_order() {
 #[test]
 fn packed_pair_barrier_failure_keeps_payload_versions_and_charge_unchanged() {
     let mut heap = Heap::new(SessionEpoch(91), HeapLimits::default()).unwrap();
-    let mut foreign = Heap::new(SessionEpoch(91), HeapLimits::default()).unwrap();
     let packed = heap.alloc_array(&[Value::NULL; 64]).unwrap();
-    let invalid = foreign.alloc_array(&[]).unwrap();
     let before = heap.info(packed).unwrap();
+    let invalid = Value::object(packed.object_key().unwrap() ^ (2 << 32));
     let bytes = heap.stats().charged_bytes;
     assert_eq!(
         heap.packed_pair_push(packed, Value::int(-1), invalid),
-        Err(HeapError::WrongHeap)
+        Err(HeapError::InvalidHandle)
     );
     let after = heap.info(packed).unwrap();
     assert_eq!(after.len, before.len);

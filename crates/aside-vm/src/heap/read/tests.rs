@@ -69,7 +69,6 @@ fn assert_field(actual: Result<Value, HeapError>, expected: &Result<Value, HeapE
 #[test]
 fn read_views_preserve_kind_bounds_cell_initialization_and_full_handle_checks() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let mut other = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let empty = heap.alloc_array(&[]).unwrap();
     let inline = heap.alloc_tuple(&[Value::int(3), Value::int(9)]).unwrap();
     let chunked = heap.alloc_array(&[Value::int(7); 130]).unwrap();
@@ -79,9 +78,8 @@ fn read_views_preserve_kind_bounds_cell_initialization_and_full_handle_checks() 
         .unwrap();
     let text = heap.alloc_string("view").unwrap();
     let dict = heap.alloc_dict().unwrap();
-    let foreign = other.alloc_array(&[]).unwrap();
-    let (_, bits) = inline.object_parts().unwrap();
-    let stale = Value::object(heap.id(), bits ^ (1 << 32));
+    let bits = inline.object_key().unwrap();
+    let stale = Value::object(bits ^ (2 << 32));
     for value in [
         Value::NULL,
         Value::int(0),
@@ -92,7 +90,6 @@ fn read_views_preserve_kind_bounds_cell_initialization_and_full_handle_checks() 
         uninitialized,
         text,
         dict,
-        foreign,
         stale,
     ] {
         compare(&heap, value);
@@ -146,7 +143,7 @@ fn reacquiring_after_mutation_or_gc_observes_the_current_storage_and_liveness() 
 
 #[test]
 fn insertion_matches_validate_then_shade_in_every_collection_phase() {
-    fn fixture(phase: GcPhase, case: u8) -> (Heap, Value, HeapKey) {
+    fn fixture(phase: GcPhase, case: u8) -> (Heap, Value, ObjRef) {
         let mut heap = Heap::new(SessionEpoch(4), HeapLimits::default()).unwrap();
         let value = heap.alloc_array(&[Value::int(9)]).unwrap();
         let key = heap.key(value).unwrap();
@@ -163,12 +160,12 @@ fn insertion_matches_validate_then_shade_in_every_collection_phase() {
             3 => Value::NULL,
             4 => Value::float(f64::from_bits(0x8000_0000_0000_0000)),
             5 => {
-                let (_, bits) = value.object_parts().unwrap();
-                Value::object(heap.id(), bits ^ (1 << 32))
+                let bits = value.object_key().unwrap();
+                Value::object(bits ^ (2 << 32))
             }
             6 => {
-                let (_, bits) = value.object_parts().unwrap();
-                Value::object(HeapId(0), bits)
+                let bits = value.object_key().unwrap();
+                Value::object(bits ^ (1 << 31))
             }
             _ => value,
         };
@@ -271,26 +268,15 @@ fn host_views_preserve_fields_payload_bounds_and_retired_payload_reads() {
         }
     }
     let mut heap = Heap::new(SessionEpoch(6), HeapLimits::default()).unwrap();
-    let mut other = Heap::new(SessionEpoch(6), HeapLimits::default()).unwrap();
     let fields = heap.alloc_dict().unwrap();
     let empty = heap.alloc_host(fields, &[], None).unwrap();
     let host = heap
         .alloc_host(fields, &[Value::int(9); 130], None)
         .unwrap();
     let array = heap.alloc_array(&[]).unwrap();
-    let foreign_fields = other.alloc_dict().unwrap();
-    let foreign = other.alloc_host(foreign_fields, &[], None).unwrap();
-    let (_, bits) = host.object_parts().unwrap();
-    let stale = Value::object(heap.id(), bits ^ (1 << 32));
-    for value in [
-        Value::NULL,
-        Value::int(1),
-        array,
-        empty,
-        host,
-        foreign,
-        stale,
-    ] {
+    let bits = host.object_key().unwrap();
+    let stale = Value::object(bits ^ (2 << 32));
+    for value in [Value::NULL, Value::int(1), array, empty, host, stale] {
         compare_host(&heap, value);
     }
     heap.retire_host(host).unwrap();

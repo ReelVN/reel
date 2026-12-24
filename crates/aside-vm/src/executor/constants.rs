@@ -24,6 +24,7 @@ pub(super) enum ConstantStep {
 #[derive(Clone, Copy)]
 pub(super) enum ConstantLoad {
     Ready(Value),
+    BigInt(i64),
     Bytes(ConstId, ObjectKind),
     Tuple(ConstId),
 }
@@ -32,7 +33,7 @@ impl ConstantLoad {
     pub(super) fn allocation_bytes(self, heap: &Heap) -> u64 {
         match self {
             Self::Ready(_) => 0,
-            Self::Bytes(..) => heap.object_allocation_bytes(1),
+            Self::BigInt(_) | Self::Bytes(..) => heap.object_allocation_bytes(1),
             Self::Tuple(_) => heap.object_allocation_bytes(2),
         }
     }
@@ -42,7 +43,7 @@ pub(super) fn scalar_constant(constant: &Const) -> Option<Value> {
     Some(match constant {
         Const::Null => Value::NULL,
         Const::Bool(value) => Value::bool(*value),
-        Const::Int(value) => Value::int(*value),
+        Const::Int(value) => Value::try_int(*value)?,
         Const::FloatBits(bits) => Value::float(f64::from_bits(*bits)),
         _ => return None,
     })
@@ -55,6 +56,7 @@ impl Vm {
             return ConstantLoad::Ready(value);
         }
         let (slot, missing) = match constant {
+            Const::Int(value) => return ConstantLoad::BigInt(*value),
             Const::Utf8(_) | Const::Text { .. } => {
                 (id.byte_slot(), ConstantLoad::Bytes(id, ObjectKind::String))
             }
@@ -74,12 +76,13 @@ impl Vm {
         {
             return missing;
         }
-        ConstantLoad::Ready(Value::object(self.heap.id(), key.data().as_ffi()))
+        ConstantLoad::Ready(Value::object(key.data().as_ffi()))
     }
 
     fn materialize_constant(&mut self, load: ConstantLoad) -> Result<Option<Value>, HeapError> {
         match load {
             ConstantLoad::Ready(value) => Ok(Some(value)),
+            ConstantLoad::BigInt(n) => self.heap.int(n).map(Some),
             ConstantLoad::Bytes(id, kind) => {
                 let value = self
                     .heap

@@ -110,6 +110,7 @@ fn per_call_plans_interleave_with_unrelated_writes_and_survive_incremental_gc() 
         heap.bind_host_property(follower, reference).unwrap();
         heap.array_push(roots, follower.host).unwrap();
     }
+    heap.binding_revision = 1 << 53;
     let a = heap.begin_property_batch(true).unwrap();
     let b = heap.begin_property_batch(true).unwrap();
     heap.array_push(roots, a.value()).unwrap();

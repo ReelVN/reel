@@ -83,39 +83,44 @@ fn cell_allocation_and_heap_drop_refund_only_owned_storage() {
 }
 
 #[test]
-fn retirement_keeps_all_old_object_and_root_handles_invalid() {
-    let limits = HeapLimits {
-        max_objects: 3,
-        max_roots: 3,
-        ..HeapLimits::default()
-    };
-    let mut h = Heap::with_retirement(SessionEpoch(1), limits, 3).unwrap();
-    let mut old = Vec::new();
-    let mut tokens = Vec::new();
-    for _ in 0..6 {
-        let a = h.alloc_array(&[]).unwrap();
-        let token = h.add_root(RootOwner(0), RootKind::Host, a).unwrap();
-        old.push(h.handle(a).unwrap());
-        tokens.push(token);
+fn last_generation_retires_object_and_root_slots() {
+    let mut h = Heap::new(
+        SessionEpoch(1),
+        HeapLimits {
+            max_objects: 5,
+            max_roots: 1,
+            ..HeapLimits::default()
+        },
+    )
+    .unwrap();
+    let mut first = None;
+    // Slotmap assigns the odd generations, including the actual u16::MAX.
+    for generation in (1..=u16::MAX).step_by(2) {
+        let value = h.alloc_array(&[]).unwrap();
+        let handle = h.handle(value).unwrap();
+        for _ in 0..3 {
+            h.alloc_array(&[]).unwrap();
+        }
+        let token = h.add_root(RootOwner(0), RootKind::Host, value).unwrap();
+        assert_eq!(handle.key >> 32, u64::from(generation));
+        if let Some((old, root)) = first {
+            assert_eq!(h.import_handle(old).unwrap_err(), HeapError::InvalidHandle);
+            assert_eq!(h.root_value(root).unwrap_err(), HeapError::InvalidRoot);
+        }
+        first.get_or_insert((handle, token));
         h.release_root(token).unwrap();
         collect(&mut h);
-        for &handle in &old {
-            assert_eq!(
-                h.import_handle(handle).unwrap_err(),
-                HeapError::InvalidHandle
-            );
-        }
-        for &token in &tokens {
-            assert_eq!(h.root_value(token).unwrap_err(), HeapError::InvalidRoot);
-        }
     }
-    assert_eq!(h.stats().retired_objects, 3);
-    assert_eq!(h.stats().retired_roots, 3);
-    assert_eq!(h.alloc_array(&[]).unwrap_err(), HeapError::ObjectCapacity);
+    assert_eq!(h.stats().retired_objects, 4);
+    assert_eq!(h.stats().retired_roots, 1);
+    let boxed = h.int(i64::MAX).unwrap();
+    assert!(h.collection_due());
+    assert_eq!(h.int(i64::MIN).unwrap_err(), HeapError::ObjectCapacity);
+    assert_eq!(h.as_int(boxed), Some(i64::MAX));
+    assert_eq!(h.int(42).unwrap().as_int(), Some(42));
     assert_eq!(
         h.add_root(RootOwner(0), RootKind::Host, Value::NULL)
             .unwrap_err(),
         HeapError::RootCapacity
     );
-    assert_eq!(h.stats().charged_bytes, h.stats().reserved_bytes);
 }

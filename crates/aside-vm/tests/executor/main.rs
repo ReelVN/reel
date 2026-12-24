@@ -568,45 +568,44 @@ fn exact_mixed_numbers_nan_strict_bool_and_checked_overflow() {
     for (op, a, b, expected) in [
         (
             Opcode::Eq,
-            Value::int(9007199254740993),
-            Value::float(9007199254740992.0),
-            Some(Value::bool(false)),
+            Const::Int(9_007_199_254_740_993),
+            Value::float(9_007_199_254_740_992.0),
+            Some(false),
         ),
         (
             Opcode::Gt,
-            Value::int(i64::MAX),
-            Value::float(9223372036854775808.0),
-            Some(Value::bool(false)),
+            Const::Int(i64::MAX),
+            Value::float(9_223_372_036_854_775_808.0),
+            Some(false),
         ),
+        (Opcode::Eq, Const::Int(0), Value::float(-0.0), Some(true)),
         (
             Opcode::Eq,
-            Value::int(0),
-            Value::float(-0.0),
-            Some(Value::bool(true)),
-        ),
-        (
-            Opcode::Eq,
+            Const::FloatBits(f64::NAN.to_bits()),
             Value::float(f64::NAN),
-            Value::float(f64::NAN),
-            Some(Value::bool(false)),
+            Some(false),
         ),
-        (
-            Opcode::Eq,
-            Value::bool(true),
-            Value::int(1),
-            Some(Value::bool(false)),
-        ),
-        (Opcode::Add, Value::int(i64::MAX), Value::int(1), None),
-        (Opcode::Div, Value::int(i64::MIN), Value::int(-1), None),
+        (Opcode::Eq, Const::Bool(true), Value::int(1), Some(false)),
+        (Opcode::Add, Const::Int(i64::MAX), Value::int(1), None),
+        (Opcode::Div, Const::Int(i64::MIN), Value::int(-1), None),
     ] {
         let mut v = vm(binary_program(op));
+        let a = match a {
+            Const::Int(n) => v.heap_mut().int(n).unwrap(),
+            Const::FloatBits(bits) => Value::float(f64::from_bits(bits)),
+            Const::Bool(b) => Value::bool(b),
+            _ => unreachable!(),
+        };
         v.start(fixtures::ENTRY, &[a, b], OWNER, Context::Ordinary)
             .unwrap();
         loop {
             match slice(&mut v) {
                 RunOutcome::BudgetYield(_) => {}
                 RunOutcome::Returned(id) => {
-                    assert!(v.delivery_value(id).unwrap().same_bits(expected.unwrap()));
+                    assert_eq!(
+                        v.delivery_value(id).unwrap().as_bool(),
+                        Some(expected.unwrap())
+                    );
                     break;
                 }
                 RunOutcome::Fault(id) => {
@@ -653,9 +652,10 @@ fn text_bytes_and_nested_tuple_equality_use_rooted_resumable_stages() {
         let right = v.heap_mut().alloc_string("中文🙂").unwrap();
         let bytes_left = v.heap_mut().alloc_bytes(&[1, 2, 3]).unwrap();
         let bytes_right = v.heap_mut().alloc_bytes(&[1, 2, 3]).unwrap();
+        let integer = v.heap_mut().int(9_007_199_254_740_992).unwrap();
         let a = v
             .heap_mut()
-            .alloc_tuple(&[left, bytes_left, Value::int(9007199254740992)])
+            .alloc_tuple(&[left, bytes_left, integer])
             .unwrap();
         let b = v
             .heap_mut()

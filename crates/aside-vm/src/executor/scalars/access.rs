@@ -32,20 +32,16 @@ fn admit(meter: &mut Meter, work: u64, allocation: u64) -> Result<(), Exit> {
 
 impl Vm {
     #[inline(always)]
-    pub(super) fn iter_advance(
+    fn iter_advance(
         &mut self,
         frame: &mut ScriptFrame,
         [done, source, dest]: [u32; 3],
-        pc: Pc,
-        next: Pc,
+        meter: &mut Meter,
     ) -> Result<(), Exit> {
         let iterator = self.read(frame.regs, Reg(source))?;
         let read = self.heap.read_object(iterator)?;
         if read.kind() == ObjectKind::Generator {
-            frame.pc = pc;
-            frame.instruction = None;
-            frame.instruction_end = next;
-            frame.member_symbol = None;
+            admit(meter, iterators::ADVANCE_WORK, 0)?;
             self.generator_begin(
                 frame,
                 iterator,
@@ -57,9 +53,14 @@ impl Vm {
             return Err(Exit::Suspend);
         }
         let step = iterators::Iteration::peek(&self.heap, read)?;
+        admit(
+            meter,
+            iterators::ADVANCE_WORK,
+            step.cursor_bytes(&self.heap),
+        )?;
+        let (field, next) = step.cursor_update(&mut self.heap)?;
         self.write(frame.regs, Reg(done), Value::bool(step.done))?;
         self.write(frame.regs, Reg(dest), step.value)?;
-        let (field, next) = step.cursor_update();
         self.heap.set_field(iterator, field, next)?;
         Ok(())
     }
@@ -72,6 +73,9 @@ impl Vm {
         opcode: u8,
         [a, b, c]: [u32; 3],
     ) -> Result<(), Exit> {
+        if opcode == OP_ITER_ADVANCE {
+            return self.iter_advance(frame, [a, b, c], meter);
+        }
         let write = matches!(opcode, OP_MEMBER_SET | OP_INDEX_SET);
         let named = matches!(opcode, OP_MEMBER_GET | OP_MEMBER_SET);
         let receiver = Reg(if write { a } else { b });
@@ -186,12 +190,16 @@ impl Vm {
             if write && (kind != ObjectKind::Array || self.heap.collection_is_readonly(object)?) {
                 return Err(FaultKind::ReadOnly.into());
             }
-            let pos = index.as_int().ok_or(FaultKind::Type).and_then(|pos| {
-                u32::try_from(pos)
-                    .ok()
-                    .filter(|&p| p < read.len())
-                    .ok_or(FaultKind::OutOfBounds)
-            });
+            let pos = self
+                .heap
+                .as_int(index)
+                .ok_or(FaultKind::Type)
+                .and_then(|pos| {
+                    u32::try_from(pos)
+                        .ok()
+                        .filter(|&p| p < read.len())
+                        .ok_or(FaultKind::OutOfBounds)
+                });
             if write {
                 let value = self.read(frame.regs, data)?;
                 self.heap.observe_write(object, None)?;

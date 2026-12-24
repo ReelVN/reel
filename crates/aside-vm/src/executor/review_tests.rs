@@ -615,9 +615,9 @@ fn cross_module_default_keeps_shared_binder_cells_and_lexical_local_cells_in_its
         (ModuleInstanceId(1), ModuleInstanceId(0))
     );
     let closure = vm.value(read.env, 0).unwrap();
-    assert_eq!(vm.heap.get_field(closure, 2).unwrap().as_int(), Some(1));
-    let shared = vm.heap.get_field(closure, 3).unwrap();
-    let local = vm.heap.get_field(closure, 4).unwrap();
+    assert_eq!(vm.closure_function(closure).unwrap(), read.code.function);
+    let shared = vm.heap.get_field(closure, 1).unwrap();
+    let local = vm.heap.get_field(closure, 2).unwrap();
     let native = vm
         .active
         .frames

@@ -81,10 +81,10 @@ pub enum Const {
 
 impl Const {
     /// Read a numeric constant without materializing a heap value.
-    pub fn numeric_value(&self) -> Option<crate::Value> {
+    pub(crate) fn numeric_value(&self) -> Option<crate::value::Number> {
         match *self {
-            Self::Int(value) => Some(crate::Value::int(value)),
-            Self::FloatBits(bits) => Some(crate::Value::float(f64::from_bits(bits))),
+            Self::Int(value) => Some(crate::value::Number::Int(value)),
+            Self::FloatBits(bits) => Some(crate::value::Number::Float(f64::from_bits(bits))),
             _ => None,
         }
     }

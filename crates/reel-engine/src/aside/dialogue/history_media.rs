@@ -53,7 +53,10 @@ fn collect(
     let item = match value.tag() {
         ValueTag::Null => PortraitValue::Null,
         ValueTag::Bool => PortraitValue::Bool(value.as_bool().unwrap()),
-        ValueTag::Int => PortraitValue::Int(value.as_int().unwrap()),
+        ValueTag::Int => PortraitValue::Int(
+            heap.as_int(value)
+                .ok_or(aside_vm::HeapError::InvalidHandle)?,
+        ),
         ValueTag::Float => PortraitValue::Float(value.as_float().unwrap()),
         ValueTag::Object => {
             let info = heap.info(value)?;
@@ -141,7 +144,7 @@ fn project(
     Ok(match items.next().ok_or(invalid)? {
         PortraitValue::Null => Value::NULL,
         PortraitValue::Bool(value) => Value::bool(*value),
-        PortraitValue::Int(value) => Value::int(*value),
+        PortraitValue::Int(value) => heap.int(*value)?,
         PortraitValue::Float(value) => Value::float(*value),
         PortraitValue::Text(value) => heap.alloc_string(value)?,
         PortraitValue::Array(len) => {

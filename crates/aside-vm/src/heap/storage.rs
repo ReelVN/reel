@@ -3,7 +3,7 @@
 use super::*;
 
 fn grow_queue(
-    queue: &mut VecDeque<HeapKey>,
+    queue: &mut VecDeque<ObjRef>,
     capacity: usize,
     usage: &HeapBudgetUsage,
 ) -> Result<u64, HeapError> {
@@ -11,11 +11,11 @@ fn grow_queue(
     if capacity <= old {
         return Ok(0);
     }
-    usage.ensure(((capacity - old) * size_of::<HeapKey>()) as u64)?;
+    usage.ensure(((capacity - old) * size_of::<ObjRef>()) as u64)?;
     queue
         .try_reserve_exact(capacity - queue.len())
         .map_err(|_| HeapError::AllocationFailure)?;
-    let added = ((queue.capacity() - old) * size_of::<HeapKey>()) as u64;
+    let added = ((queue.capacity() - old) * size_of::<ObjRef>()) as u64;
     usage.charge(added);
     Ok(added)
 }
@@ -44,7 +44,7 @@ impl Heap {
     #[inline]
     pub(crate) fn store_field_slot(
         &mut self,
-        key: HeapKey,
+        key: ObjRef,
         position: u32,
         value: Value,
     ) -> Result<(), HeapError> {
@@ -87,20 +87,20 @@ impl Heap {
         let mut bytes = self
             .objects
             .growth_capacity_for(additional)
-            .map_or(0, Slots::<HeapKey, Object>::bytes_for);
+            .map_or(0, Slots::<ObjRef, Object>::bytes_for);
         for queue in [&self.allocations, &self.gray, &self.release] {
             let mut capacity = queue.capacity();
             for index in 1..=additional {
                 let needed = self.objects.occupied() + index;
                 if capacity < needed {
                     capacity = (capacity * 2).max(needed);
-                    bytes += (capacity * size_of::<HeapKey>()) as u64;
+                    bytes += (capacity * size_of::<ObjRef>()) as u64;
                 }
             }
         }
         bytes
     }
-    pub(crate) fn remove_object(&mut self, key: HeapKey) {
+    pub(crate) fn remove_object(&mut self, key: ObjRef) {
         self.unlink_derived(key);
         let object = self
             .objects

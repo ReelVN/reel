@@ -47,7 +47,6 @@ pub enum PropertyBatchProgress {
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum State {
-    Heap,
     Bindings,
     Phase,
     Cursor,
@@ -122,15 +121,12 @@ fn validation_retry(grant: u64, result: Result<(), HeapError>) -> Result<Option<
 // Resolved inputs and proposed entries share the same address prefix. The
 // high bits of an entry's field word are flags, not part of its field ID.
 impl ObjectRead<'_> {
-    fn cursor_integer(self, offset: u32) -> Result<i64, HeapError> {
-        self.sequence_get(offset)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)
-    }
-
     fn cursor_key(self, offset: u32) -> Result<(PropertyId, i64), HeapError> {
         let host = self.sequence_get(offset + HOST)?;
-        let flags = self.cursor_integer(offset + FIELD)?;
+        let flags = self
+            .sequence_get(offset + FIELD)?
+            .as_int()
+            .ok_or(HeapError::TypeMismatch)?;
         let property = PropertyId {
             host,
             field: flags as u32,
@@ -154,13 +150,10 @@ impl Heap {
         self.sequence_get(plan, state as u32)
     }
     fn cursor_number(&self, plan: Value, state: State) -> Result<u64, HeapError> {
-        Ok(self
-            .cursor_state(plan, state)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)? as u64)
+        self.counter(self.cursor_state(plan, state)?)
     }
     fn cursor_set(&mut self, plan: Value, state: State, value: u64) -> Result<(), HeapError> {
-        self.set_field(plan, state as u32, Value::int(value as i64))
+        self.set_counter(plan, state as u32, value)
     }
     fn cursor_phase(&self, plan: Value) -> Result<Phase, HeapError> {
         self.cursor_number(plan, State::Phase).map(Phase)
@@ -221,7 +214,7 @@ impl Heap {
         let rebound = proposal.rebound();
         if let Some((records, offset, flags)) = existing {
             let old = records.sequence_get(offset + VALUE)?;
-            if !old.same_bits(value) {
+            if !self.same_value(old, value) {
                 return Err(HeapError::PropertyConflict);
             }
             if rebound {
@@ -249,9 +242,9 @@ impl Heap {
                     | if writable { WRITABLE } else { 0 },
             ),
             value,
-            Value::int(version as i64),
+            self.int(version as i64)?,
             reactive,
-            Value::int(reactive_version as i64),
+            self.int(reactive_version as i64)?,
             Value::int(0),
         ] {
             self.array_push(entries, next)?;
@@ -261,11 +254,13 @@ impl Heap {
 
     fn reset_property_batch(&mut self, plan: Value) -> Result<(), HeapError> {
         let entries = self.alloc_array(&[])?;
-        let index = self.alloc_byte_buffer(&[])?;
+        self.ensure_object_slot()?;
+        let mut bytes = Bytes::default();
+        bytes.local_index = true;
+        let index = self.allocate(ObjectKind::ByteBuffer, Payload::Bytes(bytes), None, 0);
         let inputs = self.alloc_array(&[])?;
         let graphs = self.alloc_array(&[])?;
         let adoptions = self.alloc_array(&[])?;
-        self.cursor_set(plan, State::Heap, u64::from(self.id.get()))?;
         self.cursor_set(plan, State::Bindings, self.binding_revision)?;
         self.start_property_phase(plan, Phase::RESOLVE_SOURCES)?;
         self.cursor_set(plan, State::Subscriber, 0)?;
@@ -282,8 +277,11 @@ impl Heap {
     }
 
     fn property_batch_is_stale(&self, plan: Value) -> Result<bool, HeapError> {
-        let heap = self.cursor_number(plan, State::Heap)?;
-        Ok(heap != u64::from(self.id.get())
+        let index = self.cursor_state(plan, State::Index)?;
+        let Payload::Bytes(bytes) = &self.read_object(index)?.object.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        Ok(!bytes.local_index
             || self.cursor_number(plan, State::Bindings)? != self.binding_revision)
     }
 

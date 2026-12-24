@@ -30,6 +30,7 @@ impl SessionVm {
         let next = if get(self.vm.heap(), s, S::AtEnd)?.as_bool() == Some(true) {
             let fields = self.vm.heap().host_fields(node(self.vm.heap(), s)?)?;
             let padding = stage::number(
+                self.vm.heap(),
                 self.vm
                     .heap()
                     .dict_entry(fields, stage::NodeProperty::Padding.index() as u32)?
@@ -79,7 +80,8 @@ impl SessionVm {
             host: scroll,
             field: stage::scroll::ScrollField::Y.index() as u32,
         };
-        if stage::number(self.vm.heap().host_property(scroll_y)?)? != event.offset.y {
+        if stage::number(self.vm.heap(), self.vm.heap().host_property(scroll_y)?)? != event.offset.y
+        {
             return Ok(false);
         }
         let geometry = ScrollGeometry {
@@ -236,7 +238,7 @@ impl SessionVm {
                 let index = self.vm.heap().sequence_get(e, INDEX)?.as_int().unwrap() as u32;
                 let measured = self.vm.heap().sequence_get(e, EPOCH)?.as_int() == Some(epoch);
                 let old = if measured {
-                    stage::number(self.vm.heap().sequence_get(e, HEIGHT)?)?
+                    stage::number(self.vm.heap(), self.vm.heap().sequence_get(e, HEIGHT)?)?
                 } else {
                     0.
                 };

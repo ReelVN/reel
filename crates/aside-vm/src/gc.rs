@@ -1,5 +1,5 @@
 use crate::payload::Payload;
-use crate::{Heap, HeapError, Value, ValueTag};
+use crate::{Heap, HeapError, Value};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub enum GcPhase {
@@ -97,7 +97,7 @@ impl Heap {
         let available_objects = self
             .limits
             .max_objects
-            .saturating_sub(self.objects.occupied() as u32);
+            .saturating_sub((self.objects.occupied() + self.objects.retired()) as u32);
         let available_bytes = self.usage.remaining_bytes();
         let object_threshold = u64::from((self.gc.live_objects / 2).max(256))
             .min(u64::from(available_objects / 2))
@@ -146,7 +146,7 @@ impl Heap {
 
     #[inline]
     pub(crate) fn shade_value(&mut self, value: crate::Value) {
-        if value.tag() == ValueTag::Object {
+        if value.reference().is_some() {
             self.shade(value);
         }
     }
@@ -251,7 +251,7 @@ impl Heap {
                             let mut scanned = 0;
                             for &value in values {
                                 scanned += 1;
-                                if value.tag() == ValueTag::Object {
+                                if value.reference().is_some() {
                                     children[count] = value;
                                     count += 1;
                                     if count == children.len() {

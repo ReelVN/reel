@@ -75,7 +75,7 @@ impl Dependencies {
     }
 
     fn key(source: Value, selector: Value) -> Result<(u64, u32), HeapError> {
-        let (_, source) = source.object_parts().ok_or(HeapError::WrongKind)?;
+        let source = source.object_key().ok_or(HeapError::WrongKind)?;
         let selector = selector.as_int().ok_or(HeapError::WrongKind)?;
         if !(-1..=i64::from(u32::MAX - 1)).contains(&selector) {
             return Err(HeapError::OutOfBounds);
@@ -83,13 +83,13 @@ impl Dependencies {
         Ok((source, selector as u32))
     }
     pub fn contains(&self, source: Value, field: Option<u32>) -> bool {
-        self.contains_key((source.object_parts().unwrap().1, field.unwrap_or(u32::MAX)))
+        self.contains_key((source.object_key().unwrap(), field.unwrap_or(u32::MAX)))
     }
     pub fn overlaps(&self, source: Value, field: Option<u32>) -> bool {
-        let key = source.object_parts().unwrap().1;
+        let key = source.object_key().unwrap();
         if self.index.is_empty() {
             return (0..self.values.len / 2).any(|pair| {
-                let source = self.values.get(pair * 2).unwrap().object_parts().unwrap().1;
+                let source = self.values.get(pair * 2).unwrap().object_key().unwrap();
                 let selector = self.values.get(pair * 2 + 1).unwrap().as_int().unwrap() as u32;
                 source == key && field.is_none_or(|field| selector == field || selector == u32::MAX)
             });
@@ -124,7 +124,7 @@ impl Dependencies {
     }
     pub fn restore_index_bytes(&self, value: Value) -> Result<u64, HeapError> {
         if self.values.len.is_multiple_of(2) {
-            value.object_parts().ok_or(HeapError::WrongKind)?;
+            value.object_key().ok_or(HeapError::WrongKind)?;
         } else {
             let source = self.values.get(self.values.len - 1).unwrap();
             let key = Self::key(source, value)?;
@@ -171,7 +171,7 @@ mod tests {
             let mut payload = Dependencies::new();
             let allocation = allocation_counter::measure(|| {
                 for i in 0..n {
-                    payload.push_pair(Value::object(crate::HeapId(1), i + 1), Value::int(0));
+                    payload.push_pair(Value::object(i + 1), Value::int(0));
                 }
             });
             let charge = BASE_BYTES + payload.index_reserved + Values::allocation_bytes(n * 2);

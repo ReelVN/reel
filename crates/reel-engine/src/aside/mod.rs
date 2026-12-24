@@ -318,7 +318,10 @@ impl SessionVm {
         Ok(match value.tag() {
             ValueTag::Null => "null".into(),
             ValueTag::Bool => value.as_bool().unwrap().to_string(),
-            ValueTag::Int => value.as_int().unwrap().to_string(),
+            ValueTag::Int => heap
+                .as_int(value)
+                .ok_or(aside_vm::HeapError::InvalidHandle)?
+                .to_string(),
             ValueTag::Float => value.as_float().unwrap().to_string(),
             ValueTag::Object => {
                 let info = heap.info(value)?;

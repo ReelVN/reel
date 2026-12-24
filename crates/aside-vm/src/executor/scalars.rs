@@ -250,7 +250,25 @@ impl Vm {
                 _ if budget_starved => {
                     if matches!(
                         op_u8,
-                        OP_ITER_ADVANCE
+                        OP_ADD
+                            | OP_SUB
+                            | OP_MUL
+                            | OP_DIV
+                            | OP_REM
+                            | OP_BIT_AND
+                            | OP_BIT_OR
+                            | OP_BIT_XOR
+                            | OP_SHL
+                            | OP_SHR
+                            | OP_LT
+                            | OP_LE
+                            | OP_GT
+                            | OP_GE
+                            | OP_NEG
+                            | OP_POS
+                            | OP_NOT
+                            | OP_BIT_NOT
+                            | OP_ITER_ADVANCE
                             | OP_BIND_INIT
                             | OP_BIND_WRITE
                             | OP_CAPTURE_READ
@@ -263,8 +281,8 @@ impl Vm {
                         return Ok(ScalarStep::Budget);
                     }
                 }
-                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ
-                | OP_ITER_ADVANCE | OP_CLEAR2 | OP_CLEAR3 => {
+                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ | OP_CLEAR2
+                | OP_CLEAR3 => {
                     let work = self.local_work(op_u8, func_idx, a);
                     if work > meter.budget.work - meter.usage.work - executed {
                         flush_fuel!();
@@ -293,9 +311,6 @@ impl Vm {
                             value
                                 .and_then(|v| self.write(frame.regs, Reg(a), v))
                                 .map_err(Exit::Fault)
-                        }
-                        OP_ITER_ADVANCE => {
-                            self.iter_advance(&mut frame, [a, b, c], Pc(pc), Pc(next_pc))
                         }
                         _ => {
                             self.active.stack[reg_base + a as usize] = Value::UNINIT;
@@ -336,7 +351,7 @@ impl Vm {
                     let val = match self.program.package().constants[b as usize] {
                         Const::Null => Some(Value::NULL),
                         Const::Bool(v) => Some(Value::bool(v)),
-                        Const::Int(v) => Some(Value::int(v)),
+                        Const::Int(v) => Value::try_int(v),
                         Const::FloatBits(v) => Some(Value::float(f64::from_bits(v))),
                         _ => None,
                     };
@@ -389,147 +404,65 @@ impl Vm {
                         continue;
                     }
                 }
-                OP_ADD => {
-                    let l = self.active.stack[reg_base + b as usize];
-                    let r = self.active.stack[reg_base + c as usize];
-                    if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
-                        if let Some(res) = x.checked_add(y) {
-                            write_val(&mut self.active.stack, reg_base, a, Value::int(res));
+                OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR
+                | OP_BIT_XOR | OP_SHL | OP_SHR | OP_LT | OP_LE | OP_GT | OP_GE | OP_NEG
+                | OP_POS | OP_NOT | OP_BIT_NOT => {
+                    let left = self.active.stack[reg_base + b as usize];
+                    let result = if left.is_uninit() {
+                        Err(FaultKind::Uninitialized)
+                    } else if matches!(op_u8, OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT) {
+                        unary(&self.heap, op_u8, left)
+                    } else {
+                        let right = self.active.stack[reg_base + c as usize];
+                        if right.is_uninit() {
+                            Err(FaultKind::Uninitialized)
+                        } else if op_u8 == OP_ADD
+                            && left.tag() == ValueTag::Object
+                            && right.tag() == ValueTag::Object
+                        {
+                            // String concatenation owns a resumable builder.
+                            flush_fuel!();
+                            sync_frame_pc!(Some(instruction), next_pc, None);
+                            return Ok(ScalarStep::Body(Opcode::Add));
+                        } else {
+                            binary(&self.heap, op_u8, left, right)
+                        }
+                    };
+                    let result = match result {
+                        Ok(Scalar::Ready(value)) => {
+                            write_val(&mut self.active.stack, reg_base, a, value);
                             fuel -= 1;
                             executed += 1;
                             pc = next_pc;
                             continue;
                         }
-                    } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        write_val(&mut self.active.stack, reg_base, a, Value::float(x + y));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    } else if l.tag() != ValueTag::Object
-                        && r.tag() != ValueTag::Object
-                        && !l.is_uninit()
-                        && !r.is_uninit()
-                        && let Ok(res) = binary(Opcode::Add, l, r)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, res);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
-                }
-                OP_SUB => {
-                    let l = self.active.stack[reg_base + b as usize];
-                    let r = self.active.stack[reg_base + c as usize];
-                    if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
-                        if let Some(res) = x.checked_sub(y) {
-                            write_val(&mut self.active.stack, reg_base, a, Value::int(res));
-                            fuel -= 1;
+                        Ok(Scalar::Wide(n)) => {
+                            flush_fuel!();
+                            if !meter.take(1, 1, self.heap.object_allocation_bytes(1)) {
+                                sync_frame_pc!(Some(instruction), next_pc, None);
+                                return Ok(ScalarStep::Budget);
+                            }
+                            meter.clock_steps = 0;
+                            first_step = false;
+                            fuel = 0;
+                            self.heap.int(n).map_err(heap_fault)
+                        }
+                        Err(kind) => {
                             executed += 1;
+                            flush_fuel!();
+                            Err(kind)
+                        }
+                    };
+                    match result {
+                        Ok(value) => {
+                            write_val(&mut self.active.stack, reg_base, a, value);
                             pc = next_pc;
                             continue;
                         }
-                    } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        write_val(&mut self.active.stack, reg_base, a, Value::float(x - y));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    } else if !l.is_uninit()
-                        && !r.is_uninit()
-                        && let Ok(res) = binary(Opcode::Sub, l, r)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, res);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
-                }
-                OP_MUL => {
-                    let l = self.active.stack[reg_base + b as usize];
-                    let r = self.active.stack[reg_base + c as usize];
-                    if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
-                        if let Some(res) = x.checked_mul(y) {
-                            write_val(&mut self.active.stack, reg_base, a, Value::int(res));
-                            fuel -= 1;
-                            executed += 1;
-                            pc = next_pc;
-                            continue;
+                        Err(kind) => {
+                            sync_frame_pc!(None, next_pc, None);
+                            return self.finish_fault(kind, working);
                         }
-                    } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        write_val(&mut self.active.stack, reg_base, a, Value::float(x * y));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    } else if !l.is_uninit()
-                        && !r.is_uninit()
-                        && let Ok(res) = binary(Opcode::Mul, l, r)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, res);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
-                }
-                OP_LT | OP_LE | OP_GT | OP_GE => {
-                    let l = self.active.stack[reg_base + b as usize];
-                    let r = self.active.stack[reg_base + c as usize];
-                    if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
-                        let res = match op_u8 {
-                            OP_LT => x < y,
-                            OP_LE => x <= y,
-                            OP_GT => x > y,
-                            _ => x >= y,
-                        };
-                        write_val(&mut self.active.stack, reg_base, a, Value::bool(res));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                        let res = match op_u8 {
-                            OP_LT => x < y,
-                            OP_LE => x <= y,
-                            OP_GT => x > y,
-                            _ => x >= y,
-                        };
-                        write_val(&mut self.active.stack, reg_base, a, Value::bool(res));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
-                    let op = instruction_spec(u16::from(op_u8)).unwrap().opcode;
-                    if !l.is_uninit()
-                        && !r.is_uninit()
-                        && let Ok(res) = binary(op, l, r)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, res);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
-                }
-                OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR | OP_BIT_XOR | OP_SHL | OP_SHR => {
-                    let l = self.active.stack[reg_base + b as usize];
-                    let r = self.active.stack[reg_base + c as usize];
-                    let op = instruction_spec(u16::from(op_u8)).unwrap().opcode;
-                    if !l.is_uninit()
-                        && !r.is_uninit()
-                        && l.tag() != ValueTag::Object
-                        && r.tag() != ValueTag::Object
-                        && let Ok(res) = binary(op, l, r)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, res);
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
                     }
                 }
                 OP_EQ | OP_NE if synchronous => {
@@ -542,16 +475,8 @@ impl Vm {
                             self.point_equality(l, r)
                         } else if l_obj != r_obj {
                             Some(false)
-                        } else if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
-                            Some(x == y)
-                        } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                            Some(x == y)
-                        } else if matches!(l.tag(), ValueTag::Int | ValueTag::Float)
-                            && matches!(r.tag(), ValueTag::Int | ValueTag::Float)
-                        {
-                            Some(l.numeric_cmp(r) == Some(Ordering::Equal))
                         } else {
-                            Some(l.same_bits(r))
+                            Some(scalar_eq(&self.heap, l, r))
                         };
                         if let Some(equal) = equal {
                             write_val(
@@ -570,22 +495,12 @@ impl Vm {
                 OP_EQ_NUMBER => {
                     let v = self.active.stack[reg_base + b as usize];
                     if !v.is_uninit() {
-                        let matched =
-                            number_matches(v, &self.program.package().constants[c as usize]);
+                        let matched = number_matches(
+                            &self.heap,
+                            v,
+                            &self.program.package().constants[c as usize],
+                        );
                         write_val(&mut self.active.stack, reg_base, a, Value::bool(matched));
-                        fuel -= 1;
-                        executed += 1;
-                        pc = next_pc;
-                        continue;
-                    }
-                }
-                OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT => {
-                    let v = self.active.stack[reg_base + b as usize];
-                    let op = instruction_spec(u16::from(op_u8)).unwrap().opcode;
-                    if !v.is_uninit()
-                        && let Ok(res) = unary(op, v)
-                    {
-                        write_val(&mut self.active.stack, reg_base, a, res);
                         fuel -= 1;
                         executed += 1;
                         pc = next_pc;
@@ -684,7 +599,7 @@ impl Vm {
             }
             if matches!(
                 op_u8,
-                OP_MEMBER_GET | OP_MEMBER_SET | OP_INDEX_GET | OP_INDEX_SET
+                OP_MEMBER_GET | OP_MEMBER_SET | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE
             ) {
                 let top = self.active.frames.data.len() - 1;
                 frame.pc = Pc(pc);
@@ -772,6 +687,99 @@ pub(super) fn branch_target(
         }
         _ => unreachable!("only control-flow instructions use branch_target"),
     }))
+}
+
+enum Scalar {
+    Ready(Value),
+    Wide(i64),
+}
+
+impl Scalar {
+    #[inline]
+    fn int(value: i64) -> Self {
+        Value::try_int(value).map_or(Self::Wide(value), Self::Ready)
+    }
+}
+
+#[inline(always)]
+fn unary(heap: &Heap, op: u8, v: Value) -> Result<Scalar, FaultKind> {
+    Ok(match op {
+        OP_NOT => Scalar::Ready(Value::bool(!v.as_bool().ok_or(FaultKind::Type)?)),
+        OP_BIT_NOT => Scalar::int(!heap.as_int(v).ok_or(FaultKind::Type)?),
+        OP_POS if matches!(v.tag(), ValueTag::Int | ValueTag::Float) => Scalar::Ready(v),
+        OP_NEG => {
+            if let Some(i) = heap.as_int(v) {
+                Scalar::int(i.checked_neg().ok_or(FaultKind::Overflow)?)
+            } else {
+                Scalar::Ready(Value::float(-v.as_float().ok_or(FaultKind::Type)?))
+            }
+        }
+        _ => return Err(FaultKind::Type),
+    })
+}
+
+#[inline(always)]
+fn binary(heap: &Heap, op: u8, a: Value, b: Value) -> Result<Scalar, FaultKind> {
+    if let (Some(x), Some(y)) = (heap.as_int(a), heap.as_int(b)) {
+        return Ok(Scalar::int(match op {
+            OP_LT => return Ok(Scalar::Ready(Value::bool(x < y))),
+            OP_LE => return Ok(Scalar::Ready(Value::bool(x <= y))),
+            OP_GT => return Ok(Scalar::Ready(Value::bool(x > y))),
+            OP_GE => return Ok(Scalar::Ready(Value::bool(x >= y))),
+            OP_ADD => x.checked_add(y).ok_or(FaultKind::Overflow)?,
+            OP_SUB => x.checked_sub(y).ok_or(FaultKind::Overflow)?,
+            OP_MUL => x.checked_mul(y).ok_or(FaultKind::Overflow)?,
+            OP_DIV | OP_REM => {
+                if y == 0 {
+                    return Err(FaultKind::DivisionByZero);
+                }
+                if x == i64::MIN && y == -1 {
+                    return Err(FaultKind::Overflow);
+                }
+                if op == OP_DIV { x / y } else { x % y }
+            }
+            OP_BIT_AND => x & y,
+            OP_BIT_OR => x | y,
+            OP_BIT_XOR => x ^ y,
+            OP_SHL | OP_SHR => {
+                if !(0..64).contains(&y) {
+                    return Err(FaultKind::Type);
+                }
+                if op == OP_SHL {
+                    x.wrapping_shl(y as u32)
+                } else {
+                    x >> y
+                }
+            }
+            _ => return Err(FaultKind::Type),
+        }));
+    }
+    if matches!(op, OP_LT | OP_LE | OP_GT | OP_GE) {
+        let x = heap.number(a).ok_or(FaultKind::Type)?;
+        let y = heap.number(b).ok_or(FaultKind::Type)?;
+        let order = x.compare(y);
+        return Ok(Scalar::Ready(Value::bool(match op {
+            OP_LT => order == Some(Ordering::Less),
+            OP_LE => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+            OP_GT => order == Some(Ordering::Greater),
+            OP_GE => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
+            _ => unreachable!(),
+        })));
+    }
+    let x = heap.as_number(a).ok_or(FaultKind::Type)?;
+    let y = heap.as_number(b).ok_or(FaultKind::Type)?;
+    Ok(Scalar::Ready(Value::float(match op {
+        OP_ADD => x + y,
+        OP_SUB => x - y,
+        OP_MUL => x * y,
+        OP_DIV | OP_REM => {
+            if y == 0.0 {
+                return Err(FaultKind::DivisionByZero);
+            }
+            if op == OP_DIV { x / y } else { x % y }
+        }
+        _ => return Err(FaultKind::Type),
+    })))
 }
 
 #[cfg(test)]

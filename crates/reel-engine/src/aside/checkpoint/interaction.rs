@@ -68,7 +68,9 @@ impl RestoredInput {
                 let receiver = candidate.vm.host_arguments(ticket)?[0];
                 let heap = candidate.vm.heap();
                 if !crate::aside::dialogue::is_speech(heap, receiver)
-                    || heap.host_payload(receiver, 1)?.as_int().map(|id| id as u64)
+                    || heap
+                        .as_int(heap.host_payload(receiver, 1)?)
+                        .map(|id| id as u64)
                         != Some(id.generation())
                 {
                     return Err(AdapterError::Input(

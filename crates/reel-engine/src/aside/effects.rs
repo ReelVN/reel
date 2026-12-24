@@ -2,7 +2,7 @@
 use super::{AdapterError, source, stage, text};
 use aside_vm::bytecode::FunctionId;
 use aside_vm::{
-    Heap, HeapError, HeapHandle, HeapReservation, ObjectKind, PropertyId, PropertyRead,
+    Heap, HeapError, RootHandle, HeapReservation, ObjectKind, PropertyId, PropertyRead,
     SharedHeapReservation, Value, ValueTag,
 };
 use reel_ui::stage::effect::{EffectInstance, EffectType, EffectValue};
@@ -233,8 +233,8 @@ pub(super) fn mask_effect(heap: &Heap, input: Value) -> Result<bool, HeapError> 
     }
 }
 
-fn scalar(value: Value) -> Result<u32, HeapError> {
-    let number = stage::number(value).map_err(|_| HeapError::TypeMismatch)? as f32;
+fn scalar(heap: &Heap, value: Value) -> Result<u32, HeapError> {
+    let number = stage::number(heap, value).map_err(|_| HeapError::TypeMismatch)? as f32;
     number
         .is_finite()
         .then_some(number.to_bits())
@@ -244,7 +244,7 @@ fn scalar(value: Value) -> Result<u32, HeapError> {
 fn value(heap: &Heap, ty: EffectType, value: Value) -> Result<EffectValue, HeapError> {
     Ok(match ty {
         EffectType::Bool => EffectValue::Bool(value.as_bool().ok_or(HeapError::TypeMismatch)?),
-        EffectType::Float => EffectValue::Float(scalar(value)?),
+        EffectType::Float => EffectValue::Float(scalar(heap, value)?),
         EffectType::Vec2 | EffectType::Vec3 | EffectType::Vec4 => {
             let len = match ty {
                 EffectType::Vec2 => 2,
@@ -256,7 +256,7 @@ fn value(heap: &Heap, ty: EffectType, value: Value) -> Result<EffectValue, HeapE
             }
             let mut bits = [0; 4];
             for (i, bit) in bits.iter_mut().take(len as usize).enumerate() {
-                *bit = scalar(heap.sequence_get(value, i as u32)?)?;
+                *bit = scalar(heap, heap.sequence_get(value, i as u32)?)?;
             }
             match ty {
                 EffectType::Vec2 => EffectValue::Vec2([bits[0], bits[1]]),
@@ -422,7 +422,7 @@ struct CachedInstance {
     instance: Weak<EffectInstance>,
     _values: Arc<ParameterValues>,
 }
-pub(super) type InstanceKey = (HeapHandle, u64);
+pub(super) type InstanceKey = (RootHandle, u64);
 
 /// Heap-local weak identities; immutable allocations carry their own sendable
 /// admission owner when UI snapshots outlive the VM that prepared them.

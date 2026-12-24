@@ -4,7 +4,7 @@ use super::*;
 impl Heap {
     // Links are weak object identities. Object reclamation unlinks before slot reuse.
     // No queue growth or traversal is needed at a lazy-read claim boundary.
-    pub(in crate::heap) fn enqueue_derived(&mut self, key: HeapKey) {
+    pub(in crate::heap) fn enqueue_derived(&mut self, key: ObjRef) {
         let object = self.objects.get_mut(key).unwrap();
         if object.derived_dirty {
             return;
@@ -25,7 +25,7 @@ impl Heap {
         }
         self.reactive_tail = Some(key);
     }
-    pub(in crate::heap) fn unlink_derived(&mut self, key: HeapKey) {
+    pub(in crate::heap) fn unlink_derived(&mut self, key: ObjRef) {
         let object = self.objects.get_mut(key).unwrap();
         if !object.derived_dirty {
             return;
@@ -87,7 +87,7 @@ impl Heap {
                 let object = self.objects.get(key).unwrap();
                 next = object.derived_next();
                 if !object.dying && !(self.gc.cutoff() && object.mark != self.gc.cycle) {
-                    return Some(Value::object(self.id, key.data().as_ffi()));
+                    return Some(Value::object(key.data().as_ffi()));
                 }
             }
             None
@@ -101,7 +101,7 @@ impl Heap {
             if object.dying || (self.gc.cutoff() && object.mark != self.gc.cycle) {
                 continue;
             }
-            let value = Value::object(self.id, key.data().as_ffi());
+            let value = Value::object(key.data().as_ffi());
             self.root_insertion_barrier(value)?;
             return Ok(Some(value));
         }
@@ -129,11 +129,11 @@ mod tests {
         assert_eq!(
             pending(&heap)
                 .iter()
-                .map(|v| v.object_parts())
+                .map(|v| v.object_key())
                 .collect::<Vec<_>>(),
             [a, c, d, b]
                 .iter()
-                .map(|v| v.object_parts())
+                .map(|v| v.object_key())
                 .collect::<Vec<_>>()
         );
         heap.claim_derived(c).unwrap();
@@ -142,9 +142,9 @@ mod tests {
         assert_eq!(
             pending(&heap)
                 .iter()
-                .map(|v| v.object_parts())
+                .map(|v| v.object_key())
                 .collect::<Vec<_>>(),
-            [a, b].iter().map(|v| v.object_parts()).collect::<Vec<_>>()
+            [a, b].iter().map(|v| v.object_key()).collect::<Vec<_>>()
         );
         heap.schedule_derived(c).unwrap();
         heap.add_root(RootOwner(1), RootKind::Host, a).unwrap();
@@ -162,9 +162,9 @@ mod tests {
         assert_eq!(
             pending(&heap)
                 .iter()
-                .map(|v| v.object_parts())
+                .map(|v| v.object_key())
                 .collect::<Vec<_>>(),
-            [a, c].iter().map(|v| v.object_parts()).collect::<Vec<_>>()
+            [a, c].iter().map(|v| v.object_key()).collect::<Vec<_>>()
         );
         let replacement = heap.alloc_derived(Value::NULL).unwrap();
         heap.schedule_derived(replacement).unwrap();

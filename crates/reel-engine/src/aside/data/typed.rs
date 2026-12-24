@@ -267,8 +267,14 @@ impl TypedDocument {
                 return Err("invalid logical reference metadata".into());
             }
             let reference = &value.metadata.references[&id];
-            let model_binding = reference.kind == "aside.property" && reference.version == 2;
-            if (!model_binding && reference.version != 1)
+            let supported = match reference.kind.as_str() {
+                "aside.property" => matches!(reference.version, 1 | 2),
+                "std.random" => {
+                    reference.version == 2 && reference.fields == 0 && reference.payload.len() == 8
+                }
+                _ => reference.version == 1,
+            };
+            if !supported
                 || !matches!(&value.data.objects[id as usize],Object::Dict(v) if v.len() == reference.fields as usize)
             {
                 return Err("logical resource fields do not match their header".into());
@@ -349,7 +355,7 @@ pub(super) struct CaptureContext<'a> {
 pub(super) struct CaptureState {
     metadata: Metadata,
     types: BTreeMap<u32, u32>,
-    instances: std::collections::HashSet<HeapHandle>,
+    instances: std::collections::HashSet<RootHandle>,
 }
 impl CaptureState {
     pub(super) fn add_binding_target(&mut self, id: u32) -> Result<(), AdapterError> {
@@ -852,13 +858,8 @@ impl RestoreState {
             let index = self.old;
             self.old += 1;
             if let Some(Some(current)) = mapping.fields.get(index) {
-                registry.initialize_field(
-                    heap,
-                    class,
-                    instance,
-                    *current,
-                    Restore::value(heap, values, entries[index].1)?,
-                )?;
+                let field = Restore::value(heap, values, entries[index].1)?;
+                registry.initialize_field(heap, class, instance, *current, field)?;
             }
             return Ok(Some(false));
         }
@@ -1007,13 +1008,8 @@ impl RestoreState {
         } else if let Some(&(key, field)) = entries.get(self.resource_field as usize) {
             let key = Restore::value(heap, values, key)?;
             let name = crate::aside::text::read_string(heap, key)?;
-            references.connect(
-                heap,
-                value,
-                reference,
-                &name,
-                Restore::value(heap, values, field)?,
-            )?;
+            let field = Restore::value(heap, values, field)?;
+            references.connect(heap, value, reference, &name, field)?;
             self.resource_field += 1;
         } else {
             self.next_resource = id + 1;

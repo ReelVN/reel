@@ -14,6 +14,7 @@ struct ObjectMeta {
     layout: Layout,
     validator: Option<(String, u32)>,
     host_model_value: bool,
+    host_state: u64,
     host_await: Option<crate::bytecode::NativeId>,
     host_call: Option<crate::bytecode::FunctionId>,
     observable_fields: u32,
@@ -27,12 +28,13 @@ struct ObjectMeta {
     derived_dirty: bool,
     evaluation: u64,
     property_generation: u64,
-    weak: Option<HeapHandle>,
+    weak: Option<RootHandle>,
     content_version: u64,
     structure_version: u64,
 }
 #[derive(Serialize, Deserialize)]
 enum Layout {
+    BigInt(i64),
     Cell(crate::CellContract, bool),
     Fault(crate::fault::FaultData),
     Values,
@@ -92,8 +94,8 @@ impl SnapshotMap {
 /// A separate tracer avoids serializing unreachable allocations or GC bookkeeping.
 pub(crate) struct GraphCapture {
     root: usize,
-    objects: Vec<HeapKey>,
-    seen: HashSet<HeapKey>,
+    objects: Vec<ObjRef>,
+    seen: HashSet<ObjRef>,
     object: usize,
     offset: Option<u32>,
 }
@@ -128,7 +130,7 @@ impl GraphCapture {
     }
 
     fn trace(&mut self, heap: &Heap, value: Value) -> Result<(), SnapshotError> {
-        if value.object_parts().is_some() {
+        if value.reference().is_some() {
             let key = heap.key(value)?;
             heap.object(key)?;
             if self.seen.insert(key) {
@@ -202,6 +204,7 @@ impl GraphCapture {
             self.trace(heap, object.model_metadata())?;
             self.trace(heap, object.reactive_subscribers())?;
             let layout = match &object.payload {
+                Payload::BigInt(n) => Layout::BigInt(*n),
                 Payload::Cell(cell) => Layout::Cell(cell.contract, cell.value.is_some()),
                 Payload::Fault(fault) => Layout::Fault(fault.data),
                 Payload::Values(values) => values.array_item().map_or(Layout::Values, |item| {
@@ -236,6 +239,7 @@ impl GraphCapture {
                     layout,
                     validator,
                     host_model_value: object.host_model_value,
+                    host_state: object.extras.as_deref().map_or(0, |e| e.host_state),
                     host_await: object.host_await(),
                     host_call: object.host_call(),
                     observable_fields: object.observable_fields(),
@@ -306,6 +310,13 @@ pub(crate) fn allocate(
                 heap.ensure_weak_slot()?;
             }
             let payload = match meta.layout {
+                Layout::BigInt(n)
+                    if meta.kind == ObjectKind::BigInt
+                        && meta.len == 0
+                        && Value::try_int(n).is_none() =>
+                {
+                    Payload::BigInt(n)
+                }
                 Layout::Cell(contract, _) if meta.kind == ObjectKind::Cell => {
                     heap.ensure_bytes(crate::cell::CELL_BYTES)?;
                     Payload::Cell(Box::new(crate::cell::CellState {
@@ -476,12 +487,13 @@ pub(crate) fn connect(
             let property_owner = meta
                 .property_owner
                 .and_then(|key| map.objects.get(&key))
-                .and_then(|v| v.object_parts())
-                .and_then(|(_, key)| heap_key(key));
+                .and_then(|v| v.object_key())
+                .and_then(heap_key);
             let model_metadata = map.value(meta.model_metadata)?;
             let reactive_subscribers = map.value(meta.reactive_subscribers)?;
             let weak = meta.weak.and_then(|h| map.handle(h).ok());
-            let has_extras = meta.host_await.is_some()
+            let has_extras = meta.host_state != 0
+                || meta.host_await.is_some()
                 || meta.host_call.is_some()
                 || meta.observable_fields != 0
                 || meta.observable_writable != 0
@@ -493,6 +505,7 @@ pub(crate) fn connect(
                 || weak.is_some();
             if has_extras {
                 let extras = obj.extras_mut();
+                extras.host_state = meta.host_state;
                 extras.host_await = meta.host_await;
                 extras.host_call = meta.host_call;
                 extras.observable_fields = meta.observable_fields;

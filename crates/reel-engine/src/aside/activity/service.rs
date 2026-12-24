@@ -69,7 +69,7 @@ impl Activities {
             && skip_finishes(heap, policy)?
             && action::duration(heap, action)?.is_finite()
         {
-            Value::int(reading.0 as i64)
+            heap.int(reading.0 as i64)?
         } else {
             Value::NULL
         };
@@ -96,7 +96,7 @@ impl Activities {
         slots[RootSlot::Owner as usize] = owner;
         slots[RootSlot::Graph as usize] = graph;
         slots[RootSlot::Results as usize] = results;
-        slots[RootSlot::Serial as usize] = Value::int(serial as i64);
+        slots[RootSlot::Serial as usize] = heap.int(serial as i64)?;
         slots[RootSlot::PausedAt as usize] = Value::float(self.time);
         slots[RootSlot::Forcing as usize] = Value::bool(false);
         slots[RootSlot::SkipReading as usize] = skip_reading;
@@ -165,7 +165,7 @@ impl Activities {
                         Value::int(State::Running as i64),
                     )?;
                     if let Some(reading) = self.skipping
-                        && root_get(heap, activity, RootSlot::SkipReading)?.as_int()
+                        && heap.as_int(root_get(heap, activity, RootSlot::SkipReading)?)
                             == Some(reading.0 as i64)
                     {
                         self.reconciled_hosts = None;
@@ -393,7 +393,7 @@ impl Activities {
                     let result = if terminal(status) {
                         Completion::Error(Self::tick_cancelled())
                     } else if ticks > tick {
-                        Completion::Ready(Value::int(ticks))
+                        Completion::Ready(vm.heap_mut().int(ticks)?)
                     } else {
                         return Ok(true);
                     };

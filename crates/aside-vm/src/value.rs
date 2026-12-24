@@ -30,7 +30,7 @@ impl HeapId {
 pub struct SessionEpoch(pub u64);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u32)]
+#[repr(u8)]
 pub enum ValueTag {
     Null,
     Bool,
@@ -39,104 +39,234 @@ pub enum ValueTag {
     Object,
 }
 
-/// Internal runtime representation, not a serialized or C ABI encoding.
-/// Copying this value neither retains an object nor changes a reference count.
+/// A heap-local Aside value. A copy does not keep its referent alive.
+/// Export object identities through a RootHandle before crossing sessions.
 #[derive(Clone, Copy, Debug)]
-#[repr(C)]
-pub struct Value {
-    payload: u64,
-    heap: HeapId,
-    tag: ValueTag,
-    // Keep Values in the heap's single-threaded execution domain.
-    // HeapId allocation itself is process-global.
-    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
+#[repr(transparent)]
+pub struct Value(u64);
+
+// The quiet NaN with subtag zero is the only float NaN. All constructors
+// canonicalize it before any of the other positive quiet NaNs can be tags.
+const NAN: u64 = 0x7ff8_0000_0000_0000;
+const NULL: u64 = 0x7ff9_0000_0000_0000;
+const BOOL: u64 = 0x7ffa_0000_0000_0000;
+const INT: u64 = 0x7ffb_0000_0000_0000;
+const OBJECT: u64 = 0x7ffc_0000_0000_0000;
+const BIG_INT: u64 = 0x7ffd_0000_0000_0000;
+const DATA: u64 = (1 << 48) - 1;
 
 impl Value {
-    pub const NULL: Self = Self::scalar(ValueTag::Null, 0);
-    /// Internal uninitialized slot sentinel (never exposed to Aside scripts).
-    pub(crate) const UNINIT: Self = Self::scalar(ValueTag::Null, 1);
+    /// The Aside null value.
+    pub const NULL: Self = Self(NULL);
+    pub(crate) const UNINIT: Self = Self(NULL | 1);
+
     #[inline]
     pub(crate) const fn is_uninit(self) -> bool {
-        matches!(self.tag, ValueTag::Null) && self.payload == 1
+        self.0 == Self::UNINIT.0
     }
-    const fn scalar(tag: ValueTag, payload: u64) -> Self {
-        Self {
-            payload,
-            heap: HeapId(0),
-            tag,
-            _thread: std::marker::PhantomData,
-        }
-    }
+
+    /// Encode a boolean.
     pub const fn bool(value: bool) -> Self {
-        Self::scalar(ValueTag::Bool, value as u64)
+        Self(BOOL | value as u64)
     }
+
+    /// Encode an integer known to fit in 48 signed bits.
+    /// Panics outside that range. Use [Heap::int](crate::Heap::int) for general input.
+    #[inline]
     pub const fn int(value: i64) -> Self {
-        Self::scalar(ValueTag::Int, value as u64)
+        match Self::try_int(value) {
+            Some(v) => v,
+            None => panic!("use Heap::int for full-width integers"),
+        }
     }
+
+    /// Encode an immediate signed 48-bit integer if it fits.
+    #[inline]
+    pub const fn try_int(value: i64) -> Option<Self> {
+        if value << 16 >> 16 == value {
+            Some(Self(INT | (value as u64 & DATA)))
+        } else {
+            None
+        }
+    }
+
+    /// Encode a float, preserving signed zero and canonicalizing all NaNs.
+    #[inline]
     pub const fn float(value: f64) -> Self {
-        Self::scalar(ValueTag::Float, value.to_bits())
+        Self(if value.is_nan() { NAN } else { value.to_bits() })
     }
+
+    /// The script-visible tag, independent of integer storage.
+    #[inline]
     pub const fn tag(self) -> ValueTag {
-        self.tag
+        match self.0 & !DATA {
+            NULL => ValueTag::Null,
+            BOOL => ValueTag::Bool,
+            INT | BIG_INT => ValueTag::Int,
+            OBJECT => ValueTag::Object,
+            _ => ValueTag::Float,
+        }
     }
+
+    /// Decode a boolean.
+    #[inline]
     pub const fn as_bool(self) -> Option<bool> {
-        if matches!(self.tag, ValueTag::Bool) {
-            Some(self.payload != 0)
+        if self.0 & !DATA == BOOL {
+            Some(self.0 & 1 != 0)
         } else {
             None
         }
     }
+
+    /// Read an immediate integer. Use [Heap::as_int](crate::Heap::as_int)
+    /// to accept the full range of Aside integers.
+    #[inline]
     pub const fn as_int(self) -> Option<i64> {
-        if matches!(self.tag, ValueTag::Int) {
-            Some(self.payload as i64)
+        if self.0 & !DATA == INT {
+            Some((self.0 << 16) as i64 >> 16)
         } else {
             None
         }
     }
+
+    /// Decode an IEEE float.
+    #[inline]
     pub const fn as_float(self) -> Option<f64> {
-        if matches!(self.tag, ValueTag::Float) {
-            Some(f64::from_bits(self.payload))
+        if matches!(self.tag(), ValueTag::Float) {
+            Some(f64::from_bits(self.0))
         } else {
             None
         }
     }
-    /// Compare numbers with the same precision as Aside's comparison operators.
-    /// NaN and non-numeric values have no ordering.
-    pub fn numeric_cmp(self, other: Self) -> Option<NumericOrder> {
-        match (
-            self.as_int(),
-            other.as_int(),
-            self.as_float(),
-            other.as_float(),
-        ) {
-            (Some(a), Some(b), _, _) => Some(a.cmp(&b)),
-            (Some(a), _, _, Some(b)) => compare_int_float(a, b),
-            (_, Some(b), Some(a), _) => compare_int_float(b, a).map(NumericOrder::reverse),
-            (_, _, Some(a), Some(b)) => a.partial_cmp(&b),
+
+    /// Compare storage identity. Aside equality also observes numeric and object semantics.
+    #[inline]
+    pub const fn same_bits(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+
+    #[inline]
+    pub(crate) const fn object(key: u64) -> Self {
+        debug_assert!(key <= DATA);
+        Self(OBJECT | key)
+    }
+
+    #[inline]
+    pub(crate) const fn big_int(key: u64) -> Self {
+        debug_assert!(key <= DATA);
+        Self(BIG_INT | key)
+    }
+
+    #[inline]
+    pub(crate) const fn is_boxed_int(self) -> bool {
+        self.0 & !DATA == BIG_INT
+    }
+
+    #[inline]
+    pub(crate) const fn object_key(self) -> Option<u64> {
+        if self.0 & !DATA == OBJECT {
+            Some(self.0 & DATA)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn reference(self) -> Option<u64> {
+        if matches!(self.0 & !DATA, OBJECT | BIG_INT) {
+            Some(self.0 & DATA)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) enum Number {
+    Int(i64),
+    Float(f64),
+}
+
+impl Number {
+    pub(crate) fn compare(self, other: Self) -> Option<NumericOrder> {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => Some(a.cmp(&b)),
+            (Self::Int(a), Self::Float(b)) => compare_int_float(a, b),
+            (Self::Float(a), Self::Int(b)) => compare_int_float(b, a).map(NumericOrder::reverse),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
+        }
+    }
+}
+
+impl crate::Heap {
+    /// Return a full-width signed integer, allocating only outside the immediate range.
+    #[inline]
+    pub fn int(&mut self, value: i64) -> Result<Value, crate::HeapError> {
+        if let Some(v) = Value::try_int(value) {
+            return Ok(v);
+        }
+        self.box_int(value)
+    }
+
+    #[cold]
+    fn box_int(&mut self, value: i64) -> Result<Value, crate::HeapError> {
+        self.ensure_object_slot()?;
+        Ok(self.allocate(
+            crate::ObjectKind::BigInt,
+            crate::payload::Payload::BigInt(value),
+            None,
+            0,
+        ))
+    }
+
+    /// Read an immediate or boxed integer from this heap.
+    #[inline]
+    pub fn as_int(&self, value: Value) -> Option<i64> {
+        if value.is_boxed_int() {
+            self.read_box(value)
+        } else {
+            value.as_int()
+        }
+    }
+
+    #[cold]
+    fn read_box(&self, value: Value) -> Option<i64> {
+        match self.object(self.key(value).ok()?).ok()?.payload {
+            crate::payload::Payload::BigInt(v) => Some(v),
             _ => None,
         }
     }
-    /// Storage comparison only; language equality requires object/numeric semantics.
-    pub const fn same_bits(self, other: Self) -> bool {
-        self.tag as u32 == other.tag as u32
-            && self.heap.0 == other.heap.0
-            && self.payload == other.payload
-    }
-    pub(crate) const fn object(heap: HeapId, key: u64) -> Self {
-        Self {
-            payload: key,
-            heap,
-            tag: ValueTag::Object,
-            _thread: std::marker::PhantomData,
-        }
-    }
-    pub(crate) const fn object_parts(self) -> Option<(HeapId, u64)> {
-        if matches!(self.tag, ValueTag::Object) {
-            Some((self.heap, self.payload))
+
+    #[inline]
+    pub(crate) fn number(&self, v: Value) -> Option<Number> {
+        if let Some(f) = v.as_float() {
+            Some(Number::Float(f))
         } else {
-            None
+            self.as_int(v).map(Number::Int)
         }
+    }
+
+    /// Compare stored values for change detection. Equal integers share a value
+    /// even across boxes. Signed zero and object identity remain observable.
+    #[inline]
+    pub fn same_value(&self, a: Value, b: Value) -> bool {
+        a.same_bits(b)
+            || (a.is_boxed_int()
+                && b.is_boxed_int()
+                && self.as_int(a).is_some_and(|x| self.as_int(b) == Some(x)))
+    }
+
+    /// Convert either numeric tag to a floating-point input.
+    #[inline]
+    pub fn as_number(&self, value: Value) -> Option<f64> {
+        value
+            .as_float()
+            .or_else(|| self.as_int(value).map(|v| v as f64))
+    }
+
+    /// Compare numbers exactly as Aside does. NaN and non-numeric values are unordered.
+    #[inline]
+    pub fn numeric_cmp(&self, a: Value, b: Value) -> Option<NumericOrder> {
+        self.number(a)?.compare(self.number(b)?)
     }
 }
 
@@ -157,42 +287,44 @@ fn compare_int_float(integer: i64, float: f64) -> Option<NumericOrder> {
     }
 }
 
-// Snapshot references are detached keys. Only SnapshotMap may turn decoded
-// references into values in a live heap; there is no process identity on disk.
+// References in an exact snapshot are keys in the source image. Rebase
+// them through SnapshotMap before making them visible in the target heap.
 impl serde::Serialize for Value {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&(self.tag as u8, self.payload), s)
+        s.serialize_u64(self.0)
     }
 }
 impl<'de> serde::Deserialize<'de> for Value {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let (tag, bits) = <(u8, u64) as serde::Deserialize>::deserialize(d)?;
-        Ok(match tag {
-            0 if bits == 0 => Self::NULL,
-            0 if bits == 1 => Self::UNINIT,
-            1 if bits <= 1 => Self::bool(bits != 0),
-            2 => Self::int(bits as i64),
-            3 => Self::float(f64::from_bits(bits)),
-            4 if crate::slots::heap_key(bits).is_some() => Self::object(HeapId(0), bits),
-            _ => return Err(serde::de::Error::custom("invalid snapshot value")),
-        })
+        let bits = <u64 as serde::Deserialize>::deserialize(d)?;
+        let valid = match bits & !DATA {
+            NULL | BOOL => bits & DATA <= 1,
+            INT => true,
+            OBJECT | BIG_INT => crate::slots::heap_key(bits & DATA).is_some(),
+            _ => bits == NAN || !f64::from_bits(bits).is_nan(),
+        };
+        if valid {
+            Ok(Self(bits))
+        } else {
+            Err(serde::de::Error::custom("invalid snapshot value"))
+        }
     }
 }
 
 /// Host-side scoped handle. Long-term retention still requires a RootToken.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct HeapHandle {
+pub struct RootHandle {
     pub heap: HeapId,
     pub epoch: SessionEpoch,
     pub key: u64,
     pub(crate) _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
-impl serde::Serialize for HeapHandle {
+impl serde::Serialize for RootHandle {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(&self.key, s)
     }
 }
-impl<'de> serde::Deserialize<'de> for HeapHandle {
+impl<'de> serde::Deserialize<'de> for RootHandle {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let key = <u64 as serde::Deserialize>::deserialize(d)?;
         if crate::slots::heap_key(key).is_none() {
@@ -208,7 +340,7 @@ impl<'de> serde::Deserialize<'de> for HeapHandle {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct WeakHandle(pub(crate) HeapHandle);
+pub struct WeakHandle(pub(crate) RootHandle);
 
 #[cfg(test)]
 mod tests {

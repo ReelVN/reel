@@ -46,7 +46,7 @@ fn compare_identity(heap: &Heap, a: Value, b: Value) -> Result<Comparison, HeapE
     let order = match a.tag() {
         ValueTag::Null => Ordering::Equal,
         ValueTag::Bool => a.as_bool().cmp(&b.as_bool()),
-        ValueTag::Int => a.as_int().cmp(&b.as_int()),
+        ValueTag::Int => heap.as_int(a).cmp(&heap.as_int(b)),
         ValueTag::Float => {
             let (a, b) = (a.as_float().unwrap(), b.as_float().unwrap());
             if a == b {

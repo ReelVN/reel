@@ -136,7 +136,7 @@ pub(super) fn kind(
         source,
         origin,
         seed,
-        size_scale: stage::nonnegative(args[2])?,
+        size_scale: stage::nonnegative(heap, args[2])?,
         batches: Default::default(),
         time: 0.,
     }))
@@ -247,8 +247,8 @@ pub(super) fn validate(heap: &Heap, _: Value, index: u32, value: Value) -> Resul
     }
     stage::validate_layout_property(heap, index - PREFIX.len() as u32, value)
 }
-fn validate_size_scale(_: &Heap, value: Value) -> Result<(), HeapError> {
-    stage::nonnegative(value)
+fn validate_size_scale(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    stage::nonnegative(heap, value)
         .map(|_| ())
         .map_err(|_| HeapError::TypeMismatch)
 }
@@ -492,7 +492,7 @@ impl SessionVm {
                 required_work,
             });
         }
-        let prewarm = stage::number(args[30])?;
+        let prewarm = stage::number(self.vm.heap(), args[30])?;
         if !prewarm.is_finite() || prewarm < 0. {
             return Err(AdapterError::Input(
                 "particle prewarm must be finite and nonnegative",
@@ -503,7 +503,7 @@ impl SessionVm {
         let duration = if args[3].tag() == ValueTag::Null {
             None
         } else {
-            let duration = stage::number(args[3])?;
+            let duration = stage::number(self.vm.heap(), args[3])?;
             if duration < 0. {
                 return Err(AdapterError::Input("emission duration must be nonnegative"));
             }
@@ -526,7 +526,10 @@ impl SessionVm {
             .seed
             .wrapping_add(sequence.wrapping_mul(0xa0761d6478bd642f));
         let mut config = configuration(args, seed)?;
-        let origin = [stage::number(args[19])?, stage::number(args[20])?];
+        let origin = [
+            stage::number(self.vm.heap(), args[19])?,
+            stage::number(self.vm.heap(), args[20])?,
+        ];
         let duration = if config.rate == 0. {
             Some(0.)
         } else {
@@ -580,7 +583,7 @@ impl SessionVm {
             if value.tag() == ValueTag::Null {
                 Ok(0.)
             } else {
-                stage::number(value)
+                stage::number(self.vm.heap(), value)
             }
         };
         let extent = [

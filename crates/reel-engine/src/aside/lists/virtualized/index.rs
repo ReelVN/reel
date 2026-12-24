@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn gap(h: &Heap, s: Value) -> Result<f64, AdapterError> {
     stage::number(
+        h,
         h.dict_entry(
             h.host_fields(node(h, s)?)?,
             stage::NodeProperty::Gap.index() as u32,
@@ -11,7 +12,7 @@ pub(super) fn gap(h: &Heap, s: Value) -> Result<f64, AdapterError> {
 }
 pub(super) fn height(h: &Heap, s: Value, e: Value) -> Result<f64, AdapterError> {
     if h.sequence_get(e, EPOCH)?.as_int() == Some(int(h, s, S::Epoch)?) {
-        let value = stage::number(h.sequence_get(e, HEIGHT)?)?;
+        let value = stage::number(h, h.sequence_get(e, HEIGHT)?)?;
         if value > 0. {
             return Ok(value);
         }
@@ -32,7 +33,7 @@ pub(super) fn sum(
     while n > 0 {
         if h.sequence_get(tree, n * 3)?.as_int() == Some(epoch) {
             count += h.sequence_get(tree, n * 3 + 1)?.as_int().unwrap();
-            value += stage::number(h.sequence_get(tree, n * 3 + 2)?)?;
+            value += stage::number(h, h.sequence_get(tree, n * 3 + 2)?)?;
         }
         n &= n - 1;
     }
@@ -52,7 +53,7 @@ pub(super) fn add(
         let (measured, height) = if h.sequence_get(tree, i * 3)?.as_int() == Some(epoch) {
             (
                 h.sequence_get(tree, i * 3 + 1)?.as_int().unwrap(),
-                stage::number(h.sequence_get(tree, i * 3 + 2)?)?,
+                stage::number(h, h.sequence_get(tree, i * 3 + 2)?)?,
             )
         } else {
             (0, 0.)
@@ -92,7 +93,7 @@ pub(super) fn locate(h: &Heap, s: Value, offset: f64) -> Result<u32, AdapterErro
         let next = i + step;
         if next <= n {
             let part = if h.sequence_get(tree, next * 3)?.as_int() == Some(epoch) {
-                stage::number(h.sequence_get(tree, next * 3 + 2)?)?
+                stage::number(h, h.sequence_get(tree, next * 3 + 2)?)?
                     - h.sequence_get(tree, next * 3 + 1)?.as_int().unwrap() as f64
                         * num(h, s, S::Estimate)?
             } else {

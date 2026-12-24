@@ -49,8 +49,8 @@ fn range(heap: &Heap, value: Value) -> Result<RevealFadeRange, AdapterError> {
     Ok(RevealFadeRange {
         from,
         to,
-        progress: number(fields[2])?,
-        step: nonnegative(fields[3])?,
+        progress: number(heap, fields[2])?,
+        step: nonnegative(heap, fields[3])?,
     })
 }
 

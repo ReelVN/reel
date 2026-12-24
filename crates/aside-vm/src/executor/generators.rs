@@ -267,8 +267,7 @@ impl GeneratorValidation {
         if self.index + 2 < info.len {
             let activation = vm
                 .heap
-                .get_field(caught, self.index + 2)?
-                .as_int()
+                .as_int(vm.heap.get_field(caught, self.index + 2)?)
                 .ok_or_else(invalid)? as u64;
             if activation >= vm.next_id {
                 return Err(invalid());
@@ -414,8 +413,7 @@ impl Vm {
 
     fn generator_integer(&self, generator: Value, field: u32) -> Result<i64, VmError> {
         self.heap
-            .get_field(generator, field)?
-            .as_int()
+            .as_int(self.heap.get_field(generator, field)?)
             .ok_or(VmError::Contract("generator metadata"))
     }
 
@@ -539,7 +537,8 @@ impl Vm {
             | (i64::from(s.context.init) << 1)
             | (i64::from(s.context.derived) << 2);
         let mut fields = [Value::NULL; HEADER];
-        fields[LOGICAL_ID as usize] = Value::int(self.serial()? as i64);
+        let id = self.serial()?;
+        fields[LOGICAL_ID as usize] = self.heap.int(id as i64)?;
         for (index, value) in [
             (STATE, NEW),
             (FUNCTION, i64::from(s.code.function.0)),
@@ -677,8 +676,8 @@ impl Vm {
                         )
                     })
                     .and_then(|()| {
-                        self.heap
-                            .array_push(caught, Value::int(record.activation as i64))
+                        let activation = self.heap.int(record.activation as i64)?;
+                        self.heap.array_push(caught, activation)
                     });
                 if let Err(error) = saved {
                     self.generator_capture_fault(s, created, error)?;
@@ -988,8 +987,7 @@ impl Vm {
             let info = self.generator_seed(self.heap.get_field(caught, index + 1)?)?;
             let activation =
                 self.heap
-                    .get_field(caught, index + 2)?
-                    .as_int()
+                    .as_int(self.heap.get_field(caught, index + 2)?)
                     .ok_or(VmError::Contract("generator catch activation"))? as u64;
             self.active.caught.data.push(CaughtFault {
                 frame: s.id,

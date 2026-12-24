@@ -134,11 +134,11 @@ pub(super) fn connect(
             PHASE
         }
         "elapsed" => {
-            stage::nonnegative(field)?;
+            stage::nonnegative(heap, field)?;
             ELAPSED
         }
         "iteration" | "remaining" => {
-            if field.tag() != ValueTag::Null && !field.as_int().is_some_and(|n| n >= 0) {
+            if field.tag() != ValueTag::Null && !heap.as_int(field).is_some_and(|n| n >= 0) {
                 return Err(TypedDataError::Contract(
                     "invalid action iteration or remaining count",
                 ));
@@ -153,7 +153,7 @@ pub(super) fn connect(
             let name = name
                 .strip_prefix("start.")
                 .ok_or(TypedDataError::Contract("unknown action progress field"))?;
-            stage::number(field)?;
+            stage::number(heap, field)?;
             let key = heap.alloc_string(name)?;
             let starts = heap.sequence_get(value, STARTS)?;
             heap.dict_store(starts, heap.dict_len(starts)?, key, field)?;
@@ -200,7 +200,7 @@ pub(super) fn apply(
         }
         for slot in [ITERATION, REMAINING] {
             let value = heap.sequence_get(saved, slot)?;
-            if value.tag() != ValueTag::Null && !value.as_int().is_some_and(|n| n >= 0) {
+            if value.tag() != ValueTag::Null && !heap.as_int(value).is_some_and(|n| n >= 0) {
                 return Err(TypedDataError::Contract(
                     "invalid action iteration or remaining count",
                 ));
@@ -222,8 +222,7 @@ pub(super) fn apply(
         }
         let child_count = graph::int(heap, current, graph::Slot::ChildCount)?;
         if heap
-            .sequence_get(saved, REMAINING)?
-            .as_int()
+            .as_int(heap.sequence_get(saved, REMAINING)?)
             .is_some_and(|remaining| remaining > child_count)
         {
             return Err(TypedDataError::Contract(
@@ -251,7 +250,7 @@ pub(super) fn apply(
                 heap.sequence_get(saved, source)?,
             )?;
         }
-        let elapsed = stage::nonnegative(heap.sequence_get(saved, ELAPSED)?)?;
+        let elapsed = stage::nonnegative(heap, heap.sequence_get(saved, ELAPSED)?)?;
         graph::set(
             heap,
             current,
@@ -294,11 +293,8 @@ pub(super) fn apply(
             ));
         }
         heap.set_field(tracks, offset + graph::Track::Start as u32, start)?;
-        heap.set_field(
-            tracks,
-            offset + graph::Track::Version as u32,
-            Value::int(heap.host_write_version(target, field)? as i64),
-        )?;
+        let version = heap.int(heap.host_write_version(target, field)? as i64)?;
+        heap.set_field(tracks, offset + graph::Track::Version as u32, version)?;
         let (source, writable) = heap.property_source(PropertyId {
             host: target,
             field,

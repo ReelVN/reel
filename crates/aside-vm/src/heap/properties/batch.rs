@@ -247,7 +247,7 @@ impl<'a> PropertyRead<'a> {
         for input in self.inputs() {
             let (target, value) = input?;
             if !self.heap.is_property_ref(value) && self.source(target)?.0.same(source) {
-                if result.is_some_and(|previous: Value| !previous.same_bits(value)) {
+                if result.is_some_and(|previous: Value| !self.heap.same_value(previous, value)) {
                     return Err(HeapError::PropertyConflict);
                 }
                 result = Some(value);
@@ -326,7 +326,7 @@ impl<'a> PropertyRead<'a> {
         let Some(owner) = self.heap.object(self.heap.key(dict)?)?.property_owner() else {
             return Ok((key, value));
         };
-        let host = Value::object(self.heap.id, owner.data().as_ffi());
+        let host = Value::object(owner.data().as_ffi());
         let field = self.heap.model_field(host, index)?;
         Ok((key, self.read(PropertyId { host, field })?))
     }
@@ -395,11 +395,10 @@ impl Heap {
         let value = proposal.resolve(self, property, value)?;
         let rebound = proposal.rebound();
         if let Some(index) = previous {
-            let previous = &mut self.property_batch[index];
-            if !previous.value.same_bits(value) {
+            if !self.same_value(self.property_batch[index].value, value) {
                 return Err(HeapError::PropertyConflict);
             }
-            previous.rebound |= rebound;
+            self.property_batch[index].rebound |= rebound;
             return Ok(());
         }
         self.reserve_batch_index()?;

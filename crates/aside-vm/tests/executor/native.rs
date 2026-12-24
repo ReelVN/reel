@@ -811,7 +811,6 @@ fn native_callable_host_entry_and_callback_use_exactly_one_frame_per_call() {
     let mut p = fixtures::helper_native();
     let callable = add_native_callable(&mut p);
     let registry = support(&p);
-    let version = p.content_version;
     let encoded = encode(&p, Limits::default()).unwrap();
     let mut v = Vm::load(
         VerifiedProgram::decode(&encoded, Limits::default()).unwrap(),
@@ -825,14 +824,7 @@ fn native_callable_host_entry_and_callback_use_exactly_one_frame_per_call() {
     .unwrap();
     let closure = v
         .heap_mut()
-        .alloc_record(
-            ObjectKind::Closure,
-            &[
-                Value::int(i64::from(callable.0)),
-                Value::int(version as i64),
-                Value::int(0),
-            ],
-        )
+        .alloc_record(ObjectKind::Closure, &[Value::int(i64::from(callable.0))])
         .unwrap();
     let task = v
         .start_closure(closure, &[Value::int(41)], OWNER, Context::Ordinary)

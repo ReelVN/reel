@@ -155,17 +155,15 @@ impl Vm {
                 return Ok(false);
             }
             Opcode::MakeRange | Opcode::MakeRangeInclusive => {
-                let start = self.read(s.regs, r(b))?.as_int().ok_or(FaultKind::Type)?;
-                let end = self.read(s.regs, r(c))?.as_int().ok_or(FaultKind::Type)?;
+                let (start, end) = self.read_pair(s.regs, b, c)?;
+                if start.tag() != ValueTag::Int || end.tag() != ValueTag::Int {
+                    return Err(FaultKind::Type);
+                }
                 let value = self
                     .heap
                     .alloc_record(
                         ObjectKind::Range,
-                        &[
-                            Value::int(start),
-                            Value::int(end),
-                            Value::bool(op == Opcode::MakeRangeInclusive),
-                        ],
+                        &[start, end, Value::bool(op == Opcode::MakeRangeInclusive)],
                     )
                     .map_err(heap_fault)?;
                 self.write(s.regs, r(a), value)?;
@@ -187,7 +185,7 @@ impl Vm {
                     .heap
                     .alloc_tuple(&[Value::bool(step.done), step.value])
                     .map_err(heap_fault)?;
-                let (field, next) = step.cursor_update();
+                let (field, next) = step.cursor_update(&mut self.heap).map_err(heap_fault)?;
                 self.heap
                     .set_field(iterator, field, next)
                     .map_err(heap_fault)?;
@@ -352,10 +350,6 @@ impl Vm {
                 })?;
                 return Ok(false);
             }
-            Opcode::Neg | Opcode::Pos | Opcode::Not | Opcode::BitNot => {
-                let v = unary(op, self.read(s.regs, r(b))?)?;
-                self.write(s.regs, r(a), v)?;
-            }
             Opcode::Is => {
                 let v = self.read(s.regs, r(b))?;
                 let result = self.check_type(TypeId(c), v).is_ok();
@@ -363,26 +357,15 @@ impl Vm {
             }
             Opcode::EqNumber => {
                 let subject = self.read(s.regs, r(b))?;
-                let result = number_matches(subject, &self.program.package().constants[c as usize]);
+                let result = number_matches(
+                    &self.heap,
+                    subject,
+                    &self.program.package().constants[c as usize],
+                );
                 self.write(s.regs, r(a), Value::bool(result))?;
             }
             Opcode::CheckType => self.check_type(TypeId(b), self.read(s.regs, r(a))?)?,
-            Opcode::Add
-            | Opcode::Sub
-            | Opcode::Mul
-            | Opcode::Div
-            | Opcode::Rem
-            | Opcode::BitAnd
-            | Opcode::BitOr
-            | Opcode::BitXor
-            | Opcode::Shl
-            | Opcode::Shr
-            | Opcode::Eq
-            | Opcode::Ne
-            | Opcode::Lt
-            | Opcode::Le
-            | Opcode::Gt
-            | Opcode::Ge => {
+            Opcode::Add | Opcode::Eq | Opcode::Ne => {
                 let (left, right) = self.read_pair(s.regs, b, c)?;
                 if matches!(op, Opcode::Eq | Opcode::Ne)
                     && left.tag() == ValueTag::Object
@@ -423,8 +406,11 @@ impl Vm {
                     };
                     return Ok(false);
                 }
-                let v = binary(op, left, right)?;
-                self.write(s.regs, r(a), v)?;
+                if op == Opcode::Add {
+                    return Err(FaultKind::Type);
+                }
+                let equal = scalar_eq(&self.heap, left, right);
+                self.write(s.regs, r(a), Value::bool(equal == (op == Opcode::Eq)))?;
             }
             Opcode::MakeClosure => {
                 let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
@@ -432,11 +418,7 @@ impl Vm {
                 };
                 let function = *function;
                 self.scratch.data.clear();
-                self.scratch.data.extend([
-                    Value::int(function.0 as i64),
-                    Value::int(s.code.version as i64),
-                    Value::int(self.program.package().functions[function.index()].module.0 as i64),
-                ]);
+                self.scratch.data.push(Value::int(i64::from(function.0)));
                 for source in captures {
                     let value = match *source {
                         CaptureSource::Binding(id) => {
@@ -447,7 +429,7 @@ impl Vm {
                             let closure = self
                                 .script_closure(s.env.slot_read(self, 0).map_err(heap_fault)?)
                                 .map_err(vm_fault)?;
-                            self.heap.get_field(closure, id.0 + 3).map_err(heap_fault)?
+                            self.heap.get_field(closure, id.0 + 1).map_err(heap_fault)?
                         }
                     };
                     self.scratch.data.push(value);

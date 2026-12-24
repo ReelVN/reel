@@ -529,10 +529,7 @@ mod tests {
         // The entry has no parameter window space for a prebound receiver.
         let entry = vm
             .heap
-            .alloc_record(
-                ObjectKind::Closure,
-                &[Value::int(0), Value::int(1), Value::int(0)],
-            )
+            .alloc_record(ObjectKind::Closure, &[Value::int(0)])
             .unwrap();
         let receiver = vm
             .heap

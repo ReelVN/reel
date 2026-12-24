@@ -61,7 +61,7 @@ fn derived_output(vm: &Vm) -> Value {
                 .is_some_and(|object| object.derived)
         })
         .unwrap();
-    Value::object(vm.heap.id(), key.data().as_ffi())
+    Value::object(key.data().as_ffi())
 }
 
 #[test]
@@ -208,10 +208,7 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     let fields = vm.heap.alloc_array(&[cell]).unwrap();
     let closure = vm
         .heap
-        .alloc_record(
-            ObjectKind::Closure,
-            &[Value::int(0), Value::int(1), Value::int(0)],
-        )
+        .alloc_record(ObjectKind::Closure, &[Value::int(0)])
         .unwrap();
     let closures = vm.heap.alloc_array(&[closure]).unwrap();
     for (slot, value) in [
@@ -634,12 +631,12 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         .unwrap();
     let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
     assert_eq!(finish(&mut vm, task), Ok(42));
-    let (_, bits) = members.object_parts().unwrap();
+    let bits = members.object_key().unwrap();
     vm.class_member_hints.remember(
         FunctionId(0),
         Pc(0),
         0,
-        Value::object(vm.heap.id(), bits ^ (1 << 32)),
+        Value::object(bits ^ (2 << 32)),
         vm.heap.info(members).unwrap().content_version,
     );
     assert_eq!(read(&mut vm, instance), Ok(42));
@@ -782,10 +779,7 @@ fn cached_method_uses_the_current_closure_after_array_swap() {
     let original = vm.heap.get_field(closures, 0).unwrap();
     let other = vm
         .heap
-        .alloc_record(
-            ObjectKind::Closure,
-            &[Value::int(0), Value::int(1), Value::int(0)],
-        )
+        .alloc_record(ObjectKind::Closure, &[Value::int(0)])
         .unwrap();
     vm.heap.array_push(closures, other).unwrap();
     let resolve = |vm: &mut Vm| {

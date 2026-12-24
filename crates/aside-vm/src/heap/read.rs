@@ -9,7 +9,24 @@ pub(crate) struct ObjectRead<'a> {
 }
 
 impl Heap {
-    /// Resolve heap identity, full generation, retirement and GC cutoff once.
+    // Internal counters preserve all 64 bits, including when they outgrow an immediate.
+    pub(super) fn counter(&self, value: Value) -> Result<u64, HeapError> {
+        self.as_int(value)
+            .map(|n| n as u64)
+            .ok_or(HeapError::TypeMismatch)
+    }
+
+    pub(super) fn set_counter(
+        &mut self,
+        sequence: Value,
+        offset: u32,
+        n: u64,
+    ) -> Result<(), HeapError> {
+        let value = self.int(n as i64)?;
+        self.set_field(sequence, offset, value)
+    }
+
+    /// Resolve full generation, retirement and GC cutoff once.
     #[inline]
     pub(crate) fn read_object(&self, value: Value) -> Result<ObjectRead<'_>, HeapError> {
         Ok(ObjectRead {

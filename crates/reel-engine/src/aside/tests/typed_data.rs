@@ -381,7 +381,7 @@ fn cancelling_typed_capture_and_restore_releases_roots_and_scratch() {
     assert_eq!(vm.vm.heap().stats().roots, baseline);
 }
 
-struct NativeObject(aside_vm::HeapHandle);
+struct NativeObject(aside_vm::RootHandle);
 
 impl CaptureReferences for NativeObject {
     fn capture(
@@ -446,7 +446,7 @@ impl RestoreReferences for RestoreNativeObject {
 fn capture_native_aliases(
     heap: &mut aside_vm::Heap,
     owner: RootOwner,
-) -> (Arc<TypedDocument>, aside_vm::HeapHandle) {
+) -> (Arc<TypedDocument>, aside_vm::RootHandle) {
     let registry = Registry::new(heap, owner, Identities::default()).unwrap();
     let fields = heap.alloc_dict().unwrap();
     let native = heap.alloc_host(fields, &[], None).unwrap();

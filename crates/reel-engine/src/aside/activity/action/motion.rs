@@ -68,7 +68,7 @@ impl Operation {
                 let info = heap.info(first)?;
                 if info.kind != ObjectKind::Tuple
                     || info.len != 2
-                    || stage::number(heap.sequence_get(first, 0)?)? != 0.
+                    || stage::number(heap, heap.sequence_get(first, 0)?)? != 0.
                 {
                     return Err(AdapterError::Input("keyframes must start with (0, values)"));
                 }
@@ -121,10 +121,13 @@ impl Plan<'_> {
             let name = model::pose_name(heap, key)?;
             let field = if is_model {
                 let field = model::field(heap, target, &name)?;
-                stage::number(heap.host_property(PropertyId {
-                    host: target,
-                    field,
-                })?)?;
+                stage::number(
+                    heap,
+                    heap.host_property(PropertyId {
+                        host: target,
+                        field,
+                    })?,
+                )?;
                 field
             } else {
                 node_field(heap, stage, target, &name)?
@@ -143,7 +146,13 @@ impl Plan<'_> {
                 };
                 let easing = tween_easing(heap, args[3])?;
                 let goals = clip.goals(heap, &start, &end)?;
-                tween_description(heap, target, stage::nonnegative(args[2])?, easing, goals)
+                tween_description(
+                    heap,
+                    target,
+                    stage::nonnegative(heap, args[2])?,
+                    easing,
+                    goals,
+                )
             }
             Operation::Keyframes => clip.keyframes(heap, args[1], self.rows, self.fields, args[2]),
             Operation::Blend => driver::blend(heap, &clip, args[1], self.fields, args[3], args[4]),
@@ -192,7 +201,7 @@ impl Clip {
             if shape.kind != ObjectKind::Tuple || !(2..=3).contains(&shape.len) {
                 return Err(AdapterError::Input("expected (seconds, values[, easing])"));
             }
-            let next = stage::number(heap.sequence_get(key, 0)?)?;
+            let next = stage::number(heap, heap.sequence_get(key, 0)?)?;
             if next <= time {
                 return Err(AdapterError::Input("keyframe times must strictly increase"));
             }
@@ -251,7 +260,7 @@ impl Clip {
                 host: self.target,
                 field: self.channels[slot].field,
             };
-            let number = Value::float(stage::number(value)?);
+            let number = Value::float(stage::number(heap, value)?);
             heap.validate_property_write(property, number)?;
             values[slot] = number;
         }
@@ -311,14 +320,14 @@ impl Interval {
     ) -> Result<(f64, f64), AdapterError> {
         let index = KEY_HEADER + channel;
         Ok((
-            stage::number(heap.sequence_get(self.start, index)?)?,
-            stage::number(heap.sequence_get(self.end, index)?)?,
+            stage::number(heap, heap.sequence_get(self.start, index)?)?,
+            stage::number(heap, heap.sequence_get(self.end, index)?)?,
         ))
     }
 }
 
 fn key_time(heap: &Heap, row: Value) -> Result<f64, AdapterError> {
-    stage::number(heap.sequence_get(row, 0)?)
+    stage::number(heap, heap.sequence_get(row, 0)?)
 }
 
 /// The search also handles a late sample that skips multiple segment boundaries.
@@ -390,10 +399,10 @@ pub(in crate::aside::activity) fn validate_key_step(
         return Err(invalid);
     }
     for field in KEY_HEADER..info.len {
-        stage::number(heap.sequence_get(row, field)?)?;
+        stage::number(heap, heap.sequence_get(row, field)?)?;
     }
     let last = *cursor + 1 == keys.len;
-    if last && time != stage::nonnegative(payload(heap, action, DURATION)?)? {
+    if last && time != stage::nonnegative(heap, payload(heap, action, DURATION)?)? {
         return Err(invalid);
     }
     *cursor += 1;

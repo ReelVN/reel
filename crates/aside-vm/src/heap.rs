@@ -16,8 +16,8 @@ use crate::HeapBudgetUsage;
 use crate::gc::Collector;
 use crate::payload::{Bytes, Dict, Payload, Values};
 use crate::budget::BOOK_BYTES;
-use crate::slots::{HeapKey, RootKey, Slots, heap_key, index};
-use crate::{GcPhase, HeapHandle, HeapId, SessionEpoch, Value, WeakHandle};
+use crate::slots::{ObjRef, RootKey, Slots, heap_key, index};
+use crate::{GcPhase, RootHandle, HeapId, SessionEpoch, Value, WeakHandle};
 pub use dict::*;
 pub use properties::{
     PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites,
@@ -59,12 +59,15 @@ pub enum ObjectKind {
     CoreError,
     /// Private reactive dependency sequence; not a script-mutable array.
     Dependencies,
+    /// Traced storage for a signed integer outside the immediate range.
+    BigInt,
 }
 impl ObjectKind {
     fn values(self) -> bool {
         !matches!(
             self,
-            Self::String
+            Self::BigInt
+                | Self::String
                 | Self::Bytes
                 | Self::TextBuffer
                 | Self::ByteBuffer
@@ -97,7 +100,10 @@ impl ObjectKind {
         )
     }
     fn weak_target(self) -> bool {
-        !matches!(self, Self::Tuple | Self::String | Self::Bytes)
+        !matches!(
+            self,
+            Self::BigInt | Self::Tuple | Self::String | Self::Bytes
+        )
     }
 }
 
@@ -280,20 +286,21 @@ static IMMUTABLE_HOST: HostPropertyValidator =
     });
 
 pub(crate) struct ObjectExtras {
+    pub host_state: u64,
     pub host_validator: Option<&'static HostPropertyValidator>,
     pub host_await: Option<crate::bytecode::NativeId>,
     pub host_call: Option<crate::bytecode::FunctionId>,
     pub observable_fields: u32,
     pub observable_writable: u32,
-    pub property_owner: Option<HeapKey>,
+    pub property_owner: Option<ObjRef>,
     pub model_visit: u64,
     pub model_metadata: Value,
     pub reactive_subscribers: Value,
-    pub derived_previous: Option<HeapKey>,
-    pub derived_next: Option<HeapKey>,
+    pub derived_previous: Option<ObjRef>,
+    pub derived_next: Option<ObjRef>,
     pub evaluation: u64,
     pub property_generation: u64,
-    pub weak: Option<HeapHandle>,
+    pub weak: Option<RootHandle>,
     pub class_fields: Option<Box<[crate::CellContract]>>,
     pub class_has_initializers: bool,
 }
@@ -301,6 +308,7 @@ pub(crate) struct ObjectExtras {
 impl Default for ObjectExtras {
     fn default() -> Self {
         Self {
+            host_state: 0,
             host_validator: None,
             host_await: None,
             host_call: None,
@@ -375,7 +383,7 @@ impl Object {
         self.extras.as_deref().map_or(0, |e| e.observable_writable)
     }
     #[inline]
-    pub fn property_owner(&self) -> Option<HeapKey> {
+    pub fn property_owner(&self) -> Option<ObjRef> {
         self.extras.as_deref().and_then(|e| e.property_owner)
     }
     #[inline]
@@ -395,7 +403,7 @@ impl Object {
             .map_or(Value::NULL, |e| e.reactive_subscribers)
     }
     #[inline]
-    pub fn derived_next(&self) -> Option<HeapKey> {
+    pub fn derived_next(&self) -> Option<ObjRef> {
         self.extras.as_deref().and_then(|e| e.derived_next)
     }
     #[inline]
@@ -407,7 +415,7 @@ impl Object {
         self.extras.as_deref().map_or(0, |e| e.property_generation)
     }
     #[inline]
-    pub fn weak(&self) -> Option<HeapHandle> {
+    pub fn weak(&self) -> Option<RootHandle> {
         self.extras.as_deref().and_then(|e| e.weak)
     }
 
@@ -439,16 +447,16 @@ pub struct Heap {
     has_typed_arrays: bool,
     pub(crate) id: HeapId,
     pub(crate) epoch: SessionEpoch,
-    pub(crate) objects: Slots<HeapKey, Object>,
+    pub(crate) objects: Slots<ObjRef, Object>,
     roots: Slots<RootKey, Root>,
     pub(crate) root_index: Vec<Option<RootKey>>,
     pub(crate) root_scan_len: usize,
     pub(crate) vm_owned: bool,
     pub(crate) usage: HeapBudgetUsage,
-    pub(crate) allocations: VecDeque<HeapKey>,
-    pub(crate) weak_refs: VecDeque<HeapKey>,
-    pub(crate) gray: VecDeque<HeapKey>,
-    pub(crate) release: VecDeque<HeapKey>,
+    pub(crate) allocations: VecDeque<ObjRef>,
+    pub(crate) weak_refs: VecDeque<ObjRef>,
+    pub(crate) gray: VecDeque<ObjRef>,
+    pub(crate) release: VecDeque<ObjRef>,
     pub(crate) gc: Collector,
     property_work: Vec<(PropertyId, Value)>,
     property_batch: Vec<properties::PreparedProperty>,
@@ -462,8 +470,8 @@ pub struct Heap {
     derived_disconnect_work: Vec<Value>,
     model_work: Vec<Value>,
     model_walk: u64,
-    reactive_head: Option<HeapKey>,
-    reactive_tail: Option<HeapKey>,
+    reactive_head: Option<ObjRef>,
+    reactive_tail: Option<ObjRef>,
     reactive_capture: Option<Value>,
     evaluation: u64,
     binding_revision: u64,
@@ -483,13 +491,6 @@ pub struct Heap {
 
 impl Heap {
     pub fn new(epoch: SessionEpoch, limits: HeapLimits) -> Result<Self, HeapError> {
-        Self::with_retirement(epoch, limits, u32::MAX)
-    }
-    pub(crate) fn with_retirement(
-        epoch: SessionEpoch,
-        limits: HeapLimits,
-        retirement: u32,
-    ) -> Result<Self, HeapError> {
         if limits.max_objects == 0
             || limits.max_objects == u32::MAX
             || limits.max_roots == 0
@@ -501,9 +502,9 @@ impl Heap {
         }
         let initial_objects = limits.max_objects.min(16) as usize;
         let initial_roots = limits.max_roots.min(16) as usize;
-        let estimate = Slots::<HeapKey, Object>::bytes_for(initial_objects)
+        let estimate = Slots::<ObjRef, Object>::bytes_for(initial_objects)
             + Slots::<RootKey, Root>::bytes_for(initial_roots)
-            + initial_objects as u64 * 3 * size_of::<HeapKey>() as u64
+            + initial_objects as u64 * 3 * size_of::<ObjRef>() as u64
             + (initial_roots as u64 + 1) * size_of::<Option<RootKey>>() as u64
             + BOOK_BYTES
             + std::mem::size_of::<Self>() as u64;
@@ -526,8 +527,8 @@ impl Heap {
             has_typed_arrays: false,
             id: HeapId::fresh().ok_or(HeapError::IdentityExhausted)?,
             epoch,
-            objects: Slots::new(initial_objects, limits.max_objects as usize, retirement),
-            roots: Slots::new(initial_roots, limits.max_roots as usize, retirement),
+            objects: Slots::new(initial_objects, limits.max_objects as usize),
+            roots: Slots::new(initial_roots, limits.max_roots as usize),
             root_index: vec![None; initial_roots + 1],
             root_scan_len: 0,
             vm_owned: false,
@@ -572,7 +573,7 @@ impl Heap {
             + (heap.root_index.capacity() * std::mem::size_of::<Option<RootKey>>()) as u64
             + BOOK_BYTES
             + ((heap.allocations.capacity() + heap.gray.capacity() + heap.release.capacity())
-                * std::mem::size_of::<HeapKey>()) as u64
+                * std::mem::size_of::<ObjRef>()) as u64
             + std::mem::size_of::<Self>() as u64;
         if actual > estimate {
             heap.usage.ensure(actual - estimate)?;
@@ -628,7 +629,7 @@ impl Heap {
         Ok(())
     }
 
-    fn grow_payload(&mut self, key: HeapKey, extra: u64) -> Result<(), HeapError> {
+    fn grow_payload(&mut self, key: ObjRef, extra: u64) -> Result<(), HeapError> {
         if extra == 0 {
             return Ok(());
         }
@@ -660,14 +661,11 @@ impl Heap {
         self.payload_bytes -= bytes;
         self.usage.refund(bytes);
     }
-    pub(crate) fn key(&self, value: Value) -> Result<HeapKey, HeapError> {
-        let (heap, raw) = value.object_parts().ok_or(HeapError::WrongKind)?;
-        if heap != self.id {
-            return Err(HeapError::WrongHeap);
-        }
-        heap_key(raw).ok_or(HeapError::InvalidHandle)
+    pub(crate) fn key(&self, value: Value) -> Result<ObjRef, HeapError> {
+        let raw = value.reference().ok_or(HeapError::WrongKind)?;
+        Ok(slotmap::KeyData::from_ffi(raw).into())
     }
-    pub(crate) fn object(&self, key: HeapKey) -> Result<&Object, HeapError> {
+    pub(crate) fn object(&self, key: ObjRef) -> Result<&Object, HeapError> {
         let obj = self
             .objects
             .get(key)
@@ -679,7 +677,7 @@ impl Heap {
         Ok(obj)
     }
     pub(crate) fn validate_value(&self, value: Value) -> Result<(), HeapError> {
-        if value.object_parts().is_some() {
+        if value.reference().is_some() {
             self.object(self.key(value)?)?;
         }
         Ok(())
@@ -688,10 +686,8 @@ impl Heap {
         if self.gc.phase != GcPhase::Mark {
             return;
         }
-        let Some((_, raw)) = value.object_parts() else {
-            return;
-        };
-        let key = heap_key(raw).expect("validated full key");
+        let Some(raw) = value.reference() else { return };
+        let key = slotmap::KeyData::from_ffi(raw).into();
         if let Some(obj) = self.objects.get_mut(key)
             && !obj.dying
             && obj.mark_for_scan(self.gc.cycle)
@@ -705,7 +701,7 @@ impl Heap {
     }
     #[inline]
     pub(crate) fn root_insertion_barrier(&mut self, value: Value) -> Result<(), HeapError> {
-        if value.tag() != crate::ValueTag::Object {
+        if value.reference().is_none() {
             return Ok(());
         }
         self.object_insertion_barrier(value)
@@ -741,7 +737,7 @@ impl Heap {
         &mut self,
         kind: ObjectKind,
         payload: Payload,
-        weak: Option<HeapHandle>,
+        weak: Option<RootHandle>,
         charged: u64,
     ) -> Value {
         // All capacity/budget/type validation and initial-edge barriers preceded this.
@@ -765,7 +761,7 @@ impl Heap {
                 self.host_payload(output, DerivedSlot::Evaluation as u32)
                     .ok()
             })
-            .and_then(Value::as_int)
+            .and_then(|v| self.as_int(v))
             .unwrap_or(0) as u64;
         let extras = if weak.is_some() || evaluation != 0 {
             Some(Box::new(ObjectExtras {
@@ -804,7 +800,11 @@ impl Heap {
         if queued {
             self.gray.push_back(key);
         }
-        Value::object(self.id, key.data().as_ffi())
+        if kind == ObjectKind::BigInt {
+            Value::big_int(key.data().as_ffi())
+        } else {
+            Value::object(key.data().as_ffi())
+        }
     }
     fn allocate_values<const N: usize>(
         &mut self,
@@ -967,6 +967,34 @@ impl Heap {
         self.objects.get_mut(key).unwrap().extras_mut().host_await = Some(native);
         Ok(())
     }
+    /// Read the untraced state word of a host with the expected adapter.
+    pub fn host_state(
+        &self,
+        host: Value,
+        adapter: &'static HostPropertyValidator,
+    ) -> Result<u64, HeapError> {
+        let object = self.object(self.key(host)?)?;
+        let extras = object.extras.as_deref().ok_or(HeapError::TypeMismatch)?;
+        if extras
+            .host_validator
+            .is_some_and(|v| std::ptr::eq(v, adapter))
+        {
+            Ok(extras.host_state)
+        } else {
+            Err(HeapError::TypeMismatch)
+        }
+    }
+
+    /// Update a host's private state. This word must never hold a traced reference.
+    pub fn set_host_state(&mut self, host: Value, state: u64) -> Result<(), HeapError> {
+        self.host_fields(host)?;
+        let key = self.key(host)?;
+        let object = self.objects.get_mut(key).unwrap();
+        object.extras_mut().host_state = state;
+        self.changes.record_content_write(key, object);
+        Ok(())
+    }
+
     pub fn host_payload_len(&self, host: Value) -> Result<u32, HeapError> {
         self.read_object(host)?.host_payload_len()
     }
@@ -1116,10 +1144,9 @@ impl Heap {
     pub fn host_write_version(&self, host: Value, field: u32) -> Result<u64, HeapError> {
         self.property_fields(host)?;
         let position = self.model_position(PropertyId { host, field })?;
-        Ok(self
-            .sequence_get(self.property_versions(host)?, position)?
-            .as_int()
-            .ok_or(HeapError::WrongKind)? as u64)
+        self.as_int(self.sequence_get(self.property_versions(host)?, position)?)
+            .map(|v| v as u64)
+            .ok_or(HeapError::WrongKind)
     }
     pub(crate) fn record_host_write(&mut self, host: Value, field: u32) -> Result<(), HeapError> {
         let versions = self.property_versions(host)?;
@@ -1128,8 +1155,9 @@ impl Heap {
             while self.sequence_len(versions)? <= position {
                 self.array_push(versions, Value::int(0))?;
             }
-            let version = self.sequence_get(versions, position)?.as_int().unwrap();
-            self.set_field(versions, position, Value::int(version.wrapping_add(1)))?;
+            let version = self.as_int(self.sequence_get(versions, position)?).unwrap();
+            let next = self.int(version.wrapping_add(1))?;
+            self.set_field(versions, position, next)?;
             self.host_write_revision = self.host_write_revision.wrapping_add(1);
         }
         Ok(())
@@ -1312,28 +1340,31 @@ impl Heap {
         let segment = bytes.segment(offset);
         Ok(&segment[..segment.len().min(self.limits.max_mutation_bytes as usize)])
     }
-    pub fn handle(&self, value: Value) -> Result<HeapHandle, HeapError> {
+    pub fn handle(&self, value: Value) -> Result<RootHandle, HeapError> {
         let key = self.key(value)?;
         self.object(key)?;
         Ok(self.scoped_handle(key))
     }
     // History also reports retired identities. Validate liveness when a live
     // object is needed, never while translating a recorded full slot key.
-    fn scoped_handle(&self, key: HeapKey) -> HeapHandle {
-        HeapHandle {
+    fn scoped_handle(&self, key: ObjRef) -> RootHandle {
+        RootHandle {
             heap: self.id,
             epoch: self.epoch,
             key: key.data().as_ffi(),
             _thread: PhantomData,
         }
     }
-    pub fn import_handle(&self, handle: HeapHandle) -> Result<Value, HeapError> {
+    pub fn import_handle(&self, handle: RootHandle) -> Result<Value, HeapError> {
         self.scope(handle)?;
-        let value = Value::object(self.id, handle.key);
-        self.validate_value(value)?;
-        Ok(value)
+        let key = heap_key(handle.key).ok_or(HeapError::InvalidHandle)?;
+        Ok(if self.object(key)?.kind == ObjectKind::BigInt {
+            Value::big_int(handle.key)
+        } else {
+            Value::object(handle.key)
+        })
     }
-    fn scope(&self, handle: HeapHandle) -> Result<(), HeapError> {
+    fn scope(&self, handle: RootHandle) -> Result<(), HeapError> {
         if handle.heap != self.id {
             return Err(HeapError::WrongHeap);
         }
@@ -1359,7 +1390,7 @@ impl Heap {
         if self.gc.cutoff() && obj.mark != self.gc.cycle {
             return Ok(None);
         }
-        let value = Value::object(self.id, weak.0.key);
+        let value = Value::object(weak.0.key);
         self.shade(value);
         Ok(Some(value))
     }
@@ -1397,9 +1428,9 @@ impl Heap {
         if object.dying || (self.gc.cutoff() && object.mark != self.gc.cycle) {
             return Ok(None);
         }
-        Ok(Some(Value::object(self.id, handle.key)))
+        Ok(Some(Value::object(handle.key)))
     }
-    pub(crate) fn weak_confirmed(&self, handle: HeapHandle) -> bool {
+    pub(crate) fn weak_confirmed(&self, handle: RootHandle) -> bool {
         heap_key(handle.key)
             .and_then(|k| self.objects.get(k))
             .is_some_and(|o| !o.dying && o.mark == self.gc.cycle)

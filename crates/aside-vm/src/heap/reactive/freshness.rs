@@ -64,7 +64,7 @@ impl Heap {
 
     fn push_derived_ancestor(
         &mut self,
-        key: HeapKey,
+        key: ObjRef,
         index: u32,
         work: &mut u64,
     ) -> Result<(), HeapError> {
@@ -103,7 +103,7 @@ impl Heap {
         &mut self,
         dependencies: Value,
         work: &mut u64,
-    ) -> Result<HeapKey, HeapError> {
+    ) -> Result<ObjRef, HeapError> {
         let key = self.key(dependencies)?;
         if self.dependency_payload(key)?.ancestor_revision == self.binding_revision {
             return Ok(key);

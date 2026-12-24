@@ -335,10 +335,7 @@ fn cached_script_method_reads_hit_in_scalar_blocks_and_keep_admission_and_effect
         .unwrap();
         let closure = vm
             .heap
-            .alloc_record(
-                ObjectKind::Closure,
-                &[Value::int(0), Value::int(1), Value::int(0)],
-            )
+            .alloc_record(ObjectKind::Closure, &[Value::int(0)])
             .unwrap();
         let closures = vm.heap.alloc_array(&[closure]).unwrap();
         let class = vm
