@@ -168,7 +168,7 @@ fn panel(title, children = []) {
 
 `Value` is a 16-byte tagged representation keeping 64-bit `int`, `float`, and generational object handles inline.
 
-`Vm::run_slice` advances within instruction, work, allocation, and deadline budgets and returns `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. `ResourceBlocked::progressed` records whether the task completed an earlier step in this slice. The blocked step can itself consume budget, so its charges do not count as progress. The host decides whether to reclaim memory or cancel the task.
+`Vm::run_slice` advances within slice work, allocation, and deadline budgets and returns `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. Metering checks slice limits at control-flow back-edges, calls, allocations, and large bulk operations rather than micro-slicing individual scalar steps or call setup. `ResourceBlocked::progressed` records whether the task completed an earlier step in this slice. The host decides whether to reclaim memory or cancel the task.
 
 A `HostCall` gives the host a `HostTicket` to pass to `Vm::respond` with one of the following responses.
 
@@ -196,9 +196,9 @@ Hosts integrate through registered natives, observable properties, nominal types
 
 The compiler shares its remaining memory budget with the bytecode verifier. If this tighter ceiling stops verification, lowering reports `Limit`. A quota set explicitly on the bytecode package still reports `Bytecode`.
 
-Execution budgets meter instructions, container work, hashing/comparisons, copied bytes, GC edges, and heap bytes. Long operations (string ops, sorting, container bulk edits, tuple equality/hashing, spreads) execute in resumable slices and check `ConcurrentModification` before atomic commit.
+Execution budgets enforce coarse slice limits (fuel on back-edges and calls, allocation caps, and deadlines) while long operations (string ops, sorting, container bulk edits, spreads) execute in bounded slices and check `ConcurrentModification` before atomic commit.
 
-The heap uses an incremental tri-color mark-and-sweep collector over generational object handles with insertion write barriers, explicit root handles, contiguous `RootRange` scanning, and budgeted weak-reference and sweep queues. Hosts configure `VmLimits` (`HeapLimits`, `max_tasks`, frame slot capacities).
+The heap uses an incremental tri-color mark-and-sweep collector over compact typed objects (with flat instance fields, hash-table insertion-ordered dictionaries, and cold side-tables for host/reactive metadata), explicit root handles, and per-task call stacks. Hosts configure `VmLimits` (`HeapLimits`, `max_tasks`, stack capacities).
 
 ## 17. Snapshots, restoration, and versions
 
@@ -225,9 +225,9 @@ Native registrations and callable functions have distinct, program-local IDs. A 
 
 The host may register more natives than a program declares. For each program, `aside_host::runtime_support` resolves every declared symbol and ABI version against those trusted contracts, including entries used only by implicit methods. The resulting `RuntimeSupport.natives` has exactly one entry per program registration in `NativeId` order. The VM independently checks each entry's identity, signature and required capabilities before execution.
 
-Wire encoding, instruction formats, and 32 KiB compressed execution pages are specified in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md). Key compiler/executor contracts:
-- **Parameter defaults & shared Cells**: Parameters read by later defaults or mutable captures allocate shared `Cell` objects verified by `VerifiedProgram` prefixes; constant defaults load directly.
-- **Contiguous `FrameSlots` & `RootRange`**: Hot registers occupy reusable contiguous windows indexed by `base + Reg` with uninitialized bitmaps and generational `RootRangeToken` descriptors updated at safe points under write barriers.
+Wire encoding and instruction formats are specified in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md). Key compiler/executor contracts:
+- **Parameter defaults & captures**: Parameters read by later defaults or mutable captures share cells/upvalues; ordinary locals and constant defaults stay directly in stack registers without per-slot heap allocation.
+- **Contiguous per-task call stacks**: Active frames share contiguous register storage per task without multi-window free-span allocation or per-register stack write barriers; GC traces active task stacks directly.
 - **Effective context accumulation**: Function contexts (`Ordinary`, `NoWait`, `Init`, `Derived`) narrow monotonically down call chains and across `CallScript` boundaries.
 - **Spreads & evaluation order**: Arguments and container spreads shallow-capture at source position before signature binding; `finally` regions prohibit jumps in/out and run in `NoWait`.
 

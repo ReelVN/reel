@@ -168,7 +168,7 @@ fn panel(title, children = []) {
 
 `Value` 采用 16 字节带标签表示，内联保存 64 位 `int`、`float` 与代际对象句柄。
 
-`Vm::run_slice` 按指令、工作量、分配与时限额度推进，返回 `Returned`、`BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked`。`ResourceBlocked::progressed` 记录该任务在本分片中受阻前是否已完成其他步骤。受阻步骤本身也可能消耗额度，这部分消耗不计作进展。由宿主决定回收内存或取消任务。
+`Vm::run_slice` 按分片工作量、分配与时限额度推进，返回 `Returned`、`BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked`。计量在控制流回边、调用、分配与大型批量操作处检查额度，而不对单条标量指令或调用准备做微步切片。`ResourceBlocked::progressed` 记录该任务在本分片中受阻前是否已完成其他步骤。由宿主决定回收内存或取消任务。
 
 收到 `HostCall` 时，宿主将其中的 `HostTicket` 和下列响应之一传给 `Vm::respond`。
 
@@ -196,9 +196,9 @@ fn panel(title, children = []) {
 
 编译器将剩余内存预算交给字节码校验器。若校验因编译器收紧的内存上限而中止，代码生成阶段报告 `Limit`。若触及字节码包自身的限额，则报告 `Bytecode`。
 
-执行预算计量指令、容器操作、哈希/比较、复制字节、GC 边与堆字节数。长操作（字符串处理、排序、批量编辑、元组比较/哈希、展开）分片推进并在原子提交前检查 `ConcurrentModification`。
+执行预算采用粗粒度分片限额（回边与调用的 fuel 计数、分配上限与截止时间），长操作（字符串处理、排序、批量编辑、展开）在有界分片内推进并在原子提交前检查 `ConcurrentModification`。
 
-堆采用增量三色标记清扫回收器，配合代际句柄、插入写屏障、显式根句柄、连续 `RootRange` 扫描及有界弱引用与清扫队列。宿主通过 `VmLimits`（`HeapLimits`、`max_tasks`、帧槽容量）配置限额。
+堆采用增量三色标记清扫回收器，管理紧凑的类型化对象（含扁平实例字段、哈希表保序字典及存放宿主/响应式冷数据的侧表）、显式根句柄与每任务连续调用栈。宿主通过 `VmLimits`（`HeapLimits`、`max_tasks`、栈容量）配置限额。
 
 ## 17. 快照、恢复与版本
 
@@ -225,9 +225,9 @@ Aside 支持两类持久化边界：
 
 宿主可以注册多于程序声明的原生函数。`aside_host::runtime_support` 按程序逐一从可信宿主契约中解析声明的符号与 ABI 版本，包括仅供隐式方法使用的条目。生成的 `RuntimeSupport.natives` 按 `NativeId` 排列，与程序中的注册项一一对应。VM 在执行前独立复核每项的身份、签名和所需能力。
 
-二进制编码、指令集与 32 KiB 压缩执行页规范见 [Aside 字节码格式](../crates/aside-vm/src/bytecode/FORMAT.md)。核心编译器/执行器契约：
-- **参数默认值与共享 Cell**：被后续默认表达式读取或存在可变捕获的参数分配共享 `Cell`，由 `VerifiedProgram` 前缀校验；常量默认值直接加载。
-- **连续 `FrameSlots` 与 `RootRange`**：热寄存器位于可复用的 `base + Reg` 连续窗口，配合未初始化位图与在安全点受写屏障维护的代际 `RootRangeToken`。
+二进制编码与指令集规范见 [Aside 字节码格式](../crates/aside-vm/src/bytecode/FORMAT.md)。核心编译器/执行器契约：
+- **参数默认值与捕获**：被后续默认表达式读取或存在可变捕获的参数共享 cell/upvalue；普通局部变量与常量默认值直接驻留栈寄存器，不额外分配堆对象。
+- **每任务连续调用栈**：活动帧共用每个任务的连续寄存器栈，无需多窗口空闲块分配器或寄存器栈写屏障；GC 直接扫描活跃任务栈。
 - **有效上下文累计**：函数上下文（`Ordinary`、`NoWait`、`Init`、`Derived`）沿调用链和 `CallScript` 边界单调收紧。
 - **展开与求值顺序**：实参和集合展开在源码位置浅捕获后再绑定签名；`finally` 区域禁止跳入跳出并在 `NoWait` 中执行。
 
