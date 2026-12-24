@@ -1,5 +1,5 @@
-//! Per-call property proposals use ordinary rooted arrays and a byte index.
-//! These containers publish neither host values nor subscription edges.
+//! Joint publication keeps its proposed values private until all checks succeed.
+//! A suspended host call owns its plan through a single ordinary GC root.
 use super::*;
 mod commit;
 mod index;
@@ -10,15 +10,17 @@ mod prepare;
 mod publication_tests;
 
 /// A private proposal retained in the calling native's continuation values.
-/// Keeping this value rooted preserves its plan across GC and snapshots.
+/// The root preserves work across GC. Restoring a snapshot restarts preparation.
 #[derive(Clone, Copy, Debug)]
 pub struct PropertyBatch(Value);
 impl PropertyBatch {
     /// Work admitted before creating a private per-call continuation plan.
     pub const INITIAL_WORK: u64 = 32;
+    /// Return the root retained by a native continuation.
     pub fn value(self) -> Value {
         self.0
     }
+    /// Resume a batch from a rooted native continuation value.
     pub fn from_value(value: Value) -> Self {
         Self(value)
     }
@@ -44,68 +46,9 @@ pub enum PropertyBatchProgress {
     },
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum State {
-    Bindings,
-    Phase,
-    Cursor,
-    Subscriber,
-    Entries,
-    Index,
-    Root,
-    Script,
-    Publication,
-    Inputs,
-    SourceWalk,
-    SourceActive,
-    Graphs,
-    CommitWork,
-    ValidationWork,
-    Adoptions,
-    Count,
-}
-
-// Snapshot slots store the raw phase. Unknown numbers remain readable until
-// the driver admits an item and checks its cursor, just like other phases.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Phase(u64);
-
-impl Phase {
-    const RESOLVE_SOURCES: Self = Self(0);
-    const DIRECT_VALUES: Self = Self(1);
-    const TARGET_VALUES: Self = Self(2);
-    const SUBSCRIBERS: Self = Self(3);
-    const VALIDATE: Self = Self(4);
-    const PROPERTY_GRAPHS: Self = Self(5);
-    const PREPARED: Self = Self(6);
-    const COMMITTED: Self = Self(7);
-    const MODEL_ADOPTIONS: Self = Self(8);
-}
-
-const FIELDS: u32 = 7;
-const INPUT_FIELDS: u32 = 4;
-const INPUT_ACCESS: u32 = 2;
-const INPUT_VERSION: u32 = 3;
-const HOST: u32 = 0;
-// A field occupies the low 32 bits; private flags share its integer slot.
-const FIELD: u32 = 1;
-const VALUE: u32 = 2;
-const VERSION: u32 = 3;
-const REACTIVE: u32 = 4;
-const REACTIVE_VERSION: u32 = 5;
-const VALIDATION: u32 = 6;
-const REBOUND: i64 = 1 << 32;
-const WRITABLE: i64 = 1 << 33;
-const EMPTY: u32 = u32::MAX;
+use index::{Records, push};
+use PropertyBatchProgress::*;
 const ITEM_WORK: u64 = 32;
-
-struct CursorEntry {
-    property: PropertyId,
-    value: Value,
-    writable: bool,
-}
-
 // Preparation and replay store the next grant in different places. Both
 // settle the work already spent before deciding whether validation can retry.
 fn validation_retry(grant: u64, result: Result<(), HeapError>) -> Result<Option<u64>, HeapError> {
@@ -118,273 +61,346 @@ fn validation_retry(grant: u64, result: Result<(), HeapError>) -> Result<Option<
     }
 }
 
-// Resolved inputs and proposed entries share the same address prefix. The
-// high bits of an entry's field word are flags, not part of its field ID.
-impl ObjectRead<'_> {
-    fn cursor_key(self, offset: u32) -> Result<(PropertyId, i64), HeapError> {
-        let host = self.sequence_get(offset + HOST)?;
-        let flags = self
-            .sequence_get(offset + FIELD)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)?;
-        let property = PropertyId {
-            host,
-            field: flags as u32,
-        };
-        Ok((property, flags))
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Inputs,
+    Resolve,
+    Direct,
+    Targets,
+    Subscribers,
+    Validate,
+    Graphs,
+    Adoptions,
+    Prepared,
+    Committed,
+}
 
-    fn cursor_entry(self, index: u32) -> Result<CursorEntry, HeapError> {
-        let offset = index * FIELDS;
-        let (property, flags) = self.cursor_key(offset)?;
-        Ok(CursorEntry {
-            property,
-            value: self.sequence_get(offset + VALUE)?,
-            writable: flags & WRITABLE != 0,
-        })
+#[derive(Clone, Copy)]
+struct Input {
+    value: Value,
+    source: PropertyId,
+    // A writable flag, or a rooted stack of numeric mappings applied in reverse.
+    access: Value,
+    version: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    value: Value,
+    version: u64,
+    reactive: Value,
+    reactive_version: u64,
+    writable: bool,
+    rebound: bool,
+    validation: u64,
+}
+
+#[derive(Default)]
+pub(in crate::heap) struct Assignments(Records<Input>);
+
+impl PropertyWrites for Assignments {
+    fn len(&self) -> usize {
+        self.0.items.len()
+    }
+    fn get(&self, index: usize) -> Option<(PropertyId, Value)> {
+        self.0
+            .items
+            .get(index)
+            .map(|&(target, input)| (target, input.value))
+    }
+}
+impl Assignments {
+    // Existing connections are acyclic. A loop crosses more newly assigned
+    // edges than there are assignments, even through an old alias chain.
+    pub(in crate::heap) fn binding(
+        &self,
+        heap: &Heap,
+        property: PropertyId,
+        changed: &mut u64,
+    ) -> Result<Value, HeapError> {
+        if let Some(i) = self.0.position(property) {
+            let value = self.0.items[i].1.value;
+            if heap.is_property_ref(value) {
+                *changed += 1;
+                if *changed > self.len() as u64 {
+                    return Err(HeapError::BindingCycle);
+                }
+                return Ok(value);
+            }
+        }
+        heap.property_binding(property)
     }
 }
 
-impl Heap {
-    fn cursor_state(&self, plan: Value, state: State) -> Result<Value, HeapError> {
-        self.sequence_get(plan, state as u32)
-    }
-    fn cursor_number(&self, plan: Value, state: State) -> Result<u64, HeapError> {
-        self.counter(self.cursor_state(plan, state)?)
-    }
-    fn cursor_set(&mut self, plan: Value, state: State, value: u64) -> Result<(), HeapError> {
-        self.set_counter(plan, state as u32, value)
-    }
-    fn cursor_phase(&self, plan: Value) -> Result<Phase, HeapError> {
-        self.cursor_number(plan, State::Phase).map(Phase)
-    }
-    fn start_property_phase(&mut self, plan: Value, phase: Phase) -> Result<(), HeapError> {
-        self.cursor_set(plan, State::Phase, phase.0)?;
-        self.cursor_set(plan, State::Cursor, 0)
-    }
-    fn cursor_entries(&self, plan: Value) -> Result<Value, HeapError> {
-        self.cursor_state(plan, State::Entries)
-    }
-
-    fn cursor_len(&self, plan: Value) -> Result<u32, HeapError> {
-        Ok(self.sequence_len(self.cursor_entries(plan)?)? / FIELDS)
-    }
-
-    fn cursor_records(&self, plan: Value) -> Result<ObjectRead<'_>, HeapError> {
-        self.read_object(self.cursor_entries(plan)?)
-    }
-
-    pub(super) fn cursor_property_read(
-        &self,
-        plan: Value,
-        property: PropertyId,
-    ) -> Result<Value, HeapError> {
-        if let Some(index) = self.cursor_leaf(plan, property)? {
-            let entries = self.cursor_records(plan)?;
-            let offset = index * FIELDS;
-            if entries.cursor_key(offset)?.0.same(property) {
-                return entries.sequence_get(offset + VALUE);
-            }
-        }
-        self.host_property(property)
-    }
-
-    fn cursor_push(
-        &mut self,
-        plan: Value,
-        property: PropertyId,
-        value: Value,
-        proposal: Proposal,
-        writable: bool,
-    ) -> Result<(), HeapError> {
-        let previous = self.cursor_leaf(plan, property)?;
-        let entries = self.cursor_entries(plan)?;
-        let existing = if let Some(index) = previous {
-            let records = self.read_object(entries)?;
-            let offset = index * FIELDS;
-            let (address, flags) = records.cursor_key(offset)?;
-            address.same(property).then_some((records, offset, flags))
-        } else {
-            None
-        };
-        if existing.is_some_and(|(_, _, flags)| flags & REBOUND != 0) {
-            return Ok(());
-        }
-        let value = proposal.resolve(self, property, value)?;
-        let rebound = proposal.rebound();
-        if let Some((records, offset, flags)) = existing {
-            let old = records.sequence_get(offset + VALUE)?;
-            if !self.same_value(old, value) {
-                return Err(HeapError::PropertyConflict);
-            }
-            if rebound {
-                self.set_field(entries, offset + FIELD, Value::int(flags | REBOUND))?;
-            }
-            return Ok(());
-        }
-        let count = self.cursor_len(plan)?;
-        let version = self
-            .info(self.property_fields(property.host)?)?
-            .content_version;
-        let reactive = self
-            .object(self.key(property.host)?)?
-            .extras(&self.changes)
-            .reactive_subscribers;
-        let reactive_version = if reactive.same_bits(Value::NULL) {
-            0
-        } else {
-            self.info(reactive)?.content_version
-        };
-        for next in [
-            property.host,
-            Value::int(
-                i64::from(property.field)
-                    | if rebound { REBOUND } else { 0 }
-                    | if writable { WRITABLE } else { 0 },
-            ),
-            value,
-            self.int(version as i64)?,
-            reactive,
-            self.int(reactive_version as i64)?,
-            Value::int(0),
-        ] {
-            self.array_push(entries, next)?;
-        }
-        self.insert_cursor_leaf(plan, property, previous, count)
-    }
-
-    fn reset_property_batch(&mut self, plan: Value) -> Result<(), HeapError> {
-        let entries = self.alloc_array(&[])?;
-        let index = self.alloc_byte_buffer(&[])?;
-        let key = self.key(index)?;
-        self.objects.get_mut(key).unwrap().set_local_index(true);
-        let inputs = self.alloc_array(&[])?;
-        let graphs = self.alloc_array(&[])?;
-        let adoptions = self.alloc_array(&[])?;
-        self.cursor_set(plan, State::Bindings, self.binding_revision)?;
-        self.start_property_phase(plan, Phase::RESOLVE_SOURCES)?;
-        self.cursor_set(plan, State::Subscriber, 0)?;
-        self.set_field(plan, State::Entries as u32, entries)?;
-        self.set_field(plan, State::Index as u32, index)?;
-        self.set_field(plan, State::Inputs as u32, inputs)?;
-        self.set_field(plan, State::SourceWalk as u32, Value::NULL)?;
-        self.set_field(plan, State::SourceActive as u32, Value::bool(false))?;
-        self.set_field(plan, State::Graphs as u32, graphs)?;
-        self.set_field(plan, State::Adoptions as u32, adoptions)?;
-        self.cursor_set(plan, State::CommitWork, ITEM_WORK)?;
-        self.cursor_set(plan, State::ValidationWork, 64)?;
-        self.cursor_set(plan, State::Root, u64::from(EMPTY))
-    }
-
-    fn property_batch_is_stale(&self, plan: Value) -> Result<bool, HeapError> {
-        let index = self.cursor_state(plan, State::Index)?;
-        // The byte index was built from physical keys and is stale after restore.
-        Ok(!self.read_object(index)?.object.local_index()
-            || self.cursor_number(plan, State::Bindings)? != self.binding_revision)
-    }
-
-    fn try_restart_property_batch(
-        &mut self,
-        plan: Value,
-        work_budget: u64,
-    ) -> Result<PropertyBatchProgress, HeapError> {
-        if work_budget < PropertyBatch::INITIAL_WORK {
-            return Ok(PropertyBatchProgress::Preparing {
-                work: 0,
-                required_work: PropertyBatch::INITIAL_WORK,
-            });
-        }
-        self.restart_property_batch(plan)
-    }
-
-    // Commit has already admitted a restart if a proof fails. Keep the work
-    // spent checking proofs and charge the reset only after it succeeds.
-    fn restart_property_batch(&mut self, plan: Value) -> Result<PropertyBatchProgress, HeapError> {
-        self.reset_property_batch(plan)?;
-        let work = self.property_work_used.get() + PropertyBatch::INITIAL_WORK;
-        self.property_work_used.set(work);
-        Ok(PropertyBatchProgress::Preparing {
-            work,
-            required_work: ITEM_WORK,
+pub(crate) struct Batch {
+    pub(in crate::heap) script: bool,
+    pub(in crate::heap) publication: bool,
+    revision: Option<u64>,
+    phase: Phase,
+    cursor: usize,
+    subscriber: u32,
+    subscriber_len: u32,
+    retained: bool,
+    changed_edges: u64,
+    commit_work: u64,
+    validation_work: u64,
+    assignments: Assignments,
+    entries: Records<Entry>,
+    graphs: Vec<Value>,
+    adoptions: Vec<Value>,
+}
+impl Batch {
+    pub(in crate::heap) fn new(script: bool, publication: bool, committed: bool) -> Box<Self> {
+        Box::new(Self {
+            script,
+            publication,
+            revision: None,
+            phase: if committed {
+                Phase::Committed
+            } else {
+                Phase::Inputs
+            },
+            cursor: 0,
+            subscriber: 0,
+            subscriber_len: 0,
+            retained: false,
+            changed_edges: 0,
+            commit_work: ITEM_WORK,
+            validation_work: 64,
+            assignments: Assignments::default(),
+            entries: Records::default(),
+            graphs: Vec::new(),
+            adoptions: Vec::new(),
         })
     }
-
-    /// Begin a private, per-call proposal. Retain value() in a native continuation;
-    /// cancellation releases it by dropping that ordinary rooted value.
-    pub fn begin_property_batch(&mut self, script: bool) -> Result<PropertyBatch, HeapError> {
-        self.new_property_batch(script, false)
+    fn reset(&mut self, revision: u64) {
+        self.revision = Some(revision);
+        self.start(Phase::Inputs);
+        self.subscriber = 0;
+        self.changed_edges = 0;
+        self.commit_work = ITEM_WORK;
+        self.validation_work = 64;
+        self.assignments.0.clear();
+        self.entries.clear();
+        self.graphs.clear();
+        self.adoptions.clear();
     }
-    /// Begin a bounded authoritative service update, including read-only outputs.
-    /// Concrete values may update service fields; replacement bindings retain
-    /// ordinary write permissions. Root and advance this plan like a configuration.
-    pub fn begin_host_publication(&mut self) -> Result<PropertyBatch, HeapError> {
-        self.new_property_batch(false, true)
+    pub(in crate::heap) fn committed(&self) -> bool {
+        self.phase == Phase::Committed
     }
-    fn new_property_batch(
+    fn start(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.cursor = 0;
+    }
+    pub(crate) fn capacity_bytes(&self) -> u64 {
+        size_of::<Self>() as u64
+            + self.assignments.0.capacity_bytes()
+            + self.entries.capacity_bytes()
+            + ((self.graphs.capacity() + self.adoptions.capacity()) * size_of::<Value>()) as u64
+    }
+    pub(crate) fn edge_count(&self) -> u32 {
+        (self.assignments.len() * 4
+            + self.entries.items.len() * 3
+            + self.graphs.len()
+            + self.adoptions.len()) as u32
+    }
+    pub(crate) fn edge(&self, cursor: u32) -> Option<Value> {
+        let mut i = cursor as usize;
+        if let Some(&(target, input)) = self.assignments.0.items.get(i / 4) {
+            return Some([target.host, input.value, input.source.host, input.access][i % 4]);
+        }
+        i -= self.assignments.len() * 4;
+        if let Some(&(property, entry)) = self.entries.items.get(i / 3) {
+            return Some([property.host, entry.value, entry.reactive][i % 3]);
+        }
+        i -= self.entries.items.len() * 3;
+        if let Some(&graph) = self.graphs.get(i) {
+            return Some(graph);
+        }
+        self.adoptions.get(i - self.graphs.len()).copied()
+    }
+    pub(super) fn read(&self, heap: &Heap, property: PropertyId) -> Result<Value, HeapError> {
+        match self.entries.position(property) {
+            Some(i) => Ok(self.entries.items[i].1.value),
+            None => heap.host_property(property),
+        }
+    }
+    fn restart(&mut self, heap: &Heap, grant: u64) -> PropertyBatchProgress {
+        if grant < PropertyBatch::INITIAL_WORK {
+            return Preparing {
+                work: 0,
+                required_work: PropertyBatch::INITIAL_WORK,
+            };
+        }
+        self.reset(heap.binding_revision);
+        heap.charge_property_work(PropertyBatch::INITIAL_WORK);
+        Preparing {
+            work: heap.property_configuration_work(),
+            required_work: ITEM_WORK,
+        }
+    }
+}
+impl Heap {
+    // The native caller borrows all input arguments until completion. A
+    // continuation only needs a heap object if preparation actually yields.
+    fn new_batch(&mut self, script: bool, publication: bool) -> Result<Box<Batch>, HeapError> {
+        let mut plan = if let Some(mut plan) = self.reusable_batch.take() {
+            plan.script = script;
+            plan.publication = publication;
+            plan
+        } else {
+            self.charge_delta(0, size_of::<Batch>() as u64)?;
+            Batch::new(script, publication, false)
+        };
+        plan.reset(self.binding_revision);
+        Ok(plan)
+    }
+    fn retain_batch(&mut self, plan: Box<Batch>) -> Result<PropertyBatch, HeapError> {
+        if let Err(error) = self.ensure_object_slot() {
+            self.reusable_batch = Some(plan);
+            return Err(error);
+        }
+        // Its capacity was already charged while preparing the proposal.
+        Ok(PropertyBatch(self.allocate(
+            ObjectKind::PropertyBatch,
+            Payload::Batch(Some(plan)),
+            None,
+            0,
+        )))
+    }
+    fn with_batch<R>(
         &mut self,
-        script: bool,
-        publication: bool,
-    ) -> Result<PropertyBatch, HeapError> {
-        let plan = self.alloc_array(&[Value::NULL; State::Count as usize])?;
-        self.set_field(plan, State::Script as u32, Value::bool(script))?;
-        self.set_field(plan, State::Publication as u32, Value::bool(publication))?;
-        self.reset_property_batch(plan)?;
-        Ok(PropertyBatch(plan))
+        batch: PropertyBatch,
+        run: impl FnOnce(&mut Self, &mut Batch) -> Result<R, HeapError>,
+    ) -> Result<R, HeapError> {
+        let key = self.key(batch.0)?;
+        let Payload::Batch(slot) = &mut self
+            .objects
+            .get_mut(key)
+            .ok_or(HeapError::InvalidHandle)?
+            .payload
+        else {
+            return Err(HeapError::WrongKind);
+        };
+        let mut plan = slot.take().ok_or(HeapError::WrongKind)?;
+        plan.retained = true;
+        let result = run(self, &mut plan);
+        self.objects.get_mut(key).unwrap().payload = Payload::Batch(Some(plan));
+        result
     }
-    /// Prepare bounded graph items without publishing any author value or edge.
-    /// Interleaved writes restart the pure plan using the original rooted inputs.
+    pub(super) fn property_plan(&self, batch: PropertyBatch) -> Result<&Batch, HeapError> {
+        match &self.object(self.key(batch.0)?)?.payload {
+            Payload::Batch(Some(plan)) => Ok(plan),
+            _ => Err(HeapError::WrongKind),
+        }
+    }
+    /// Begin a private proposal. Root its value while the proposal can resume.
+    pub fn begin_property_batch(&mut self, script: bool) -> Result<PropertyBatch, HeapError> {
+        let plan = self.new_batch(script, false)?;
+        self.retain_batch(plan)
+    }
+    /// Begin an authoritative update, including read-only service outputs.
+    pub fn begin_host_publication(&mut self) -> Result<PropertyBatch, HeapError> {
+        let plan = self.new_batch(false, true)?;
+        self.retain_batch(plan)
+    }
+    /// Prepare as many assignments as the grant permits without publishing.
     pub fn step_property_batch(
         &mut self,
         batch: PropertyBatch,
         writes: &dyn PropertyWrites,
-        work_budget: u64,
+        budget: u64,
     ) -> Result<PropertyBatchProgress, HeapError> {
-        self.property_work_used.set(0);
-        let plan = batch.0;
-        // Publication can itself change the binding revision. Stepping a
-        // committed batch must still report completion.
-        let mut phase = self.cursor_phase(plan)?;
-        if phase == Phase::COMMITTED {
-            return Ok(PropertyBatchProgress::Committed { work: 0 });
-        }
-        if self.property_batch_is_stale(plan)? {
-            return self.try_restart_property_batch(plan, work_budget);
-        }
-        let mut work = 0;
-        while phase != Phase::PREPARED {
-            let required = self.property_batch_step_work(plan, phase)?;
-            if work_budget.saturating_sub(work) < required {
-                return Ok(PropertyBatchProgress::Preparing {
-                    work,
-                    required_work: required,
-                });
-            }
-            self.property_index_work.set(0);
-            let mut item_work = ITEM_WORK;
-            let result = self.prepare_property_item(plan, phase, writes, required, &mut item_work);
-            // Settle all index accesses before propagating a failed item.
-            work += item_work + self.property_index_work.get();
-            self.property_work_used.set(work);
-            result?;
-            phase = self.cursor_phase(plan)?;
-        }
-        Ok(PropertyBatchProgress::Prepared {
-            work,
-            required_commit_work: self.cursor_number(plan, State::CommitWork)?,
-        })
+        self.with_batch(batch, |heap, plan| plan.prepare(heap, writes, budget))
     }
-
-    /// Query the next step's work from the rooted plan and the current heap.
-    /// Only preparation and commit need the original property assignments.
+    /// Recheck the plan and publish all values and bindings under one grant.
+    pub fn commit_property_batch(
+        &mut self,
+        batch: PropertyBatch,
+        budget: u64,
+    ) -> Result<PropertyBatchProgress, HeapError> {
+        self.with_batch(batch, |heap, plan| plan.commit(heap, budget))
+    }
+    /// Minimum work needed by the next preparation or publication step.
     pub fn property_batch_required_work(&self, batch: PropertyBatch) -> Result<u64, HeapError> {
-        let plan = batch.0;
-        if self.property_batch_is_stale(plan)? {
-            return Ok(PropertyBatch::INITIAL_WORK);
+        self.property_plan(batch)?.required_work(self)
+    }
+    /// Configure script properties. Root a returned batch and resume it with
+    /// the same evaluated arguments until the whole configuration commits.
+    pub fn configure_host_properties(
+        &mut self,
+        pending: Option<PropertyBatch>,
+        writes: &dyn PropertyWrites,
+        budget: u64,
+    ) -> Result<(Option<PropertyBatch>, PropertyBatchProgress), HeapError> {
+        if let Some(batch) = pending {
+            let step =
+                self.with_batch(batch, |heap, plan| plan.advance(heap, writes, budget, 0))?;
+            return Ok(((!matches!(step, Committed { .. })).then_some(batch), step));
         }
-        match self.cursor_phase(plan)? {
-            Phase::PREPARED => self.cursor_number(plan, State::CommitWork),
-            Phase::COMMITTED => Ok(0),
-            phase => self.property_batch_step_work(plan, phase),
+        if budget < PropertyBatch::INITIAL_WORK {
+            return Ok((
+                None,
+                Preparing {
+                    work: 0,
+                    required_work: PropertyBatch::INITIAL_WORK,
+                },
+            ));
         }
+        self.property_work_used.set(PropertyBatch::INITIAL_WORK);
+        let mut plan = self.new_batch(true, false)?;
+        let result = plan.advance(self, writes, budget, PropertyBatch::INITIAL_WORK);
+        if matches!(result, Ok(Preparing { .. } | Prepared { .. })) {
+            return Ok((Some(self.retain_batch(plan)?), result?));
+        }
+        self.reusable_batch = Some(plan);
+        Ok((None, result?))
+    }
+    pub(super) fn apply_host_properties(
+        &mut self,
+        writes: &dyn PropertyWrites,
+        script: bool,
+        publication: bool,
+    ) -> Result<(), HeapError> {
+        let mut plan = self.new_batch(script, publication)?;
+        let result = loop {
+            match plan.advance(self, writes, u64::MAX, 0) {
+                Ok(Committed { .. }) => break Ok(()),
+                Err(e) => break Err(e),
+                _ => continue,
+            }
+        };
+        self.reusable_batch = Some(plan);
+        result
+    }
+}
+
+impl Batch {
+    fn advance(
+        &mut self,
+        heap: &mut Heap,
+        writes: &dyn PropertyWrites,
+        budget: u64,
+        mut used: u64,
+    ) -> Result<PropertyBatchProgress, HeapError> {
+        let result = self.prepare(heap, writes, budget - used).and_then(|step| {
+            if let Prepared {
+                work,
+                required_commit_work,
+            } = step
+                && budget - used - work >= required_commit_work
+            {
+                used += work;
+                self.commit(heap, budget - used)
+            } else {
+                Ok(step)
+            }
+        });
+        heap.charge_property_work(used);
+        let mut progress = result?;
+        match &mut progress {
+            Preparing { work, .. } | Prepared { work, .. } | Committed { work } => *work += used,
+        }
+        Ok(progress)
     }
 }

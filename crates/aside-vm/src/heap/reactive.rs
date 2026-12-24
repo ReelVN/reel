@@ -4,54 +4,76 @@ mod queue;
 
 mod freshness;
 mod property_cycle;
-mod scan;
 #[cfg(test)]
 mod subscription_tests;
 pub(in crate::heap) use property_cycle::PropertyGraphProgress;
-use scan::DependencyCursor;
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(crate) enum DerivedSlot {
     Closure,
     Dependencies,
-    // Active captured edges, or an empty inline scratch while Evaluation is zero.
+    // In-progress reads, or an empty reusable buffer.
     Candidate,
     Weak,
-    Parent,
-    Evaluation,
+    Active,
     Function,
     Origin,
     CallPc,
     Arguments,
     State,
+    // Temporary link while detaching a chain. No user code runs during this walk.
+    DisconnectNext,
     Suspended,
 }
 
+// Only live evaluations occupy slots. The most recent one for a task owns its reads.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Capture {
+    pub slot: usize,
+    pub output: Value,
+    pub evaluation: u64,
+    invalidated: bool,
+    disconnected: bool,
+}
+
 impl Heap {
+    pub(super) fn current_capture(&self) -> Option<Capture> {
+        self.captures
+            .iter()
+            .rev()
+            .find(|c| c.slot == self.active_slot)
+            .copied()
+    }
+
+    fn capture_index(&self, output: Value) -> Result<Option<usize>, HeapError> {
+        Ok(self
+            .host_payload(output, DerivedSlot::Active as u32)?
+            .as_int()
+            .map(|n| n as usize))
+    }
+
+    pub(super) fn push_capture(&mut self, capture: Capture) -> Result<(), HeapError> {
+        if self.captures.len() == self.captures.capacity() {
+            let extra = self.captures.len().max(4);
+            let bytes = (extra * size_of::<Capture>()) as u64;
+            self.ensure_bytes(bytes)?;
+            self.captures
+                .try_reserve_exact(extra)
+                .map_err(|_| HeapError::AllocationFailure)?;
+            self.usage.charge(bytes);
+            self.reserved += bytes;
+        }
+        self.captures.push(capture);
+        Ok(())
+    }
     pub fn alloc_derived(&mut self, closure: Value) -> Result<Value, HeapError> {
         let fields = self.alloc_dict()?;
         let name = self.alloc_string("value")?;
         self.dict_store(fields, 0, name, Value::NULL)?;
-        let output = self.alloc_host(
-            fields,
-            &[
-                closure,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-            ],
-            None,
-        )?;
+        let mut payload = [Value::NULL; DerivedSlot::Suspended as usize + 1];
+        payload[DerivedSlot::Closure as usize] = closure;
+        let output = self.alloc_host(fields, &payload, None)?;
         self.observe_host_properties(output, 0, 1)?;
         let key = self.key(output)?;
         self.objects.get_mut(key).unwrap().set_derived(true);
@@ -98,7 +120,7 @@ impl Heap {
         key: ObjRef,
     ) -> Result<&crate::dependencies::Dependencies, HeapError> {
         let Payload::Dependencies(dependencies) = &self.object(key)?.payload else {
-            unreachable!()
+            return Err(HeapError::WrongKind);
         };
         Ok(dependencies)
     }
@@ -111,34 +133,64 @@ impl Heap {
     }
 
     fn begin_capture(&mut self, output: Value, candidate: Value) -> Result<(), HeapError> {
-        let evaluation = self.evaluation.wrapping_add(1).max(1);
-        let stamp = self.int(evaluation as i64)?;
+        if self.capture_index(output)?.is_some() {
+            return Err(HeapError::BindingCycle);
+        }
+        let evaluation = self
+            .evaluation
+            .checked_add(1)
+            .ok_or(HeapError::IdentityExhausted)?;
+        self.root_insertion_barrier(output)?;
         self.set_host_payload(output, DerivedSlot::Candidate as u32, candidate)?;
+        self.push_capture(Capture {
+            slot: self.active_slot,
+            output,
+            evaluation,
+            invalidated: self.derived_is_queued(output)?,
+            disconnected: false,
+        })?;
         self.set_host_payload(
             output,
-            DerivedSlot::Parent as u32,
-            self.reactive_capture.unwrap_or(Value::NULL),
+            DerivedSlot::Active as u32,
+            Value::int((self.captures.len() - 1) as i64),
         )?;
-        self.set_host_payload(output, DerivedSlot::Evaluation as u32, stamp)?;
         self.evaluation = evaluation;
-        self.reactive_capture = Some(output);
         Ok(())
     }
 
-    /// End or abandon the active capture and restore its parent. Small candidates
-    /// release their strong edges into reusable empty scratch; larger candidates
-    /// are detached for incremental GC. This does not replace committed inputs.
+    /// Abandon the current evaluation without replacing the committed reads.
     pub fn end_derived(&mut self, output: Value) -> Result<(), HeapError> {
-        if !self
-            .reactive_capture
-            .is_some_and(|active| active.same_bits(output))
-        {
+        self.finish_capture(output, false)
+    }
+
+    fn finish_capture(&mut self, output: Value, committed: bool) -> Result<(), HeapError> {
+        let Some(index) = self
+            .captures
+            .iter()
+            .rposition(|c| c.slot == self.active_slot)
+        else {
+            return Ok(());
+        };
+        if !self.captures[index].output.same_bits(output) {
             return Ok(());
         }
-        let parent = self.host_payload(output, DerivedSlot::Parent as u32)?;
-        self.reactive_capture = (!parent.same_bits(Value::NULL)).then_some(parent);
-        self.set_host_payload(output, DerivedSlot::Parent as u32, Value::NULL)?;
-        self.set_host_payload(output, DerivedSlot::Evaluation as u32, Value::int(0))?;
+        let active = self.captures.remove(index);
+        self.set_host_payload(output, DerivedSlot::Active as u32, Value::NULL)?;
+        for i in index..self.captures.len() {
+            self.set_host_payload(
+                self.captures[i].output,
+                DerivedSlot::Active as u32,
+                Value::int(i as i64),
+            )?;
+        }
+        if !committed && !active.disconnected {
+            let key = self.key(output)?;
+            if active.invalidated {
+                self.enqueue_derived(key);
+            } else {
+                self.unlink_derived(key);
+            }
+        }
         let candidate = self.host_payload(output, DerivedSlot::Candidate as u32)?;
         let reusable = if candidate.same_bits(Value::NULL) {
             false
@@ -164,33 +216,35 @@ impl Heap {
 
     /// Objects created by this evaluation are private until it returns.
     pub fn derived_write_allowed(&self, target: Value) -> bool {
-        self.reactive_capture.is_some_and(|output| {
-            let generation = self
-                .host_payload(output, DerivedSlot::Evaluation as u32)
-                .ok()
-                .and_then(|v| self.as_int(v));
+        self.current_capture().is_some_and(|capture| {
             self.key(target)
                 .ok()
                 .and_then(|key| self.objects.get(key))
                 .is_some_and(|object| {
-                    generation == Some(object.extras(&self.changes).evaluation as i64)
+                    capture.evaluation == object.extras(&self.changes).evaluation
                         && !object.model()
                         && object.extras(&self.changes).observable_fields == 0
                 })
         })
     }
 
-    /// Called at semantic reads, never during key lookup, validation or GC.
-    pub fn observe_read(&mut self, value: Value, field: Option<u32>) -> Result<(), HeapError> {
-        let Some(output) = self.reactive_capture else {
-            return Ok(());
+    fn observation(
+        &self,
+        value: Value,
+        field: Option<u32>,
+    ) -> Result<Option<(Value, Value)>, HeapError> {
+        let Some(Capture {
+            output, evaluation, ..
+        }) = self.current_capture()
+        else {
+            return Ok(None);
         };
         let dependencies = self.host_payload(output, DerivedSlot::Candidate as u32)?;
         if dependencies.same_bits(Value::NULL) {
-            return Ok(());
+            return Ok(None);
         }
         if value.tag() != crate::ValueTag::Object {
-            return Ok(());
+            return Ok(None);
         }
         let object = self.object(self.key(value)?)?;
         let (source, object) = if let Some(owner) = object.extras(&self.changes).property_owner {
@@ -198,7 +252,7 @@ impl Heap {
         } else if object.model() || object.extras(&self.changes).observable_fields != 0 {
             (value, object)
         } else {
-            return Ok(());
+            return Ok(None);
         };
         // Private construction reads do not subscribe a component to its own
         // newborn nodes. Read-only host services may be initialized lazily here;
@@ -206,15 +260,38 @@ impl Heap {
         if !object.derived()
             && (object.extras(&self.changes).observable_writable != 0
                 || object.model() && !object.readonly_collection())
-            && object.extras(&self.changes).evaluation
-                == self.counter(self.host_payload(output, DerivedSlot::Evaluation as u32)?)?
+            && object.extras(&self.changes).evaluation == evaluation
         {
-            return Ok(());
+            return Ok(None);
         }
         if field.is_some_and(|index| index >= object.extras(&self.changes).observable_fields) {
-            return Ok(());
+            return Ok(None);
         }
-        self.capture_dependency(dependencies, source, field)?;
+        Ok(Some((dependencies, source)))
+    }
+
+    pub(crate) fn observation_growth(
+        &self,
+        value: Value,
+        field: Option<u32>,
+    ) -> Result<u64, HeapError> {
+        let Some((inputs, source)) = self.observation(value, field)? else {
+            return Ok(0);
+        };
+        let reads = self.dependency_payload(self.key(inputs)?)?;
+        let extra = reads.values.growth(2) + reads.pair_index_bytes()?;
+        Ok(if extra != 0 && reads.contains(source, field) {
+            0
+        } else {
+            extra
+        })
+    }
+
+    /// Record a semantic read in the current task's innermost observer.
+    pub fn observe_read(&mut self, value: Value, field: Option<u32>) -> Result<(), HeapError> {
+        if let Some((inputs, source)) = self.observation(value, field)? {
+            self.capture_dependency(inputs, source, field)?;
+        }
         Ok(())
     }
     pub(super) fn capture_dependency(
@@ -234,17 +311,17 @@ impl Heap {
         self.ensure_bytes(extra + growth)?;
         self.barrier(source)?;
         self.grow_payload(key, growth)?;
-        self.charge(extra, 0);
         let object = self.objects.get_mut(key).unwrap();
         let Payload::Dependencies(capture) = &mut object.payload else {
             unreachable!()
         };
-        capture.push_pair(source, Value::int(selector));
+        capture.push_pair(source, Value::int(selector))?;
+        self.charge(extra, 0);
         Ok(true)
     }
 
     pub fn observe_write(&self, value: Value, field: Option<u32>) -> Result<(), HeapError> {
-        let Some(output) = self.reactive_capture else {
+        let Some(Capture { output, .. }) = self.current_capture() else {
             return Ok(());
         };
         let dependencies = self.host_payload(output, DerivedSlot::Candidate as u32)?;
@@ -269,54 +346,74 @@ impl Heap {
         Ok(())
     }
 
-    fn unsubscribe_inputs(&mut self, dependencies: Value, weak: Value) -> Result<(), HeapError> {
-        if dependencies.same_bits(Value::NULL) {
+    // Each source owns one weak edge to this observer, regardless of how
+    // many of its fields were read. Only visit sources added or removed.
+    fn changed_sources(
+        &mut self,
+        from: Value,
+        excluding: Value,
+        mut visit: impl FnMut(&mut Self, Value, Value) -> Result<(), HeapError>,
+    ) -> Result<(), HeapError> {
+        if from.same_bits(Value::NULL) {
             return Ok(());
         }
-        let mut inputs = DependencyCursor::new(dependencies);
-        while let Some((source, selector)) = inputs.next(self)? {
-            self.reactive_remove(source, weak, selector)?;
+        let key = self.key(from)?;
+        for offset in (0..self.dependency_payload(key)?.values.len()).step_by(2) {
+            let inputs = self.dependency_payload(key)?;
+            let source = inputs.edge(offset).host;
+            if inputs.first(source) != Some(offset)
+                || (!excluding.same_bits(Value::NULL)
+                    && self
+                        .dependency_payload(self.key(excluding)?)?
+                        .first(source)
+                        .is_some())
+            {
+                continue;
+            }
+            let list = self
+                .object(self.key(source)?)?
+                .extras(&self.changes)
+                .reactive_subscribers;
+            visit(self, source, list)?;
         }
         Ok(())
     }
 
-    fn reactive_remove(
-        &mut self,
-        source: Value,
-        weak: Value,
-        selector: Value,
-    ) -> Result<(), HeapError> {
-        let subscribers = self
-            .object(self.key(source)?)?
-            .extras(&self.changes)
-            .reactive_subscribers;
-        if subscribers.same_bits(Value::NULL) {
-            return Ok(());
+    fn reserve_subscription(&mut self, source: Value, mut list: Value) -> Result<(), HeapError> {
+        if list.same_bits(Value::NULL) {
+            list = self.alloc_array(&[])?;
+            self.barrier(list)?;
+            self.metadata_mut(self.key(source)?)?.reactive_subscribers = list;
         }
-        let mut index = 0;
-        while index < self.sequence_len(subscribers)? {
-            self.property_traversal_work
-                .set(self.property_traversal_work.get() + 8);
-            if self.sequence_get(subscribers, index)?.same_bits(weak)
-                && self
-                    .sequence_get(subscribers, index + 1)?
-                    .same_bits(selector)
-            {
-                return self.reactive_remove_at(subscribers, index);
-            } else {
-                index += 2;
-            }
-        }
-        Ok(())
+        self.grow_payload(self.key(list)?, self.append_growth(list, 1)?)
     }
-    fn reactive_remove_at(&mut self, subscribers: Value, index: u32) -> Result<(), HeapError> {
-        let len = self.sequence_len(subscribers)?;
-        let a = self.sequence_get(subscribers, len - 2)?;
-        let b = self.sequence_get(subscribers, len - 1)?;
-        self.set_field(subscribers, index, a)?;
-        self.set_field(subscribers, index + 1, b)?;
-        self.array_pop(subscribers)?;
-        self.array_pop(subscribers)?;
+
+    fn unsubscribe_inputs(
+        &mut self,
+        old: Value,
+        keep: Value,
+        weak: Value,
+    ) -> Result<(), HeapError> {
+        self.changed_sources(old, keep, |heap, _, list| {
+            if !list.same_bits(Value::NULL) {
+                for index in 0..heap.sequence_len(list)? {
+                    heap.property_traversal_work
+                        .set(heap.property_traversal_work.get() + 8);
+                    if heap.sequence_get(list, index)?.same_bits(weak) {
+                        return heap.reactive_remove_at(list, index);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn reactive_remove_at(&mut self, list: Value, index: u32) -> Result<(), HeapError> {
+        let last = self.sequence_len(list)? - 1;
+        if index != last {
+            self.array_swap(list, index, last)?;
+        }
+        self.array_pop(list)?;
         Ok(())
     }
 
@@ -324,7 +421,6 @@ impl Heap {
         &self,
         output: PropertyId,
         mut source: PropertyId,
-        writes: Option<&dyn PropertyWrites>,
     ) -> Result<Option<PropertyId>, HeapError> {
         if source.host.same_bits(output.host)
             && (source.field == output.field || source.field == u32::MAX)
@@ -332,13 +428,7 @@ impl Heap {
             return Err(HeapError::BindingCycle);
         }
         if source.field != u32::MAX {
-            source = if let Some(writes) = writes {
-                PropertyRead::proposed(self, writes)
-                    .source_avoiding(source, Some(output))?
-                    .0
-            } else {
-                self.property_source(source)?.0
-            };
+            source = self.property_source(source)?.0;
         }
         if source.host.same_bits(output.host)
             && (source.field == output.field || source.field == u32::MAX)
@@ -356,16 +446,8 @@ impl Heap {
         output: PropertyId,
         source: PropertyId,
     ) -> Result<(), HeapError> {
-        self.check_derived_configuration_cycle(output, source, None)
-    }
-    pub(super) fn check_derived_configuration_cycle(
-        &mut self,
-        output: PropertyId,
-        source: PropertyId,
-        writes: Option<&dyn PropertyWrites>,
-    ) -> Result<(), HeapError> {
         self.property_work.clear();
-        if let Some(source) = self.derived_cycle_input(output, source, writes)? {
+        if let Some(source) = self.derived_cycle_input(output, source)? {
             self.work_push(source)?;
         }
         let mut cursor = 0;
@@ -376,15 +458,12 @@ impl Heap {
             if dependencies.same_bits(Value::NULL) {
                 continue;
             }
-            let mut inputs = DependencyCursor::new(dependencies);
-            while let Some((host, selector)) = inputs.next(self)? {
-                let next = PropertyId {
-                    host,
-                    field: selector.as_int().unwrap() as u32,
-                };
+            let key = self.key(dependencies)?;
+            for offset in (0..self.dependency_payload(key)?.values.len()).step_by(2) {
+                let next = self.dependency_payload(key)?.edge(offset);
                 // Ordinary model endpoints can close a binding cycle, but have
                 // no derived inputs. Do not add them to the visited work list.
-                let Some(next) = self.derived_cycle_input(output, next, writes)? else {
+                let Some(next) = self.derived_cycle_input(output, next)? else {
                     continue;
                 };
                 if !self
@@ -399,85 +478,55 @@ impl Heap {
         Ok(())
     }
 
+    /// Publish the result and the reads that produced it. Failed captures
+    /// leave the previous subscriptions in place until the caller ends them.
     pub fn commit_derived(&mut self, output: Value, result: Value) -> Result<(), HeapError> {
-        let dependencies = self.host_payload(output, DerivedSlot::Candidate as u32)?;
-        let old = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
-        if !self.same_derived_dependencies(old, dependencies)? {
-            // Every committed edge and binding change already passed cycle checks.
-            // An unchanged capture preserves that graph, even when ancestor values
-            // or dependencies changed between evaluations. Only replacement edges
-            // can add a cycle and need traversing the current graph again.
-            let mut inputs = DependencyCursor::new(dependencies);
-            while let Some((host, selector)) = inputs.next(self)? {
-                self.check_derived_cycle(
-                    PropertyId {
-                        host: output,
-                        field: 0,
-                    },
-                    PropertyId {
-                        host,
-                        field: selector.as_int().unwrap() as u32,
-                    },
-                )?;
-            }
-            let weak = self.host_payload(output, DerivedSlot::Weak as u32)?;
-            // Admit new edges before publishing the computed value. A failed evaluation
-            // never changes the last valid output; retained metadata stays GC-owned.
-            let mut inputs = DependencyCursor::new(dependencies);
-            while let Some((source, selector)) = inputs.next(self)? {
-                let key = self.key(source)?;
-                let mut subscribers = self.object(key)?.extras(&self.changes).reactive_subscribers;
-                if subscribers.same_bits(Value::NULL) {
-                    subscribers = self.alloc_array(&[])?;
-                    self.barrier(subscribers)?;
-                    self.metadata_mut(key)?.reactive_subscribers = subscribers;
-                }
-                self.packed_pair_push(subscribers, weak, selector)?;
-                self.reconnect_derived(source)?;
-            }
-            // Remove one old occurrence per input, retaining the new subscription.
-            self.unsubscribe_inputs(old, weak)?;
-            self.set_host_payload(output, DerivedSlot::Dependencies as u32, dependencies)?;
-            self.set_host_payload(output, DerivedSlot::Candidate as u32, old)?;
+        let Some(active) = self
+            .current_capture()
+            .filter(|c| c.output.same_bits(output))
+        else {
+            return Err(HeapError::WrongKind);
+        };
+        if active.disconnected {
+            return self.finish_capture(output, false);
         }
+        let candidate = self.host_payload(output, DerivedSlot::Candidate as u32)?;
+        let old = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
         let property = PropertyId {
             host: output,
             field: 0,
         };
+        let key = self.key(candidate)?;
+        let changed = if old.same_bits(Value::NULL) {
+            true
+        } else {
+            let a = self.dependency_payload(self.key(old)?)?.values.as_slice();
+            let b = self.dependency_payload(key)?.values.as_slice();
+            self.property_traversal_work
+                .set(self.property_traversal_work.get() + b.len() as u64 * 8);
+            a.len() != b.len() || !a.iter().zip(b).all(|(x, y)| x.same_bits(*y))
+        };
+        if changed {
+            for offset in (0..self.dependency_payload(key)?.values.len()).step_by(2) {
+                let input = self.dependency_payload(key)?.edge(offset);
+                self.check_derived_cycle(property, input)?;
+            }
+            self.changed_sources(candidate, old, Self::reserve_subscription)?;
+        }
         if !self.same_value(self.host_property(property)?, result) {
             self.publish_host_property(property, result)?;
         }
-        self.end_derived(output)
-    }
-
-    fn same_derived_dependencies(&self, old: Value, candidate: Value) -> Result<bool, HeapError> {
-        if old.same_bits(Value::NULL) {
-            return Ok(false);
+        if changed {
+            let weak = self.host_payload(output, DerivedSlot::Weak as u32)?;
+            self.changed_sources(candidate, old, |heap, source, list| {
+                heap.array_push(list, weak)?;
+                heap.reconnect_derived(source)
+            })?;
+            self.unsubscribe_inputs(old, candidate, weak)?;
+            self.set_host_payload(output, DerivedSlot::Dependencies as u32, candidate)?;
+            self.set_host_payload(output, DerivedSlot::Candidate as u32, old)?;
         }
-        let old = self.dependency_payload(self.key(old)?)?;
-        let candidate = self.dependency_payload(self.key(candidate)?)?;
-        if old.values.len() != candidate.values.len() {
-            return Ok(false);
-        }
-        let mut offset = 0;
-        while offset < old.values.len() {
-            let before = old.values.segment(offset);
-            let after = candidate.values.segment(offset);
-            let count = before.len().min(after.len());
-            self.property_traversal_work
-                .set(self.property_traversal_work.get() + count as u64 * 8);
-            if !before[..count]
-                .iter()
-                .zip(&after[..count])
-                .all(|(before, after)| before.same_bits(*after))
-            {
-                return Ok(false);
-            }
-            offset += count as u32;
-        }
-        // Stable captures retain the already-admitted reverse edges. Their
-        // source identities include full generations and selectors remain exact.
-        Ok(true)
+        self.finish_capture(output, true)
     }
 
     pub(crate) fn invalidate_reactive(
@@ -498,18 +547,19 @@ impl Heap {
         // A nested refresh completes before its parent's pending read. Active
         // observers subscribe through reads already captured in this evaluation;
         // their previous committed edges describe the previous evaluation.
-        let mut active = self.reactive_capture;
-        while let Some(output) = active {
-            let dependencies = self.host_payload(output, DerivedSlot::Candidate as u32)?;
-            if !dependencies.same_bits(Value::NULL) {
-                let source_value = Value::object(source.data().as_ffi());
-                let capture = self.dependency_payload(self.key(dependencies)?)?;
-                if capture.overlaps(source_value, field) {
-                    self.enqueue_derived(self.key(output)?);
-                }
+        let host = Value::object(source.data().as_ffi());
+        self.property_traversal_work
+            .set(self.property_traversal_work.get() + self.captures.len() as u64 * 8);
+        for index in 0..self.captures.len() {
+            let output = self.captures[index].output;
+            let inputs = self.host_payload(output, DerivedSlot::Candidate as u32)?;
+            if !inputs.same_bits(Value::NULL)
+                && self
+                    .dependency_payload(self.key(inputs)?)?
+                    .overlaps(host, field)
+            {
+                self.enqueue_derived(self.key(output)?);
             }
-            let parent = self.host_payload(output, DerivedSlot::Parent as u32)?;
-            active = (!parent.same_bits(Value::NULL)).then_some(parent);
         }
         let subscribers = self
             .object(source)?
@@ -523,29 +573,24 @@ impl Heap {
             self.property_traversal_work
                 .set(self.property_traversal_work.get() + 8);
             let weak = self.sequence_get(subscribers, i)?;
-            let selector = self.sequence_get(subscribers, i + 1)?;
             let Some(output) = self.subscriber_target(weak)? else {
                 self.reactive_remove_at(subscribers, i)?;
                 continue;
             };
-            i += 2;
-            if selector.as_int() != Some(-1)
-                && field.is_some_and(|f| selector.as_int() != Some(i64::from(f)))
-            {
-                continue;
-            }
+            i += 1;
+            let inputs = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
             if self
-                .host_payload(output, DerivedSlot::Evaluation as u32)?
-                .as_int()
-                != Some(0)
-                && !self
-                    .host_payload(output, DerivedSlot::Candidate as u32)?
-                    .same_bits(Value::NULL)
+                .dependency_payload(self.key(inputs)?)?
+                .overlaps(host, field)
             {
-                continue;
+                // A cancelled refresh keeps the old reads. A successful one
+                // only needs another pass for inputs consumed by this run.
+                if let Some(index) = self.capture_index(output)? {
+                    self.captures[index].invalidated = true;
+                } else {
+                    self.enqueue_derived(self.key(output)?);
+                }
             }
-            let key = self.key(output)?;
-            self.enqueue_derived(key);
         }
         Ok(())
     }
@@ -553,7 +598,13 @@ impl Heap {
     pub fn disconnect_derived(&mut self, output: Value) -> Result<(), HeapError> {
         let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
         let weak = self.host_payload(output, DerivedSlot::Weak as u32)?;
-        self.unsubscribe_inputs(dependencies, weak)?;
+        self.unsubscribe_inputs(dependencies, Value::NULL, weak)?;
+        if let Some(index) = self.capture_index(output)? {
+            // A late return or cancellation cannot undo a detach. Reconnection
+            // independently queues a new evaluation, even if this one still runs.
+            self.captures[index].disconnected = true;
+            self.set_host_payload(output, DerivedSlot::Candidate as u32, Value::NULL)?;
+        }
         self.set_host_payload(output, DerivedSlot::Dependencies as u32, Value::NULL)?;
         self.set_host_payload(output, DerivedSlot::Suspended as u32, Value::NULL)?;
         let key = self.key(output)?;
@@ -576,7 +627,7 @@ impl Heap {
             .unwrap()
             .extras_mut(&mut self.changes)
             .reactive_subscribers = Value::NULL;
-        for index in (0..self.sequence_len(subscribers)?).step_by(2) {
+        for index in 0..self.sequence_len(subscribers)? {
             let weak = self.sequence_get(subscribers, index)?;
             if let Some(output) = self.subscriber_target(weak)? {
                 self.disconnect_derived(output)?;
@@ -599,135 +650,73 @@ impl Heap {
         Ok(())
     }
 
+    fn has_consumers(&self, source: PropertyId) -> Result<bool, HeapError> {
+        let readers = self
+            .object(self.key(source.host)?)?
+            .extras(&self.changes)
+            .reactive_subscribers;
+        for (list, stride) in [(readers, 1), (self.subscribers(source)?, 2)] {
+            if list.same_bits(Value::NULL) {
+                continue;
+            }
+            for i in (0..self.sequence_len(list)?).step_by(stride) {
+                self.property_traversal_work
+                    .set(self.property_traversal_work.get() + 8);
+                if self
+                    .subscriber_target(self.sequence_get(list, i)?)?
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Detaching the last consumer releases computed inputs transitively. Keep
     /// shared computations live; reconnecting a retained reference refreshes it.
     pub(super) fn disconnect_unobserved_derived(&mut self, output: Value) -> Result<(), HeapError> {
-        if !self.object(self.key(output)?)?.derived() {
-            return Ok(());
-        }
-        self.derived_disconnect_work.clear();
-        self.reserve_derived_disconnect(1)?;
-        self.derived_disconnect_work.push(output);
-        while let Some(output) = self.derived_disconnect_work.pop() {
-            self.property_traversal_work
-                .set(self.property_traversal_work.get() + 16);
-            let object = self.object(self.key(output)?)?;
-            if !object.derived() {
-                continue;
-            }
-            let downstream = object.extras(&self.changes).reactive_subscribers;
-            let bound = self.subscribers(PropertyId {
+        if !self.is_derived(output)?
+            || self.has_consumers(PropertyId {
                 host: output,
                 field: 0,
-            })?;
-            if (!downstream.same_bits(Value::NULL) && self.sequence_len(downstream)? != 0)
-                || (!bound.same_bits(Value::NULL) && self.sequence_len(bound)? != 0)
-            {
-                continue;
+            })?
+        {
+            return Ok(());
+        }
+        let mut pending = output;
+        while !pending.same_bits(Value::NULL) {
+            let output = pending;
+            pending = self.host_payload(output, DerivedSlot::DisconnectNext as u32)?;
+            if !pending.same_bits(Value::NULL) {
+                self.set_host_payload(output, DerivedSlot::DisconnectNext as u32, Value::NULL)?;
             }
-            let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
-            if dependencies.same_bits(Value::NULL) {
+            self.property_traversal_work
+                .set(self.property_traversal_work.get() + 16);
+            let inputs = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
+            if inputs.same_bits(Value::NULL) {
                 continue;
-            }
-            let len = self.sequence_len(dependencies)?;
-            let needed = self.derived_disconnect_work.len() + len as usize / 2;
-            self.reserve_derived_disconnect(needed)?;
-            for index in (0..len).step_by(2) {
-                self.property_traversal_work
-                    .set(self.property_traversal_work.get() + 4);
-                self.derived_disconnect_work
-                    .push(self.sequence_get(dependencies, index)?);
             }
             self.disconnect_derived(output)?;
             self.set_host_payload(output, DerivedSlot::Suspended as u32, Value::bool(true))?;
-        }
-        Ok(())
-    }
-
-    fn reserve_derived_disconnect(&mut self, needed: usize) -> Result<(), HeapError> {
-        let old = self.derived_disconnect_work.capacity();
-        if needed <= old {
-            return Ok(());
-        }
-        let next = needed.max(old * 2).max(8);
-        self.ensure_bytes(((next - old) * std::mem::size_of::<Value>()) as u64)?;
-        self.derived_disconnect_work
-            .try_reserve_exact(next - self.derived_disconnect_work.len())
-            .map_err(|_| HeapError::AllocationFailure)?;
-        let bytes =
-            ((self.derived_disconnect_work.capacity() - old) * std::mem::size_of::<Value>()) as u64;
-        self.usage.charge(bytes);
-        self.reserved += bytes;
-        Ok(())
-    }
-
-    // A single replacement knows which consumers will survive. A shared
-    // output only needs the initial stack slot used to check its consumers.
-    pub(super) fn prepare_direct_disconnect(
-        &mut self,
-        source: PropertyId,
-        replacement: Option<PropertyId>,
-    ) -> Result<(), HeapError> {
-        let output = self.object(self.key(source.host)?)?;
-        if !output.derived() {
-            return Ok(());
-        }
-        let downstream = output.extras(&self.changes).reactive_subscribers;
-        if replacement.is_some_and(|next| next.same(source))
-            || (!downstream.same_bits(Value::NULL) && self.sequence_len(downstream)? != 0)
-            || self.sequence_len(self.subscribers(source)?)? > 2
-        {
-            return self.reserve_derived_disconnect(1);
-        }
-        self.prepare_derived_disconnect(source.host)
-    }
-
-    /// Reserve the whole disconnect stack before publishing a replacement.
-    /// Keep the validated prefix in property_work on success. Failed admission
-    /// abandons the pending write along with the traversal scratch.
-    pub(super) fn prepare_derived_disconnect(&mut self, output: Value) -> Result<(), HeapError> {
-        if !self.is_derived(output)? {
-            return Ok(());
-        }
-        let pending = self.property_work.len();
-        let result = self.reserve_disconnect_graph(output, pending);
-        self.property_work
-            .truncate(if result.is_ok() { pending } else { 0 });
-        result
-    }
-
-    fn reserve_disconnect_graph(&mut self, root: Value, pending: usize) -> Result<(), HeapError> {
-        let mut cursor = pending;
-        let mut output = root;
-        let mut edges = 1usize;
-        loop {
-            let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
-            if !dependencies.same_bits(Value::NULL) {
-                let len = self.sequence_len(dependencies)?;
-                edges = edges
-                    .checked_add(len as usize / 2)
-                    .ok_or(HeapError::OutOfBounds)?;
-                let mut inputs = DependencyCursor::new(dependencies);
-                while let Some((source, _)) = inputs.next(self)? {
-                    if self.is_derived(source)?
-                        && !source.same_bits(root)
-                        && !self.property_work[pending..]
-                            .iter()
-                            .any(|(item, _)| item.host.same_bits(source))
-                    {
-                        self.work_push(PropertyId {
-                            host: source,
-                            field: 0,
-                        })?;
-                    }
+            // Only removing the last live edge schedules a predecessor. A diamond
+            // therefore adds the shared input exactly once, without a work buffer.
+            self.changed_sources(inputs, Value::NULL, |heap, source, _| {
+                heap.property_traversal_work
+                    .set(heap.property_traversal_work.get() + 4);
+                if heap.is_derived(source)?
+                    && !heap.has_consumers(PropertyId {
+                        host: source,
+                        field: 0,
+                    })?
+                {
+                    heap.set_host_payload(source, DerivedSlot::DisconnectNext as u32, pending)?;
+                    pending = source;
                 }
-            }
-            let Some((next, _)) = self.property_work.get(cursor) else {
-                return self.reserve_derived_disconnect(edges);
-            };
-            output = next.host;
-            cursor += 1;
+                Ok(())
+            })?;
         }
+        Ok(())
     }
 
     /// Script-visible service collections are observed but owned by their host.
@@ -745,7 +734,7 @@ impl Heap {
     }
 
     pub fn reactive_evaluating(&self) -> bool {
-        self.reactive_capture.is_some()
+        self.current_capture().is_some()
     }
 }
 
@@ -944,76 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn dependency_block_tail_keeps_alias_checks_and_replacement_subscriptions() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let sources: Vec<_> = (0..67).map(|_| model_fields(&mut heap, 2)).collect();
-        let output = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(output).unwrap();
-        for source in &sources {
-            heap.observe_read(*source, Some(0)).unwrap();
-        }
-        heap.commit_derived(output, Value::int(0)).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
-
-        // The last pair is in a partially filled third block. An equal-value
-        // alias must still expose a dirty ancestor, without direct invalidation.
-        let tail = sources[66];
-        let upstream = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(upstream).unwrap();
-        heap.observe_read(tail, Some(1)).unwrap();
-        heap.commit_derived(upstream, Value::int(0)).unwrap();
-        let reference = heap
-            .alloc_property_ref(
-                PropertyId {
-                    host: upstream,
-                    field: 0,
-                },
-                false,
-            )
-            .unwrap();
-        heap.bind_host_property(
-            PropertyId {
-                host: tail,
-                field: 0,
-            },
-            reference,
-        )
-        .unwrap();
-        heap.invalidate_reactive(tail, Some(1)).unwrap();
-        assert!(
-            !heap
-                .object(heap.key(output).unwrap())
-                .unwrap()
-                .derived_dirty()
-        );
-        assert!(!heap.derived_is_current(output, None).unwrap());
-
-        // Replacing a cross-block set removes every old subscription, including
-        // the partial tail, while abandoning a later capture keeps the new set.
-        heap.begin_derived(output).unwrap();
-        heap.observe_read(sources[0], Some(0)).unwrap();
-        heap.commit_derived(output, Value::int(1)).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
-        for source in &sources[1..] {
-            heap.invalidate_reactive(*source, Some(0)).unwrap();
-        }
-        assert!(heap.derived_is_current(output, None).unwrap());
-        heap.begin_derived(output).unwrap();
-        for source in &sources[1..] {
-            heap.observe_read(*source, Some(0)).unwrap();
-        }
-        heap.end_derived(output).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
-        heap.invalidate_reactive(sources[0], Some(0)).unwrap();
-        assert!(!heap.derived_is_current(output, None).unwrap());
-        heap.disconnect_derived(output).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
-        heap.invalidate_reactive(sources[0], Some(0)).unwrap();
-        assert!(heap.derived_is_current(output, None).unwrap());
-    }
-
-    #[test]
-    fn dependency_admission_is_atomic_and_gc_releases_index_incrementally() {
+    fn failed_dependency_admission_preserves_reads_and_gc_releases_the_index() {
         let mut heap = Heap::new(
             SessionEpoch(1),
             HeapLimits {
@@ -1038,7 +958,11 @@ mod tests {
             .reserve(
                 heap.budget_usage().remaining_bytes()
                     - heap.append_growth(candidate, 2).unwrap()
-                    - crate::dependencies::INDEX_ENTRY_BYTES
+                    - heap
+                        .dependency_payload(heap.key(candidate).unwrap())
+                        .unwrap()
+                        .pair_index_bytes()
+                        .unwrap()
                     + 1,
             )
             .unwrap();
@@ -1190,7 +1114,6 @@ mod tests {
         }
         heap.begin_derived(inner).unwrap();
         heap.observe_read(source, Some(1)).unwrap();
-        let (active, evaluation) = heap.snapshot_reactive_state();
         let registry = SnapshotRegistry::default();
         let (mut restored, map) = roundtrip_heap(&heap, &registry);
         let source2 = map.value(source).unwrap();
@@ -1202,9 +1125,6 @@ mod tests {
         assert_ne!(source.object_key().unwrap(), source2.object_key().unwrap());
         let outer = map.value(outer).unwrap();
         let inner = map.value(inner).unwrap();
-        restored
-            .restore_reactive_state(active.map(|v| map.value(v).unwrap()), evaluation)
-            .unwrap();
         restored.observe_read(source2, Some(1)).unwrap();
         assert_eq!(capture_len(&restored, inner), 2);
         assert_eq!(

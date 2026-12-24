@@ -244,7 +244,6 @@ impl Vm {
             active,
             tasks,
             task_index,
-            active_slot: 0,
             wait_revision: 0,
             scratch,
             text_scratch,

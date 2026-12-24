@@ -66,6 +66,7 @@ pub(crate) struct Collector {
     live_payload: u64,
     requested: bool,
     pub root_cursor: usize,
+    captures: usize,
     stack_part: usize,
     stack_index: usize,
     stack_offset: usize,
@@ -142,10 +143,15 @@ impl Heap {
             .cycle
             .checked_add(1)
             .ok_or(HeapError::CycleExhausted)?;
+        // The reusable proposal never owns live roots between calls.
+        if let Some(batch) = self.reusable_batch.take() {
+            self.freed(batch.capacity_bytes());
+        }
         self.gc.allocated_objects = 0;
         self.gc.allocated_bytes = 0;
         self.gc.requested = false;
         self.gc.root_cursor = 0;
+        self.gc.captures = self.captures.len();
         self.gc.stack_part = 0;
         self.gc.stack_index = 0;
         self.gc.stack_offset = 0;
@@ -208,6 +214,17 @@ impl Heap {
                         self.gc.root_cursor += 1;
                         p.roots += 1;
                         p.single_root_slots += 1;
+                        p.units += 1;
+                    } else if self.gc.captures > 0 && !self.captures.is_empty() {
+                        if p.roots == budget.roots {
+                            p.blocked = true;
+                            break;
+                        }
+                        // Scan from the end. Removing an evaluation can only move
+                        // unvisited entries toward the remaining prefix.
+                        self.gc.captures = self.gc.captures.min(self.captures.len()) - 1;
+                        self.shade_value(self.captures[self.gc.captures].output);
+                        p.roots += 1;
                         p.units += 1;
                     } else if self.gc.stack_index < groups {
                         let Some(stack) = roots(self.gc.stack_index, self.gc.stack_part) else {

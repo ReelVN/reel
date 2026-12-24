@@ -1,6 +1,7 @@
 //! Rooted, resumable graph validation for one unpublished property proposal.
 use super::*;
-use crate::heap::properties::{SOURCE_WORK, SourceWalkProgress};
+use crate::heap::properties::Assignments;
+const SOURCE_WORK: u64 = 32;
 
 pub(in crate::heap) enum PropertyGraphProgress {
     Preparing { work: u64, required_work: u64 },
@@ -18,11 +19,10 @@ enum Slot {
     Phase,
     PendingHost,
     PendingField,
-    Walk,
+    Replaced,
     Queue,
     Input,
     Dependencies,
-    Edges,
     DisconnectWork,
     Work,
     Count,
@@ -34,6 +34,22 @@ const BOUND_LIST: u32 = 2;
 const PROOF_FIELDS: u32 = 4;
 
 impl Heap {
+    fn consumer_scan_work(&self, host: Value) -> Result<u64, HeapError> {
+        let obj = self.object(self.key(host)?)?;
+        if !obj.derived() {
+            return Ok(0);
+        }
+        let readers = obj.extras(&self.changes).reactive_subscribers;
+        let bound = self.subscribers(PropertyId { host, field: 0 })?;
+        let len = |list: Value| {
+            if list.same_bits(Value::NULL) {
+                Ok(0)
+            } else {
+                self.sequence_len(list).map(u64::from)
+            }
+        };
+        Ok(8 * (len(readers)? + len(bound)? / 2))
+    }
     fn graph_get(&self, cursor: Value, slot: Slot) -> Result<Value, HeapError> {
         self.sequence_get(cursor, slot as u32)
     }
@@ -61,6 +77,7 @@ impl Heap {
         self.graph_set(cursor, Slot::PendingField, u64::from(source.field))?;
         for slot in [
             Slot::Phase,
+            Slot::Replaced,
             Slot::Queue,
             Slot::Input,
             Slot::DisconnectWork,
@@ -68,7 +85,6 @@ impl Heap {
         ] {
             self.graph_set(cursor, slot, 0)?;
         }
-        self.graph_set(cursor, Slot::Edges, 1)?;
         Ok(cursor)
     }
     pub(in crate::heap) fn begin_property_cycle(
@@ -166,6 +182,18 @@ impl Heap {
         Ok(actual.same_bits(reference)
             && (actual.same_bits(Value::NULL) || self.info(actual)?.content_version == expected))
     }
+    // Each visited pair contributes one proof, in the same order. Check
+    // the current owner before a pause can expose a recycled input list.
+    pub(in crate::heap) fn property_graph_can_resume(
+        &self,
+        cursor: Value,
+    ) -> Result<bool, HeapError> {
+        if self.graph_number(cursor, Slot::Input)? == 0 {
+            return Ok(true);
+        }
+        let proof = self.graph_number(cursor, Slot::Queue)? as u32 / 2;
+        self.property_graph_version_valid(cursor, proof)
+    }
     pub(in crate::heap) fn property_graph_work(&self, cursor: Value) -> Result<u64, HeapError> {
         self.graph_number(cursor, Slot::Work)
     }
@@ -174,20 +202,11 @@ impl Heap {
         cursor: Value,
     ) -> Result<u64, HeapError> {
         let phase = self.graph_number(cursor, Slot::Phase)?;
-        if phase == 4 {
+        if phase == 3 {
             return Ok(0);
         }
         if phase == 0 && self.graph_get(cursor, Slot::Disconnect)?.as_bool() != Some(true) {
             return Ok(SOURCE_WORK);
-        }
-        if phase == 3 {
-            let edges = self.graph_number(cursor, Slot::Edges)?;
-            if edges > self.derived_disconnect_work.capacity() as u64 {
-                return edges
-                    .checked_mul(4)
-                    .and_then(|work| work.checked_add(ITEM_WORK))
-                    .ok_or(HeapError::OutOfBounds);
-            }
         }
         Ok(ITEM_WORK)
     }
@@ -197,13 +216,13 @@ impl Heap {
     pub(in crate::heap) fn step_property_graph(
         &mut self,
         cursor: Value,
-        writes: &dyn PropertyWrites,
+        writes: &Assignments,
         budget: u64,
     ) -> Result<PropertyGraphProgress, HeapError> {
         let mut work = 0;
         loop {
             let phase = self.graph_number(cursor, Slot::Phase)?;
-            if phase == 4 {
+            if phase == 3 {
                 return Ok(PropertyGraphProgress::Complete {
                     work,
                     disconnect_work: self.graph_number(cursor, Slot::DisconnectWork)?,
@@ -248,18 +267,15 @@ impl Heap {
                         self.graph_set(cursor, Slot::Phase, 1)?;
                         continue;
                     }
-                    let mut walk = self.graph_get(cursor, Slot::Walk)?;
-                    if walk.same_bits(Value::NULL) {
-                        walk = self.begin_property_source_walk(source, Some(output))?;
-                        self.set_field(cursor, Slot::Walk as u32, walk)?;
-                        continue;
-                    }
-                    if let SourceWalkProgress::Resolved { source, .. } =
-                        self.step_property_source_walk(walk, writes, SOURCE_WORK)?
-                    {
-                        self.set_field(cursor, Slot::PendingHost as u32, source.host)?;
-                        self.graph_set(cursor, Slot::PendingField, u64::from(source.field))?;
+                    let mut crossed = self.graph_number(cursor, Slot::Replaced)?;
+                    let binding = writes.binding(self, source, &mut crossed)?;
+                    if binding.same_bits(Value::NULL) {
                         self.graph_set(cursor, Slot::Phase, 1)?;
+                    } else {
+                        let next = self.property_ref(binding)?.0;
+                        self.set_field(cursor, Slot::PendingHost as u32, next.host)?;
+                        self.graph_set(cursor, Slot::PendingField, u64::from(next.field))?;
+                        self.graph_set(cursor, Slot::Replaced, crossed)?;
                     }
                 }
                 1 => {
@@ -277,7 +293,7 @@ impl Heap {
                                 cursor,
                                 Slot::DisconnectWork,
                                 self.graph_number(cursor, Slot::DisconnectWork)?
-                                    .checked_add(ITEM_WORK)
+                                    .checked_add(ITEM_WORK + self.consumer_scan_work(host)?)
                                     .ok_or(HeapError::OutOfBounds)?,
                             )?;
                         }
@@ -288,7 +304,7 @@ impl Heap {
                     let visited = self.graph_get(cursor, Slot::Visited)?;
                     let queue = self.graph_number(cursor, Slot::Queue)? as u32;
                     if queue == self.sequence_len(visited)? {
-                        self.graph_set(cursor, Slot::Phase, if disconnect { 3 } else { 4 })?;
+                        self.graph_set(cursor, Slot::Phase, 3)?;
                         continue;
                     }
                     // Proof-only identities share the same sparse index and do
@@ -331,9 +347,10 @@ impl Heap {
                         let comparisons = if subscribers.same_bits(Value::NULL) {
                             0
                         } else {
-                            u64::from(self.sequence_len(subscribers)?) / 2
+                            u64::from(self.sequence_len(subscribers)?)
                         };
-                        let extra = ITEM_WORK.saturating_mul(comparisons + 1);
+                        let extra = ITEM_WORK.saturating_mul(comparisons + 1)
+                            + self.consumer_scan_work(source)?;
                         self.graph_set(
                             cursor,
                             Slot::DisconnectWork,
@@ -341,37 +358,11 @@ impl Heap {
                                 .checked_add(extra)
                                 .ok_or(HeapError::OutOfBounds)?,
                         )?;
-                        self.graph_set(
-                            cursor,
-                            Slot::Edges,
-                            self.graph_number(cursor, Slot::Edges)?
-                                .checked_add(1)
-                                .ok_or(HeapError::OutOfBounds)?,
-                        )?;
                     }
                     self.set_field(cursor, Slot::PendingHost as u32, source)?;
                     self.graph_set(cursor, Slot::PendingField, u64::from(selector))?;
-                    let walk = self.graph_get(cursor, Slot::Walk)?;
-                    if !disconnect && selector != u32::MAX && !walk.same_bits(Value::NULL) {
-                        self.reset_property_source_walk(
-                            walk,
-                            PropertyId {
-                                host: source,
-                                field: selector,
-                            },
-                            Some(PropertyId {
-                                host: self.graph_get(cursor, Slot::OutputHost)?,
-                                field: self.graph_number(cursor, Slot::OutputField)? as u32,
-                            }),
-                        )?;
-                    }
+                    self.graph_set(cursor, Slot::Replaced, 0)?;
                     self.graph_set(cursor, Slot::Phase, 0)?;
-                }
-                3 => {
-                    let needed = usize::try_from(self.graph_number(cursor, Slot::Edges)?)
-                        .map_err(|_| HeapError::OutOfBounds)?;
-                    self.reserve_derived_disconnect(needed)?;
-                    self.graph_set(cursor, Slot::Phase, 4)?;
                 }
                 _ => return Err(HeapError::WrongKind),
             }
@@ -404,7 +395,10 @@ mod tests {
         let mut budget = 128;
         let mut total = 0;
         for _ in 0..100_000 {
-            match heap.step_property_graph(scan, &[], budget).unwrap() {
+            match heap
+                .step_property_graph(scan, &Assignments::default(), budget)
+                .unwrap()
+            {
                 PropertyGraphProgress::Preparing {
                     work,
                     required_work,
@@ -445,7 +439,8 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            heap.step_property_graph(scan, &[], 1).unwrap(),
+            heap.step_property_graph(scan, &Assignments::default(), 1)
+                .unwrap(),
             PropertyGraphProgress::Preparing { work: 0, .. }
         ));
         finish(&mut heap, scan);
@@ -464,7 +459,7 @@ mod tests {
             .unwrap();
         let mut rejected = false;
         for _ in 0..1000 {
-            match heap.step_property_graph(cycle, &[], 128) {
+            match heap.step_property_graph(cycle, &Assignments::default(), 128) {
                 Err(HeapError::BindingCycle) => {
                     rejected = true;
                     break;
@@ -533,7 +528,8 @@ mod tests {
         let mut complete = false;
         for _ in 0..10_000 {
             if matches!(
-                heap.step_property_graph(scan, &[], 128).unwrap(),
+                heap.step_property_graph(scan, &Assignments::default(), 128)
+                    .unwrap(),
                 PropertyGraphProgress::Complete { .. }
             ) {
                 complete = true;
@@ -579,7 +575,8 @@ mod tests {
             };
             heap.add_root(RootOwner(1), RootKind::Host, cursor).unwrap();
             for _ in 0..9 {
-                heap.step_property_graph(cursor, &[], 128).unwrap();
+                heap.step_property_graph(cursor, &Assignments::default(), 128)
+                    .unwrap();
             }
             assert!(heap.property_graph_versions_len(cursor).unwrap() > 0);
             let registry = SnapshotRegistry::default();
@@ -592,7 +589,10 @@ mod tests {
             let mut budget = 128;
             let mut consumed = 0;
             loop {
-                match restored.step_property_graph(cursor2, &[], budget).unwrap() {
+                match restored
+                    .step_property_graph(cursor2, &Assignments::default(), budget)
+                    .unwrap()
+                {
                     PropertyGraphProgress::Preparing {
                         work,
                         required_work,
@@ -613,7 +613,6 @@ mod tests {
             let proofs = restored.property_graph_versions_len(cursor2).unwrap();
             if disconnect {
                 assert!(proofs > 12);
-                assert!(restored.derived_disconnect_work.capacity() >= 13);
             } else {
                 assert_eq!(proofs, 12);
             }
@@ -656,7 +655,8 @@ mod tests {
             .unwrap();
         let root = heap.add_root(RootOwner(2), RootKind::Host, cursor).unwrap();
         for _ in 0..12 {
-            heap.step_property_graph(cursor, &[], 128).unwrap();
+            heap.step_property_graph(cursor, &Assignments::default(), 128)
+                .unwrap();
         }
         assert!(heap.stats().live_objects > baseline);
         heap.release_root(root).unwrap();
@@ -686,7 +686,7 @@ mod tests {
         );
     }
     #[test]
-    fn reactive_notifications_remove_dead_pairs_at_their_known_position() {
+    fn reactive_notifications_remove_dead_subscribers_in_one_pass() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let source = host(&mut heap);
         let retained = heap.alloc_array(&[source.host]).unwrap();
@@ -710,6 +710,6 @@ mod tests {
             .unwrap()
             .extras(&heap.changes)
             .reactive_subscribers;
-        assert_eq!(heap.sequence_len(subscribers).unwrap(), 32 * 2);
+        assert_eq!(heap.sequence_len(subscribers).unwrap(), 32);
     }
 }

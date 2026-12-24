@@ -34,6 +34,99 @@ fn get(heap: &Heap, host: Value, field: u32) -> i64 {
 }
 
 #[test]
+fn wide_tracked_host_commits_field_and_version_under_a_full_budget() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let target = host(&mut heap, &[0; 255], true, None);
+    heap.track_host_writes(target).unwrap();
+    let plan = heap.begin_property_batch(true).unwrap();
+    let writes = [(id(target, 254), Value::int(7))];
+    let PropertyBatchProgress::Prepared {
+        required_commit_work,
+        ..
+    } = heap.step_property_batch(plan, &writes, u64::MAX).unwrap()
+    else {
+        panic!()
+    };
+    while heap.changes.details.len() < heap.changes.details.capacity() {
+        let spare = heap.alloc_array(&[]).unwrap();
+        heap.metadata_mut(heap.key(spare).unwrap()).unwrap();
+    }
+    let usage = heap.budget_usage();
+    let _charge = usage.reserve(usage.remaining_bytes()).unwrap();
+    let result = heap.commit_property_batch(plan, required_commit_work);
+    assert_eq!(
+        (
+            get(&heap, target, 254),
+            heap.host_write_version(target, 254).unwrap()
+        ),
+        (7, 1),
+        "{result:?}"
+    );
+    assert!(matches!(
+        result,
+        Ok(PropertyBatchProgress::Committed { .. })
+    ));
+}
+
+#[test]
+fn invalid_late_field_cannot_publish_an_earlier_assignment() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let target = host(&mut heap, &[1], true, None);
+    assert_eq!(
+        heap.write_host_properties(
+            &[
+                (id(target, 0), Value::int(7)),
+                (id(target, 1), Value::int(9))
+            ],
+            true
+        ),
+        Err(HeapError::OutOfBounds)
+    );
+    assert_eq!(get(&heap, target, 0), 1);
+}
+
+#[test]
+fn a_prepared_batch_rechecks_mutable_arguments_and_new_readers() {
+    static TRIPLE: HostPropertyValidator =
+        HostPropertyValidator::new("test.triple", 1, |view, _, _, value| {
+            if view.sequence_len(value)? != 3 {
+                return Err(HeapError::TypeMismatch);
+            }
+            Ok(())
+        });
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let target = host(&mut heap, &[0], true, Some(&TRIPLE));
+    let values = heap.alloc_array(&[Value::int(1); 3]).unwrap();
+    let writes = [(id(target, 0), values)];
+    let batch = heap.begin_property_batch(true).unwrap();
+    let PropertyBatchProgress::Prepared {
+        required_commit_work: initial,
+        ..
+    } = heap.step_property_batch(batch, &writes, u64::MAX).unwrap()
+    else {
+        panic!()
+    };
+    let output = heap.alloc_derived(Value::NULL).unwrap();
+    heap.begin_derived(output).unwrap();
+    heap.observe_read(target, Some(0)).unwrap();
+    let PropertyBatchProgress::Prepared {
+        required_commit_work,
+        ..
+    } = heap.commit_property_batch(batch, initial).unwrap()
+    else {
+        panic!("a new observer must be admitted")
+    };
+    assert!(required_commit_work > initial);
+    heap.array_pop(values).unwrap();
+    assert_eq!(
+        heap.commit_property_batch(batch, required_commit_work),
+        Err(HeapError::TypeMismatch)
+    );
+    assert_eq!(get(&heap, target, 0), 0);
+    heap.end_derived(output).unwrap();
+}
+
+#[test]
 fn authoritative_batch_publishes_readonly_values_and_keeps_connected_constraints_atomic() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = host(&mut heap, &[0, 10, 5], false, Some(&RANGE));
@@ -112,7 +205,7 @@ fn authoritative_batch_budget_failure_changes_no_values_and_warm_publication_reu
     assert_eq!(get(&heap, target, 1), 120);
 }
 #[test]
-fn property_validator_reads_stay_within_small_batch_work_and_retry_on_the_cursor() {
+fn property_validator_reads_pause_without_publishing_partial_updates() {
     static MANY_READS: HostPropertyValidator =
         HostPropertyValidator::new("test.many-reads", 1, |view, host, _, _| {
             for index in 0..200 {
@@ -124,16 +217,15 @@ fn property_validator_reads_stay_within_small_batch_work_and_retry_on_the_cursor
     let target = host(&mut heap, &[0; 3], true, Some(&MANY_READS));
     let writes = [0, 1, 2].map(|field| (id(target, field), Value::int(1)));
     let budget = 2048;
-    let PropertyBatchProgress::Preparing { work, .. } = heap
-        .try_write_host_properties(&writes, true, budget)
-        .unwrap()
+    let plan = heap.begin_property_batch(true).unwrap();
+    let PropertyBatchProgress::Preparing { work, .. } =
+        heap.step_property_batch(plan, &writes, budget).unwrap()
     else {
         panic!("the validator needs a larger grant");
     };
     assert!(work <= budget, "spent {work} of {budget}");
     assert_eq!([0, 1, 2].map(|field| get(&heap, target, field)), [0; 3]);
 
-    let plan = heap.begin_property_batch(true).unwrap();
     let PropertyBatchProgress::Prepared {
         required_commit_work,
         ..
@@ -142,7 +234,7 @@ fn property_validator_reads_stay_within_small_batch_work_and_retry_on_the_cursor
         panic!("the cursor can grow the validation grant");
     };
     assert!(matches!(
-        heap.commit_property_batch(plan, &writes, required_commit_work).unwrap(),
+        heap.commit_property_batch(plan, required_commit_work).unwrap(),
         PropertyBatchProgress::Committed { work } if work <= required_commit_work
     ));
     assert_eq!([0, 1, 2].map(|field| get(&heap, target, field)), [1; 3]);
@@ -150,46 +242,30 @@ fn property_validator_reads_stay_within_small_batch_work_and_retry_on_the_cursor
 
 #[test]
 fn prepared_read_admits_and_settles_each_index_query_even_when_the_read_fails() {
-    for owned in [false, true] {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let target = host(&mut heap, &[0; 4], true, None);
-        let writes = std::array::from_fn::<_, 4, _>(|field| {
-            (id(target, field as u32), Value::int(field as i64 + 10))
-        });
-        let cursor = if owned {
-            let batch = heap.begin_property_batch(true).unwrap();
-            while !matches!(
-                heap.step_property_batch(batch, &writes, 4096).unwrap(),
-                PropertyBatchProgress::Prepared { .. }
-            ) {}
-            Some(batch.value())
-        } else {
-            heap.prepare_property_batch(&writes, true, false).unwrap();
-            None
-        };
-        let view = if let Some(cursor) = cursor {
-            PropertyRead::cursor(&heap, &writes, cursor)
-        } else {
-            PropertyRead::prepared(&heap, &writes)
-        };
-        heap.property_index_work.set(37);
-        let (result, work) = heap.property_validation_budget(0, || view.read(id(target, 0)));
-        assert!(matches!(result, Err(HeapError::OperationLimit { .. })));
-        assert_eq!(work, 0);
-        assert_eq!(heap.property_index_work.get(), 37);
-        let (result, work) = heap.property_validation_budget(128, || view.read(id(target, 0)));
-        assert_eq!(result.unwrap().as_int(), Some(10));
-        assert!(work > 0 && work <= 128);
-        assert_eq!(heap.property_index_work.get(), 37);
-        let (result, work) = heap.property_validation_budget(128, || view.read(id(target, 4)));
-        assert!(matches!(result, Err(HeapError::OutOfBounds)));
-        assert!(work > 0 && work <= 128);
-        assert_eq!(heap.property_index_work.get(), 37);
-    }
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let target = host(&mut heap, &[0; 4], true, None);
+    let writes = std::array::from_fn::<_, 4, _>(|field| {
+        (id(target, field as u32), Value::int(field as i64 + 10))
+    });
+    let batch = heap.begin_property_batch(true).unwrap();
+    while !matches!(
+        heap.step_property_batch(batch, &writes, 4096).unwrap(),
+        PropertyBatchProgress::Prepared { .. }
+    ) {}
+    let view = PropertyRead::cursor(&heap, heap.property_plan(batch).unwrap());
+    let (result, work) = heap.property_validation_budget(0, || view.read(id(target, 0)));
+    assert!(matches!(result, Err(HeapError::OperationLimit { .. })));
+    assert_eq!(work, 0);
+    let (result, work) = heap.property_validation_budget(128, || view.read(id(target, 0)));
+    assert_eq!(result.unwrap().as_int(), Some(10));
+    assert!(work > 0 && work <= 128);
+    let (result, work) = heap.property_validation_budget(128, || view.read(id(target, 4)));
+    assert!(matches!(result, Err(HeapError::OutOfBounds)));
+    assert!(work > 0 && work <= 128);
 }
 
 #[test]
-fn a_model_follower_defers_object_adoption_before_fast_publication() {
+fn a_model_follower_defers_adoption_until_commit() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = host(&mut heap, &[0], true, None);
     let follower = heap.alloc_dict().unwrap();
@@ -202,20 +278,16 @@ fn a_model_follower_defers_object_adoption_before_fast_publication() {
     let value = heap.alloc_dict().unwrap();
     heap.dict_store(value, 0, Value::int(0), nested).unwrap();
     let writes = [(id(source, 0), value)];
-    assert!(matches!(
-        heap.try_write_host_properties(&writes, true, 4096).unwrap(),
-        PropertyBatchProgress::Preparing { .. }
-    ));
-    assert_eq!(get(&heap, source, 0), 0);
-    assert_eq!(get(&heap, follower, 0), 0);
-    assert!(!heap.is_model_dict(value).unwrap());
     let plan = heap.begin_property_batch(true).unwrap();
     while !matches!(
         heap.step_property_batch(plan, &writes, 4096).unwrap(),
         PropertyBatchProgress::Prepared { .. }
     ) {}
+    assert_eq!(get(&heap, source, 0), 0);
+    assert_eq!(get(&heap, follower, 0), 0);
+    assert!(!heap.is_model_dict(value).unwrap());
     assert!(matches!(
-        heap.commit_property_batch(plan, &writes, u64::MAX).unwrap(),
+        heap.commit_property_batch(plan, u64::MAX).unwrap(),
         PropertyBatchProgress::Committed { .. }
     ));
     assert!(
@@ -496,7 +568,7 @@ fn replacing_an_old_edge_uses_final_seeds_independently_of_input_order() {
     }
 }
 #[test]
-fn exhausted_disconnect_storage_keeps_the_live_derived_subscription() {
+fn unbinding_the_last_consumer_needs_no_free_heap_space() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let input = host(&mut heap, &[1; 16], true, None);
     let inner = heap.alloc_derived(Value::NULL).unwrap();
@@ -523,22 +595,20 @@ fn exhausted_disconnect_storage_keeps_the_live_derived_subscription() {
     heap.write_host_property(id(input, 0), Value::int(3), false)
         .unwrap();
     assert!(heap.derived_is_queued(inner).unwrap());
-    let revision = heap.binding_revision();
-
     let usage = heap.budget_usage();
     let charge = usage.reserve(usage.remaining_bytes()).unwrap();
-    assert!(matches!(
-        heap.unbind_property(reference),
-        Err(HeapError::ResourceLimit { .. })
-    ));
+    assert_eq!(heap.unbind_property(reference).unwrap().as_int(), Some(1));
+    assert!(
+        heap.property_binding(target)
+            .unwrap()
+            .same_bits(Value::NULL)
+    );
+    assert!(!heap.derived_is_queued(inner).unwrap());
     drop(charge);
-    assert!(heap.property_work.is_empty());
-    assert!(heap.property_binding(target).unwrap().same_bits(source));
-    assert_eq!(heap.binding_revision(), revision);
     heap.publish_host_property(id(output, 0), Value::int(2))
         .unwrap();
+    assert_eq!(get(&heap, target.host, 0), 1);
     assert_eq!(heap.host_property(sibling).unwrap().as_int(), Some(3));
-    assert_eq!(heap.unbind_property(reference).unwrap().as_int(), Some(2));
 }
 
 #[test]

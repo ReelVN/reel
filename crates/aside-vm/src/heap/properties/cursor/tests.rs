@@ -1,41 +1,143 @@
 use super::*;
 #[test]
-fn configuration_index_handles_branch_writes_split_at_each_byte_limit() {
-    for bytes in [1, 3, 4, 5, 12, 4096] {
-        let mut heap = Heap::new(
-            SessionEpoch(1),
-            HeapLimits {
-                max_mutation_bytes: bytes,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let source = host(&mut heap, 0);
-        let reference = heap.alloc_property_ref(source, true).unwrap();
-        let mut followers = Vec::new();
-        for _ in 0..64 {
-            let follower = host(&mut heap, 0);
-            heap.bind_host_property(follower, reference).unwrap();
-            followers.push(follower);
-        }
+fn changing_write_permissions_invalidates_prepared_writes() {
+    for (alias, grant) in [(false, 32), (false, u64::MAX), (true, u64::MAX)] {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let fields = heap.alloc_dict().unwrap();
+        heap.dict_store(fields, 0, Value::int(0), Value::int(1))
+            .unwrap();
+        let source = PropertyId {
+            host: heap.alloc_host(fields, &[], None).unwrap(),
+            field: 0,
+        };
+        let target = if alias {
+            heap.observe_host_properties(source.host, 1, 0).unwrap();
+            let target = host(&mut heap, 0);
+            let reference = heap.alloc_property_ref(source, true).unwrap();
+            heap.bind_host_property(target, reference).unwrap();
+            target
+        } else {
+            source
+        };
         let plan = heap.begin_property_batch(true).unwrap();
+        let writes = [(target, Value::int(9))];
+        heap.step_property_batch(plan, &writes, grant).unwrap();
+        heap.observe_host_properties(source.host, 0, 1).unwrap();
+        let (pending, progress) = heap
+            .configure_host_properties(Some(plan), &writes, u64::MAX)
+            .unwrap();
+        assert!(pending.is_some());
+        assert!(matches!(progress, PropertyBatchProgress::Preparing { .. }));
+        assert_eq!(
+            heap.step_property_batch(plan, &writes, u64::MAX),
+            Err(HeapError::ReadOnly)
+        );
+        assert_eq!(heap.host_property(source).unwrap().as_int(), Some(1));
+    }
+}
+#[test]
+fn paused_publication_keeps_live_followers_when_dead_ones_are_pruned() {
+    for grant in (32..=640).step_by(32) {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let source = host(&mut heap, 1);
+        let reference = heap.alloc_property_ref(source, true).unwrap();
+        let dead = host(&mut heap, 0);
+        let live = host(&mut heap, 0);
+        heap.bind_host_property(dead, reference).unwrap();
+        heap.bind_host_property(live, reference).unwrap();
+        heap.add_root(RootOwner(1), RootKind::Host, live.host)
+            .unwrap();
+        heap.begin_collection().unwrap();
+        while heap.phase() != crate::GcPhase::Idle {
+            heap.gc_step(crate::GcBudget::default()).unwrap();
+        }
         let writes = [(source, Value::int(7))];
-        loop {
-            let allowance = heap.property_batch_required_work(plan).unwrap().max(32);
-            if let PropertyBatchProgress::Prepared {
-                required_commit_work,
-                ..
-            } = heap.step_property_batch(plan, &writes, allowance).unwrap()
-            {
-                heap.commit_property_batch(plan, &writes, required_commit_work)
-                    .unwrap();
+        let batch = heap.begin_property_batch(true).unwrap();
+        heap.step_property_batch(batch, &writes, grant).unwrap();
+        heap.validate_property_write(source, Value::int(3)).unwrap();
+        let (_, progress) = heap
+            .configure_host_properties(Some(batch), &writes, u64::MAX)
+            .unwrap();
+        assert!(matches!(progress, PropertyBatchProgress::Committed { .. }));
+        assert_eq!(
+            heap.host_property(live).unwrap().as_int(),
+            Some(7),
+            "grant {grant}"
+        );
+    }
+}
+#[test]
+fn replacing_dependencies_during_a_binding_scan_restarts_with_live_inputs() {
+    for grant in (32..=2048).step_by(32) {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let sources = [host(&mut heap, 1), host(&mut heap, 2), host(&mut heap, 3)];
+        let output = heap.alloc_derived(Value::NULL).unwrap();
+        let refresh = |heap: &mut Heap, inputs: &[PropertyId]| {
+            heap.begin_derived(output).unwrap();
+            for p in inputs {
+                heap.observe_read(p.host, Some(p.field)).unwrap();
+            }
+            heap.commit_derived(output, Value::int(5)).unwrap();
+        };
+        refresh(&mut heap, &sources[..2]);
+        let reference = heap
+            .alloc_property_ref(
+                PropertyId {
+                    host: output,
+                    field: 0,
+                },
+                false,
+            )
+            .unwrap();
+        let target = host(&mut heap, 0);
+        let writes = [(target, reference)];
+        let batch = heap.begin_property_batch(true).unwrap();
+        heap.step_property_batch(batch, &writes, grant).unwrap();
+        refresh(&mut heap, &sources[2..]);
+        let mut pending = Some(batch);
+        for _ in 0..3 {
+            (pending, _) = heap
+                .configure_host_properties(pending, &writes, u64::MAX)
+                .unwrap();
+            if pending.is_none() {
                 break;
             }
         }
-        assert_eq!(heap.host_property(source).unwrap().as_int(), Some(7));
-        for follower in followers {
-            assert_eq!(heap.host_property(follower).unwrap().as_int(), Some(7));
+        assert_eq!(
+            heap.host_property(target).unwrap().as_int(),
+            Some(5),
+            "grant {grant}"
+        );
+    }
+}
+#[test]
+fn fanout_survives_an_index_resize_with_a_single_step_grant() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let source = host(&mut heap, 0);
+    let reference = heap.alloc_property_ref(source, true).unwrap();
+    let mut followers = Vec::new();
+    for _ in 0..64 {
+        let follower = host(&mut heap, 0);
+        heap.bind_host_property(follower, reference).unwrap();
+        followers.push(follower);
+    }
+    let plan = heap.begin_property_batch(true).unwrap();
+    let writes = [(source, Value::int(7))];
+    loop {
+        let allowance = heap.property_batch_required_work(plan).unwrap().max(32);
+        if let PropertyBatchProgress::Prepared {
+            required_commit_work,
+            ..
+        } = heap.step_property_batch(plan, &writes, allowance).unwrap()
+        {
+            heap.commit_property_batch(plan, required_commit_work)
+                .unwrap();
+            break;
         }
+    }
+    assert_eq!(heap.host_property(source).unwrap().as_int(), Some(7));
+    for follower in followers {
+        assert_eq!(heap.host_property(follower).unwrap().as_int(), Some(7));
     }
 }
 
@@ -50,48 +152,25 @@ pub(super) fn host(heap: &mut Heap, value: i64) -> PropertyId {
 
 #[test]
 fn rebind_publishes_to_the_subscriber_without_writing_the_animation_source() {
-    for path in 0..3 {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let source = host(&mut heap, 7);
-        let target = host(&mut heap, 0);
-        let sibling = host(&mut heap, 0);
-        let reference = heap.alloc_property_ref(source, true).unwrap();
-        heap.bind_host_property(sibling, reference).unwrap();
-        heap.track_host_writes(source.host).unwrap();
-        heap.track_host_writes(target.host).unwrap();
-        heap.track_host_writes(sibling.host).unwrap();
-        let writes = [(target, reference)];
-        match path {
-            0 => heap.write_host_properties(&writes, true).unwrap(),
-            1 => assert!(matches!(
-                heap.try_write_host_properties(&writes, true, u64::MAX)
-                    .unwrap(),
-                PropertyBatchProgress::Committed { .. }
-            )),
-            _ => {
-                let plan = heap.begin_property_batch(true).unwrap();
-                loop {
-                    if let PropertyBatchProgress::Prepared {
-                        required_commit_work,
-                        ..
-                    } = heap.step_property_batch(plan, &writes, u64::MAX).unwrap()
-                    {
-                        heap.commit_property_batch(plan, &writes, required_commit_work)
-                            .unwrap();
-                        break;
-                    }
-                }
-            }
-        }
-        assert_eq!(heap.host_write_version(source.host, 0).unwrap(), 0);
-        assert_eq!(heap.host_write_version(sibling.host, 0).unwrap(), 0);
-        assert_eq!(heap.host_write_version(target.host, 0).unwrap(), 1);
-        assert_eq!(heap.host_property(target).unwrap().as_int(), Some(7));
-        heap.write_host_property(source, Value::int(9), false)
-            .unwrap();
-        assert_eq!(heap.host_property(target).unwrap().as_int(), Some(9));
-        assert_eq!(heap.host_property(sibling).unwrap().as_int(), Some(9));
-    }
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let source = host(&mut heap, 7);
+    let target = host(&mut heap, 0);
+    let sibling = host(&mut heap, 0);
+    let reference = heap.alloc_property_ref(source, true).unwrap();
+    heap.bind_host_property(sibling, reference).unwrap();
+    heap.track_host_writes(source.host).unwrap();
+    heap.track_host_writes(target.host).unwrap();
+    heap.track_host_writes(sibling.host).unwrap();
+    let writes = [(target, reference)];
+    heap.write_host_properties(&writes, true).unwrap();
+    assert_eq!(heap.host_write_version(source.host, 0).unwrap(), 0);
+    assert_eq!(heap.host_write_version(sibling.host, 0).unwrap(), 0);
+    assert_eq!(heap.host_write_version(target.host, 0).unwrap(), 1);
+    assert_eq!(heap.host_property(target).unwrap().as_int(), Some(7));
+    heap.write_host_property(source, Value::int(9), false)
+        .unwrap();
+    assert_eq!(heap.host_property(target).unwrap().as_int(), Some(9));
+    assert_eq!(heap.host_property(sibling).unwrap().as_int(), Some(9));
 }
 
 #[test]
@@ -141,7 +220,7 @@ fn per_call_plans_interleave_with_unrelated_writes_and_survive_incremental_gc() 
                 .unwrap()
             {
                 assert_eq!(
-                    heap.commit_property_batch(plan, writes, required_commit_work - 1)
+                    heap.commit_property_batch(plan, required_commit_work - 1)
                         .unwrap(),
                     PropertyBatchProgress::Prepared {
                         work: 0,
@@ -149,7 +228,7 @@ fn per_call_plans_interleave_with_unrelated_writes_and_survive_incremental_gc() 
                     }
                 );
                 *done = matches!(
-                    heap.commit_property_batch(plan, writes, required_commit_work)
+                    heap.commit_property_batch(plan, required_commit_work)
                         .unwrap(),
                     PropertyBatchProgress::Committed { .. }
                 );
@@ -191,14 +270,13 @@ fn writeback_required_after_preparation_blocks_a_readonly_rebind() {
 
     heap.require_writable_property(target).unwrap();
     assert_eq!(
-        heap.commit_property_batch(plan, &writes, required - 1)
-            .unwrap(),
+        heap.commit_property_batch(plan, required - 1).unwrap(),
         PropertyBatchProgress::Prepared {
             work: 0,
             required_commit_work: required
         }
     );
-    let progress = heap.commit_property_batch(plan, &writes, required).unwrap();
+    let progress = heap.commit_property_batch(plan, required).unwrap();
     assert!(
         matches!(progress, PropertyBatchProgress::Preparing { work, .. } if work <= required),
         "expected a restart under the new writeback constraint, got {progress:?}"
@@ -237,7 +315,7 @@ fn changed_read_host_restarts_before_publication_and_cancellation_leaves_binding
     heap.write_host_property(property, Value::int(9), true)
         .unwrap();
     assert!(matches!(
-        heap.commit_property_batch(plan, &writes, u64::MAX).unwrap(),
+        heap.commit_property_batch(plan, u64::MAX).unwrap(),
         PropertyBatchProgress::Preparing { .. }
     ));
     assert_eq!(heap.host_property(property).unwrap().as_int(), Some(9));
@@ -258,8 +336,7 @@ fn changed_read_host_restarts_before_publication_and_cancellation_leaves_binding
     heap.write_host_property(source, Value::int(5), false)
         .unwrap();
     assert!(matches!(
-        heap.commit_property_batch(plan, &binding, u64::MAX)
-            .unwrap(),
+        heap.commit_property_batch(plan, u64::MAX).unwrap(),
         PropertyBatchProgress::Preparing { .. }
     ));
     assert!(

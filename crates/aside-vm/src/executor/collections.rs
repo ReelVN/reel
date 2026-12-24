@@ -729,22 +729,38 @@ impl Vm {
             None
         };
         let refresh = if let Some(property) = property {
-            match self.reactive_read_plan(property, &mut cost) {
-                Ok(read) => read,
+            use reactive::ReadAdmission;
+            match self.admit_read(property, meter, 0, cost) {
+                Ok(ReadAdmission::Budget) => return Ok(false),
+                Ok(ReadAdmission::Ready) => None,
+                Ok(ReadAdmission::Refresh(read)) => Some(read),
                 Err(error) => {
                     self.collection_fault(s, vm_fault(error))?;
                     return Ok(true);
                 }
             }
         } else {
+            if scan
+                && (work.matched || work.entry == scan_len)
+                && (matches!(work.action, DictAction::HasOwn(_))
+                    || !work.matched
+                        && matches!(
+                            work.action,
+                            DictAction::GetDefault { .. } | DictAction::PatternRead { .. }
+                        ))
+            {
+                let field = work
+                    .matched
+                    .then(|| self.heap.model_field(dict, work.entry))
+                    .transpose()?;
+                cost.1 += self.heap.observation_growth(dict, field)?;
+            }
+            if !meter.take(0, cost.0, cost.1) {
+                meter.usage.work += host_lookup_work;
+                return Ok(false);
+            }
             None
         };
-        if !meter.take(0, cost.0, cost.1) {
-            // The lookup already ran under its own admission check. Preserve
-            // the full retry requirement while accounting for that work.
-            meter.usage.work += host_lookup_work;
-            return Ok(false);
-        }
         if let Some((entry, symbol, _, trusted)) = hint
             && (trusted || self.member_hint_matches(dict, entry, symbol)?)
         {

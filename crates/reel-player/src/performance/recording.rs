@@ -24,7 +24,7 @@ mod timeline;
 pub(crate) use device::DeviceSample;
 static VM_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GPU_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const VM_NAMES: [&str; 26] = [
+const VM_NAMES: [&str; 24] = [
     "fn",
     "pc",
     "main",
@@ -46,9 +46,7 @@ const VM_NAMES: [&str; 26] = [
     "instructions",
     "work",
     "derived_starts",
-    "compact_derived_starts",
     "derived_outputs",
-    "compact_derived_outputs",
     "script_binding_hits",
     "script_binding_misses",
 ];
@@ -118,9 +116,7 @@ fn vm_sample(story: Option<&StoryRuntime>) -> [u64; VM_NAMES.len()] {
         stats.cumulative_instructions,
         stats.cumulative_work,
         stats.derived_starts,
-        stats.compact_derived_starts,
         stats.derived_outputs,
-        stats.compact_derived_outputs,
         stats.script_binding_hits,
         stats.script_binding_misses,
     ]

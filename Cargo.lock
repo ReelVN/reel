@@ -325,6 +325,7 @@ dependencies = [
  "serde",
  "slab",
  "slotmap",
+ "smallvec",
 ]
 
 [[package]]

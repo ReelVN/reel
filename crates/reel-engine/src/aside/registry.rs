@@ -28,7 +28,6 @@ pub(super) fn native(
         effects,
         required_capabilities: Vec::new(),
         read_only_leaf: None,
-        standard_derived_commit: false,
     }
 }
 
@@ -244,10 +243,12 @@ fn register_bindings(contracts: &mut Vec<NativeContract>) {
         effects: ALLOCATE,
         ..stage_command("reel::when::evaluate", vec![required("predicate")])
     });
-    contracts.push(NativeContract {
-        standard_derived_commit: true,
-        ..native("reel::derive", vec![required("compute")], Any, ALLOCATE)
-    });
+    contracts.push(native(
+        "reel::derive",
+        vec![required("compute")],
+        Any,
+        ALLOCATE,
+    ));
     contracts.push(native(
         "reel::model",
         vec![required("defaults")],

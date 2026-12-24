@@ -27,6 +27,43 @@ fn inputs(heap: &Heap, output: Value) -> &crate::dependencies::Dependencies {
 }
 
 #[test]
+fn a_plain_source_alias_chain_cannot_walk_past_its_grant() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let mut source = PropertyId {
+        host: model(&mut heap),
+        field: 0,
+    };
+    for _ in 0..12 {
+        let reference = heap.alloc_property_ref(source, true).unwrap();
+        source = PropertyId {
+            host: model(&mut heap),
+            field: 0,
+        };
+        heap.bind_host_property(source, reference).unwrap();
+    }
+    let consumer = heap.alloc_derived(Value::NULL).unwrap();
+    heap.begin_derived(consumer).unwrap();
+    let mut left = 5;
+    let denied = heap.reactive_read_source(source, |cost, _| {
+        if cost > left {
+            return Err(HeapError::OperationLimit {
+                requested: cost,
+                limit: left,
+            });
+        }
+        left -= cost;
+        Ok(())
+    });
+    assert!(matches!(denied, Err(HeapError::OperationLimit { .. })));
+    assert!(
+        heap.reactive_read_source(source, |_, _| Ok(()))
+            .unwrap()
+            .is_none()
+    );
+    heap.end_derived(consumer).unwrap();
+}
+
+#[test]
 fn semantic_read_accounts_first_dependency_scan_and_reuses_the_stable_index() {
     for count in [1, 128] {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
@@ -48,17 +85,35 @@ fn semantic_read_accounts_first_dependency_scan_and_reuses_the_stable_index() {
             host: upstream,
             field: 0,
         };
-        let (refresh, first_work) = heap.reactive_read_source(property).unwrap();
-        assert!(refresh.is_none());
+        let read = |heap: &mut Heap| {
+            let mut work = 0;
+            let refresh = heap
+                .reactive_read_source(property, |amount, _| {
+                    work += amount;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(refresh.is_none());
+            work
+        };
+        let mut remaining = 4;
+        let denied = heap.reactive_read_source(property, |amount, _| {
+            if amount > remaining {
+                return Err(HeapError::OperationLimit {
+                    requested: amount,
+                    limit: remaining,
+                });
+            }
+            remaining -= amount;
+            Ok(())
+        });
+        assert!(matches!(denied, Err(HeapError::OperationLimit { .. })));
+        let first_work = read(&mut heap);
         let before = heap.stats().charged_bytes;
-        let (refresh, stable_work) = heap.reactive_read_source(property).unwrap();
-        assert!(refresh.is_none());
-        assert_eq!(first_work - stable_work, u64::from(count) + 2);
+        let stable_work = read(&mut heap);
+        assert_eq!(first_work - stable_work, u64::from(count) + 1);
         assert_eq!(stable_work, 3);
         assert_eq!(heap.stats().charged_bytes, before);
-        println!(
-            "semantic-read model-fields={count} first-work={first_work} stable-work={stable_work} stable-allocation=0"
-        );
         heap.end_derived(consumer).unwrap();
     }
 }
@@ -128,7 +183,13 @@ fn freshness_equal_value_binding_and_alias_rebinding_invalidate_cached_plain_end
     let source = model(&mut heap);
     let alias = model(&mut heap);
     let upstream = derived(&mut heap, source, 1);
-    let output = derived(&mut heap, alias, 0);
+    let output = heap.alloc_derived(Value::NULL).unwrap();
+    let others: Vec<_> = (0..66).map(|_| model(&mut heap)).collect();
+    heap.begin_derived(output).unwrap();
+    for input in others.iter().chain([&alias]) {
+        heap.observe_read(*input, Some(0)).unwrap();
+    }
+    heap.commit_derived(output, Value::int(0)).unwrap();
     let target = PropertyId {
         host: alias,
         field: 0,
@@ -170,8 +231,18 @@ fn freshness_equal_value_binding_and_alias_rebinding_invalidate_cached_plain_end
     heap.invalidate_reactive(source, Some(1)).unwrap();
     assert_eq!(heap.binding_revision, revision);
     assert!(heap.derived_is_current(output, None).unwrap());
+    heap.begin_derived(output).unwrap();
+    heap.observe_read(alias, Some(0)).unwrap();
+    heap.commit_derived(output, Value::int(0)).unwrap();
+    for input in others {
+        heap.invalidate_reactive(input, Some(0)).unwrap();
+    }
+    assert!(heap.derived_is_current(output, None).unwrap());
     heap.invalidate_reactive(alias, Some(0)).unwrap();
     assert!(!heap.derived_is_current(output, None).unwrap());
+    heap.disconnect_derived(output).unwrap();
+    heap.invalidate_reactive(alias, Some(0)).unwrap();
+    assert!(heap.derived_is_current(output, None).unwrap());
 }
 
 #[test]
@@ -235,16 +306,19 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
         .unwrap();
     assert!(matches!(
         heap.derived_is_current(output, None),
-        Err(HeapError::ResourceLimit { requested: 64, .. })
+        Err(HeapError::ResourceLimit { requested: 32, .. })
     ));
     assert_eq!(inputs(&heap, output).ancestor_revision, 0);
     assert_eq!(inputs(&heap, output).ancestors.len(), 8);
     drop(reserved);
-    let before = heap.stats().charged_bytes;
+    let before = heap.stats().payload_bytes;
     assert!(heap.derived_is_current(output, None).unwrap());
     assert_eq!(inputs(&heap, output).ancestors.len(), 33);
-    assert_eq!(inputs(&heap, output).ancestor_reserved, 64 * 4);
-    assert!(heap.stats().charged_bytes >= before + 64 * 4);
+    let capacity = inputs(&heap, output).ancestors.capacity();
+    assert_eq!(
+        heap.stats().payload_bytes - before,
+        ((capacity - 8) * size_of::<u32>()) as u64
+    );
     heap.begin_collection().unwrap();
     while heap.phase() != GcPhase::Idle {
         heap.gc_step(crate::GcBudget::default()).unwrap();

@@ -511,7 +511,6 @@ pub struct Vm {
     tasks: ChargedVec<Option<TaskState>>,
     // Serial order makes identity queries independent of the pooled task layout.
     task_index: ChargedVec<(u64, usize)>,
-    active_slot: usize,
     wait_revision: u64,
     scratch: ChargedVec<Value>,
     text_scratch: ChargedVec<u8>,
@@ -659,9 +658,7 @@ impl Vm {
             cumulative_instructions: self.cumulative_instructions,
             cumulative_work: self.cumulative_work,
             derived_starts: self.derived_starts,
-            compact_derived_starts: 0,
             derived_outputs: self.derived_outputs,
-            compact_derived_outputs: 0,
             usage: self.last_usage,
             heap: self.heap.stats(),
             stack_values,

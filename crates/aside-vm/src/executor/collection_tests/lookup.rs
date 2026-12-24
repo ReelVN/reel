@@ -30,7 +30,6 @@ fn own_membership_tracks_the_matched_field_and_missing_insertions() {
         .add_root(RootOwner(8), RootKind::Host, output)
         .unwrap();
     let evaluate = |vm: &mut Vm, expected| {
-        vm.heap_mut().begin_derived(output).unwrap();
         let task = vm
             .start(
                 FunctionId(0),
@@ -39,6 +38,7 @@ fn own_membership_tracks_the_matched_field_and_missing_insertions() {
                 Context::Derived,
             )
             .unwrap();
+        vm.heap_mut().begin_derived(output).unwrap();
         let value = returned(vm, task);
         assert_eq!(value.as_bool(), Some(expected));
         vm.heap_mut().commit_derived(output, value).unwrap();
@@ -122,7 +122,6 @@ fn dict_get_method_observes_only_the_committed_value_or_a_missing_key() {
         .add_root(RootOwner(8), RootKind::Host, output)
         .unwrap();
     let evaluate = |vm: &mut Vm, expected: Value| {
-        vm.heap_mut().begin_derived(output).unwrap();
         let task = vm
             .start(
                 FunctionId(0),
@@ -131,6 +130,7 @@ fn dict_get_method_observes_only_the_committed_value_or_a_missing_key() {
                 Context::Derived,
             )
             .unwrap();
+        vm.heap_mut().begin_derived(output).unwrap();
         let value = returned(vm, task);
         assert!(value.same_bits(expected));
         vm.heap_mut().commit_derived(output, value).unwrap();
@@ -568,6 +568,69 @@ fn derived_point_lookup_observes_the_field_read_at_commit() {
             .same_bits(output)
     );
     vm.heap_mut().release_root(root).unwrap();
+}
+
+#[test]
+fn denied_dependency_growth_leaves_the_field_read_for_retry() {
+    let mut vm = load(point_lookup_package(false, false));
+    let heap = vm.heap_mut();
+    let dict = heap.alloc_dict().unwrap();
+    for (field, name) in ["x", "y", "width", "height", "position"].iter().enumerate() {
+        let key = heap.alloc_string(name).unwrap();
+        heap.dict_store(dict, field as u32, key, Value::int(42))
+            .unwrap();
+    }
+    let host = heap.alloc_host(dict, &[], None).unwrap();
+    heap.observe_host_properties(host, 0, 5).unwrap();
+    let output = heap.alloc_derived(Value::NULL).unwrap();
+    let task = vm
+        .start(FunctionId(0), &[host], RootOwner(9), Context::Derived)
+        .unwrap();
+    // Enter the script before applying the field instruction's allocation grant.
+    assert!(matches!(
+        vm.run_slice(
+            task,
+            SliceBudget {
+                instructions: 0,
+                ..Default::default()
+            },
+            || 0
+        )
+        .unwrap(),
+        RunOutcome::BudgetYield(_)
+    ));
+    vm.heap_mut().begin_derived(output).unwrap();
+    for field in 0..4 {
+        vm.heap_mut().observe_read(host, Some(field)).unwrap();
+    }
+    let before = vm.heap().stats().charged_bytes;
+    let denied = SliceBudget {
+        allocation_bytes: 0,
+        ..Default::default()
+    };
+    let RunOutcome::BudgetYield(usage) = vm.run_slice(task, denied, || 0).unwrap() else {
+        panic!("read exceeded its allocation grant")
+    };
+    assert_eq!(usage.instructions, 0);
+    assert!(usage.required_allocation > 0);
+    assert_eq!(vm.heap().stats().charged_bytes, before);
+    let granted = SliceBudget {
+        instructions: 1,
+        allocation_bytes: usage.required_allocation,
+        ..Default::default()
+    };
+    let result = vm.run_slice(task, granted, || 0).unwrap();
+    assert!(
+        matches!(result,RunOutcome::BudgetYield(u) if u.instructions==1 && u.allocation_bytes==usage.required_allocation),
+        "{usage:?} {result:?}"
+    );
+    assert_eq!(
+        vm.heap().stats().charged_bytes - before,
+        usage.required_allocation
+    );
+    let value = returned(&mut vm, task);
+    assert_eq!(value.as_int(), Some(42));
+    vm.heap_mut().commit_derived(output, value).unwrap();
 }
 
 #[test]

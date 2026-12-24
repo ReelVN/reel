@@ -31,7 +31,7 @@ Aside is a dynamic embedded scripting language implemented in safe Rust (`#![for
 
 ## 4. Reactivity, tasks, generators, and exceptions
 
-- **Reactivity**: `bind(target.prop)` creates a live `PropertyRef` (optional read-only `scale`/`offset`); `derive(|| expr)` tracks observable reads lazily in a side-effect-free `NoWait` context.
+- **Reactivity**: `bind(target.prop)` creates a live `PropertyRef` (optional read-only `scale`/`offset`); `derive(|| expr)` tracks observable reads lazily in a side-effect-free `NoWait` context. Reads belong to the current task’s innermost evaluation. Interleaved tasks can evaluate different outputs independently. Re-entering an active output is a cycle. Each successful evaluation replaces the previous set of source fields. A failed or cancelled evaluation leaves it intact. Writing the same value does not queue a refresh. A script write still counts as a write for animation ownership.
 - **Tasks & `await`**: Ordinary functions run on resumable task stacks and `await` host `Awaitable`s. `NoWait` contexts (defaults, module init, constructors, `derive`, `finally`, trailing children) forbid waiting.
 - **Generators**: `gen fn` yields `(false, value)` on `next()`, finishes with `(true, result)`, and runs entered `finally` blocks on `close()`.
 - **Exceptions**: `try` / `catch err` / `finally`, `throw value;`, and `throw;` rethrow, producing structured `FaultInfo` with causal chains and source spans.
@@ -47,12 +47,12 @@ Aside executes verified register bytecode in an interpreter. It has no JIT. The 
 - **Scheduling.** A task is `Running`, `HostCall`, `Waiting`, `Fault` or `Done`. `Vm::run_slice` meters instructions, work and allocation. Calls, loop backedges, allocations, long straight-line code and bulk operations all consume fuel. A budget or resource stop preserves the task’s state and any unfinished operation. The host can supply a monotonic deadline. Clock checks occur in batches, so the deadline is soft. A slice reports `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault` or `ResourceBlocked`. A denied operation can report the grant required for a retry.
 - **Release.** Sweep releases a contiguous payload as a unit. It remains charged when `GcBudget.bytes` is insufficient. Hosts collecting to completion can call `Heap::gc_budget()` before each step to cover the next pending payload when it exceeds the default 16 KiB.
 
-Only verified, read-only parameters can share the caller’s stack suffix. Arguments must be positional, in order and require no spread or conversion. An open cell addresses its task and stack offset. Returning, unwinding or cancelling closes it over the last value. Exact VM snapshot format 8 records execution state, stacks, open cells, boxed integers, native stream state and fixed instance layouts. Earlier formats are rejected.
+Only verified, read-only parameters can share the caller’s stack suffix. Arguments must be positional, in order and require no spread or conversion. An open cell addresses its task and stack offset. Returning, unwinding or cancelling closes it over the last value. Exact VM snapshot format 9 records execution state, stacks, open cells, boxed integers, native stream state, fixed instance layouts and one weak subscription per observed source. Earlier formats are rejected.
 
 Remaining v2 targets include compact instructions with an extension word and removal of VM persistence APIs.
 
 ## 6. Host integration
 
-Hosts register native functions, observable properties, nominal types, and `Awaitable`s via [aside-host](aside-host.md) (`#[native]`, `#[derive(Properties)]`). `HostCall` hands a `HostTicket` to the host, which responds with `Ready`, `Pending`, `CallScript`, `Continue`, or `Error`. Pure leaf natives execute inline inside VM slices.
+Hosts register native functions, observable properties, nominal types, and `Awaitable`s via [aside-host](aside-host.md) (`#[native]`, `#[derive(Properties)]`). `HostCall` hands a `HostTicket` to the host, which responds with `Ready`, `Pending`, `CallScript`, `Continue`, or `Error`. Pure leaf natives execute inline inside VM slices. Scheduled and read-triggered observers resume through the same native callback and commit their result through `Vm::respond_derive` for the standard `derive` function.
 
 Compilation, semantic analysis, formatting, and `aside-lsp` share one lossless syntax tree (`aside-syntax`) and project model. Bytecode wire details live in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md).

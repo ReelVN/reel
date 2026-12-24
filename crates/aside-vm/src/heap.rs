@@ -13,7 +13,7 @@ mod roots;
 pub(crate) use read::ObjectRead;
 pub(crate) mod snapshot;
 mod storage;
-pub(crate) use reactive::DerivedSlot;
+pub(crate) use reactive::{Capture, DerivedSlot};
 mod dict;
 use crate::HeapBudgetUsage;
 use crate::gc::Collector;
@@ -22,9 +22,8 @@ use crate::budget::BOOK_BYTES;
 use crate::slots::{ObjRef, RootKey, Slots, heap_key, index};
 use crate::{GcPhase, RootHandle, HeapId, SessionEpoch, Value, WeakHandle};
 pub use dict::*;
-pub use properties::{
-    PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites,
-};
+pub(crate) use properties::Batch;
+pub use properties::{PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites};
 use slotmap::Key;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -64,12 +63,15 @@ pub enum ObjectKind {
     Dependencies,
     /// Traced storage for a signed integer outside the immediate range.
     BigInt,
+    /// Opaque work retained by an unfinished host configuration.
+    PropertyBatch,
 }
 impl ObjectKind {
     fn values(self) -> bool {
         !matches!(
             self,
             Self::BigInt
+                | Self::PropertyBatch
                 | Self::String
                 | Self::Bytes
                 | Self::TextBuffer
@@ -310,22 +312,20 @@ pub struct Heap {
     pub(crate) gray: VecDeque<ObjRef>,
     pub(crate) release: VecDeque<ObjRef>,
     pub(crate) gc: Collector,
-    property_work: Vec<(PropertyId, Value)>,
-    property_batch: Vec<properties::PreparedProperty>,
-    property_batch_index: hashbrown::HashMap<(u64, u32), usize>,
-    property_index_work: std::cell::Cell<u64>,
+    property_work: smallvec::SmallVec<[(PropertyId, Value); 4]>,
+    pub(crate) reusable_batch: Option<Box<Batch>>,
     property_traversal_work: std::cell::Cell<u64>,
     property_work_used: std::cell::Cell<u64>,
     property_validation_work: std::cell::Cell<u64>,
     property_validation_limit: std::cell::Cell<u64>,
     property_bindings: Vec<properties::PreparedBinding>,
-    derived_disconnect_work: Vec<Value>,
     model_work: Vec<Value>,
     model_walk: u64,
     reactive_head: Option<ObjRef>,
     reactive_tail: Option<ObjRef>,
-    reactive_capture: Option<Value>,
-    evaluation: u64,
+    pub(crate) active_slot: usize,
+    pub(crate) captures: Vec<Capture>,
+    pub(crate) evaluation: u64,
     binding_revision: u64,
     freshness_walk: u64,
     pub(crate) changes: changes::Changes,
@@ -390,21 +390,19 @@ impl Heap {
             gray: VecDeque::with_capacity(initial_objects),
             release: VecDeque::with_capacity(initial_objects),
             gc: Collector::default(),
-            property_work: Vec::new(),
-            property_batch: Vec::new(),
-            property_batch_index: hashbrown::HashMap::default(),
-            property_index_work: std::cell::Cell::new(0),
+            property_work: smallvec::SmallVec::new(),
+            reusable_batch: None,
             property_traversal_work: std::cell::Cell::new(0),
             property_work_used: std::cell::Cell::new(0),
             property_validation_work: std::cell::Cell::new(0),
             property_validation_limit: std::cell::Cell::new(u64::MAX),
             property_bindings: Vec::new(),
-            derived_disconnect_work: Vec::new(),
             model_work: Vec::new(),
             model_walk: 0,
             reactive_head: None,
             reactive_tail: None,
-            reactive_capture: None,
+            active_slot: 0,
+            captures: Vec::new(),
             evaluation: 0,
             binding_revision: 1,
             freshness_walk: 0,
@@ -605,14 +603,7 @@ impl Heap {
         self.charge(charged, chunks);
         self.gc.allocated_objects = self.gc.allocated_objects.saturating_add(1);
         let queued = self.gc.phase == GcPhase::Mark && payload.has_edges();
-        let evaluation = self
-            .reactive_capture
-            .and_then(|output| {
-                self.host_payload(output, DerivedSlot::Evaluation as u32)
-                    .ok()
-            })
-            .and_then(|v| self.as_int(v))
-            .unwrap_or(0) as u64;
+        let evaluation = self.current_capture().map_or(0, |c| c.evaluation);
         let mut object = Object::new(kind, payload, self.gc.cycle);
         object.set_queued(queued);
         if weak.is_some() || evaluation != 0 {
@@ -961,11 +952,12 @@ impl Heap {
             self.set_property_versions(host, versions)?;
         }
         while self.sequence_len(versions)? < count {
+            let remaining = count - self.sequence_len(versions)?;
+            let added = self.array_append_repeated(versions, Value::int(0), remaining)?;
             self.property_traversal_work
-                .set(self.property_traversal_work.get() + 4);
-            self.array_push(versions, Value::int(0))?;
+                .set(self.property_traversal_work.get() + added as u64 * 4);
         }
-        Ok(())
+        self.prepare_write(self.key(versions)?, false)
     }
     pub fn host_write_version(&self, host: Value, field: u32) -> Result<u64, HeapError> {
         self.property_fields(host)?;
@@ -1270,11 +1262,10 @@ impl Drop for Heap {
         drop(std::mem::take(&mut self.allocations));
         drop(std::mem::take(&mut self.gray));
         drop(std::mem::take(&mut self.release));
+        drop(std::mem::take(&mut self.captures));
         drop(std::mem::take(&mut self.property_work));
-        drop(std::mem::take(&mut self.property_batch));
-        drop(std::mem::take(&mut self.property_batch_index));
+        self.reusable_batch = None;
         drop(std::mem::take(&mut self.property_bindings));
-        drop(std::mem::take(&mut self.derived_disconnect_work));
         drop(std::mem::take(&mut self.model_work));
         self.reactive_head = None;
         self.reactive_tail = None;

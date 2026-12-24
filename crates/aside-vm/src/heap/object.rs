@@ -83,7 +83,6 @@ impl Object {
     flag!(dying, set_dying, 6);
     flag!(class_members, set_class_members, 7);
     flag!(watched, set_watched, 8);
-    flag!(local_index, set_local_index, 9);
     flag!(has_details, set_has_details, 10);
     flag!(color, set_color, 11);
 
@@ -234,10 +233,10 @@ impl Heap {
         Ok(object.extras_mut(&mut self.changes))
     }
 
-    // For exchanges both receivers must admit their next versions before the swap.
-    pub(super) fn prepare_exchange(&mut self, key: ObjRef) -> Result<(), HeapError> {
+    // Reserve a spilled version before an operation publishes multiple changes.
+    pub(super) fn prepare_write(&mut self, key: ObjRef, structural: bool) -> Result<(), HeapError> {
         let obj = self.objects.get(key).unwrap();
-        if obj.spills_on_write(&self.changes, true) {
+        if obj.spills_on_write(&self.changes, structural) {
             self.metadata_mut(key)?;
         }
         Ok(())

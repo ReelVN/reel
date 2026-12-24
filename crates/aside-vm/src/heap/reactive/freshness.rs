@@ -7,58 +7,40 @@ impl Heap {
     pub(crate) fn reactive_read_source(
         &mut self,
         property: PropertyId,
-    ) -> Result<(Option<Value>, u64), HeapError> {
-        let Some(output) = self.reactive_derived_source(property)? else {
-            return Ok((None, 0));
-        };
-        let mut work = 1;
-        if self.capture_contains(output, &mut work)? {
+        mut grant: impl FnMut(u64, u64) -> Result<(), HeapError>,
+    ) -> Result<Option<Value>, HeapError> {
+        if !self.reactive_evaluating()
+            || property.field
+                >= self
+                    .object(self.key(property.host)?)?
+                    .extras(&self.changes)
+                    .observable_fields
+        {
+            return Ok(None);
+        }
+        let output = self.dependency_host(property, &mut grant)?;
+        if !self.is_derived(output)? {
+            return Ok(None);
+        }
+        grant(2, 0)?;
+        if self.capture_index(output)?.is_some() {
             return Err(HeapError::BindingCycle);
         }
-        let current = self.derived_is_current_work(output, None, &mut work)?;
-        Ok(((!current).then_some(output), work))
-    }
-
-    // An untracked factory also owns an unfinished capture. Reading an active
-    // output is a cycle, while testing an active ancestor invalidates freshness.
-    fn capture_contains(&self, output: Value, work: &mut u64) -> Result<bool, HeapError> {
-        let mut active = self.reactive_capture;
-        while let Some(capture) = active {
-            *work += 1;
-            if capture.same_bits(output) {
-                return Ok(true);
-            }
-            let parent = self.host_payload(capture, DerivedSlot::Parent as u32)?;
-            active = (parent.tag() != crate::ValueTag::Null).then_some(parent);
-        }
-        Ok(false)
-    }
-
-    /// The shared read-only prefix performs no freshness walk or cache growth.
-    /// Body borrows handle plain endpoints and leave derived sources to driver.
-    pub(crate) fn reactive_derived_source(
-        &self,
-        property: PropertyId,
-    ) -> Result<Option<Value>, HeapError> {
-        if self.reactive_capture.is_none() {
-            return Ok(None);
-        }
-        let object = self.object(self.key(property.host)?)?;
-        if property.field >= object.extras(&self.changes).observable_fields {
-            return Ok(None);
-        }
-        let output = self.property_source(property)?.0.host;
-        Ok(self.is_derived(output)?.then_some(output))
+        let current = self.derived_is_current_work(output, None, &mut grant)?;
+        Ok((!current).then_some(output))
     }
 
     // Both index construction and lookup follow the committed binding. Only
     // resolved hosts enter the freshness queue, including whole-object reads.
-    fn dependency_host(&self, host: Value, selector: Value) -> Result<Value, HeapError> {
-        let field = selector.as_int().unwrap() as u32;
-        if field == u32::MAX {
-            Ok(host)
+    fn dependency_host(
+        &self,
+        input: PropertyId,
+        grant: &mut impl FnMut(u64, u64) -> Result<(), HeapError>,
+    ) -> Result<Value, HeapError> {
+        if input.field == u32::MAX {
+            Ok(input.host)
         } else {
-            Ok(self.property_source(PropertyId { host, field })?.0.host)
+            Ok(self.resolve_property(input, || grant(1, 0))?.0.host)
         }
     }
 
@@ -66,29 +48,21 @@ impl Heap {
         &mut self,
         key: ObjRef,
         index: u32,
-        work: &mut u64,
+        grant: &mut impl FnMut(u64, u64) -> Result<(), HeapError>,
     ) -> Result<(), HeapError> {
         let inputs = &self.dependency_payload(key)?.ancestors;
         if inputs.len() == inputs.capacity() {
-            *work += inputs.len() as u64;
-            let capacity = (inputs.capacity() * 2).max(8);
-            // Allocate separately so both old and new storage are admitted and
-            // counted while they overlap. Failure keeps the incomplete cache invalid.
-            self.ensure_bytes((capacity * std::mem::size_of::<u32>()) as u64)?;
-            let mut inputs = Vec::new();
-            inputs
-                .try_reserve_exact(capacity)
-                .map_err(|_| HeapError::AllocationFailure)?;
-            let bytes = (inputs.capacity() * std::mem::size_of::<u32>()) as u64;
-            self.charge(bytes, 0);
-            let object = self.objects.get_mut(key).unwrap();
-            let Payload::Dependencies(dependencies) = &mut object.payload else {
+            let extra = inputs.capacity().max(8);
+            let bytes = (extra * size_of::<u32>()) as u64;
+            grant(inputs.len() as u64, bytes)?;
+            self.ensure_bytes(bytes)?;
+            let Payload::Dependencies(d) = &mut self.objects.get_mut(key).unwrap().payload else {
                 unreachable!()
             };
-            inputs.extend_from_slice(&dependencies.ancestors);
-            drop(std::mem::replace(&mut dependencies.ancestors, inputs));
-            let old = std::mem::replace(&mut dependencies.ancestor_reserved, bytes);
-            self.freed(old);
+            d.ancestors
+                .try_reserve_exact(extra)
+                .map_err(|_| HeapError::AllocationFailure)?;
+            self.charge(bytes, 0);
         }
         let Payload::Dependencies(dependencies) = &mut self.objects.get_mut(key).unwrap().payload
         else {
@@ -101,7 +75,7 @@ impl Heap {
     fn prepare_derived_ancestors(
         &mut self,
         dependencies: Value,
-        work: &mut u64,
+        grant: &mut impl FnMut(u64, u64) -> Result<(), HeapError>,
     ) -> Result<ObjRef, HeapError> {
         let key = self.key(dependencies)?;
         if self.dependency_payload(key)?.ancestor_revision == self.binding_revision {
@@ -112,12 +86,11 @@ impl Heap {
         };
         payload.ancestor_revision = 0;
         payload.ancestors.clear();
-        let mut inputs = DependencyCursor::new(dependencies);
-        while let Some((host, selector)) = inputs.next(self)? {
-            *work += 1;
-            let source = self.dependency_host(host, selector)?;
+        for offset in (0..self.dependency_payload(key)?.values.len()).step_by(2) {
+            grant(1, 0)?;
+            let source = self.dependency_host(self.dependency_payload(key)?.edge(offset), grant)?;
             if self.is_derived(source)? {
-                self.push_derived_ancestor(key, inputs.offset - 2, work)?;
+                self.push_derived_ancestor(key, offset, grant)?;
             }
         }
         let Payload::Dependencies(payload) = &mut self.objects.get_mut(key).unwrap().payload else {
@@ -136,17 +109,21 @@ impl Heap {
         output: Value,
         evaluating: Option<Value>,
     ) -> Result<bool, HeapError> {
-        self.derived_is_current_work(output, evaluating, &mut 0)
+        self.derived_is_current_work(output, evaluating, &mut |_, _| Ok(()))
     }
 
-    fn queue_freshness_input(&mut self, host: Value) -> Result<(), HeapError> {
+    fn queue_freshness_input(
+        &mut self,
+        host: Value,
+        grant: &mut impl FnMut(u64, u64) -> Result<(), HeapError>,
+    ) -> Result<(), HeapError> {
         let property = PropertyId {
             host,
             field: u32::MAX,
         };
         let output = self.read_object(host)?;
         if !output.object.derived() {
-            return self.work_push(property);
+            return Ok(());
         }
         let dependencies = output.host_payload(DerivedSlot::Dependencies as u32)?;
         let key = if dependencies.same_bits(Value::NULL) {
@@ -161,6 +138,10 @@ impl Heap {
         }
         // Admission precedes marking, so a failed queue growth publishes no mark.
         // Each committed dependency payload belongs to exactly one derived output.
+        let growth = self.property_work_growth();
+        if growth != 0 {
+            grant(0, growth)?;
+        }
         self.work_push(property)?;
         if let Some(key) = key {
             let Payload::Dependencies(dependencies) =
@@ -177,7 +158,7 @@ impl Heap {
         &mut self,
         output: Value,
         evaluating: Option<Value>,
-        work: &mut u64,
+        grant: &mut impl FnMut(u64, u64) -> Result<(), HeapError>,
     ) -> Result<bool, HeapError> {
         let revision = [
             self.mutation_revision(),
@@ -191,7 +172,7 @@ impl Heap {
                 None
             } else {
                 let key = self.key(dependencies)?;
-                *work += 1;
+                grant(1, 0)?;
                 if self.dependency_payload(key)?.freshness_revision == revision {
                     return Ok(true);
                 }
@@ -205,10 +186,10 @@ impl Heap {
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
         self.property_work.clear();
-        self.queue_freshness_input(output)?;
+        self.queue_freshness_input(output, grant)?;
         let mut cursor = 0;
         while cursor < self.property_work.len() {
-            *work += 1;
+            grant(1, 0)?;
             let host = self.property_work[cursor].0.host;
             cursor += 1;
             let current = self.read_object(host)?;
@@ -217,13 +198,7 @@ impl Heap {
             }
             if current.object.derived_dirty()
                 || evaluating.is_some_and(|value| value.same_bits(host))
-                || (current.host_payload(DerivedSlot::Candidate as u32)?.tag()
-                    != crate::ValueTag::Null
-                    && current
-                        .host_payload(DerivedSlot::Evaluation as u32)?
-                        .as_int()
-                        != Some(0))
-                || self.capture_contains(host, work)?
+                || self.capture_index(host)?.is_some()
             {
                 return Ok(false);
             }
@@ -231,18 +206,14 @@ impl Heap {
             if dependencies.tag() == crate::ValueTag::Null {
                 continue;
             }
-            let key = self.prepare_derived_ancestors(dependencies, work)?;
+            let key = self.prepare_derived_ancestors(dependencies, grant)?;
             let count = self.dependency_payload(key)?.ancestors.len();
             for index in 0..count {
-                *work += 1;
+                grant(2, 0)?;
                 let offset = self.dependency_payload(key)?.ancestors[index];
-                let inputs = self.read_object(dependencies)?;
-                let next = self.dependency_host(
-                    inputs.sequence_get(offset)?,
-                    inputs.sequence_get(offset + 1)?,
-                )?;
-                *work += 1;
-                self.queue_freshness_input(next)?;
+                let next =
+                    self.dependency_host(self.dependency_payload(key)?.edge(offset), grant)?;
+                self.queue_freshness_input(next, grant)?;
             }
         }
         if let Some(key) = cached {

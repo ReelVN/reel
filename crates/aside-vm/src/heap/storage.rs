@@ -118,7 +118,7 @@ impl Heap {
         if self.objects.full() {
             return Err(HeapError::ObjectCapacity);
         }
-        if self.reactive_capture.is_some() {
+        if self.reactive_evaluating() {
             self.reserve_details()?;
         }
         let needed = self.objects.occupied() + 1;

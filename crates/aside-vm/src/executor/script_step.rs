@@ -291,7 +291,12 @@ impl Vm {
                 )
             }
             Opcode::IterInit | Opcode::MakeRange | Opcode::MakeRangeInclusive => {
-                (4, Values::allocation_bytes(3))
+                let growth = if op == Opcode::IterInit {
+                    self.heap.observation_growth(self.value(s.regs, b)?, None)?
+                } else {
+                    0
+                };
+                (4, Values::allocation_bytes(3) + growth)
             }
             Opcode::ChildrenPush | Opcode::ArrayPush => {
                 let array = self.value(s.regs, _a)?;

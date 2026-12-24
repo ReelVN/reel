@@ -41,7 +41,7 @@ impl Vm {
         self.heap.open_cell(
             cell,
             crate::cell::OpenSlot {
-                task: self.active_slot as u32,
+                task: self.heap.active_slot as u32,
                 reg,
                 slot,
             },

@@ -20,6 +20,133 @@ fn shared(heap: &mut Heap, count: usize) -> (Value, Vec<Value>) {
 }
 
 #[test]
+fn failure_adding_a_second_source_leaves_only_committed_notifications() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let (old, outputs) = shared(&mut heap, 1);
+    let output = outputs[0];
+    let (first, _) = shared(&mut heap, 1);
+    let (second, _) = shared(&mut heap, 0);
+    heap.begin_derived(output).unwrap();
+    heap.observe_read(first, Some(0)).unwrap();
+    heap.observe_read(second, Some(0)).unwrap();
+    let budget = heap.budget_usage();
+    let held = budget.reserve(budget.remaining_bytes()).unwrap();
+    assert!(matches!(
+        heap.commit_derived(output, Value::int(2)),
+        Err(HeapError::ResourceLimit { .. })
+    ));
+    heap.end_derived(output).unwrap();
+    drop(held);
+    assert_eq!(
+        heap.host_property(PropertyId {
+            host: output,
+            field: 0
+        })
+        .unwrap()
+        .as_int(),
+        Some(1)
+    );
+    heap.invalidate_reactive(first, Some(0)).unwrap();
+    assert!(!heap.derived_is_queued(output).unwrap());
+    heap.invalidate_reactive(old, Some(0)).unwrap();
+    assert!(heap.derived_is_queued(output).unwrap());
+}
+
+#[test]
+fn cancelling_a_refresh_retains_committed_changes_and_explicit_scheduling() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let (old, outputs) = shared(&mut heap, 1);
+    let (next, _) = shared(&mut heap, 0);
+    let output = outputs[0];
+    for changed in [next, old, output] {
+        heap.begin_derived(output).unwrap();
+        heap.observe_read(next, Some(0)).unwrap();
+        if changed.same_bits(output) {
+            heap.schedule_derived(output).unwrap();
+        } else {
+            heap.invalidate_reactive(changed, Some(0)).unwrap();
+        }
+        heap.end_derived(output).unwrap();
+        assert_eq!(
+            heap.next_derived().unwrap().is_some(),
+            !changed.same_bits(next)
+        );
+    }
+}
+
+#[test]
+fn disconnect_during_a_refresh_discards_its_result_and_pending_notifications() {
+    for commit in [true, false] {
+        let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let (source, outputs) = shared(&mut h, 1);
+        let output = outputs[0];
+        let (target, _) = shared(&mut h, 0);
+        h.observe_host_properties(target, 1, 0).unwrap();
+        let property = PropertyId {
+            host: output,
+            field: 0,
+        };
+        let input = h.alloc_property_ref(property, false).unwrap();
+        let sink = PropertyId {
+            host: target,
+            field: 0,
+        };
+        h.bind_host_property(sink, input).unwrap();
+        let reference = h.alloc_property_ref(sink, true).unwrap();
+        h.begin_derived(output).unwrap();
+        h.observe_read(source, Some(0)).unwrap();
+        h.invalidate_reactive(source, Some(0)).unwrap();
+        h.unbind_property(reference).unwrap();
+        if commit {
+            h.commit_derived(output, Value::int(2)).unwrap();
+        } else {
+            h.end_derived(output).unwrap();
+        }
+        h.invalidate_reactive(source, Some(0)).unwrap();
+        assert!(!h.derived_is_queued(output).unwrap());
+        assert_eq!(h.host_property(property).unwrap().as_int(), Some(1));
+        h.bind_host_property(sink, input).unwrap();
+        assert!(h.derived_is_queued(output).unwrap());
+    }
+}
+#[test]
+fn unbinding_after_collection_ignores_dead_downstream_observers() {
+    let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let (source, outputs) = shared(&mut h, 1);
+    let output = outputs[0];
+    let other = h.alloc_derived(Value::NULL).unwrap();
+    h.begin_derived(other).unwrap();
+    h.observe_read(output, Some(0)).unwrap();
+    h.commit_derived(other, Value::int(42)).unwrap();
+    let (target, _) = shared(&mut h, 0);
+    h.observe_host_properties(target, 1, 0).unwrap();
+    let input = h
+        .alloc_property_ref(
+            PropertyId {
+                host: output,
+                field: 0,
+            },
+            false,
+        )
+        .unwrap();
+    let sink = PropertyId {
+        host: target,
+        field: 0,
+    };
+    h.bind_host_property(sink, input).unwrap();
+    let reference = h.alloc_property_ref(sink, true).unwrap();
+    h.add_root(RootOwner(9), RootKind::Host, reference).unwrap();
+    h.begin_collection().unwrap();
+    while h.phase() != GcPhase::Idle {
+        h.gc_step(h.gc_budget()).unwrap();
+    }
+    assert!(h.info(other).is_err());
+    h.unbind_property(reference).unwrap();
+    h.invalidate_reactive(source, Some(0)).unwrap();
+    assert!(!h.derived_is_queued(output).unwrap());
+}
+
+#[test]
 fn stable_captures_notify_once_and_replaced_inputs_disconnect_the_original_source() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let (source, outputs) = shared(&mut heap, 64);
@@ -79,7 +206,7 @@ fn stable_captures_notify_once_and_replaced_inputs_disconnect_the_original_sourc
 }
 
 #[test]
-fn small_candidates_reuse_identity_and_release_abandoned_strong_inputs() {
+fn stable_refresh_reuses_storage_and_failed_refresh_releases_new_inputs() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let (source, outputs) = shared(&mut heap, 1);
     let output = outputs[0];
@@ -95,68 +222,27 @@ fn small_candidates_reuse_identity_and_release_abandoned_strong_inputs() {
     }
     assert_eq!(heap.stats().live_objects, before.live_objects);
     assert_eq!(heap.stats().charged_bytes, before.charged_bytes);
-    let (abandoned, _) = shared(&mut heap, 0);
-    heap.begin_derived(output).unwrap();
-    heap.observe_read(abandoned, Some(0)).unwrap();
-    heap.end_derived(output).unwrap();
-    heap.begin_collection().unwrap();
-    while heap.phase() != GcPhase::Idle {
-        heap.gc_step(crate::GcBudget::default()).unwrap();
-    }
-    assert!(heap.info(source).is_ok());
-    assert!(heap.info(abandoned).is_err());
-    let scratch = heap
-        .host_payload(output, DerivedSlot::Candidate as u32)
-        .unwrap();
-    assert_eq!(heap.sequence_len(scratch).unwrap(), 0);
-}
-
-#[test]
-fn exhausted_large_index_admission_keeps_committed_dependencies_and_reusable_small_scratch() {
-    let mut heap = Heap::new(
-        SessionEpoch(1),
-        HeapLimits {
-            max_bytes: 1 << 20,
-            ..HeapLimits::default()
-        },
-    )
-    .unwrap();
-    let fields = heap.alloc_dict().unwrap();
-    for field in 0..5 {
-        heap.dict_store(fields, field, Value::int(field.into()), Value::int(0))
-            .unwrap();
-    }
-    let source = heap.alloc_host(fields, &[], None).unwrap();
-    heap.observe_host_properties(source, 0, 5).unwrap();
-    let output = heap.alloc_derived(Value::NULL).unwrap();
-    heap.add_root(RootOwner(1), RootKind::Host, output).unwrap();
-    for _ in 0..2 {
-        heap.begin_derived(output).unwrap();
-        heap.observe_read(source, Some(0)).unwrap();
-        heap.commit_derived(output, Value::int(1)).unwrap();
-    }
-    let objects = heap.stats().live_objects;
+    let abandoned: Vec<_> = (0..5).map(|_| shared(&mut heap, 0).0).collect();
     let reserved = heap
         .budget_usage()
         .reserve(heap.budget_usage().remaining_bytes())
         .unwrap();
     heap.begin_derived(output).unwrap();
-    for field in 0..4 {
-        heap.observe_read(source, Some(field)).unwrap();
+    for input in &abandoned[..4] {
+        heap.observe_read(*input, Some(0)).unwrap();
     }
     assert!(matches!(
-        heap.observe_read(source, Some(4)),
+        heap.observe_read(abandoned[4], Some(0)),
         Err(HeapError::ResourceLimit { .. })
     ));
     heap.end_derived(output).unwrap();
     drop(reserved);
-    assert_eq!(heap.stats().live_objects, objects);
-    let committed = heap
-        .host_payload(output, DerivedSlot::Dependencies as u32)
-        .unwrap();
-    assert_eq!(heap.sequence_len(committed).unwrap(), 2);
-    let scratch = heap
-        .host_payload(output, DerivedSlot::Candidate as u32)
-        .unwrap();
-    assert_eq!(heap.sequence_len(scratch).unwrap(), 0);
+    heap.begin_collection().unwrap();
+    while heap.phase() != GcPhase::Idle {
+        heap.gc_step(crate::GcBudget::default()).unwrap();
+    }
+    assert!(heap.info(source).is_ok());
+    assert!(abandoned.iter().all(|input| heap.info(*input).is_err()));
+    heap.invalidate_reactive(source, Some(0)).unwrap();
+    assert!(heap.next_derived().unwrap().unwrap().same_bits(output));
 }

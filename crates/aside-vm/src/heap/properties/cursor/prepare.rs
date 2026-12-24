@@ -1,421 +1,429 @@
-//! Advance one admitted item in the rooted proposal. The driver owns slice
-//! limits and settlement, including any work spent before an error.
+//! Resolve candidate bindings, propagate values and validate the whole proposal.
 use super::*;
 use crate::heap::model::ModelAdoptionProgress;
 use crate::heap::reactive::PropertyGraphProgress;
 
-impl Heap {
-    // These bounds admit every controlled index read/write before the item.
-    // Each critical-bit path visits at most 96 branches, with two u32 reads per
-    // branch. Settlement charges actual index accesses, plus fixed bookkeeping.
-    pub(super) fn property_batch_step_work(
-        &self,
-        plan: Value,
-        phase: Phase,
-    ) -> Result<u64, HeapError> {
-        let additional = match phase {
-            Phase::DIRECT_VALUES | Phase::SUBSCRIBERS => 2 * index::PATH_WORK + 8,
-            Phase::TARGET_VALUES => 5 * index::PATH_WORK + 8,
-            Phase::VALIDATE => self.cursor_number(plan, State::ValidationWork)?,
-            Phase::PROPERTY_GRAPHS => {
-                let graphs = self.cursor_state(plan, State::Graphs)?;
-                let cursor = self.cursor_number(plan, State::Cursor)? as u32;
-                if cursor < self.sequence_len(graphs)? {
-                    self.property_graph_required_work(self.sequence_get(graphs, cursor)?)?
-                } else {
-                    0
-                }
+impl Batch {
+    pub(super) fn required_work(&self, heap: &Heap) -> Result<u64, HeapError> {
+        if self.committed() {
+            return Ok(0);
+        }
+        if self.revision != Some(heap.binding_revision) {
+            return Ok(PropertyBatch::INITIAL_WORK);
+        }
+        let extra = match self.phase {
+            Phase::Inputs => self.assignments.0.growth_work(),
+            Phase::Direct | Phase::Targets | Phase::Subscribers => self.entries.growth_work(),
+            Phase::Validate => self.validation_work,
+            Phase::Graphs if self.cursor < self.graphs.len() => {
+                heap.property_graph_required_work(self.graphs[self.cursor])?
             }
-            Phase::MODEL_ADOPTIONS => {
-                let adoptions = self.cursor_state(plan, State::Adoptions)?;
-                let cursor = self.cursor_number(plan, State::Cursor)? as u32;
-                if cursor < self.sequence_len(adoptions)? {
-                    self.model_adoption_required_work(self.sequence_get(adoptions, cursor)?)?
-                } else {
-                    0
-                }
+            Phase::Adoptions if self.cursor < self.adoptions.len() => {
+                heap.model_adoption_required_work(self.adoptions[self.cursor])?
             }
+            Phase::Prepared => return Ok(self.publication_work(heap)),
             _ => 0,
         };
-        Ok(ITEM_WORK + additional)
+        ITEM_WORK.checked_add(extra).ok_or(HeapError::OutOfBounds)
     }
-
-    pub(super) fn prepare_property_item(
+    pub(super) fn prepare(
         &mut self,
-        plan: Value,
-        phase: Phase,
+        heap: &mut Heap,
         writes: &dyn PropertyWrites,
-        required: u64,
-        work: &mut u64,
-    ) -> Result<(), HeapError> {
-        let cursor = self.cursor_number(plan, State::Cursor)? as u32;
-        let grant = required - ITEM_WORK;
-        match phase {
-            Phase::RESOLVE_SOURCES => self.resolve_batch_source(plan, cursor, writes, work),
-            Phase::DIRECT_VALUES => self.stage_direct_value(plan, cursor, writes),
-            Phase::TARGET_VALUES => self.stage_target_value(plan, cursor, writes),
-            Phase::SUBSCRIBERS => self.stage_subscriber(plan, cursor),
-            Phase::VALIDATE => self.validate_batch_entry(plan, cursor, writes, grant, work),
-            Phase::PROPERTY_GRAPHS => self.check_batch_graph(plan, cursor, writes, grant, work),
-            Phase::MODEL_ADOPTIONS => self.check_model_adoption(plan, cursor, grant, work),
-            _ => Err(HeapError::TypeMismatch),
+        budget: u64,
+    ) -> Result<PropertyBatchProgress, HeapError> {
+        heap.begin_property_configuration_work();
+        if self.committed() {
+            return Ok(Committed { work: 0 });
         }
+        if self.revision != Some(heap.binding_revision) {
+            return Ok(self.restart(heap, budget));
+        }
+        while self.phase != Phase::Prepared {
+            let required = self.required_work(heap)?;
+            let work = heap.property_configuration_work();
+            if budget - work < required {
+                return Ok(Preparing {
+                    work,
+                    required_work: required,
+                });
+            }
+            let grant = required - ITEM_WORK;
+            heap.charge_property_work(ITEM_WORK);
+            match self.phase {
+                Phase::Inputs => self.capture_input(heap, writes, grant)?,
+                Phase::Resolve => self.resolve_source(heap)?,
+                Phase::Direct => self.direct_value(heap)?,
+                Phase::Targets => self.target_value(heap)?,
+                Phase::Subscribers => self.subscriber_value(heap)?,
+                Phase::Validate => self.validate_entry(heap)?,
+                Phase::Graphs => self.check_graph(heap, grant)?,
+                Phase::Adoptions => self.check_adoption(heap, grant)?,
+                _ => unreachable!(),
+            }
+            debug_assert!(heap.property_configuration_work() - work <= required);
+        }
+        Ok(Prepared {
+            work: heap.property_configuration_work(),
+            required_commit_work: self.publication_work(heap),
+        })
     }
-
-    fn resolve_batch_source(
+    fn capture_input(
         &mut self,
-        plan: Value,
-        cursor: u32,
+        heap: &mut Heap,
         writes: &dyn PropertyWrites,
-        work: &mut u64,
+        growth: u64,
     ) -> Result<(), HeapError> {
-        if cursor as usize == writes.len() {
-            return self.start_property_phase(plan, Phase::DIRECT_VALUES);
-        }
-        let (target, input) = writes.get(cursor as usize).ok_or(HeapError::OutOfBounds)?;
-        let mut walk = self.cursor_state(plan, State::SourceWalk)?;
-        if self.cursor_state(plan, State::SourceActive)?.as_bool() != Some(true) {
-            if self.is_property_ref(input) && !self.property_access(target)? {
-                return Err(HeapError::ReadOnly);
-            }
-            if walk.same_bits(Value::NULL) {
-                walk = self.begin_property_source_walk(target, None)?;
-                self.set_field(plan, State::SourceWalk as u32, walk)?;
-            } else {
-                self.reset_property_source_walk(walk, target, None)?;
-            }
-            self.set_field(plan, State::SourceActive as u32, Value::bool(true))?;
+        if self.cursor == writes.len() {
+            self.start(Phase::Resolve);
             return Ok(());
         }
-
-        let (source, access) = match self.step_property_source_walk(walk, writes, SOURCE_WORK)? {
-            SourceWalkProgress::Preparing {
-                work: used,
-                required_work,
-            } => {
-                debug_assert!(used <= SOURCE_WORK);
-                debug_assert_eq!(required_work, SOURCE_WORK);
-                *work = used;
-                return Ok(());
-            }
-            SourceWalkProgress::Resolved {
-                work: used,
-                source,
-                access,
-            } => {
-                *work = used;
-                (source, access)
-            }
-        };
-        if !self.is_property_ref(input) && access.as_bool() != Some(true) {
-            let publication = self.cursor_state(plan, State::Publication)?.as_bool() == Some(true);
-            if !publication || access.as_bool().is_none() {
+        let (target, value) = writes.get(self.cursor).ok_or(HeapError::OutOfBounds)?;
+        if self.assignments.0.position(target).is_some() {
+            return Err(HeapError::PropertyConflict);
+        }
+        let writable = heap.proposal_access(target)?;
+        if heap.is_property_ref(value) && !writable {
+            return Err(HeapError::ReadOnly);
+        }
+        heap.barrier(target.host)?;
+        heap.barrier(value)?;
+        heap.charge_property_work(growth);
+        self.assignments.0.insert(
+            heap,
+            target,
+            Input {
+                value,
+                source: target,
+                access: Value::bool(writable),
+                version: None,
+            },
+        )?;
+        self.cursor += 1;
+        Ok(())
+    }
+    fn resolve_source(&mut self, heap: &mut Heap) -> Result<(), HeapError> {
+        if self.cursor == self.assignments.len() {
+            self.start(Phase::Direct);
+            return Ok(());
+        }
+        let source = self.assignments.0.items[self.cursor].1.source;
+        let binding = self
+            .assignments
+            .binding(heap, source, &mut self.changed_edges)?;
+        let input = &mut self.assignments.0.items[self.cursor].1;
+        if binding.same_bits(Value::NULL) {
+            if !heap.is_property_ref(input.value)
+                && input.access.as_bool() != Some(true)
+                && (!self.publication || input.access.as_bool().is_none())
+            {
                 return Err(HeapError::ReadOnly);
             }
+            self.changed_edges = 0;
+            self.cursor += 1;
+            return Ok(());
         }
-        let resolved = self.cursor_state(plan, State::Inputs)?;
-        for value in [
-            source.host,
-            Value::int(i64::from(source.field)),
-            access,
-            Value::NULL,
-        ] {
-            self.array_push(resolved, value)?;
+        let (next, permission) = heap.property_ref(binding)?;
+        if !permission && heap.property_mapping(binding)?.is_some() {
+            if input.access.as_bool().is_some() {
+                input.access = heap.alloc_array(&[Value::NULL])?;
+            }
+            heap.array_push(input.access, binding)?;
+        } else if input.access.as_bool() == Some(true) {
+            input.access = Value::bool(permission && heap.property_access(next)?);
         }
-        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-        self.set_field(plan, State::SourceActive as u32, Value::bool(false))
+        heap.barrier(next.host)?;
+        input.source = next;
+        Ok(())
     }
-
-    fn stage_direct_value(
+    fn stage(
         &mut self,
-        plan: Value,
-        cursor: u32,
-        writes: &dyn PropertyWrites,
+        heap: &mut Heap,
+        property: PropertyId,
+        value: Value,
+        proposal: Proposal,
+        writable: bool,
     ) -> Result<(), HeapError> {
-        if cursor as usize == writes.len() {
-            return self.start_property_phase(plan, Phase::TARGET_VALUES);
+        let existing = self.entries.position(property);
+        if existing.is_some_and(|i| self.entries.items[i].1.rebound) {
+            return Ok(());
         }
-        let (_, value) = writes.get(cursor as usize).ok_or(HeapError::OutOfBounds)?;
-        if !self.is_property_ref(value) {
-            let resolved = self.cursor_state(plan, State::Inputs)?;
-            let source = self
-                .read_object(resolved)?
-                .cursor_key(cursor * INPUT_FIELDS)?
-                .0;
-            self.cursor_push(
-                plan,
-                source,
+        let value = proposal.resolve(heap, property, value)?;
+        let rebound = proposal.rebound();
+        if let Some(i) = existing {
+            let old = &mut self.entries.items[i].1;
+            if !heap.same_value(old.value, value) {
+                return Err(HeapError::PropertyConflict);
+            }
+            old.rebound |= rebound;
+            return Ok(());
+        }
+        let version = heap
+            .info(heap.property_fields(property.host)?)?
+            .content_version;
+        let reactive = heap
+            .object(heap.key(property.host)?)?
+            .extras(&heap.changes)
+            .reactive_subscribers;
+        let reactive_version = if reactive.same_bits(Value::NULL) {
+            0
+        } else {
+            heap.info(reactive)?.content_version
+        };
+        // A private plan cannot cross a collection. The first yield roots
+        // all entries together. Only later appends need insertion barriers.
+        if self.retained {
+            for edge in [property.host, value, reactive] {
+                heap.barrier(edge)?;
+            }
+        }
+        heap.charge_property_work(self.entries.growth_work());
+        self.entries.insert(
+            heap,
+            property,
+            Entry {
                 value,
+                version,
+                reactive,
+                reactive_version,
+                writable,
+                rebound,
+                validation: 0,
+            },
+        )
+    }
+    fn direct_value(&mut self, heap: &mut Heap) -> Result<(), HeapError> {
+        if self.cursor == self.assignments.len() {
+            self.start(Phase::Targets);
+            return Ok(());
+        }
+        let input = self.assignments.0.items[self.cursor].1;
+        if !heap.is_property_ref(input.value) {
+            self.stage(
+                heap,
+                input.source,
+                input.value,
                 Proposal::Input { rebound: false },
-                self.property_access(source)?,
+                heap.proposal_access(input.source)?,
             )?;
         }
-        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))
+        self.cursor += 1;
+        Ok(())
     }
-
-    fn stage_target_value(
-        &mut self,
-        plan: Value,
-        cursor: u32,
-        writes: &dyn PropertyWrites,
-    ) -> Result<(), HeapError> {
-        if cursor as usize == writes.len() {
-            return self.start_property_phase(plan, Phase::SUBSCRIBERS);
+    fn target_value(&mut self, heap: &mut Heap) -> Result<(), HeapError> {
+        if self.cursor == self.assignments.len() {
+            self.start(Phase::Subscribers);
+            return Ok(());
         }
-        let (target, input) = writes.get(cursor as usize).ok_or(HeapError::OutOfBounds)?;
-        let rebound = self.is_property_ref(input);
-        let resolved = self.cursor_state(plan, State::Inputs)?;
-        let offset = cursor * INPUT_FIELDS;
-        let inputs = self.read_object(resolved)?;
-        let source = inputs.cursor_key(offset)?.0;
-        let access = inputs.sequence_get(offset + INPUT_ACCESS)?;
-        let mut value = if access.as_bool().is_some() {
-            Value::NULL
+        let (target, input) = self.assignments.0.items[self.cursor];
+        let rebound = heap.is_property_ref(input.value);
+        let mapped = input.access.as_bool().is_none();
+        let mut value = if mapped {
+            heap.sequence_get(input.access, 0)?
         } else {
-            self.sequence_get(access, 0)?
+            Value::NULL
         };
         if value.same_bits(Value::NULL) {
-            value = self.cursor_property_read(plan, source)?;
+            value = self.read(heap, input.source)?;
             if rebound {
-                let version = self
-                    .info(self.property_fields(source.host)?)?
-                    .content_version;
-                self.set_counter(resolved, offset + INPUT_VERSION, version)?;
+                self.assignments.0.items[self.cursor].1.version = Some(
+                    heap.info(heap.property_fields(input.source.host)?)?
+                        .content_version,
+                );
             }
         }
-        if access.as_bool().is_none() {
-            let mappings = access;
-            let reference = self.array_pop(mappings)?.ok_or(HeapError::TypeMismatch)?;
-            value = self.map_property_value(reference, value)?;
-            if self.sequence_len(mappings)? > 1 {
-                self.set_field(mappings, 0, value)?;
-                return Ok(());
+        if mapped {
+            let reference = heap
+                .array_pop(input.access)?
+                .ok_or(HeapError::TypeMismatch)?;
+            value = heap.map_property_value(reference, value)?;
+            if heap.sequence_len(input.access)? > 1 {
+                return heap.set_field(input.access, 0, value);
             }
         }
-        self.cursor_push(
-            plan,
+        self.stage(
+            heap,
             target,
             value,
             Proposal::Input { rebound },
-            access.as_bool() == Some(true),
+            input.access.as_bool() == Some(true),
         )?;
         if rebound {
-            self.plan_batch_rebinding(plan, target, source, input)?;
+            self.plan_binding(heap, target, input.source, input.value)?;
         }
-        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))
+        self.cursor += 1;
+        Ok(())
     }
-
-    fn plan_batch_rebinding(
+    fn plan_binding(
         &mut self,
-        plan: Value,
+        heap: &mut Heap,
         target: PropertyId,
         source: PropertyId,
-        input: Value,
+        reference: Value,
     ) -> Result<(), HeapError> {
-        let graphs = self.cursor_state(plan, State::Graphs)?;
-        if self.object(self.key(source.host)?)?.derived() {
-            let graph = self.begin_property_cycle(target, source)?;
-            self.array_push(graphs, graph)?;
+        if heap.is_derived(source.host)? {
+            let graph = heap.begin_property_cycle(target, source)?;
+            push(heap, &mut self.graphs, graph)?;
         }
-        let previous = self.property_binding(target)?;
-        let mut binding_work = 128u64;
+        let previous = heap.property_binding(target)?;
+        let mut cost = 128;
         if !previous.same_bits(Value::NULL) {
-            let previous_source = self.property_ref(previous)?.0;
-            let subscribers = self.subscribers(previous_source)?;
+            let old = heap.property_ref(previous)?.0;
+            let subscribers = heap.subscribers(old)?;
             if !subscribers.same_bits(Value::NULL) {
-                binding_work += u64::from(self.sequence_len(subscribers)? / 2) * 8;
+                cost += u64::from(heap.sequence_len(subscribers)? / 2) * 8;
             }
-            if self.object(self.key(previous_source.host)?)?.derived() {
-                let graph = self.begin_property_disconnect(previous_source.host)?;
-                self.array_push(graphs, graph)?;
+            if heap.is_derived(old.host)? {
+                let graph = heap.begin_property_disconnect(old.host)?;
+                push(heap, &mut self.graphs, graph)?;
             }
         }
-        let direct = self.property_ref(input)?.0;
-        binding_work += u64::from(self.property_storage_len(target.host)?) * 4;
-        binding_work += u64::from(self.property_storage_len(direct.host)?) * 4;
-        self.cursor_set(
-            plan,
-            State::CommitWork,
-            self.cursor_number(plan, State::CommitWork)? + binding_work,
-        )
+        let direct = heap.property_ref(reference)?.0;
+        cost += u64::from(heap.property_storage_len(target.host)?) * 4;
+        cost += u64::from(heap.property_storage_len(direct.host)?) * 4;
+        self.commit_work += cost;
+        Ok(())
     }
-
-    fn stage_subscriber(&mut self, plan: Value, cursor: u32) -> Result<(), HeapError> {
-        if cursor == self.cursor_len(plan)? {
-            return self.start_property_phase(plan, Phase::VALIDATE);
-        }
-        let entries = self.cursor_entries(plan)?;
-        let offset = cursor * FIELDS;
-        let (source, flags) = self.read_object(entries)?.cursor_key(offset)?;
-        let list = self.subscribers(source)?;
-        let subscriber = self.cursor_number(plan, State::Subscriber)? as u32;
-        if list.same_bits(Value::NULL) || subscriber == self.sequence_len(list)? {
-            self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-            return self.cursor_set(plan, State::Subscriber, 0);
-        }
-        if let Some((property, proposal)) =
-            self.visit_subscriber(list, subscriber, SubscriberVisit::Upgrade)?
-        {
-            let permission = self.property_ref(self.property_binding(property)?)?.1;
-            let writable = flags & WRITABLE != 0 && permission && self.property_access(property)?;
-            let value = self.sequence_get(entries, offset + VALUE)?;
-            self.cursor_push(plan, property, value, proposal, writable)?;
-        }
-        self.cursor_set(plan, State::Subscriber, u64::from(subscriber + 2))
-    }
-
-    fn validate_batch_entry(
-        &mut self,
-        plan: Value,
-        cursor: u32,
-        writes: &dyn PropertyWrites,
-        grant: u64,
-        work: &mut u64,
-    ) -> Result<(), HeapError> {
-        if cursor == self.cursor_len(plan)? {
-            return self.start_property_phase(plan, Phase::PROPERTY_GRAPHS);
-        }
-        let CursorEntry {
-            property,
-            value,
-            writable,
-        } = self.cursor_records(plan)?.cursor_entry(cursor)?;
-        let view = PropertyRead::cursor(self, writes, plan);
-        let (result, validation_work) =
-            self.property_validation_budget(grant, || view.validate(property, value));
-        *work += validation_work;
-        if let Some(next) = validation_retry(grant, result)? {
-            return self.cursor_set(plan, State::ValidationWork, next);
-        }
-        self.cursor_set(plan, State::ValidationWork, 64)?;
-        if validation_work != 0 {
-            self.set_counter(
-                self.cursor_entries(plan)?,
-                cursor * FIELDS + VALIDATION,
-                grant,
-            )?;
-            self.cursor_set(
-                plan,
-                State::CommitWork,
-                self.cursor_number(plan, State::CommitWork)? + 16 + grant,
-            )?;
-        }
-        if self.object(self.key(property.host)?)?.model() && self.model_candidate(value)? {
-            let adoption = self.begin_model_adoption(value)?;
-            self.array_push(self.cursor_state(plan, State::Adoptions)?, adoption)?;
-        }
-        if self.property_requires_write(property)? && !writable {
-            return Err(HeapError::ReadOnly);
-        }
-        let reactive = self
-            .object(self.key(property.host)?)?
-            .extras(&self.changes)
-            .reactive_subscribers;
-        let notifications = if reactive.same_bits(Value::NULL) {
-            0
-        } else {
-            u64::from(self.sequence_len(reactive)? / 2)
-        };
-        self.cursor_set(
-            plan,
-            State::CommitWork,
-            self.cursor_number(plan, State::CommitWork)?
-                + 48
-                + notifications * 8
-                + self.property_storage_work(
-                    property,
-                    self.cursor_state(plan, State::Script)?.as_bool() == Some(true),
-                )?,
-        )?;
-        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))
-    }
-
-    fn check_batch_graph(
-        &mut self,
-        plan: Value,
-        cursor: u32,
-        writes: &dyn PropertyWrites,
-        grant: u64,
-        work: &mut u64,
-    ) -> Result<(), HeapError> {
-        let graphs = self.cursor_state(plan, State::Graphs)?;
-        if cursor == self.sequence_len(graphs)? {
-            self.start_property_phase(plan, Phase::MODEL_ADOPTIONS)?;
-            self.cursor_set(
-                plan,
-                State::CommitWork,
-                self.cursor_number(plan, State::CommitWork)? + (writes.len() as u64) * 32,
-            )?;
+    fn subscriber_value(&mut self, heap: &mut Heap) -> Result<(), HeapError> {
+        if self.cursor == self.entries.items.len() {
+            self.start(Phase::Validate);
             return Ok(());
         }
-        let graph = self.sequence_get(graphs, cursor)?;
-        let before = self.property_graph_work(graph)?;
-        let progress = self.step_property_graph(graph, writes, grant);
-        *work += self.property_graph_work(graph)?.saturating_sub(before);
-        match progress? {
-            PropertyGraphProgress::Preparing {
-                work: used,
+        let (source, entry) = self.entries.items[self.cursor];
+        let list = heap.subscribers(source)?;
+        let len = if list.same_bits(Value::NULL) {
+            0
+        } else {
+            heap.sequence_len(list)?
+        };
+        // Pruning swaps the last live pair into the gap. If another traversal
+        // pruned during a yield, revisit this list. Staging coalesces repeats.
+        if self.subscriber_len != len {
+            self.subscriber = 0;
+            self.subscriber_len = len;
+        }
+        if self.subscriber == len {
+            self.cursor += 1;
+            self.subscriber = 0;
+            return Ok(());
+        }
+        if let Some((property, proposal)) = heap.visit_subscriber(list, self.subscriber)? {
+            let permission = heap.property_ref(heap.property_binding(property)?)?.1;
+            let writable = entry.writable && permission && heap.property_access(property)?;
+            self.stage(heap, property, entry.value, proposal, writable)?;
+            self.subscriber += 2;
+        } else {
+            self.subscriber_len -= 2;
+        }
+        Ok(())
+    }
+    fn validate_entry(&mut self, heap: &mut Heap) -> Result<(), HeapError> {
+        if self.cursor == self.entries.items.len() {
+            self.start(Phase::Graphs);
+            return Ok(());
+        }
+        let (property, entry) = self.entries.items[self.cursor];
+        let grant = self.validation_work;
+        let (result, used) = heap.property_validation_budget(grant, || {
+            PropertyRead::cursor(heap, self).validate(property, entry.value)
+        });
+        heap.charge_property_work(used);
+        if let Some(next) = validation_retry(grant, result)? {
+            self.validation_work = next;
+            return Ok(());
+        }
+        self.validation_work = 64;
+        // Fixed-cost validators can read a mutable argument without querying
+        // another property. Its contents may change during a budget yield.
+        if used != 0
+            || heap
+                .object(heap.key(property.host)?)?
+                .extras(&heap.changes)
+                .host_validator
+                .is_some()
+        {
+            self.entries.items[self.cursor].1.validation = grant;
+            self.commit_work += 16 + grant;
+        }
+        if heap.object(heap.key(property.host)?)?.model() && heap.model_candidate(entry.value)? {
+            let adoption = heap.begin_model_adoption(entry.value)?;
+            push(heap, &mut self.adoptions, adoption)?;
+        }
+        if !entry.writable && heap.property_requires_write(property)? {
+            return Err(HeapError::ReadOnly);
+        }
+        let notifications = if entry.reactive.same_bits(Value::NULL) {
+            0
+        } else {
+            u64::from(heap.sequence_len(entry.reactive)?)
+        };
+        self.commit_work +=
+            48 + notifications * 8 + heap.property_storage_work(property, self.script)?;
+        self.cursor += 1;
+        Ok(())
+    }
+    fn check_graph(&mut self, heap: &mut Heap, grant: u64) -> Result<(), HeapError> {
+        if self.cursor == self.graphs.len() {
+            self.start(Phase::Adoptions);
+            self.commit_work += self.assignments.len() as u64 * 32;
+            return Ok(());
+        }
+        let graph = self.graphs[self.cursor];
+        if !heap.property_graph_can_resume(graph)? {
+            self.reset(heap.binding_revision);
+            return Ok(());
+        }
+        let before = heap.property_graph_work(graph)?;
+        let progress = heap.step_property_graph(graph, &self.assignments, grant);
+        match progress {
+            Ok(PropertyGraphProgress::Preparing {
+                work,
                 required_work,
-            } => {
-                debug_assert!(used <= grant);
-                debug_assert!(required_work != 0);
+            }) => {
+                debug_assert!(work <= grant && required_work > grant - work);
+                heap.charge_property_work(work);
             }
-            PropertyGraphProgress::Complete {
-                work: used,
+            Ok(PropertyGraphProgress::Complete {
+                work,
                 disconnect_work,
-            } => {
-                debug_assert!(used <= grant);
-                let proofs = self.property_graph_versions_len(graph)?;
-                self.cursor_set(
-                    plan,
-                    State::CommitWork,
-                    self.cursor_number(plan, State::CommitWork)?
-                        + disconnect_work
-                        + u64::from(proofs) * ITEM_WORK,
-                )?;
-                self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
+            }) => {
+                heap.charge_property_work(work);
+                self.commit_work += disconnect_work
+                    + u64::from(heap.property_graph_versions_len(graph)?) * ITEM_WORK;
+                self.cursor += 1;
+            }
+            Err(error) => {
+                heap.charge_property_work(heap.property_graph_work(graph)? - before);
+                return Err(error);
             }
         }
         Ok(())
     }
-
-    fn check_model_adoption(
-        &mut self,
-        plan: Value,
-        cursor: u32,
-        grant: u64,
-        work: &mut u64,
-    ) -> Result<(), HeapError> {
-        let adoptions = self.cursor_state(plan, State::Adoptions)?;
-        if cursor == self.sequence_len(adoptions)? {
-            return self.cursor_set(plan, State::Phase, Phase::PREPARED.0);
+    fn check_adoption(&mut self, heap: &mut Heap, grant: u64) -> Result<(), HeapError> {
+        if self.cursor == self.adoptions.len() {
+            self.start(Phase::Prepared);
+            return Ok(());
         }
-        let adoption = self.sequence_get(adoptions, cursor)?;
-        let before = self.model_adoption_work(adoption)?;
-        let progress = self.step_model_adoption(adoption, grant);
-        *work += self.model_adoption_work(adoption)?.saturating_sub(before);
-        match progress? {
-            ModelAdoptionProgress::Preparing {
-                work: used,
+        let adoption = self.adoptions[self.cursor];
+        let before = heap.model_adoption_work(adoption)?;
+        let progress = heap.step_model_adoption(adoption, grant);
+        match progress {
+            Ok(ModelAdoptionProgress::Preparing {
+                work,
                 required_work,
-            } => {
-                debug_assert!(used <= grant);
-                debug_assert!(required_work != 0);
+            }) => {
+                debug_assert!(work <= grant && required_work > grant - work);
+                heap.charge_property_work(work);
             }
-            ModelAdoptionProgress::Complete {
-                work: used,
-                commit_work,
-            } => {
-                debug_assert!(used <= grant);
-                let proofs = self.model_adoption_versions_len(adoption)?;
-                self.cursor_set(
-                    plan,
-                    State::CommitWork,
-                    self.cursor_number(plan, State::CommitWork)?
-                        + commit_work
-                        + u64::from(proofs) * 16,
-                )?;
-                self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
+            Ok(ModelAdoptionProgress::Complete { work, commit_work }) => {
+                heap.charge_property_work(work);
+                self.commit_work +=
+                    commit_work + u64::from(heap.model_adoption_versions_len(adoption)?) * 16;
+                self.cursor += 1;
+            }
+            Err(error) => {
+                heap.charge_property_work(heap.model_adoption_work(adoption)? - before);
+                return Err(error);
             }
         }
         Ok(())

@@ -24,7 +24,11 @@ pub(in crate::heap) fn roundtrip_heap(
     for record in &image.records {
         connect(&mut restored, &mut map, record).unwrap();
     }
+    restored.evaluation = heap.evaluation;
     for record in &image.records {
+        if record.kind == crate::snapshot::RecordKind::Reactive {
+            restored.restore_capture(record, 1, &map).unwrap();
+        }
         validate(&mut restored, &map, record).unwrap();
     }
     (restored, map)

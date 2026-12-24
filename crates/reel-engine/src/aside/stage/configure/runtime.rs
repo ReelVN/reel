@@ -106,9 +106,6 @@ pub(in crate::aside) fn dispatch(
             .map(PropertyBatch::from_value),
         _ => return Err(AdapterError::Input("invalid configuration continuation")),
     };
-    // The current heap step reports only its own work on success or failure.
-    // Retain the cost of earlier steps independently of the final outcome.
-    let mut prefix_work = 0;
     let admission =
         vm.with_host_provided_arguments(ticket, |heap, provided| -> Result<_, HeapError> {
             let receiver_argument = provided.iter().position(|(index, _)| index == 0);
@@ -139,65 +136,19 @@ pub(in crate::aside) fn dispatch(
             let work_budget = u64::from(
                 budget.with_minimum(u32::try_from(required).map_err(|_| HeapError::OutOfBounds)?),
             );
-            let fast_work = if plan.is_none() && ticket.input == NativeInput::Entry {
-                match heap.try_write_host_properties(&writes, true, work_budget)? {
-                    done @ PropertyBatchProgress::Committed { .. } => return Ok((None, done)),
-                    PropertyBatchProgress::Preparing { work, .. } => work,
-                    _ => unreachable!("scratch configuration publishes or defers"),
-                }
-            } else {
-                0
-            };
-            if plan.is_none() && work_budget.saturating_sub(fast_work) < PropertyBatch::INITIAL_WORK
-            {
-                return Ok((
-                    None,
-                    PropertyBatchProgress::Preparing {
-                        work: fast_work,
-                        required_work: PropertyBatch::INITIAL_WORK,
-                    },
-                ));
-            }
-            prefix_work = fast_work
-                + if plan.is_none() {
-                    PropertyBatch::INITIAL_WORK
-                } else {
-                    0
-                };
-            heap.begin_property_configuration_work();
-            let plan = match plan {
-                Some(plan) => plan,
-                None => heap.begin_property_batch(true)?,
-            };
-            let mut progress =
-                heap.step_property_batch(plan, &writes, work_budget - prefix_work)?;
-            if let PropertyBatchProgress::Prepared {
-                work,
-                required_commit_work,
-            } = progress
-                && work_budget.saturating_sub(prefix_work + work) >= required_commit_work
-            {
-                prefix_work += work;
-                progress = heap.commit_property_batch(plan, &writes, work_budget - prefix_work)?;
-            }
-            Ok((Some(plan), progress))
+            heap.configure_host_properties(plan, &writes, work_budget)
         })?;
     let (plan, progress) = match admission {
         Ok(admission) => admission,
         Err(error) => {
-            return reject(
-                vm,
-                ticket,
-                error,
-                prefix_work + vm.heap().property_configuration_work(),
-            );
+            return reject(vm, ticket, error, vm.heap().property_configuration_work());
         }
     };
     match progress {
         PropertyBatchProgress::Committed { work } => {
             vm.respond(ticket, HostResponse::Ready(receiver))?;
             Ok(NativeDispatch::Ready {
-                work: native_work(prefix_work + work)?,
+                work: native_work(work)?,
             })
         }
         PropertyBatchProgress::Preparing {
@@ -215,7 +166,7 @@ pub(in crate::aside) fn dispatch(
                 HostResponse::Continue(native_continuation(0, retained)),
             )?;
             Ok(NativeDispatch::BudgetYield {
-                work: native_work(prefix_work + work)?,
+                work: native_work(work)?,
                 required_work: native_work(required_work)?,
             })
         }

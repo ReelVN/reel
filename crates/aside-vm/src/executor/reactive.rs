@@ -1,107 +1,136 @@
 //! Derived computations share ordinary script semantics and native commit continuations.
 use super::*;
-use crate::heap::{DerivedSlot, ObjectRead};
+use crate::heap::DerivedSlot;
 
 // A read plan lives only until this instruction's admission decision. The
 // observer owns these values; a rejected admission drops the whole plan.
-pub(super) enum ReactiveRead {
-    Native {
-        output: Value,
-        native: NativeId,
-        arguments: Value,
-        count: u32,
-        location: Location,
-    },
+pub(super) struct ReactiveRead {
+    output: Value,
+    native: NativeId,
+    module: ModuleInstanceId,
+    arguments: Value,
+    count: u32,
+    location: Location,
 }
 
-fn observer_function(observer: ObjectRead<'_>) -> Result<FunctionId, HeapError> {
-    Ok(FunctionId(
-        observer
-            .host_payload(DerivedSlot::Function as u32)?
-            .as_int()
-            .unwrap() as u32,
-    ))
+pub(super) enum ReadAdmission {
+    Budget,
+    Ready,
+    Refresh(ReactiveRead),
 }
-
 impl Vm {
-    fn observer_location(&self, observer: ObjectRead<'_>) -> Result<Location, VmError> {
-        let function = FunctionId(
-            observer
-                .host_payload(DerivedSlot::Origin as u32)?
-                .as_int()
-                .unwrap() as u32,
-        );
-        let pc = Pc(observer
-            .host_payload(DerivedSlot::CallPc as u32)?
+    fn observer_call(&self, output: Value) -> Result<ReactiveRead, VmError> {
+        if self
+            .heap
+            .host_payload(output, DerivedSlot::Active as u32)?
             .as_int()
-            .unwrap() as u32);
-        Ok(Location {
-            code: CodeRef {
-                function,
-                version: self.program.package().content_version,
-            },
-            pc,
-            source: self.program.source_at(function, pc),
-        })
-    }
-
-    pub(super) fn observer_native_site(
-        &self,
-        observer: ObjectRead<'_>,
-    ) -> Result<(NativeId, Location), VmError> {
-        let function = observer_function(observer)?;
-        let FunctionKind::Native(native) = self.program.package().functions[function.index()].kind
-        else {
-            unreachable!("observer entry is native")
-        };
-        Ok((native, self.observer_location(observer)?))
-    }
-
-    fn observer_uses_compact_frame(&self, _output: Value) -> Result<bool, VmError> {
+            .is_some()
+        {
+            return Err(HeapError::BindingCycle.into());
+        }
         if self.limits.max_continuation_values < 1 {
             return Err(VmError::Limit);
         }
-        Ok(false)
-    }
-
-    pub(super) fn reactive_read_plan(
-        &mut self,
-        property: crate::PropertyId,
-        cost: &mut (u64, u64),
-    ) -> Result<Option<ReactiveRead>, VmError> {
-        let (output, work) = self.heap.reactive_read_source(property)?;
-        cost.0 += work;
-        let Some(output) = output else {
-            return Ok(None);
-        };
         let observer = self.heap.read_object(output)?;
+        let slot = |field: DerivedSlot| -> Result<u32, VmError> {
+            observer
+                .host_payload(field as u32)?
+                .as_int()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(VmError::InvalidTicket)
+        };
+        let function = FunctionId(slot(DerivedSlot::Function)?);
+        let entry = self
+            .program
+            .package()
+            .functions
+            .get(function.index())
+            .ok_or(VmError::InvalidTicket)?;
+        let FunctionKind::Native(native) = entry.kind else {
+            return Err(VmError::InvalidTicket);
+        };
+        let origin = FunctionId(slot(DerivedSlot::Origin)?);
         let arguments = observer.host_payload(DerivedSlot::Arguments as u32)?;
         let count = self.heap.sequence_len(arguments)?;
-        let (native, location) = self.observer_native_site(observer)?;
-        self.observer_uses_compact_frame(output)?;
-        let read = ReactiveRead::Native {
+        let location = self.loc(
+            CodeRef {
+                function: origin,
+                version: self.program.package().content_version,
+            },
+            Pc(slot(DerivedSlot::CallPc)?),
+        );
+        Ok(ReactiveRead {
             output,
             native,
+            module: ModuleInstanceId(entry.module.0),
             arguments,
             count,
             location,
-        };
-        let push = self.native_push_cost(native, count);
-        cost.0 += push.0 + 3 * u64::from(count) + self.heap.derived_claim_work() + 12;
-        cost.1 += push.1;
-        Ok(Some(read))
+        })
     }
 
-    // A scheduled observer and a read-triggered observer own the same root
-    // before native entry, even if binding has to wait for another slice.
-    fn retain_observer_output(&mut self, output: Value) -> Result<NativeFrame, VmError> {
-        let Frame::Native(mut frame) = *self.active.frames.data.last().unwrap() else {
-            unreachable!()
+    pub(super) fn admit_read(
+        &mut self,
+        property: crate::PropertyId,
+        meter: &mut Meter,
+        instructions: u32,
+        (mut work, mut bytes): (u64, u64),
+    ) -> Result<ReadAdmission, VmError> {
+        if !self.heap.reactive_evaluating() {
+            return Ok(if meter.take(instructions, work, bytes) {
+                ReadAdmission::Ready
+            } else {
+                ReadAdmission::Budget
+            });
+        }
+        if !meter.admits(instructions, work, bytes) {
+            return Ok(ReadAdmission::Budget);
+        }
+        let before = meter.usage.work;
+        let source = self.heap.reactive_read_source(property, |cost, growth| {
+            if !meter.admits(instructions, work + cost, bytes + growth) {
+                let remaining = meter.budget.work - meter.usage.work;
+                let (requested, limit) = if work + cost > remaining {
+                    (work + cost, remaining)
+                } else {
+                    (
+                        bytes + growth,
+                        meter.budget.allocation_bytes - meter.usage.allocation_bytes,
+                    )
+                };
+                return Err(HeapError::OperationLimit { requested, limit });
+            }
+            meter.take(0, cost, growth);
+            Ok(())
+        });
+        let spent = meter.usage.work - before;
+        let action = match source {
+            Err(HeapError::OperationLimit { .. }) => {
+                meter.usage.required_work += spent;
+                return Ok(ReadAdmission::Budget);
+            }
+            Err(e) => Err(e.into()),
+            Ok(Some(output)) => self.observer_call(output).map(|read| {
+                let push = self.native_push_cost(read.native, read.count);
+                work += push.0 + 3 * u64::from(read.count) + self.heap.derived_claim_work() + 12;
+                bytes += push.1;
+                ReadAdmission::Refresh(read)
+            }),
+            Ok(None) => {
+                bytes += self
+                    .heap
+                    .observation_growth(property.host, Some(property.field))?;
+                Ok(ReadAdmission::Ready)
+            }
         };
-        self.put(frame.roots, NativeFrame::CONTINUATION_START, output)?;
-        frame.derived_output = Some(output);
-        frame.continuation_len = 1;
-        Ok(frame)
+        if !meter.take(instructions, work, bytes) {
+            meter.usage.required_work += spent;
+            return Ok(ReadAdmission::Budget);
+        }
+        if spent + work >= 32 {
+            meter.clock_steps = 0;
+        }
+        action
     }
 
     pub(super) fn push_reactive_read(
@@ -109,48 +138,43 @@ impl Vm {
         caller: &ScriptFrame,
         read: ReactiveRead,
     ) -> Result<(), VmError> {
-        let ret = ReturnTo::ReactiveRead {
-            frame: caller.id,
-            call: caller.pc,
+        let site = NativeSite {
+            module: caller.module,
+            context: caller.context,
+            effects: caller.effects,
+            location: read.location,
+            ret: ReturnTo::ReactiveRead {
+                frame: caller.id,
+                call: caller.pc,
+            },
         };
-        match read {
-            ReactiveRead::Native {
-                output,
-                native,
-                arguments,
-                count,
-                location,
-            } => {
-                let site = NativeSite {
-                    module: caller.module,
-                    context: caller.context,
-                    effects: caller.effects,
-                    location,
-                    ret,
-                };
-                self.push_native(native, ArgSource::None, count, site)?;
-                self.initialize_frame(|vm| {
-                    let frame = vm.retain_observer_output(output)?;
-                    // Copy the observer's arguments directly into its admitted window.
-                    for index in 0..count {
-                        vm.put(frame.args, index * 2, Value::int(-1))?;
-                        let value = vm.heap.sequence_get(arguments, index)?;
-                        vm.put(frame.args, index * 2 + 1, value)?;
-                    }
-                    *vm.active.frames.data.last_mut().unwrap() = Frame::Native(frame);
-                    vm.heap.claim_derived(output)?;
-                    vm.derived_starts += 1;
-                    Ok(())
-                })
-            }
-        }
+        self.push_observer(read, site)
     }
 
-    /// Implement the standard read-only derived-value contract. Admitted parameterless
-    /// expressions retain their script instructions and may defer the native bridge
-    /// until this same commit continuation. `standard_derived_commit` registration
-    /// permits the VM to absorb an existing compact observer's commit ticket;
-    /// custom observers use `call_reactive` and retain host interception.
+    fn push_observer(&mut self, read: ReactiveRead, site: NativeSite) -> Result<(), VmError> {
+        self.push_native(read.native, ArgSource::None, read.count, site)?;
+        self.initialize_frame(|vm| {
+            let Frame::Native(frame) = *vm.active.frames.data.last().unwrap() else {
+                unreachable!()
+            };
+            vm.put(frame.roots, NativeFrame::CONTINUATION_START, read.output)?;
+            for index in 0..read.count {
+                let value = vm.heap.sequence_get(read.arguments, index)?;
+                vm.put(frame.args, index * 2, Value::int(-1))?;
+                vm.put(frame.args, index * 2 + 1, value)?;
+            }
+            let Frame::Native(frame) = vm.active.frames.data.last_mut().unwrap() else {
+                unreachable!()
+            };
+            frame.derived_output = Some(read.output);
+            frame.continuation_len = 1;
+            vm.heap.claim_derived(read.output)?;
+            vm.derived_starts += 1;
+            Ok(())
+        })
+    }
+
+    /// Evaluate the standard read-only observer and publish the callback result.
     pub fn respond_derive(&mut self, ticket: HostTicket) -> Result<(), VmError> {
         let native = self.select_ticket(ticket)?;
         match ticket.input {
@@ -275,10 +299,9 @@ impl Vm {
             .host_payload(output, DerivedSlot::Function as u32)?
             .same_bits(Value::NULL)
         {
-            let arguments = self.heap.alloc_array(&[])?;
-            for &value in native.bound_arguments(&self.active.stack)? {
-                self.heap.array_push(arguments, value)?;
-            }
+            let arguments = self
+                .heap
+                .alloc_array(native.bound_arguments(&self.active.stack)?)?;
             self.heap
                 .set_host_payload(output, DerivedSlot::Arguments as u32, arguments)?;
             let function = self
@@ -317,28 +340,16 @@ impl Vm {
     }
 
     /// Schedule an existing observer, retaining its output before execution begins.
-    /// Standard compact expressions enter their commit continuation after the
-    /// budgeted script phase. The native registration controls host interception;
-    /// both paths retain ordinary GC and snapshot ownership.
     pub fn start_derived(&mut self, output: Value, owner: RootOwner) -> Result<TaskId, VmError> {
-        self.observer_uses_compact_frame(output)?;
-        let observer = self.heap.read_object(output)?;
-        let arguments = observer.host_payload(DerivedSlot::Arguments as u32)?;
-        let count = self.heap.sequence_len(arguments)?;
-        let mut args = ChargedVec::new(&self.heap.budget_usage(), count as usize)?;
-        let values = self.heap.read_object(arguments)?;
-        for index in 0..count {
-            args.data.push(values.sequence_get(index)?);
-        }
-        let function = observer_function(observer)?;
-        let location = self.observer_location(observer)?;
+        let read = self.observer_call(output)?;
         self.heap.root_insertion_barrier(output)?;
-        self.start_task(function, None, &args.data, owner, Context::Ordinary, |vm| {
-            let mut frame = vm.retain_observer_output(output)?;
-            frame.location = location;
-            *vm.active.frames.data.last_mut().unwrap() = Frame::Native(frame);
-            vm.derived_starts += 1;
-            Ok(())
-        })
+        let site = NativeSite {
+            module: read.module,
+            context: Context::Ordinary.into(),
+            effects: Effects::ALL,
+            location: read.location,
+            ret: ReturnTo::Delivery,
+        };
+        self.start_task(owner, |vm| vm.push_observer(read, site))
     }
 }

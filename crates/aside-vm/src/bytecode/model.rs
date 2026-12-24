@@ -541,12 +541,6 @@ pub struct NativeSupport {
     pub required_capabilities: Vec<String>,
     /// Trusted read-only implementation, independent of bytecode effects.
     pub read_only_leaf: Option<ReadOnlyLeaf>,
-    /// Allow the VM to commit an existing standard compact derived observer.
-    /// This absorbs its CallbackReturned ticket using the original atomic host
-    /// contract: one issue unit plus one commit unit, with hard heap accounting
-    /// and a clock check after publication. Dependency work is not charged per edge.
-    /// False preserves host interception and callback reentry. Restore rebinds it.
-    pub standard_derived_commit: bool,
 }
 
 /// A bounded, allocation-free scalar computation registered by the host.

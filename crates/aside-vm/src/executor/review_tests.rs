@@ -9,7 +9,6 @@ pub(super) fn echo_registry() -> RuntimeSupport {
         opcodes: vec![],
         capabilities: vec!["host.echo".into()],
         natives: vec![NativeSupport {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: "host::echo".into(),
             abi_version: 1,
@@ -43,7 +42,6 @@ fn default_registry() -> RuntimeSupport {
         opcodes: vec![],
         capabilities: vec!["host.parameter_defaults".into()],
         natives: vec![NativeSupport {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: "host::parameter_defaults".into(),
             abi_version: 1,
@@ -247,6 +245,72 @@ fn refused_call_rechecks_its_receiver_and_respects_cancellation() {
         }
         assert_eq!(vm.native_entries, 0);
     }
+}
+
+#[test]
+fn interleaved_observers_keep_their_reads_after_restore_and_retirement() {
+    let (mut vm, first, registry) = bound_call(false);
+    let start = |vm: &mut Vm, task| {
+        let RunOutcome::HostCall(ticket) =
+            vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+        else {
+            panic!()
+        };
+        assert!(!vm.heap.reactive_evaluating());
+        let output = vm.heap.alloc_derived(Value::NULL).unwrap();
+        let cell = vm.heap.alloc_cell(Value::int(0)).unwrap();
+        vm.heap.observe_model_object(cell).unwrap();
+        vm.begin_reactive(
+            ticket,
+            output,
+            false,
+            Continuation {
+                version: 1,
+                stage: 0,
+                values: &[output, cell],
+                faults: FaultRetention::Preserve,
+            },
+        )
+        .unwrap();
+        vm.heap.observe_read(cell, Some(0)).unwrap();
+        output
+    };
+    let outer = start(&mut vm, first);
+    let second = vm
+        .start(
+            FunctionId(2),
+            &[Value::int(9)],
+            RootOwner(2),
+            Context::Ordinary,
+        )
+        .unwrap();
+    start(&mut vm, second);
+    assert!(matches!(
+        vm.start_derived(outer, OWNER),
+        Err(VmError::Heap(HeapError::BindingCycle))
+    ));
+    collect(&mut vm);
+    let (mut vm, first) = restore(vm, first, registry);
+    let second = vm.active.identity.unwrap().id;
+    vm.cancel_task(first).unwrap();
+    assert!(matches!(
+        vm.run_slice(first, SliceBudget::default(), || 0),
+        Err(VmError::Idle)
+    ));
+    let RunOutcome::HostCall(ticket) = vm.run_slice(second, SliceBudget::default(), || 0).unwrap()
+    else {
+        panic!()
+    };
+    let retained = vm.host_continuation(ticket).unwrap();
+    let (output, cell) = (retained[0], retained[1]);
+    assert_eq!(
+        vm.heap.observe_write(cell, Some(0)),
+        Err(HeapError::BindingCycle)
+    );
+    vm.heap.commit_derived(output, Value::int(1)).unwrap();
+    assert!(!vm.heap.derived_pending());
+    vm.heap.cell_write(cell, Value::int(2)).unwrap();
+    assert!(vm.heap.next_derived().unwrap().unwrap().same_bits(output));
 }
 
 #[test]

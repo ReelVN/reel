@@ -6,13 +6,11 @@ mod bindings;
 #[cfg(test)]
 mod cell_reads;
 mod cursor;
-mod source;
-pub(super) use batch::PreparedProperty;
 pub use batch::{PropertyRead, PropertyWrites};
-use bindings::Disconnects;
 pub(super) use bindings::PreparedBinding;
 pub use cursor::{PropertyBatch, PropertyBatchProgress};
-pub(in crate::heap) use source::{SOURCE_WORK, SourceWalkProgress};
+pub(crate) use cursor::Batch;
+pub(in crate::heap) use cursor::Assignments;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PropertyId {
@@ -21,12 +19,6 @@ pub struct PropertyId {
 }
 
 impl PropertyId {
-    // Both property indexes use the full object key and stable field identity.
-    fn index_key(self) -> (u64, u32) {
-        let key = self.host.object_key().expect("validated property host");
-        (key, self.field)
-    }
-
     pub(super) fn same(self, other: Self) -> bool {
         self.host.same_bits(other.host) && self.field == other.field
     }
@@ -54,14 +46,6 @@ enum Proposal {
     Subscriber { mapped: bool },
 }
 
-// Immediate writes can prune dead edges in place. A proposal must leave
-// the published list untouched, and a resumable proposal must keep its
-// targets alive across collections between slices.
-enum SubscriberVisit {
-    Prune,
-    Peek,
-    Upgrade,
-}
 
 impl Proposal {
     fn rebound(self) -> bool {
@@ -98,9 +82,16 @@ impl Heap {
             .set(self.property_work_used.get() + amount);
     }
 
-    fn charge_property_index(&self, amount: u64) {
-        self.property_index_work
-            .set(self.property_index_work.get() + amount);
+    // A proposal may also target ordinary host fields outside the observable
+    // prefix. Stable model identities still have to resolve to a live slot.
+    pub(super) fn proposal_access(&self, property: PropertyId) -> Result<bool, HeapError> {
+        let receiver = self.read_object(property.host)?;
+        if property.field < receiver.object.extras(&self.changes).observable_fields {
+            self.property_access(property)
+        } else {
+            self.host_property(property)?;
+            Ok(true)
+        }
     }
 
     /// Identify a reactive producer without exposing its executable closure.
@@ -185,11 +176,24 @@ impl Heap {
         }
         let owner = self.key(host)?;
         let key = self.key(fields)?;
+        let previous = self.object(owner)?.extras(&self.changes);
+        let revised = if self
+            .object(key)?
+            .extras(&self.changes)
+            .property_owner
+            .is_some()
+            && (previous.observable_fields != count || previous.observable_writable != writable)
+        {
+            self.binding_revision_after(1)?
+        } else {
+            self.binding_revision
+        };
         self.metadata_mut(key)?;
         let extras = self.metadata_mut(owner)?;
         extras.observable_fields = count;
         extras.observable_writable = writable;
         self.metadata_mut(key)?.property_owner = Some(owner);
+        self.binding_revision = revised;
         self.changes.invalidate();
         Ok(())
     }
@@ -426,9 +430,13 @@ impl Heap {
         self.property_metadata_slot(property, Slot::Binding)
     }
 
-    pub fn property_source(
+    pub fn property_source(&self, property: PropertyId) -> Result<(PropertyId, bool), HeapError> {
+        self.resolve_property(property, || Ok(()))
+    }
+    pub(super) fn resolve_property(
         &self,
         mut property: PropertyId,
+        mut follow: impl FnMut() -> Result<(), HeapError>,
     ) -> Result<(PropertyId, bool), HeapError> {
         let mut writable = self.property_access(property)?;
         loop {
@@ -436,6 +444,7 @@ impl Heap {
             if binding.same_bits(Value::NULL) {
                 return Ok((property, writable));
             }
+            follow()?;
             let (source, permission) = self.property_ref(binding)?;
             writable &= permission && self.property_access(source)?;
             property = source;
@@ -460,21 +469,30 @@ impl Heap {
         self.push_property_value(property, Value::NULL)
     }
 
+    pub(super) fn property_work_growth(&self) -> u64 {
+        let work = &self.property_work;
+        if work.len() != work.capacity() {
+            return 0;
+        }
+        let count = if work.spilled() {
+            work.capacity()
+        } else {
+            2 * work.capacity()
+        };
+        (count * size_of::<(PropertyId, Value)>()) as u64
+    }
     pub(super) fn push_property_value(
         &mut self,
         property: PropertyId,
         value: Value,
     ) -> Result<(), HeapError> {
-        if self.property_work.len() == self.property_work.capacity() {
-            let old = self.property_work.capacity();
-            let new = (old * 2).max(8);
-            let bytes = ((new - old) * size_of::<(PropertyId, Value)>()) as u64;
+        let bytes = self.property_work_growth();
+        if bytes != 0 {
             self.ensure_bytes(bytes)?;
+            let added = self.property_work.capacity();
             self.property_work
-                .try_reserve_exact(new - old)
+                .try_reserve_exact(added)
                 .map_err(|_| HeapError::AllocationFailure)?;
-            let bytes =
-                ((self.property_work.capacity() - old) * size_of::<(PropertyId, Value)>()) as u64;
             self.usage.charge(bytes);
             self.reserved += bytes;
         }
@@ -494,22 +512,14 @@ impl Heap {
         &mut self,
         list: Value,
         index: u32,
-        visit: SubscriberVisit,
     ) -> Result<Option<(PropertyId, Proposal)>, HeapError> {
         let entries = self.read_object(list)?;
         let weak = entries.sequence_get(index)?;
-        let field = entries.sequence_get(index + 1)?.as_int();
-        let (field, target) = match visit {
-            SubscriberVisit::Prune => (field.unwrap(), self.subscriber_target(weak)?),
-            SubscriberVisit::Peek => (
-                field.ok_or(HeapError::TypeMismatch)?,
-                self.subscriber_target(weak)?,
-            ),
-            SubscriberVisit::Upgrade => (
-                field.ok_or(HeapError::TypeMismatch)?,
-                self.upgrade_weakref(weak)?,
-            ),
-        };
+        let field = entries
+            .sequence_get(index + 1)?
+            .as_int()
+            .ok_or(HeapError::TypeMismatch)?;
+        let target = self.subscriber_target(weak)?;
         if let Some(host) = target
             && self.property_fields(host).is_ok()
         {
@@ -520,9 +530,7 @@ impl Heap {
             let mapped = field & MAPPED != 0;
             return Ok(Some((property, Proposal::Subscriber { mapped })));
         }
-        if matches!(visit, SubscriberVisit::Prune) {
-            self.remove_subscriber(list, index)?;
-        }
+        self.remove_subscriber(list, index)?;
         Ok(None)
     }
 
@@ -540,9 +548,7 @@ impl Heap {
             let mut index = 0;
             while index < self.sequence_len(subscribers)? {
                 // Pruning moves the last pair into this slot. Only live targets advance.
-                if let Some((target, proposal)) =
-                    self.visit_subscriber(subscribers, index, SubscriberVisit::Prune)?
-                {
+                if let Some((target, proposal)) = self.visit_subscriber(subscribers, index)? {
                     let mapped = proposal.resolve(self, target, value)?;
                     self.push_property_value(target, mapped)?;
                     index += 2;
@@ -556,11 +562,7 @@ impl Heap {
         let last = self.sequence_len(list)? - 2;
         if index != last {
             for offset in 0..2 {
-                self.set_field(
-                    list,
-                    index + offset,
-                    self.sequence_get(list, last + offset)?,
-                )?;
+                self.array_swap(list, index + offset, last + offset)?;
             }
         }
         self.array_pop(list)?;
@@ -678,7 +680,16 @@ impl Heap {
     ) -> Result<(), HeapError> {
         let (source, writable) = self.property_source(property)?;
         if !writable && !source.same(property) {
-            PropertyRead::current(self).check_publication_path(property, source)?;
+            // Authoritative updates can write a read-only endpoint. Numeric
+            // mappings have no inverse, so they cannot be used for writeback.
+            let mut target = property;
+            while !source.same(target) {
+                let binding = self.property_binding(target)?;
+                if self.property_mapping(binding)?.is_some() {
+                    return Err(HeapError::ReadOnly);
+                }
+                target = self.property_ref(binding)?.0;
+            }
         }
         self.collect_properties(source, value)?;
         self.validate_properties()?;
@@ -734,50 +745,16 @@ impl Heap {
         self.commit_prepared_properties(script)
     }
 
+    /// Bind a writable target and publish its new value to all of its subscribers.
     pub fn bind_host_property(
         &mut self,
         target: PropertyId,
         reference: Value,
     ) -> Result<(), HeapError> {
-        if !self.property_access(target)? {
-            return Err(HeapError::ReadOnly);
+        if !self.is_property_ref(reference) {
+            return Err(HeapError::WrongKind);
         }
-        let (source, permission) = self.property_ref(reference)?;
-        let (_, source_writable) =
-            PropertyRead::current(self).source_avoiding(source, Some(target))?;
-        let writable = permission && source_writable;
-        self.check_derived_cycle(target, source)?;
-        let value = self.map_property_value(reference, self.host_property(source)?)?;
-        self.collect_properties(target, value)?;
-        if !writable {
-            for (property, _) in &self.property_work {
-                if self.property_requires_write(*property)? {
-                    return Err(HeapError::ReadOnly);
-                }
-            }
-        }
-        self.validate_properties()?;
-        self.prepare_properties(true)?;
-        let target_meta = self.ensure_property_metadata(target)?;
-        let previous = self.sequence_get(target_meta, Slot::Binding as u32)?;
-        let revision = self.binding_revision_after(replacement_revisions(previous))?;
-        if !previous.same_bits(Value::NULL) {
-            self.prepare_direct_disconnect(self.property_ref(previous)?.0, Some(source))?;
-        }
-        let list = self.ensure_subscriber_list(source)?;
-        let weak = self.alloc_weakref(target.host)?;
-        // Append before disconnecting the old edge; all allocations precede
-        // publication, so allocation failure cannot destroy the old connection.
-        self.array_push(list, weak)?;
-        if let Err(error) = self.array_push(list, self.subscriber_field(target.field, reference)?) {
-            self.array_pop(list)?;
-            return Err(error);
-        }
-        self.detach_property(target, Disconnects::Prepared)?;
-        self.binding_revision = revision;
-        self.set_field(target_meta, Slot::Binding as u32, reference)?;
-        self.reconnect_derived(source.host)?;
-        self.commit_prepared_properties(true)
+        self.write_host_properties(&[(target, reference)], true)
     }
 
     fn binding_revision_after(&self, changes: u64) -> Result<u64, HeapError> {
@@ -786,11 +763,7 @@ impl Heap {
             .ok_or(HeapError::IdentityExhausted)
     }
 
-    fn detach_property(
-        &mut self,
-        target: PropertyId,
-        disconnects: Disconnects,
-    ) -> Result<(), HeapError> {
+    fn detach_property(&mut self, target: PropertyId) -> Result<(), HeapError> {
         let binding = self.property_binding(target)?;
         if binding.same_bits(Value::NULL) {
             return Ok(());
@@ -798,9 +771,6 @@ impl Heap {
         let (source, _) = self.property_ref(binding)?;
         let list = self.subscribers(source)?;
         let revision = self.binding_revision_after(1)?;
-        if matches!(disconnects, Disconnects::Check) {
-            self.prepare_direct_disconnect(source, None)?;
-        }
         for index in (0..self.sequence_len(list)?).step_by(2) {
             self.property_traversal_work
                 .set(self.property_traversal_work.get() + 8);
@@ -837,7 +807,7 @@ impl Heap {
         let value = self.host_property(target)?;
         self.collect_properties(target, value)?;
         self.prepare_properties(true)?;
-        self.detach_property(target, Disconnects::Check)?;
+        self.detach_property(target)?;
         self.commit_prepared_properties(true)?;
         Ok(value)
     }
@@ -887,10 +857,10 @@ impl Heap {
     }
 
     pub(super) fn disconnect_property(&mut self, source: PropertyId) -> Result<(), HeapError> {
-        self.detach_property(source, Disconnects::Check)?;
+        self.detach_property(source)?;
         let list = self.subscribers(source)?;
         while !list.same_bits(Value::NULL) && self.sequence_len(list)? != 0 {
-            if let Some((target, _)) = self.visit_subscriber(list, 0, SubscriberVisit::Prune)? {
+            if let Some((target, _)) = self.visit_subscriber(list, 0)? {
                 self.unbind_target(target)?;
             }
         }
@@ -966,6 +936,8 @@ mod tests {
         let source_root = heap.add_root(RootOwner(0), RootKind::Host, source).unwrap();
         heap.begin_collection().unwrap();
         while heap.phase() != GcPhase::Idle {
+            heap.publish_host_properties(&[(source_id, Value::int(10))])
+                .unwrap();
             heap.publish_host_property(source_id, Value::int(10))
                 .unwrap();
             heap.gc_step(crate::GcBudget {

@@ -4,13 +4,19 @@
 
 ## 未发布
 
+- 用 `Heap::configure_host_properties` 替换 `Heap::try_write_host_properties`。预算用尽时，宿主需要保留返回的批次作为 GC 根，并用相同输入继续执行。`commit_property_batch` 只接收批次和工作预算，提交准备阶段已记录的值。
+
+- 删除 `NativeContract` 和 `NativeSupport` 上未生效的 `standard_derived_commit` 字段以及两个 `compact_derived_*` 计数器。`derived_starts` 和 `derived_outputs` 统计实际执行次数。
+
+- `derive` 刷新失败或取消时保留原订阅。同一对象的多个字段共用一次订阅。
+
 - `Heap::alloc_record` 不再接受 `Dict` 和 `Instance`。字典用 `alloc_dict` 或 `alloc_ordered_dict` 创建。实例的 `ObjectInfo::len` 只统计继承字段和自身字段，通过 `instance_field_value` 和 `instance_field_write` 读写。
 
 - VM 为每个任务使用一个值栈，可用 `VmLimits::max_stack_values` 限制栈大小。删除 `FrameSlots` 和根区间接口。宿主通过 `Vm::gc_step` 推进 VM 回收。
 
 - Aside 值现占 8 字节。宿主通过 `Heap::int` 和 `Heap::as_int` 处理完整的有符号 64 位整数，通过 `RootHandle` 交换对象标识。
 
-- 精确 VM 快照格式升至 8，保存执行状态、任务栈、尚未关闭的闭包捕获、装箱整数和固定的实例布局。旧版精确快照不再读取。剧情存档 `REELCHK2` 容器格式不变。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
+- 精确 VM 快照格式升至 9，保存执行状态、任务栈、尚未关闭的闭包捕获、装箱整数、固定的实例布局和每个观测来源的单份弱订阅。旧版精确快照不再读取。剧情存档 `REELCHK2` 容器格式不变。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
 
 - VM 切片按缓冲区实际扩容和类实例布局计费。堆会统计捕获变量的存储单元和故障对象占用的空间。超过配置的栈上限时报告 `WindowCapacity`。显式 GC 字节上限对首个待释放载荷也生效，宿主可用 `Heap::gc_budget()` 处理较大的分配。
 

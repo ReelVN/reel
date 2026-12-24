@@ -489,7 +489,6 @@ fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
         opcodes: vec![Opcode::LoadConst, Opcode::Call, Opcode::Return],
         capabilities: vec!["host.echo".into()],
         natives: vec![NativeSupport {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: "host::echo".into(),
             abi_version: 1,
@@ -995,7 +994,6 @@ fn native_requirements_cannot_be_erased_from_untrusted_package_metadata() {
         opcodes: vec![Opcode::LoadConst, Opcode::Call, Opcode::Return],
         capabilities: vec![],
         natives: vec![NativeSupport {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: "host::echo".into(),
             abi_version: 1,
@@ -1105,7 +1103,6 @@ fn runtime_admission_uses_the_saved_work_limit_for_registry_scans() {
         opcodes: vec![Opcode::LoadConst, Opcode::Call, Opcode::Return],
         capabilities: vec!["host.echo".into()],
         natives: vec![NativeSupport {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: "host::echo".into(),
             abi_version: 1,

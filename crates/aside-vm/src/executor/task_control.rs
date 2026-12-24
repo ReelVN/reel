@@ -43,12 +43,12 @@ impl Vm {
     // While selected the slot is empty. Replacing the selection parks its
     // previous occupant at the same logical index, keeping all task IDs stable.
     fn select_slot(&mut self, slot: usize) {
-        if slot == self.active_slot {
+        if slot == self.heap.active_slot {
             return;
         }
         let next = self.tasks.data[slot].take().expect("unselected task slot");
-        self.tasks.data[self.active_slot] = Some(std::mem::replace(&mut self.active, next));
-        self.active_slot = slot;
+        self.tasks.data[self.heap.active_slot] = Some(std::mem::replace(&mut self.active, next));
+        self.heap.active_slot = slot;
     }
 
     pub(super) fn task_at(&self, slot: usize) -> Option<&TaskState> {
@@ -91,7 +91,7 @@ impl Vm {
         owner: RootOwner,
         context: Context,
     ) -> Result<TaskId, VmError> {
-        self.start_task(function, None, args, owner, context, |_| Ok(()))
+        self.start_entry(function, None, args, owner, context)
     }
 
     /// Create a task that invokes the closure with its captured environment
@@ -104,24 +104,19 @@ impl Vm {
         context: Context,
     ) -> Result<TaskId, VmError> {
         let function = self.closure_function(closure)?;
-        self.start_task(function, Some(closure), args, owner, context, |_| Ok(()))
+        self.start_entry(function, Some(closure), args, owner, context)
     }
 
-    // No task becomes externally addressable until its entire entry frame and
-    // any observer roots have been installed. The serial still identifies the
-    // private frame windows during preparation.
-    pub(super) fn start_task(
+    fn start_entry(
         &mut self,
         function: FunctionId,
         closure: Option<Value>,
         args: &[Value],
         owner: RootOwner,
         context: Context,
-        prepare: impl FnOnce(&mut Self) -> Result<(), VmError>,
     ) -> Result<TaskId, VmError> {
         if function.index() >= self.program.package().functions.len()
             || args.len() > self.limits.max_arguments as usize
-            || owner == RootOwner(u64::MAX)
         {
             return Err(VmError::Limit);
         }
@@ -132,6 +127,18 @@ impl Vm {
         for value in closure.into_iter().chain(args.iter().copied()) {
             self.heap.root_insertion_barrier(value)?;
         }
+        self.start_task(owner, |vm| vm.push_entry(function, closure, args, context))
+    }
+
+    // Publish the task only after its entry frame and all observer roots exist.
+    pub(super) fn start_task(
+        &mut self,
+        owner: RootOwner,
+        push: impl FnOnce(&mut Self) -> Result<(), VmError>,
+    ) -> Result<TaskId, VmError> {
+        if owner == RootOwner(u64::MAX) {
+            return Err(VmError::Limit);
+        }
         let id = TaskId {
             heap: self.heap.id(),
             epoch: self.heap.epoch(),
@@ -141,7 +148,7 @@ impl Vm {
             self.grow_task_pool()?
         } else {
             if self.active.identity.is_none() {
-                self.active_slot
+                self.heap.active_slot
             } else {
                 self.tasks
                     .data
@@ -150,16 +157,24 @@ impl Vm {
                     .expect("unoccupied slot in task pool")
             }
         };
+        // A host callback may create another task before finishing its own
+        // reads. Keep the host's evaluation selected until the child runs.
+        let caller = matches!(self.active.execution, Execution::HostCall { .. })
+            .then_some(self.heap.active_slot);
         self.select_slot(slot);
         debug_assert!(self.active.frames.data.is_empty());
         self.active.identity = Some(TaskIdentity { id, owner });
-        if let Err(error) = self.push_entry(function, closure, args, context, prepare) {
+        let result = push(self);
+        if result.is_ok() {
+            debug_assert_eq!(self.active.frames.data.len(), 1);
+            self.task_index.data.push((id.serial, slot));
+        } else {
             self.active.identity = None;
-            return Err(error);
         }
-        debug_assert_eq!(self.active.frames.data.len(), 1);
-        self.task_index.data.push((id.serial, slot));
-        Ok(id)
+        if let Some(caller) = caller {
+            self.select_slot(caller);
+        }
+        result.map(|()| id)
     }
 
     fn grow_task_pool(&mut self) -> Result<usize, VmError> {

@@ -92,8 +92,7 @@ pub(super) fn execution(rows: &[&Frame]) -> Value {
             "slices":total("vm_slices_count"),"presents":presents,"projection_updates":updates,
             "native_entries":total("vm_native_entries_count"),"native_resumes":total("vm_native_resumes_count"),
             "host_dispatch_wall_us":total("host_call_us"),"host_dispatch_calls":total("host_call_calls"),
-            "derived_starts":total("vm_derived_starts_count"),"compact_derived_starts":total("vm_compact_derived_starts_count"),
-            "compact_commits":total("vm_compact_commits_count"),
+            "derived_starts":total("vm_derived_starts_count"),
             "gc_wall_us":gc_us,"gc_collections":total("vm_gc_collections_count"),"gc_units":total("vm_gc_units_count"),
             "heap_chunk_allocations":total("vm_heap_chunk_allocations_count")
         },

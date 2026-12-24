@@ -31,7 +31,7 @@ Aside 是一门用安全 Rust（`#![forbid(unsafe_code)]`）实现的动态嵌�
 
 ## 4. 响应式、任务、生成器与异常
 
-- **响应式**：`bind(target.prop)` 创建实时 `PropertyRef`（可选只读 `scale`/`offset`）；`derive(|| expr)` 在无副作用 `NoWait` 上下文中惰性追踪观测读取。
+- **响应式**：`bind(target.prop)` 创建实时 `PropertyRef`（可选只读 `scale`/`offset`）；`derive(|| expr)` 在无副作用的 `NoWait` 上下文中惰性追踪观测读取。读取归属当前任务最内层的求值。交替执行的任务可分别计算不同的输出，重复进入同一活跃输出将报告循环依赖。求值成功后替换所依赖的字段集合，失败或取消时保留原集合。依赖成环会报错。写入相同值不会安排重新求值，脚本写入仍参与动画控制权判定。
 - **任务与 `await`**：普通函数运行在可恢复任务栈上并可 `await` 宿主 `Awaitable`。`NoWait` 上下文（默认参数、模块初始化、构造器、`derive`、`finally`、尾随子节点）禁止等待。
 - **生成器**：`gen fn` 每次 `next()` 返回 `(false, value)`，结束返回 `(true, result)`，`close()` 执行已进入的 `finally`。
 - **异常**：`try` / `catch err` / `finally`、`throw value;` 与 `throw;` 重抛，生成携带因果链与源码位置的 `FaultInfo`。
@@ -47,12 +47,12 @@ Aside 解释执行经验证的寄存器字节码，不使用 JIT。VM 独立于 
 - **调度**　任务处于 `Running`、`HostCall`、`Waiting`、`Fault`、`Done` 五态之一。`Vm::run_slice` 计量指令数、工作量和分配量。调用、循环回边、分配、长直线代码和大容器操作都消耗执行预算。预算或资源不足时保留任务状态与未完成操作的进度。宿主可以用单调时钟提供截止时间。VM 分批检查时钟，因此截止时间是软上限。切片返回 `Returned`、`BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked`。操作因预算不足而暂停时可以报告重试所需额度。
 - **释放**　清扫时每块连续载荷一次性释放。`GcBudget.bytes` 不足时载荷仍全额占用配额。需要完成回收的宿主可以在每步前调用 `Heap::gc_budget()`，在下一块待释放载荷超过默认 16 KiB 时按其实际字节数安排预算。
 
-只有经验证只读的形参才能共享调用方的栈顶窗口。实参必须同序按位置传递，且无需展开或转换。开放捕获变量（upvalue）通过任务和栈偏移访问。发生返回、异常退出或取消时，存储单元关闭并保留最后的值。精确 VM 快照格式 8 记录执行状态、任务栈、开放捕获、装箱整数、原生随机状态和固定的实例布局，拒绝更早的格式。
+只有经验证只读的形参才能共享调用方的栈顶窗口。实参必须同序按位置传递，且无需展开或转换。开放捕获变量（upvalue）通过任务和栈偏移访问。发生返回、异常退出或取消时，存储单元关闭并保留最后的值。精确 VM 快照格式 9 记录执行状态、任务栈、开放捕获、装箱整数、原生随机状态、固定的实例布局和每个观测来源的单份弱订阅，拒绝更早的格式。
 
 后续 v2 目标包括改为带扩展字的紧凑指令，以及删除 VM 持久化接口。
 
 ## 6. 宿主集成
 
-宿主通过 [aside-host](aside-host.md)（`#[native]`、`#[derive(Properties)]`）注册原生函数、可观察属性、名义类型与 `Awaitable`。`HostCall` 交出 `HostTicket`，宿主以 `Ready`、`Pending`、`CallScript`、`Continue` 或 `Error` 响应；纯叶原生函数直接在 VM 切片内执行。
+宿主通过 [aside-host](aside-host.md)（`#[native]`、`#[derive(Properties)]`）注册原生函数、可观察属性、名义类型与 `Awaitable`。`HostCall` 交出 `HostTicket`，宿主以 `Ready`、`Pending`、`CallScript`、`Continue` 或 `Error` 响应；纯叶原生函数直接在 VM 切片内执行。调度和读取触发的观察者共用原生回调入口，标准 `derive` 通过 `Vm::respond_derive` 提交结果。
 
 编译、语义分析、格式化与 `aside-lsp` 共用同一无损语法树（`aside-syntax`）与项目模型。字节码二进制格式见 [Aside 字节码格式](../crates/aside-vm/src/bytecode/FORMAT.md)。

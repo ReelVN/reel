@@ -293,7 +293,6 @@ fn native_comparators_share_call_binding_and_cannot_wait() {
         });
         functions.push(function);
         support.natives.push(bc::NativeSupport {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: symbol.into(),
             abi_version: 1,

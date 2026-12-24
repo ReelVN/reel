@@ -107,7 +107,8 @@ impl Vm {
         descriptor: DescriptorId,
         dest: Reg,
         count: u32,
-    ) -> Result<(), FaultKind> {
+        meter: &mut Meter,
+    ) -> Result<bool, FaultKind> {
         let receiver = self.heap.get_field(callee, 0).map_err(heap_fault)?;
         let method = Builtin::decode(
             self.heap
@@ -116,6 +117,19 @@ impl Vm {
                 .as_int()
                 .ok_or(FaultKind::Type)?,
         )?;
+        // Point queries subscribe at lookup commit, after the key is known.
+        let reading = !method.mutates() && !matches!(method, Builtin::HasOwn | Builtin::Get);
+        let growth = if reading {
+            self.heap
+                .observation_growth(receiver, None)
+                .map_err(heap_fault)?
+        } else {
+            0
+        };
+        if !meter.take(1, 1, growth) {
+            return Ok(false);
+        }
+        s.instruction = None;
         if method.mutates()
             && self
                 .heap
@@ -138,8 +152,7 @@ impl Vm {
                 .observe_write(receiver, None)
                 .map_err(heap_fault)?;
         }
-        // Point queries subscribe at lookup commit, after the key is known.
-        if !method.mutates() && !matches!(method, Builtin::HasOwn | Builtin::Get) {
+        if reading {
             self.heap.observe_read(receiver, None).map_err(heap_fault)?;
         }
         self.put(s.env, 1, receiver).map_err(vm_fault)?;
@@ -153,7 +166,7 @@ impl Vm {
             arguments: [None; 2],
             prepared: false,
         }));
-        Ok(())
+        Ok(true)
     }
 
     fn builtin_argument(
@@ -293,6 +306,9 @@ impl Vm {
             Values::allocation_bytes(4)
         } else if appending {
             self.heap.append_growth(receiver, 1)?
+        } else if call.method == Builtin::Extend {
+            self.heap
+                .observation_growth(self.builtin_argument(s, call, 0)?, None)?
         } else {
             0
         };

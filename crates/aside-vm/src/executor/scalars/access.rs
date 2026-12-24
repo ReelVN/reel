@@ -186,7 +186,15 @@ impl Vm {
             } else {
                 0
             };
-            admit(meter, 1 + work, 0)?;
+            admit(
+                meter,
+                1 + work,
+                if write {
+                    0
+                } else {
+                    self.heap.observation_growth(object, None)?
+                },
+            )?;
             if write && (kind != ObjectKind::Array || self.heap.collection_is_readonly(object)?) {
                 return Err(FaultKind::ReadOnly.into());
             }
@@ -418,18 +426,23 @@ impl Vm {
         frame: &ScriptFrame,
         meter: &mut Meter,
         property: Option<crate::PropertyId>,
-        mut cost: (u64, u64),
+        cost: (u64, u64),
     ) -> Result<(), Exit> {
         let Some(property) = property else {
             return admit(meter, cost.0, cost.1);
         };
-        let refresh = self.reactive_read_plan(property, &mut cost);
-        admit(meter, cost.0, cost.1)?;
-        if let Some(read) = refresh.map_err(vm_fault)? {
-            self.push_reactive_read(frame, read).map_err(vm_fault)?;
-            return Err(Exit::Suspend);
+        use reactive::ReadAdmission;
+        match self
+            .admit_read(property, meter, 1, cost)
+            .map_err(vm_fault)?
+        {
+            ReadAdmission::Budget => Err(Exit::Budget),
+            ReadAdmission::Ready => Ok(()),
+            ReadAdmission::Refresh(read) => {
+                self.push_reactive_read(frame, read).map_err(vm_fault)?;
+                Err(Exit::Suspend)
+            }
         }
-        Ok(())
     }
 
     fn set_class_field(

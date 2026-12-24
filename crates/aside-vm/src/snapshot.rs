@@ -171,7 +171,7 @@ impl<'de> Deserialize<'de> for VmSnapshot {
 }
 impl VmSnapshot {
     /// Version of the VM records, also checked by embedding snapshot containers.
-    pub const FORMAT_VERSION: u32 = 8;
+    pub const FORMAT_VERSION: u32 = 9;
 
     pub(crate) fn new(heap: &Heap, code: [u8; 32]) -> Self {
         Self {
@@ -258,6 +258,8 @@ pub(crate) enum RecordKind {
     Unwind,
     Caught,
     Equality,
+    Reactive,
+    PendingDerived,
     Root,
     Object,
     Values,

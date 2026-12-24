@@ -1,11 +1,5 @@
-//! Both reusable and rooted batches reserve every replacement edge before
-//! detaching the previous one. Only this plan owns the temporary weak pairs.
+//! Reserve replacement edges before detaching the previous bindings.
 use super::*;
-
-pub(super) enum Disconnects {
-    Check,
-    Prepared,
-}
 
 #[derive(Clone, Copy)]
 pub(in crate::heap) struct PreparedBinding {
@@ -72,15 +66,9 @@ impl Heap {
     pub(super) fn prepare_batch_bindings(
         &mut self,
         writes: &dyn PropertyWrites,
-        disconnects: Disconnects,
     ) -> Result<(), HeapError> {
         // Revision exhaustion and disconnect capacity must be checked before
         // the first subscription pair is appended.
-        if matches!(disconnects, Disconnects::Check) {
-            // Synchronous cycle checks are complete. Their traversal scratch
-            // can now serve the disconnect preflight.
-            self.property_work.clear();
-        }
         let mut count = 0u64;
         for index in 0..writes.len() {
             self.charge_property_work(4);
@@ -88,9 +76,6 @@ impl Heap {
             if self.is_property_ref(value) {
                 let previous = self.property_binding(target)?;
                 count += replacement_revisions(previous);
-                if matches!(disconnects, Disconnects::Check) && !previous.same_bits(Value::NULL) {
-                    self.prepare_derived_disconnect(self.property_ref(previous)?.0.host)?;
-                }
             }
         }
         self.binding_revision_after(count)?;
@@ -113,7 +98,7 @@ impl Heap {
             self.charge_property_work(32);
             let prepared = self.property_bindings[index];
             let reference = writes.get(prepared.input).ok_or(HeapError::OutOfBounds)?.1;
-            self.detach_property(prepared.target, Disconnects::Prepared)?;
+            self.detach_property(prepared.target)?;
             self.binding_revision = self.binding_revision_after(1)?;
             let metadata = self.property_metadata(prepared.target)?;
             self.set_field(metadata, Slot::Binding as u32, reference)?;

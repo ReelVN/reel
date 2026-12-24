@@ -165,7 +165,9 @@ impl Vm {
                     let fields = self.class_field_count(class).map_err(heap_fault)?;
                     (24, Values::allocation_bytes(u64::from(fields)))
                 }
-                Target::Builtin(_) => (1, 0),
+                Target::Builtin(value) => {
+                    return self.start_builtin(s, value, descriptor, dest, count, m);
+                }
                 Target::Native(_) => unreachable!(),
             }
         };
@@ -213,10 +215,7 @@ impl Vm {
                 self.start_construct(s, class, dest, descriptor, count)?;
                 return Ok(true);
             }
-            Target::Builtin(value) => {
-                self.start_builtin(s, value, descriptor, dest, count)?;
-                return Ok(true);
-            }
+            Target::Builtin(_) => unreachable!(),
         }
         s.pc = s.instruction_end;
         Ok(true)

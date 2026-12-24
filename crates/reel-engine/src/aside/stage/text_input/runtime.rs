@@ -198,9 +198,7 @@ pub(super) fn publication<R>(
     {
         used += work;
         let prepared = prepare(vm.heap())?;
-        progress = vm
-            .heap_mut()
-            .commit_property_batch(plan, writes, grant - used)?;
+        progress = vm.heap_mut().commit_property_batch(plan, grant - used)?;
         if let PropertyBatchProgress::Committed { work } = progress {
             let used =
                 u32::try_from(used + work + extra_work).map_err(|_| HeapError::OutOfBounds)?;

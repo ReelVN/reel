@@ -1031,6 +1031,30 @@ mod tests {
             )
             .unwrap();
         heap.observe_host_properties(result, 0, 1).unwrap();
+        // A fanout wider than the inline traversal still needs storage before publishing.
+        let reference = heap
+            .alloc_property_ref(
+                aside_vm::PropertyId {
+                    host: result,
+                    field: 0,
+                },
+                false,
+            )
+            .unwrap();
+        for _ in 0..8 {
+            let props = heap.alloc_dict().unwrap();
+            heap.dict_store(props, 0, name, Value::bool(true)).unwrap();
+            let follower = heap.alloc_host(props, &[], None).unwrap();
+            heap.observe_host_properties(follower, 1, 0).unwrap();
+            heap.bind_host_property(
+                aside_vm::PropertyId {
+                    host: follower,
+                    field: 0,
+                },
+                reference,
+            )
+            .unwrap();
+        }
         let usage = heap.budget_usage();
         let full = usage.reserve(usage.remaining_bytes()).unwrap();
         assert!(settle(&mut heap, result, State::Resolved, Value::int(42)).is_err());

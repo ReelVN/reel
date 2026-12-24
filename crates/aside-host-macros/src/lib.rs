@@ -414,7 +414,6 @@ fn native_impl(
                 ::aside_host::NativeBinding {
                     contract: ::aside_host::NativeContract {
                         symbol: SYMBOL.into(), abi_version: {{ abi }},
-                        standard_derived_commit: false,
                         read_only_leaf: {{ read_only_leaf }},
                         parameters: vec![ @for p in &params { {{ p }}, } ],
                         rest: {{ rest }},

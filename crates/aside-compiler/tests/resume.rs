@@ -283,7 +283,6 @@ fn vm(compiled: &lowering::ProjectCompilation, epoch: u64) -> Vm {
             .natives
             .iter()
             .map(|native| bc::NativeSupport {
-                standard_derived_commit: false,
                 read_only_leaf: None,
                 symbol: package.symbols[native.symbol.index()].clone(),
                 abi_version: 1,

@@ -365,12 +365,8 @@ pub struct VmStats {
     /// Successfully started scheduled or lazy observer recomputations; reset on restore.
     /// Initial observer construction is excluded.
     pub derived_starts: u64,
-    /// Recomputation starts using the compact script path; reset on restore.
-    pub compact_derived_starts: u64,
     /// Standard derived outputs registered successfully by respond_derive; reset on restore.
     pub derived_outputs: u64,
-    /// Legacy stat retained at 0 after removing the compact derived bypass.
-    pub compact_derived_outputs: u64,
     pub usage: SliceUsage,
     pub heap: HeapStats,
     /// Total live stack slots across all tasks, including suspended calls.

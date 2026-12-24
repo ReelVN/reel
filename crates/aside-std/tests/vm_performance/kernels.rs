@@ -151,7 +151,6 @@ impl Fixture {
             f.regions.clear();
             f.source_map.clear();
             support.natives.push(bc::NativeSupport {
-                standard_derived_commit: false,
                 read_only_leaf: None,
                 symbol,
                 abi_version: 1,

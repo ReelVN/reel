@@ -128,8 +128,8 @@ impl Heap {
         {
             return Err(HeapError::TypeMismatch);
         }
-        self.prepare_exchange(target)?;
-        self.prepare_exchange(prepared)?;
+        self.prepare_write(target, true)?;
+        self.prepare_write(prepared, true)?;
         // Removal only retains already adopted values; the prepared dictionary's
         // metadata contains its new position map and must remain private.
         if removed.is_none() {

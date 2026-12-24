@@ -85,9 +85,6 @@ pub struct NativeContract {
     pub required_capabilities: Vec<String>,
     /// Trusted scalar computation executed within the VM's work budget.
     pub read_only_leaf: Option<bc::ReadOnlyLeaf>,
-    /// Opt into the VM's standard scheduled derived-commit continuation.
-    /// Uses the atomic host-operation cost documented by `NativeSupport`.
-    pub standard_derived_commit: bool,
 }
 
 impl NativeContract {
@@ -176,7 +173,6 @@ pub fn runtime_support(
         natives.push(NativeSupport {
             symbol: contract.symbol.clone(),
             abi_version: contract.abi_version,
-            standard_derived_commit: contract.standard_derived_commit,
             read_only_leaf: contract.read_only_leaf,
             signature: contract.resolve_signature(program, declared, &builtins)?,
             required_capabilities: contract.required_capabilities.clone(),

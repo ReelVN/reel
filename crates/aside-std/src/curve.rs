@@ -43,7 +43,6 @@ pub(super) fn binding() -> NativeBinding<NativeWork, NativeError> {
     NativeBinding {
         documentation: DOCUMENTATION,
         contract: NativeContract {
-            standard_derived_commit: false,
             read_only_leaf: None,
             symbol: "std::math::curve".into(),
             abi_version: 1,

@@ -1,203 +1,139 @@
-//! Recheck the prepared snapshot, then reserve all fallible storage before
-//! publishing model observations, binding changes and property values in order.
+//! A batch publishes only after all versions, permissions and storage agree.
 use super::*;
-
-impl Heap {
-    /// Admit one complete publication. Insufficient work preserves the plan and
-    /// every previous value and binding; fallible edge preparation comes first.
-    pub fn commit_property_batch(
+impl Batch {
+    pub(super) fn publication_work(&self, heap: &Heap) -> u64 {
+        self.commit_work.saturating_add(
+            (self.entries.items.len() as u64).saturating_mul(heap.captures.len() as u64 * 8),
+        )
+    }
+    pub(super) fn commit(
         &mut self,
-        batch: PropertyBatch,
-        writes: &dyn PropertyWrites,
-        work_budget: u64,
+        heap: &mut Heap,
+        budget: u64,
     ) -> Result<PropertyBatchProgress, HeapError> {
-        self.property_work_used.set(0);
-        let plan = batch.0;
-        if self.property_batch_is_stale(plan)? {
-            return self.try_restart_property_batch(plan, work_budget);
+        heap.begin_property_configuration_work();
+        if self.revision != Some(heap.binding_revision) {
+            return Ok(self.restart(heap, budget));
         }
-        if self.cursor_phase(plan)? != Phase::PREPARED {
+        if self.phase != Phase::Prepared {
             return Err(HeapError::WrongKind);
         }
-        let required = self.cursor_number(plan, State::CommitWork)?;
-        if work_budget < required {
-            return Ok(PropertyBatchProgress::Prepared {
+        let required = self.publication_work(heap);
+        if budget < required {
+            return Ok(Prepared {
                 work: 0,
                 required_commit_work: required,
             });
         }
-        self.property_work_used.set(16);
-        let traversal = self.property_traversal_work.get();
-        let Some(adoptions) = self.verify_batch_versions(plan)? else {
-            return self.restart_property_batch(plan);
-        };
-        if let Some(required_commit_work) = self.revalidate_batch(plan, writes, required)? {
-            return Ok(PropertyBatchProgress::Prepared {
-                work: self.property_work_used.get(),
-                required_commit_work,
+        heap.charge_property_work(16);
+        if self.retained && !self.current(heap)? {
+            return Ok(self.restart(heap, budget - heap.property_configuration_work()));
+        }
+        if self.retained && !self.validation_current(heap)? {
+            return Ok(Prepared {
+                work: heap.property_configuration_work(),
+                required_commit_work: self.publication_work(heap),
             });
         }
-        let script = self.cursor_state(plan, State::Script)?.as_bool() == Some(true);
-        self.property_bindings.clear();
-        if let Err(error) = self.reserve_cursor_publication(plan, writes, script) {
-            self.discard_binding_plan()?;
-            self.property_work_used.set(
-                self.property_work_used.get() + self.property_traversal_work.get() - traversal,
-            );
+        let traversal = heap.property_traversal_work.get();
+        for &(property, entry) in &self.entries.items {
+            heap.charge_property_work(16);
+            heap.prepare_property_storage(property, entry.value, self.script)?;
+        }
+        heap.property_bindings.clear();
+        if let Err(error) = heap.prepare_batch_bindings(&self.assignments) {
+            heap.discard_binding_plan()?;
+            heap.charge_property_work(heap.property_traversal_work.get() - traversal);
             return Err(error);
         }
-        for index in 0..self.sequence_len(adoptions)? {
-            self.publish_model_adoption(self.sequence_get(adoptions, index)?)?;
+        for &adoption in &self.adoptions {
+            heap.publish_model_adoption(adoption)?;
         }
-        self.commit_batch_bindings(writes)?;
-        for index in 0..self.cursor_len(plan)? {
-            self.charge_property_work(16);
-            let entry = self.cursor_records(plan)?.cursor_entry(index)?;
-            self.commit_property_value(entry.property, entry.value, script)?;
+        heap.commit_batch_bindings(&self.assignments)?;
+        for &(property, entry) in &self.entries.items {
+            heap.charge_property_work(16);
+            heap.commit_property_value(property, entry.value, self.script)?;
         }
-        self.property_bindings.clear();
-        self.cursor_set(plan, State::Phase, Phase::COMMITTED.0)?;
-        self.property_work_used.set(
-            self.property_work_used.get() + 16 + self.property_traversal_work.get() - traversal,
-        );
-        debug_assert!(self.property_work_used.get() <= required);
-        Ok(PropertyBatchProgress::Committed {
-            work: self.property_work_used.get(),
-        })
+        heap.property_bindings.clear();
+        self.phase = Phase::Committed;
+        heap.charge_property_work(16 + heap.property_traversal_work.get() - traversal);
+        let work = heap.property_configuration_work();
+        debug_assert!(work <= required);
+        Ok(Committed { work })
     }
-
-    // A stale proof invalidates the entire proposal. Only a current plan
-    // returns its original model adoption list for publication.
-    fn verify_batch_versions(&self, plan: Value) -> Result<Option<Value>, HeapError> {
-        let inputs = self.cursor_state(plan, State::Inputs)?;
-        for offset in (0..self.sequence_len(inputs)?).step_by(INPUT_FIELDS as usize) {
-            self.charge_property_work(16);
-            let record = self.read_object(inputs)?;
-            if let Some(version) = self.as_int(record.sequence_get(offset + INPUT_VERSION)?) {
-                let source = record.cursor_key(offset)?.0;
-                if self
-                    .info(self.property_fields(source.host)?)?
+    fn current(&self, heap: &Heap) -> Result<bool, HeapError> {
+        for &(target, input) in &self.assignments.0.items {
+            heap.charge_property_work(16);
+            // An ordinary target may have become observable during preparation.
+            if (!self.publication || heap.is_property_ref(input.value))
+                && !heap.proposal_access(target)?
+            {
+                return Ok(false);
+            }
+            if let Some(version) = input.version
+                && heap
+                    .info(heap.property_fields(input.source.host)?)?
                     .content_version
-                    != version as u64
-                {
-                    return Ok(None);
+                    != version
+            {
+                return Ok(false);
+            }
+        }
+        for &graph in &self.graphs {
+            for proof in 0..heap.property_graph_versions_len(graph)? {
+                heap.charge_property_work(16);
+                if !heap.property_graph_version_valid(graph, proof)? {
+                    return Ok(false);
                 }
             }
         }
-
-        let graphs = self.cursor_state(plan, State::Graphs)?;
-        for index in 0..self.sequence_len(graphs)? {
-            let graph = self.sequence_get(graphs, index)?;
-            let proofs = self.property_graph_versions_len(graph)?;
-            if !self.check_version_proofs(proofs, |proof| {
-                self.property_graph_version_valid(graph, proof)
-            })? {
-                return Ok(None);
-            }
-        }
-
-        for index in 0..self.cursor_len(plan)? {
-            self.charge_property_work(16);
-            let entries = self.cursor_records(plan)?;
-            let offset = index * FIELDS;
-            let (property, flags) = entries.cursor_key(offset)?;
-            let expected = self.counter(entries.sequence_get(offset + VERSION)?)?;
-            let reactive = entries.sequence_get(offset + REACTIVE)?;
-            let reactive_version =
-                self.counter(entries.sequence_get(offset + REACTIVE_VERSION)?)?;
-            let actual_reactive = self
-                .object(self.key(property.host)?)?
-                .extras(&self.changes)
+        for &(property, entry) in &self.entries.items {
+            heap.charge_property_work(16);
+            let live = heap
+                .object(heap.key(property.host)?)?
+                .extras(&heap.changes)
                 .reactive_subscribers;
-            if !reactive.same_bits(actual_reactive)
-                || (!reactive.same_bits(Value::NULL)
-                    && self.info(reactive)?.content_version != reactive_version)
-                || self
-                    .info(self.property_fields(property.host)?)?
+            if !entry.reactive.same_bits(live)
+                || (!live.same_bits(Value::NULL)
+                    && heap.info(live)?.content_version != entry.reactive_version)
+                || heap
+                    .info(heap.property_fields(property.host)?)?
                     .content_version
-                    != expected
+                    != entry.version
+                || (!entry.writable && heap.property_requires_write(property)?)
             {
-                return Ok(None);
-            }
-            // Requiring writeback changes metadata without touching the field
-            // or its binding. A read-only proposal must repeat validation if
-            // the host added that constraint between slices.
-            if flags & WRITABLE == 0 && self.property_requires_write(property)? {
-                return Ok(None);
-            }
-        }
-
-        let adoptions = self.cursor_state(plan, State::Adoptions)?;
-        for index in 0..self.sequence_len(adoptions)? {
-            let adoption = self.sequence_get(adoptions, index)?;
-            let proofs = self.model_adoption_versions_len(adoption)?;
-            if !self.check_version_proofs(proofs, |proof| {
-                self.model_adoption_version_valid(adoption, proof)
-            })? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(adoptions))
-    }
-
-    fn check_version_proofs(
-        &self,
-        count: u32,
-        valid: impl Fn(u32) -> Result<bool, HeapError>,
-    ) -> Result<bool, HeapError> {
-        for proof in 0..count {
-            self.charge_property_work(16);
-            if !valid(proof)? {
                 return Ok(false);
+            }
+        }
+        for &adoption in &self.adoptions {
+            for proof in 0..heap.model_adoption_versions_len(adoption)? {
+                heap.charge_property_work(16);
+                if !heap.model_adoption_version_valid(adoption, proof)? {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
     }
-
-    // Only validators that charged work during preparation need replay.
-    // Increasing a grant preserves the proposal and requests a new admission.
-    fn revalidate_batch(
-        &mut self,
-        plan: Value,
-        writes: &dyn PropertyWrites,
-        required: u64,
-    ) -> Result<Option<u64>, HeapError> {
-        for index in 0..self.cursor_len(plan)? {
-            let entries = self.cursor_entries(plan)?;
-            let records = self.read_object(entries)?;
-            let grant = self.counter(records.sequence_get(index * FIELDS + VALIDATION)?)?;
+    // Recheck host validators against current argument contents and peer fields.
+    fn validation_current(&mut self, heap: &Heap) -> Result<bool, HeapError> {
+        for i in 0..self.entries.items.len() {
+            let (property, entry) = self.entries.items[i];
+            let grant = entry.validation;
             if grant == 0 {
                 continue;
             }
-            self.charge_property_work(16);
-            self.property_index_work.set(0);
-            let view = PropertyRead::cursor(self, writes, plan);
-            let (result, validation_work) = self.property_validation_budget(grant, || {
-                let entry = records.cursor_entry(index)?;
-                view.validate(entry.property, entry.value)
+            heap.charge_property_work(16);
+            let (result, used) = heap.property_validation_budget(grant, || {
+                PropertyRead::cursor(heap, self).validate(property, entry.value)
             });
-            self.charge_property_work(validation_work + self.property_index_work.get());
+            heap.charge_property_work(used);
             if let Some(next) = validation_retry(grant, result)? {
-                self.set_counter(entries, index * FIELDS + VALIDATION, next)?;
-                let revised = required + next - grant;
-                self.cursor_set(plan, State::CommitWork, revised)?;
-                return Ok(Some(revised));
+                self.entries.items[i].1.validation = next;
+                self.commit_work += next - grant;
+                return Ok(false);
             }
         }
-        Ok(None)
-    }
-
-    fn reserve_cursor_publication(
-        &mut self,
-        plan: Value,
-        writes: &dyn PropertyWrites,
-        script: bool,
-    ) -> Result<(), HeapError> {
-        for index in 0..self.cursor_len(plan)? {
-            self.charge_property_work(16);
-            let entry = self.cursor_records(plan)?.cursor_entry(index)?;
-            self.prepare_property_storage(entry.property, entry.value, script)?;
-        }
-        self.prepare_batch_bindings(writes, Disconnects::Prepared)
+        Ok(true)
     }
 }

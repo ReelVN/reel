@@ -168,7 +168,6 @@ fn native_bytes_signatures_survive_source_analysis_and_linking() {
         effects: bc::Effects(0),
         required_capabilities: vec![],
         read_only_leaf: None,
-        standard_derived_commit: false,
     };
     let api = Api {
         functions: vec![Declaration::native(&contract, "Return the input bytes.")],

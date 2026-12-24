@@ -1,190 +1,144 @@
-//! Private dependency payload: ordered strong edges plus an identity-only index.
-use crate::payload::Values;
-use crate::{HeapError, Value};
-use std::collections::BTreeSet;
+//! The committed read set owns its heap edges. Index entries only point into it.
+use crate::payload::{
+    Values,
+    dict::{index_bytes, mix64},
+};
+use crate::{HeapError, PropertyId, Value};
+use hashbrown::HashTable;
 
-// Conservative admission bounds for std's tree nodes (including internal nodes).
-// Allocator measurements cover sparse and dense cardinalities in the tests below.
-pub(crate) const INDEX_ENTRY_BYTES: u64 = 128;
-pub(crate) const BASE_BYTES: u64 = (size_of::<Dependencies>()
-    + Dependencies::INLINE_PAIRS as usize * 2 * size_of::<Value>())
-    as u64;
+const SMALL: u32 = 8;
+pub(crate) const BASE_BYTES: u64 =
+    size_of::<Dependencies>() as u64 + SMALL as u64 * size_of::<Value>() as u64;
 
 #[derive(Default)]
 pub(crate) struct Dependencies {
     pub values: Values,
-    // Inline captures use bounded pair probes and allocate no tree nodes.
-    pub index: BTreeSet<(u64, u32)>,
-    pub index_reserved: u64,
-    // Non-owning offsets into `values`, rebuilt after binding topology changes.
+    // Even offsets index the first read of a source, odd offsets a specific
+    // (source, field) pair. Only one weak subscription is needed per source.
+    index: HashTable<u32>,
     pub ancestors: Vec<u32>,
     pub ancestor_revision: u64,
-    // Non-owning mark for one synchronous freshness walk; restored cold.
     pub freshness_visit: u64,
-    // A successful check survives unchanged values, bindings and capture epochs.
     pub freshness_revision: [u64; 3],
-    pub ancestor_reserved: u64,
 }
-impl Dependencies {
-    const INLINE_PAIRS: u32 = 4;
 
+fn hash(host: Value, field: Option<i64>) -> u64 {
+    mix64(host.object_key().unwrap() ^ (field.unwrap_or(-2) as u64).rotate_left(32))
+}
+
+impl Dependencies {
     pub fn new() -> Box<Self> {
         Box::new(Self {
-            values: Values::with_capacity(Self::INLINE_PAIRS as usize * 2),
+            values: Values::with_capacity(SMALL as usize),
             ..Self::default()
         })
     }
 
-    fn contains_key(&self, key: (u64, u32)) -> bool {
-        if !self.index.is_empty() {
-            return self.index.contains(&key);
-        }
-        (0..self.values.len() / 2).any(|pair| {
-            Self::key(
-                self.values.get(pair * 2).unwrap(),
-                self.values.get(pair * 2 + 1).unwrap(),
-            ) == Ok(key)
-        })
+    pub fn capacity_bytes(&self) -> u64 {
+        size_of::<Self>() as u64
+            + self.values.capacity_bytes()
+            + self.index.allocation_size() as u64
+            + (self.ancestors.capacity() * size_of::<u32>()) as u64
     }
 
-    fn index_bytes(pairs: u32) -> u64 {
-        if pairs <= Self::INLINE_PAIRS {
-            0
-        } else {
-            u64::from(pairs) * INDEX_ENTRY_BYTES
+    pub fn edge(&self, offset: u32) -> PropertyId {
+        let pair = &self.values.as_slice()[offset as usize..];
+        PropertyId {
+            host: pair[0],
+            field: pair[1].as_int().unwrap() as u32,
         }
     }
 
-    fn insert_key(&mut self, key: (u64, u32)) {
-        let pairs = self.values.len() / 2 + 1;
-        if pairs > Self::INLINE_PAIRS {
-            if self.index.is_empty() {
-                for pair in 0..self.values.len() / 2 {
-                    self.index.insert(
-                        Self::key(
-                            self.values.get(pair * 2).unwrap(),
-                            self.values.get(pair * 2 + 1).unwrap(),
-                        )
-                        .unwrap(),
-                    );
-                }
-            }
-            self.index.insert(key);
-        }
-        self.index_reserved = Self::index_bytes(pairs);
-    }
-
-    fn key(source: Value, selector: Value) -> Result<(u64, u32), HeapError> {
-        let source = source.object_key().ok_or(HeapError::WrongKind)?;
-        let selector = selector.as_int().ok_or(HeapError::WrongKind)?;
-        if !(-1..=i64::from(u32::MAX - 1)).contains(&selector) {
-            return Err(HeapError::OutOfBounds);
-        }
-        Ok((source, selector as u32))
-    }
-    pub fn contains(&self, source: Value, field: Option<u32>) -> bool {
-        self.contains_key((source.object_key().unwrap(), field.unwrap_or(u32::MAX)))
-    }
-    pub fn overlaps(&self, source: Value, field: Option<u32>) -> bool {
-        let key = source.object_key().unwrap();
+    fn find(&self, source: Value, field: Option<i64>) -> Option<u32> {
+        let values = self.values.as_slice();
+        let matches = |i: u32| {
+            values[i as usize].same_bits(source)
+                && field.is_none_or(|f| values[i as usize + 1].as_int() == Some(f))
+        };
         if self.index.is_empty() {
-            return (0..self.values.len() / 2).any(|pair| {
-                let source = self.values.get(pair * 2).unwrap().object_key().unwrap();
-                let selector = self.values.get(pair * 2 + 1).unwrap().as_int().unwrap() as u32;
-                source == key && field.is_none_or(|field| selector == field || selector == u32::MAX)
-            });
+            return (0..self.values.len()).step_by(2).find(|&i| matches(i));
         }
-        match field {
-            Some(field) => {
-                self.index.contains(&(key, field)) || self.index.contains(&(key, u32::MAX))
-            }
-            None => self
-                .index
-                .range((key, 0)..=(key, u32::MAX))
-                .next()
-                .is_some(),
-        }
+        self.index
+            .find(hash(source, field), |&i| {
+                i % 2 == u32::from(field.is_some()) && matches(i & !1)
+            })
+            .map(|&i| i & !1)
     }
+
+    pub fn first(&self, source: Value) -> Option<u32> {
+        self.find(source, None)
+    }
+
+    pub fn contains(&self, source: Value, field: Option<u32>) -> bool {
+        self.find(source, Some(field.map_or(-1, i64::from)))
+            .is_some()
+    }
+
+    pub fn overlaps(&self, source: Value, field: Option<u32>) -> bool {
+        self.find(source, field.map(i64::from)).is_some()
+            || (field.is_some() && self.contains(source, None))
+    }
+
     pub fn pair_index_bytes(&self) -> Result<u64, HeapError> {
-        let next = self
+        let end = self
             .values
             .len()
             .checked_add(2)
             .ok_or(HeapError::OutOfBounds)?;
-        Ok(Self::index_bytes(next / 2) - self.index_reserved)
-    }
-    // Both values and the index are admitted before this mutation. No fallible
-    // operation can leave a published pair without its corresponding index entry.
-    pub fn push_pair(&mut self, source: Value, selector: Value) {
-        let key = Self::key(source, selector).expect("validated dependency");
-        self.insert_key(key);
-        self.values.push(source);
-        self.values.push(selector);
-        self.ancestor_revision = 0;
-    }
-    pub fn restore_index_bytes(&self, value: Value) -> Result<u64, HeapError> {
-        if self.values.len().is_multiple_of(2) {
-            value.object_key().ok_or(HeapError::WrongKind)?;
-        } else {
-            let source = self.values.get(self.values.len() - 1).unwrap();
-            let key = Self::key(source, value)?;
-            if self.contains_key(key) {
-                return Err(HeapError::WrongKind);
-            }
-        }
-        Ok(if self.values.len() % 2 == 1 {
-            Self::index_bytes(self.values.len() / 2 + 1) - self.index_reserved
-        } else {
+        Ok(if end <= SMALL {
             0
+        } else {
+            index_bytes(end) - self.index.allocation_size() as u64
         })
     }
-    pub fn restore_push(&mut self, value: Value) {
-        if self.values.len() % 2 == 1 {
-            self.insert_key(
-                Self::key(self.values.get(self.values.len() - 1).unwrap(), value).unwrap(),
-            );
+
+    pub fn push_pair(&mut self, source: Value, selector: Value) -> Result<(), HeapError> {
+        let start = self.values.len();
+        let end = start + 2;
+        if end > SMALL && end as usize > self.index.capacity() {
+            let values = self.values.as_slice();
+            self.index
+                .try_reserve(end as usize - self.index.len(), |&i| {
+                    hash(
+                        values[(i & !1) as usize],
+                        (i % 2 != 0).then(|| values[i as usize].as_int().unwrap()),
+                    )
+                })
+                .map_err(|_| HeapError::AllocationFailure)?;
+            debug_assert_eq!(self.index.allocation_size() as u64, index_bytes(end));
         }
-        self.values.push(value);
+        self.values.push(source);
+        self.values.push(selector);
+        if end > SMALL {
+            let first = if start == SMALL { 0 } else { start };
+            for i in (first..end).step_by(2) {
+                let host = self.values.get(i).unwrap();
+                let owner = hash(host, None);
+                if self
+                    .index
+                    .find(owner, |&j| {
+                        j % 2 == 0 && self.values.get(j).unwrap().same_bits(host)
+                    })
+                    .is_none()
+                {
+                    self.index.insert_unique(owner, i, |_| unreachable!());
+                }
+                let field = self.values.get(i + 1).unwrap().as_int();
+                self.index
+                    .insert_unique(hash(host, field), i + 1, |_| unreachable!());
+            }
+        }
+        Ok(())
     }
 
-    /// Recycle only inline captures. Removing at most eight strong edges keeps
-    /// normal completion, failure and cancellation bounded; larger captures retain
-    /// their existing incremental-GC release path.
     pub fn recycle_small(&mut self) -> bool {
-        if self.values.len() > Self::INLINE_PAIRS * 2 {
+        if self.values.len() > SMALL {
             return false;
         }
         self.values.clear();
-        debug_assert!(self.index.is_empty() && self.index_reserved == 0);
         self.ancestors.clear();
         self.ancestor_revision = 0;
+        self.freshness_revision = [0; 3];
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dependency_index_reservation_covers_growth_and_sparse_release() {
-        for n in [1, 4, 5, 11, 12, 32, 64, 128, 1024, 100_000] {
-            let mut payload = Dependencies::new();
-            let allocation = allocation_counter::measure(|| {
-                for i in 0..n {
-                    payload.push_pair(Value::object(i + 1), Value::int(0));
-                }
-            });
-            let charge = BASE_BYTES + payload.index_reserved + Values::allocation_bytes(n * 2);
-            assert!(
-                allocation.bytes_max as u64 <= charge,
-                "n={n}: {allocation:?}, reserve={charge}"
-            );
-            let mut previous = n as usize;
-            while !payload.index.is_empty() {
-                payload.index.pop_first();
-                assert_eq!(payload.index.len(), previous - 1);
-                previous -= 1;
-            }
-        }
     }
 }

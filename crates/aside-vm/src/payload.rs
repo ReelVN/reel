@@ -66,7 +66,6 @@ impl Values {
         self.data.get(index as usize).copied()
     }
 
-    #[allow(dead_code)]
     #[inline]
     pub fn as_slice(&self) -> &[Value] {
         self.data.as_slice()
@@ -239,16 +238,6 @@ impl Bytes {
         let end = (start + BYTE_CHUNK_LEN).min(src.len());
         &src[start..end]
     }
-
-    #[inline]
-    pub(crate) fn overwrite(&mut self, offset: u32, input: &[u8]) {
-        let start = offset as usize;
-        match self {
-            Self::Inline(buf, _) => buf[start..start + input.len()].copy_from_slice(input),
-            Self::Owned(v) => v[start..start + input.len()].copy_from_slice(input),
-            Self::Shared(..) => unreachable!("mutable buffer"),
-        }
-    }
 }
 
 pub(crate) enum Payload {
@@ -263,6 +252,7 @@ pub(crate) enum Payload {
     },
     Dict(Box<Dict>),
     Dependencies(Box<crate::dependencies::Dependencies>),
+    Batch(Option<Box<crate::heap::Batch>>),
     Bytes(Bytes),
     Empty,
 }
@@ -278,12 +268,8 @@ impl Payload {
             Self::Dict(d) => {
                 size_of::<Dict>() as u64 + d.entry_bytes() + d.index.allocation_size() as u64
             }
-            Self::Dependencies(d) => {
-                size_of::<crate::dependencies::Dependencies>() as u64
-                    + d.values.capacity_bytes()
-                    + d.index_reserved
-                    + d.ancestor_reserved
-            }
+            Self::Dependencies(d) => d.capacity_bytes(),
+            Self::Batch(batch) => batch.as_ref().map_or(0, |b| b.capacity_bytes()),
             Self::BigInt(_) | Self::Empty => 0,
         }
     }
@@ -309,6 +295,7 @@ impl Payload {
             Self::Instance { .. } => true,
             Self::Dict(dict) => !dict.entries.is_empty(),
             Self::Dependencies(dependencies) => dependencies.values.len() != 0,
+            Self::Batch(batch) => batch.as_ref().is_some_and(|b| b.edge_count() != 0),
             Self::Fault(_) => true,
             Self::BigInt(_) | Self::Bytes(_) | Self::Empty => false,
         }
@@ -335,6 +322,7 @@ impl Payload {
             Self::Instance { fields, .. } => fields.get(cursor as usize).copied(),
             Self::Dict(d) => d.edge(cursor),
             Self::Dependencies(d) => d.values.get(cursor),
+            Self::Batch(Some(plan)) => plan.edge(cursor),
             Self::Fault(p) => p.edges.get(cursor as usize).copied(),
             _ => None,
         }
@@ -348,6 +336,7 @@ impl Payload {
             Self::Instance { fields, .. } => fields.len() as u32,
             Self::Dict(d) => d.len() * 2,
             Self::Dependencies(d) => d.values.len(),
+            Self::Batch(batch) => batch.as_ref().map_or(0, |b| b.edge_count()),
             Self::Fault(_) => 3,
             Self::Bytes(b) => b.len(),
             Self::BigInt(_) | Self::Empty => 0,

@@ -295,7 +295,6 @@ impl Vm {
         closure: Option<Value>,
         args: &[Value],
         context: Context,
-        prepare: impl FnOnce(&mut Self) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         self.push_script(
             function,
@@ -306,10 +305,7 @@ impl Vm {
             Effects::ALL,
             ReturnTo::Delivery,
         )?;
-        self.initialize_frame(|vm| {
-            vm.bind_entry(args)?;
-            prepare(vm)
-        })
+        self.initialize_frame(|vm| vm.bind_entry(args))
     }
     fn bind_entry(&mut self, args: &[Value]) -> Result<(), VmError> {
         let target = match self.active.frames.data.last().unwrap() {

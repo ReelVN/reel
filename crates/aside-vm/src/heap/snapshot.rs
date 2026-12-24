@@ -25,7 +25,6 @@ struct ObjectMeta {
     model_metadata: Value,
     reactive_subscribers: Value,
     derived: bool,
-    derived_dirty: bool,
     evaluation: u64,
     property_generation: u64,
     weak: Option<RootHandle>,
@@ -44,6 +43,11 @@ enum Layout {
         initializers: Value,
     },
     Dependencies,
+    Batch {
+        script: bool,
+        publication: bool,
+        committed: bool,
+    },
     Dict,
     Bytes,
     Constant(crate::bytecode::ConstId),
@@ -99,6 +103,8 @@ impl SnapshotMap {
 /// A separate tracer avoids serializing unreachable allocations or GC bookkeeping.
 pub(crate) struct GraphCapture {
     root: usize,
+    capture: usize,
+    pending: Option<ObjRef>,
     objects: Vec<ObjRef>,
     seen: HashSet<ObjRef>,
     object: usize,
@@ -111,17 +117,15 @@ impl GraphCapture {
                 "property proposal must finish before capture",
             ));
         }
-        let mut capture = Self {
+        Ok(Self {
             root: 0,
+            capture: 0,
+            pending: heap.reactive_head,
             objects: Vec::new(),
             seen: HashSet::new(),
             object: 0,
             offset: None,
-        };
-        if let Some(output) = heap.reactive_capture {
-            capture.trace(heap, output)?;
-        }
-        Ok(capture)
+        })
     }
     pub(crate) fn trace_slice(
         &mut self,
@@ -150,6 +154,17 @@ impl GraphCapture {
         registry: &SnapshotRegistry,
         out: &mut VmSnapshot,
     ) -> Result<bool, SnapshotError> {
+        if let Some(active) = heap.captures.get(self.capture) {
+            self.trace(heap, active.output)?;
+            out.push(Record::new(
+                RecordKind::Reactive,
+                0,
+                self.capture as u32,
+                active,
+            )?);
+            self.capture += 1;
+            return Ok(false);
+        }
         if self.root < heap.root_index.len() {
             let key = heap.root_index[self.root];
             self.root += 1;
@@ -170,6 +185,21 @@ impl GraphCapture {
             return Ok(false);
         }
         let Some(&key) = self.objects.get(self.object) else {
+            // The queue is weak. Walk it only after tracing the entire live graph,
+            // one node per snapshot step, preserving the original scheduling order.
+            if let Some(key) = self.pending {
+                let object = heap.objects.get(key).ok_or(HeapError::InvalidHandle)?;
+                self.pending = object.extras(&heap.changes).derived_next;
+                if self.seen.contains(&key) {
+                    out.push(Record::new(
+                        RecordKind::PendingDerived,
+                        key.data().as_ffi(),
+                        0,
+                        &(),
+                    )?);
+                }
+                return Ok(false);
+            }
             return Ok(true);
         };
         let raw = key.data().as_ffi();
@@ -229,6 +259,14 @@ impl GraphCapture {
                         })
                 }),
                 Payload::Dependencies(_) => Layout::Dependencies,
+                Payload::Batch(batch) => {
+                    let plan = batch.as_ref().expect("snapshot between host operations");
+                    Layout::Batch {
+                        script: plan.script,
+                        publication: plan.publication,
+                        committed: plan.committed(),
+                    }
+                }
                 Payload::Dict(_) => Layout::Dict,
                 Payload::Bytes(bytes) => {
                     bytes.constant_id().map_or(Layout::Bytes, Layout::Constant)
@@ -244,14 +282,21 @@ impl GraphCapture {
                     .map(|v| registry.identify(raw, v))
                     .transpose()?
             };
-            let has_payload = object.payload.len() != 0 && !matches!(layout, Layout::Constant(_));
+            // A continuation restarts with the original rooted arguments. Never
+            // persist derived work buffers, version proofs or heap-local indexes.
+            let len = if matches!(layout, Layout::Batch { .. }) {
+                0
+            } else {
+                object.payload.len()
+            };
+            let has_payload = len != 0 && !matches!(layout, Layout::Constant(_));
             out.push(Record::new(
                 RecordKind::Object,
                 raw,
                 0,
                 &ObjectMeta {
                     kind: object.kind,
-                    len: object.payload.len(),
+                    len,
                     layout,
                     validator,
                     host_model_value: object.host_model_value(),
@@ -269,7 +314,6 @@ impl GraphCapture {
                     model_metadata: object.extras(&heap.changes).model_metadata,
                     reactive_subscribers: object.extras(&heap.changes).reactive_subscribers,
                     derived: object.derived(),
-                    derived_dirty: object.derived_dirty(),
                     evaluation: object.extras(&heap.changes).evaluation,
                     property_generation: object.extras(&heap.changes).property_generation,
                     weak: object.extras(&heap.changes).weak,
@@ -288,23 +332,26 @@ impl GraphCapture {
 }
 
 impl Heap {
-    pub(crate) fn snapshot_reactive_state(&self) -> (Option<Value>, u64) {
-        (self.reactive_capture, self.evaluation)
-    }
-
-    pub(crate) fn restore_reactive_state(
+    pub(crate) fn restore_capture(
         &mut self,
-        output: Option<Value>,
-        evaluation: u64,
+        record: &Record,
+        tasks: usize,
+        map: &SnapshotMap,
     ) -> Result<(), SnapshotError> {
-        if let Some(output) = output {
-            let object = self.object(self.key(output)?)?;
-            if !object.derived() {
-                return Err(SnapshotError::Invalid("reactive capture output".into()));
-            }
+        let mut active: Capture = record.read()?;
+        active.output = map.value(active.output)?;
+        if active.slot >= tasks
+            || !self.is_derived(active.output)?
+            || active.evaluation == 0
+            || active.evaluation > self.evaluation
+            || self
+                .host_payload(active.output, DerivedSlot::Active as u32)?
+                .as_int()
+                != Some(self.captures.len() as i64)
+        {
+            return Err(SnapshotError::Invalid("reactive capture".into()));
         }
-        self.reactive_capture = output;
-        self.evaluation = evaluation;
+        self.push_capture(active)?;
         Ok(())
     }
 }
@@ -400,6 +447,14 @@ pub(crate) fn allocate(
                         .map_err(|error| SnapshotError::Invalid(error.to_string()))?;
                     heap.has_typed_arrays = true;
                     Payload::Values(Values::default(), item)
+                }
+                Layout::Batch {
+                    script,
+                    publication,
+                    committed,
+                } if meta.kind == ObjectKind::PropertyBatch && meta.len == 0 => {
+                    heap.ensure_bytes(size_of::<Batch>() as u64)?;
+                    Payload::Batch(Some(Batch::new(script, publication, committed)))
                 }
                 Layout::Dependencies
                     if meta.kind == ObjectKind::Dependencies && meta.len.is_multiple_of(2) =>
@@ -553,9 +608,16 @@ pub(crate) fn connect(
                 id.0 = map.handle(id.0)?;
             }
             heap.evaluation = heap.evaluation.max(meta.evaluation);
-            if meta.derived && meta.derived_dirty {
-                heap.enqueue_derived(key);
+        }
+        RecordKind::PendingDerived => {
+            let output = *map
+                .objects
+                .get(&record.key)
+                .ok_or(HeapError::InvalidHandle)?;
+            if !heap.is_derived(output)? || heap.derived_is_queued(output)? {
+                return Err(SnapshotError::Invalid("invalid pending observer".into()));
             }
+            heap.enqueue_derived(heap.key(output)?);
         }
         RecordKind::Values | RecordKind::Bytes => {
             let value = *map
@@ -597,6 +659,31 @@ pub(crate) fn connect(
                     }
                     return Ok(());
                 }
+                if let Payload::Dependencies(d) = &heap.object(key)?.payload {
+                    if record.offset != d.values.len()
+                        || !values.len().is_multiple_of(2)
+                        || d.values.growth(values.len() as u32) != 0
+                    {
+                        return Err(SnapshotError::Invalid("dependency block".into()));
+                    }
+                    let inputs = Value::object(key.data().as_ffi());
+                    for pair in values.chunks_exact(2) {
+                        let host = map.value(pair[0])?;
+                        let selector = pair[1]
+                            .as_int()
+                            .filter(|n| (-1..i64::from(u32::MAX)).contains(n))
+                            .ok_or(HeapError::OutOfBounds)?;
+                        let field = (selector >= 0).then_some(selector as u32);
+                        if host.object_key().is_none()
+                            || !heap.capture_dependency(inputs, host, field)?
+                        {
+                            return Err(SnapshotError::Invalid(
+                                "dependency source or duplicate".into(),
+                            ));
+                        }
+                    }
+                    return Ok(());
+                }
                 for (i, value) in values.into_iter().enumerate() {
                     let value = map.value(value)?;
                     let offset = record
@@ -609,25 +696,15 @@ pub(crate) fn connect(
                     } else if kind == ObjectKind::Class {
                         heap.note_class_array(value);
                     }
-                    let index = match &heap.object(key)?.payload {
-                        Payload::Values(v, _) if v.len() == offset && v.growth(1) == 0 => 0,
-                        Payload::Dependencies(d)
-                            if d.values.len() == offset && d.values.growth(1) == 0 =>
-                        {
-                            d.restore_index_bytes(value)?
+                    match &mut heap.objects.get_mut(key).unwrap().payload {
+                        Payload::Values(v, _) if v.len() == offset && v.growth(1) == 0 => {
+                            v.push(value)
                         }
-                        Payload::Cell(cell) if offset == 0 && cell.value.is_none() => 0,
-                        Payload::Fault(_) if offset < 3 => 0,
+                        Payload::Cell(cell) if offset == 0 && cell.value.is_none() => {
+                            cell.value = Some(value)
+                        }
+                        Payload::Fault(fault) if offset < 3 => fault.edges[offset as usize] = value,
                         _ => return Err(SnapshotError::Invalid("value block offset".into())),
-                    };
-                    heap.charge_delta(0, index)?;
-                    let obj = heap.objects.get_mut(key).unwrap();
-                    match &mut obj.payload {
-                        Payload::Values(v, _) => v.push(value),
-                        Payload::Dependencies(d) => d.restore_push(value),
-                        Payload::Cell(cell) => cell.value = Some(value),
-                        Payload::Fault(fault) => fault.edges[offset as usize] = value,
-                        _ => unreachable!(),
                     }
                 }
             }

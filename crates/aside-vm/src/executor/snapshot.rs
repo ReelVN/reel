@@ -89,7 +89,6 @@ struct Header {
     native_resumes: u64,
     slices: u64,
     last_usage: SliceUsage,
-    reactive_capture: Option<Value>,
     reactive_evaluation: u64,
 }
 #[derive(Serialize, Deserialize)]
@@ -217,7 +216,7 @@ impl SavedTask {
         }
 
         let owner = vm.tasks.data.len();
-        let selected = owner == vm.active_slot;
+        let selected = owner == vm.heap.active_slot;
         vm.tasks.data.push(None);
         let task = if selected {
             &mut vm.active
@@ -320,15 +319,14 @@ impl VmCapture<'_> {
                     0,
                     &Header {
                         host_types: vm.program.checks.host_types.fingerprint,
-                        active_slot: vm.active_slot,
+                        active_slot: vm.heap.active_slot,
                         tasks: vm.tasks.data.len(),
                         next_id: vm.next_id,
                         native_entries: vm.native_entries,
                         native_resumes: vm.native_resumes,
                         slices: vm.slices,
                         last_usage: vm.last_usage,
-                        reactive_capture: vm.heap.snapshot_reactive_state().0,
-                        reactive_evaluation: vm.heap.snapshot_reactive_state().1,
+                        reactive_evaluation: vm.heap.evaluation,
                     },
                 )?);
                 self.header = true;
@@ -632,20 +630,19 @@ impl VmRestore<'_> {
                 }
                 self.vm.tasks = ChargedVec::new(&self.vm.heap.budget_usage(), header.tasks)?;
                 self.vm.task_index = ChargedVec::new(&self.vm.heap.budget_usage(), header.tasks)?;
-                self.vm.active_slot = header.active_slot;
+                self.vm.heap.active_slot = header.active_slot;
                 self.vm.next_id = header.next_id;
                 self.vm.native_entries = header.native_entries;
                 self.vm.native_resumes = header.native_resumes;
                 self.vm.slices = header.slices;
                 self.vm.last_usage = header.last_usage;
-                self.vm.heap.restore_reactive_state(
-                    header
-                        .reactive_capture
-                        .map(|value| self.map.value(value))
-                        .transpose()?,
-                    header.reactive_evaluation,
-                )?;
+                self.vm.heap.evaluation = header.reactive_evaluation;
                 self.expected_tasks = Some(header.tasks);
+            }
+            RecordKind::Reactive => {
+                self.vm
+                    .heap
+                    .restore_capture(record, self.vm.tasks.data.len(), &self.map)?
             }
             RecordKind::ModuleRoots => {
                 let roots = match record.key {
