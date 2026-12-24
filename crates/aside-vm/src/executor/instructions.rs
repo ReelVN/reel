@@ -58,17 +58,11 @@ impl Vm {
         }
         if matches!(
             op,
-            Opcode::CellWrite
-                | Opcode::GlobalWrite
-                | Opcode::GlobalInit
-                | Opcode::IndexSet
-                | Opcode::MemberSet
+            Opcode::CellWrite | Opcode::GlobalWrite | Opcode::GlobalInit
         ) {
             let allowed = if s.context.derived {
                 match op {
-                    Opcode::CellWrite | Opcode::IndexSet | Opcode::MemberSet => {
-                        self.heap.derived_write_allowed(self.read(s.regs, r(a))?)
-                    }
+                    Opcode::CellWrite => self.heap.derived_write_allowed(self.read(s.regs, r(a))?),
                     _ => false,
                 }
             } else {
@@ -202,33 +196,6 @@ impl Vm {
                     .map_err(heap_fault)?;
                 self.write(s.regs, r(a), value)?;
             }
-            Opcode::IterAdvance => {
-                let iterator = self.read(s.regs, r(b))?;
-                let read = self.heap.read_object(iterator).map_err(heap_fault)?;
-                if read.kind() == ObjectKind::Generator {
-                    self.generator_begin(
-                        s,
-                        iterator,
-                        GeneratorAction::Advance {
-                            done: r(a),
-                            value: r(c),
-                        },
-                    )?;
-                    return Ok(false);
-                }
-                let step = iterators::Iteration::peek(&self.heap, read).map_err(heap_fault)?;
-                step.advance(
-                    &mut body_operations::Checked {
-                        stack: &mut self.active.stack,
-                        heap: &mut self.heap,
-                        registers: s.regs,
-                        environment: s.env,
-                    },
-                    iterator,
-                    a,
-                    c,
-                )?;
-            }
             Opcode::IterClose => {
                 let iterator = self.read(s.regs, r(a))?;
                 let kind = self.heap.read_object(iterator).map_err(heap_fault)?.kind();
@@ -308,158 +275,6 @@ impl Vm {
                 self.start_dict(s, fields, key, action)?;
                 return Ok(false);
             }
-            Opcode::MemberGet | Opcode::MemberSet => {
-                let object = self.read(s.regs, r(if op == Opcode::MemberGet { b } else { a }))?;
-                let object_read = self.heap.read_object(object).map_err(heap_fault)?;
-                let kind = object_read.kind();
-                if matches!(
-                    kind,
-                    ObjectKind::FaultEnvelope
-                        | ObjectKind::FaultStack
-                        | ObjectKind::FaultCause
-                        | ObjectKind::CoreError
-                ) {
-                    if op == Opcode::MemberSet {
-                        return Err(FaultKind::ReadOnly);
-                    }
-                    let value = self
-                        .heap
-                        .fault_member(object, &self.program.package().symbols[c as usize])
-                        .map_err(heap_fault)?
-                        .ok_or(FaultKind::MissingKey)?;
-                    self.write(s.regs, r(a), value)?;
-                    s.pc = next_pc;
-                    return Ok(true);
-                }
-                if matches!(
-                    kind,
-                    ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
-                ) {
-                    let value = if op == Opcode::MemberSet {
-                        Some(self.read(s.regs, r(b))?)
-                    } else {
-                        None
-                    };
-                    let result = self.class_member(object, SymbolId(c), value, s.effects)?;
-                    if op == Opcode::MemberGet {
-                        self.write(s.regs, r(a), result)?;
-                    }
-                    s.pc = next_pc;
-                    return Ok(true);
-                }
-                if op == Opcode::MemberGet && self.heap.is_property_ref(object) {
-                    if self.program.package().symbols[c as usize] != "value" {
-                        return Err(FaultKind::MissingKey);
-                    }
-                    let (property, _) = self.heap.property_ref(object).map_err(heap_fault)?;
-                    self.heap
-                        .observe_read(property.host, Some(property.field))
-                        .map_err(heap_fault)?;
-                    let value = self.heap.host_property(property).map_err(heap_fault)?;
-                    let value = self
-                        .heap
-                        .map_property_value(object, value)
-                        .map_err(heap_fault)?;
-                    self.write(s.regs, r(a), value)?;
-                    s.pc = next_pc;
-                    return Ok(true);
-                }
-                if op == Opcode::MemberGet
-                    && matches!(
-                        kind,
-                        ObjectKind::Array
-                            | ObjectKind::Tuple
-                            | ObjectKind::String
-                            | ObjectKind::Generator
-                            | ObjectKind::Bytes
-                    )
-                {
-                    let method = Builtin::lookup(kind, &self.program.package().symbols[c as usize])
-                        .ok_or(FaultKind::MissingKey)?;
-                    let value = self.bound_builtin(object, method, s.effects)?;
-                    self.write(s.regs, r(a), value)?;
-                    s.pc = next_pc;
-                    return Ok(false);
-                }
-                let key = self.value(self.constants, c).map_err(vm_fault)?;
-                let (fields, action) = if kind == ObjectKind::Host {
-                    if op == Opcode::MemberGet {
-                        // The field lookup already ran. Nominal methods survive retirement.
-                        self.start_host_method(s, r(b), r(a), key)?;
-                        return Ok(false);
-                    }
-                    (
-                        object_read.host_fields().map_err(heap_fault)?,
-                        DictAction::SetHost {
-                            object: r(a),
-                            value: r(b),
-                        },
-                    )
-                } else if op == Opcode::MemberGet {
-                    (
-                        object,
-                        DictAction::MemberGet {
-                            dest: r(a),
-                            symbol: SymbolId(c),
-                        },
-                    )
-                } else {
-                    (object, DictAction::Set(r(b)))
-                };
-                self.start_dict(s, fields, key, action)?;
-                return Ok(false);
-            }
-            Opcode::IndexGet => {
-                let (object, index) = self.read_pair(s.regs, b, c)?;
-                if self.is_text(object, ObjectKind::Host) {
-                    let fields = match self.heap.host_fields(object) {
-                        Ok(fields) => fields,
-                        Err(HeapError::RetiredHost) => {
-                            self.start_host_method(s, r(b), r(a), index)?;
-                            return Ok(false);
-                        }
-                        Err(error) => return Err(heap_fault(error)),
-                    };
-                    self.start_dict(
-                        s,
-                        fields,
-                        index,
-                        DictAction::GetHost {
-                            object: r(b),
-                            dest: r(a),
-                        },
-                    )?;
-                    return Ok(false);
-                }
-                if self.is_text(object, ObjectKind::Dict) {
-                    self.start_dict(s, object, index, DictAction::Get(r(a)))?;
-                    return Ok(false);
-                }
-                let value = self.sequence_get(object, index)?;
-                self.write(s.regs, r(a), value)?;
-            }
-            Opcode::IndexSet => {
-                let (object, index) = self.read_pair(s.regs, a, b)?;
-                if self.is_text(object, ObjectKind::Host) {
-                    let fields = self.heap.host_fields(object).map_err(heap_fault)?;
-                    self.start_dict(
-                        s,
-                        fields,
-                        index,
-                        DictAction::SetHost {
-                            object: r(a),
-                            value: r(c),
-                        },
-                    )?;
-                    return Ok(false);
-                }
-                if self.is_text(object, ObjectKind::Dict) {
-                    self.start_dict(s, object, index, DictAction::Set(r(c)))?;
-                    return Ok(false);
-                }
-                let value = self.read(s.regs, r(c))?;
-                self.sequence_set(object, index, value)?;
-            }
             Opcode::Move => {
                 let v = self.read(s.regs, r(b))?;
                 self.write(s.regs, r(a), v)?;
@@ -502,22 +317,6 @@ impl Vm {
                 self.check_cell_type(contract, v)?;
                 self.heap.cell_write(cell, v).map_err(heap_fault)?;
             }
-            Opcode::BindInit | Opcode::BindWrite => {
-                body_operations::bind(
-                    &mut body_operations::Checked {
-                        stack: &mut self.active.stack,
-                        heap: &mut self.heap,
-                        registers: s.regs,
-                        environment: s.env,
-                    },
-                    &self.program,
-                    &self.type_checks,
-                    &f.bindings[a as usize],
-                    (s.context, s.effects),
-                    op,
-                    b,
-                )?;
-            }
             Opcode::BindRead => {
                 let binding = f.bindings[b as usize].clone();
                 let mut v = self.read(s.regs, binding.storage.reg())?;
@@ -526,20 +325,7 @@ impl Vm {
                 }
                 self.write(s.regs, r(a), v)?;
             }
-            Opcode::CaptureRead => {
-                body_operations::capture(
-                    &mut body_operations::Checked {
-                        stack: &mut self.active.stack,
-                        heap: &mut self.heap,
-                        registers: s.regs,
-                        environment: s.env,
-                    },
-                    s.closure,
-                    a,
-                    b,
-                )?;
-            }
-            Opcode::GlobalRead | Opcode::GlobalInit | Opcode::GlobalWrite => {
+            Opcode::GlobalInit | Opcode::GlobalWrite => {
                 let Descriptor::Global { module, global } = f.descriptors[b as usize] else {
                     unreachable!()
                 };
@@ -551,28 +337,17 @@ impl Vm {
                     .slots
                     .read_vm(at(self.globals, binding.offset))
                     .map_err(heap_fault)?;
-                if op == Opcode::GlobalRead {
-                    let v = self.heap.cell_read(cell).map_err(|error| {
-                        if s.context.init && matches!(error, HeapError::UninitializedCell) {
-                            FaultKind::ModuleInitializationCycle
-                        } else {
-                            heap_fault(error)
-                        }
-                    })?;
-                    self.write(s.regs, r(a), v)?;
-                } else {
-                    let v = self.read(s.regs, r(a))?;
-                    if binding.imported {
-                        return Err(FaultKind::ReadOnly);
-                    }
-                    self.check_type(binding.ty, v)?;
-                    if op == Opcode::GlobalInit {
-                        self.heap.cell_initialize(cell, v)
-                    } else {
-                        self.heap.cell_write(cell, v)
-                    }
-                    .map_err(heap_fault)?;
+                let v = self.read(s.regs, r(a))?;
+                if binding.imported {
+                    return Err(FaultKind::ReadOnly);
                 }
+                self.check_type(binding.ty, v)?;
+                if op == Opcode::GlobalInit {
+                    self.heap.cell_initialize(cell, v)
+                } else {
+                    self.heap.cell_write(cell, v)
+                }
+                .map_err(heap_fault)?;
             }
             Opcode::Jump | Opcode::BranchBool | Opcode::BranchNull => {
                 s.pc = scalars::branch_target(op, [a, b, c], |register| {

@@ -39,6 +39,7 @@ pub(crate) const CELL_BYTES: u64 = size_of::<CellState>() as u64;
 
 impl Heap {
     /// Shared builtin value contract for script bindings and host properties.
+    #[inline]
     pub fn accepts_builtin(&self, ty: BuiltinType, value: Value) -> Result<bool, HeapError> {
         use BuiltinType::*;
         let tag = value.tag();

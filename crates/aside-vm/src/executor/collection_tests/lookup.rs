@@ -176,6 +176,30 @@ fn dict_get_method_observes_only_the_committed_value_or_a_missing_key() {
 }
 
 #[test]
+fn dictionary_overwrite_needs_write_but_insertion_also_needs_allocate() {
+    for indexed in [false, true] {
+        let mut package = point_lookup_package(indexed, true);
+        package.signatures[0].effects = Effects(Effects::WRITE);
+        let mut vm = load(package);
+        let dict = vm.heap.alloc_dict().unwrap();
+        let root = vm
+            .heap
+            .add_root(RootOwner(9), RootKind::Host, dict)
+            .unwrap();
+        let task = vm
+            .start(FunctionId(0), &[dict], RootOwner(9), Context::Ordinary)
+            .unwrap();
+        fault(&mut vm, task, FaultKind::Effect);
+        assert_eq!(vm.heap.dict_len(dict).unwrap(), 0);
+        let key = vm.heap.alloc_string("position").unwrap();
+        vm.heap.dict_store(dict, 0, key, Value::NULL).unwrap();
+        assert_eq!(warm_point_lookup(&mut vm, dict).as_int(), Some(126));
+        assert_eq!(vm.heap.dict_entry(dict, 0).unwrap().1.as_int(), Some(126));
+        vm.heap.release_root(root).unwrap();
+    }
+}
+
+#[test]
 fn absent_builtin_members_reuse_the_scan_and_recheck_shadowing_and_receivers() {
     let mut p = method_package("has_own");
     p.functions[0].code = vec![p.functions[0].code[0], op(Opcode::Return, 1, 0, 0)];
@@ -225,6 +249,43 @@ fn absent_builtin_members_reuse_the_scan_and_recheck_shadowing_and_receivers() {
     assert_eq!(warm_point_lookup(&mut vm, second).as_int(), Some(42));
     assert_eq!(warm_point_lookup(&mut vm, dict).tag(), ValueTag::Object);
     vm.heap_mut().release_root(root).unwrap();
+}
+
+#[test]
+fn long_dict_keys_wait_for_the_lookup_budget() {
+    let key = "k".repeat(16 * 1024);
+    let mut program = point_lookup_package(true, false);
+    program.constants[0] = Const::Utf8(key.clone());
+    let mut vm = load(program);
+    let dict = vm.heap.alloc_dict().unwrap();
+    let name = vm.heap.alloc_string(&key).unwrap();
+    vm.heap.dict_store(dict, 0, name, Value::int(42)).unwrap();
+    let task = vm
+        .start(FunctionId(0), &[dict], RootOwner(9), Context::Ordinary)
+        .unwrap();
+    let load = SliceBudget {
+        instructions: 1,
+        work: u64::MAX,
+        allocation_bytes: u64::MAX,
+        ..Default::default()
+    };
+    assert!(matches!(
+        vm.run_slice(task, load, || 0).unwrap(),
+        RunOutcome::BudgetYield(_)
+    ));
+    for instructions in [0, 1] {
+        let budget = SliceBudget {
+            instructions,
+            work: 1,
+            ..load
+        };
+        let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
+            panic!("lookup ran without its byte budget");
+        };
+        assert_eq!((usage.instructions, usage.work), (0, 0));
+        assert!(usage.required_work > 1);
+    }
+    assert_eq!(returned(&mut vm, task).as_int(), Some(42));
 }
 
 #[test]

@@ -7,21 +7,7 @@ impl Vm {
         s: &mut ScriptFrame,
         m: &mut Meter,
     ) -> Result<bool, VmError> {
-        if matches!(s.phase, ScriptPhase::Body) {
-            return self.script_body_step(s, m);
-        }
-        self.script_continuation_step(s, m)
-    }
-
-    #[inline(always)]
-    fn script_continuation_step(
-        &mut self,
-        s: &mut ScriptFrame,
-        m: &mut Meter,
-    ) -> Result<bool, VmError> {
-        let result =
-            self.track_capacity_step(m, |vm, meter| vm.script_continuation_inner(s, meter));
-        result
+        self.track_capacity_step(m, |vm, meter| vm.script_continuation_inner(s, meter))
     }
     fn script_operation_step(
         &mut self,
@@ -420,9 +406,6 @@ impl Vm {
             }
             Opcode::Clear2 => (2, 0),
             Opcode::Clear3 => (3, 0),
-            Opcode::BindInit | Opcode::BindWrite => {
-                (1 + self.type_checks.extra(f.bindings[_a as usize].ty), 0)
-            }
             Opcode::CellWrite => {
                 let contract = self
                     .heap
@@ -453,10 +436,6 @@ impl Vm {
                 _ => (1 + self.type_checks.extra(TypeId(c)), 0),
             },
             Opcode::CheckType => (1 + self.type_checks.extra(TypeId(b)), 0),
-            Opcode::IndexSet => {
-                let object = self.value(s.regs, _a)?;
-                (1 + self.heap.array_item_work(object)?, 0)
-            }
             Opcode::Return => (
                 1 + self
                     .type_checks
@@ -606,95 +585,6 @@ impl Vm {
                     (1, Values::allocation_bytes(fields))
                 }
             }
-            Opcode::MemberGet | Opcode::MemberSet => {
-                let object = self.value(s.regs, if op == Opcode::MemberGet { b } else { _a })?;
-                let object_read = self.heap.read_object(object)?;
-                let kind = object_read.kind();
-                if kind == ObjectKind::Host && op == Opcode::MemberGet {
-                    let name = &self.program.package().symbols[c as usize];
-                    let work = 1 + (name.len() as u64).div_ceil(32);
-                    match object_read.host_fields() {
-                        Ok(fields) => {
-                            if let Some((field, value)) =
-                                self.heap.dict_read(fields)?.named_field(name)?
-                            {
-                                *plan = InstructionPlan::HostField(
-                                    crate::PropertyId {
-                                        host: object,
-                                        field,
-                                    },
-                                    value,
-                                );
-                            }
-                        }
-                        Err(HeapError::RetiredHost) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                    return Ok((work, 0));
-                }
-                if matches!(
-                    kind,
-                    ObjectKind::FaultEnvelope
-                        | ObjectKind::FaultStack
-                        | ObjectKind::FaultCause
-                        | ObjectKind::CoreError
-                ) {
-                    let name = &self.program.package().symbols[c as usize];
-                    return if op == Opcode::MemberSet {
-                        Ok((1, 0))
-                    } else {
-                        self.heap
-                            .fault_member_cost(object, name)
-                            .map_err(Into::into)
-                    };
-                }
-                if matches!(
-                    kind,
-                    ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
-                ) {
-                    if op == Opcode::MemberGet
-                        && let Ok((target, property)) = self.class_read_from(
-                            object,
-                            object_read,
-                            SymbolId(c),
-                            s.member_symbol.map(|_| (s.code.function, s.pc)),
-                        )
-                    {
-                        let work = target.work();
-                        let bytes = if matches!(target.storage(), classes::FieldStorage::Method)
-                            && self
-                                .class_read_context()
-                                .cached_script_method(
-                                    target.receiver(),
-                                    target.member(),
-                                    &self.method_bindings,
-                                )?
-                                .is_none()
-                        {
-                            Values::allocation_bytes(3)
-                        } else {
-                            0
-                        };
-                        *plan = InstructionPlan::ClassRead(target, property);
-                        return Ok((work, bytes));
-                    }
-                    let extra = if op == Opcode::MemberSet {
-                        self.class_write_cost(object, SymbolId(c))?
-                    } else {
-                        0
-                    };
-                    return Ok((self.class_member_cost(object)? + extra, 0));
-                }
-                (
-                    1,
-                    if matches!(kind, ObjectKind::Array | ObjectKind::Tuple) {
-                        Values::allocation_bytes(2)
-                    } else {
-                        0
-                    },
-                )
-            }
-            Opcode::IterAdvance => (iterators::ADVANCE_WORK, 0),
             Opcode::ArgsNew => (1, 0),
             Opcode::IterInit
             | Opcode::IterNext

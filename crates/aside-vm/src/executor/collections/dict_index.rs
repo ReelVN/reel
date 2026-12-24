@@ -10,18 +10,22 @@ impl Vm {
         len: u32,
         meter: &mut Meter,
     ) -> Result<Option<u32>, VmError> {
-        if len < HASH_THRESHOLD || !meter.admits(0, 2, 0) {
+        if len < HASH_THRESHOLD {
             return Ok(None);
         }
         let key = self.value(frame.env, 2)?;
+        let work = self.heap.dict_key_work(key)? + 1;
+        if !meter.admits(0, work + 1, 0) {
+            return Ok(None);
+        }
         let from = frame.dict_work.unwrap().entry;
         let Some(candidate) = self.heap.dict_index_candidate(dict, key, from)? else {
             return Ok(None);
         };
+        assert!(meter.take(0, work, 0));
         if candidate <= from {
             return Ok(None);
         }
-        assert!(meter.take(0, 1, 0));
         Ok(Some(candidate))
     }
 }

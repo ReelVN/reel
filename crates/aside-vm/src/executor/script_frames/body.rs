@@ -38,7 +38,7 @@ impl Vm {
 
     #[inline]
     pub(in crate::executor) fn publish_body_frame(&mut self, index: usize, source: &ScriptFrame) {
-        // This entry is used only by script_body_step. Ordinary opcodes mutate
+        // Ordinary opcodes mutate
         // the cursor/cache and roots; changes to roots use the existing slots.
         // Continuations, faults and variant replacement retain full publication.
         if matches!(source.phase, ScriptPhase::Body)

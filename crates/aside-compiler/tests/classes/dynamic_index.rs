@@ -250,28 +250,39 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
             let mut right:int=7;
             let mut projected=0;
         }
-        fn expect(state,value) {
-            let output=derive(||state["projected"]+1);
-            if output.value!=value {throw "nested indexed refresh";}
+        fn first(items) {
+            try { return items[0]; } catch err { return 0; }
+        }
+        fn after_append() {
+            let items=model([]);
+            let initial=derive(||first(items));
+            if initial.value!=0 {throw "missing element";}
+            items.append(42);
+            let read=derive(||initial.value);
+            read.value
+        }
+        fn expect(state,value,named) {
+            let output=derive(||if named {state.projected+1} else {state["projected"]+1});
+            if output.value!=value {throw "nested refresh";}
         }
         fn main() {
             let state=model(State());
             let fixed=bind(state[state.key]);
             let selected=derive(||state[state.key]);
             state.projected=selected;
-            expect(state,41);
+            expect(state,41,false);
             if fixed.value!=40 || selected.value!=40 {throw "initial reads";}
             state["left"]+=1;
-            expect(state,42);
+            expect(state,42,true);
             if fixed.value!=41 || selected.value!=41 {throw "typed indexed source";}
             state["key"]="right";
-            expect(state,8);
+            expect(state,8,false);
             if selected.value!=7 || fixed.value!=41 {throw "dynamic dependency";}
             state["left"]=0;
-            expect(state,8);
+            expect(state,8,false);
             if selected.value!=7 {throw "detached dependency";}
             state["right"]=41;
-            expect(state,42);
+            expect(state,42,false);
             let mut caught=false;
             try {state["right"]="wrong";} catch error {caught=true;}
             if !caught || state.right!=41 {throw "model field type";}
@@ -394,6 +405,12 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
             .position(|f| p.symbols[f.name.index()] == "main")
             .unwrap() as u32,
     );
+    let after_append = bc::FunctionId(
+        p.functions
+            .iter()
+            .position(|f| p.symbols[f.name.index()] == "after_append")
+            .unwrap() as u32,
+    );
     let bytes = bc::encode(p, bc::Limits::default()).unwrap();
     let support = bc::RuntimeSupport {
         natives: ["model", "derive"]
@@ -431,8 +448,12 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
         );
         assert_eq!(
             evaluations, 9,
-            "five downstream reads and four selected-field evaluations; tiny={tiny}"
+            "five downstream reads and four selected-field evaluations, tiny={tiny}"
         );
+        let task = vm
+            .start(after_append, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        assert_eq!(drive(&mut vm, task, tiny, &mut 0).as_int(), Some(42));
     }
 
     fn drive(vm: &mut Vm, task: TaskId, tiny: bool, evaluations: &mut usize) -> Value {

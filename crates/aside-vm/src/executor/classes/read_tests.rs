@@ -95,48 +95,6 @@ fn zero_instruction_grant_retains_field_pc_and_reloads_on_resume() {
     assert_eq!(finish(&mut vm, task), Ok(99));
 }
 
-#[test]
-fn derived_class_sources_leave_the_window_before_refresh_even_when_dirty() {
-    for dirty in [false, true] {
-        let (mut vm, _, _cell) = loaded(true, 0, true);
-        let instance = object(&vm);
-        let upstream = vm.heap.alloc_derived(Value::NULL).unwrap();
-        vm.heap.begin_derived(upstream).unwrap();
-        vm.heap.commit_derived(upstream, Value::int(42)).unwrap();
-        let reference = vm
-            .heap
-            .alloc_property_ref(
-                crate::PropertyId {
-                    host: upstream,
-                    field: 0,
-                },
-                false,
-            )
-            .unwrap();
-        vm.heap
-            .bind_host_property(
-                crate::PropertyId {
-                    host: instance,
-                    field: 0,
-                },
-                reference,
-            )
-            .unwrap();
-        if dirty {
-            vm.heap.schedule_derived(upstream).unwrap();
-        }
-        let mut meter = Meter::new(SliceBudget::default());
-        assert!(matches!(
-            vm.scalar_step(&mut meter).unwrap(),
-            scalars::ScalarStep::Body(Opcode::MemberGet)
-        ));
-        assert_eq!(meter.usage.instructions, 0);
-        assert_eq!(meter.usage.work, 0);
-        assert_eq!(vm.active.frames.data.len(), 1);
-        assert_eq!(vm.heap.derived_is_queued(upstream).unwrap(), dirty);
-    }
-}
-
 fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     let mut p = fixtures::helper_native();
     p.natives.clear();
@@ -332,7 +290,7 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
         unreachable!()
     };
     if case == 8 {
-        let bound = vm.bind_script(closure, instance, class).unwrap();
+        let bound = vm.bind_script([closure, instance, class], None).unwrap();
         vm.heap
             .add_root(RootOwner(8), RootKind::Host, bound)
             .unwrap();
@@ -810,6 +768,41 @@ fn cancellation_precedes_a_warm_position_at_the_retry_boundary() {
 }
 
 #[test]
+fn cached_method_uses_the_current_closure_after_array_swap() {
+    let (mut vm, _, _) = loaded(true, 3, false);
+    let instance = object(&vm);
+    let class = vm
+        .heap
+        .get_field(instance, InstanceSlot::Class as u32)
+        .unwrap();
+    let closures = vm
+        .heap
+        .get_field(class, ClassSlot::Closures as u32)
+        .unwrap();
+    let original = vm.heap.get_field(closures, 0).unwrap();
+    let other = vm
+        .heap
+        .alloc_record(
+            ObjectKind::Closure,
+            &[Value::int(0), Value::int(1), Value::int(0)],
+        )
+        .unwrap();
+    vm.heap.array_push(closures, other).unwrap();
+    let resolve = |vm: &mut Vm| {
+        let site = Some((FunctionId(0), Pc(0)));
+        let (target, _) = vm.class_read_plan(instance, SymbolId(4), site).unwrap();
+        let cached = vm.cached_method(&target);
+        let binding = vm
+            .class_value(target, Effects(Effects::ALLOCATE), cached)
+            .unwrap();
+        vm.heap.get_field(binding, 0).unwrap()
+    };
+    assert!(resolve(&mut vm).same_bits(original));
+    vm.heap.array_swap(closures, 0, 1).unwrap();
+    assert!(resolve(&mut vm).same_bits(other));
+}
+
+#[test]
 fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
     let (mut vm, task, _) = loaded(true, 10, false);
     let instance = object(&vm);
@@ -834,6 +827,16 @@ fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
         vm.put(frame.regs, 0, instance).unwrap();
         vm.put(frame.regs, 2, key).unwrap();
         *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
+        let lookup = vm.type_checks.symbol_work(name.len() as u32);
+        let budget = SliceBudget {
+            work: lookup + 1,
+            ..SliceBudget::default()
+        };
+        let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
+            panic!("only the dynamic name lookup fits");
+        };
+        assert_eq!((usage.work, usage.instructions), (lookup, 0));
+        assert!(usage.required_work > budget.work);
         assert_eq!(finish(&mut vm, task), expected);
         assert!(
             vm.class_member_hints

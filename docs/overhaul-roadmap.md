@@ -66,7 +66,7 @@
 
 范围为 `aside-vm`、`aside-host`、`aside-std` 及相应编译器与引擎调用方。验收同时覆盖吞吐和带截止时间的执行。
 
-- [ ] **M1-01 主循环**　将 MemberGet、MemberSet、IndexGet、IndexSet、IterAdvance 内联到 run_body_loop，删除重复解释逻辑，复测可观察字段、索引和迭代顺序。
+- [x] **M1-01 主循环**　将 MemberGet、MemberSet、IndexGet、IndexSet、IterAdvance 内联到 run_body_loop，删除重复解释逻辑，复测可观察字段、索引和迭代顺序。
 - [ ] **M1-02 调用与捕获**　统一求值、绑定、返回和异常退出。仅同序且无展开、重排、转换时重叠栈顶窗口。按栈偏移管理开放 upvalue，关闭、取消与 GC 后值正确。
 - [ ] **M1-03 移除 FrameSlots**　迁移 NativeFrame、全局、常量、交付和相等性根。所有活跃栈与开放捕获的标记收尾正确后删除栈写屏障、旧窗口分配器及 `frame_slots*` 全链。复测等待、恢复与跨任务清理。
 - [ ] **M1-04 值表示**　落地安全 Rust 的 NaN-boxed Value(u64)。规范 NaN 与零子标签互斥，有符号 48 位内联，超界 i64 可失败装箱，保持比较、哈希与溢出。ObjRef 为 u16 代次与 u32 下标，HeapId 只在宿主 RootHandle，随机状态改为原生存储。

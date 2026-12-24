@@ -1,0 +1,505 @@
+//! One admission and one commit for each field, subscript or iterator instruction.
+//! Only operations that actually suspend publish a continuation on the caller.
+use super::*;
+use classes::FieldStorage;
+
+pub(super) enum Exit {
+    Budget,
+    Suspend,
+    Fault(FaultKind),
+}
+
+impl From<HeapError> for Exit {
+    fn from(error: HeapError) -> Self {
+        Self::Fault(heap_fault(error))
+    }
+}
+
+impl From<FaultKind> for Exit {
+    fn from(kind: FaultKind) -> Self {
+        Self::Fault(kind)
+    }
+}
+
+#[inline(always)]
+fn admit(meter: &mut Meter, work: u64, allocation: u64) -> Result<(), Exit> {
+    if meter.take(1, work, allocation) {
+        Ok(())
+    } else {
+        Err(Exit::Budget)
+    }
+}
+
+impl Vm {
+    #[inline(always)]
+    pub(super) fn iter_advance(
+        &mut self,
+        frame: &mut ScriptFrame,
+        [done, source, dest]: [u32; 3],
+        pc: Pc,
+        next: Pc,
+    ) -> Result<(), Exit> {
+        let iterator = self.read(frame.regs, Reg(source))?;
+        let read = self.heap.read_object(iterator)?;
+        if read.kind() == ObjectKind::Generator {
+            frame.pc = pc;
+            frame.instruction = None;
+            frame.instruction_end = next;
+            frame.member_symbol = None;
+            self.generator_begin(
+                frame,
+                iterator,
+                GeneratorAction::Advance {
+                    done: Reg(done),
+                    value: Reg(dest),
+                },
+            )?;
+            return Err(Exit::Suspend);
+        }
+        let step = iterators::Iteration::peek(&self.heap, read)?;
+        self.write(frame.regs, Reg(done), Value::bool(step.done))?;
+        self.write(frame.regs, Reg(dest), step.value)?;
+        let (field, next) = step.cursor_update();
+        self.heap.set_field(iterator, field, next)?;
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn access(
+        &mut self,
+        frame: &mut ScriptFrame,
+        meter: &mut Meter,
+        opcode: u8,
+        [a, b, c]: [u32; 3],
+    ) -> Result<(), Exit> {
+        let write = matches!(opcode, OP_MEMBER_SET | OP_INDEX_SET);
+        let named = matches!(opcode, OP_MEMBER_GET | OP_MEMBER_SET);
+        let receiver = Reg(if write { a } else { b });
+        let object = self.read(frame.regs, receiver)?;
+        if write
+            && !(if frame.context.derived {
+                self.heap.derived_write_allowed(object)
+            } else {
+                frame.effects.0 & Effects::WRITE != 0
+            })
+        {
+            return Err(FaultKind::Effect.into());
+        }
+        if object.tag() != ValueTag::Object {
+            return Err(FaultKind::Type.into());
+        }
+        let read = self.heap.read_object(object)?;
+        let kind = read.kind();
+        let data = Reg(if write { if named { b } else { c } } else { a });
+        let index = if named {
+            Value::NULL
+        } else {
+            self.read(frame.regs, Reg(if write { b } else { c }))?
+        };
+
+        if matches!(
+            kind,
+            ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
+        ) {
+            let (name, lookup) = if let Some(symbol) = frame.member_symbol {
+                (symbol, 0)
+            } else {
+                let len = if index.tag() == ValueTag::Object {
+                    self.heap.read_object(index)?.len()
+                } else {
+                    0
+                };
+                let work = self.type_checks.symbol_work(len);
+                if !meter.admits(1, work + 1, 0) {
+                    return Err(Exit::Budget);
+                }
+                let symbol = self
+                    .type_checks
+                    .symbol(self.program.package(), &self.heap, index);
+                let Ok(Some(name)) = symbol else {
+                    admit(meter, work + 1, 0)?;
+                    return Err(symbol
+                        .err()
+                        .map_or(FaultKind::MissingKey, heap_fault)
+                        .into());
+                };
+                (name, work)
+            };
+            let before = meter.usage.instructions;
+            let site = named.then_some((frame.code.function, frame.pc));
+            let result = self
+                .class_read_context()
+                .class_read_from(object, read, name, site);
+            let result = (|| {
+                let (target, property) = match result {
+                    Ok(value) => value,
+                    Err(kind) => {
+                        admit(
+                            meter,
+                            lookup + self.class_member_cost(object).map_err(vm_fault)?,
+                            0,
+                        )?;
+                        return Err(kind.into());
+                    }
+                };
+                let work = lookup + target.work();
+                if write {
+                    self.set_class_field(frame, meter, target.storage(), data, work)
+                } else {
+                    let cached = self.cached_method(&target);
+                    let allocation = if cached.is_none()
+                        && matches!(target.storage(), FieldStorage::Method(_))
+                    {
+                        Values::allocation_bytes(3)
+                    } else {
+                        0
+                    };
+                    let extra = if self.heap.reactive_evaluating() {
+                        target.work()
+                    } else {
+                        0
+                    };
+                    self.admit_field(frame, meter, property, (work + extra, allocation))?;
+                    let value = self.class_value(target, frame.effects, cached)?;
+                    self.write(frame.regs, data, value)?;
+                    Ok(())
+                }
+            })();
+            if lookup != 0 && meter.usage.instructions == before {
+                meter.usage.work += lookup;
+            }
+            return result;
+        }
+
+        if !named
+            && matches!(
+                kind,
+                ObjectKind::Array | ObjectKind::Tuple | ObjectKind::Bytes
+            )
+        {
+            let work = if write {
+                self.heap.array_item_work(object)?
+            } else {
+                0
+            };
+            admit(meter, 1 + work, 0)?;
+            if write && (kind != ObjectKind::Array || self.heap.collection_is_readonly(object)?) {
+                return Err(FaultKind::ReadOnly.into());
+            }
+            let pos = index.as_int().ok_or(FaultKind::Type).and_then(|pos| {
+                u32::try_from(pos)
+                    .ok()
+                    .filter(|&p| p < read.len())
+                    .ok_or(FaultKind::OutOfBounds)
+            });
+            if write {
+                let value = self.read(frame.regs, data)?;
+                self.heap.observe_write(object, None)?;
+                self.heap.set_field(object, pos?, value)?;
+            } else {
+                // A caught bounds error also depends on the length. Record the
+                // observation before returning either the element or the error.
+                let value = pos.and_then(|pos| {
+                    if kind == ObjectKind::Bytes {
+                        Ok(Value::int(
+                            self.heap.byte_slice(object).map_err(heap_fault)?[pos as usize] as i64,
+                        ))
+                    } else {
+                        read.sequence_get(pos).map_err(heap_fault)
+                    }
+                });
+                self.heap.observe_read(object, None)?;
+                self.write(frame.regs, data, value?)?;
+            }
+            return Ok(());
+        }
+
+        if kind == ObjectKind::Dict {
+            let name = frame
+                .member_symbol
+                .map(|symbol| self.program.package().symbols[symbol.index()].as_str());
+            let lookup = match name {
+                Some(name) => (name.len() / 32) as u64,
+                None => self.heap.dict_key_work(index)?,
+            };
+            let work = lookup + 1;
+            if lookup != 0 && !meter.admits(1, work, 0) {
+                return Err(Exit::Budget);
+            }
+            if let Some((position, current)) = self.heap.dict_point(read, index, name, write) {
+                if let Some(value) = current {
+                    admit(meter, work, 0)?;
+                    if write {
+                        let replacement = self.read(frame.regs, data)?;
+                        self.heap
+                            .dict_overwrite_plain(object, position, replacement)?;
+                    } else {
+                        self.write(frame.regs, data, value)?;
+                    }
+                    return Ok(());
+                }
+                let method = if write {
+                    None
+                } else {
+                    name.and_then(|s| Builtin::lookup(ObjectKind::Dict, s))
+                };
+                let growth = if write && frame.effects.0 & Effects::ALLOCATE != 0 {
+                    self.heap.append_growth(object, 2)?
+                } else if method.is_some() {
+                    Values::allocation_bytes(2)
+                } else {
+                    0
+                };
+                if !meter.take(1, work, growth) {
+                    meter.usage.work += lookup;
+                    return Err(Exit::Budget);
+                }
+                if write {
+                    if frame.effects.0 & Effects::ALLOCATE == 0 {
+                        return Err(FaultKind::Effect.into());
+                    }
+                    let key = if named {
+                        self.value(self.constants, c).map_err(vm_fault)?
+                    } else {
+                        index
+                    };
+                    self.heap
+                        .dict_store(object, position, key, self.read(frame.regs, data)?)?;
+                } else {
+                    let value = self.bound_builtin(
+                        object,
+                        method.ok_or(FaultKind::MissingKey)?,
+                        frame.effects,
+                    )?;
+                    self.write(frame.regs, data, value)?;
+                }
+                return Ok(());
+            }
+        }
+
+        if named && !write {
+            let name = &self.program.package().symbols[c as usize];
+            if kind == ObjectKind::PropertyRef {
+                if name != "value" {
+                    return Err(FaultKind::MissingKey.into());
+                }
+                let (property, _) = self.heap.property_ref(object)?;
+                self.admit_field(frame, meter, Some(property), (1, 0))?;
+                self.heap
+                    .observe_read(property.host, Some(property.field))?;
+                let value = self.heap.host_property(property)?;
+                let value = self.heap.map_property_value(object, value)?;
+                self.write(frame.regs, data, value)?;
+                return Ok(());
+            }
+            if kind == ObjectKind::Host {
+                let work = 1 + (name.len() as u64).div_ceil(32);
+                if !meter.admits(1, work, 0) {
+                    return Err(Exit::Budget);
+                }
+                let field = match read.host_fields() {
+                    Ok(fields) => self.heap.dict_read(fields)?.named_field(name)?,
+                    Err(HeapError::RetiredHost) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                if let Some((field, value)) = field {
+                    let property = crate::PropertyId {
+                        host: object,
+                        field,
+                    };
+                    self.admit_field(frame, meter, Some(property), (work, 0))?;
+                    self.heap.observe_read(object, Some(field))?;
+                    self.write(frame.regs, data, value)?;
+                } else {
+                    admit(meter, work, 0)?;
+                    let key = self.value(self.constants, c).map_err(vm_fault)?;
+                    self.start_host_method(frame, receiver, data, key)?;
+                    return Err(Exit::Suspend);
+                }
+                return Ok(());
+            }
+            if matches!(
+                kind,
+                ObjectKind::Array
+                    | ObjectKind::Tuple
+                    | ObjectKind::String
+                    | ObjectKind::Generator
+                    | ObjectKind::Bytes
+            ) {
+                let method = Builtin::lookup(kind, name).ok_or(FaultKind::MissingKey)?;
+                admit(meter, 1, Values::allocation_bytes(2))?;
+                let value = self.bound_builtin(object, method, frame.effects)?;
+                self.write(frame.regs, data, value)?;
+                return Ok(());
+            }
+        }
+        if named
+            && matches!(
+                kind,
+                ObjectKind::FaultEnvelope
+                    | ObjectKind::FaultStack
+                    | ObjectKind::FaultCause
+                    | ObjectKind::CoreError
+            )
+        {
+            if write {
+                return Err(FaultKind::ReadOnly.into());
+            }
+            let name = &self.program.package().symbols[c as usize];
+            let (work, allocation) = self.heap.fault_member_cost(object, name)?;
+            admit(meter, work, allocation)?;
+            let value = self
+                .heap
+                .fault_member(object, name)?
+                .ok_or(FaultKind::MissingKey)?;
+            self.write(frame.regs, data, value)?;
+            return Ok(());
+        }
+
+        // Model writes, host validators and structural keys retain their own
+        // roots and version until the actual dictionary operation commits.
+        admit(meter, 1, 0)?;
+        let index = if named {
+            self.value(self.constants, c).map_err(vm_fault)?
+        } else {
+            index
+        };
+        let (fields, action) = match kind {
+            ObjectKind::Host => {
+                let fields = match read.host_fields() {
+                    Ok(fields) => fields,
+                    Err(HeapError::RetiredHost) if !write => {
+                        self.start_host_method(frame, receiver, data, index)?;
+                        return Err(Exit::Suspend);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                (
+                    fields,
+                    if write {
+                        DictAction::SetHost {
+                            object: receiver,
+                            value: data,
+                        }
+                    } else {
+                        DictAction::GetHost {
+                            object: receiver,
+                            dest: data,
+                        }
+                    },
+                )
+            }
+            ObjectKind::Dict if write => (object, DictAction::Set(data)),
+            ObjectKind::Dict if named => (
+                object,
+                DictAction::MemberGet {
+                    dest: data,
+                    symbol: SymbolId(c),
+                },
+            ),
+            ObjectKind::Dict => (object, DictAction::Get(data)),
+            _ => return Err(FaultKind::Type.into()),
+        };
+        self.start_dict(frame, fields, index, action)?;
+        Err(Exit::Suspend)
+    }
+
+    #[inline]
+    fn admit_field(
+        &mut self,
+        frame: &ScriptFrame,
+        meter: &mut Meter,
+        property: Option<crate::PropertyId>,
+        mut cost: (u64, u64),
+    ) -> Result<(), Exit> {
+        let Some(property) = property else {
+            return admit(meter, cost.0, cost.1);
+        };
+        let refresh = self.reactive_read_plan(property, &mut cost);
+        admit(meter, cost.0, cost.1)?;
+        if let Some(read) = refresh.map_err(vm_fault)? {
+            self.push_reactive_read(frame, read).map_err(vm_fault)?;
+            return Err(Exit::Suspend);
+        }
+        Ok(())
+    }
+
+    fn set_class_field(
+        &mut self,
+        frame: &ScriptFrame,
+        meter: &mut Meter,
+        field: FieldStorage,
+        source: Reg,
+        work: u64,
+    ) -> Result<(), Exit> {
+        let extra = |ty: Option<TypeId>| ty.map_or(0, |ty| self.type_checks.extra(ty));
+        match field {
+            FieldStorage::InstanceField {
+                instance,
+                offset,
+                contract,
+            } => {
+                let (mutable, builtin, ty) = match contract {
+                    Some(contract) => contract,
+                    None => {
+                        let contract = self.heap.instance_field_contract(instance, offset)?;
+                        (contract.mutable, contract.ty, contract.type_id)
+                    }
+                };
+                admit(meter, work + extra(ty), 0)?;
+                let value = self.read(frame.regs, source)?;
+                let read = self.heap.read_object(instance)?;
+                let initialized = !read
+                    .field(crate::class::INSTANCE_HEADER_LEN + offset)?
+                    .is_uninit();
+                if initialized && !mutable {
+                    return Err(FaultKind::ReadOnly.into());
+                }
+                if read.is_model() {
+                    if initialized {
+                        self.heap.write_host_property(
+                            crate::PropertyId {
+                                host: instance,
+                                field: offset,
+                            },
+                            value,
+                            true,
+                        )?;
+                    } else {
+                        self.heap
+                            .initialize_instance_field(instance, offset, value)?;
+                    }
+                } else {
+                    if let Some(ty) = ty {
+                        self.check_type(ty, value)?;
+                    } else if !self.heap.accepts_builtin(builtin, value)? {
+                        return Err(FaultKind::Type.into());
+                    }
+                    self.heap.store_field_slot(
+                        self.heap.key(instance)?,
+                        crate::class::INSTANCE_HEADER_LEN + offset,
+                        value,
+                    )?;
+                }
+            }
+            FieldStorage::StaticCell(cell) => {
+                let info = self.heap.cell_info(cell)?;
+                admit(meter, work + extra(info.contract.type_id), 0)?;
+                let value = self.read(frame.regs, source)?;
+                if !self.heap.is_model_cell(cell)? {
+                    self.check_cell_type(info.contract, value)?;
+                }
+                if info.initialized {
+                    self.heap.cell_write(cell, value)?;
+                } else {
+                    self.heap.cell_initialize(cell, value)?;
+                }
+            }
+            FieldStorage::Method(_) => {
+                admit(meter, work, 0)?;
+                return Err(FaultKind::ReadOnly.into());
+            }
+        }
+        Ok(())
+    }
+}

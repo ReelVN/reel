@@ -88,20 +88,4 @@ impl Meter {
         }
         true
     }
-
-    /// Admit one instruction fused with zero-instruction short steps whose
-    /// individual work grants are all below 32.
-    pub(super) fn take_fused_instruction(&mut self, work: u64, extra_steps: u8) -> bool {
-        if !self.admits_short_steps(extra_steps) || !self.admits(1, work, 0) {
-            return false;
-        }
-        self.usage.instructions += 1;
-        self.usage.work += work;
-        self.usage.required_work = 0;
-        self.usage.required_allocation = 0;
-        if self.budget.deadline_ns.is_some() {
-            self.clock_steps -= extra_steps;
-        }
-        true
-    }
 }

@@ -328,10 +328,8 @@ impl Heap {
     fn private_array(&self, key: HeapKey) -> Result<(&Values, u32), HeapError> {
         let object = self.object(key)?;
         if object.kind != ObjectKind::Array
-            || object.model
+            || object.observable()
             || object.watched
-            || object.observable_fields() != 0
-            || object.property_owner().is_some()
             || !object.reactive_subscribers().same_bits(Value::NULL)
         {
             return Err(HeapError::WrongKind);

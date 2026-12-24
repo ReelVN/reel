@@ -107,27 +107,6 @@ impl Iteration {
             chain_next: None,
         })
     }
-    /// Publish in bytecode order. Both register writes (and their barriers)
-    /// must succeed before the iterator consumes an element.
-    pub(super) fn advance(
-        self,
-        operands: &mut impl body_operations::Operands,
-        iterator: Value,
-        done: u32,
-        destination: u32,
-    ) -> Result<(), FaultKind> {
-        operands
-            .write(done, Value::bool(self.done))
-            .map_err(heap_fault)?;
-        operands
-            .write(destination, self.value)
-            .map_err(heap_fault)?;
-        let (field, value) = self.cursor_update();
-        operands
-            .set_iterator_field(iterator, field, value)
-            .map_err(heap_fault)
-    }
-
     pub(super) fn cursor_update(self) -> (u32, Value) {
         if let Some(next) = self.chain_next {
             return (1, next);

@@ -306,57 +306,6 @@ impl Vm {
         }
         Ok(true)
     }
-
-    fn sequence_index(&self, object: Value, index: Value, write: bool) -> Result<u32, FaultKind> {
-        if object.tag() != ValueTag::Object {
-            return Err(FaultKind::Type);
-        }
-        let info = self.heap.info(object).map_err(heap_fault)?;
-        match info.kind {
-            ObjectKind::Array => {}
-            ObjectKind::Tuple | ObjectKind::Bytes if write => return Err(FaultKind::ReadOnly),
-            ObjectKind::Tuple | ObjectKind::Bytes => {}
-            _ => return Err(FaultKind::Type),
-        }
-        let index = index.as_int().ok_or(FaultKind::Type)?;
-        let index = u32::try_from(index).map_err(|_| FaultKind::OutOfBounds)?;
-        if index >= info.len {
-            return Err(FaultKind::OutOfBounds);
-        }
-        Ok(index)
-    }
-    pub(super) fn sequence_get(&mut self, object: Value, index: Value) -> Result<Value, FaultKind> {
-        self.heap.observe_read(object, None).map_err(heap_fault)?;
-        let index = self.sequence_index(object, index, false)?;
-        if self.heap.info(object).map_err(heap_fault)?.kind == ObjectKind::Bytes {
-            let mut byte = [0];
-            self.heap
-                .read_bytes(object, index, &mut byte)
-                .map_err(heap_fault)?;
-            Ok(Value::int(i64::from(byte[0])))
-        } else {
-            self.heap.get_field(object, index).map_err(heap_fault)
-        }
-    }
-    pub(super) fn sequence_set(
-        &mut self,
-        object: Value,
-        index: Value,
-        value: Value,
-    ) -> Result<(), FaultKind> {
-        if self
-            .heap
-            .collection_is_readonly(object)
-            .map_err(heap_fault)?
-        {
-            return Err(FaultKind::ReadOnly);
-        }
-        self.heap.observe_write(object, None).map_err(heap_fault)?;
-        let index = self.sequence_index(object, index, true)?;
-        self.heap
-            .set_field(object, index, value)
-            .map_err(heap_fault)
-    }
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]

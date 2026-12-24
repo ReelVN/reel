@@ -642,8 +642,11 @@ pub(crate) fn connect(
                         .offset
                         .checked_add(i as u32)
                         .ok_or(SnapshotError::Limit)?;
-                    if heap.object(key)?.kind == ObjectKind::Host && offset == 1 {
+                    let kind = heap.object(key)?.kind;
+                    if kind == ObjectKind::Host && offset == 1 {
                         heap.validate_host_flags(value)?;
+                    } else if kind == ObjectKind::Class {
+                        heap.note_class_array(value);
                     }
                     let index = match &heap.object(key)?.payload {
                         Payload::Values(v) if v.len == offset && v.growth(1) == 0 => 0,

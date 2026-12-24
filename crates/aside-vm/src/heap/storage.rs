@@ -40,6 +40,24 @@ fn grow_index<T: Copy + Default>(
 }
 
 impl Heap {
+    /// The caller resolved the live record, position and field contract.
+    #[inline]
+    pub(crate) fn store_field_slot(
+        &mut self,
+        key: HeapKey,
+        position: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.barrier(value)?;
+        let object = self.objects.get_mut(key).unwrap();
+        let Payload::Values(values) = &mut object.payload else {
+            unreachable!()
+        };
+        values.set(position, value);
+        self.changes.record_content_write(key, object);
+        Ok(())
+    }
+
     /// Admit only the extra backing storage needed by the pending append.
     /// Dictionary keys and values occupy two adjacent slots per entry.
     #[inline]

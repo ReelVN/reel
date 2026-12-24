@@ -196,85 +196,47 @@ impl Heap {
         }))
     }
 
-    /// Fast O(1) read of a plain, non-model, non-reactive dictionary by `&str` key.
+    /// Charge byte keys in blocks before walking the payload for hashing or comparison.
     #[inline]
-    pub(crate) fn dict_plain_get_str(&self, dict_value: Value, name: &str) -> Option<Value> {
-        if self.reactive_evaluating() {
-            return None;
+    pub(crate) fn dict_key_work(&self, key: Value) -> Result<u64, HeapError> {
+        if key.tag() != crate::ValueTag::Object {
+            return Ok(0);
         }
-        let obj = self.object(self.key(dict_value).ok()?).ok()?;
-        if obj.kind != ObjectKind::Dict || obj.model || obj.property_owner().is_some() {
-            return None;
-        }
-        let Payload::Dict(dict) = &obj.payload else {
-            return None;
-        };
-        let pos = self.dict_fast_find_str(dict, name)?;
-        dict.values.get(pos * 2 + 1)
+        let read = self.read_object(key)?;
+        Ok(match read.kind() {
+            ObjectKind::String | ObjectKind::Bytes => u64::from(read.len() / 32),
+            _ => 0,
+        })
     }
 
-    /// Fast O(1) read of a plain, non-model, non-reactive dictionary by `Value` key.
+    /// A plain dictionary with a scalar or byte key needs no equality cursor.
+    /// Return its resolved position and value, or the insertion position on a miss.
     #[inline]
-    pub(crate) fn dict_plain_get(&self, dict_value: Value, key: Value) -> Option<Value> {
-        if self.reactive_evaluating() {
-            return None;
-        }
-        let obj = self.object(self.key(dict_value).ok()?).ok()?;
-        if obj.kind != ObjectKind::Dict || obj.model || obj.property_owner().is_some() {
-            return None;
-        }
-        let Payload::Dict(dict) = &obj.payload else {
-            return None;
-        };
-        let pos = self.dict_fast_find(dict, key)??;
-        dict.values.get(pos * 2 + 1)
-    }
-
-    /// Fast O(1) write lookup on a plain writable dictionary.
-    /// Returns `Some((pos, len))` where `pos < len` overwrites and `pos == len` appends.
-    #[inline]
-    pub(crate) fn dict_plain_set_lookup(
+    pub(crate) fn dict_point(
         &self,
-        dict_value: Value,
+        read: ObjectRead<'_>,
         key: Value,
-    ) -> Option<(u32, u32)> {
-        if self.reactive_evaluating() {
-            return None;
-        }
-        let obj = self.object(self.key(dict_value).ok()?).ok()?;
-        if obj.kind != ObjectKind::Dict
-            || obj.model
-            || obj.readonly_collection
-            || obj.property_owner().is_some()
+        name: Option<&str>,
+        write: bool,
+    ) -> Option<(u32, Option<Value>)> {
+        let object = read.object;
+        if object.observable()
+            || self.reactive_evaluating()
+            || (write && object.readonly_collection)
         {
             return None;
         }
-        let Payload::Dict(dict) = &obj.payload else {
-            return None;
+        let Payload::Dict(dict) = &object.payload else {
+            unreachable!()
         };
-        let found = self.dict_fast_find(dict, key)?;
-        let len = dict.len();
-        Some((found.unwrap_or(len), len))
-    }
-
-    /// Fast O(1) overwrite lookup on a plain writable dictionary by `&str` key.
-    #[inline]
-    pub(crate) fn dict_plain_overwrite_str(&self, dict_value: Value, name: &str) -> Option<u32> {
-        if self.reactive_evaluating() {
-            return None;
-        }
-        let obj = self.object(self.key(dict_value).ok()?).ok()?;
-        if obj.kind != ObjectKind::Dict
-            || obj.model
-            || obj.readonly_collection
-            || obj.property_owner().is_some()
-        {
-            return None;
-        }
-        let Payload::Dict(dict) = &obj.payload else {
-            return None;
+        let pos = match name {
+            Some(name) => self.dict_fast_find_str(dict, name),
+            None => self.dict_fast_find(dict, key)?,
         };
-        self.dict_fast_find_str(dict, name)
+        Some(match pos {
+            Some(index) => (index, dict.values.get(index * 2 + 1)),
+            None => (dict.len(), None),
+        })
     }
 
     /// Fast overwrite of an already-resolved slot in a plain writable dictionary.

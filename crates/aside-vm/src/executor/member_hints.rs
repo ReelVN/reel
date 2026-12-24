@@ -27,7 +27,6 @@ pub(in crate::executor) struct ClassIcSlot {
     pub builtin_ty: BuiltinType,
     pub type_id: Option<TypeId>,
     pub work: u32,
-    pub member_raw: u64,
     pub closure_raw: u64,
     pub owner_raw: u64,
 }
@@ -46,7 +45,6 @@ impl Default for ClassIcSlot {
             builtin_ty: BuiltinType::Any,
             type_id: None,
             work: 0,
-            member_raw: 0,
             closure_raw: 0,
             owner_raw: 0,
         }

@@ -46,7 +46,7 @@ fn script_closure_from_in(
 use crate::class::{ClassSlot, InstanceSlot, MemberSlot, State};
 
 mod reads;
-pub(super) use reads::{ClassRead, ClassReadContext, FieldStorage};
+pub(super) use reads::FieldStorage;
 
 #[cfg(test)]
 mod read_tests;
@@ -203,30 +203,35 @@ impl Vm {
         Ok(())
     }
     // Reuse only live bindings; the weak cache retains neither receiver nor class.
-    fn bind_script(
-        &mut self,
-        closure: Value,
-        receiver: Value,
-        owner: Value,
-    ) -> Result<Value, HeapError> {
-        let key = method_bindings::MethodKey::script(
+    fn script_method_key([closure, receiver, owner]: [Value; 3]) -> method_bindings::MethodKey {
+        method_bindings::MethodKey::script(
             closure.object_parts().unwrap().1,
             receiver.object_parts().map_or(0, |(_, key)| key),
             owner.object_parts().unwrap().1,
-        );
-        if let Some(callable) = self.method_bindings.get(key) {
-            let value = Value::object(self.heap.id(), callable);
-            if self.heap.read_object(value).is_ok() {
-                self.script_binding_hits += 1;
-                return Ok(value);
-            }
+        )
+    }
+
+    fn cached_script(&self, values: [Value; 3]) -> Option<Value> {
+        let raw = self.method_bindings.get(Self::script_method_key(values))?;
+        let value = Value::object(self.heap.id(), raw);
+        self.heap.read_object(value).is_ok().then_some(value)
+    }
+
+    fn bind_script(
+        &mut self,
+        values: [Value; 3],
+        cached: Option<Value>,
+    ) -> Result<Value, HeapError> {
+        if let Some(value) = cached {
+            self.script_binding_hits += 1;
+            return Ok(value);
         }
         self.script_binding_misses += 1;
-        let value = self
-            .heap
-            .alloc_record(ObjectKind::BoundScript, &[closure, receiver, owner])?;
-        self.method_bindings
-            .remember(key, value.object_parts().unwrap().1);
+        let value = self.heap.alloc_record(ObjectKind::BoundScript, &values)?;
+        self.method_bindings.remember(
+            Self::script_method_key(values),
+            value.object_parts().unwrap().1,
+        );
         Ok(value)
     }
     pub(super) fn super_ref(&mut self, s: ScriptFrame) -> Result<Value, FaultKind> {
@@ -246,79 +251,6 @@ impl Vm {
             .alloc_record(ObjectKind::Super, &[receiver, base])
             .map_err(heap_fault)
     }
-    pub(super) fn class_member(
-        &mut self,
-        object: Value,
-        name: SymbolId,
-        write: Option<Value>,
-        effects: Effects,
-    ) -> Result<Value, FaultKind> {
-        let (receiver, member) = self.member_target(object, name)?;
-        let method = self
-            .heap
-            .get_field(member, MemberSlot::Method as u32)
-            .map_err(heap_fault)?
-            .as_bool()
-            == Some(true);
-        if method {
-            if write.is_some() {
-                return Err(FaultKind::ReadOnly);
-            }
-            return self.class_method_value(receiver, member, effects);
-        }
-        match self.member_storage(receiver, member).map_err(heap_fault)? {
-            FieldStorage::InstanceField {
-                instance, offset, ..
-            } => {
-                if let Some(value) = write {
-                    let initialized = self
-                        .heap
-                        .instance_field_initialized(instance, offset)
-                        .map_err(heap_fault)?;
-                    let contract = self
-                        .heap
-                        .instance_field_contract(instance, offset)
-                        .map_err(heap_fault)?;
-                    if !self.heap.is_model_instance(instance).map_err(heap_fault)? {
-                        self.check_cell_type(contract, value)?;
-                    }
-                    if initialized {
-                        self.heap
-                            .instance_field_write(instance, offset, value)
-                            .map_err(heap_fault)?;
-                    } else {
-                        self.heap
-                            .initialize_instance_field(instance, offset, value)
-                            .map_err(heap_fault)?;
-                    }
-                    Ok(value)
-                } else {
-                    self.heap
-                        .observed_instance_field(instance, offset)
-                        .map_err(heap_fault)?
-                        .ok_or(FaultKind::UninitializedField)
-                }
-            }
-            FieldStorage::StaticCell(cell) => {
-                if let Some(value) = write {
-                    let info = self.heap.cell_info(cell).map_err(heap_fault)?;
-                    if !self.heap.is_model_cell(cell).map_err(heap_fault)? {
-                        self.check_cell_type(info.contract, value)?;
-                    }
-                    if info.initialized {
-                        self.heap.cell_write(cell, value).map_err(heap_fault)?;
-                    } else {
-                        self.heap.cell_initialize(cell, value).map_err(heap_fault)?;
-                    }
-                    Ok(value)
-                } else {
-                    self.class_cell_value(cell)
-                }
-            }
-            FieldStorage::Method => unreachable!(),
-        }
-    }
-
     pub(super) fn class_property(
         &mut self,
         object: Value,
@@ -329,17 +261,8 @@ impl Vm {
             .symbol(self.program.package(), &self.heap, key)
             .map_err(heap_fault)?
             .ok_or(FaultKind::MissingKey)?;
-        let (receiver, member) = self.member_target(object, name)?;
-        if self
-            .heap
-            .get_field(member, MemberSlot::Method as u32)
-            .map_err(heap_fault)?
-            .as_bool()
-            == Some(true)
-        {
-            return Err(FaultKind::Type);
-        }
-        match self.member_storage(receiver, member).map_err(heap_fault)? {
+        let (target, _) = self.class_read_plan(object, name, None)?;
+        match target.storage() {
             FieldStorage::InstanceField {
                 instance, offset, ..
             } => Ok(crate::PropertyId {
@@ -350,7 +273,7 @@ impl Vm {
                 host: cell,
                 field: 0,
             }),
-            FieldStorage::Method => Err(FaultKind::Type),
+            FieldStorage::Method(_) => Err(FaultKind::Type),
         }
     }
     pub(super) fn class_member_cost(&self, object: Value) -> Result<u64, VmError> {
@@ -364,22 +287,6 @@ impl Vm {
             .info(self.class_slot(class, ClassSlot::Members)?)?
             .len;
         Ok(12 + u64::from(len.checked_ilog2().unwrap_or(0)) * 3)
-    }
-    pub(super) fn class_write_cost(&self, object: Value, name: SymbolId) -> Result<u64, VmError> {
-        let extra = self
-            .member_target(object, name)
-            .ok()
-            .and_then(|(receiver, member)| self.member_storage(receiver, member).ok())
-            .and_then(|storage| match storage {
-                FieldStorage::InstanceField {
-                    instance, offset, ..
-                } => self.heap.instance_field_contract(instance, offset).ok(),
-                FieldStorage::StaticCell(cell) => self.heap.cell_info(cell).ok().map(|i| i.contract),
-                FieldStorage::Method => None,
-            })
-            .and_then(|contract| contract.type_id)
-            .map_or(0, |ty| self.type_checks.extra(ty));
-        Ok(extra)
     }
     pub(super) fn initializer_cost(&self, closure: Value) -> Result<(u64, u64), VmError> {
         let function = self.closure_function(self.heap.get_field(closure, 0)?)?;
@@ -1137,7 +1044,8 @@ impl Vm {
                         .heap
                         .get_field(self.class_slot(owner, ClassSlot::Closures)?, field_index)?;
                     if !closure.same_bits(Value::NULL) {
-                        let bound = self.bind_script(closure, instance, owner)?;
+                        let values = [closure, instance, owner];
+                        let bound = self.bind_script(values, self.cached_script(values))?;
                         self.put(s.env, 2, bound)?;
                         s.phase = ScriptPhase::Class(ClassStep::Construct {
                             dest,
@@ -1162,7 +1070,11 @@ impl Vm {
             ConstructPhase::Init => {
                 let bound = self
                     .init_symbol
-                    .map(|name| self.class_member(instance, name, None, s.effects))
+                    .map(|name| {
+                        let (target, _) = self.class_read_plan(instance, name, None)?;
+                        let cached = self.cached_method(&target);
+                        self.class_value(target, s.effects, cached)
+                    })
                     .transpose();
                 match bound {
                     Ok(Some(bound)) => {

@@ -1,145 +1,8 @@
 //! Unified fuel-metered canonical Body interpreter loop operating directly on
 //! contiguous `TaskState.stack` slices and resident `CodePage` byte slices.
 use super::*;
-mod synchronous;
-
-/// Direct mutable borrow of the active ScriptFrame's register slice on `TaskState.stack`.
-pub(super) struct StackWindow<'a> {
-    values: &'a mut [Value],
-    heap: &'a mut Heap,
-}
-
-impl<'a> StackWindow<'a> {
-    #[inline(always)]
-    pub(super) fn read(&self, register: u32) -> Result<Value, HeapError> {
-        let v = *self
-            .values
-            .get(register as usize)
-            .ok_or(HeapError::OutOfBounds)?;
-        if v.is_uninit() {
-            Err(HeapError::UninitializedSlot)
-        } else {
-            Ok(v)
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn peek(&self, register: u32) -> Result<Value, HeapError> {
-        self.read(register)
-    }
-
-    #[inline(always)]
-    pub(super) fn write(&mut self, register: u32, value: Value) -> Result<(), HeapError> {
-        let slot = self
-            .values
-            .get_mut(register as usize)
-            .ok_or(HeapError::OutOfBounds)?;
-        if self.heap.gc_marking() {
-            self.heap.shade_value(value);
-        }
-        *slot = value;
-        Ok(())
-    }
-
-    #[inline(always)]
-    pub(super) fn count_peek_read(&self) {}
-    #[inline(always)]
-    pub(super) fn count_peek_pair(&self) {}
-
-    #[inline(always)]
-    pub(super) fn heap_read(&self) -> &Heap {
-        self.heap
-    }
-    #[inline(always)]
-    pub(super) fn cell_initialize(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
-        self.heap.cell_initialize(cell, value)
-    }
-    #[inline(always)]
-    pub(super) fn cell_write(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
-        self.heap.cell_write(cell, value)
-    }
-    #[inline(always)]
-    pub(super) fn set_field(
-        &mut self,
-        target: Value,
-        field: u32,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        self.heap.set_field(target, field, value)
-    }
-    #[inline(always)]
-    pub(super) fn set_iterator_field(
-        &mut self,
-        iterator: Value,
-        field: u32,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        self.heap.set_field(iterator, field, value)
-    }
-    #[inline(always)]
-    pub(super) fn dict_store(
-        &mut self,
-        dict: Value,
-        position: u32,
-        key: Value,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        self.heap.dict_store(dict, position, key, value)
-    }
-    #[inline(always)]
-    pub(super) fn dict_overwrite_plain(
-        &mut self,
-        dict: Value,
-        position: u32,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        self.heap.dict_overwrite_plain(dict, position, value)
-    }
-    #[inline(always)]
-    pub(super) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
-        self.heap.observed_cell_value(cell)
-    }
-    #[inline(always)]
-    pub(super) fn observed_instance_field(
-        &mut self,
-        instance: Value,
-        index: u32,
-    ) -> Result<Option<Value>, HeapError> {
-        self.heap.observed_instance_field(instance, index)
-    }
-    #[inline(always)]
-    pub(super) fn write_plain_instance_field(
-        &mut self,
-        instance: Value,
-        index: u32,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        self.heap.write_plain_instance_field(instance, index, value)
-    }
-    #[inline(always)]
-    pub(super) fn observe_write(
-        &mut self,
-        target: Value,
-        field: Option<u32>,
-    ) -> Result<(), HeapError> {
-        self.heap.observe_write(target, field)
-    }
-    #[inline(always)]
-    pub(super) fn read_environment(
-        &self,
-        environment: &[Value],
-        index: u32,
-    ) -> Result<Value, HeapError> {
-        let v = *environment
-            .get(index as usize)
-            .ok_or(HeapError::OutOfBounds)?;
-        if v.is_uninit() {
-            Err(HeapError::UninitializedSlot)
-        } else {
-            Ok(v)
-        }
-    }
-}
+mod access;
+use access::Exit;
 
 #[derive(Clone, Copy)]
 pub(super) enum ScalarStep {
@@ -147,69 +10,6 @@ pub(super) enum ScalarStep {
     General,
     Body(Opcode),
     Budget,
-}
-
-enum Exit {
-    Done,
-    General,
-    Budget,
-    Fault(FaultKind),
-}
-
-/// A fetched instruction has not consumed its opcode's instruction/work grant.
-/// The cursor retains its original PC until scalar or general execution commits.
-#[derive(Clone, Copy)]
-pub(super) struct BodyInstruction {
-    pub(super) instruction: Instruction,
-    pub(super) opcode: Opcode,
-    pub(super) next: Pc,
-}
-
-#[derive(Clone, Copy)]
-struct Cursor {
-    function: FunctionId,
-    pc: Pc,
-    member_symbol: Option<SymbolId>,
-    instruction: Option<Instruction>,
-}
-
-impl Cursor {
-    fn advance(&mut self, next: Pc) {
-        self.pc = next;
-        self.instruction = None;
-        self.member_symbol = None;
-    }
-}
-
-struct Block<'a> {
-    program: &'a VerifiedProgram,
-    registers: StackWindow<'a>,
-    cursor: &'a mut Cursor,
-    environment: Option<&'a [Value]>,
-    slots: &'a FrameSlots,
-    globals: RootRangeToken,
-    header: Header,
-    types: &'a crate::type_checks::TypeChecks,
-    class_hints: &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
-    class_ic: &'a member_hints::ClassIc,
-    method_bindings: &'a method_bindings::MethodBindings,
-    script_binding_hits: &'a mut u64,
-}
-
-#[derive(Clone, Copy)]
-struct Header {
-    context: ContextFlags,
-    effects: Effects,
-    closure: bool,
-}
-impl Header {
-    fn capture(frame: &ScriptFrame) -> Self {
-        Self {
-            context: frame.context,
-            effects: frame.effects,
-            closure: frame.closure,
-        }
-    }
 }
 
 // Opcode byte constants for single jump-table dispatch.
@@ -281,17 +81,12 @@ fn write_val(stack: &mut [Value], heap: &mut Heap, base: usize, r: u32, v: Value
 }
 
 impl Vm {
-    #[cfg(test)]
-    pub(super) fn scalar_step(&mut self, meter: &mut Meter) -> Result<ScalarStep, VmError> {
-        self.run_body_loop(meter, None, None)
-    }
-
     pub(super) fn scalar_step_clocked(
         &mut self,
         meter: &mut Meter,
         now: &mut dyn FnMut() -> u64,
     ) -> Result<ScalarStep, VmError> {
-        self.run_body_loop(meter, None, Some(now))
+        self.run_body_loop(meter, None, now)
     }
 
     pub(super) fn scalar_working_step(
@@ -300,7 +95,21 @@ impl Vm {
         meter: &mut Meter,
         now: &mut dyn FnMut() -> u64,
     ) -> Result<ScalarStep, VmError> {
-        self.run_body_loop(meter, Some(working), Some(now))
+        self.run_body_loop(meter, Some(working), now)
+    }
+
+    #[inline(always)]
+    fn local_work(&self, op: u8, function: usize, a: u32) -> u64 {
+        match op {
+            OP_BIND_INIT | OP_BIND_WRITE => {
+                let binding = &self.program.package().functions[function].bindings[a as usize];
+                1 + self.type_checks.extra(binding.ty)
+            }
+            OP_ITER_ADVANCE => iterators::ADVANCE_WORK,
+            OP_CLEAR2 => 2,
+            OP_CLEAR3 => 3,
+            _ => 1,
+        }
     }
 
     /// Single tight canonical interpreter loop for `ScriptPhase::Body`.
@@ -312,29 +121,27 @@ impl Vm {
         &mut self,
         meter: &mut Meter,
         mut working: Option<&mut ScriptFrame>,
-        mut now: Option<&mut dyn FnMut() -> u64>,
+        now: &mut dyn FnMut() -> u64,
     ) -> Result<ScalarStep, VmError> {
         let top_idx = self.active.frames.data.len() - 1;
-        let Some(Frame::Script(initial)) = self.active.frames.data.get(top_idx).copied() else {
+        let Some(Frame::Script(mut frame)) = self.active.frames.data.get(top_idx).copied() else {
             return Ok(ScalarStep::General);
         };
-        if !matches!(initial.phase, ScriptPhase::Body) {
+        if !matches!(frame.phase, ScriptPhase::Body) {
             return Ok(ScalarStep::General);
         }
 
-        let mut func_id = initial.code.function;
+        let mut func_id = frame.code.function;
         let mut func_idx = func_id.index();
-        let mut pc = initial.pc.0;
-        let mut reg_base = initial.regs.base as usize;
-        let mut reg_len = initial.regs.len;
-        let mut env_base = initial.env.base as usize;
-        let mut env_len = initial.env.len;
-        let mut stack_base = initial.stack_base;
-        let mut synchronous = initial.dict_work.is_none();
-        let mut cached_inst = initial
+        let mut pc = frame.pc.0;
+        let mut reg_base = frame.regs.base as usize;
+        let mut env_base = frame.env.base as usize;
+        let mut stack_base = frame.stack_base;
+        let mut synchronous = frame.dict_work.is_none();
+        let mut cached_inst = frame
             .instruction
-            .filter(|_| initial.instruction_pc == initial.pc);
-        let mut cached_end = initial.instruction_end.0;
+            .filter(|_| frame.instruction_pc == frame.pc);
+        let mut cached_end = frame.instruction_end.0;
         let mut code_start = self.program.package().functions[func_idx].code.start() as usize;
 
         let has_deadline = meter.budget.deadline_ns.is_some();
@@ -394,15 +201,11 @@ impl Vm {
                 let rem_work = meter.budget.work - meter.usage.work;
                 if has_deadline && !first_step && meter.clock_steps == 0 {
                     sync_frame_pc!(cached_inst, cached_end, None);
-                    if let Some(clock) = now.as_deref_mut() {
-                        if meter.deadline_reached(clock) {
-                            return Ok(ScalarStep::Budget);
-                        }
-                        first_step = true;
-                        fuel = compute_fuel(meter, true);
-                    } else {
-                        return Ok(ScalarStep::Done);
+                    if meter.deadline_reached(now) {
+                        return Ok(ScalarStep::Budget);
                     }
+                    first_step = true;
+                    fuel = compute_fuel(meter, true);
                 }
                 if rem_inst == 0 || rem_work == 0 {
                     budget_starved = true;
@@ -464,7 +267,91 @@ impl Vm {
                 operands: [a, b, c],
             };
             match op_u8 {
-                _ if budget_starved => {}
+                _ if budget_starved => {
+                    if matches!(
+                        op_u8,
+                        OP_ITER_ADVANCE
+                            | OP_BIND_INIT
+                            | OP_BIND_WRITE
+                            | OP_CAPTURE_READ
+                            | OP_GLOBAL_READ
+                            | OP_CLEAR2
+                            | OP_CLEAR3
+                    ) {
+                        meter.admits(1, self.local_work(op_u8, func_idx, a), 0);
+                        sync_frame_pc!(Some(instruction), next_pc, None);
+                        return Ok(ScalarStep::Budget);
+                    }
+                }
+                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ
+                | OP_ITER_ADVANCE | OP_CLEAR2 | OP_CLEAR3 => {
+                    let work = self.local_work(op_u8, func_idx, a);
+                    if work > meter.budget.work - meter.usage.work - executed {
+                        flush_fuel!();
+                        meter.admits(1, work, 0);
+                        sync_frame_pc!(Some(instruction), next_pc, None);
+                        return Ok(ScalarStep::Budget);
+                    }
+                    meter.usage.work += work - 1;
+                    fuel = fuel.saturating_sub(work);
+                    executed += 1;
+                    let result = match op_u8 {
+                        OP_BIND_INIT | OP_BIND_WRITE => {
+                            let op = if op_u8 == OP_BIND_INIT {
+                                Opcode::BindInit
+                            } else {
+                                Opcode::BindWrite
+                            };
+                            self.bind_local(&frame, op, a, b).map_err(Exit::Fault)
+                        }
+                        OP_CAPTURE_READ | OP_GLOBAL_READ => {
+                            let value = if op_u8 == OP_CAPTURE_READ {
+                                self.capture_read(&frame, b)
+                            } else {
+                                self.read_global(&frame, b)
+                            };
+                            value
+                                .and_then(|v| self.write(frame.regs, Reg(a), v))
+                                .map_err(Exit::Fault)
+                        }
+                        OP_ITER_ADVANCE => {
+                            self.iter_advance(&mut frame, [a, b, c], Pc(pc), Pc(next_pc))
+                        }
+                        _ => {
+                            self.active.stack[reg_base + a as usize] = Value::UNINIT;
+                            self.active.stack[reg_base + b as usize] = Value::UNINIT;
+                            if op_u8 == OP_CLEAR3 {
+                                self.active.stack[reg_base + c as usize] = Value::UNINIT;
+                            }
+                            Ok(())
+                        }
+                    };
+                    if work >= 32 {
+                        flush_fuel!();
+                        meter.clock_steps = 0;
+                        fuel = 0;
+                    }
+                    match result {
+                        Ok(()) => {
+                            pc = next_pc;
+                            continue;
+                        }
+                        Err(Exit::Fault(kind)) => {
+                            flush_fuel!();
+                            sync_frame_pc!(None, next_pc, None);
+                            return self.finish_fault(kind, working);
+                        }
+                        Err(Exit::Suspend) => {
+                            flush_fuel!();
+                            self.publish_script_frame(self.active.frames.data.len() - 1, &frame);
+                            if let Some(working) = working {
+                                *working = frame;
+                            }
+                            return Ok(ScalarStep::Done);
+                        }
+                        Err(Exit::Budget) => unreachable!("already admitted"),
+                    }
+                }
                 OP_LOAD_CONST => {
                     let val = match self.program.package().constants[b as usize] {
                         Const::Null => Some(Value::NULL),
@@ -671,34 +558,27 @@ impl Vm {
                     if !l.is_uninit() && !r.is_uninit() {
                         let l_obj = l.tag() == ValueTag::Object;
                         let r_obj = r.tag() == ValueTag::Object;
-                        if !l_obj && !r_obj {
-                            let eq = if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
-                                x == y
-                            } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
-                                x == y
-                            } else if matches!(l.tag(), ValueTag::Int | ValueTag::Float)
-                                && matches!(r.tag(), ValueTag::Int | ValueTag::Float)
-                            {
-                                l.numeric_cmp(r) == Some(Ordering::Equal)
-                            } else {
-                                l.same_bits(r)
-                            };
-                            write_scalar(
-                                &mut self.active.stack,
-                                reg_base,
-                                a,
-                                Value::bool(if op_u8 == OP_EQ { eq } else { !eq }),
-                            );
-                            fuel -= 1;
-                            executed += 1;
-                            pc = next_pc;
-                            continue;
+                        let equal = if l_obj && r_obj {
+                            self.point_equality(l, r)
                         } else if l_obj != r_obj {
+                            Some(false)
+                        } else if let (Some(x), Some(y)) = (l.as_int(), r.as_int()) {
+                            Some(x == y)
+                        } else if let (Some(x), Some(y)) = (l.as_float(), r.as_float()) {
+                            Some(x == y)
+                        } else if matches!(l.tag(), ValueTag::Int | ValueTag::Float)
+                            && matches!(r.tag(), ValueTag::Int | ValueTag::Float)
+                        {
+                            Some(l.numeric_cmp(r) == Some(Ordering::Equal))
+                        } else {
+                            Some(l.same_bits(r))
+                        };
+                        if let Some(equal) = equal {
                             write_scalar(
                                 &mut self.active.stack,
                                 reg_base,
                                 a,
-                                Value::bool(op_u8 == OP_NE),
+                                Value::bool(equal == (op_u8 == OP_EQ)),
                             );
                             fuel -= 1;
                             executed += 1;
@@ -762,45 +642,6 @@ impl Vm {
                         continue;
                     }
                 }
-                OP_BIND_INIT | OP_BIND_WRITE if synchronous => {
-                    let binding = &self.program.package().functions[func_idx].bindings[a as usize];
-                    if let BindingStorage::Value(dest_reg) = binding.storage
-                        && self.type_checks.extra(binding.ty) == 0
-                    {
-                        let val = self.active.stack[reg_base + b as usize];
-                        let cur = self.active.stack[reg_base + dest_reg.0 as usize];
-                        let write_ok = if op_u8 == OP_BIND_INIT {
-                            cur.is_uninit()
-                        } else {
-                            let Frame::Script(frame) = *self.active.frames.data.last().unwrap()
-                            else {
-                                unreachable!()
-                            };
-                            !cur.is_uninit()
-                                && binding.mutable
-                                && (frame.context.derived || frame.effects.0 & Effects::WRITE != 0)
-                        };
-                        if !val.is_uninit()
-                            && write_ok
-                            && self
-                                .type_checks
-                                .accepts(self.program.package(), &self.heap, binding.ty, val)
-                                .unwrap_or(false)
-                        {
-                            write_val(
-                                &mut self.active.stack,
-                                &mut self.heap,
-                                reg_base,
-                                dest_reg.0,
-                                val,
-                            );
-                            fuel -= 1;
-                            executed += 1;
-                            pc = next_pc;
-                            continue;
-                        }
-                    }
-                }
                 _ => {}
             }
 
@@ -809,29 +650,11 @@ impl Vm {
             flush_fuel!();
             if has_deadline && !first_step && !meter.next_short_step() {
                 sync_frame_pc!(Some(instruction), next_pc, None);
-                let Some(clock) = now.as_deref_mut() else {
-                    return Ok(ScalarStep::Done);
-                };
-                if meter.deadline_reached(clock) {
+                if meter.deadline_reached(now) {
                     return Ok(ScalarStep::Budget);
                 }
             }
             first_step = false;
-            if !budget_starved && matches!(op_u8, OP_CLEAR2 | OP_CLEAR3) {
-                let work = if op_u8 == OP_CLEAR2 { 2 } else { 3 };
-                if !meter.take(1, work, 0) {
-                    sync_frame_pc!(Some(instruction), next_pc, None);
-                    return Ok(ScalarStep::Budget);
-                }
-                self.active.stack[reg_base + a as usize] = Value::UNINIT;
-                self.active.stack[reg_base + b as usize] = Value::UNINIT;
-                if op_u8 == OP_CLEAR3 {
-                    self.active.stack[reg_base + c as usize] = Value::UNINIT;
-                }
-                pc = next_pc;
-                fuel = compute_fuel(meter, false);
-                continue;
-            }
             if !budget_starved
                 && synchronous
                 && matches!(op_u8, OP_CALL | OP_CALL_NO_WAIT | OP_RETURN)
@@ -845,13 +668,12 @@ impl Vm {
                     let Frame::Script(top) = *self.active.frames.data.last().unwrap() else {
                         unreachable!("inline frame switch retains Script frame");
                     };
+                    frame = top;
                     func_id = top.code.function;
                     func_idx = func_id.index();
                     pc = top.pc.0;
                     reg_base = top.regs.base as usize;
-                    reg_len = top.regs.len;
                     env_base = top.env.base as usize;
-                    env_len = top.env.len;
                     stack_base = top.stack_base;
                     synchronous = top.dict_work.is_none();
                     cached_inst = None;
@@ -860,57 +682,47 @@ impl Vm {
                     continue;
                 }
             }
-            let op = instruction_spec(instruction.opcode).unwrap().opcode;
-            let sym = matches!(op, Opcode::MemberGet | Opcode::MemberSet).then_some(SymbolId(c));
-            if !budget_starved
-                && synchronous
-                && matches!(
-                    op_u8,
-                    OP_EQ
-                        | OP_NE
-                        | OP_BIND_INIT
-                        | OP_BIND_WRITE
-                        | OP_CAPTURE_READ
-                        | OP_GLOBAL_READ
-                        | OP_MEMBER_GET
-                        | OP_MEMBER_SET
-                        | OP_INDEX_GET
-                        | OP_INDEX_SET
-                        | OP_ITER_ADVANCE
-                )
-            {
-                let res = self.run_one_synchronous(
-                    meter,
-                    func_id,
-                    pc,
-                    reg_base,
-                    reg_len,
-                    env_base,
-                    env_len,
-                    BodyInstruction {
-                        instruction,
-                        opcode: op,
-                        next: Pc(next_pc),
-                    },
-                )?;
-                match res {
-                    Exit::Done => {
+            if matches!(
+                op_u8,
+                OP_MEMBER_GET | OP_MEMBER_SET | OP_INDEX_GET | OP_INDEX_SET
+            ) {
+                let top = self.active.frames.data.len() - 1;
+                frame.pc = Pc(pc);
+                frame.instruction_pc = Pc(pc);
+                frame.instruction = None;
+                frame.instruction_end = Pc(next_pc);
+                frame.member_symbol =
+                    matches!(op_u8, OP_MEMBER_GET | OP_MEMBER_SET).then_some(SymbolId(c));
+                let before = meter.usage.instructions;
+                let step = self.access(&mut frame, meter, op_u8, [a, b, c]);
+                match step {
+                    Ok(()) => {
                         pc = next_pc;
                         fuel = compute_fuel(meter, false);
                         continue;
                     }
-                    Exit::Budget => {
-                        sync_frame_pc!(Some(instruction), next_pc, sym);
-                        return Ok(ScalarStep::Budget);
+                    Err(Exit::Suspend) => {
+                        self.publish_body_frame(top, &frame);
+                        if let Some(working) = working {
+                            *working = frame;
+                        }
+                        return Ok(ScalarStep::Done);
                     }
-                    Exit::General => {}
-                    Exit::Fault(kind) => {
-                        sync_frame_pc!(None, next_pc, sym);
-                        return self.finish_fault(kind, working);
+                    Err(Exit::Fault(kind)) => {
+                        // Reading an operand or resolving a name may fail before
+                        // its full cost is known. A refused step publishes nothing.
+                        if meter.usage.instructions != before || meter.take(1, 1, 0) {
+                            sync_frame_pc!(None, next_pc, frame.member_symbol);
+                            return self.finish_fault(kind, working);
+                        }
                     }
+                    Err(Exit::Budget) => {}
                 }
+                sync_frame_pc!(Some(instruction), next_pc, frame.member_symbol);
+                return Ok(ScalarStep::Budget);
             }
-            sync_frame_pc!(Some(instruction), next_pc, sym);
+            let op = instruction_spec(instruction.opcode).unwrap().opcode;
+            sync_frame_pc!(Some(instruction), next_pc, None);
             return Ok(ScalarStep::Body(op));
         }
     }
@@ -934,65 +746,6 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         self.publish_script_frame(top, &frame);
         Ok(ScalarStep::Done)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn run_one_synchronous(
-        &mut self,
-        meter: &mut Meter,
-        func_id: FunctionId,
-        pc: u32,
-        reg_base: usize,
-        reg_len: u32,
-        env_base: usize,
-        env_len: u32,
-        decoded: BodyInstruction,
-    ) -> Result<Exit, VmError> {
-        let Frame::Script(top) = *self.active.frames.data.last().unwrap() else {
-            unreachable!()
-        };
-        let header = Header::capture(&top);
-        let reg_end = reg_base + reg_len as usize;
-        let env_end = env_base + env_len as usize;
-        let (reg_values, env_values): (&mut [Value], Option<&[Value]>) = if env_base >= reg_end {
-            let (head, tail) = self.active.stack.split_at_mut(reg_end);
-            (
-                &mut head[reg_base..reg_end],
-                Some(&tail[env_base - reg_end..env_end - reg_end]),
-            )
-        } else if env_end <= reg_base {
-            let (head, tail) = self.active.stack.split_at_mut(reg_base);
-            (
-                &mut tail[..reg_len as usize],
-                Some(&head[env_base..env_end]),
-            )
-        } else {
-            (&mut self.active.stack[reg_base..reg_end], None)
-        };
-        let mut cursor = Cursor {
-            function: func_id,
-            pc: Pc(pc),
-            member_symbol: None,
-            instruction: Some(decoded.instruction),
-        };
-        let mut block = Block {
-            program: &self.program,
-            registers: StackWindow {
-                values: reg_values,
-                heap: &mut self.heap,
-            },
-            cursor: &mut cursor,
-            environment: env_values,
-            slots: &self.slots,
-            globals: self.globals,
-            header,
-            types: &self.type_checks,
-            class_hints: &self.class_member_hints,
-            class_ic: &self.class_ic,
-            method_bindings: &self.method_bindings,
-            script_binding_hits: &mut self.script_binding_hits,
-        };
-        block.synchronous_step(meter, decoded)
     }
 
     /// Inline positional Script-to-Script call directly inside `run_body_loop`.

@@ -837,6 +837,7 @@ impl Vm {
             module_version: self.program.package().content_version,
         }
     }
+    #[inline]
     fn check_type(&self, ty: TypeId, value: Value) -> Result<(), FaultKind> {
         if self
             .type_checks

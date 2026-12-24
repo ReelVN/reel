@@ -349,7 +349,10 @@ fn call_cursor_commits_once_before_push_and_restores_the_origin_on_failure() {
             assert_eq!(instruction.opcode, Opcode::Call as u16);
             let mut working = source;
             let mut meter = Meter::new(budget);
-            assert!(vm.script_body_step(&mut working, &mut meter).unwrap());
+            assert!(
+                vm.script_body_decoded_step(&mut working, &mut meter, Opcode::Call)
+                    .unwrap()
+            );
             assert_eq!(meter.usage.instructions, 1);
             assert_eq!(
                 postcard::to_allocvec(&vm.active.frames.data[0]).unwrap(),

@@ -381,6 +381,10 @@ impl Object {
         self.extras.as_deref().and_then(|e| e.host_call)
     }
     #[inline]
+    fn observable(&self) -> bool {
+        self.model || self.observable_fields() != 0 || self.property_owner().is_some()
+    }
+    #[inline]
     pub fn observable_fields(&self) -> u32 {
         self.extras.as_deref().map_or(0, |e| e.observable_fields)
     }
@@ -489,7 +493,6 @@ pub struct Heap {
     pub(crate) changes: changes::Changes,
     host_retirement_revision: u64,
     host_write_revision: u64,
-    pub(crate) class_layout_version: u64,
     validating_properties: bool,
     pub(crate) limits: HeapLimits,
     reserved: u64,
@@ -586,7 +589,6 @@ impl Heap {
             changes: Default::default(),
             host_retirement_revision: 0,
             host_write_revision: 0,
-            class_layout_version: 1,
             validating_properties: false,
             limits,
             reserved: estimate,
@@ -870,20 +872,22 @@ impl Heap {
         }
         let value = self.allocate(kind, Payload::Values(values), None, bytes);
         if kind == ObjectKind::Class {
-            for part in parts {
-                for &v in part {
-                    if v.tag() == crate::ValueTag::Object
-                        && let Ok(vk) = self.key(v)
-                        && let Some(vobj) = self.objects.get_mut(vk)
-                        && vobj.kind == ObjectKind::Array
-                    {
-                        vobj.class_members = true;
-                    }
-                }
+            for &member in parts.into_iter().flatten() {
+                self.note_class_array(member);
             }
         }
         Ok(value)
     }
+
+    fn note_class_array(&mut self, value: Value) {
+        if let Ok(key) = self.key(value)
+            && let Some(object) = self.objects.get_mut(key)
+            && object.kind == ObjectKind::Array
+        {
+            object.class_members = true;
+        }
+    }
+
     pub fn alloc_array(&mut self, values: &[Value]) -> Result<Value, HeapError> {
         self.allocate_values(ObjectKind::Array, [values])
     }
@@ -1226,10 +1230,22 @@ impl Heap {
     pub fn get_field(&self, value: Value, position: u32) -> Result<Value, HeapError> {
         self.read_object(value)?.field(position)
     }
-    fn editable_values(&self, key: HeapKey) -> Result<&Object, HeapError> {
+    /// Cell/array/record slot overwrite. Tuple storage never exposes a write.
+    pub fn set_field(
+        &mut self,
+        target: Value,
+        position: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        let key = self.key(target)?;
         let obj = self.object(key)?;
+        if obj.kind == ObjectKind::Cell {
+            if position != 0 {
+                return Err(HeapError::OutOfBounds);
+            }
+            return self.cell_write(target, value);
+        }
         if !obj.kind.values()
-            || matches!(obj.payload, Payload::Dict(_))
             || matches!(
                 obj.kind,
                 ObjectKind::Tuple
@@ -1244,53 +1260,27 @@ impl Heap {
         {
             return Err(HeapError::WrongKind);
         }
-        Ok(obj)
-    }
-    /// Cell/array/record slot overwrite. Tuple storage never exposes a write.
-    pub fn set_field(
-        &mut self,
-        target: Value,
-        position: u32,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        let key = self.key(target)?;
-        if self.object(key)?.kind == ObjectKind::Cell {
-            if position != 0 {
-                return Err(HeapError::OutOfBounds);
-            }
-            return self.cell_write(target, value);
-        }
-        let obj = self.editable_values(key)?;
-        if position >= obj.payload.len() {
+        let Payload::Values(values) = &obj.payload else {
+            return Err(HeapError::WrongKind);
+        };
+        if position >= values.len {
             return Err(HeapError::OutOfBounds);
         }
-        if let Payload::Values(values) = &obj.payload {
-            self.check_array_items(values.array_item(), std::slice::from_ref(&value))?;
+        if let Some(item) = values.array_item() {
+            self.check_array_items(Some(item), std::slice::from_ref(&value))?;
         }
-        self.adopt_model_value(target, value)?;
-        self.barrier(value)?;
-        let obj = self.objects.get_mut(key).unwrap();
         let is_class = obj.kind == ObjectKind::Class;
-        let is_class_members = obj.class_members;
-        match &mut obj.payload {
-            Payload::Values(values) => values.set(position, value),
-            Payload::Cell(_) => unreachable!(),
-            _ => unreachable!(),
+        let observable = obj.observable();
+        if obj.model {
+            self.adopt_model_value(target, value)?;
         }
-        self.changes.record_content_write(key, obj);
+        self.store_field_slot(key, position, value)?;
         if is_class {
-            if value.tag() == crate::ValueTag::Object
-                && let Ok(vk) = self.key(value)
-                && let Some(vobj) = self.objects.get_mut(vk)
-                && vobj.kind == ObjectKind::Array
-            {
-                vobj.class_members = true;
-            }
-            self.class_layout_version = self.class_layout_version.wrapping_add(1);
-        } else if is_class_members {
-            self.class_layout_version = self.class_layout_version.wrapping_add(1);
+            self.note_class_array(value);
         }
-        self.invalidate_reactive(target, None)?;
+        if observable {
+            self.invalidate_reactive(target, None)?;
+        }
         Ok(())
     }
     pub(crate) fn append_buffer(

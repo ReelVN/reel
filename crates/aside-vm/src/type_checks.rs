@@ -180,6 +180,7 @@ impl TypeChecks {
         Ok(None)
     }
 
+    #[inline]
     pub(super) fn accepts(
         &self,
         p: &BytecodePackage<
@@ -194,6 +195,20 @@ impl TypeChecks {
         if let TypeDef::Builtin(kind) = p.types[ty.index()] {
             return heap.accepts_builtin(kind, value);
         }
+        self.accepts_composite(p, heap, ty, value)
+    }
+
+    fn accepts_composite(
+        &self,
+        p: &BytecodePackage<
+            impl crate::bytecode::InstructionSequence,
+            impl crate::bytecode::SourceMapSequence,
+            impl crate::bytecode::DescriptorSequence,
+        >,
+        heap: &Heap,
+        ty: TypeId,
+        value: Value,
+    ) -> Result<bool, HeapError> {
         let mut stack = self.stack.borrow_mut();
         let result = (|| {
             let mut current = Some((ty, value));

@@ -3,8 +3,6 @@ use super::*;
 
 pub(super) enum InstructionPlan {
     None,
-    HostField(crate::PropertyId, Value),
-    ClassRead(classes::ClassRead, Option<crate::PropertyId>),
     Callee(PreparedCallee),
     Constant(constants::ConstantLoad),
     StringLiteral(Result<Option<Value>, FaultKind>),

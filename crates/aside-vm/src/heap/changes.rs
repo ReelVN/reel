@@ -1,6 +1,7 @@
 //! Bounded, non-owning mutation history for host projections.
 use super::{
-    Heap, HeapBudgetUsage, HeapError, HeapHandle, HeapId, HeapKey, Object, SessionEpoch, Value,
+    Heap, HeapBudgetUsage, HeapError, HeapHandle, HeapId, HeapKey, Object, ObjectKind,
+    SessionEpoch, Value,
 };
 use slotmap::Key;
 
@@ -26,6 +27,7 @@ struct Log {
 #[derive(Default)]
 pub(crate) struct Changes {
     mutation_revision: u64,
+    pub(crate) class_layout_version: u64,
     watched: Option<Box<Log>>,
 }
 
@@ -36,10 +38,13 @@ impl Changes {
         self.mutation_revision = self.mutation_revision.wrapping_add(1);
     }
 
-    /// Private arrays and unpublished metadata only need these two versions.
+    /// All writes to class records and their arrays invalidate member lookups.
     #[inline]
     pub(super) fn advance_content_version(&mut self, object: &mut Object) {
         object.content_version = object.content_version.wrapping_add(1);
+        if object.kind == ObjectKind::Class || object.class_members {
+            self.class_layout_version = self.class_layout_version.wrapping_add(1);
+        }
         self.invalidate();
     }
 

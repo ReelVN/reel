@@ -323,43 +323,19 @@ impl Heap {
         value: Value,
     ) -> Result<(), HeapError> {
         let key = self.key(instance)?;
-        let is_model = self.object(key)?.model;
+        let object = self.object(key)?;
+        let slot = INSTANCE_HEADER_LEN + index;
+        if slot >= object.payload.len() {
+            return Err(HeapError::OutOfBounds);
+        }
+        let is_model = object.model;
         if is_model {
             self.adopt_model_value(instance, value)?;
         }
-        self.root_insertion_barrier(value)?;
-        let obj = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut obj.payload else {
-            unreachable!()
-        };
-        let slot = INSTANCE_HEADER_LEN + index;
-        if slot >= values.len {
-            return Err(HeapError::OutOfBounds);
-        }
-        values.set(slot, value);
-        self.changes.record_content_write(key, obj);
-        if obj.model {
+        self.store_field_slot(key, slot, value)?;
+        if is_model {
             self.invalidate_reactive(instance, Some(index))?;
         }
-        Ok(())
-    }
-
-    /// Fast direct write for an already-checked non-model mutable instance field.
-    #[inline]
-    pub(crate) fn write_plain_instance_field(
-        &mut self,
-        instance: Value,
-        index: u32,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        let key = self.key(instance)?;
-        self.root_insertion_barrier(value)?;
-        let obj = self.objects.get_mut(key).unwrap();
-        let Payload::Values(values) = &mut obj.payload else {
-            unreachable!()
-        };
-        values.set(INSTANCE_HEADER_LEN + index, value);
-        self.changes.record_content_write(key, obj);
         Ok(())
     }
 

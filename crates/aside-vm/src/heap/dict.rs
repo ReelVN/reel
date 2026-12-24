@@ -313,8 +313,7 @@ impl Heap {
         let values = &dict_data.values;
         let model = object.model;
         // A plain field dictionary can still publish changes through its host.
-        let observable =
-            model || object.observable_fields() != 0 || object.property_owner().is_some();
+        let observable = object.observable();
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         if index > values.len {
             return Err(HeapError::OutOfBounds);
