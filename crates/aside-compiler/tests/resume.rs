@@ -891,11 +891,15 @@ fn detached_capture_cursor_interleaves_roots_and_rejects_an_advanced_wait() {
         cursor.step(&current, 0).unwrap(),
         CaptureProgress::BudgetYield
     ));
+    // A second task at the same call site has identical offsets but different values.
+    let (other, _) = start_flow(&mut current, 100);
+    assert!(matches!(next(&mut current, other), RunOutcome::HostCall(_)));
     let mut roots = Vec::new();
     loop {
         match cursor.step(&current, 1).unwrap() {
             CaptureProgress::Binding(binding) => {
                 let value = binding.value;
+                assert_eq!(value.as_int(), Some([11, 22, 25][binding.frame]));
                 roots.push(
                     current
                         .heap_mut()

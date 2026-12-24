@@ -293,6 +293,19 @@ pub(super) struct StackSlice {
 
 impl StackSlice {
     pub const EMPTY: Self = Self { base: 0, len: 0 };
+
+    #[inline(always)]
+    fn read_from(self, stack: &[Value], index: u32) -> Result<Value, HeapError> {
+        if index >= self.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        let value = stack[(self.base + index) as usize];
+        if value.is_uninit() {
+            Err(HeapError::UninitializedSlot)
+        } else {
+            Ok(value)
+        }
+    }
 }
 
 pub(super) trait SlotTarget: Copy {
@@ -304,15 +317,7 @@ pub(super) trait SlotTarget: Copy {
 impl SlotTarget for StackSlice {
     #[inline(always)]
     fn slot_read(self, vm: &Vm, index: u32) -> Result<Value, HeapError> {
-        if index >= self.len {
-            return Err(HeapError::OutOfBounds);
-        }
-        let value = vm.active.stack[(self.base + index) as usize];
-        if value.is_uninit() {
-            Err(HeapError::UninitializedSlot)
-        } else {
-            Ok(value)
-        }
+        self.read_from(&vm.active.stack, index)
     }
 
     #[inline(always)]

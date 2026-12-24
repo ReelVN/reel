@@ -246,6 +246,25 @@ fn only_valid_non_initializer_calls_prepare_and_quotas_precede_receiver_errors()
 }
 
 #[test]
+fn restore_bound_native_call_while_another_task_is_selected() {
+    let (mut vm, task, _) = loaded(2, true);
+    review_tests::reach(&mut vm, task, |vm| {
+        matches!(vm.active.frames.data.last(), Some(Frame::Native(n))
+            if matches!(n.phase, NativePhase::PlannedCheck { .. }))
+    });
+    vm.start(FunctionId(0), &[], RootOwner(2), Context::Ordinary)
+        .unwrap();
+    let mut support = review_tests::echo_registry();
+    support.natives[0].signature.parameters[0].ty = TypeId(0);
+    let (mut vm, task) = native_plan_tests::restore(vm, task, support);
+    let RunOutcome::HostCall(ticket) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+    else {
+        panic!("restored native call did not reach its host");
+    };
+    assert_eq!(vm.host_arguments(ticket).unwrap().len(), 1);
+}
+
+#[test]
 fn budget_and_snapshot_retry_recheck_receiver_state_before_execution() {
     for restore in [false, true] {
         let (mut vm, task, receiver) = loaded(1, true);

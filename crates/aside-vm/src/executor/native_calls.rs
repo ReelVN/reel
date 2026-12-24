@@ -506,7 +506,7 @@ impl Vm {
         } else if !needs_cells
             && sig.rest.is_none()
             && sig.parameters.len() == count as usize + 1
-            && self.positional_native_source(source, count)
+            && self.positional_native_source(self.active.frames.data.last(), source, count)
         {
             Some(NativeArgumentPlan::PositionalReceiver)
         } else {
@@ -570,7 +570,12 @@ impl Vm {
         })?;
         Ok(())
     }
-    pub(super) fn positional_native_source(&self, source: ArgSource, count: u32) -> bool {
+    pub(super) fn positional_native_source(
+        &self,
+        parent: Option<&Frame>,
+        source: ArgSource,
+        count: u32,
+    ) -> bool {
         #[cfg(test)]
         if !self.program.positional_native_plans() {
             return false;
@@ -578,15 +583,11 @@ impl Vm {
         let ArgSource::Caller { frame, descriptor } = source else {
             return false;
         };
-        let Ok(index) = self.index(frame) else {
+        let Some(Frame::Script(caller)) = parent.filter(|p| p.id() == frame) else {
             return false;
         };
-        let Frame::Script(caller) = self.active.frames.data[index] else {
-            return false;
-        };
-        let Descriptor::Call(call) = &self.program.package().functions
-            [caller.code.function.index()]
-        .descriptors[descriptor.index()] else {
+        let code = &self.program.package().functions[caller.code.function.index()];
+        let Some(Descriptor::Call(call)) = code.descriptors.get(descriptor.index()) else {
             return false;
         };
         call.names.is_empty()

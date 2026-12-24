@@ -1091,8 +1091,7 @@ fn validate_frame(
                 }
                 if let NativePhase::PlannedCopy { source, .. }
                 | NativePhase::PlannedCheck { source } = frame.phase
-                    && (!vm.positional_native_source(source, frame.argument_count)
-                        || !matches!(source, ArgSource::Caller { frame, .. } if parent.is_some_and(|p| p.id() == frame)))
+                    && !vm.positional_native_source(parent.as_ref(), source, frame.argument_count)
                 {
                     return Err(SnapshotError::Invalid(
                         "positional receiver argument source".into(),

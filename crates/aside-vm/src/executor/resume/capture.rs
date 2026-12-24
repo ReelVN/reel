@@ -188,7 +188,10 @@ impl ResumeCaptureCursor {
             }
             let def = &vm.program.package().functions[script.code.function.index()].bindings
                 [binding.binding.index()];
-            let value = vm.value(script.regs, def.storage.reg().0).map_err(error)?;
+            let value = script
+                .regs
+                .read_from(&state.stack, def.storage.reg().0)
+                .map_err(error)?;
             let value = match def.storage {
                 BindingStorage::Value(_) => value,
                 BindingStorage::Cell(_) => vm.heap.cell_read(value).map_err(error)?,
