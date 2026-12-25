@@ -42,18 +42,19 @@ Each binding names a function in the specified bytecode module and a zero-based 
 
 The engine validates mask keys and the typed `EffectProgram` before runtime admission.
 
-## Resource and text archives (`REELPAK\0` v2)
+## Resource and text archives (`REELPAK\0` v3)
 
 RPK (kind `1`) and RTP (kind `2`) share the seekable `REELPAK\0` format:
-- The 160-byte header contains `magic:[u8;8]`, `version:u32` (2), `kind:u32`, `index_offset:u64`, `entry_count:u64` and the same 128-byte game ID field as ASB. Patches are ordinary RPKs with a matching game ID.
-- The main index ends at EOF. Each record contains `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64`, `directory_offset:u64`, `storage:u32`, and a UTF-8 path. Writers sort records by path. Readers also accept unsorted records and reject duplicate paths.
+- The 160-byte header contains `magic:[u8;8]`, `version:u32` (3), `kind:u32`, `index_offset:u64`, `entry_count:u64` and the same 128-byte game ID field as ASB. Patches are ordinary RPKs with a matching game ID.
+- The main index ends at EOF. Each record contains `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64` and a UTF-8 path. Writers sort records by path. Readers also accept unsorted records and reject duplicate paths.
 - Release RPK payloads have a 64-byte authoring prefix immediately before each entry offset, containing the source BLAKE3 and recipe BLAKE3. The prefix is outside the logical entry. Players skip it. The exporter uses the path and both digests to copy the previous encoded range. Browser media carry the combined input digest in the Web manifest.
 
-Storage modes:
-- `0` (raw): contiguous bytes (`stored_length == logical_length`, `directory_offset == 0`).
-- `1` (blocked): `64 KiB` independent logical blocks (shorter final block) followed by `ceil(logical_length / 65536)` 16-byte directory entries `(relative_offset:u64, stored_length:u32, codec:u32)` where `codec 0` is raw and `codec 1` is raw LZ4 (used when smaller than the logical block). Native release RPK exports compress eligible entries with LZ4HC level 9.
+Storage follows the two lengths.
 
-Mounting loads only the header and main index; range reads fetch addressed directory records and blocks into a reusable 128 KiB workspace while checking cancellation between chunks.
+- Equal lengths denote contiguous raw bytes. RTP, translations, all media and Web exports always use this representation.
+- A smaller positive stored length denotes one LZ4 block without a size prefix. Only ordinary resource data may be compressed. A full read decodes directly into the destination. A partial read uses temporary space for the stored and decoded entry.
+
+Mounting reads the header and index. The player charges decompression space to the temporary budget for the duration of each read.
 
 ## Web resources (`game.web.json` v4)
 

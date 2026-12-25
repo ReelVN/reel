@@ -6,11 +6,7 @@ pub use reel_render::effect::MAX_SHADER_BYTES;
 use reel_render::effect::gxp_compiler::{Compiler, Stage};
 use reel_render::effect::{ShaderTarget, prepare_shader};
 use reel_ui::resources::EffectShaderFormat;
-use std::{
-    fs::{self, File},
-    io,
-    path::Path,
-};
+use std::{fs, io, path::Path};
 
 /// Targets emitted for the host renderer or for an offline Vita distribution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,9 +108,9 @@ pub fn archive(
     let mut candidate = tempfile::NamedTempFile::new_in(output)?;
     let mut writer = ArchiveWriter::new(candidate.as_file_mut(), ArchiveKind::Resources)?;
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Reel effect resources v1\0");
+    hash.update(b"Reel effect resources v3\0");
     for (name, path) in &prepared.files {
-        let entry = writer.add(name, &mut File::open(path)?)?;
+        let entry = writer.add_data(name, &fs::read(path)?)?;
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         hash.update(&entry.length.to_le_bytes());

@@ -16,7 +16,7 @@ impl Fixture {
         let path = self.0.path().join(name);
         let mut writer = ArchiveWriter::new(File::create(&path).unwrap(), kind).unwrap();
         for &(key, mut bytes) in entries {
-            writer.add(key, &mut bytes).unwrap();
+            writer.add_raw(key, &mut bytes).unwrap();
         }
         writer.finish().unwrap();
         path
@@ -61,7 +61,7 @@ impl Requests {
     fn new() -> Self {
         Self {
             output: BudgetPool::new(LIMITS.max_bytes),
-            temporary: BudgetPool::new(reel_package::archive::SCRATCH_BYTES as u64),
+            temporary: BudgetPool::new(1 << 20),
             metadata: BudgetPool::new(32 << 20),
         }
     }
@@ -125,22 +125,11 @@ fn bytes(event: &IoEvent) -> &[u8] {
     read.bytes.as_slice()
 }
 
-fn wait_for_pool_release(pool: &BudgetPool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while pool.usage().bytes != 0 {
-        assert!(
-            Instant::now() < deadline,
-            "closed IO worker retained its physical storage"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 #[test]
 #[cfg(any(unix, windows))]
 fn apk_entries_seek_independently_on_shared_descriptors() {
     use crate::assets::io::android_file::File as GameFile;
-    use reel_package::archive::{ArchiveIndex, ReadScratch};
+    use reel_package::archive::ArchiveIndex;
     use std::io::{Read, Seek, SeekFrom};
 
     let fixture = Fixture::new();
@@ -168,13 +157,7 @@ fn apk_entries_seek_independently_on_shared_descriptors() {
     index
         .get("map")
         .unwrap()
-        .read_range(
-            &mut resources,
-            7,
-            &mut data[..3],
-            &mut ReadScratch::new(),
-            || false,
-        )
+        .read_range(&mut resources, 7, &mut data[..3], &mut [])
         .unwrap();
     assert_eq!(&data[..3], b"789");
     assert_eq!(neighbor.seek(SeekFrom::End(-2)).unwrap(), 4);
@@ -377,91 +360,45 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
 }
 
 #[test]
-fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
-    use reel_package::archive::{BLOCK_BYTES, SCRATCH_BYTES};
+fn compressed_ranges_charge_only_the_active_read() {
     let fixture = Fixture::new();
-    let content: Vec<u8> = (0..3 * BLOCK_BYTES).map(|n| (n / 47) as u8).collect();
-    let path = fixture.pack("assets.rpk", ArchiveKind::Resources, &[("data", &content)]);
+    let path = fixture.0.path().join("data.rpk");
+    let content = b"abcdef".repeat(40_000);
+    let mut writer =
+        ArchiveWriter::new(File::create(&path).unwrap(), ArchiveKind::Resources).unwrap();
+    let needed = writer
+        .add_data("data", &content)
+        .unwrap()
+        .scratch_len(1024)
+        .unwrap() as u64;
+    drop(writer.finish().unwrap());
     let requests = Requests::new();
     let (sender, receiver) = mpsc::channel();
     let wake = WakeSignal::new(move || {
         let _ = sender.send(());
     });
-    let insufficient = BudgetPool::new(SCRATCH_BYTES as u64 - 1);
-    assert!(
-        PackIo::open(
-            Archives::open(&[path.clone()], 32 << 20).unwrap(),
+    for limit in [needed - 1, needed] {
+        let temporary = BudgetPool::new(limit);
+        let mut io = PackIo::open(
+            Archives::open(std::slice::from_ref(&path), 32 << 20).unwrap(),
             ArchiveOverlay::None,
-            &insufficient,
+            &temporary,
             &requests.metadata,
             LIMITS,
-            wake.clone()
-        )
-        .is_err()
-    );
-    assert_eq!(insufficient.usage().bytes, 0);
-    let mut io = PackIo::open(
-        Archives::open(&[path], 32 << 20).unwrap(),
-        ArchiveOverlay::None,
-        &requests.temporary,
-        &requests.metadata,
-        LIMITS,
-        wake.clone(),
-    )
-    .unwrap();
-    assert_eq!(requests.temporary.usage().bytes, SCRATCH_BYTES as u64);
-    let version = ContentVersion(*blake3::hash(&content).as_bytes());
-    for offset in [BLOCK_BYTES - 31, 2 * BLOCK_BYTES + 7, 17] {
-        io.read(requests.read("data", offset as u64, 1024, Some(version), Priority::Normal))
-            .unwrap();
-        let read = events(&mut io, &wake, &receiver, 1);
-        assert_eq!(bytes(&read[0]), &content[offset..offset + 1024]);
-    }
-    requests.settled();
-    assert_eq!(requests.temporary.usage().peak_bytes, SCRATCH_BYTES as u64);
-    drop(io);
-    wait_for_pool_release(&requests.temporary);
-}
-
-#[test]
-fn compressed_image_decoding_stays_within_the_shared_temporary_allowance() {
-    use reel_package::archive::SCRATCH_BYTES;
-    let fixture = Fixture::new();
-    let pixels = vec![128; 19 * 5 * 4];
-    let encoded = packaged_image([19, 5], &pixels);
-    let path = fixture.pack(
-        "assets.rpk",
-        ArchiveKind::Resources,
-        &[("image.png", &encoded)],
-    );
-    for (decoder_bytes, succeeds) in [(256 << 10, true), (1024, false)] {
-        let limit = SCRATCH_BYTES as u64 + decoder_bytes;
-        let assets = Assets::packaged(
-            AssetOptions {
-                decode_bytes: limit,
-                ..Default::default()
-            },
-            Archives::open(&[path.clone()], 32 << 20).unwrap(),
-            ArchiveOverlay::None,
+            wake.clone(),
         )
         .unwrap();
-        let pool = assets.temporary_pool();
-        let id = assets.request("image.png", AssetKind::Image).unwrap();
-        let result = load_until_done(&assets, id);
-        if succeeds {
-            let lease = result.unwrap();
-            let image = crate::test_image::data(&lease);
-            assert_eq!(image.data.as_ref(), pixels);
+        assert_eq!(temporary.usage().bytes, 0);
+        io.read(requests.read("data", 65_535, 1024, None, Priority::Normal))
+            .unwrap();
+        let result = events(&mut io, &wake, &receiver, 1);
+        if limit == needed {
+            assert_eq!(bytes(&result[0]), &content[65_535..65_535 + 1024]);
+            assert_eq!(temporary.usage().peak_bytes, needed);
         } else {
-            assert!(
-                result.is_err(),
-                "archive and decoder must share the configured allowance"
-            );
+            assert!(matches!(result[0].result, Terminal::Failed(_)));
         }
-        assets.cancel(id);
-        assert!(pool.usage().peak_bytes <= limit);
-        assert_eq!(pool.usage().bytes, SCRATCH_BYTES as u64);
-        drop(assets);
-        wait_for_pool_release(&pool);
+        assert_eq!(temporary.usage().bytes, 0);
     }
+    requests.settled();
 }

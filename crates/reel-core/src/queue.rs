@@ -4,7 +4,7 @@ use crate::{
     io::ReadDeadline,
     result::{RejectCode, RejectReason, Rejected},
 };
-use std::{cmp::Reverse, collections::VecDeque, time::Instant};
+use std::{cmp::Reverse, collections::VecDeque};
 
 /// Occupancy includes work in flight and results awaiting delivery.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,14 +88,6 @@ impl<R, E> Queue<R, E> {
             return Ok(());
         };
         Err(Rejected { request, reason })
-    }
-
-    /// Earliest live stream deadline, including a step already dispatched.
-    pub fn earliest_deadline(&self) -> Option<Instant> {
-        self.jobs
-            .iter()
-            .filter_map(|j| j.deadline.as_ref()?.get())
-            .min()
     }
 
     /// Start a specific pending request for cancellation or dispatch by priority, deadline, then FIFO.

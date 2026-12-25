@@ -129,7 +129,7 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
                     "entries": index.entries().len(),
                     "utf8_path_bytes": index.entries().map(|e| e.path.len()).sum::<usize>(),
                     "index_capacity_bytes": index.capacity_bytes(),
-                    "has_compressed_blocks": index.has_block_entries(),
+                    "compressed_entries": index.entries().filter(|e|e.stored_length<e.length).count(),
                 })
             })
             .collect::<Vec<_>>();

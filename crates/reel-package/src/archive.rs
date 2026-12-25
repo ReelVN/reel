@@ -5,22 +5,21 @@ use std::{
     ops::Range,
 };
 
-mod blocks;
-pub use blocks::{BLOCK_BYTES, ReadCursor, ReadScratch, SCRATCH_BYTES};
+mod storage;
 
 pub const MAGIC: [u8; 8] = *b"REELPAK\0";
 /// Fixed seekable prefix including the zero-padded game identity.
 pub const HEADER_LEN: u64 = 32 + crate::distribution::GAME_ID_BYTES as u64;
-const VERSION: u32 = 2;
-const ENTRY_FIXED_LEN: u64 = 72;
+const VERSION: u32 = 3;
+const ENTRY_FIXED_LEN: u64 = 60;
 
 /// Physical representation of one entry's logical bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryStorage {
     /// Contiguous bytes, suitable for direct seek and range reads.
     Raw,
-    /// Independent 64 KiB blocks with an on-disk directory immediately after payload.
-    Blocks { directory_offset: u64 },
+    /// One ordinary data entry compressed as an LZ4 block.
+    Lz4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,114 +61,73 @@ pub struct Entry<'a> {
     pub length: u64,
     /// BLAKE3 of this entry's logical bytes, computed once when packaging.
     pub version: [u8; 32],
-    /// Physical payload bytes, excluding the optional block directory.
+    /// Physical payload bytes.
     pub stored_length: u64,
     /// Representation used to recover the logical content.
     pub storage: EntryStorage,
 }
 
 impl Entry<'_> {
-    /// Bytes to copy when relocating the stored representation without decoding.
-    pub fn encoded_bytes(&self) -> u64 {
-        self.stored_length
-            + match self.storage {
-                EntryStorage::Raw => 0,
-                EntryStorage::Blocks { .. } => blocks::directory_bytes(self.length).unwrap(),
-            }
-    }
     /// Serialize the fixed part of a record. The UTF-8 path follows immediately.
-    fn index_record(&self) -> [u8; 72] {
-        let mut record = [0; 72];
+    fn index_record(&self) -> [u8; 60] {
+        let mut record = [0; 60];
         record[..4].copy_from_slice(&(self.path.len() as u32).to_le_bytes());
         record[4..12].copy_from_slice(&self.offset.to_le_bytes());
         record[12..20].copy_from_slice(&self.length.to_le_bytes());
         record[20..52].copy_from_slice(&self.version);
         record[52..60].copy_from_slice(&self.stored_length.to_le_bytes());
-        if let EntryStorage::Blocks { directory_offset } = self.storage {
-            record[60..68].copy_from_slice(&directory_offset.to_le_bytes());
-            record[68] = 1;
-        }
         record
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-struct EntryData<Offset = u64> {
-    offset: Offset,
+struct EntryData {
+    offset: u64,
     length: u64,
     version: [u8; 32],
-    // A block directory starts exactly where the payload ends. Zero denotes
-    // raw data, whose stored length is its logical length.
-    directory_offset: Offset,
+    stored_length: u64,
 }
-impl<Offset: Copy + Into<u64>> EntryData<Offset> {
-    fn stored_length(&self) -> u64 {
-        match self.directory_offset.into() {
-            0 => self.length,
-            end => end - self.offset.into(),
-        }
-    }
-    #[inline]
+impl EntryData {
     fn view<'a>(&self, path: &'a str) -> Entry<'a> {
         Entry {
             path,
-            offset: self.offset.into(),
+            offset: self.offset,
             length: self.length,
             version: self.version,
-            stored_length: self.stored_length(),
-            storage: match self.directory_offset.into() {
-                0 => EntryStorage::Raw,
-                directory_offset => EntryStorage::Blocks { directory_offset },
+            stored_length: self.stored_length,
+            storage: if self.stored_length == self.length {
+                EntryStorage::Raw
+            } else {
+                EntryStorage::Lz4
             },
         }
     }
 }
 #[derive(Debug)]
-struct IndexRecord<Offset> {
-    path: Range<Offset>,
-    data: EntryData<Offset>,
+struct IndexRecord {
+    path: Range<usize>,
+    data: EntryData,
 }
-impl<Offset: Copy + Into<u64>> IndexRecord<Offset> {
-    fn range(&self) -> Range<usize> {
-        // Both endpoints were offsets into the addressable path arena at admission.
-        self.path.start.into() as usize..self.path.end.into() as usize
-    }
-    fn find(entries: &[Self], paths: &[u8], path: &[u8]) -> Option<usize> {
-        entries
-            .binary_search_by(|entry| paths[entry.range()].cmp(path))
-            .ok()
-    }
+impl IndexRecord {
     fn view<'a>(&self, paths: &'a str) -> Entry<'a> {
-        self.data.view(&paths[self.range()])
+        self.data.view(&paths[self.path.clone()])
     }
 }
 
-// File offsets and path positions fit in u32 for ordinary volumes, even on
-// 64-bit hosts. A compressed entry's logical length remains u64 in both cases.
-#[derive(Debug)]
-enum Records {
-    Compact(Vec<IndexRecord<u32>>),
-    Wide(Vec<IndexRecord<u64>>),
-}
-
+/// One sorted directory with a shared arena for all paths.
 #[derive(Debug)]
 pub struct ArchiveIndex {
-    /// Identity computed while reading the index, before sorting the in-memory records.
     /// Project identifier, empty for non-distribution standalone archives.
     pub game_id: Box<str>,
+    /// Digest and length computed before sorting the in-memory records.
     pub identity: VolumeId,
     kind: ArchiveKind,
-    entries: Records,
+    entries: Vec<IndexRecord>,
     paths: String,
-    has_block_entries: bool,
 }
 impl ArchiveIndex {
     pub fn kind(&self) -> ArchiveKind {
         self.kind
-    }
-    /// Whether any entry needs a block decoder workspace.
-    pub fn has_block_entries(&self) -> bool {
-        self.has_block_entries
     }
     /// Find a logical path without allocating or copying path storage.
     #[inline]
@@ -179,36 +137,24 @@ impl ArchiveIndex {
     /// Find an entry's ordinal for subsequent reads through the same immutable index.
     #[inline]
     pub fn index_of(&self, path: &str) -> Option<usize> {
-        let paths = self.paths.as_bytes();
-        match &self.entries {
-            Records::Compact(entries) => IndexRecord::find(entries, paths, path.as_bytes()),
-            Records::Wide(entries) => IndexRecord::find(entries, paths, path.as_bytes()),
-        }
+        self.entries
+            .binary_search_by(|e| self.paths[e.path.clone()].cmp(path))
+            .ok()
     }
     /// Resolve an ordinal returned by [`Self::index_of`] on this index.
     #[inline]
     pub fn entry_at(&self, index: usize) -> Option<Entry<'_>> {
-        match &self.entries {
-            Records::Compact(entries) => entries.get(index).map(|entry| entry.view(&self.paths)),
-            Records::Wide(entries) => entries.get(index).map(|entry| entry.view(&self.paths)),
-        }
+        self.entries.get(index).map(|entry| entry.view(&self.paths))
     }
     /// Iterate sorted borrowed views. The index retains every path allocation.
     #[inline]
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
-        let len = match &self.entries {
-            Records::Compact(entries) => entries.len(),
-            Records::Wide(entries) => entries.len(),
-        };
-        (0..len).map(|index| self.entry_at(index).unwrap())
+        self.entries.iter().map(|entry| entry.view(&self.paths))
     }
     /// Heap payload bytes retained by record and path capacities. Inline owner
     /// metadata and the caller's collection of index owners are excluded.
     pub fn capacity_bytes(&self) -> u64 {
-        let bytes = match &self.entries {
-            Records::Compact(entries) => entries.capacity() * size_of::<IndexRecord<u32>>(),
-            Records::Wide(entries) => entries.capacity() * size_of::<IndexRecord<u64>>(),
-        };
+        let bytes = self.entries.capacity() * size_of::<IndexRecord>();
         bytes as u64 + self.paths.capacity() as u64 + self.game_id.len() as u64
     }
     /// Reads the header and index only. Payloads are neither loaded nor hashed.
@@ -292,12 +238,7 @@ impl ArchiveIndex {
             .map_err(|_| invalid("archive paths exceed addressable memory"))?;
         let count = usize::try_from(count)
             .map_err(|_| invalid("archive index exceeds addressable memory"))?;
-        let compact = length <= u64::from(u32::MAX);
-        let record_size = if compact {
-            size_of::<IndexRecord<u32>>()
-        } else {
-            size_of::<IndexRecord<u64>>()
-        };
+        let record_size = size_of::<IndexRecord>();
         let record_bytes = count
             .checked_mul(record_size)
             .filter(|bytes| *bytes <= isize::MAX as usize)
@@ -323,27 +264,7 @@ impl ArchiveIndex {
         paths.resize(path_bytes, 0);
         let mut hash = blake3::Hasher::new();
         hash.update(&header[32..]);
-        let (entries, has_block_entries) = if compact {
-            let (entries, blocks) = read_records(
-                &mut input,
-                index_offset,
-                count,
-                &mut paths,
-                &mut hash,
-                |n| n as u32,
-            )?;
-            (Records::Compact(entries), blocks)
-        } else {
-            let (entries, blocks) = read_records(
-                &mut input,
-                index_offset,
-                count,
-                &mut paths,
-                &mut hash,
-                |n| n,
-            )?;
-            (Records::Wide(entries), blocks)
-        };
+        let entries = read_records(&mut input, index_offset, count, &mut paths, &mut hash, kind)?;
         drop(input);
         let index = Self {
             game_id: std::str::from_utf8(&header[32..])
@@ -354,25 +275,23 @@ impl ArchiveIndex {
             kind,
             entries,
             paths: String::from_utf8(paths).map_err(|_| invalid("archive path is not UTF-8"))?,
-            has_block_entries,
         };
         admit(index.capacity_bytes())?;
         Ok(index)
     }
 }
 
-fn read_records<Offset: Copy + Into<u64>>(
+fn read_records(
     input: &mut impl Read,
     index_offset: u64,
     count: usize,
     paths: &mut [u8],
     hash: &mut blake3::Hasher,
-    position: impl Fn(u64) -> Offset,
-) -> io::Result<(Vec<IndexRecord<Offset>>, bool)> {
+    kind: ArchiveKind,
+) -> io::Result<Vec<IndexRecord>> {
     let mut entries = Vec::new();
     entries.try_reserve_exact(count).map_err(io::Error::other)?;
     let mut path_end = 0_usize;
-    let mut has_block_entries = false;
     for _ in 0..count {
         let mut fixed = [0; ENTRY_FIXED_LEN as usize];
         input.read_exact(&mut fixed)?;
@@ -390,22 +309,11 @@ fn read_records<Offset: Copy + Into<u64>>(
         let offset = u64::from_le_bytes(fixed[4..12].try_into().unwrap());
         let length = u64::from_le_bytes(fixed[12..20].try_into().unwrap());
         let stored_length = u64::from_le_bytes(fixed[52..60].try_into().unwrap());
-        let directory_offset = u64::from_le_bytes(fixed[60..68].try_into().unwrap());
-        match u32::from_le_bytes(fixed[68..72].try_into().unwrap()) {
-            0 if stored_length == length && directory_offset == 0 => {}
-            1 if length != 0 && stored_length != 0 && stored_length <= length => {
-                let payload_end = offset.checked_add(stored_length);
-                let directory_end = blocks::directory_bytes(length)
-                    .and_then(|bytes| directory_offset.checked_add(bytes));
-                if payload_end != Some(directory_offset)
-                    || directory_end.is_none_or(|end| end > index_offset)
-                {
-                    return Err(invalid("archive block directory lies outside payload"));
-                }
-                has_block_entries = true;
-            }
-            _ => return Err(invalid("invalid archive entry storage")),
-        };
+        if stored_length != length
+            && (kind == ArchiveKind::Text || stored_length == 0 || stored_length > length)
+        {
+            return Err(invalid("invalid archive entry storage"));
+        }
         if offset < HEADER_LEN
             || offset
                 .checked_add(stored_length)
@@ -416,12 +324,12 @@ fn read_records<Offset: Copy + Into<u64>>(
             )));
         }
         entries.push(IndexRecord {
-            path: position(start as u64)..position(path_end as u64),
+            path: start..path_end,
             data: EntryData {
-                offset: position(offset),
+                offset,
                 length,
                 version: fixed[20..52].try_into().unwrap(),
-                directory_offset: position(directory_offset),
+                stored_length,
             },
         });
     }
@@ -430,18 +338,17 @@ fn read_records<Offset: Copy + Into<u64>>(
     }
     // UTF-8 string ordering is byte ordering. Internal comparisons do not
     // need to recheck the already-validated character boundaries per probe.
-    entries.sort_unstable_by(|a, b| paths[a.range()].cmp(&paths[b.range()]));
+    entries.sort_unstable_by(|a, b| paths[a.path.clone()].cmp(&paths[b.path.clone()]));
     if entries
         .windows(2)
-        .any(|pair| paths[pair[0].range()] == paths[pair[1].range()])
+        .any(|pair| paths[pair[0].path.clone()] == paths[pair[1].path.clone()])
     {
         return Err(invalid("duplicate archive path"));
     }
-    Ok((entries, has_block_entries))
+    Ok(entries)
 }
 
-/// One writer owns a new, empty output. Entries stream through fixed payload
-/// scratch space and retain 16-byte block directory records during packaging.
+/// Stream raw payloads or compress individual data entries into an empty output.
 /// Finish writes the sorted index and publishes its location in the header.
 pub struct ArchiveWriter<W> {
     output: W,
@@ -450,7 +357,6 @@ pub struct ArchiveWriter<W> {
     entries: BTreeMap<String, EntryData>,
     index_bytes: u64,
     payload_end: Option<u64>,
-    scratch: blocks::WriteScratch,
 }
 impl<W: Write + Seek> ArchiveWriter<W> {
     pub fn new(mut output: W, kind: ArchiveKind) -> io::Result<Self> {
@@ -465,7 +371,6 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             kind,
             game_id: [0; crate::distribution::GAME_ID_BYTES],
             entries: BTreeMap::new(),
-            scratch: blocks::WriteScratch::default(),
         })
     }
     /// Bind this archive to the same project as its ASB. Matching resource
@@ -476,15 +381,6 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         self.game_id[..id.len()].copy_from_slice(id.as_bytes());
         Ok(self)
     }
-    /// Create an export writer that encodes independent LZ4 blocks at HC level 9.
-    /// The archive uses the same block codec and reader as the fast writer.
-    #[cfg(feature = "archive-lz4hc")]
-    pub fn new_lz4hc(output: W, kind: ArchiveKind) -> io::Result<Self> {
-        let mut writer = Self::new(output, kind)?;
-        writer.scratch.high_compression = true;
-        Ok(writer)
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -510,17 +406,6 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             .and_then(|n| n.checked_add(length))
             .ok_or_else(|| invalid("archive exceeds format width"))
     }
-    /// Conservative final size for an automatically compressed entry, including
-    /// its main-index record and worst-case block directory. Raw storage and
-    /// compression may make the completed archive smaller.
-    pub fn encoded_len_after(&mut self, path: &str, length: u64) -> io::Result<u64> {
-        self.raw_len_after(path, length)?
-            .checked_add(
-                blocks::directory_bytes(length)
-                    .ok_or_else(|| invalid("archive exceeds format width"))?,
-            )
-            .ok_or_else(|| invalid("archive exceeds format width"))
-    }
     /// Store the two export digests before the next payload. Players only
     /// address the payload itself and keep no per-entry conversion keys.
     pub fn fingerprint(&mut self, key: &[u8; 64]) -> io::Result<()> {
@@ -528,55 +413,29 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         self.output.write_all(key)
     }
 
-    /// Transfer one encoded payload and its relative block directory verbatim.
+    /// Transfer one stored payload verbatim.
     pub fn copy_stored(
         &mut self,
         entry: Entry<'_>,
         input: &mut (impl Read + Seek),
     ) -> io::Result<()> {
-        self.append(entry.path, |out, offset, _| {
+        if self.kind == ArchiveKind::Text && entry.storage != EntryStorage::Raw {
+            return Err(invalid("text entries must be raw"));
+        }
+        self.append(entry.path, |out, offset| {
             input.seek(SeekFrom::Start(entry.offset))?;
-            let bytes = entry.encoded_bytes();
+            let bytes = entry.stored_length;
             if io::copy(&mut input.take(bytes), out)? != bytes {
                 return Err(invalid("truncated stored entry"));
             }
-            let directory_offset = match entry.storage {
-                EntryStorage::Raw => 0,
-                EntryStorage::Blocks { .. } => offset + entry.stored_length,
-            };
-            Ok((
-                EntryData {
-                    offset,
-                    directory_offset,
-                    length: entry.length,
-                    version: entry.version,
-                },
-                offset + bytes,
-            ))
+            Ok(EntryData {
+                offset,
+                stored_length: bytes,
+                length: entry.length,
+                version: entry.version,
+            })
         })
         .map(drop)
-    }
-
-    /// Stream compressible input, keeping incompressible blocks raw.
-    pub fn add(&mut self, path: &str, input: &mut impl Read) -> io::Result<Entry<'_>> {
-        self.append(path, |out, offset, scratch| {
-            let mut hash = blake3::Hasher::new();
-            let (length, storage, end) =
-                blocks::write(input, out, &mut hash, offset, true, scratch)?;
-            let directory_offset = match storage {
-                EntryStorage::Raw => 0,
-                EntryStorage::Blocks { directory_offset } => directory_offset,
-            };
-            Ok((
-                EntryData {
-                    offset,
-                    directory_offset,
-                    length,
-                    version: *hash.finalize().as_bytes(),
-                },
-                end,
-            ))
-        })
     }
 
     /// Write a contiguous payload without compression.
@@ -590,7 +449,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         path: &str,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<Entry<'_>> {
-        self.append(path, |out, offset, _| {
+        self.append(path, |out, offset| {
             struct Payload<'a>(&'a mut dyn Write, blake3::Hasher);
             impl Write for Payload<'_> {
                 fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -605,22 +464,19 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             let mut payload = Payload(out, blake3::Hasher::new());
             write(&mut payload)?;
             let length = payload.1.count();
-            Ok((
-                EntryData {
-                    offset,
-                    directory_offset: 0,
-                    length,
-                    version: *payload.1.finalize().as_bytes(),
-                },
-                offset + length,
-            ))
+            Ok(EntryData {
+                offset,
+                stored_length: length,
+                length,
+                version: *payload.1.finalize().as_bytes(),
+            })
         })
     }
 
     fn append(
         &mut self,
         path: &str,
-        write: impl FnOnce(&mut W, u64, &mut blocks::WriteScratch) -> io::Result<(EntryData, u64)>,
+        write: impl FnOnce(&mut W, u64) -> io::Result<EntryData>,
     ) -> io::Result<Entry<'_>> {
         validate_path(path)?;
         u32::try_from(path.len()).map_err(|_| invalid("archive path exceeds format width"))?;
@@ -629,8 +485,8 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         }
         let offset = self.write_offset()?;
         self.payload_end = None;
-        let (entry, end) = write(&mut self.output, offset, &mut self.scratch)?;
-        self.payload_end = Some(end);
+        let entry = write(&mut self.output, offset)?;
+        self.payload_end = Some(offset + entry.stored_length);
         self.index_bytes += ENTRY_FIXED_LEN + path.len() as u64;
         self.entries.insert(path.into(), entry);
         let (path, entry) = self.entries.get_key_value(path).unwrap();

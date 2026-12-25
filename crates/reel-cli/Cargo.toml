@@ -39,7 +39,7 @@ codespan-reporting = "=0.13.1"
 serde_json = "=1.0.157"
 toml = "=1.2.3"
 globset = "=0.4.22"
-reel-package = { path = "../reel-package", features = ["archive-lz4hc"] }
+reel-package = { path = "../reel-package" }
 reel-editor = { path = "../reel-editor" }
 reel-engine = { path = "../reel-engine", features = ["authoring"] }
 reel-render = { path = "../reel-render" }

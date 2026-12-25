@@ -16,15 +16,11 @@ use std::{
     },
 };
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    num::NonZeroU64,
-    sync::Condvar,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU64, sync::Condvar};
 
 pub(crate) use reel_core::queue::Step;
 
-type Handler<R, E> = dyn Fn(R, &AtomicBool, bool) -> Step<R, E> + Send + Sync;
+type Handler<R, E> = dyn Fn(R, &AtomicBool) -> Step<R, E> + Send + Sync;
 
 struct Task<R> {
     payload: R,
@@ -186,13 +182,12 @@ impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
     }
 
     fn run_thread(&self, handler: &Handler<R, E>) {
-        let mut observed_quantum = Duration::ZERO;
         loop {
-            let (entry, deadline) = {
+            let entry = {
                 let mut state = self.state.lock().unwrap();
                 loop {
                     if let Some(entry) = state.queue.pop(None) {
-                        break (entry, state.queue.earliest_deadline());
+                        break entry;
                     }
                     if state.closed() {
                         let clients = state.clients.clone();
@@ -203,17 +198,7 @@ impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
                     state = self.ready.wait(state).unwrap();
                 }
             };
-            // Read ahead only with more slack than the slowest observed step.
-            let started = Instant::now();
-            let read_ahead = deadline.is_none_or(|deadline| {
-                observed_quantum != Duration::ZERO
-                    && deadline.saturating_duration_since(started) > observed_quantum
-            });
-            self.execute(entry, |request, cancelled| {
-                let step = handler(request, cancelled, read_ahead);
-                observed_quantum = observed_quantum.max(started.elapsed());
-                step
-            });
+            self.execute(entry, handler);
         }
     }
 }
@@ -236,7 +221,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
             limits,
             wake,
             0,
-            move |request, cancelled, _| Step::Complete(handler(request, cancelled)),
+            move |request, cancelled| Step::Complete(handler(request, cancelled)),
             cancel_event,
         )
     }
@@ -246,7 +231,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
         limits: QueueLimits,
         wake: WakeSignal,
         realtime_slots: u32,
-        handler: impl Fn(R, &AtomicBool, bool) -> Step<R, E> + Send + Sync + 'static,
+        handler: impl Fn(R, &AtomicBool) -> Step<R, E> + Send + Sync + 'static,
         cancel_event: fn(&mut E),
     ) -> Self {
         let owner = Arc::new(Client::new(wake));
@@ -394,9 +379,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
                 break;
             };
             drop(state);
-            self.lane.execute(entry, |request, cancelled| {
-                handler(request, cancelled, false)
-            });
+            self.lane.execute(entry, handler.as_ref());
             units += 1;
             state = self.lane.state.lock().unwrap();
         }
@@ -546,7 +529,7 @@ mod tests {
                 },
                 WakeSignal::new(|| {}),
                 2,
-                move |mut job: Job, cancelled, _| {
+                move |mut job: Job, cancelled| {
                     if job.id == 1 && job.left == 2 {
                         job.left -= 1;
                         started_tx.send(()).unwrap();

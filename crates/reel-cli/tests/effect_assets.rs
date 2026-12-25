@@ -142,7 +142,7 @@ fn preview_uses_desktop_products_with_stable_code_identity() {
 
 #[cfg(feature = "vita-shader-tests")]
 fn archive_products(archive: &Path) -> Vec<EffectShaderDescriptor> {
-    use reel_package::archive::{ArchiveIndex, ReadScratch};
+    use reel_package::archive::ArchiveIndex;
     use std::fs::File;
     let mut file = File::open(archive).unwrap();
     let index = ArchiveIndex::read(&mut file).unwrap();
@@ -151,8 +151,9 @@ fn archive_products(archive: &Path) -> Vec<EffectShaderDescriptor> {
         .filter(|entry| entry.path.ends_with(".reel-effect"))
         .map(|entry| {
             let mut bytes = vec![0; entry.length as usize];
+            let mut scratch = vec![0; entry.scratch_len(bytes.len()).unwrap()];
             entry
-                .read_range(&mut file, 0, &mut bytes, &mut ReadScratch::new(), || false)
+                .read_range(&mut file, 0, &mut bytes, &mut scratch)
                 .unwrap();
             let (descriptor, raw) =
                 EffectShaderDescriptor::decode_payload(&bytes, bytes.len()).unwrap();

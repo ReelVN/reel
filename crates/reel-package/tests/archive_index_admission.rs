@@ -99,15 +99,15 @@ fn rejected_final_admission_drops_all_allocated_index_storage() {
 }
 
 #[test]
-fn unsorted_v1_records_keep_case_sensitive_lookup_and_utf8_paths() {
+fn unsorted_records_keep_case_sensitive_lookup_and_utf8_paths() {
     let mut bytes = fixture();
     let offset = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
     let mut records = Vec::new();
     let mut cursor = offset;
     while cursor < bytes.len() {
         let path = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
-        records.push(bytes[cursor..cursor + 72 + path].to_vec());
-        cursor += 72 + path;
+        records.push(bytes[cursor..cursor + 60 + path].to_vec());
+        cursor += 60 + path;
     }
     bytes.truncate(offset);
     for record in records.into_iter().rev() {

@@ -320,14 +320,15 @@ fn write_entry(
     let entry = if reel_engine::localization::language(name).is_some()
         || target.as_str() == "web"
         || asset.kind() != "data"
+        // A partial read can require both buffers within the smallest player's
+        // temporary decode budget. Keep large data directly seekable.
+        || fs::metadata(&asset.source)?.len() > reel_player::assets::VITA_DECODE_BYTES / 2
     {
         writer.stream(name, |out| asset.write(name, target, out))?
-    } else if asset.extension().is_none() {
-        writer.add(name, &mut File::open(&asset.source)?)?
     } else {
-        let mut font = Vec::new();
-        asset.write(name, target, &mut font)?;
-        writer.add(name, &mut font.as_slice())?
+        let mut data = Vec::new();
+        asset.write(name, target, &mut data)?;
+        writer.add_data(name, &data)?
     };
     Ok(entry.length)
 }
@@ -413,8 +414,7 @@ impl Volumes<'_> {
                 let name = volume_name(kind, number);
                 let file = File::create_new(self.staging.join(&name))?;
                 manifest.resources.push(name);
-                ArchiveWriter::new_lz4hc(file, ArchiveKind::Resources)?
-                    .with_game_id(&manifest.game_id)
+                ArchiveWriter::new(file, ArchiveKind::Resources)?.with_game_id(&manifest.game_id)
             };
             let mut writer = start(manifest)?;
             for (name, asset) in files {
@@ -426,14 +426,14 @@ impl Volumes<'_> {
                 } else if self.cap < u64::MAX
                     && (asset.extension().is_some()
                         || writer
-                            .encoded_len_after(name, fs::metadata(&asset.source)?.len())?
+                            .raw_len_after(name, fs::metadata(&asset.source)?.len())?
                             .saturating_add(64)
                             > self.cap)
                 {
                     // Only hard-capped targets need the exact length of an unknown
                     // or borderline entry before choosing a volume.
                     let mut stage =
-                        ArchiveWriter::new_lz4hc(tempfile::tempfile()?, ArchiveKind::Resources)?;
+                        ArchiveWriter::new(tempfile::tempfile()?, ArchiveKind::Resources)?;
                     write_entry(&mut stage, name, asset, self.target)?;
                     let (mut file, _) = stage.finish()?;
                     let index = ArchiveIndex::read(&mut file)?;
@@ -443,7 +443,7 @@ impl Volumes<'_> {
                     None
                 };
                 if let Some((file, entry)) = stored {
-                    let size = 64 + entry.encoded_bytes();
+                    let size = 64 + entry.stored_length;
                     if writer.raw_len_after(name, size)? > self.cap && !writer.is_empty() {
                         finish_volume(writer, manifest, index)?;
                         writer = start(manifest)?;

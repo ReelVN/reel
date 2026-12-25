@@ -146,9 +146,7 @@ mod tests {
                 let mut writer =
                     ArchiveWriter::new(File::create(&path).unwrap(), ArchiveKind::Resources)
                         .unwrap();
-                writer
-                    .add("data/sample.bin", &mut bytes.as_slice())
-                    .unwrap();
+                writer.add_data("data/sample.bin", &bytes).unwrap();
                 writer.finish().unwrap();
                 let archives =
                     crate::assets::Archives::open(&[path], options.metadata_bytes).unwrap();

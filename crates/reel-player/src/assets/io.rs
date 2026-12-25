@@ -14,7 +14,7 @@ use file::File;
 #[cfg(target_arch = "wasm32")]
 pub(super) use memory::MemoryIo;
 use reel_core::{
-    budget::{BudgetPool, QueueLimits},
+    budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
     identity::{AssetSource, ContentVersion, IoId},
     io::*,
     profile::{Phase, Scope},
@@ -43,7 +43,6 @@ struct Reading {
     version: Option<ContentVersion>,
     eof: bool,
     location: Option<pack::Location>,
-    cursor: Option<Box<reel_package::archive::ReadCursor>>,
 }
 impl Reading {
     fn new(request: ReadRequest) -> Self {
@@ -53,15 +52,9 @@ impl Reading {
             version: None,
             eof: false,
             location: None,
-            cursor: None,
         }
     }
-    fn step(
-        &mut self,
-        files: &mut Files,
-        cancelled: &AtomicBool,
-        read_ahead: bool,
-    ) -> Result<bool, IoError> {
+    fn step(&mut self, files: &mut Files, cancelled: &AtomicBool) -> Result<bool, IoError> {
         let mut file = files.open(
             &self.request.resource,
             self.location,
@@ -80,29 +73,20 @@ impl Reading {
             self.eof = request.offset + length as u64 == file.length;
             self.version = Some(file.version);
             request.resource.version = Some(file.version);
-            if length > reel_package::archive::BLOCK_BYTES
-                && let Some((entry, _)) = &file.compressed
-            {
-                self.cursor = Some(Box::new(
-                    entry
-                        .read_cursor(request.offset, length)
-                        .map_err(io_error)?,
-                ));
-            }
             self.length = Some(length);
             length
         };
         let start = self.request.output.as_slice().len();
         let offset = self.request.offset + start as u64;
-        let quantum = reel_package::archive::BLOCK_BYTES
-            - offset as usize % reel_package::archive::BLOCK_BYTES;
-        let end = length.min(start + quantum);
+        let end = if file.compressed.is_some() {
+            length
+        } else {
+            length.min(start.saturating_add(64 << 10))
+        };
         file.read_at(
             offset,
             self.request.output.append_zeroed(end - start),
-            self.cursor.as_deref_mut(),
             cancelled,
-            read_ahead,
         )?;
         Ok(end == length)
     }
@@ -124,9 +108,6 @@ pub struct PackIo(FileIo);
 struct FileIo {
     worker: Worker<(IoId, Request), IoEvent>,
     indexes: Option<Arc<pack::MountedIndexes>>,
-    // Archive reads may retain a cursor between quanta. Overlays resolve on
-    // the worker, so this reservation cannot depend on an index lookup here.
-    cursor_bytes: usize,
     ids: RequestIds<IoId>,
     limits: QueueLimits,
 }
@@ -233,10 +214,7 @@ struct ReadFile<'a> {
     length: u64,
     version: ContentVersion,
     location: Option<pack::Location>,
-    compressed: Option<(
-        reel_package::archive::Entry<'a>,
-        &'a mut reel_package::archive::ReadScratch,
-    )>,
+    compressed: Option<(reel_package::archive::Entry<'a>, &'a BudgetPool)>,
 }
 enum ReadHandle<'a> {
     Archive(std::sync::MutexGuard<'a, File>),
@@ -259,10 +237,11 @@ impl<'a> ReadFile<'a> {
         &mut self,
         offset: u64,
         output: &mut [u8],
-        cursor: Option<&mut reel_package::archive::ReadCursor>,
         cancelled: &AtomicBool,
-        read_ahead: bool,
     ) -> Result<(), IoError> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(failure("read cancelled"));
+        }
         let file = match &mut self.file {
             ReadHandle::File(file) => &mut **file,
             ReadHandle::Archive(file) => &mut **file,
@@ -273,40 +252,24 @@ impl<'a> ReadFile<'a> {
                 return Ok(());
             }
         };
-        if let Some((entry, scratch)) = &mut self.compressed {
-            let mut single;
-            let cursor = if let Some(cursor) = cursor {
-                cursor
-            } else {
-                single = entry.read_cursor(offset, output.len()).map_err(io_error)?;
-                &mut single
-            };
-            cursor.set_read_ahead(read_ahead);
+        if let Some((entry, pool)) = self.compressed {
+            let n = entry.scratch_len(output.len()).map_err(io_error)?;
+            let mut scratch = OwnedBytes::with_capacity(n, pool, Domain::Archive)
+                .map_err(|e| failure(e.message))?;
             return entry
-                .read_range_with_cursor(file, offset, output, scratch, cursor, || {
-                    cancelled.load(Ordering::Acquire)
-                })
+                .read_range(file, offset, output, scratch.append_zeroed(n))
                 .map_err(io_error);
         }
         file.seek(SeekFrom::Start(self.offset + offset))
             .map_err(io_error)?;
-        for chunk in output.chunks_mut(reel_package::archive::BLOCK_BYTES) {
-            if cancelled.load(Ordering::Acquire) {
-                return Err(failure("read cancelled"));
-            }
-            file.read_exact(chunk).map_err(io_error)?;
-        }
-        Ok(())
+        file.read_exact(output).map_err(io_error)
     }
 }
 impl FileIo {
     fn new(files: Files, limits: QueueLimits, wake: WakeSignal) -> Self {
-        let (indexes, cursor_bytes) = match &files {
-            Files::Pack(files) => (
-                files.immutable_indexes(),
-                size_of::<reel_package::archive::ReadCursor>(),
-            ),
-            _ => (None, 0),
+        let indexes = match &files {
+            Files::Pack(files) => files.immutable_indexes(),
+            _ => None,
         };
         let files = Mutex::new(files);
         Self {
@@ -314,7 +277,7 @@ impl FileIo {
                 limits,
                 wake,
                 2,
-                move |(id, request), cancelled, read_ahead| {
+                move |(id, request), cancelled| {
                     let _timing = Scope::new(Phase::Read);
                     let (scope, result) = match request {
                         Request::Describe(r) => {
@@ -335,7 +298,7 @@ impl FileIo {
                         }
                         Request::Read(mut reading) => {
                             let mut files = files.lock().unwrap();
-                            let result = reading.step(&mut files, cancelled, read_ahead);
+                            let result = reading.step(&mut files, cancelled);
                             drop(files);
                             if matches!(result, Ok(false)) {
                                 return Step::Continue((id, Request::Read(reading)));
@@ -364,7 +327,6 @@ impl FileIo {
                 |event| event.result = Terminal::Cancelled,
             ),
             indexes,
-            cursor_bytes,
             ids: RequestIds::default(),
             limits,
         }
@@ -396,7 +358,6 @@ impl AssetIo for FileIo {
         Ok(Box::new(Self {
             worker: self.worker.reader(wake)?,
             indexes: None,
-            cursor_bytes: self.cursor_bytes,
             ids: self.ids.clone(),
             limits: self.limits,
         }))
@@ -431,11 +392,7 @@ impl AssetIo for FileIo {
         })
     }
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>> {
-        let mut storage = size_of::<Request>();
-        if request.len as usize > reel_package::archive::BLOCK_BYTES {
-            storage += self.cursor_bytes;
-        }
-        let bytes = match request.queue_bytes(storage) {
+        let bytes = match request.queue_bytes(size_of::<Request>()) {
             Ok(bytes) => bytes,
             Err(reason) => return Err(Rejected { request, reason }),
         };

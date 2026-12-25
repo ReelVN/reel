@@ -4,7 +4,7 @@ use reel_core::{
     identity::{AssetSource, ContentVersion},
     io::{AssetInfo, IoError, IoErrorCode},
 };
-use reel_package::archive::{self, ArchiveIndex, EntryStorage, ReadScratch};
+use reel_package::archive::{self, ArchiveIndex, EntryStorage};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -70,15 +70,10 @@ pub(super) struct MountedIndexes {
     pool: BudgetPool,
     bytes: u64,
 }
-struct Workspace {
-    scratch: ReadScratch,
-    source: Option<usize>,
-}
 pub(super) struct Files {
     files: Vec<Arc<Mutex<File>>>,
     indexes: Arc<MountedIndexes>,
     overlay: Option<directory::Files>,
-    workspace: Option<Box<Workspace>>,
     temporary: BudgetPool,
 }
 impl Drop for MountedIndexes {
@@ -87,16 +82,6 @@ impl Drop for MountedIndexes {
         self.pool.release(Domain::Archive, self.bytes)
     }
 }
-impl Drop for Files {
-    fn drop(&mut self) {
-        if let Some(workspace) = self.workspace.take() {
-            drop(workspace);
-            self.temporary
-                .release(Domain::Archive, archive::SCRATCH_BYTES as u64)
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Location {
     archive: usize,
@@ -123,23 +108,11 @@ impl Files {
             pool: metadata.clone(),
             bytes,
         });
-        let workspace = if indexes.volumes.iter().any(ArchiveIndex::has_block_entries) {
-            temporary
-                .try_reserve(Domain::Archive, archive::SCRATCH_BYTES as u64)
-                .map_err(|e| failure(format!("archive workspace: {}", e.message)))?;
-            Some(Box::new(Workspace {
-                scratch: ReadScratch::new(),
-                source: None,
-            }))
-        } else {
-            None
-        };
         Ok(Self {
             files,
             indexes,
             temporary: temporary.clone(),
             overlay,
-            workspace,
         })
     }
     pub(super) fn immutable_indexes(&self) -> Option<Arc<MountedIndexes>> {
@@ -165,17 +138,8 @@ impl Files {
                 message: format!("asset not found in mounted archives: {}", source.key.0),
             })?;
         let descriptor = self.indexes.entry(location);
-        let compressed = match descriptor.storage {
-            EntryStorage::Raw => None,
-            EntryStorage::Blocks { .. } => {
-                let workspace = self.workspace.as_mut().unwrap();
-                if workspace.source != Some(location.archive) {
-                    workspace.scratch.clear_encoded();
-                    workspace.source = Some(location.archive);
-                }
-                Some((descriptor, &mut workspace.scratch))
-            }
-        };
+        let compressed =
+            (descriptor.storage == EntryStorage::Lz4).then_some((descriptor, &self.temporary));
         Ok(ReadFile {
             file: ReadHandle::Archive(self.files[location.archive].lock().unwrap()),
             offset: descriptor.offset,

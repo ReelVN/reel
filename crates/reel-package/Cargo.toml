@@ -6,13 +6,9 @@ rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Bounded ASB code-container codec and static metadata validation"
 
-[features]
-archive-lz4hc = ["dep:lz4"]
-
 [dependencies]
 aside-vm = { path = "../aside-vm" }
 blake3 = "=1.8.9"
-lz4 = { version = "=1.28.1", optional = true }
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }

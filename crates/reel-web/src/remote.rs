@@ -236,7 +236,11 @@ impl Resources {
                 total,
                 AssetOptions::default().metadata_bytes,
             )?;
-            if index.identity != distribution.volumes[i] || index.has_block_entries() {
+            if index.identity != distribution.volumes[i]
+                || index
+                    .entries()
+                    .any(|e| e.storage != archive::EntryStorage::Raw)
+            {
                 return Err(
                     "Web resource archive does not match ASB or requires decompression".into(),
                 );

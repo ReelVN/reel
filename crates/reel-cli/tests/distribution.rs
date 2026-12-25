@@ -9,7 +9,7 @@ use reel_engine::{
     aside::{SliceBudget, VmLimits},
 };
 use reel_package::{
-    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter, ReadScratch},
+    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter},
     distribution::TEXT_POOL_ENTRY,
     resource_target::ResourceTarget,
 };
@@ -304,10 +304,9 @@ fn development_and_release_relocate_and_release_accepts_translation_patches() {
                 assert_eq!(index.entries().len(), 3);
                 for entry in index.entries() {
                     let mut content = vec![0; entry.length.try_into().unwrap()];
+                    let mut scratch = vec![0; entry.scratch_len(content.len()).unwrap()];
                     entry
-                        .read_range(&mut file, 0, &mut content, &mut ReadScratch::new(), || {
-                            false
-                        })
+                        .read_range(&mut file, 0, &mut content, &mut scratch)
                         .unwrap();
                     assert_eq!(
                         content,
@@ -783,17 +782,10 @@ fn release_separates_media_and_keeps_mp4_seekable() {
     assert_eq!(entry.storage, EntryStorage::Raw);
     assert_eq!(entry.stored_length, clip.len() as u64);
     assert_eq!(entry.version, *blake3::hash(clip).as_bytes());
-    let mut scratch = ReadScratch::new();
     let mut bytes = [0; 128];
     for offset in [clip.len() - bytes.len(), 23] {
         entry
-            .read_range(
-                &mut archive,
-                offset as u64,
-                &mut bytes,
-                &mut scratch,
-                || false,
-            )
+            .read_range(&mut archive, offset as u64, &mut bytes, &mut [])
             .unwrap();
         assert_eq!(bytes, clip[offset..offset + bytes.len()]);
     }
@@ -801,7 +793,7 @@ fn release_separates_media_and_keeps_mp4_seekable() {
     let index = ArchiveIndex::read(&mut archive).unwrap();
     assert!(matches!(
         index.get("data.bin").unwrap().storage,
-        EntryStorage::Blocks { .. }
+        EntryStorage::Lz4
     ));
     fs::create_dir(output.join("patches")).unwrap();
     let patch = |path: &str, game: &str, bytes: &[u8]| {
