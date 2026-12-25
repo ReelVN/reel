@@ -126,10 +126,19 @@ fn linear_pixels_completion_and_frozen_crossfade() {
         RecordWidget::new(scene(Color::from_rgba8(255, 0, 0, 128))),
         Affine::IDENTITY,
     );
-    let mut b = widget_bridge(
-        RecordWidget::new(scene(Color::from_rgba8(0, 0, 255, 255))),
-        Affine::IDENTITY,
-    );
+    let mut top = Scene::new();
+    top.push_group(Default::default());
+    top.push_clip(reel_ui::imaging::record::Clip::Fill {
+        transform: Affine::IDENTITY,
+        shape: Geometry::Rect(Rect::new(0., 0., 200., 300.)),
+        fill_rule: Default::default(),
+    });
+    fill(&mut top, Color::from_rgb8(0, 0, 255));
+    top.pop_clip();
+    top.pop_group();
+    let mut widget = RecordWidget::new(top);
+    widget.clip = false;
+    let mut b = widget_bridge(widget, Affine::IDENTITY);
     let a = build(a.record(FrameId(1)).unwrap(), empty_snapshot());
     let b = build(b.record(FrameId(2)).unwrap(), empty_snapshot());
     let prepared = renderer.crossfade(&a, &b, 0.5).unwrap();
@@ -141,10 +150,10 @@ fn linear_pixels_completion_and_frozen_crossfade() {
     let targets = renderer.usage().targets;
     assert!(targets > 0);
     let pixels = renderer.readback(prepared).unwrap();
-    let p = pixels[100 * 400 + 100];
-    assert!((p[0] - 128. / 255. * 0.5).abs() < 0.005, "{p:?}");
-    assert!((p[2] - 0.5).abs() < 0.005, "{p:?}");
-    assert!((p[3] - (128. / 255. + 1.) * 0.5).abs() < 0.005, "{p:?}");
+    let red = 128. / 255. * 0.5;
+    let p = pixel(&pixels, 100, 100);
+    close(p, [red, 0., 0.5, red + 0.5]);
+    close(pixel(&pixels, 300, 100), [red, 0., 0., red]);
     assert!(!renderer.has_pending());
     let repeated = renderer.crossfade(&a, &b, 0.5).unwrap();
     assert_eq!(renderer.usage().targets, targets);

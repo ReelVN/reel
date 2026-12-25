@@ -205,9 +205,10 @@ impl<'a, T: Clone> Stream<'a, T> {
                 return Ok(());
             }
             GroupStep::Inline(fill) => {
-                let state = backend.state();
-                state.scissor = state.scissor.intersect(fill.scissor);
+                let parent = backend.state().scissor;
+                backend.state().scissor = parent.intersect(fill.scissor);
                 backend.inline(self, &fill)?;
+                backend.state().scissor = parent;
                 self.cursor.next += fill.consumed;
                 return Ok(());
             }
