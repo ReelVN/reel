@@ -408,6 +408,11 @@ impl crate::aside::Session {
         e.sync(heap, host)?;
         let replay = input.event.replay_id();
         let mut notify = None;
+        let mut start = |vm: &mut aside_vm::executor::Vm, method, args: &[Value], context| {
+            let target = CallbackTarget::Node(id);
+            self.scheduler
+                .start_callback(vm, &mut self.reading, target, method, args, context)
+        };
         match &input.event {
             CompositionCancelled => e
                 .pending
@@ -478,17 +483,12 @@ impl crate::aside::Session {
                 } else {
                     let inserted = e.replacement(value, edit)?;
                     let proposal = runtime::proposal(heap, host, value, edit, inserted)?;
-                    let method = self
-                        .vm
-                        .bind_native(host, self.natives.text_filter.unwrap())?;
-                    let task = self.scheduler.start_callback(
-                        &mut self.vm,
-                        &mut self.reading,
-                        CallbackTarget::Node(id),
-                        method,
-                        &[proposal, filter],
-                        Context::NoWait,
-                    )?;
+                    let adapter = self
+                        .natives
+                        .text_filter
+                        .ok_or(AdapterError::Input("missing edit filter"))?;
+                    let method = self.vm.bind_native(host, adapter)?;
+                    let task = start(&mut self.vm, method, &[proposal, filter], Context::NoWait)?;
                     e.active = Some((task, Some(edit.clone())));
                 }
             }
@@ -503,15 +503,11 @@ impl crate::aside::Session {
                 } else {
                     "undo"
                 };
-                let method = self.vm.bind_host_method(host, name)?.unwrap();
-                let task = self.scheduler.start_callback(
-                    &mut self.vm,
-                    &mut self.reading,
-                    CallbackTarget::Node(id),
-                    method,
-                    &[],
-                    Context::Ordinary,
-                )?;
+                let method = self
+                    .vm
+                    .bind_host_method(host, name)?
+                    .ok_or(AdapterError::Input("missing history command"))?;
+                let task = start(&mut self.vm, method, &[], Context::Ordinary)?;
                 e.active = Some((task, None));
             }
             _ => return Ok(false),

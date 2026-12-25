@@ -167,19 +167,13 @@ pub(in crate::aside) fn dispatch(
         _ => Value::NULL,
     };
     let redo = matches!(command, Redo);
-    let index = if redo {
-        editor.cursor
-    } else {
-        editor.cursor.wrapping_sub(1)
-    };
-    if matches!(command, Undo | Redo) || result.tag() != ValueTag::Null {
-        work += editor.text.len();
-        if let Some(d) = editor.entries.get(index) {
-            work += d.removed.len() + d.inserted.len();
-        }
-        if result.tag() != ValueTag::Null {
-            work += vm.heap().info(result)?.len as usize;
-        }
+    let index = editor.cursor.wrapping_sub(usize::from(!redo));
+    if result.tag() != ValueTag::Null {
+        work += editor.text.len() + vm.heap().info(result)?.len as usize;
+    } else if matches!(command, Undo | Redo)
+        && let Some(d) = editor.entries.get(index)
+    {
+        work += editor.text.len() + d.removed.len() + d.inserted.len();
     }
     let work = work.min(u32::MAX as usize) as u32;
     if budget.with_minimum(work) < work {
