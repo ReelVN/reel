@@ -127,7 +127,7 @@ impl TaskSlice {
             Capacity::Blocked => {}
         }
         if vm.heap().phase() == GcPhase::Idle {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionGcBegin);
+            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionGc);
             vm.begin_collection()?;
         }
         self.capacity = Capacity::RetryRequested;

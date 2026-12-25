@@ -330,13 +330,8 @@ impl Game {
         if self.trace_progress {
             self.profile_progress();
         }
-        let maintenance =
-            reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMaintenance);
         self.reject_uninstalled_requests()?;
-        let save_turn = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionSaves);
-            self.maintain_saves(now_ns, budget, &mut now)?
-        };
+        let save_turn = self.maintain_saves(now_ns, budget, &mut now)?;
         if save_turn {
             return Ok(());
         }
@@ -349,7 +344,6 @@ impl Game {
             _ if self.clock.suspended() => return Ok(()),
             _ => self.maintain_live_services()?,
         }
-        drop(maintenance);
         if self.script.active() && self.clock_batch.is_none() && self.needs_tick() {
             let sample = now();
             // Service work can exhaust the window. Keep the requested sample
@@ -450,14 +444,8 @@ impl Game {
     }
 
     fn maintain_live_services(&mut self) -> Result<(), Error> {
-        let media_changed = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMedia);
-            self.session.maintain_media(&mut self.media)?
-        };
-        let assets_changed = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionAssets);
-            self.session.maintain_asset_reads(64)?
-        };
+        let media_changed = self.session.maintain_media(&mut self.media)?;
+        let assets_changed = self.session.maintain_asset_reads(64)?;
         if media_changed | assets_changed
             || (self.session.task().is_none() && !self.session.has_live_work())
         {

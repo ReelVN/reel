@@ -74,10 +74,7 @@ fn remember_driver_error(fault: &Mutex<Option<Arc<DriverFault>>>, error: wgpu::E
 impl Gpu {
     pub(super) fn submit(&self, encoder: wgpu::CommandEncoder) {
         let _submit = reel_core::profile::Scope::new(reel_core::profile::Phase::RenderFence);
-        let command = {
-            let _finish = reel_core::profile::Scope::new(reel_core::profile::Phase::CommandFinish);
-            encoder.finish()
-        };
+        let command = encoder.finish();
         self.queue.submit([command]);
     }
     pub fn generation(&self) -> DeviceGeneration {

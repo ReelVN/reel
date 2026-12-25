@@ -495,7 +495,6 @@ impl StageView {
         self.resolve_metadata_for(images, false)
     }
     fn resolve_metadata_for(&mut self, images: &crate::images::Images, required_only: bool) {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiImageResolve);
         let mut leases = Vec::new();
         let mut resources = std::collections::BTreeSet::new();
         let mut retain = |lease: &ResourceLease| {
@@ -723,7 +722,6 @@ impl StageWidget {
         visit(root, self.root.as_ref()?.id())
     }
     pub fn sync(this: &mut WidgetMut<'_, Self>, view: &StageView) {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiWidgetSync);
         let root = view
             .root
             .as_ref()

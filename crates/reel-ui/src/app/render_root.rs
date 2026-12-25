@@ -868,7 +868,6 @@ impl RenderRoot {
     ///
     /// See the [passes documentation](crate::doc::pass_system) for details.
     pub(crate) fn run_rewrite_passes(&mut self) {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiRewrite);
         const REWRITE_PASSES_MAX: usize = 4;
 
         for _ in 0..REWRITE_PASSES_MAX {

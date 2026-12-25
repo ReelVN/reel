@@ -78,7 +78,6 @@ impl<'a> RasterRun<'a> {
         results: &mut [Result<Option<GlyphBitmap>, GpuError>],
         max_dimension: u32,
     ) {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphRaster);
         let mut prepared = match context.prepare(self.source, self.run, self.density) {
             Ok(prepared) => prepared,
             Err(record) => {

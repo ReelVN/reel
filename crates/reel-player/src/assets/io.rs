@@ -206,7 +206,6 @@ impl Files {
         validate_path: bool,
         cancelled: &AtomicBool,
     ) -> Result<ReadFile<'_>, IoError> {
-        let _timing = Scope::new(Phase::ReadOpen);
         if cancelled.load(Ordering::Acquire) {
             return Err(failure("read cancelled"));
         }
@@ -264,7 +263,6 @@ impl<'a> ReadFile<'a> {
         cancelled: &AtomicBool,
         read_ahead: bool,
     ) -> Result<(), IoError> {
-        let _timing = Scope::new(Phase::ReadPayload);
         let file = match &mut self.file {
             ReadHandle::File(file) => &mut **file,
             ReadHandle::Archive(file) => &mut **file,

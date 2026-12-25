@@ -389,13 +389,11 @@ impl Session {
 
     /// Publish the properties of the same mounted objects after script work.
     pub fn sync_stage(&mut self) -> Result<(), AdapterError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiStageSync);
+        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiSync);
 
         if !self.reactive_settled() && !self.virtual_feedback_boundary() {
             return Ok(());
         }
-        let _properties =
-            reel_core::profile::Scope::new(reel_core::profile::Phase::StageProperties);
         self.stage.sync(self.vm.heap_mut())
     }
     /// Author execution has reached a commit boundary and the stage's complete

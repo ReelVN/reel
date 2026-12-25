@@ -633,14 +633,12 @@ impl Game {
     }
     fn update_stage(&mut self, stage: Option<&reel_ui::stage::Stage>, feedback: bool) {
         let stage = stage.unwrap_or_else(|| self.session.stage());
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiStageView);
         self.image_preparation.invalidate_coverage();
         let previous = self.pending_stage.as_ref().or(self.stage.as_ref());
         if previous.is_some_and(|view| view.matches(stage)) {
             return;
         }
 
-        reel_core::profile::count(reel_core::profile::Phase::ProjectionChanged);
         let mut view = StageView::update(stage, previous);
         view.presentation_request = previous.map_or(0, |view| view.presentation_request);
         view.feedback = feedback

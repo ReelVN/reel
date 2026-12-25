@@ -648,7 +648,6 @@ impl Session {
         budget: SessionBudget,
         mut now: impl FnMut() -> u64,
     ) -> Result<SessionStep, AdapterError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionSchedule);
         self.scheduler.ordinary_step_executed = false;
         self.live()?;
         if self.scheduler.command.is_some() {

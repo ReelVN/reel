@@ -429,7 +429,6 @@ impl GroupEffects for Context<'_> {
         } else {
             None
         };
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::EffectComposite);
         let attachment = output.attachment(self.target_writes.write(output.slot, overwrite));
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("prepared effect"),
@@ -500,7 +499,6 @@ impl GroupEffects for Context<'_> {
         } else {
             self.target()?
         };
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SourceComposite);
         if self.state.scissor.empty() {
             return Ok(output);
         }

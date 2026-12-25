@@ -561,6 +561,7 @@ impl Renderer {
             }
             // Cold image uploads may yield Busy. Complete that admission before
             // preparing glyphs so retries cannot discard and rerasterize their work.
+            let upload = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
             let images = self.images.prepare(
                 &self.gpu,
                 crate::common::resources::FrameRequest::new(frame, capture),
@@ -569,6 +570,7 @@ impl Renderer {
                 &self.owner,
                 &self.glyphs,
             )?;
+            drop(upload);
             // Image uploads own a separate submission slot. Claim the frame's
             // slot after they submit, before building anything a busy retry drops.
             let owner = admit(&self.owner, self.gpu.limits.max_inflight)?;
@@ -718,13 +720,6 @@ impl Renderer {
                     })?
                     .0
             };
-            #[cfg(feature = "profiling")]
-            reel_core::profile::count(match (quality.format, quality.samples) {
-                (wgpu::TextureFormat::Rgba16Float, 4) => reel_core::profile::Phase::RenderTier16f4x,
-                (wgpu::TextureFormat::Rgba16Float, 1) => reel_core::profile::Phase::RenderTier16f1x,
-                (wgpu::TextureFormat::Rgba8Unorm, 1) => reel_core::profile::Phase::RenderTier8u1x,
-                _ => unreachable!("negotiated color target quality"),
-            });
             let pipelines = self.pipelines.get(&self.gpu, quality)?;
             let coverage_pipeline = if offscreen.coverage_requirements().iter().len() != 0 {
                 Some(
@@ -826,6 +821,7 @@ impl Renderer {
                     &mut ctx.frame_effects,
                     &mut ctx.offscreen,
                 );
+            let replay = reel_core::profile::Scope::new(reel_core::profile::Phase::Replay);
             let mut output = ctx.stream(frame.drawing(), transform, second.is_none())?;
             ctx.offscreen.disable_batches();
             let mut frames = vec![frame.clone()];
@@ -849,6 +845,7 @@ impl Renderer {
                 }
                 frames.push(second.clone());
             }
+            drop(replay);
             ctx.frame_effects
                 .seal(&ctx.target_writes, |target, token| target.pin_effect(token));
             let (effect_pending, effect_pins) = ctx.frame_effects.into_work();

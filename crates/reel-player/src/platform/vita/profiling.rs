@@ -98,7 +98,6 @@ pub(super) fn record_device(
     video_budget: &reel_core::budget::BudgetPool,
     waits: &Waits,
 ) {
-    let _observer = reel_core::profile::Scope::new(reel_core::profile::Phase::Observer);
     let Ok(native) = backend.native_memory_usage() else {
         return;
     };
@@ -261,7 +260,6 @@ pub(super) fn record_device(
 
 /// Read existing accounting without polling or adding a GPU synchronization.
 pub(super) fn record_submission(recording: &mut Recording, backend: &GxmBackend) {
-    let _observer = reel_core::profile::Scope::new(reel_core::profile::Phase::Observer);
     let sample = backend.native_memory_usage().ok().map(|usage| {
         let t = usage.submission_timing;
         [

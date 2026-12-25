@@ -248,7 +248,6 @@ impl Images {
         gpu: &super::ownership::Device,
         item: &crate::common::image_plan::Required<'_>,
     ) -> Result<Pending, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageAllocate);
         let source = item.source;
         let pixels = if source.pixel_byte_len().is_some() {
             Some(crate::common::image_plan::required_pixels(source)?)
@@ -538,8 +537,6 @@ fn progress(
             scratch.resize(bytes, 0);
             let data = scratch.as_mut_slice();
             let start = pending.row as usize * stride;
-            let conversion =
-                reel_core::profile::Scope::new(reel_core::profile::Phase::ImageConvert);
             for (source, target) in pixels[start..start + rows as usize * stride]
                 .as_chunks::<4>()
                 .0
@@ -549,17 +546,12 @@ fn progress(
                 *target =
                     crate::common::resources::rgba8(source, pending.image.encoding, alpha, false);
             }
-            drop(conversion);
-            let _transfer =
-                reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
             gpu.upload(texture, [0, pending.row], [size[0], rows], data, row)?;
             pending.row += rows;
             *quota = quota.saturating_sub(bytes as u64);
         } else {
             let start = pending.row as usize * stride;
             let span = (rows as usize - 1) * stride + row;
-            let _transfer =
-                reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
             gpu.upload(
                 texture,
                 [0, pending.row],

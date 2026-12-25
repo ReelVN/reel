@@ -134,7 +134,6 @@ impl Cache {
                 capacity = rounded;
             }
         }
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
         let create = |label, size, usage| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),

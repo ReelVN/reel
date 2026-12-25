@@ -37,7 +37,6 @@ impl Context<'_> {
         target: &Target,
         pending: &[DeferredComposite<'_>],
     ) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::CompositeBatch);
         self.flush_draws()?;
         let clear = self.target_writes.take(target.slot);
         self.pipelines.composite_batch(

@@ -17,64 +17,13 @@ use std::io::{self, Write};
 const CAPACITY: usize = 512;
 const SLOW_CAPACITY: usize = 64;
 const LABELS: usize = super::SEGMENTS;
-const CALL_PHASES: [Phase; 6] = [
-    Phase::VmSlice,
-    Phase::HostCall,
-    Phase::SessionGc,
-    Phase::RenderTier16f4x,
-    Phase::RenderTier16f1x,
-    Phase::RenderTier8u1x,
-];
-const PHASES: [Phase; 42] = [
-    Phase::VmSlice,
-    Phase::HostCall,
-    Phase::SessionGc,
-    Phase::SessionActivity,
-    Phase::SessionSchedule,
-    Phase::StageProperties,
-    Phase::Session,
-    Phase::Tick,
-    Phase::UiSync,
-    Phase::Record,
-    Phase::Compile,
-    Phase::Replay,
-    Phase::Present,
-    Phase::Poll,
-    Phase::HostWait,
-    Phase::Input,
-    Phase::ControlPoll,
-    Phase::TargetCreate,
-    Phase::SessionDiagnostics,
-    Phase::RenderSubmission,
-    Phase::SessionMaintenance,
-    Phase::SessionGcBegin,
-    Phase::Screen,
-    Phase::ImagePlan,
-    Phase::Upload,
-    Phase::OffscreenPlan,
-    Phase::RetainedPlan,
-    Phase::UiImageRequests,
-    Phase::SessionMedia,
-    Phase::SessionSaves,
-    Phase::SessionAssets,
-    Phase::RenderFence,
-    Phase::UiRewrite,
-    Phase::UiLayout,
-    Phase::UiCompose,
-    Phase::UiPaint,
-    Phase::UiGeometry,
-    Phase::UiImageResolve,
-    Phase::GeometryUpload,
-    Phase::GeometryPack,
-    Phase::DrawPrepare,
-    Phase::UiPaintRecord,
-];
+const CALL_PHASES: [Phase; 3] = [Phase::VmSlice, Phase::HostCall, Phase::SessionGc];
 
 struct Pending {
     active: u64,
     loops: u64,
     max_loop: u64,
-    micros: [u64; PHASES.len()],
+    micros: [u64; reel_core::profile::NAMES.len()],
     upload_bytes: u64,
     projection_updates: u64,
     calls: [u64; CALL_PHASES.len()],
@@ -85,7 +34,7 @@ impl Default for Pending {
             active: 0,
             loops: 0,
             max_loop: 0,
-            micros: [0; PHASES.len()],
+            micros: [0; reel_core::profile::NAMES.len()],
             upload_bytes: 0,
             projection_updates: 0,
             calls: [0; CALL_PHASES.len()],
@@ -185,8 +134,8 @@ impl Frames {
         for (count, phase) in self.pending.calls.iter_mut().zip(CALL_PHASES) {
             *count += row.phases.calls[phase as usize];
         }
-        for (slot, phase) in self.pending.micros.iter_mut().zip(PHASES) {
-            *slot += row.phases.micros[phase as usize];
+        for (slot, value) in self.pending.micros.iter_mut().zip(row.phases.micros) {
+            *slot += value;
         }
         let presented = row.phases.calls[Phase::Present as usize];
         if presented == 0 {
@@ -293,8 +242,8 @@ impl Frames {
             out,
             "frame_columns\tsegment\tindex\tpartial\telapsed_us\tspan_us\tactive_us\tloops\tmax_loop_us\tpresent_calls\tgeometry_upload_bytes\tloop_begin\tloop_end\tprojection_update_begin\tprojection_update_end\tprojection_updates_count\tretained_slow"
         )?;
-        for phase in PHASES {
-            write!(out, "\t{}_us", reel_core::profile::NAMES[phase as usize])?;
+        for name in reel_core::profile::NAMES {
+            write!(out, "\t{name}_us")?;
         }
         for phase in CALL_PHASES {
             write!(out, "\t{}_calls", reel_core::profile::NAMES[phase as usize])?;

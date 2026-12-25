@@ -222,7 +222,6 @@ impl Cache {
 
 impl Buffer {
     fn allocate(gpu: &Gpu, bytes: u64) -> Result<Self, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageStagingCreate);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("reusable image upload"),
             size: bytes,

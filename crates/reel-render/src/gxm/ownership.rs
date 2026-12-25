@@ -12,7 +12,6 @@ pub(super) struct Device {
 impl Device {
     #[inline]
     pub fn draw(&self, draw: native::Draw<'_>) -> Result<(), native::Error> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DriverDraw);
         #[cfg(feature = "profiling")]
         {
             let data = self.draw_trace_data(&draw);
@@ -32,7 +31,6 @@ impl Device {
                 context.clear(target, color)
             });
         }
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DriverClear);
         #[cfg(feature = "profiling")]
         {
             let data = crate::profiling::TraceData {
@@ -75,7 +73,6 @@ impl Device {
                 context.draw_filtered(draw, filter)
             });
         }
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DriverDraw);
         #[cfg(feature = "profiling")]
         {
             let data = self.draw_trace_data(&draw);

@@ -65,7 +65,6 @@ impl Context<'_> {
             y: p[1],
             z: 0,
         };
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TextureCopy);
         self.encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &source.texture,

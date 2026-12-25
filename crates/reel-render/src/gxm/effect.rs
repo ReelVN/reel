@@ -433,7 +433,6 @@ impl GroupEffects for Context<'_> {
         } else {
             0
         };
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::EffectComposite);
         let _draw = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
         #[cfg(feature = "profiling")]
         let submit_start = std::time::Instant::now();
@@ -533,7 +532,6 @@ impl GroupEffects for Context<'_> {
         } else {
             self.target()?
         };
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SourceComposite);
         if self.state.scissor.empty() {
             return Ok(output);
         }

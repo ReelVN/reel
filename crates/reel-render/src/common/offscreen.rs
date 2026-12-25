@@ -163,7 +163,6 @@ impl Plan {
         resident: Option<ResidentTargets<'_>>,
         mut collect: impl FnMut(&super::target_plan::Input<'_>, u64, u64) -> Result<(u64, T), GpuError>,
     ) -> Result<(Self, u64, T), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::OffscreenPlan);
         let padding = if samples > 1 && resident.is_some_and(|targets| targets.borrow_viewport) {
             super::target_storage::Padding::desktop_multisample()
         } else {

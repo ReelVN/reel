@@ -17,7 +17,6 @@ impl Mesh {
         sampling: ImageSampling,
         at: RecordLocation,
     ) -> Result<Self, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
         let sampler = &draw.brush.sampler;
         if sampler.quality == ImageQuality::High
             || sampler.x_extend != Extend::Pad

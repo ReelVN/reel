@@ -508,7 +508,6 @@ impl MediaBackend for MediaPlayer {
         #[cfg(feature = "profiling")]
         if self.profile_at.elapsed() >= Duration::from_secs(1) {
             self.profile_at = std::time::Instant::now();
-            let _observer = reel_core::profile::Scope::new(reel_core::profile::Phase::Observer);
             let report = self.profile("playing");
             if let Ok(mut pending) = MEDIA_REPORT.try_lock() {
                 *pending = Some(report);

@@ -56,7 +56,6 @@ impl Plan {
         selection: &super::retained::Plan,
         prepare: &mut impl Prepare,
     ) -> Result<Self, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphPrepare);
         let mut plan = Self::default();
         let mut streams = Vec::new();
         // Auxiliary mask and transition streams use the work stack. Primary

@@ -103,15 +103,7 @@ fn wgpu_glyph_cache_borrows_font_until_final_completed_frame() {
             "single-channel atlas page"
         );
         close_font(&mut registry, handle, retired);
-        #[cfg(feature = "profiling")]
-        let before = reel_core::profile::Sample::snapshot();
         renderer.submit(renderer.prepare(&frame).unwrap()).unwrap();
-        #[cfg(feature = "profiling")]
-        assert_eq!(
-            reel_core::profile::Sample::snapshot().delta(before).calls
-                [reel_core::profile::Phase::GlyphRaster as usize],
-            0
-        );
         drop(frame);
         assert!(
             !weak.is_released(),

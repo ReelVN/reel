@@ -131,7 +131,6 @@ impl Game {
         bridge: &mut PresentationBridge,
         root_id: WidgetId,
     ) -> Result<(), Error> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiImageRequests);
         if !matches!(
             self.image_preparation,
             ImagePreparation::Inspect | ImagePreparation::Measuring

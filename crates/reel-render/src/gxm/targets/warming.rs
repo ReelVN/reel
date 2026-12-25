@@ -95,9 +95,6 @@ impl Context<'_> {
         target.slot = self.targets.len();
         self.targets.push(target.clone());
         self.available_targets.push(target);
-        if !cache_new {
-            reel_core::profile::count(reel_core::profile::Phase::TargetReused);
-        }
     }
 
     pub(in crate::gxm) fn prepare_effect_replacements(&mut self) -> Result<(), GpuError> {

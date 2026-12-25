@@ -22,7 +22,6 @@ pub(crate) mod desktop;
 mod device;
 mod effects;
 mod frames;
-mod timeline;
 #[cfg(any(target_os = "vita", test))]
 pub(crate) use device::DeviceSample;
 static VM_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -158,7 +157,6 @@ pub(crate) struct Recording {
     segment: (String, Row),
     segments: VecDeque<(String, Row)>,
     device: device::DeviceSamples,
-    timeline: timeline::Timeline,
     frames: frames::Frames,
     #[cfg(all(feature = "performance", feature = "window"))]
     desktop_trace: Option<desktop::Trace>,
@@ -184,7 +182,6 @@ impl Recording {
             segment: (String::new(), Row::default()),
             segments: VecDeque::with_capacity(SEGMENTS),
             device: device::DeviceSamples::default(),
-            timeline: timeline::Timeline::default(),
             frames: frames::Frames::default(),
             #[cfg(all(feature = "performance", feature = "window"))]
             desktop_trace: None,
@@ -270,7 +267,6 @@ impl Recording {
         gpu: u64,
         title: &str,
     ) -> bool {
-        let _observer = reel_core::profile::Scope::new(reel_core::profile::Phase::Observer);
         let vm = story.map_or(0, |story| {
             story.session.vm().heap().budget_usage().charged_bytes()
         });
@@ -299,11 +295,10 @@ impl Recording {
             geometry: geometry.delta(self.last_geometry),
         };
         self.last_geometry = geometry;
-        self.record_row(title, row, story)
+        self.record_row(title, row)
     }
 
-    fn record_row(&mut self, title: &str, row: Row, story: Option<&Game>) -> bool {
-        self.timeline.record(title, &row, story);
+    fn record_row(&mut self, title: &str, row: Row) -> bool {
         self.frames.record(title, &row);
         self.total.add(row);
         self.pending.add(row);
@@ -362,7 +357,6 @@ impl Recording {
                     .sum::<usize>()
                 + self.segment.0.capacity()
                 + self.device.bytes()
-                + self.timeline.bytes()
                 + self.frames.bytes()
                 + desktop_bytes
         )?;
@@ -443,7 +437,6 @@ impl Recording {
         writeln!(out, "[reel-probe-report] begin")?;
         self.report(&mut out, title, outcome)?;
         writeln!(out, "[reel-probe-report] end")?;
-        self.timeline.report(&mut out)?;
         self.frames.report(&mut out)?;
         self.device.write_memory_peaks(&mut out)?;
         #[cfg(all(feature = "performance", feature = "window"))]

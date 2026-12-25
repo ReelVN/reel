@@ -410,7 +410,6 @@ impl TargetCache {
                 !target.is_pinned() && !used.iter().any(|used| Arc::ptr_eq(used, target))
             })
         {
-            reel_core::profile::count(reel_core::profile::Phase::TargetReused);
             return Ok(target.clone());
         }
         let mut resident = pool.try_reserve(Domain::Target, cost);

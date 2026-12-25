@@ -107,7 +107,6 @@ impl Target {
         [size.width, size.height]
     }
     pub fn new(device: &wgpu::Device, size: [u32; 2], quality: Quality) -> Self {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetCreate);
         let descriptor = wgpu::TextureDescriptor {
             label: Some("reel linear target"),
             size: wgpu::Extent3d {
@@ -137,7 +136,6 @@ impl Target {
                 })
                 .create_view(&Default::default())
         });
-        reel_core::profile::count(reel_core::profile::Phase::TargetCreated);
         Self {
             slot: 0,
             source_crop: None,

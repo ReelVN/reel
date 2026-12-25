@@ -4,11 +4,11 @@
 //! scopes and counters; profiling builds use fixed atomic arrays without IO.
 
 macro_rules! profile_phases {
-    ($( $(#[$meta:meta])* $phase:ident => $name:literal, )+) => {
+    ($( $phase:ident => $name:literal, )+) => {
         /// Stages recorded by the shared runtime and device backend.
         #[derive(Clone, Copy)]
         #[repr(usize)]
-        pub enum Phase { $( $(#[$meta])* $phase, )+ }
+        pub enum Phase { $( #[doc = $name] $phase, )+ }
 
         /// Report column names in phase index order.
         pub const NAMES: [&str; [$($name),+].len()] = [$($name),+];
@@ -18,231 +18,29 @@ macro_rules! profile_phases {
 profile_phases! {
     Input => "input",
     Tick => "tick",
-    /// Session scheduling, interpreter slices and native host work.
     Session => "session",
     UiSync => "ui_sync",
     Record => "record",
     Compile => "compile",
-    ImagePlan => "image_plan",
     Upload => "upload",
     Replay => "replay",
-    GlyphRaster => "glyph_raster",
     Draw => "draw",
     Present => "present",
     Read => "read",
     Decode => "decode",
-    TargetCreate => "target_create",
-    BufferCreate => "buffer_create",
     Poll => "poll",
-    Load => "load",
-    Mount => "mount",
-    Sampler => "sampler",
-    Composite => "composite",
-    Screen => "screen",
-    Clear => "clear",
-    SourceComposite => "source_composite",
-    CoverageComposite => "coverage_composite",
-    EffectComposite => "effect_composite",
     AudioMix => "audio_mix",
     AudioDecode => "audio_decode",
-    VideoOpen => "video_open",
     VideoDecode => "video_decode",
-    OffscreenPlan => "offscreen_plan",
-    CompositeBatch => "composite_batch",
-    RetainedPlan => "retained_plan",
-    /// Interpreter slices, including VM builtins; excludes external host dispatch.
     VmSlice => "vm_slice",
-    /// External native dispatch, including continuation resumes.
     HostCall => "host_call",
-    /// Ordered copies between GPU-resident textures; includes submission CPU time.
-    TextureCopy => "texture_copy",
-    /// Sampling native controller and touch state, before input dispatch.
-    ControlPoll => "control_poll",
-    /// Host event wait, including timeout and scheduler wake latency.
     HostWait => "host_wait",
-    /// Offscreen payload admission, nested within TargetCreate.
-    TargetReserve => "target_reserve",
-    /// Native offscreen pixel allocation, nested within TargetCreate.
-    TargetTexture => "target_texture",
-    /// Native surface and scheduling owner creation, nested within TargetCreate.
-    TargetFramebuffer => "target_framebuffer",
-    /// Successfully constructed targets; instantaneous count, zero duration.
-    TargetCreated => "target_created",
-    /// Cross-frame scratch cache hits; instantaneous count, zero duration.
-    TargetReused => "target_reused",
-    /// Native decoded pictures returned before timestamp lookahead.
-    VideoDecoded => "video_decoded",
-    /// Pictures published into the playback queue.
-    VideoQueued => "video_queued",
-    /// Pictures selected for the current playback position.
-    VideoSelected => "video_selected",
-    /// Queued pictures superseded by another already-due picture.
-    VideoDropped => "video_dropped",
-    /// Video pictures installed into the stage model.
-    VideoStage => "video_stage",
-    /// New stage revisions captured by the player UI.
-    ProjectionChanged => "projection_changed",
-    /// UI revisions published after resource preparation.
     ProjectionPublished => "projection_published",
-    /// Model invalidations delivered to presentation scheduling.
-    PresentationInvalidated => "presentation_invalidated",
-    /// Project committed VM properties into the shared stage.
-    UiStageSync => "ui_stage_sync",
-    /// Build the player's immutable stage view and resource demand identity.
-    UiStageView => "ui_stage_view",
-    /// Resolve visible image requests, including candidate layout when needed.
-    UiImageRequests => "ui_image_requests",
-    /// Apply a stage view to the retained widget tree.
-    UiWidgetSync => "ui_widget_sync",
-    /// Incremental VM collection driven by the session scheduler.
     SessionGc => "session_gc",
-    /// Session activity/time updates, including bounded animation graph work.
-    SessionActivity => "session_activity",
-    /// Task selection/maintenance and VM slices; excludes later host dispatch.
-    SessionSchedule => "session_schedule",
-    /// Project VM node properties into the authored stage; nested in its caller.
-    StageProperties => "stage_properties",
-    /// Synchronous session diagnostic formatting and stderr output, nested in Session.
-    SessionDiagnostics => "session_diagnostics",
-    /// Complete backend render/present call, including its nested preparation and submission.
     RenderSubmission => "render_submission",
-    /// Session host maintenance before clock and interpreter work; may contain nested services.
-    SessionMaintenance => "session_maintenance",
-    /// Begin a VM collection; incremental collection slices use SessionGc.
-    SessionGcBegin => "session_gc_begin",
-    /// Poll media and deliver its session completions, nested in SessionMaintenance.
-    SessionMedia => "session_media",
-    /// Advance save requests and storage completions, nested in SessionMaintenance.
-    SessionSaves => "session_saves",
-    /// Poll script asset reads, nested in SessionMaintenance.
-    SessionAssets => "session_assets",
-    /// Finish native GPU encoding and submit work; may wait for driver capacity.
     RenderFence => "render_fence",
-    /// Native draw call wall time, including driver backpressure.
-    DriverDraw => "driver_draw",
-    /// Native clear call wall time, including driver backpressure.
-    DriverClear => "driver_clear",
-    /// Main-thread diagnostic collection and recording.
-    Observer => "observer",
-    /// Successfully admitted ordered effect chains; instantaneous count.
-    MacrotileChain => "macrotile_chain",
-    /// Effect outputs selected from ordered macrotile cells; instantaneous count.
-    MacrotilePass => "macrotile_pass",
-    /// Error recovery waiting for all native graphics, transfer and display work.
-    RenderDrain => "render_drain",
-    /// Physical pressure before drawing begins; instantaneous count.
-    RenderPreparationPressure => "render_preparation_pressure",
-    /// Physical pressure after drawing begins; instantaneous count.
-    RenderStreamPressure => "render_stream_pressure",
-    /// Scratch acquisitions during drawing beyond the prepared set; instantaneous count.
-    TargetUnplanned => "target_unplanned",
-    /// Rebuilding an equal-capacity scratch view; includes scheduling metadata,
-    /// without allocating color storage. Counts attempts, including failures.
-    TargetReshape => "target_reshape",
-    /// Settle widget mutations, layout, transforms and input state.
-    UiRewrite => "ui_rewrite",
-    /// Measure and arrange dirty widget subtrees, nested in UiRewrite.
-    UiLayout => "ui_layout",
-    /// Update widget transforms and clipping, nested in UiRewrite.
-    UiCompose => "ui_compose",
-    /// Record retained widget paint commands.
-    UiPaint => "ui_paint",
-    /// Capture or reuse candidate input/layout geometry.
-    UiGeometry => "ui_geometry",
-    /// Resolve image metadata and resource leases in a stage projection.
-    UiImageResolve => "ui_image_resolve",
-    /// Prepare glyph residency and measured group ink before replay.
-    GlyphPrepare => "glyph_prepare",
-    /// Look up or construct drawable geometry during replay, including nested draws.
-    GeometryPrepare => "geometry_prepare",
-    /// Prepare image storage and metadata, including nested pixel transfers.
-    ImageAllocate => "image_allocate",
-    /// Transfer prepared image pixels into native texture storage.
-    ImageTransfer => "image_transfer",
-    /// Convert source pixels to the backend's upload encoding.
-    ImageConvert => "image_convert",
-    /// Select reusable geometry buffers and upload changed vertex/index ranges.
     GeometryUpload => "geometry_upload",
-    /// Pack ordered geometry segments into a backend upload layout.
-    GeometryPack => "geometry_pack",
-    /// Resolve paint programs, uniforms and state, including nested driver calls.
-    DrawPrepare => "draw_prepare",
-    /// Record invalidated widget paint; excludes traversal of cached widgets.
-    UiPaintRecord => "ui_paint_record",
-    /// Construct and validate a native shader or render pipeline on a cache miss.
-    PipelineCreate => "pipeline_create",
-    /// Acquire a native presentation image, including display or driver waits.
-    SurfaceAcquire => "surface_acquire",
-    /// Check the active desktop audio device and its negotiated format.
-    AudioDeviceCheck => "audio_device_check",
-    /// Enumerate native audio format capabilities.
-    AudioDeviceFormats => "audio_device_formats",
-    /// Create, start, suspend or close the native audio stream.
-    AudioStreamControl => "audio_stream_control",
-    /// Finish recording a native GPU command buffer before queue submission.
-    CommandFinish => "command_finish",
-    /// Player frame preparation and acceptance, including nested backend work.
-    PlayerRender => "player_render",
-    /// Publish accepted geometry and presentation completion to the session.
-    FrameAccept => "frame_accept",
-    /// Native window callbacks and event-loop maintenance outside nested phases.
-    HostEvent => "host_event",
-    /// Configure native presentation images after geometry or surface changes.
-    SurfaceConfigure => "surface_configure",
-    /// Scale and transform a font outline before rasterization.
-    GlyphOutline => "glyph_outline",
-    /// Expand a glyph stroke into a fillable path.
-    GlyphStroke => "glyph_stroke",
-    /// Allocate and rasterize the glyph's alpha coverage.
-    GlyphCoverage => "glyph_coverage",
-    /// Desktop preparations that selected RGBA16F with four samples; instantaneous count.
-    RenderTier16f4x => "render_tier_16f_4x",
-    /// Desktop preparations that selected RGBA16F with one sample; instantaneous count.
-    RenderTier16f1x => "render_tier_16f_1x",
-    /// Desktop preparations that selected RGBA8 with one sample; instantaneous count.
-    RenderTier8u1x => "render_tier_8u_1x",
-    /// Create a sampled desktop image's native texture and view.
-    ImageTextureCreate => "image_texture_create",
-    /// Allocate a sampled desktop image before creating its view.
-    ImageNativeAllocate => "image_native_allocate",
-    /// Create the shader-visible view of a sampled desktop image.
-    ImageNativeView => "image_native_view",
-    /// Allocate a mapped buffer for a desktop image upload.
-    ImageStagingCreate => "image_staging_create",
-    /// Shape styled text into positioned font runs.
-    UiTextShape => "ui_text_shape",
-    /// Break shaped text into lines.
-    UiTextWrap => "ui_text_wrap",
-    /// Index glyph bounds for viewport culling.
-    UiTextPaintBounds => "ui_text_paint_bounds",
-    /// Advance and route shared asset IO and decode completions.
     AssetPump => "asset_pump",
-    /// Publish audio decoder completions to pending segments.
-    MediaDecoded => "media_decoded",
-    /// Advance loaded audio activities and submit ready segments.
-    MediaActivities => "media_activities",
-    /// Reclaim mixer activity state and deliver terminal events.
-    MediaAudioService => "media_audio_service",
-    /// Resolve a key and version to a file or archive entry, including cache misses.
-    ReadOpen => "read_open",
-    /// Read the requested bytes, including archive decompression when applicable.
-    ReadPayload => "read_payload",
-    /// Open a loose file on a descriptor cache miss, nested within ReadOpen.
-    FileOpen => "file_open",
-    /// Query a newly opened loose file's metadata, nested within ReadOpen.
-    FileMetadata => "file_metadata",
-    /// Try to capture a logical history point at an accepted dialogue boundary.
-    HistoryCapture => "history_capture",
-    /// Select viewport, buffer, and pinned rows for virtual list preparation.
-    VirtualListPrepare => "virtual_list_prepare",
-    /// Prepare an observable row and invoke its factory.
-    VirtualListRow => "virtual_list_row",
-    /// Publish virtual rows and reconcile the stage children.
-    VirtualListMount => "virtual_list_mount",
-    /// Release bindings outside the new virtual window.
-    VirtualListRetire => "virtual_list_retire",
-    /// Retire removed stage handles and their bindings.
-    StageRetire => "stage_retire",
 }
 
 /// Record an instantaneous event in the phase's call count without a duration.
@@ -252,15 +50,6 @@ pub fn count(phase: Phase) {
     enabled::count(phase);
     #[cfg(not(feature = "profiling"))]
     let _ = phase;
-}
-
-/// Record retained-result reuse and the dependency bytes encoded for its key.
-#[inline]
-pub fn retained_cache(hit: bool, bytes: u64) {
-    #[cfg(feature = "profiling")]
-    enabled::retained_cache(hit, bytes);
-    #[cfg(not(feature = "profiling"))]
-    let _ = (hit, bytes);
 }
 
 /// Record bytes transferred into a geometry buffer by one upload operation.
@@ -348,46 +137,9 @@ mod enabled {
     static SINCE: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
     static GEOMETRY_CALLS: AtomicU64 = AtomicU64::new(0);
     static GEOMETRY_BYTES: AtomicU64 = AtomicU64::new(0);
-    static RETAINED_HITS: AtomicU64 = AtomicU64::new(0);
-    static RETAINED_MISSES: AtomicU64 = AtomicU64::new(0);
-    static RETAINED_KEY_BYTES: AtomicU64 = AtomicU64::new(0);
 
     pub(super) fn count(phase: Phase) {
         CALLS[phase as usize].fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(super) fn retained_cache(hit: bool, bytes: u64) {
-        if hit {
-            RETAINED_HITS.fetch_add(1, Ordering::Relaxed);
-        } else {
-            RETAINED_MISSES.fetch_add(1, Ordering::Relaxed);
-        }
-        RETAINED_KEY_BYTES.fetch_add(bytes, Ordering::Relaxed);
-    }
-    /// Cumulative retained-result lookups. Key bytes contain paint dependencies.
-    #[derive(Clone, Copy, Default)]
-    pub struct RetainedCache {
-        pub hits: u64,
-        pub misses: u64,
-        pub key_bytes: u64,
-    }
-    impl RetainedCache {
-        /// Counters are independent observations of completed lookup work.
-        pub fn snapshot() -> Self {
-            Self {
-                hits: RETAINED_HITS.load(Ordering::Relaxed),
-                misses: RETAINED_MISSES.load(Ordering::Relaxed),
-                key_bytes: RETAINED_KEY_BYTES.load(Ordering::Relaxed),
-            }
-        }
-        /// Lookup work between two observations.
-        pub fn delta(self, previous: Self) -> Self {
-            Self {
-                hits: self.hits.wrapping_sub(previous.hits),
-                misses: self.misses.wrapping_sub(previous.misses),
-                key_bytes: self.key_bytes.wrapping_sub(previous.key_bytes),
-            }
-        }
     }
 
     pub(super) fn geometry_upload(bytes: u64) {
@@ -422,19 +174,7 @@ mod enabled {
     }
 
     fn tracked(phase: Phase) -> bool {
-        !matches!(
-            phase,
-            Phase::Draw
-                | Phase::TargetCreate
-                | Phase::TargetReserve
-                | Phase::TargetTexture
-                | Phase::TargetFramebuffer
-                | Phase::BufferCreate
-                | Phase::ImageStagingCreate
-                | Phase::GlyphRaster
-                | Phase::VmSlice
-                | Phase::HostCall
-        )
+        !matches!(phase, Phase::Draw | Phase::VmSlice | Phase::HostCall)
     }
     pub(super) fn begin(phase: Phase, start: std::time::Instant) {
         if tracked(phase) && ACTIVE[phase as usize].fetch_add(1, Ordering::Relaxed) == 0 {
@@ -523,7 +263,7 @@ mod enabled {
     }
 }
 #[cfg(feature = "profiling")]
-pub use enabled::{GeometryUploads, RetainedCache, Sample};
+pub use enabled::{GeometryUploads, Sample};
 
 #[cfg(feature = "profiling")]
 mod wall;
@@ -547,7 +287,7 @@ mod counted_scope_tests {
         let _recording = WallRecording::start().unwrap();
         let before_wall = WallSnapshot::capture().unwrap();
         let before = Sample::snapshot();
-        let phase = Phase::TargetReshape;
+        let phase = Phase::Present;
         let failed = Scope::new(phase);
         std::thread::sleep(std::time::Duration::from_millis(1));
         failed.finish_counted(false);

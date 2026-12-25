@@ -34,7 +34,6 @@ impl Context<'_> {
         }
         self.ensure_sampled(&source.view)?;
         self.target_writes.take(target.slot);
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TextureCopy);
         self.gpu.copy_texture(
             &source.view,
             region.source_origin,
@@ -76,7 +75,6 @@ impl Context<'_> {
         composition: Composition<'_>,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Composite);
         if self.state.scissor.empty() {
             return Ok(());
         }
@@ -111,13 +109,6 @@ impl Context<'_> {
             self.state.scissor,
             replacing,
         );
-        let _kind = reel_core::profile::Scope::new(if plain {
-            reel_core::profile::Phase::SourceComposite
-        } else if coverage {
-            reel_core::profile::Phase::CoverageComposite
-        } else {
-            reel_core::profile::Phase::EffectComposite
-        });
         let shader = if invert == 0.
             && blend == 0
             && matches!(

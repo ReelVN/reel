@@ -73,10 +73,8 @@ fn compile_scene(scene: Scene) -> RenderFrame {
         .unwrap()
 }
 
-#[cfg(feature = "profiling")]
 #[test]
 fn wgpu_effect_endpoints_reuse_scratch_targets() {
-    use reel_core::profile::{Phase, Sample};
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     use reel_ui::imaging::record::Group;
     let mut scene = Scene::new();
@@ -111,7 +109,6 @@ fn wgpu_effect_endpoints_reuse_scratch_targets() {
     ))
     .unwrap();
     let mut renderer = Renderer::new(gpu);
-    let before = Sample::snapshot();
     let mut resident = None;
     for frame in [&effect, &plain, &effect, &plain, &effect] {
         let prepared = renderer.prepare(frame).unwrap();
@@ -127,10 +124,6 @@ fn wgpu_effect_endpoints_reuse_scratch_targets() {
             *resident.get_or_insert(renderer.usage().targets)
         );
     }
-    assert_eq!(
-        Sample::snapshot().delta(before).calls[Phase::TargetCreate as usize],
-        2
-    );
 }
 
 #[test]

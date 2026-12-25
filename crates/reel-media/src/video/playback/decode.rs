@@ -61,7 +61,6 @@ pub(super) fn decode(
     factory: &dyn VideoDecoderFactory,
 ) -> Result<(), String> {
     let mut decoder = {
-        let _profile = reel_core::profile::Scope::new(reel_core::profile::Phase::VideoOpen);
         factory.open(source, budget.clone(), shared.transport.cancelled.clone())?
     };
     let source_end = decoder.info().duration;
@@ -235,7 +234,6 @@ pub(super) fn decode(
                     return Ok(());
                 }
                 state.frames.push_back(frame);
-                reel_core::profile::count(reel_core::profile::Phase::VideoQueued);
                 drop(state);
                 shared.wake.wake();
             }

@@ -423,7 +423,6 @@ impl GeometryRef<'_> {
 impl RenderRoot {
     /// Export the composed tree, reusing unchanged pages shared by accepted frames.
     pub fn capture_presented_geometry(&self) -> PresentedGeometryView {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiGeometry);
         let mut cache = self.global_state.geometry.borrow_mut();
         let storage = if let Some(storage) = cache.latest.upgrade() {
             let view = PresentedGeometryView { storage };

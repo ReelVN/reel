@@ -366,7 +366,6 @@ fn paint_widget(
             if !requested {
                 continue;
             }
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiPaintRecord);
             // Reuse a single recorder across empty phases, including container widgets.
             let mut cached = slot
                 .take()
@@ -630,7 +629,6 @@ fn paint_widget(
 // --- MARK: ROOT
 /// See the [passes documentation](crate::doc::pass_system#render-passes).
 pub(crate) fn run_paint_pass(root: &mut RenderRoot) -> VisualLayerPlan {
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiPaint);
     let _span = info_span!("paint").entered();
 
     let root_id = root.root_id();

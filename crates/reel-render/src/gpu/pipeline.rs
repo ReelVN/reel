@@ -236,7 +236,6 @@ pub(super) fn sampler(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 impl Pipelines {
     fn new(gpu: &Gpu, quality: Quality) -> Result<Self, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::PipelineCreate);
         let device = &gpu.device;
         let (
             paint_layout,
@@ -833,7 +832,6 @@ pub(super) fn uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 pub(super) fn validated<T>(gpu: &Gpu, create: impl FnOnce() -> T) -> Result<T, GpuError> {
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::PipelineCreate);
     validation_scope(gpu, create)
 }
 pub(super) fn validation_scope<T>(gpu: &Gpu, create: impl FnOnce() -> T) -> Result<T, GpuError> {

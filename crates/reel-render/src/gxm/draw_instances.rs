@@ -255,7 +255,6 @@ impl Context<'_> {
         self.submit_instances(pending)
     }
     fn submit_instances(&mut self, pending: InstanceBatch) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DrawPrepare);
         self.ensure_target(&pending.target)?;
         let storage = super::super::geometry::upload_instances(
             self.geometry_cache,

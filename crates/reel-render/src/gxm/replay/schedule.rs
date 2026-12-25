@@ -8,7 +8,6 @@ impl Context<'_> {
         target: &Target,
         pending: &[DeferredComposite<'_>],
     ) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::CompositeBatch);
         let scissor = self.state.scissor;
         let size = self.state.size;
         let mesh_clip = self.state.mesh_clip;

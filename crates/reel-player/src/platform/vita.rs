@@ -243,7 +243,6 @@ fn run_package_on(
     native: &mut NativeLoop,
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
-    let loading = reel_core::profile::Scope::new(reel_core::profile::Phase::Load);
     let loaded = crate::distribution::load(package, None)?;
     let script_memory_mib = loaded
         .package
@@ -272,7 +271,6 @@ fn run_package_on(
     options.media.video_decoder = Some(Arc::new(
         reel_media::video::VitaVideoDecoderFactory::default(),
     ));
-    drop(loading);
     run_story_on(launch, script_memory_mib, native, backend)
 }
 
@@ -283,7 +281,6 @@ fn run_story_on(
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
     use reel_engine::{Epoch, Reading, SessionId, aside::VmLimits};
-    let mounting = reel_core::profile::Scope::new(reel_core::profile::Phase::Mount);
     let FileStory {
         story,
         files,
@@ -376,7 +373,6 @@ fn run_story_on(
         .with_storage(Some(service))
         .with_media_for_all_sessions(make_media);
     let mut player = Player::new(story, backend, &mut native.host, &options)?;
-    drop(mounting);
     native.drive(&mut player)
 }
 
@@ -585,28 +581,21 @@ impl NativeLoop {
                 #[cfg(feature = "performance")]
                 let probe_started = recording.as_ref().map(|_| std::time::Instant::now());
                 let poll_deadline = MonoTime(now.0.saturating_add(16_000_000));
-                let sample = {
-                    let _timing =
-                        reel_core::profile::Scope::new(reel_core::profile::Phase::ControlPoll);
-                    controls.sample()?
-                };
+                let sample = controls.sample()?;
                 let keyboard_was_active = text.active();
-                {
-                    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Input);
+                if !keyboard_was_active {
+                    input.sample(sample, now, host.size, player)?;
+                }
+                text.update(&host.signals.text, |event| {
+                    player.text_event(event).map(|_| ())
+                })?;
+                if keyboard_was_active || text.active() {
                     if !keyboard_was_active {
-                        input.sample(sample, now, host.size, player)?;
+                        input.cancel(player)?;
                     }
-                    text.update(&host.signals.text, |event| {
-                        player.text_event(event).map(|_| ())
-                    })?;
-                    if keyboard_was_active || text.active() {
-                        if !keyboard_was_active {
-                            input.cancel(player)?;
-                        }
-                        // Native keyboard owns held controls until their release;
-                        // closing it cannot leak its confirm/touch into the story.
-                        input.suppress(sample);
-                    }
+                    // Native keyboard owns held controls until their release;
+                    // closing it cannot leak its confirm/touch into the story.
+                    input.suppress(sample);
                 }
                 player.poll_completions()?;
                 player.tick(host)?;

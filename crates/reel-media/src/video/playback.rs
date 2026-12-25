@@ -453,9 +453,6 @@ impl VideoPlayback {
             .front()
             .is_some_and(|frame| frame.pts <= self.position)
         {
-            if frame.is_some() {
-                reel_core::profile::count(reel_core::profile::Phase::VideoDropped);
-            }
             frame = state.frames.pop_front();
         }
         self.next_frame_pts = state
@@ -471,7 +468,6 @@ impl VideoPlayback {
             .map(|next| next.pts);
         drop(state);
         if frame.is_some() {
-            reel_core::profile::count(reel_core::profile::Phase::VideoSelected);
             self.shared.signal();
         }
         frame

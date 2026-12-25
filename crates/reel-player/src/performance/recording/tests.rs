@@ -19,7 +19,7 @@ fn recording_keeps_bounded_history_and_writes_complete_totals() {
             ..Default::default()
         };
         row.phases.calls[draw] = 1;
-        recording.record_row(if index <= 300 { "First" } else { "Second" }, row, None);
+        recording.record_row(if index <= 300 { "First" } else { "Second" }, row);
     }
     assert_eq!(recording.windows.len(), WINDOWS);
     assert_eq!(recording.slow.len(), SLOW);

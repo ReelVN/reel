@@ -98,7 +98,6 @@ impl<'a> View<'a> {
     /// its original vertices; merged segments allocate only the final layout.
     #[cfg(any(feature = "gxm", test))]
     pub fn pack(&self) -> Packed<'a> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPack);
         let capacity = self.capacity();
         let single = self.segments.len() == 1;
         let vertices = if single {

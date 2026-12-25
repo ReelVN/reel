@@ -2,7 +2,6 @@ use super::{Gpu, GpuError};
 use crate::common::mesh::ImageSampling;
 use crate::common::resources::rgba8;
 use reel_core::budget::{BudgetPool, Domain};
-use reel_core::profile::{Phase, Scope};
 use reel_core::texture::ImageLayout;
 use reel_ui::frame::RecordLocation;
 use reel_ui::resources::{ColorEncoding, ResourceLease, ResourceWeak};
@@ -104,9 +103,7 @@ pub(super) fn image_rows(
     let row = row_bytes(size[0]) as u32;
     let height = rows.end - rows.start;
     let srgb = image.encoding == ColorEncoding::Srgb;
-    let _transfer = Scope::new(Phase::ImageTransfer);
     {
-        let _timing = Scope::new(Phase::ImageConvert);
         let packed = size[0] as usize * 4;
         let first = rows.start as usize * packed;
         let mut mapped = staging
@@ -273,7 +270,6 @@ pub(super) fn create_image(
     size: [u32; 2],
     format: wgpu::TextureFormat,
 ) -> Result<Image, GpuError> {
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTextureCreate);
     gpu.check()?;
     let (texture, view) = create_sampled_storage(
         gpu,
@@ -313,14 +309,8 @@ pub(super) fn create_sampled_storage(
     gpu: &Gpu,
     descriptor: &wgpu::TextureDescriptor<'_>,
 ) -> Result<(wgpu::Texture, wgpu::TextureView), GpuError> {
-    let texture = {
-        let _timing = Scope::new(Phase::ImageNativeAllocate);
-        gpu.device.create_texture(descriptor)
-    };
+    let texture = gpu.device.create_texture(descriptor);
     gpu.check()?;
-    let view = {
-        let _timing = Scope::new(Phase::ImageNativeView);
-        texture.create_view(&Default::default())
-    };
+    let view = texture.create_view(&Default::default());
     Ok((texture, view))
 }

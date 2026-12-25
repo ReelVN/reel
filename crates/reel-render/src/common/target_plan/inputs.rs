@@ -122,7 +122,6 @@ impl Input<'_> {
         limit: u64,
         lookup: &mut dyn FnMut(chain::SourceProof<'_>) -> Option<selected::Hit>,
     ) -> Result<selected::Plan, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::OffscreenPlan);
         if self.capture {
             return Ok(selected::Plan::default());
         }

@@ -757,7 +757,6 @@ where
     }
 
     pub fn render(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::PlayerRender);
         if !self.frame_inputs_ready() {
             return Ok(());
         }
@@ -905,6 +904,7 @@ where
         &mut self,
         event: reel_ui::accesskit::ActionRequest,
     ) -> Result<Handled, Error> {
+        let _input = reel_core::profile::Scope::new(reel_core::profile::Phase::Input);
         if self.settings_pending() {
             return Ok(Handled::Yes);
         }
@@ -922,6 +922,7 @@ where
 
     /// Dispatch translated text, keyboard or action input to the accepted view.
     pub fn text_event(&mut self, event: TextEvent) -> Result<Handled, Error> {
+        let _input = reel_core::profile::Scope::new(reel_core::profile::Phase::Input);
         self.input_hints.text(&event);
         self.publish_input_hints()?;
         let focus_or_cancel = matches!(event, TextEvent::WindowFocusChange(_))
@@ -1028,6 +1029,7 @@ where
 
     /// Dispatch a translated pointer event using frozen accepted geometry.
     pub fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<(), Error> {
+        let _input = reel_core::profile::Scope::new(reel_core::profile::Phase::Input);
         self.input_hints.pointer(&event);
         self.publish_input_hints()?;
         if self.settings_pending()

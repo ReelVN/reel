@@ -440,11 +440,9 @@ impl Programs {
         target: &resources::Target,
         size: [u32; 2],
     ) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Screen);
         // This pass replaces the whole surface. Match WGPU's clear load op so
         // tile renderers need not restore the previous swapchain image first.
         {
-            let _clear = reel_core::profile::Scope::new(reel_core::profile::Phase::Clear);
             context.clear(NativeTarget::Screen, [0., 0., 0., 1.])?;
         }
         let mut values = Values::new();
@@ -497,7 +495,6 @@ struct TargetStorage {
 }
 impl TargetStorage {
     fn new(device: &super::ownership::Device, bytes: u64) -> Result<Self, GpuError> {
-        let _reserve = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetReserve);
         device.reserve(Domain::Target, bytes, "offscreen targets")?;
         Ok(Self {
             macrotile: None,
@@ -787,7 +784,6 @@ impl Target {
         context: &super::ownership::Device,
         size: [u32; 2],
     ) -> Result<Self, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetReshape);
         #[cfg(feature = "profiling")]
         let mut trace = {
             let mut data = self.trace_data();
@@ -851,7 +847,6 @@ impl Target {
         format: native::TargetFormat,
         target_storage: native::TargetStorage,
     ) -> Result<Self, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetCreate);
         #[cfg(feature = "profiling")]
         let mut trace = crate::profiling::targets::Operation::new(
             "new",
@@ -875,15 +870,11 @@ impl Target {
             let view = {
                 #[cfg(feature = "profiling")]
                 trace.stage("texture");
-                let _timing =
-                    reel_core::profile::Scope::new(reel_core::profile::Phase::TargetTexture);
                 context.create_target_texture_with_storage(size, format, target_storage)?
             };
             let framebuffer = {
                 #[cfg(feature = "profiling")]
                 trace.stage("framebuffer");
-                let _timing =
-                    reel_core::profile::Scope::new(reel_core::profile::Phase::TargetFramebuffer);
                 context.framebuffer(&view)?
             };
             Ok::<_, native::Error>((view, framebuffer))
@@ -898,7 +889,6 @@ impl Target {
                 return Err(GpuError::from(error));
             }
         };
-        reel_core::profile::count(reel_core::profile::Phase::TargetCreated);
         let result = Self {
             effect_cache_allowed: true,
             slot: 0,
@@ -930,7 +920,6 @@ impl Target {
         layout: native::MacrotileLayout,
         sizes: &[[u32; 2]],
     ) -> Result<SmallVec<[Self; 4]>, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetCreate);
         #[cfg(feature = "profiling")]
         let mut trace = {
             let mut data = target_request_trace(
@@ -1001,7 +990,6 @@ impl Target {
                 }
             })
             .collect();
-        reel_core::profile::count(reel_core::profile::Phase::TargetCreated);
         #[cfg(feature = "profiling")]
         {
             let mut data = cells[0].trace_data();

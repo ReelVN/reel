@@ -29,7 +29,6 @@ impl Cache {
         if stage_bytes > gpu.device.limits().max_buffer_size {
             return Err(GpuError::InvalidSize);
         }
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
         let create = |label, contents, usage| {
             gpu.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {

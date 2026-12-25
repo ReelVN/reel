@@ -385,7 +385,6 @@ impl Shapes {
         dependency: ShapeDependency,
         enabled: bool,
     ) -> Result<Reference, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
         if let Some(cached) = self.projected.get(frame, origin, &dependency) {
             return Ok(cached.value().clone().into());
         }

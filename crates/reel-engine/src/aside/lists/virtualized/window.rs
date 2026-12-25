@@ -102,7 +102,6 @@ impl Session {
         self.begin_reactive(t, output, false, PREPARE_WINDOW, &work.values())
     }
     fn virtual_prepare_window(&mut self, t: HostTicket, s: Value) -> Result<(), AdapterError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::VirtualListPrepare);
         let target_row = self.virtual_target_position(s)?;
         self.virtual_window_fault(s)?;
         let output = get(self.vm.heap(), s, S::Window)?;
@@ -298,9 +297,6 @@ impl Session {
                         work.index += 1;
                         self.continue_at(t, WINDOW, &work.values())?;
                     } else {
-                        let _timing = reel_core::profile::Scope::new(
-                            reel_core::profile::Phase::VirtualListRow,
-                        );
                         let key = entry(self.vm.heap(), e, Entry::Key)?;
                         let item = entry(self.vm.heap(), e, Entry::Item)?;
                         let index = self.vm.heap().sequence_get(e, INDEX)?;
@@ -309,8 +305,6 @@ impl Session {
                         self.call_script(t, build, &[row], WINDOW_BUILT, &work.values())?;
                     }
                 } else {
-                    let mount =
-                        reel_core::profile::Scope::new(reel_core::profile::Phase::VirtualListMount);
                     let old = get(self.vm.heap(), work.state, S::Mounted)?;
                     for i in 0..self.vm.heap().sequence_len(work.rows)? {
                         let e = self.vm.heap().sequence_get(work.rows, i)?;
@@ -323,10 +317,6 @@ impl Session {
                     let host = node(self.vm.heap(), work.state)?;
                     self.stage
                         .reconcile_list(self.vm.heap_mut(), host, work.children)?;
-                    drop(mount);
-                    let retire = reel_core::profile::Scope::new(
-                        reel_core::profile::Phase::VirtualListRetire,
-                    );
                     for i in 0..self.vm.heap().sequence_len(old)? {
                         let e = self.vm.heap().sequence_get(old, i)?;
                         if mounted_contains(self.vm.heap(), work.rows, e)? {
@@ -341,7 +331,6 @@ impl Session {
                         }
                         clear_row(self.vm.heap_mut(), e)?;
                     }
-                    drop(retire);
                     put(self.vm.heap_mut(), work.state, S::Mounted, work.rows)?;
                     commit_projection(self.vm.heap_mut(), work.state, true)?;
                     self.stage.publish_virtual(self.vm.heap(), host)?;

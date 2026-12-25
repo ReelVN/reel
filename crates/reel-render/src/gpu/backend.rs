@@ -103,7 +103,6 @@ impl RenderBackend for WgpuBackend {
         }
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SurfaceConfigure);
         self.renderer.cancel_preparations();
         self.info = None;
         self.output = None;
@@ -150,10 +149,7 @@ impl RenderBackend for WgpuBackend {
             }
             Ok(prepared) => prepared,
         };
-        let acquired = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SurfaceAcquire);
-            surface.get_current_texture()
-        };
+        let acquired = surface.get_current_texture();
         let texture = match acquired {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,

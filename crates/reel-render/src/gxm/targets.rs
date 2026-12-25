@@ -115,7 +115,6 @@ impl Context<'_> {
         }) {
             self.available_targets.swap_remove(index)
         } else {
-            reel_core::profile::count(reel_core::profile::Phase::TargetUnplanned);
             self.acquire_target(storage_size, coverage)?
         };
         target.size = size;
@@ -202,7 +201,6 @@ impl Context<'_> {
             }
         };
         let mut target = if let Some(target) = reusable {
-            reel_core::profile::count(reel_core::profile::Phase::TargetReused);
             target
         } else {
             let mut recovered = false;
@@ -221,7 +219,6 @@ impl Context<'_> {
                             cache.get(storage_size, layout.storage, &self.targets)
                         {
                             recovered = true;
-                            reel_core::profile::count(reel_core::profile::Phase::TargetReused);
                             Ok(target)
                         } else {
                             Target::new(self.gpu, storage_size, format, layout.storage)
@@ -293,7 +290,6 @@ impl Context<'_> {
             crate::profiling::record_trace(crate::profiling::TraceKind::TargetInit, data);
         }
         if clear {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Clear);
             #[cfg(feature = "profiling")]
             let trace = crate::profiling::TracePass::begin("target-clear", target.trace_data());
             let result = self
@@ -326,7 +322,6 @@ impl Context<'_> {
             .position(|target| target.view == *source)
             && self.target_writes.take(slot)
         {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Clear);
             #[cfg(feature = "profiling")]
             let trace = crate::profiling::TracePass::begin(
                 "target-sample-clear",

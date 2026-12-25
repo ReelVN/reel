@@ -161,7 +161,6 @@ impl Key {
         parent: Option<Arc<Key>>,
         domain: ([u32; 2], [f64; 2]),
     ) -> Result<Arc<Self>, GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::RetainedPlan);
         let count = drawing
             .transitions()
             .iter()
@@ -519,7 +518,6 @@ impl Plan {
             cursor.next = transition.commands.end;
             let key = Key::new(drawing, transition, cursor.seed.clone(), domain)?;
             let input = lookup(&key);
-            reel_core::profile::retained_cache(input.is_some(), key.bytes.len() as u64);
             let key = input.as_ref().map_or(key, |input| input.key.clone());
             let index = self.entries.len();
             self.entries.push(Entry {

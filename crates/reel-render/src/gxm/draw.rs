@@ -707,7 +707,6 @@ impl Context<'_> {
         outer: Affine,
         origin: reel_ui::frame::CommandOrigin,
     ) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
         let at = origin.at;
         self.composite_supported(run.composite, at)?;
         let (color, paint) = match &run.brush {
@@ -986,7 +985,6 @@ impl Context<'_> {
         let vertices = &storage.vertices;
         let indices = &storage.indices;
         for entry in batch.geometry.entries {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DrawPrepare);
             let program = entry.state.shader_kind();
             let PaintState {
                 texture,
@@ -1009,7 +1007,6 @@ impl Context<'_> {
                 crate::common::sampling_domain::partition(scissor, inner)
             });
             {
-                let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Sampler);
                 let physical_repeat = if appearance[9] != [0.; 4] {
                     [false; 2]
                 } else {

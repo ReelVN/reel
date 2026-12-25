@@ -185,7 +185,6 @@ impl VitaDecoder {
             })
         })? {
             NativePoll::Ready(next) => {
-                reel_core::profile::count(reel_core::profile::Phase::VideoDecoded);
                 let previous = self.pending.replace(next);
                 let Some(mut previous) = previous else {
                     return Ok(None);

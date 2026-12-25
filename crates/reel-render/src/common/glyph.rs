@@ -130,7 +130,6 @@ impl Rasterizer {
         run: &FrameGlyphRun,
         density: f64,
     ) -> Result<PreparedRasterizer<'a>, &'static str> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphOutline);
         let ResourceView::Font(font) = resource.view() else {
             return Err("font resource type");
         };
@@ -177,7 +176,6 @@ fn rasterize_glyph(
     at: RecordLocation,
     max_dimension: u32,
 ) -> Result<Option<GlyphBitmap>, GpuError> {
-    let outline_timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphOutline);
     let glyph = &run.glyphs[index];
     let id = u16::try_from(glyph.id).map_err(|_| GpuError::Unsupported {
         at,
@@ -228,7 +226,6 @@ fn rasterize_glyph(
         });
     }
     let dashes;
-    drop(outline_timing);
     let style = match &run.style {
         peniko::Style::Fill(fill) => zeno::Style::Fill(match fill {
             peniko::Fill::NonZero => zeno::Fill::NonZero,
@@ -280,13 +277,11 @@ fn rasterize_glyph(
         }
     };
     if matches!(style, zeno::Style::Stroke(_)) {
-        let stroke_timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphStroke);
         // Zeno otherwise expands the stroke once for bounds and again for pixels.
         prepared.stroke.clear();
         let fill = prepared
             .scratch
             .apply(outline.path(), style, None, prepared.stroke);
-        drop(stroke_timing);
         raster_mask(
             prepared.stroke.as_slice(),
             fill.into(),
@@ -315,7 +310,6 @@ fn raster_mask(
     at: RecordLocation,
     max_dimension: u32,
 ) -> Result<Option<GlyphBitmap>, GpuError> {
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphCoverage);
     let mut mask = zeno::Mask::with_scratch(path, scratch);
     // Both Swash and Zeno use the control-point bounds for fill paths.
     let min = bounds.map(|bounds| {

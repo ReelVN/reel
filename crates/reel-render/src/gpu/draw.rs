@@ -423,7 +423,6 @@ impl Context<'_> {
         outer: Affine,
         origin: reel_ui::frame::CommandOrigin,
     ) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
         let at = origin.at;
         self.composite_supported(run.composite, at)?;
         let (color, paint) = match &run.brush {
@@ -969,7 +968,6 @@ impl Context<'_> {
         let storage = &self.geometry.last().expect("retained geometry").storage;
         let vertices = &storage.vertices;
         let indices = &storage.indices;
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DrawPrepare);
         let coverage_target = matches!(
             batch.target.texture.format(),
             wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float

@@ -725,7 +725,6 @@ impl MediaPlayer {
     }
 
     pub(super) fn resolve_decodes(&mut self) {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::MediaDecoded);
         self.worker.poll(&mut self.decoded, MAINTENANCE_BATCH);
         for event in self.decoded.drain(..) {
             if let Some(entry) = self.entries.get_mut(&event.id)
@@ -738,7 +737,6 @@ impl MediaPlayer {
 
     fn advance_tracks(&mut self) {
         use std::ops::Bound::{Excluded, Unbounded};
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::MediaActivities);
         let mut start = self.cursor.map_or(Unbounded, Excluded);
         if self.entries.range((start, Unbounded)).next().is_none() {
             start = Unbounded;
@@ -768,7 +766,6 @@ impl MediaPlayer {
     }
 
     fn drain_activities(&mut self) {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::MediaAudioService);
         self.audio.drain(&mut self.events, |id, _, _| {
             self.playing.contains_key(&id.0)
         });

@@ -866,7 +866,6 @@ impl StageBinding {
         }
         let props = node.props.clone();
         self.scene.update(id, kind, props)?;
-        reel_core::profile::count(reel_core::profile::Phase::VideoStage);
         Ok(())
     }
 
@@ -874,7 +873,6 @@ impl StageBinding {
         if nodes.is_empty() {
             return Ok(());
         }
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::StageRetire);
         self.retirement_revision = self.retirement_revision.wrapping_add(1);
         for id in nodes {
             self.page_stacks.remove(&id);
@@ -893,7 +891,6 @@ impl StageBinding {
             self.root = None;
         }
         if !self.handles.is_empty() {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::StageRetire);
             self.retirement_revision = self.retirement_revision.wrapping_add(1);
             // The ordered map is also the retry cursor. A failed release keeps
             // that binding and its successors reachable for the next attempt.

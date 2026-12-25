@@ -518,7 +518,6 @@ pub(crate) fn run_layout_pass(root: &mut RenderRoot) {
     if !root.root_state().needs_layout() {
         return;
     }
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiLayout);
 
     let _span = info_span!("layout").entered();
     root.global_state.needs_pointer_pass = true;

@@ -229,7 +229,6 @@ impl State {
         }
     }
     pub(crate) fn tick_gamepads(&mut self) -> Result<(), Error> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ControlPoll);
         let now = self.input_origin.elapsed();
         self.input_pending = false;
         // A bounded drain prevents a noisy device from monopolizing a frame.

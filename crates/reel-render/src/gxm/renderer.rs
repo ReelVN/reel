@@ -238,7 +238,6 @@ impl Backend {
     // A failed command can already have reached the device. Retire its owners
     // only after a successful drain; a failed drain makes this backend terminal.
     fn drain_error(&mut self) -> Result<(), GpuError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::RenderDrain);
         let result = (|| {
             self.context.refresh();
             self.check_native()?;
@@ -341,7 +340,6 @@ impl Backend {
             })
             .transpose()?;
         let plan = {
-            let _planning = reel_core::profile::Scope::new(reel_core::profile::Phase::ImagePlan);
             crate::common::image_plan::collect(
                 std::iter::once(frame),
                 self.context.capabilities().max_texture_size,
@@ -529,11 +527,6 @@ impl Backend {
             Err((error, work)) => {
                 self.images.release_idle();
                 if error.is_memory_pressure() {
-                    reel_core::profile::count(if work.stream_started {
-                        reel_core::profile::Phase::RenderStreamPressure
-                    } else {
-                        reel_core::profile::Phase::RenderPreparationPressure
-                    });
                     if !work.stream_started {
                         self.context.refresh();
                         if let Err(fault) = self.check_native() {

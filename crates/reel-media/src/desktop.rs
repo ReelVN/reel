@@ -54,7 +54,6 @@ pub(crate) fn native_error(shared: &crate::output::Shared, kind: cpal::ErrorKind
 }
 
 fn capabilities(device: &cpal::Device) -> Result<AudioCaps, AudioError> {
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AudioDeviceFormats);
     let mut configurations = Vec::new();
     for config in device.supported_output_configs().map_err(error)? {
         // These describe the client stream, not the device's physical speakers.
@@ -158,7 +157,6 @@ impl Driver for CpalDriver {
         true
     }
     fn close(&mut self, stream: Self::Stream) -> Result<(), AudioError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AudioStreamControl);
         drop(stream);
         Ok(())
     }
@@ -190,7 +188,6 @@ impl Driver for CpalDriver {
         format: &AudioFormat,
         callback: Callback,
     ) -> Result<cpal::Stream, AudioError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AudioStreamControl);
         match format.device_sample_format {
             SampleFormat::F32 => self.build_typed::<f32>(format, callback),
             SampleFormat::F64 => self.build_typed::<f64>(format, callback),
@@ -200,15 +197,12 @@ impl Driver for CpalDriver {
         }
     }
     fn play(&mut self, stream: &cpal::Stream) -> Result<(), AudioError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AudioStreamControl);
         stream.play().map_err(error)
     }
     fn pause(&mut self, stream: &cpal::Stream) -> Result<(), AudioError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AudioStreamControl);
         stream.pause().map_err(error)
     }
     fn verify(&self, _format: &AudioFormat) -> Result<(), AudioError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AudioDeviceCheck);
         let current = cpal::default_host()
             .default_output_device()
             .ok_or_else(|| {

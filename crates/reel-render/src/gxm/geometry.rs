@@ -146,7 +146,6 @@ fn create(
     requested: Capacity,
     packed: &crate::common::draw_batch::Packed<'_>,
 ) -> Result<Storage, GpuError> {
-    let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
     let vertices = gpu.vertex_buffer(
         bytemuck::cast_slice(&packed.vertices),
         12,

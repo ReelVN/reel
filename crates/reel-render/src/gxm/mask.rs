@@ -86,8 +86,6 @@ impl Context<'_> {
         };
         self.ensure_sampled(&source.view)?;
         self.ensure_target(target)?;
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Composite);
-        let _kind = reel_core::profile::Scope::new(reel_core::profile::Phase::EffectComposite);
         if let Some(simple) = simple {
             self.mask_sample(target, definition, uv, simple, Some((source, alpha)))?;
         } else if let Some((plan, values)) = paired {

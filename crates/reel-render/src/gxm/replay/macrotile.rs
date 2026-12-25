@@ -129,7 +129,6 @@ impl Context<'_> {
                 let sizes = [plan.storage; OWNER_MAX_CELLS];
                 let sizes = &sizes[..plan.owner_cells];
                 let (mut targets, cache_new) = if let Some(set) = resident[plan.owner].take() {
-                    reel_core::profile::count(reel_core::profile::Phase::TargetReused);
                     (set, false)
                 } else {
                     let mut recovered = false;
@@ -154,7 +153,6 @@ impl Context<'_> {
                                             .any(|set| set.cells[0].same_allocation(target))
                                 }) {
                                 recovered = true;
-                                reel_core::profile::count(reel_core::profile::Phase::TargetReused);
                                 Ok(set.cells)
                             } else {
                                 Target::macrotile(self.gpu, layout, sizes)
@@ -210,7 +208,6 @@ impl Context<'_> {
             .iter()
             .position(|(key, _)| *key == identity)
             .map(|index| {
-                reel_core::profile::count(reel_core::profile::Phase::MacrotilePass);
                 self.macrotile_outputs.swap_remove(index).1
             })
     }
@@ -266,7 +263,6 @@ impl Context<'_> {
             self.macrotile_outputs
                 .push((identity, source.targets[index + 1].clone()));
         }
-        reel_core::profile::count(reel_core::profile::Phase::MacrotileChain);
         Ok(Some(source.targets[0].clone()))
     }
 }
