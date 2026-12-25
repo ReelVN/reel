@@ -487,25 +487,23 @@ pub(crate) trait Driver {
     fn verify(&self, format: &AudioFormat) -> Result<(), AudioError>;
 }
 
-struct PreparedStream<S> {
-    stream: S,
+// Configure, start, park and close transfer the same stream and callback state.
+struct DeviceStream<S> {
+    native: S,
     shared: Arc<Shared>,
     fill_slot: Arc<FillSlot>,
-    clock: SnapshotOutput<AudioClockObservation>,
+    clock: Mutex<SnapshotOutput<AudioClockObservation>>,
     epoch: OutputEpoch,
 }
 
 pub(crate) struct DrivenOutput<D: Driver> {
     pub driver: D,
-    pub stream: Option<D::Stream>,
-    prepared: Option<PreparedStream<D::Stream>>,
+    stream: Option<DeviceStream<D::Stream>>,
     pub shared: Arc<Shared>,
-    fill_slot: Option<Arc<FillSlot>>,
     format: Option<AudioFormat>,
     state: AudioState,
     control_error: Option<AudioError>,
     epoch: OutputEpoch,
-    clock: Mutex<Option<SnapshotOutput<AudioClockObservation>>>,
     wake: WakeSignal,
     _notifier: Notifier,
 }
@@ -517,14 +515,11 @@ impl<D: Driver> DrivenOutput<D> {
         Ok(Self {
             driver,
             stream: None,
-            prepared: None,
             shared,
-            fill_slot: None,
             format: None,
             state: AudioState::Stopped,
             control_error: None,
             epoch: OutputEpoch(0),
-            clock: Mutex::new(None),
             wake,
             _notifier: notifier,
         })
@@ -541,7 +536,7 @@ impl<D: Driver> DrivenOutput<D> {
     fn prepare_stream(
         &mut self,
         format: &AudioFormat,
-    ) -> Result<PreparedStream<D::Stream>, AudioError> {
+    ) -> Result<DeviceStream<D::Stream>, AudioError> {
         let epoch = OutputEpoch(self.epoch.0.checked_add(2).ok_or_else(|| {
             AudioError::new(AudioErrorKind::Unavailable, "output epoch exhausted")
         })?);
@@ -564,11 +559,11 @@ impl<D: Driver> DrivenOutput<D> {
         );
         self._notifier.arm()?;
         let stream = self.driver.build(format, callback)?;
-        Ok(PreparedStream {
-            stream,
+        Ok(DeviceStream {
+            native: stream,
             shared,
             fill_slot,
-            clock,
+            clock: Mutex::new(clock),
             epoch,
         })
     }
@@ -607,30 +602,22 @@ impl<D: Driver> DrivenOutput<D> {
         if let Err(error) = self.driver.verify(&format) {
             return Err((error, fill));
         }
-        let PreparedStream {
-            stream,
-            shared,
-            fill_slot,
-            clock,
-            epoch,
-        } = match self.prepared.take() {
+        let stream = match self.stream.take() {
             Some(prepared) => prepared,
             None => match self.prepare_stream(&format) {
                 Ok(prepared) => prepared,
                 Err(error) => return Err((error, fill)),
             },
         };
-        if let Err(e) = self.driver.play(&stream) {
-            let _ = self.driver.close(stream);
+        if let Err(e) = self.driver.play(&stream.native) {
+            let _ = self.driver.close(stream.native);
             return Err((e, fill));
         }
         // Native play success is acceptance. A late native error is now status.
         // Entry is still closed; the callback cannot borrow while we insert fill.
-        *fill_slot.0.borrow_mut().get_mut() = Some(fill);
-        self.fill_slot = Some(fill_slot);
-        self.shared = shared;
-        self.epoch = epoch;
-        *self.clock.get_mut().expect("control clock poisoned") = Some(clock);
+        *stream.fill_slot.0.borrow_mut().get_mut() = Some(fill);
+        self.shared = stream.shared.clone();
+        self.epoch = stream.epoch;
         self.stream = Some(stream);
         self.state = AudioState::Running;
         self.control_error = None;
@@ -663,7 +650,7 @@ impl<D: Driver> DrivenOutput<D> {
     ) -> Result<(), AudioError> {
         self.stop()?;
         if let Some(format) = format {
-            self.prepared = Some(self.prepare_stream(format)?);
+            self.stream = Some(self.prepare_stream(format)?);
         }
         Ok(())
     }
@@ -675,12 +662,21 @@ impl<D: Driver> DrivenOutput<D> {
         if let Some(error) = self.status().latest_device_error {
             return Err(error);
         }
-        self.fill_slot.as_ref().expect("suspended stream").discard();
+        self.stream
+            .as_ref()
+            .expect("suspended stream")
+            .fill_slot
+            .discard();
         Ok(())
     }
 
     pub(crate) fn start_parked(&mut self, fill: PcmFill) -> Result<(), (AudioError, PcmFill)> {
-        let slot = self.fill_slot.as_ref().expect("parked stream").clone();
+        let slot = self
+            .stream
+            .as_ref()
+            .expect("parked stream")
+            .fill_slot
+            .clone();
         *slot.0.borrow_mut().get_mut() = Some(fill);
         self.resume().map_err(|error| {
             let fill = slot.0.borrow_mut().get_mut().take().unwrap();
@@ -705,8 +701,8 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
         }
         // A failed negotiation leaves no accidentally reusable prior format.
         self.format = None;
-        if let Some(prepared) = self.prepared.take() {
-            self.driver.close(prepared.stream)?;
+        if let Some(stream) = self.stream.take() {
+            self.driver.close(stream.native)?;
         }
         let format = self.driver.configure(&request)?;
         format.validate()?;
@@ -715,10 +711,9 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
         })?);
         self.shared.metrics.reset();
         self.shared = Arc::new(Shared::new(self.shared.metrics.clone()));
-        *self.clock.get_mut().expect("control clock poisoned") = None;
         self.control_error = None;
         if self.driver.prepare_on_configure() {
-            self.prepared = Some(self.prepare_stream(&format)?);
+            self.stream = Some(self.prepare_stream(&format)?);
         }
         self.format = Some(format.clone());
         Ok(format)
@@ -737,7 +732,7 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
         self.shared.close_and_wait();
         if let Err(e) = self
             .driver
-            .pause(self.stream.as_ref().expect("running stream"))
+            .pause(&self.stream.as_ref().expect("running stream").native)
         {
             return Err(self.fault_control(e));
         }
@@ -763,7 +758,7 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
         }
         if let Err(e) = self
             .driver
-            .play(self.stream.as_ref().expect("suspended stream"))
+            .play(&self.stream.as_ref().expect("suspended stream").native)
         {
             return Err(self.fault_control(e));
         }
@@ -778,7 +773,7 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
     fn status(&self) -> AudioStatus {
         let error = self.shared.error();
         AudioStatus {
-            state: if self.stream.is_some() && error.is_some() {
+            state: if self.state != AudioState::Stopped && error.is_some() {
                 AudioState::Failed
             } else {
                 self.state
@@ -795,55 +790,40 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
         let epoch = self.current_epoch();
         let rate = self.format.as_ref().map_or(0, |f| f.sample_rate_hz);
         // Only the control-side reader locks. The callback publishes through triple_buffer.
-        let mut clock = self.clock.lock().expect("control clock poisoned");
-        let observation = clock
-            .as_mut()
-            .map_or(AudioClockObservation::unavailable(epoch, rate), |c| {
-                *c.read()
-            });
-        if self.state == AudioState::Stopped || observation.output_epoch != epoch {
-            AudioClockObservation::unavailable(epoch, rate)
-        } else {
+        let unavailable = AudioClockObservation::unavailable(epoch, rate);
+        let Some(stream) = &self.stream else {
+            return unavailable;
+        };
+        if self.state == AudioState::Stopped {
+            return unavailable;
+        }
+        let observation = *stream.clock.lock().expect("control clock poisoned").read();
+        if observation.output_epoch == epoch {
             observation
+        } else {
+            unavailable
         }
     }
     fn poll_close(&mut self) -> Result<bool, AudioError> {
-        if self.stream.is_some() || self.prepared.is_some() {
+        if self.stream.is_some() {
             return Ok(false);
         }
         self.driver.poll_close()
     }
     fn stop(&mut self) -> Result<(), AudioError> {
-        self.shared.close_and_wait();
-        if let Some(slot) = self.fill_slot.take() {
-            slot.discard();
+        let mut error = None;
+        if let Some(stream) = self.stream.take() {
+            if self.state != AudioState::Stopped {
+                stream.shared.close_and_wait();
+                stream.fill_slot.discard();
+                error = self.control_error.clone().or_else(|| self.shared.error());
+                error = error.or(self.driver.pause(&stream.native).err());
+            }
+            error = error.or(self.driver.close(stream.native).err());
         }
-        let prior_error = if self.stream.is_some() {
-            self.control_error.clone().or_else(|| self.shared.error())
-        } else {
-            None
-        };
-        // Native pause may fail. Fill is already disposed on the control side;
-        // even a retained native callback now has only an empty CLOSED slot.
-        let pause_error = self
-            .stream
-            .as_ref()
-            .and_then(|s| self.driver.pause(s).err());
-        let close_error = self
-            .stream
-            .take()
-            .and_then(|stream| self.driver.close(stream).err());
-        let prepared_error = self
-            .prepared
-            .take()
-            .and_then(|prepared| self.driver.close(prepared.stream).err());
         self.state = AudioState::Stopped;
         self.wake.wake();
-        if let Some(e) = prior_error
-            .or(pause_error)
-            .or(close_error)
-            .or(prepared_error)
-        {
+        if let Some(e) = error {
             self.control_error = Some(e.clone());
             Err(e)
         } else {
@@ -853,15 +833,10 @@ impl<D: Driver> AudioOutput for DrivenOutput<D> {
 }
 impl<D: Driver> Drop for DrivenOutput<D> {
     fn drop(&mut self) {
-        self.shared.close_and_wait();
-        if let Some(slot) = self.fill_slot.take() {
-            slot.discard();
-        }
         if let Some(stream) = self.stream.take() {
-            let _ = self.driver.close(stream);
-        }
-        if let Some(prepared) = self.prepared.take() {
-            let _ = self.driver.close(prepared.stream);
+            stream.shared.close_and_wait();
+            stream.fill_slot.discard();
+            let _ = self.driver.close(stream.native);
         }
     }
 }
@@ -943,8 +918,8 @@ impl OfflineOutput {
         })
     }
     pub fn render<T: DeviceSample>(&mut self, data: &mut [T], timing: CallbackTiming) {
-        if let Some(callback) = self.inner.stream.as_mut() {
-            callback.render(data, timing);
+        if let Some(stream) = self.inner.stream.as_mut() {
+            stream.native.render(data, timing);
         } else {
             data.fill(T::from_pcm(0.0));
         }

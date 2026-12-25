@@ -1,20 +1,18 @@
 //! Host-owned, bounded non-RT destruction. PCM reaches only atomic flags.
-use crate::{
-    AudioError, AudioErrorKind,
-    mixer::{DecodedSound, MixerControl},
-};
+use crate::{AudioError, AudioErrorKind, mixer::MixerControl};
 use reel_audio::{backend::Renderer, sound::Sound};
 use reel_core::wake::WakeSignal;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
+/// Bounds for simultaneously retained mixers and pending audio releases.
 #[derive(Clone, Copy, Debug)]
 pub struct ReclaimLimits {
     pub max_generations: usize,
@@ -28,6 +26,7 @@ impl Default for ReclaimLimits {
         }
     }
 }
+/// Current output ownership, including objects being destroyed on the worker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReclaimStatus {
     pub live_generations: usize,
@@ -35,53 +34,28 @@ pub struct ReclaimStatus {
     /// The count decreases after payload destruction; it does not claim presentation.
     pub live_sources: usize,
     pub control_owners: usize,
-    pub unsubmitted_teardowns: usize,
-    /// Normal queue plus the single worker's in-flight normal object.
+    /// Jobs waiting for the worker or currently being destroyed.
     pub outstanding_work: usize,
-    /// Completed retired-Sound jobs. Accepted-data aliases may still retain
-    /// PCM; actual BudgetPool residency remains authoritative.
-    pub completed_sounds: usize,
-    pub completed_accepted_data: usize,
-    pub completed_queue_work: usize,
-    pub completed_teardowns: usize,
     pub worker_errors: usize,
-    pub last_job_ns: usize,
-    pub max_job_ns: usize,
     pub closing: bool,
 }
-#[cfg(test)]
-type WorkerHook = Arc<dyn Fn(JobKind) + Send + Sync>;
 pub(crate) struct ServiceShared {
     limits: ReclaimLimits,
-    pub normal: Mutex<Producer<Envelope>>,
-    teardown: Mutex<Producer<Envelope>>,
+    normal: Mutex<Producer<Job>>,
+    teardown: Mutex<Producer<Job>>,
     pub pending: AtomicBool,
     available: crate::worker_event::WorkerEvent,
     wake: WakeSignal,
     closing: AtomicBool,
-    failed: AtomicBool,
     generations: AtomicUsize,
     sources: AtomicUsize,
     control_owners: AtomicUsize,
-    unsubmitted: AtomicUsize,
     outstanding: AtomicUsize,
-    sounds: AtomicUsize,
-    accepted: AtomicUsize,
-    queue_work: AtomicUsize,
-    teardowns: AtomicUsize,
     errors: AtomicUsize,
-    last_ns: AtomicUsize,
-    max_ns: AtomicUsize,
-    #[cfg(test)]
-    pub test_hook: Mutex<Option<WorkerHook>>,
-    #[cfg(test)]
-    pub after_accept: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    #[cfg(test)]
-    pub abort_construction: AtomicBool,
 }
 impl ServiceShared {
     pub fn accepting(&self) -> bool {
-        !self.closing.load(Ordering::Acquire) && !self.failed.load(Ordering::Acquire)
+        !self.closing.load(Ordering::Acquire) && self.errors.load(Ordering::Acquire) == 0
     }
     /// PCM only publishes the predicate. Native/event callbacks stay off this path.
     pub fn notify_rt(&self) {
@@ -102,22 +76,47 @@ impl ServiceShared {
             live_generations: self.generations.load(Ordering::Acquire),
             live_sources: self.sources.load(Ordering::Acquire),
             control_owners: self.control_owners.load(Ordering::Acquire),
-            unsubmitted_teardowns: self.unsubmitted.load(Ordering::Acquire),
             outstanding_work: self.outstanding.load(Ordering::Acquire),
-            completed_sounds: self.sounds.load(Ordering::Acquire),
-            completed_accepted_data: self.accepted.load(Ordering::Acquire),
-            completed_queue_work: self.queue_work.load(Ordering::Acquire),
-            completed_teardowns: self.teardowns.load(Ordering::Acquire),
             worker_errors: self.errors.load(Ordering::Acquire),
-            last_job_ns: self.last_ns.load(Ordering::Acquire),
-            max_job_ns: self.max_ns.load(Ordering::Acquire),
             closing: self.closing.load(Ordering::Acquire),
         }
     }
     fn record_error(&self) {
-        self.failed.store(true, Ordering::Release);
         self.errors.fetch_add(1, Ordering::Release);
         self.notify_rt();
+    }
+
+    /// Pop only after reserving a destination. A full queue leaves the source intact.
+    pub fn transfer(&self, take: impl FnOnce() -> Option<Job>) -> Result<bool, ()> {
+        let mut producer = self.normal.try_lock().map_err(|_| ())?;
+        if producer.is_full() {
+            return Err(());
+        }
+        let Some(job) = take() else { return Ok(false) };
+        self.outstanding.fetch_add(1, Ordering::AcqRel);
+        producer
+            .push(job)
+            .unwrap_or_else(|_| unreachable!("reserved audio queue slot"));
+        drop(producer);
+        self.kick();
+        Ok(true)
+    }
+
+    pub fn open_control(&self) {
+        self.control_owners.fetch_add(1, Ordering::AcqRel);
+    }
+
+    // Only the mixer and the extracted fill can submit teardown. Each job
+    // retains its generation until destruction so two slots per generation suffice.
+    pub fn close_control(&self, job: Job) {
+        self.outstanding.fetch_add(1, Ordering::AcqRel);
+        self.teardown
+            .lock()
+            .unwrap()
+            .push(job)
+            .unwrap_or_else(|_| unreachable!("reserved audio teardown slot"));
+        self.control_owners.fetch_sub(1, Ordering::AcqRel);
+        self.kick();
     }
 }
 /// Host owned independently of mixers. Drop detaches a draining worker; only
@@ -131,9 +130,9 @@ impl AudioReclaimService {
         let teardown_capacity = limits.max_generations.checked_mul(2);
         if limits.max_generations == 0
             || limits.queued_work == 0
-            || std::alloc::Layout::array::<Envelope>(limits.queued_work).is_err()
+            || std::alloc::Layout::array::<Job>(limits.queued_work).is_err()
             || teardown_capacity
-                .is_none_or(|capacity| std::alloc::Layout::array::<Envelope>(capacity).is_err())
+                .is_none_or(|capacity| std::alloc::Layout::array::<Job>(capacity).is_err())
         {
             return Err(AudioError::new(
                 AudioErrorKind::InvalidRequest,
@@ -151,25 +150,11 @@ impl AudioReclaimService {
                 .map_err(|error| AudioError::new(AudioErrorKind::Unavailable, error))?,
             wake,
             closing: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
             generations: AtomicUsize::new(0),
             sources: AtomicUsize::new(0),
             control_owners: AtomicUsize::new(0),
-            unsubmitted: AtomicUsize::new(0),
             outstanding: AtomicUsize::new(0),
-            sounds: AtomicUsize::new(0),
-            accepted: AtomicUsize::new(0),
-            queue_work: AtomicUsize::new(0),
-            teardowns: AtomicUsize::new(0),
             errors: AtomicUsize::new(0),
-            last_ns: AtomicUsize::new(0),
-            max_ns: AtomicUsize::new(0),
-            #[cfg(test)]
-            test_hook: Mutex::new(None),
-            #[cfg(test)]
-            after_accept: Mutex::new(None),
-            #[cfg(test)]
-            abort_construction: AtomicBool::new(false),
         });
         let worker_shared = shared.clone();
         let builder = thread::Builder::new().name("reel-audio-reclaim".into());
@@ -186,11 +171,7 @@ impl AudioReclaimService {
     pub fn status(&self) -> ReclaimStatus {
         self.shared.status()
     }
-    pub fn limits(&self) -> ReclaimLimits {
-        self.shared.limits
-    }
-    /// Final host exit only. Drop mixers/fills first; outstanding owner credits
-    /// return Busy immediately. Queued/in-flight work may then block.
+    /// Join on final host exit. Returns Busy while a mixer or fill remains open.
     pub fn drain_and_join(&mut self) -> Result<ReclaimStatus, AudioError> {
         if self.shared.control_owners.load(Ordering::Acquire) != 0 {
             return Err(AudioError::new(
@@ -217,9 +198,7 @@ impl AudioReclaimService {
             Ok(status)
         }
     }
-    pub(crate) fn reserve_generation(
-        &self,
-    ) -> Result<(Arc<RetirementSignal>, TeardownCredit, TeardownCredit), AudioError> {
+    pub(crate) fn reserve_generation(&self) -> Result<Arc<RetirementSignal>, AudioError> {
         if !self.shared.accepting() {
             return Err(AudioError::new(
                 AudioErrorKind::Busy,
@@ -232,35 +211,12 @@ impl AudioReclaimService {
                 (n < self.shared.limits.max_generations).then_some(n + 1)
             })
             .map_err(|_| {
-                AudioError::new(
-                    AudioErrorKind::Busy,
-                    "old mixer generation credits still resident",
-                )
+                AudioError::new(AudioErrorKind::Busy, "audio mixer generation limit reached")
             })?;
-        self.shared.unsubmitted.fetch_add(2, Ordering::AcqRel);
-        self.shared.control_owners.fetch_add(2, Ordering::AcqRel);
-        let generation = Arc::new(Generation {
-            shared: self.shared.clone(),
-            owner_bits: AtomicUsize::new(3),
-        });
-        let signal = Arc::new(RetirementSignal {
+        Ok(Arc::new(RetirementSignal {
             observed: AtomicBool::new(false),
             shared: self.shared.clone(),
-            generation: generation.clone(),
-        });
-        Ok((
-            signal,
-            TeardownCredit {
-                generation: generation.clone(),
-                submitted: false,
-                owner_bit: 1,
-            },
-            TeardownCredit {
-                generation,
-                submitted: false,
-                owner_bit: 2,
-            },
-        ))
+        }))
     }
 }
 impl Drop for AudioReclaimService {
@@ -271,99 +227,35 @@ impl Drop for AudioReclaimService {
         } // detach, no join
     }
 }
-pub(crate) struct Generation {
-    shared: Arc<ServiceShared>,
-    owner_bits: AtomicUsize,
+pub(crate) struct RetirementSignal {
+    pub observed: AtomicBool,
+    pub shared: Arc<ServiceShared>,
 }
-impl Generation {
-    fn release_control(&self, bit: usize) {
-        if self.owner_bits.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
-            self.shared.control_owners.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-impl Drop for Generation {
+impl Drop for RetirementSignal {
     fn drop(&mut self) {
         self.shared.generations.fetch_sub(1, Ordering::AcqRel);
         self.shared.notify_control();
     }
 }
-pub(crate) struct RetirementSignal {
-    pub observed: AtomicBool,
-    pub shared: Arc<ServiceShared>,
-    pub generation: Arc<Generation>,
-}
-pub(crate) struct TeardownCredit {
-    generation: Arc<Generation>,
-    submitted: bool,
-    owner_bit: usize,
-}
-impl Drop for TeardownCredit {
-    fn drop(&mut self) {
-        self.generation.release_control(self.owner_bit);
-        if !self.submitted {
-            self.generation
-                .shared
-                .unsubmitted
-                .fetch_sub(1, Ordering::AcqRel);
-        }
-        self.generation.shared.notify_control();
-    }
-}
-pub(crate) struct NormalCredit {
-    generation: Arc<Generation>,
-}
-impl NormalCredit {
-    fn new(signal: &RetirementSignal) -> Self {
-        signal.shared.outstanding.fetch_add(1, Ordering::AcqRel);
-        Self {
-            generation: signal.generation.clone(),
-        }
-    }
-}
-impl Drop for NormalCredit {
-    fn drop(&mut self) {
-        self.generation
-            .shared
-            .outstanding
-            .fetch_sub(1, Ordering::AcqRel);
-        self.generation.shared.notify_control();
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum JobKind {
-    Sound,
-    AcceptedData,
-    Queue,
-    Renderer,
-    Manager,
-}
-// Inline, preallocated slots deliberately avoid allocating during teardown.
+
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Job {
     Sound(Box<dyn Sound>),
-    AcceptedData(
-        DecodedSound,
-        Option<reel_audio::sound::static_sound::StaticSoundQueue>,
-    ),
-    QueuedSound(reel_audio::sound::static_sound::QueuedStaticSound),
-    SoundQueue(reel_audio::sound::static_sound::StaticSoundQueue),
-    Renderer(Renderer),
-    Manager(MixerControl),
+    Segment(reel_audio::sound::static_sound::QueuedStaticSound),
+    Renderer(Renderer, Arc<RetirementSignal>),
+    Manager(MixerControl, Arc<RetirementSignal>),
 }
 impl Job {
-    fn kind(&self) -> JobKind {
+    fn release(self) {
         match self {
-            Self::Sound(_owned) => JobKind::Sound,
-            Self::AcceptedData(_owned, _queue) => JobKind::AcceptedData,
-            Self::QueuedSound(_owned) => JobKind::Queue,
-            Self::SoundQueue(_owned) => JobKind::Queue,
-            Self::Renderer(_owned) => JobKind::Renderer,
-            Self::Manager(_owned) => JobKind::Manager,
+            Self::Sound(sound) => drop(sound),
+            Self::Segment(segment) => drop(segment),
+            Self::Renderer(renderer, signal) => drop((renderer, signal)),
+            Self::Manager(manager, signal) => drop((manager, signal)),
         }
     }
 }
-/// Last field of a Sound wrapper: its inner payload drops before this evidence.
+
 pub(crate) struct SourceOwner(Arc<ServiceShared>);
 impl SourceOwner {
     pub fn new(signal: &RetirementSignal) -> Self {
@@ -379,114 +271,39 @@ impl Drop for SourceOwner {
     }
 }
 // Declaration order is essential: payload physically drops before either credit.
-pub(crate) struct Envelope {
-    job: Job,
-    _normal: Option<NormalCredit>,
-    _teardown: Option<TeardownCredit>,
-}
-impl Envelope {
-    pub fn normal(job: Job, signal: &RetirementSignal) -> Self {
-        Self {
-            job,
-            _normal: Some(NormalCredit::new(signal)),
-            _teardown: None,
-        }
-    }
-}
-pub(crate) fn try_producer(shared: &ServiceShared) -> Option<MutexGuard<'_, Producer<Envelope>>> {
-    match shared.normal.try_lock() {
-        Ok(p) => Some(p),
-        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
-}
-fn submit_teardown<T>(
-    value: &mut Option<T>,
-    credit: &mut Option<TeardownCredit>,
-    make: impl FnOnce(T) -> Job,
-) {
-    if value.is_none() {
-        return;
-    }
-    let shared = credit
-        .as_ref()
-        .expect("one teardown credit per owner")
-        .generation
-        .shared
-        .clone();
-    let mut producer = shared.teardown.lock().unwrap_or_else(|e| e.into_inner());
-    // 2G unique credits, 2G slots. This owner's credit is outside the queue,
-    // proving capacity. Reserve the chunk BEFORE taking either owned value.
-    let chunk = producer
-        .write_chunk_uninit(1)
-        .expect("reserved teardown capacity invariant");
-    let mut credit = credit.take().expect("owned teardown credit");
-    credit.submitted = true;
-    shared.unsubmitted.fetch_sub(1, Ordering::AcqRel);
-    let mut job = make(value.take().expect("owned teardown value"));
-    if let Job::Manager(manager) = &mut job
-        && manager.manager.backend_mut().has_fill()
-    {
-        // The untaken fill is now inside a worker-owned Manager; its
-        // reserved Renderer credit is still valid but no host owner remains.
-        credit.generation.release_control(1);
-    }
-    credit.generation.release_control(credit.owner_bit);
-    chunk.fill_from_iter(std::iter::once(Envelope {
-        job,
-        _normal: None,
-        _teardown: Some(credit),
-    }));
-    shared.notify_control();
-}
+/// The fill owns its renderer between extraction and output close.
 pub(crate) struct DeferredRenderer {
-    pub renderer: Option<Renderer>,
-    credit: Option<TeardownCredit>,
+    renderer: Option<Renderer>,
+    signal: Arc<RetirementSignal>,
 }
 impl DeferredRenderer {
-    pub fn new(renderer: Renderer, credit: TeardownCredit) -> Self {
-        Self {
+    pub fn into_fill(renderer: Renderer, signal: Arc<RetirementSignal>) -> crate::PcmFill {
+        signal.shared.open_control();
+        let mut fill = Self {
             renderer: Some(renderer),
-            credit: Some(credit),
-        }
+            signal,
+        };
+        Box::new(move |out| fill.render(out))
     }
-    pub fn render(&mut self, out: &mut [f32], signal: &RetirementSignal) {
-        let renderer = self.renderer.as_mut().expect("owned Renderer");
+    fn render(&mut self, out: &mut [f32]) {
+        let renderer = self.renderer.as_mut().unwrap();
         renderer.on_start_processing();
-        // Notify AFTER actual unused publication; only atomic flags on PCM.
-        if signal.observed.swap(false, Ordering::AcqRel) {
-            signal.shared.notify_rt();
+        if self.signal.observed.swap(false, Ordering::AcqRel) {
+            self.signal.shared.notify_rt();
         }
         renderer.process(out, 2);
     }
 }
 impl Drop for DeferredRenderer {
     fn drop(&mut self) {
-        submit_teardown(&mut self.renderer, &mut self.credit, Job::Renderer);
+        self.signal.shared.close_control(Job::Renderer(
+            self.renderer.take().unwrap(),
+            self.signal.clone(),
+        ));
     }
 }
-pub(crate) struct DeferredManager {
-    pub manager: Option<MixerControl>,
-    credit: Option<TeardownCredit>,
-}
-impl DeferredManager {
-    pub fn new(manager: MixerControl, credit: TeardownCredit) -> Self {
-        Self {
-            manager: Some(manager),
-            credit: Some(credit),
-        }
-    }
-}
-impl Drop for DeferredManager {
-    fn drop(&mut self) {
-        submit_teardown(&mut self.manager, &mut self.credit, Job::Manager);
-    }
-}
-fn run_worker(
-    shared: Arc<ServiceShared>,
-    mut normal: Consumer<Envelope>,
-    mut teardown: Consumer<Envelope>,
-) {
+
+fn run_worker(shared: Arc<ServiceShared>, mut normal: Consumer<Job>, mut teardown: Consumer<Job>) {
     let mut prefer_teardown = false;
     let mut wait_failed = false;
     let mut quiet = crate::idle::QuietWait::new();
@@ -500,44 +317,11 @@ fn run_worker(
         prefer_teardown = !prefer_teardown;
         let productive = work.is_ok();
         if let Ok(work) = work {
-            let kind = work.job.kind();
-            let begin = Instant::now();
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                #[cfg(test)]
-                {
-                    let hook = shared
-                        .test_hook
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    if let Some(hook) = hook {
-                        hook(kind);
-                    }
-                }
-                drop(work);
-            }));
-            let ns = begin.elapsed().as_nanos().min(usize::MAX as u128) as usize;
-            shared.last_ns.store(ns, Ordering::Release);
-            shared.max_ns.fetch_max(ns, Ordering::AcqRel);
-            if result.is_err() {
+            if catch_unwind(AssertUnwindSafe(|| work.release())).is_err() {
                 shared.record_error();
-            } else {
-                match kind {
-                    JobKind::Sound => {
-                        shared.sounds.fetch_add(1, Ordering::Release);
-                    }
-                    JobKind::AcceptedData => {
-                        shared.accepted.fetch_add(1, Ordering::Release);
-                    }
-                    JobKind::Queue => {
-                        shared.queue_work.fetch_add(1, Ordering::Release);
-                    }
-                    JobKind::Renderer | JobKind::Manager => {
-                        shared.teardowns.fetch_add(1, Ordering::Release);
-                    }
-                }
             }
-            shared.notify_control();
+            shared.outstanding.fetch_sub(1, Ordering::AcqRel);
+            shared.notify_rt();
         }
         let pending = shared.pending.swap(false, Ordering::AcqRel);
         if pending && catch_unwind(AssertUnwindSafe(|| shared.wake.wake())).is_err() {

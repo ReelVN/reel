@@ -163,6 +163,7 @@ fn render(output: &DrivenOutput<SyncDriver>, pcm: &mut [f32]) {
         .stream
         .as_ref()
         .unwrap()
+        .native
         .borrow_mut()
         .render(pcm, timing());
 }
@@ -190,13 +191,7 @@ fn prepared_native_stream_stays_silent_and_first_start_reuses_it() {
     assert_eq!(output.status().state, AudioState::Stopped);
     assert_eq!(output.clock_observation().generated_frames, 0);
     let mut data = [42.0f32; 6];
-    output
-        .prepared
-        .as_ref()
-        .unwrap()
-        .stream
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(data, [0.0; 6]);
     let calls = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
@@ -206,7 +201,6 @@ fn prepared_native_stream_stays_silent_and_first_start_reuses_it() {
             .is_ok()
     );
     assert_eq!(output.driver.builds, 1);
-    assert!(output.prepared.is_none());
     render(&output, &mut data);
     assert_eq!(data, [0.25; 6]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -459,7 +453,7 @@ fn suspend_and_stop_close_entry_then_wait_for_inflight_call() {
                 }))
                 .is_ok()
         );
-        let command = output.stream.as_ref().unwrap().command.clone();
+        let command = output.stream.as_ref().unwrap().native.command.clone();
         let (done_tx, done_rx) = mpsc::channel();
         command.send(Command::Render(done_tx)).unwrap();
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -521,12 +515,7 @@ fn scheduling_denial_is_visible_without_discarding_accepted_fill() {
     assert_eq!(output.status().state, AudioState::Running);
     assert_eq!(output.status().realtime_denied_count, 1);
     let mut pcm = [0.0f32; 2];
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut pcm, timing());
+    render(&output, &mut pcm);
     assert_eq!(pcm, [0.5; 2]);
 }
 
@@ -560,7 +549,7 @@ fn stop_disposes_fill_even_if_native_callback_object_is_retained() {
             .is_ok()
     );
     let mut pcm = [0.0f32; 2];
-    let callback = output.stream.as_ref().unwrap().clone();
+    let callback = output.stream.as_ref().unwrap().native.clone();
     callback.borrow_mut().render(&mut pcm, timing());
     assert_eq!(pcm, [0.25; 2]);
     assert!(output.stop().is_err());
@@ -663,7 +652,10 @@ fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
     render(&output, &mut data);
     assert!(data.iter().all(|v| *v == 0.0));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(output.stream.as_ref().unwrap().borrow().generated, 512); // private old counter frozen.
+    assert_eq!(
+        output.stream.as_ref().unwrap().native.borrow().generated,
+        512
+    ); // private old counter frozen.
     assert_eq!(output.clock_observation(), fault);
     assert_eq!(
         output.stop().unwrap_err().kind,
@@ -691,6 +683,7 @@ fn unavailable_precision_hides_both_queries_and_preserves_generated_diagnostics(
         .stream
         .as_ref()
         .unwrap()
+        .native
         .borrow_mut()
         .render(&mut data, no_estimate);
     let unavailable = output.clock_observation();

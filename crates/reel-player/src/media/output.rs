@@ -16,7 +16,7 @@ pub(super) struct OutputDemand {
 pub(super) struct SessionOutput {
     driver: Driver,
     service: Option<AudioActivityService>,
-    retirement: Option<Retirement>,
+    reclaim: Option<AudioReclaimService>,
     reclaim_pending: bool,
     failure: Option<String>,
 }
@@ -50,11 +50,6 @@ struct Device {
     can_suspend: bool,
     max_pull_frames: u32,
     quiet: Option<(Instant, u64)>,
-}
-
-struct Retirement {
-    owner: AudioOwner,
-    reclaim: AudioReclaimService,
 }
 
 impl SessionOutput {
@@ -121,11 +116,8 @@ impl SessionOutput {
         let mut service = AudioActivityService::new(mixer, slots, MediaEpoch(1), wake.clone())
             .map_err(|e| e.reason.message)?;
         service.set_output_suspended(true);
-        let owner = service
-            .register_owner(Scope::Process)
-            .map_err(|e| e.message)?;
         self.service = Some(service);
-        self.retirement = Some(Retirement { owner, reclaim });
+        self.reclaim = Some(reclaim);
         Ok(format.max_pull_frames)
     }
 
@@ -146,14 +138,6 @@ impl SessionOutput {
 
     pub(super) fn controls(&mut self) -> &mut AudioActivityService {
         self.service.as_mut().expect("live voices retain the mixer")
-    }
-
-    pub(super) fn owner(&self) -> AudioOwner {
-        self.retirement
-            .as_ref()
-            .expect("prepared mixer")
-            .owner
-            .clone()
     }
 
     #[cfg(feature = "video")]
@@ -209,9 +193,9 @@ impl SessionOutput {
     }
 
     pub(super) fn live_sources(&self) -> usize {
-        self.retirement
+        self.reclaim
             .as_ref()
-            .map_or(0, |lease| lease.reclaim.status().live_sources)
+            .map_or(0, |service| service.status().live_sources)
     }
 
     pub(super) fn update(&mut self, demand: OutputDemand) {
@@ -304,11 +288,9 @@ impl SessionOutput {
     }
 
     fn retirement_pending(&self) -> bool {
-        self.retirement.as_ref().is_some_and(|lease| {
-            let status = lease.reclaim.status();
-            !lease.owner.is_retired()
-                || status.live_generations != 0
-                || status.outstanding_work != 0
+        self.reclaim.as_ref().is_some_and(|service| {
+            let status = service.status();
+            status.live_generations != 0 || status.outstanding_work != 0
         })
     }
 
@@ -336,7 +318,7 @@ impl SessionOutput {
             Driver::Closed => None,
         }
         .map(|output| (output.status(), output.clock_observation().generated_frames));
-        let reclaim = self.retirement.as_ref().map(|lease| lease.reclaim.status());
+        let reclaim = self.reclaim.as_ref().map(AudioReclaimService::status);
         format!(
             "[reel-media] {phase} output={output:?} pcm={pcm:?} audio={entries} reclaim={reclaim:?}\n"
         )

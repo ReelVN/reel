@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- Rust 音频宿主在 `AudioActivityRequest` 中直接传入 `scope`，通过 `Playback` 排入后续片段。活动服务移除所有者注册与回收回执，PCM 占用以共享预算池为准。
+
 - 使用 `reel tl extract` 和 `tl/<语言>.jsonl` 翻译工程或发行包。原生播放器也会发现补丁里的译表。`tr` 接受可选的 `id` 和命名参数 `params`。移除内联翻译字典、Fluent 文件和 `localization::load`。
 
 - 重导直接复用上一版发行包的未变条目，源码预览关闭后释放临时文件。删除 `prepare-resources` 和 `clean --resources`，`reel clean` 仍清理 `build/`。

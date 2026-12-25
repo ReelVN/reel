@@ -85,6 +85,46 @@ fn full_retirement_queue_keeps_pcm_until_the_worker_takes_it() {
 }
 
 #[test]
+fn a_single_pending_slot_keeps_streaming_past_the_retire_ring() {
+    let pool = BudgetPool::new(16384);
+    let (mut service, mut output, mut mixer) = stereo(MixerLimits {
+        max_sounds: 1,
+        max_queued_segments: 1,
+        internal_buffer_frames: 64,
+    });
+    let segment = || decoded(&pool, [0.125, 0.125], 64);
+    let mut voice = mixer.play(segment()).unwrap();
+    voice.announce(11).unwrap();
+    assert!(output.start(mixer.take_fill().unwrap()).is_ok());
+    let mut pcm = [0f32; 128];
+    let mut render = || {
+        callback(|| {
+            output.render(&mut pcm, TIMING);
+        })
+    };
+    for index in 1..=11 {
+        let mut pending = Some(segment());
+        wait_for(|| match voice.queue(index, pending.take().unwrap()) {
+            Ok(()) => true,
+            Err(rejected) => {
+                pending = Some(rejected.request);
+                render();
+                false
+            }
+        });
+    }
+    wait_for(|| {
+        render();
+        voice.is_stopped()
+    });
+    assert_eq!(voice.queue_cursor().0, 11);
+    output.stop().unwrap();
+    drop(mixer);
+    service.drain_and_join().unwrap();
+    assert_eq!(pool.usage().bytes, 0);
+}
+
+#[test]
 fn queued_segments_are_gapless_and_retire_outside_the_callback() {
     let pool = BudgetPool::new(8192);
     let (mut service, mut output, mut mixer) = stereo(MixerLimits {
@@ -102,11 +142,11 @@ fn queued_segments_are_gapless_and_retire_outside_the_callback() {
             .unwrap()
     };
     let mut sound = mixer.play(segment([0.1, -0.1])).unwrap();
-    mixer.announce(&sound, 3).unwrap();
+    sound.announce(3).unwrap();
     for index in 1..=3 {
         let amplitude = (index + 1) as f32 / 10.;
-        mixer
-            .queue(&mut sound, index, segment([amplitude, -amplitude]))
+        sound
+            .queue(index, segment([amplitude, -amplitude]))
             .unwrap();
     }
     assert!(output.start(mixer.take_fill().unwrap()).is_ok());

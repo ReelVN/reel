@@ -152,7 +152,7 @@ fn pause_preserves_playback_and_future_segments_progress_without_control_poll() 
     assert!(!playback.prepared().unwrap());
     drop(stalled);
     wait(|| playback.prepared().unwrap());
-    mixer.start(&playback);
+    assert!(playback.start());
     playback.pause();
     fill(&mut [0.; 128]);
     playback.resume();
@@ -171,8 +171,8 @@ fn pause_preserves_playback_and_future_segments_progress_without_control_poll() 
     )
     .unwrap();
     let future = next.control.as_ref().unwrap().upgrade().unwrap();
-    mixer.announce(&playback, 1).unwrap();
-    mixer.queue(&mut playback, 1, next).unwrap();
+    playback.announce(1).unwrap();
+    playback.queue(1, next).unwrap();
     assert_eq!(future.mode.load(Ordering::Acquire), QUEUED);
     // PCM can select and consume the successor before any controller inspects it.
     wait(|| {

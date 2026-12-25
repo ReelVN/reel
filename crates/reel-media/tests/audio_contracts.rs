@@ -105,10 +105,8 @@ fn playback_end_matches_cropped_pcm_through_resampling_and_queued_loop_exit() {
                 .unwrap()
         };
         let mut playback = mixer.play(make(40, 160, 0.2, looping)).unwrap();
-        mixer.announce(&playback, 1).unwrap();
-        mixer
-            .queue(&mut playback, 1, make(20, 120, 0.4, false))
-            .unwrap();
+        playback.announce(1).unwrap();
+        playback.queue(1, make(20, 120, 0.4, false)).unwrap();
         assert!(output.start(mixer.take_fill().unwrap()).is_ok());
         let mut pcm = vec![0.; 2048];
         output.render(&mut pcm, timing(0));
@@ -614,6 +612,20 @@ fn kira_full_play_capacity_returns_original_budgeted_request_and_stop_commands_s
     let mut service =
         AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
     let (mut output, format) = setup(ChannelLayout::Stereo, SampleFormat::F32, 8);
+    assert!(matches!(
+        KiraMixer::new(
+            &format,
+            MixerLimits {
+                max_sounds: usize::MAX,
+                ..Default::default()
+            },
+            &service
+        ),
+        Err(AudioError {
+            kind: AudioErrorKind::InvalidRequest,
+            ..
+        })
+    ));
     let mut mixer = KiraMixer::new(
         &format,
         MixerLimits {
@@ -646,7 +658,7 @@ fn kira_full_play_capacity_returns_original_budgeted_request_and_stop_commands_s
     output.render(&mut [0.0f32; 16], timing(3)); // moves unused Sound to Kira's bounded control reclamation queue.
     assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 1);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while service.status().completed_sounds == 0 {
+    while pool.usage().bytes != bytes {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
     }

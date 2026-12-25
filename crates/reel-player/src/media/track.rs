@@ -420,11 +420,10 @@ impl Entry {
             .with_volume_db(db(self.volume))
             .with_pan(self.pan as f32)
             .with_fade_in(self.fade_in);
-        let owner = output.owner();
         let service = output.controls();
         let media = match service.play_held(AudioActivityRequest {
             epoch: service.epoch(),
-            owner,
+            scope: Scope::Process,
             resource: version,
             group: self.group,
             sound,

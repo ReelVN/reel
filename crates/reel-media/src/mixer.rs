@@ -1,8 +1,6 @@
 use crate::maintenance::{
-    AudioReclaimService, DeferredManager, DeferredRenderer, Envelope, Job, RetirementSignal,
-    SourceOwner, TeardownCredit, try_producer,
+    AudioReclaimService, DeferredRenderer, Job, RetirementSignal, ServiceShared, SourceOwner,
 };
-use crate::retirement::PhysicalRelease;
 use crate::{AudioError, AudioErrorKind, AudioFormat, AudioGroup, PcmFill};
 use reel_audio::{
     AudioManager, AudioManagerSettings, Decibels, Frame, Tween,
@@ -17,8 +15,6 @@ use reel_audio::{
     },
     track::{MainTrackBuilder, TrackBuilder, TrackHandle},
 };
-#[cfg(test)]
-use reel_core::wake::WakeSignal;
 use reel_core::{
     audio::{AudioLoopRegion, AudioRate, ContentRate},
     budget::{BudgetPool, Domain},
@@ -32,45 +28,17 @@ use std::{
 mod stream;
 pub use stream::DecodeLimits;
 
-pub(crate) struct Bridge {
-    sample_rate: u32,
-    signal: Arc<RetirementSignal>,
-    fill: Option<PcmFill>,
-    renderer_credit: Option<TeardownCredit>,
-}
-impl Bridge {
-    pub fn has_fill(&self) -> bool {
-        self.fill.is_some()
-    }
-}
+// The output receives its fill once. A mixer closed before that point
+// still owns the unused renderer and hands both to the reclaim worker.
+pub(crate) struct Bridge(Option<Renderer>);
 impl Backend for Bridge {
-    type Settings = (u32, Arc<RetirementSignal>, TeardownCredit);
+    type Settings = u32;
     type Error = AudioError;
-    fn setup(
-        (sample_rate, signal, credit): Self::Settings,
-        _: usize,
-    ) -> Result<(Self, u32), AudioError> {
-        Ok((
-            Self {
-                sample_rate,
-                signal,
-                fill: None,
-                renderer_credit: Some(credit),
-            },
-            sample_rate,
-        ))
+    fn setup(sample_rate: u32, _: usize) -> Result<(Self, u32), AudioError> {
+        Ok((Self(None), sample_rate))
     }
     fn start(&mut self, renderer: Renderer) -> Result<(), AudioError> {
-        debug_assert_ne!(self.sample_rate, 0);
-        let signal = self.signal.clone();
-        let mut deferred = DeferredRenderer::new(
-            renderer,
-            self.renderer_credit
-                .take()
-                .expect("reserved Renderer credit"),
-        );
-        // Call a method on the whole Drop shell, avoiding disjoint field capture.
-        self.fill = Some(Box::new(move |out| deferred.render(out, &signal)));
+        self.0 = Some(renderer);
         Ok(())
     }
 }
@@ -102,22 +70,16 @@ pub struct DecodedSound {
     budget: Arc<Residency>,
     control: Option<std::sync::Weak<stream::Control>>,
 }
-/// Static PCM and stream blocks follow the same retirement path. Each alias
-/// drops its frames before this shared owner publishes the physical release.
+/// The final reference returns the PCM allocation to the shared pool.
 #[derive(Debug)]
 struct Residency {
     pool: BudgetPool,
     bytes: u64,
-    release: std::sync::Mutex<Option<PhysicalRelease>>,
 }
 impl Residency {
     fn new(pool: BudgetPool, bytes: u64) -> Result<Self, RejectReason> {
         pool.try_reserve(Domain::Media, bytes)?;
-        Ok(Self {
-            pool,
-            bytes,
-            release: std::sync::Mutex::new(None),
-        })
+        Ok(Self { pool, bytes })
     }
 }
 impl Drop for Residency {
@@ -268,17 +230,6 @@ impl DecodedSound {
     pub fn resident_bytes(&self) -> u64 {
         self.budget.bytes
     }
-    /// Called before admission while this request has no internal PCM aliases.
-    pub(crate) fn track_retirement(&mut self, release: PhysicalRelease) {
-        let mut slot = self.budget.release.lock().unwrap();
-        assert!(slot.is_none(), "request already tracked");
-        *slot = Some(release);
-    }
-    /// Failed admission has already discarded every temporary Kira alias. The
-    /// caller discards its provisional evidence; returned PCM remains unaccepted.
-    pub(crate) fn untrack_retirement(&mut self) {
-        drop(self.budget.release.lock().unwrap().take());
-    }
 }
 struct QueuedData {
     data: StaticSoundData,
@@ -294,12 +245,44 @@ impl SoundData for QueuedData {
     }
 }
 
-// Both queued PCM and video audio notify the same reclamation worker.
-struct ObservedData<D>(D, Arc<RetirementSignal>);
+// Only control commands and worker teardown touch this endpoint. Kira's
+// render callback owns the other halves of the two lock-free rings.
+struct Voice {
+    queue: StaticSoundQueue,
+    reclaim: Arc<ServiceShared>,
+}
+impl Voice {
+    fn reclaim_unused(&mut self, limit: usize) -> ReclaimProgress {
+        let mut count = 0;
+        while count < limit {
+            match self
+                .reclaim
+                .transfer(|| self.queue.take_retired().map(Job::Segment))
+            {
+                Ok(true) => count += 1,
+                Ok(false) => {
+                    return ReclaimProgress {
+                        transferred_sounds: count,
+                        needs_maintenance: false,
+                    };
+                }
+                Err(()) => break,
+            }
+        }
+        ReclaimProgress {
+            transferred_sounds: count,
+            needs_maintenance: true,
+        }
+    }
+}
+type Endpoint = Arc<std::sync::Mutex<Option<Voice>>>;
+
+struct ObservedData<D>(D, Arc<RetirementSignal>, Option<Endpoint>);
 struct ObservedSound {
     // The Sound and its PCM must drop before the live source count decreases.
     sound: Box<dyn Sound>,
     signal: Arc<RetirementSignal>,
+    endpoint: Option<Endpoint>,
     _source: SourceOwner,
 }
 impl<D: SoundData> SoundData for ObservedData<D> {
@@ -312,9 +295,20 @@ impl<D: SoundData> SoundData for ObservedData<D> {
                 sound,
                 _source: SourceOwner::new(&self.1),
                 signal: self.1,
+                endpoint: self.2,
             }),
             handle,
         ))
+    }
+}
+impl Drop for ObservedSound {
+    fn drop(&mut self) {
+        // The worker takes pending and unread segments even if the host still
+        // holds a stopped playback handle. Release the lock before dropping PCM.
+        if let Some(endpoint) = &self.endpoint {
+            let voice = endpoint.lock().unwrap().take();
+            drop(voice);
+        }
     }
 }
 impl Sound for ObservedSound {
@@ -352,24 +346,11 @@ impl PlaybackSlots {
 /// allocations are established before real-time consumption starts.
 pub(crate) struct MixerControl {
     pub groups: Vec<TrackHandle>,
-    queues: Vec<Option<StaticSoundQueue>>,
     pub manager: AudioManager<Bridge>,
 }
-impl MixerControl {
-    fn queue_for(&mut self, playback: &Playback) -> Result<&mut StaticSoundQueue, &'static str> {
-        if playback.is_stopping() || playback.is_stopped() {
-            return Err("audio has ended");
-        }
-        // A finished slot can be reused before the host retires the old handle.
-        self.queues
-            .get_mut(playback.queue_slot)
-            .and_then(Option::as_mut)
-            .filter(|queue| queue.owns(&playback.handle))
-            .ok_or("audio playback does not belong to this mixer")
-    }
-}
+/// One native output mixer. Playback handles own their individual queues.
 pub struct KiraMixer {
-    manager: DeferredManager,
+    control: Option<MixerControl>,
     signal: Arc<RetirementSignal>,
     max_sounds: usize,
     playback_slots: PlaybackSlots,
@@ -378,17 +359,23 @@ pub struct KiraMixer {
 /// A count of pure ownership transfers. Destruction/budget return is asynchronous.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReclaimProgress {
-    /// Ownership objects: native sounds, consumed queue segments, or endpoints.
+    /// Sounds and consumed queue segments sent to the worker.
     pub transferred_sounds: usize,
-    /// A reached quota requests another maintenance turn even if the queue
-    /// happens to be empty. False only observed no currently published garbage;
-    /// active sounds or a retirement in flight still own their PCM.
+    /// More work may remain after reaching the transfer quota or queue capacity.
     pub needs_maintenance: bool,
+}
+impl Drop for KiraMixer {
+    fn drop(&mut self) {
+        self.signal.shared.close_control(Job::Manager(
+            self.control.take().unwrap(),
+            self.signal.clone(),
+        ));
+    }
 }
 impl KiraMixer {
     fn has_sound_capacity(&self) -> bool {
         self.signal.shared.accepting()
-            && self.manager.manager.as_ref().is_some_and(|control| {
+            && self.control.as_ref().is_some_and(|control| {
                 control
                     .groups
                     .iter()
@@ -416,9 +403,9 @@ impl KiraMixer {
                 "audio mixer capacity exhausted",
             ));
         }
-        let control = self.manager.manager.as_mut().expect("owned manager");
+        let control = self.control.as_mut().expect("owned manager");
         control.groups[group as usize]
-            .play(ObservedData(sound, self.signal.clone()))
+            .play(ObservedData(sound, self.signal.clone(), None))
             .map_err(|_| {
                 AudioError::new(
                     AudioErrorKind::InvalidRequest,
@@ -426,8 +413,7 @@ impl KiraMixer {
                 )
             })
     }
-    /// Host-owned service outlives mixers. Generation and two teardown credits
-    /// are reserved before Kira construction; old resident generations cause Busy.
+    /// Open a mixer if the output has room for its manager and renderer.
     pub fn new(
         format: &AudioFormat,
         limits: MixerLimits,
@@ -444,30 +430,26 @@ impl KiraMixer {
             || limits.max_queued_segments == 0
             || limits.internal_buffer_frames == 0
             || Layout::array::<Frame>(limits.internal_buffer_frames).is_err()
-            || Layout::array::<Option<StaticSoundQueue>>(limits.max_sounds).is_err()
+            // Kira publishes a two-word arena key and the boxed sound in one slot.
+            || Layout::array::<([usize;2],Box<dyn Sound>)>(limits.max_sounds).is_err()
         {
             return Err(invalid_limits());
         }
         let playback_slots =
             PlaybackSlots::new(limits.max_queued_segments).ok_or_else(invalid_limits)?;
-        let (signal, renderer_credit, manager_credit) = service.reserve_generation()?;
+        let signal = service.reserve_generation()?;
         let manager = AudioManager::<Bridge>::new(AudioManagerSettings {
-            backend_settings: (format.sample_rate_hz, signal.clone(), renderer_credit),
+            backend_settings: format.sample_rate_hz,
             capacities: reel_audio::Capacities {
                 sub_track_capacity: AudioGroup::ALL.len(),
             },
             main_track_builder: MainTrackBuilder::new().sound_capacity(0),
             internal_buffer_size: limits.internal_buffer_frames,
         })?;
-        let mut manager = DeferredManager::new(
-            MixerControl {
-                groups: Vec::with_capacity(AudioGroup::ALL.len()),
-                queues: (0..limits.max_sounds).map(|_| None).collect(),
-                manager,
-            },
-            manager_credit,
-        );
-        let control = manager.manager.as_mut().unwrap();
+        let mut control = MixerControl {
+            groups: Vec::with_capacity(AudioGroup::ALL.len()),
+            manager,
+        };
         for _ in AudioGroup::ALL {
             let track = control
                 .manager
@@ -481,92 +463,47 @@ impl KiraMixer {
                 })?;
             control.groups.push(track);
         }
-        #[cfg(test)]
-        if service
-            .shared
-            .abort_construction
-            .swap(false, Ordering::AcqRel)
-        {
-            return Err(AudioError::new(
-                AudioErrorKind::DeviceFailure,
-                "injected construction abort",
-            ));
-        }
+        signal.shared.open_control();
         Ok(Self {
-            manager,
+            control: Some(control),
             signal,
             max_sounds: limits.max_sounds,
             playback_slots,
             reclaim_cursor: 0,
         })
     }
-    /// Linear transfer, at most once. Keep this manager alive while the output owns fill.
+    /// Transfer the renderer to the output exactly once.
     pub fn take_fill(&mut self) -> Option<PcmFill> {
-        self.manager
-            .manager
-            .as_mut()
-            .expect("owned manager")
-            .manager
-            .backend_mut()
-            .fill
-            .take()
+        let renderer = self.control.as_mut()?.manager.backend_mut().0.take()?;
+        Some(DeferredRenderer::into_fill(renderer, self.signal.clone()))
     }
-    /// Transfers at most min(limit, max_sounds) retired Sounds. Destination
-    /// credit is reserved before Kira pop; full/contended queue retains ownership.
-    /// Quota/full returns needs_maintenance. No physical destructor runs here.
+    /// Transfer up to the requested number of completed sounds without blocking.
     pub fn reclaim_unused(&mut self, limit: usize) -> ReclaimProgress {
-        let signal = self.signal.clone();
-        let control = self.manager.manager.as_mut().expect("owned manager");
-        let count = AudioGroup::ALL.len() + control.queues.len();
-        let limit = limit.min(self.max_sounds);
-        let mut transferred_sounds = 0;
-        let mut needs_maintenance = true;
+        let groups = &mut self.control.as_mut().unwrap().groups;
         let mut empty = 0;
-        if signal.shared.accepting()
-            && let Some(mut producer) = try_producer(&signal.shared)
-        {
-            while transferred_sounds < limit {
-                let Ok(chunk) = producer.write_chunk_uninit(1) else {
-                    break;
-                };
-                let slot = self.reclaim_cursor;
-                self.reclaim_cursor = (slot + 1) % count;
-                let job = if slot < AudioGroup::ALL.len() {
-                    control.groups[slot].try_take_unused_sound().map(Job::Sound)
-                } else {
-                    let entry = &mut control.queues[slot - AudioGroup::ALL.len()];
-                    if entry.as_ref().is_some_and(StaticSoundQueue::is_finished) {
-                        entry.take().map(Job::SoundQueue)
-                    } else {
-                        entry
-                            .as_mut()
-                            .and_then(StaticSoundQueue::take_retired)
-                            .map(Job::QueuedSound)
-                    }
-                };
-                if let Some(job) = job {
-                    chunk.fill_from_iter(std::iter::once(Envelope::normal(job, &signal)));
-                    transferred_sounds += 1;
+        let mut count = 0;
+        while count < limit.min(self.max_sounds) && empty < groups.len() {
+            let slot = self.reclaim_cursor;
+            self.reclaim_cursor = (slot + 1) % groups.len();
+            match self
+                .signal
+                .shared
+                .transfer(|| groups[slot].try_take_unused_sound().map(Job::Sound))
+            {
+                Ok(true) => {
+                    count += 1;
                     empty = 0;
-                } else {
-                    empty += 1;
-                    if empty == count {
-                        needs_maintenance = false;
-                        break;
-                    }
                 }
+                Ok(false) => empty += 1,
+                Err(()) => break,
             }
         }
-        if needs_maintenance || transferred_sounds != 0 {
-            signal.shared.notify_control();
-        }
         ReclaimProgress {
-            transferred_sounds,
-            needs_maintenance,
+            transferred_sounds: count,
+            needs_maintenance: empty < groups.len(),
         }
     }
-    /// Rejection returns the unchanged unaccepted request. Success transfers
-    /// EVERY internal PCM reference, including the original data, to the worker.
+    /// Start an effect or return the unaccepted request intact.
     pub fn play(&mut self, sound: DecodedSound) -> Result<Playback, Rejected<DecodedSound>> {
         self.play_in(AudioGroup::Effects, sound)
     }
@@ -577,7 +514,7 @@ impl KiraMixer {
         duration: Duration,
     ) -> Result<(), AudioError> {
         let db = validate_db(db)?;
-        let control = self.manager.manager.as_mut().expect("owned manager");
+        let control = self.control.as_mut().expect("owned manager");
         match group {
             Some(group) => control.groups[group as usize].set_volume(db, tween(duration)),
             None => control.manager.main_track().set_volume(db, tween(duration)),
@@ -600,10 +537,7 @@ impl KiraMixer {
         let signal = self.signal.clone();
         let reject = |request| Rejected {
             request,
-            reason: RejectReason::new(
-                RejectCode::Busy,
-                "Kira or background ownership capacity exhausted",
-            ),
+            reason: RejectReason::new(RejectCode::Busy, "audio mixer capacity exhausted"),
         };
         if !sound.prepare_for(&signal.shared) {
             return Err(reject(sound));
@@ -611,55 +545,34 @@ impl KiraMixer {
         if !self.has_sound_capacity() {
             return Err(reject(sound));
         }
-        let Some(mut producer) = try_producer(&signal.shared) else {
-            return Err(reject(sound));
-        };
-        // Actual destination credit BEFORE acceptance. No fallible send follows.
-        let Ok(chunk) = producer.write_chunk_uninit(1) else {
-            return Err(reject(sound));
-        };
         let bounds = PlaybackBounds::new(&sound);
-        let control = self.manager.manager.as_mut().expect("owned manager");
-        let Some(queue_slot) = control.queues.iter().position(Option::is_none).or_else(|| {
-            control
-                .queues
-                .iter()
-                .position(|queue| queue.as_ref().is_some_and(StaticSoundQueue::is_finished))
-        }) else {
-            return Err(reject(sound));
-        };
+        let control = self.control.as_mut().expect("owned manager");
+        let endpoint = Arc::new(std::sync::Mutex::new(None));
         let data = QueuedData {
             data: sound.data.clone(),
             budget: sound.budget.clone(),
             capacity: self.playback_slots.incoming,
         };
-        match control.groups[group as usize].play(ObservedData(data, signal.clone())) {
+        match control.groups[group as usize].play(ObservedData(
+            data,
+            signal.clone(),
+            Some(endpoint.clone()),
+        )) {
             Ok((handle, queue)) => {
                 if !held {
                     queue.start();
                 }
-                // Reuse a finished endpoint by transferring it with the already
-                // reserved acceptance job. No PCM destruction occurs on control.
-                let retired_queue = control.queues[queue_slot].replace(queue);
-                #[cfg(test)]
-                {
-                    let hook = signal.shared.after_accept.lock().unwrap().clone();
-                    if let Some(hook) = hook {
-                        hook();
-                    }
-                }
-                chunk.fill_from_iter(std::iter::once(Envelope::normal(
-                    Job::AcceptedData(sound, retired_queue),
-                    &signal,
-                )));
-                signal.shared.notify_control();
+                *endpoint.lock().unwrap() = Some(Voice {
+                    queue,
+                    reclaim: signal.shared.clone(),
+                });
                 let mut history =
                     std::collections::VecDeque::with_capacity(self.playback_slots.bounds);
                 history.push_back((0, bounds));
                 let playback = Playback {
                     handle,
                     bounds: history,
-                    queue_slot,
+                    endpoint,
                     stop_request: None,
                     paused: false,
                     output_suspended: false,
@@ -669,93 +582,6 @@ impl KiraMixer {
             }
             Err(_) => Err(reject(sound)),
         }
-    }
-    /// Release this playback's initial batch. Stopping, ended and foreign
-    /// playbacks return false without affecting any other queue.
-    pub fn start(&mut self, playback: &Playback) -> bool {
-        let control = self.manager.manager.as_mut().expect("owned manager");
-        let Ok(queue) = control.queue_for(playback) else {
-            return false;
-        };
-        queue.start();
-        playback.sync_decode();
-        true
-    }
-    /// Announce before decoding so an exhausted segment holds its content clock.
-    pub fn announce(&mut self, playback: &Playback, index: u64) -> Result<(), AudioError> {
-        let control = self.manager.manager.as_mut().expect("owned manager");
-        control
-            .queue_for(playback)
-            .map_err(|message| AudioError::new(AudioErrorKind::InvalidRequest, message))?
-            .announce(index)
-            .map_err(|_| AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended"))
-    }
-    /// Hand off a prepared segment to its live playback or return the original sound.
-    pub fn queue(
-        &mut self,
-        playback: &mut Playback,
-        index: u64,
-        sound: DecodedSound,
-    ) -> Result<(), Rejected<DecodedSound>> {
-        let control = self.manager.manager.as_mut().expect("owned manager");
-        let queue = match control.queue_for(playback) {
-            Ok(queue) => queue,
-            Err(message) => {
-                return Err(Rejected {
-                    request: sound,
-                    reason: RejectReason::new(RejectCode::InvalidRequest, message),
-                });
-            }
-        };
-        let signal = self.signal.clone();
-        let reject = |request| Rejected {
-            request,
-            reason: RejectReason::new(
-                RejectCode::Busy,
-                "audio queue or background ownership capacity exhausted",
-            ),
-        };
-        // The renderer can prefetch from the ring ahead of the audible cursor.
-        // Retain seek metadata for those segments until the cursor catches up.
-        let current = playback.handle.queue_cursor().0;
-        while playback
-            .bounds
-            .front()
-            .is_some_and(|(item, _)| *item < current)
-        {
-            playback.bounds.pop_front();
-        }
-        if playback.bounds.len() >= self.playback_slots.bounds {
-            return Err(reject(sound));
-        }
-        if !sound.prepare_for(&signal.shared) {
-            return Err(reject(sound));
-        }
-        let Some(mut producer) = try_producer(&signal.shared) else {
-            return Err(reject(sound));
-        };
-        let Ok(chunk) = producer.write_chunk_uninit(1) else {
-            return Err(reject(sound));
-        };
-        let item = QueuedStaticSound {
-            index,
-            data: sound.data.clone(),
-            retention: Some(sound.budget.clone()),
-        };
-        if let Err(item) = queue.push(item) {
-            drop(item); // The unchanged request still owns both PCM and reservation.
-            return Err(reject(sound));
-        }
-        playback
-            .bounds
-            .push_back((index, PlaybackBounds::new(&sound)));
-        chunk.fill_from_iter(std::iter::once(Envelope::normal(
-            Job::AcceptedData(sound, None),
-            &signal,
-        )));
-        signal.shared.notify_control();
-        playback.sync_decode();
-        Ok(())
     }
 }
 /// Small transport metadata; never retains a second PCM allocation.
@@ -842,12 +668,102 @@ enum StopRequest {
 pub struct Playback {
     handle: StaticSoundHandle,
     bounds: std::collections::VecDeque<(u64, PlaybackBounds)>,
-    queue_slot: usize,
+    endpoint: Endpoint,
     stop_request: Option<StopRequest>,
     paused: bool,
     output_suspended: bool,
 }
 impl Playback {
+    /// Release the prepared initial batch.
+    pub fn start(&self) -> bool {
+        if self.is_stopping() || self.is_stopped() {
+            return false;
+        }
+        let guard = self.endpoint.lock().unwrap();
+        let Some(voice) = guard.as_ref() else {
+            return false;
+        };
+        voice.queue.start();
+        self.sync_decode();
+        true
+    }
+    /// Reserve the next logical segment before its decode completes.
+    pub fn announce(&self, index: u64) -> Result<(), AudioError> {
+        let ended = || AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended");
+        if self.is_stopping() || self.is_stopped() {
+            return Err(ended());
+        }
+        self.endpoint
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or_else(ended)?
+            .queue
+            .announce(index)
+            .map_err(|_| ended())
+    }
+    /// Transfer a prepared segment or return its PCM unchanged under backpressure.
+    pub fn queue(&mut self, index: u64, sound: DecodedSound) -> Result<(), Rejected<DecodedSound>> {
+        let mut endpoint = self.endpoint.lock().unwrap();
+        let Some(voice) = endpoint
+            .as_mut()
+            .filter(|_| !self.is_stopping() && !self.is_stopped())
+        else {
+            return Err(Rejected {
+                request: sound,
+                reason: RejectReason::new(RejectCode::InvalidRequest, "audio has ended"),
+            });
+        };
+        let reject = |request| Rejected {
+            request,
+            reason: RejectReason::new(RejectCode::Busy, "audio queue capacity exhausted"),
+        };
+        let current = self.handle.queue_cursor().0;
+        if current != 0
+            && voice
+                .reclaim_unused(self.bounds.capacity())
+                .needs_maintenance
+        {
+            return Err(reject(sound));
+        }
+        while self.bounds.front().is_some_and(|(item, _)| *item < current) {
+            self.bounds.pop_front();
+        }
+        if self.bounds.len() == self.bounds.capacity() || !sound.prepare_for(&voice.reclaim) {
+            return Err(reject(sound));
+        }
+        let bounds = PlaybackBounds::new(&sound);
+        let item = QueuedStaticSound {
+            index,
+            data: sound.data,
+            retention: Some(sound.budget.clone()),
+        };
+        if let Err(item) = voice.queue.push(item) {
+            return Err(reject(DecodedSound {
+                data: item.data,
+                ..sound
+            }));
+        }
+        self.bounds.push_back((index, bounds));
+        self.sync_decode();
+        Ok(())
+    }
+
+    /// Move consumed segments to the reclaim worker while a later segment plays.
+    /// The activity service calls this during maintenance. Direct mixer hosts
+    /// can also call it between appends to release old segments promptly.
+    pub fn reclaim_unused(&self, limit: usize) -> ReclaimProgress {
+        if self.bounds.len() > 1 || self.bounds.front().is_some_and(|(index, _)| *index != 0) {
+            if let Some(voice) = self.endpoint.lock().unwrap().as_mut() {
+                return voice.reclaim_unused(limit);
+            }
+        }
+        ReclaimProgress {
+            transferred_sounds: 0,
+            needs_maintenance: false,
+        }
+    }
+
     pub(crate) fn is_stopping(&self) -> bool {
         self.stop_request.is_some()
     }
@@ -1026,6 +942,3 @@ fn tween(duration: Duration) -> Tween {
         ..Tween::default()
     }
 }
-
-#[cfg(test)]
-mod retirement_tests;

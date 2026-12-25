@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rust audio hosts pass `scope` directly in `AudioActivityRequest` and queue segments through `Playback`. The activity service no longer issues owner or retirement receipts. PCM usage follows the shared budget pool.
+
 - Translate a project or release with `reel tl extract` and `tl/<language>.jsonl`. Native players also discover translations in patches. `tr` accepts an optional `id` and named `params`. Inline translation dictionaries, Fluent files and `localization::load` are removed.
 
 - Export reuses unchanged entries in the last distribution. Source previews release temporary files on close. `prepare-resources` and `clean --resources` are removed. `reel clean` still clears `build/`.

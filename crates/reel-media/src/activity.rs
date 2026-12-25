@@ -1,20 +1,10 @@
 //! Bounded control-side audio activities.
 //!
-//! The host revokes waits before cancellation, acknowledges its shared WakeSignal
-//! before servicing ALL sources, and rechecks pending before sleeping. Use the
-//! same signal for this ledger, output and AudioReclaimService: Kira retirement
-//! wakes through the existing non-RT reclaimer (never call these from PCM).
-//!
-//! IDs are unique within one service lifetime; the host supplies a fresh epoch
-//! when replacing a service. Positions reflect content time.
-use crate::retirement::{ActivityState, DescriptorRelease, OwnerState, PhysicalRelease};
-use std::sync::{Arc, Weak, atomic::Ordering};
+//! Activity slots keep their terminal until delivery. The host revokes waits before
+//! cancellation and uses the same wake signal for playback, output and reclamation.
 use std::time::Duration;
 
-use crate::{
-    AudioActivityRetirement, AudioError, AudioErrorKind, AudioOwner, DecodedSound, KiraMixer,
-    PcmFill, Playback, ReclaimProgress,
-};
+use crate::{AudioError, AudioErrorKind, DecodedSound, KiraMixer, PcmFill, Playback, ReclaimProgress};
 use reel_core::{
     identity::{ResourceVersion, Scope},
     result::{RejectCode, RejectReason, Rejected},
@@ -26,12 +16,12 @@ pub struct MediaId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MediaEpoch(pub u64);
 pub use reel_core::audio::AudioGroup;
-/// PCM and its owner move unchanged on rejection. The group selects
-/// a persistent mixer bus; loop configuration belongs to DecodedSound.
+/// Playback request returned intact on rejection.
 #[derive(Debug)]
 pub struct AudioActivityRequest {
     pub epoch: MediaEpoch,
-    pub owner: AudioOwner,
+    /// Scope used for cancellation and terminal delivery.
+    pub scope: Scope,
     pub resource: ResourceVersion,
     pub group: AudioGroup,
     pub sound: DecodedSound,
@@ -63,7 +53,7 @@ pub struct AudioActivityEvent {
     pub item: u64,
     pub rate: reel_core::audio::AudioRate,
 }
-/// Borrowed logical state; no native handle or PCM alias escapes the ledger.
+/// Borrowed playback state without a PCM alias.
 #[derive(Debug)]
 pub struct AudioActivitySnapshot<'a> {
     pub id: MediaId,
@@ -91,12 +81,6 @@ struct Entry {
     volume_db: f32,
     playback: Playback,
     terminal: Option<Settled>,
-    // Last: native control handle/resource key must be gone before publication.
-    _descriptor: DescriptorRelease,
-}
-struct OwnerSlot {
-    state: Weak<OwnerState>,
-    cancellation_next: usize,
 }
 impl Entry {
     fn active(entries: &mut [Option<Self>], id: MediaId) -> Option<&mut Self> {
@@ -104,9 +88,6 @@ impl Entry {
             .iter_mut()
             .flatten()
             .find(|entry| entry.id == id && entry.terminal.is_none())
-    }
-    fn for_queue(entries: &mut [Option<Self>], id: MediaId) -> Option<&mut Self> {
-        Self::active(entries, id).filter(|entry| entry._descriptor.0.admission_open())
     }
     fn settle(&mut self, finish: impl FnOnce(f64) -> AudioActivityTerminal) -> bool {
         if self.terminal.is_some() {
@@ -121,9 +102,7 @@ impl Entry {
         true
     }
 }
-/// A one-pass cancellation cursor. Revoke business waits and prevent new plays
-/// for this Scope BEFORE starting; finish the sweep before releasing the owner.
-/// Matching uses the full SessionId/Epoch/OwnerId, or exactly Scope::Process.
+/// A one-pass cancellation cursor. Close the scope to new work before the sweep.
 #[derive(Debug)]
 pub struct AudioOwnerCancellation {
     scope: Scope,
@@ -136,7 +115,7 @@ impl AudioOwnerCancellation {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioActivityProgress {
-    /// Includes empty slots; no hidden unbounded scan on sparse ledgers.
+    /// Number of slots visited, including empty ones.
     pub inspected: usize,
     pub needs_turn: bool,
 }
@@ -147,15 +126,11 @@ pub struct AudioActivityMaintenance {
 }
 /// One preallocated slot reserves both playback ownership and its terminal.
 /// A terminal keeps that slot until drained (including filtered/discarded events).
-/// The same slot count bounds owner registrations and retained receipts.
 /// PCM storage is limited separately by the shared physical pool.
 /// Every sweep/drain inspects at most min(limit, configured slots).
 pub struct AudioActivityService {
     mixer: KiraMixer,
     entries: Vec<Option<Entry>>,
-    owners: Vec<OwnerSlot>,
-    evidence: Vec<Weak<ActivityState>>,
-    identity: Arc<()>,
     occupied: usize,
     active: usize,
     output_suspended: bool,
@@ -196,14 +171,6 @@ impl AudioActivityService {
         Ok(Self {
             mixer,
             entries: (0..slots).map(|_| None).collect(),
-            owners: (0..slots)
-                .map(|_| OwnerSlot {
-                    state: Weak::new(),
-                    cancellation_next: 0,
-                })
-                .collect(),
-            evidence: (0..slots).map(|_| Weak::new()).collect(),
-            identity: Arc::new(()),
             occupied: 0,
             active: 0,
             output_suspended: false,
@@ -216,71 +183,6 @@ impl AudioActivityService {
             drain_remaining: slots as usize,
             wake,
         })
-    }
-    /// At most max_requests live owner registrations. Existing complete Scope
-    /// matches return the same capability, including when closed. After ALL
-    /// capabilities/evidence/resources disappear, a later registration is new;
-    /// Session hosts must not recycle a retired Scope as the same logical owner.
-    pub fn register_owner(&mut self, scope: Scope) -> Result<AudioOwner, RejectReason> {
-        for slot in &self.owners {
-            if let Some(state) = slot.state.upgrade()
-                && state.scope == scope
-            {
-                return Ok(AudioOwner(state));
-            }
-        }
-        let slot = self
-            .owners
-            .iter_mut()
-            .find(|slot| slot.state.upgrade().is_none())
-            .ok_or_else(|| {
-                RejectReason::new(RejectCode::Busy, "owner receipt capacity exhausted")
-            })?;
-        // Weak keeps its allocation even after the payload is destroyed. Free
-        // the old block BEFORE allocating the replacement to respect the bound.
-        slot.state = Weak::new();
-        let owner = AudioOwner::new(scope, self.identity.clone());
-        slot.state = Arc::downgrade(&owner.0);
-        slot.cancellation_next = 0;
-        Ok(owner)
-    }
-    /// First close admission, then cancel with a persistent bounded cursor.
-    /// Revoke business waits before calling. Progress is only cancellation work;
-    /// owner.is_retired() additionally requires actual resource/descriptor drops.
-    /// Already settled terminals retain their original admitted identity/result.
-    pub fn retire_owner(
-        &mut self,
-        owner: &AudioOwner,
-        limit: usize,
-    ) -> Result<AudioActivityProgress, RejectReason> {
-        if !Arc::ptr_eq(&owner.0.service, &self.identity) {
-            return Err(RejectReason::new(
-                RejectCode::InvalidRequest,
-                "foreign audio owner",
-            ));
-        }
-        owner.0.closed.store(true, Ordering::Release);
-        let index = self
-            .owners
-            .iter()
-            .position(|slot| slot.state.ptr_eq(&Arc::downgrade(&owner.0)))
-            .expect("live capability retains registration");
-        let mut cursor = AudioOwnerCancellation {
-            scope: owner.scope(),
-            next: self.owners[index].cancellation_next,
-        };
-        let progress = self.cancel_owner(&mut cursor, limit);
-        self.owners[index].cancellation_next = cursor.next;
-        Ok(progress)
-    }
-    /// Obtain before draining the terminal. The receipt remains queryable even
-    /// after entry/service destruction and occupies one of max_requests slots.
-    pub fn retirement(&self, id: MediaId) -> Option<AudioActivityRetirement> {
-        self.evidence
-            .iter()
-            .filter_map(Weak::upgrade)
-            .map(AudioActivityRetirement)
-            .find(|receipt| receipt.id() == id)
     }
     pub fn epoch(&self) -> MediaEpoch {
         self.epoch
@@ -328,84 +230,60 @@ impl AudioActivityService {
         request: AudioActivityRequest,
         held: bool,
     ) -> Result<MediaId, Rejected<AudioActivityRequest>> {
-        let full = (RejectCode::Busy, "activity/result capacity exhausted");
-        let admission = if self.failed.is_some() {
-            Err((RejectCode::Unavailable, "output recovery is required"))
-        } else if !Arc::ptr_eq(&request.owner.0.service, &self.identity)
-            || request.owner.is_closed()
-        {
-            Err((RejectCode::InvalidRequest, "foreign or closed audio owner"))
-        } else if request.epoch != self.epoch {
-            Err((RejectCode::InvalidRequest, "stale media epoch"))
-        } else if self.next_id.is_none() {
-            Err((RejectCode::ServiceFault, "media ID space exhausted"))
-        } else if self.occupied == self.entries.len() {
-            Err(full)
-        } else {
-            self.evidence
-                .iter_mut()
-                .find(|slot| slot.upgrade().is_none())
-                .ok_or(full)
-        };
-        let evidence_slot = match admission {
-            Ok(slot) => slot,
-            Err((code, message)) => {
-                return Err(Rejected {
-                    request,
-                    reason: RejectReason::new(code, message),
-                });
-            }
-        };
-        let AudioActivityRequest {
-            epoch,
-            owner,
-            resource,
-            group,
-            mut sound,
-        } = request;
-        let scope = owner.scope();
-        let id = MediaId(self.next_id.expect("checked before acceptance"));
-        *evidence_slot = Weak::new();
-        let state = ActivityState::new(id, epoch, owner.clone());
-        let descriptor = DescriptorRelease(state.clone());
-        let volume_db = sound.volume_db();
-        sound.track_retirement(PhysicalRelease(state.clone()));
-        let mut playback = match self.mixer.play_in_mode(group, sound, held) {
-            Ok(playback) => playback,
+        let reject = |request, code, message| {
             Err(Rejected {
-                request: mut sound,
-                reason,
-            }) => {
-                sound.untrack_retirement();
+                request,
+                reason: RejectReason::new(code, message),
+            })
+        };
+        if self.failed.is_some() {
+            return reject(
+                request,
+                RejectCode::Unavailable,
+                "output recovery is required",
+            );
+        }
+        if request.epoch != self.epoch {
+            return reject(request, RejectCode::InvalidRequest, "stale media epoch");
+        }
+        let Some(id) = self.next_id.map(MediaId) else {
+            return reject(
+                request,
+                RejectCode::ServiceFault,
+                "media ID space exhausted",
+            );
+        };
+        let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) else {
+            return reject(
+                request,
+                RejectCode::Busy,
+                "activity/result capacity exhausted",
+            );
+        };
+        let volume_db = request.sound.volume_db();
+        let mut playback = match self.mixer.play_in_mode(request.group, request.sound, held) {
+            Ok(playback) => playback,
+            Err(e) => {
                 return Err(Rejected {
                     request: AudioActivityRequest {
-                        epoch,
-                        owner,
-                        resource,
-                        group,
-                        sound,
+                        sound: e.request,
+                        ..request
                     },
-                    reason,
+                    reason: e.reason,
                 });
             }
         };
         playback.suspend_decode(self.output_suspended);
         self.next_id = id.0.checked_add(1);
-        *evidence_slot = Arc::downgrade(&state);
-        *self
-            .entries
-            .iter_mut()
-            .find(|e| e.is_none())
-            .expect("reserved terminal slot") = Some(Entry {
+        *slot = Some(Entry {
             id,
-            epoch,
-            scope,
-            resource,
-            group,
+            epoch: request.epoch,
+            scope: request.scope,
+            resource: request.resource,
+            group: request.group,
             volume_db,
             playback,
             terminal: None,
-            _descriptor: descriptor,
         });
         self.maintenance_remaining = self.entries.len();
         self.occupied += 1;
@@ -471,40 +349,33 @@ impl AudioActivityService {
         })
     }
     pub fn announce(&mut self, id: MediaId, index: u64) -> Result<(), AudioError> {
-        let entry = Entry::for_queue(&mut self.entries, id)
+        let entry = Entry::active(&mut self.entries, id)
             .ok_or_else(|| AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended"))?;
-        self.mixer.announce(&entry.playback, index)
+        entry.playback.announce(index)
     }
     /// Release a held activity and report whether the mixer accepted startup.
     pub fn start(&mut self, id: MediaId) -> bool {
         if self.failed.is_some() {
             return false;
         }
-        let Some(entry) = Entry::for_queue(&mut self.entries, id) else {
+        let Some(entry) = Entry::active(&mut self.entries, id) else {
             return false;
         };
-        self.mixer.start(&entry.playback)
+        entry.playback.start()
     }
     pub fn queue(
         &mut self,
         id: MediaId,
         index: u64,
-        mut sound: DecodedSound,
+        sound: DecodedSound,
     ) -> Result<(), Rejected<DecodedSound>> {
-        let Some(entry) = Entry::for_queue(&mut self.entries, id) else {
+        let Some(entry) = Entry::active(&mut self.entries, id) else {
             return Err(Rejected {
                 request: sound,
                 reason: RejectReason::new(RejectCode::InvalidRequest, "audio has ended"),
             });
         };
-        sound.track_retirement(entry._descriptor.0.retain_resource());
-        match self.mixer.queue(&mut entry.playback, index, sound) {
-            Ok(()) => Ok(()),
-            Err(mut error) => {
-                error.request.untrack_retirement();
-                Err(error)
-            }
-        }
+        entry.playback.queue(index, sound)
     }
     /// False means absent or already settled; an existing terminal is immutable.
     pub fn stop(&mut self, id: MediaId) -> bool {
@@ -660,11 +531,19 @@ impl AudioActivityService {
         activity_limit: usize,
         reclaim_limit: usize,
     ) -> AudioActivityMaintenance {
+        let mut reclaim = self.mixer.reclaim_unused(reclaim_limit);
         let inspected = activity_limit.min(self.maintenance_remaining);
         for _ in 0..inspected {
             if let Some(e) = &mut self.entries[self.maintenance_cursor]
                 && e.terminal.is_none()
             {
+                if reclaim.transferred_sounds < reclaim_limit {
+                    let progress = e
+                        .playback
+                        .reclaim_unused(reclaim_limit - reclaim.transferred_sounds);
+                    reclaim.transferred_sounds += progress.transferred_sounds;
+                    reclaim.needs_maintenance |= progress.needs_maintenance;
+                }
                 let settled = if let Some(reason) = self.failed {
                     e.settle(|_| AudioActivityTerminal::Failed(reason))
                 } else if e.playback.error().is_some() {
@@ -698,7 +577,7 @@ impl AudioActivityService {
                 inspected,
                 needs_turn,
             },
-            reclaim: self.mixer.reclaim_unused(reclaim_limit),
+            reclaim,
         }
     }
     /// Drain owns disposal even for stale results. The predicate revalidates the
@@ -764,76 +643,9 @@ impl AudioActivityService {
 }
 impl Drop for AudioActivityService {
     fn drop(&mut self) {
-        for owner in self.owners.iter().filter_map(|slot| slot.state.upgrade()) {
-            owner.closed.store(true, Ordering::Release);
-        }
         for e in self.entries.iter_mut().flatten() {
             e.playback.stop();
         }
         // Mixer Drop uses its reserved worker credits, never destroys PCM here.
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        AudioFormat, AudioReclaimService, ChannelLayout, MixerLimits, ReclaimLimits, SampleFormat,
-    };
-    use reel_core::{
-        budget::BudgetPool,
-        identity::{AssetKey, ContentVersion},
-    };
-
-    #[test]
-    fn identity_exhaustion_never_wraps_and_receipt_keeps_admitted_epoch() {
-        let wake = WakeSignal::new(|| {});
-        let mut reclaim = AudioReclaimService::new(ReclaimLimits::default(), wake.clone()).unwrap();
-        let format =
-            AudioFormat::new(48_000, SampleFormat::F32, ChannelLayout::Stereo, 512).unwrap();
-        let mixer = KiraMixer::new(&format, MixerLimits::default(), &reclaim).unwrap();
-        let mut service = AudioActivityService::new(mixer, 2, MediaEpoch(u64::MAX - 1), wake)
-            .ok()
-            .unwrap();
-        let pool = BudgetPool::new(2048);
-        let owner = service.register_owner(Scope::Process).unwrap();
-        let request = || AudioActivityRequest {
-            epoch: MediaEpoch(u64::MAX - 1),
-            owner: owner.clone(),
-            resource: ResourceVersion {
-                key: AssetKey("tone".into()),
-                version: ContentVersion([0; 32]),
-            },
-            group: AudioGroup::Music,
-            sound: DecodedSound::new(48_000, vec![crate::Frame::ZERO; 64], &pool).unwrap(),
-        };
-        service.next_id = Some(u64::MAX);
-        let id = service.play(request()).unwrap();
-        assert_eq!(id, MediaId(u64::MAX));
-        let receipt = service.retirement(id).unwrap();
-        let rejected = service.play(request()).unwrap_err();
-        assert_eq!(rejected.reason.code, RejectCode::ServiceFault);
-        assert_eq!(service.occupied(), 1);
-        drop(rejected);
-        assert_eq!(
-            service.fail_output(AudioErrorKind::DeviceFailure).unwrap(),
-            MediaEpoch(u64::MAX)
-        );
-        assert_eq!(
-            service.fail_output(AudioErrorKind::DeviceFailure).unwrap(),
-            MediaEpoch(u64::MAX)
-        );
-        service.maintain(2, 2);
-        service.retire_owner(&owner, 2).unwrap();
-        let mut events = Vec::with_capacity(1);
-        service.drain(&mut events, 2, |_, _, _| true);
-        assert_eq!(events[0].epoch, MediaEpoch(u64::MAX - 1));
-        assert_eq!(receipt.epoch(), MediaEpoch(u64::MAX - 1));
-        assert_eq!(receipt.id(), id);
-        assert_eq!(receipt.scope(), Scope::Process);
-        drop(service);
-        reclaim.drain_and_join().unwrap();
-        assert!(receipt.is_retired());
-        assert!(owner.is_retired());
     }
 }
