@@ -200,7 +200,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("delay", nullable(number())),
             (
                 "condition",
-                nullable(TypeHint::Union(vec![TypeHint::Bool, named("Binding")])),
+                nullable(TypeHint::Union(vec![TypeHint::Bool, named("binding")])),
             ),
         ],
     );

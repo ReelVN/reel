@@ -9,7 +9,7 @@ use aside_host::{
 fn image_source() -> TypeHint {
     TypeHint::Union(vec![
         TypeHint::String,
-        named("Bytes"),
+        named("bytes"),
         named("reel::types::ImageSkin"),
     ])
 }

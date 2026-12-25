@@ -10,7 +10,7 @@ fn binding_intrinsics_have_source_declarations_without_native_abi() {
             "bind",
             Intrinsic::Bind,
             "property",
-            TypeHint::Named("Binding".into()),
+            TypeHint::Named("binding".into()),
         ),
         ("value_of", Intrinsic::ValueOf, "value", TypeHint::Any),
     ] {
@@ -213,7 +213,7 @@ fn registered_source_types_share_defaults_members_and_definition_locations() {
     assert_eq!(x.symbol.ty, aside_host::source::number());
     let write = x.write_type.as_ref().unwrap();
     assert!(
-        matches!(write,TypeHint::Union(types) if types.contains(&TypeHint::Named("Binding".into())))
+        matches!(write,TypeHint::Union(types) if types.contains(&TypeHint::Named("binding".into())))
     );
     assert!(
         environment

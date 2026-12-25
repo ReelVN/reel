@@ -198,11 +198,10 @@ impl NativeContract {
             abi_version: self.abi_version,
             detail,
         };
-        let ty = |builtin| {
-            builtins
-                .get(&builtin)
-                .copied()
-                .ok_or_else(|| mismatch(format!("requires missing builtin type {builtin:?}")))
+        let ty = |builtin: BuiltinType| {
+            builtins.get(&builtin).copied().ok_or_else(|| {
+                mismatch(format!("requires missing builtin type {}", builtin.name()))
+            })
         };
         let parameter =
             |name: &str, builtin, default: Option<&bc::Const>, slot: Option<&Parameter>| {
@@ -271,26 +270,7 @@ fn default_value(
 
 /// Map a runtime type to the source type used by the compiler and editor.
 pub fn hint(ty: &bc::BuiltinType) -> TypeHint {
-    match ty {
-        bc::BuiltinType::Any => TypeHint::Any,
-        bc::BuiltinType::Bool => TypeHint::Bool,
-        bc::BuiltinType::Null => TypeHint::Null,
-        bc::BuiltinType::String => TypeHint::String,
-        bc::BuiltinType::Bytes => TypeHint::Named("Bytes".into()),
-        bc::BuiltinType::Array => TypeHint::Array,
-        bc::BuiltinType::Int => TypeHint::Int,
-        bc::BuiltinType::Float => TypeHint::Float,
-        bc::BuiltinType::Dict => TypeHint::Dict,
-        bc::BuiltinType::Closure => TypeHint::Closure,
-        bc::BuiltinType::Future => TypeHint::Future,
-        bc::BuiltinType::Generator => TypeHint::Generator,
-        bc::BuiltinType::PropertyRef => TypeHint::Named("Binding".into()),
-        bc::BuiltinType::Tuple => TypeHint::Named("tuple".into()),
-        bc::BuiltinType::Class
-        | bc::BuiltinType::Instance
-        | bc::BuiltinType::Thread
-        | bc::BuiltinType::WeakRef => TypeHint::Any,
-    }
+    TypeHint::from(*ty)
 }
 
 fn reference(symbol: &str, abi_version: u32) -> SymbolReference {

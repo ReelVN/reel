@@ -4,9 +4,7 @@ use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
 use super::{AdapterError, CallReader, HostTicket, SessionVm, observable, results, text};
 use super::{NativeBudget, NativeDispatch, data};
-use aside_vm::{
-    Heap, HeapReservation, RootKind, RootOwner, RootToken, Value, ValueTag, executor::Vm,
-};
+use aside_vm::{Heap, HeapReservation, RootKind, RootOwner, RootToken, Value, ValueTag, executor::Vm};
 pub use history::HistoryJump;
 pub(super) use history::HistoryWindow;
 use serde::{Deserialize, Serialize};
@@ -22,7 +20,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         &[
             ("slot", TypeHint::String),
             ("title", nullable(TypeHint::String)),
-            ("thumbnail", nullable(named("Bytes"))),
+            ("thumbnail", nullable(named("bytes"))),
         ],
     );
     for method in ["load", "delete", "thumbnail"] {
@@ -446,7 +444,7 @@ impl SessionVm {
                         None
                     } else {
                         if self.vm.heap().info(args[2])?.kind != aside_vm::ObjectKind::Bytes {
-                            return Err(AdapterError::Input("save thumbnail requires PNG Bytes"));
+                            return Err(AdapterError::Input("save thumbnail requires PNG bytes"));
                         }
                         let (captured, spent) =
                             capture_argument(self.scheduler.reader(), &self.vm, args[2], work)?;
@@ -637,7 +635,7 @@ aside_host::native_documentation! {
         /// Save the current session to a nonempty slot identifier.
         /// Omit `title` to use up to 96 characters from the first line of the most recent
         /// transcript entry. An explicit title, including an empty string, takes precedence.
-        /// `thumbnail` is null or PNG Bytes, commonly obtained from `stage.capture`.
+        /// `thumbnail` is null or PNG bytes, commonly obtained from `stage.capture`.
         /// Returns an awaitable operation with reactive
         /// `status` and `error` fields. Awaiting yields null on success and throws on
         /// storage failure. Loading rebuilds the current Root and reconnects the saved
@@ -666,7 +664,7 @@ aside_host::native_documentation! {
         /// and `has_thumbnail`. Storage failures reject the operation.
         "reel::saves::list";
         /// Read a nonempty save slot's thumbnail through a session-owned operation.
-        /// Awaiting yields the PNG Bytes or null when no thumbnail is available.
+        /// Awaiting yields the PNG bytes or null when no thumbnail is available.
         /// The bytes can be used as an image source; storage failures throw.
         "reel::saves::thumbnail";
     }

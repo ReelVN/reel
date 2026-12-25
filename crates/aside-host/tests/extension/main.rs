@@ -176,14 +176,14 @@ fn native_bytes_signatures_survive_source_analysis_and_linking() {
     assert!(
         api.documents("sample").documents[0]
             .text
-            .contains("fn echo(input: Bytes) -> Bytes;")
+            .contains("fn echo(input: bytes) -> bytes;")
     );
     let options = AnalysisOptions {
         hosts: [contract.external()].into(),
         ..Default::default()
     };
     let module = analyze_module(
-        "fn main(input: Bytes) -> Bytes { echo(input) }",
+        "fn main(input: bytes) -> bytes { echo(input) }",
         &options,
         &mut NoModules,
     )
@@ -193,7 +193,7 @@ fn native_bytes_signatures_survive_source_analysis_and_linking() {
     aside_host::lower(&module, &[contract], &[], &[], &[], Default::default()).unwrap();
     for source in [
         r#"fn main() { echo("text") }"#,
-        "fn main(input: Bytes) -> string { echo(input) }",
+        "fn main(input: bytes) -> string { echo(input) }",
     ] {
         let analysis = analyze_module(source, &options, &mut NoModules).unwrap();
         assert!(

@@ -138,7 +138,8 @@ impl<'a> Inference<'a> {
                     }
                 }
             }
-            Key::Index(_) if matches!(&info.ty, TypeHint::Named(name) if name == "Bytes") => {
+            Key::Index(_) if matches!(&info.ty, TypeHint::Named(name) if name == crate::type_names::BYTES) =>
+            {
                 result = Value::plain(self.leaf(TypeHint::Int));
             }
             Key::Index(index)

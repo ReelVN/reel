@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 脚本与宿主声明统一使用小写 Aside 类型名。`Bytes`、`Future`、`Set`、`Range`、`Iterator` 和 `Binding` 依次改为 `bytes`、`future`、`set`、`range`、`iterator` 和 `binding`。缓冲区用 `text_buffer` 和 `byte_buffer`。编辑器仅补全运行时支持的内置类型，去掉未实现的 `AsyncIterator` 提示。
+
 - 发布版对白引用改用两个 32 位字节数。每个外置 UTF-8 文本池上限为 4 GiB 减 1 字节。内联文本、字节串和元组常量使用定长堆切片。已验证的函数直接持有指令，Rust 宿主可直接读取，移除指令页缓存。
 
 - 已编译的 Aside 程序与 ASB 包需要按 B02 重新构建。解释器只接收新的 32 位编码，每个函数最多使用 255 个寄存器。Rust 字节码生成端的 `MemberGet` 和 `MemberSet` 分别更名为 `GetFieldIC` 和 `SetFieldIC`。移除 `Clear`、`Clear2` 和 `Clear3`。循环重绑用 `LoadUninit`，离开作用域时用 `CloseUpvalues` 关闭捕获，`await` 挂起前给已失效的槽写入 `null`。数组字面量按源码顺序逐项追加，元素检查失败时停止求值。

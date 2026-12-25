@@ -556,13 +556,10 @@ fn literal_defaults_are_fresh_per_instance_and_work_slices_remain_bounded() {
     );
     assert_eq!(before, current.vm.heap().stats().live_objects);
     let mut units = 0;
-    let mut largest = std::time::Duration::ZERO;
     loop {
-        let start = std::time::Instant::now();
         let done = restore
             .step(current.vm.heap_mut(), &registry, &mut NoReferences, 1, 1)
             .unwrap();
-        largest = largest.max(start.elapsed());
         units += 1;
         if done {
             break;
@@ -588,11 +585,9 @@ fn literal_defaults_are_fresh_per_instance_and_work_slices_remain_bounded() {
             .as_int(),
         Some(2047)
     );
-    assert!(units > 8192);
-    println!(
-        "typed State: two 2048-value defaults; units={units}; max-unit={largest:?}; heap-peak={}",
-        current.vm.heap().stats().peak_charged_bytes
-    );
+    // Each unit can restore at most one literal element.
+    let heap = current.vm.heap();
+    assert!(units >= heap.sequence_len(left).unwrap() + heap.sequence_len(right).unwrap());
     restore.release(current.vm.heap_mut()).unwrap();
     registry.release(current.vm.heap_mut()).unwrap();
     current.vm.heap_mut().release_root(token).unwrap();

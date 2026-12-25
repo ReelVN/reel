@@ -830,7 +830,7 @@ aside_host::native_documentation! {
         /// storage request is not cancelled merely because its requesting UI was removed.
         "reel::persistent::read";
         /// Store a detached plain value graph under a nonempty persistent key.
-        /// Supported values are null, bool, int, float, strings, Bytes, arrays, tuples and
+        /// Supported values are null, bool, int, float, strings, `bytes`, arrays, tuples and
         /// dicts, including shared references and cycles. Completed instances store their
         /// data fields as plain dicts, including inherited fields. Static fields, methods
         /// and class identity stay in code. Reads return ordinary records for your constructor.

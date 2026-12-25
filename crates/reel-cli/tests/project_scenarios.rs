@@ -557,7 +557,7 @@ fn project_scenario_gpu_capture_restores_png_images_and_particles_at_canvas_size
         r##"
         use std::resume::{state,root,flow,point};
         use reel::types::Completion;
-        class World {let mut png:Bytes|null=null;}
+        class World {let mut png:bytes|null=null;}
         state(World,"world");root(main,"game");
         fn main(w:World=model(World())) {
             game.configure(width: 960, height: 540);

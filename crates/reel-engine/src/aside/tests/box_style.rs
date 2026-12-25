@@ -149,7 +149,7 @@ fn box_style_schema_exposes_typed_writes_and_numeric_animation_targets() {
             assert_eq!(member.symbol.ty, ty);
             assert_eq!(
                 member.write_type,
-                Some(TypeHint::Union(vec![ty, TypeHint::Named("Binding".into())]))
+                Some(TypeHint::Union(vec![ty, TypeHint::Named("binding".into())]))
             );
         }
     }

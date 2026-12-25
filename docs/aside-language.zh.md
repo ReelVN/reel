@@ -15,7 +15,8 @@ Aside 是一门用安全 Rust（`#![forbid(unsafe_code)]`）实现的动态嵌�
 
 ## 2. 值、类型与集合
 
-- **基础类型**：`null`、`bool`、64 位有符号 `int`（溢出与除零报错；`int`/`float` 混合运算提升为 `float`）、64 位 IEEE `float`、不可变 UTF-8 `string` 与 `Bytes`。
+- **基础类型**：`null`、`bool`、64 位有符号 `int`（溢出与除零报错；`int`/`float` 混合运算提升为 `float`）、64 位 IEEE `float`、不可变 UTF-8 `string` 与 `bytes`。
+- **类型名**统一使用小写。多词名称包括 `text_buffer` 和 `byte_buffer`。异步结果用 `future`，可观察引用用 `binding`，字典用 `dict`。
 - **集合**：
   - `array`（`array<T>`）：可变 O(1) 索引序列，支持切片、查找、`map`、`filter` 与稳定 `sort`。数组字面量从左到右逐项求值并追加，元素检查失败时停止求值。
   - `dict`：可变插入有序哈希表（`d.name` 等价于 `d["name"]`，自身键优先于内置方法）。可哈希键包括标量、字符串、字节与可哈希元组。

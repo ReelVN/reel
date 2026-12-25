@@ -400,7 +400,10 @@ fn type_and_named_argument_completion_keep_their_language_boundaries() {
             .position(source, source.len(), Encoding::Utf16)
             .unwrap();
         let items = workspace.complete(&main, cursor, Encoding::Utf16).unwrap();
-        for name in ["int", "string", "dict", "Future", "Actor", "Local", "fn"] {
+        for name in [
+            "int", "string", "dict", "bytes", "binding", "future", "range", "iterator", "Actor",
+            "Local", "fn",
+        ] {
             assert!(
                 items.iter().any(|item| item.label == name),
                 "missing {name} in {source:?}: {items:?}"
@@ -748,7 +751,7 @@ fn literal_alternatives_survive_bindable_types_and_bind_stays_positional() {
             TypeHint::StringLiteral("vertical".into()),
             TypeHint::StringLiteral("horizontal".into()),
         ]),
-        TypeHint::Named("Binding".into()),
+        TypeHint::Named("binding".into()),
     ]);
     let reference = SymbolReference {
         module: "native".into(),
@@ -768,7 +771,7 @@ fn literal_alternatives_survive_bindable_types_and_bind_stays_positional() {
                 parameter("scale", TypeHint::Float, true),
                 parameter("offset", TypeHint::Float, true),
             ],
-            TypeHint::Named("Binding".into()),
+            TypeHint::Named("binding".into()),
         ),
     );
     bind.intrinsic = Some(Intrinsic::Bind);

@@ -428,7 +428,7 @@ macro_rules! tuple_enum {
     };
     (@get $r:ident $x:ident) => {Wire::get($r)?};
 }
-unit_enum!(BuiltinType {0=>Any,1=>Null,2=>Bool,3=>Int,4=>Float,5=>String,6=>Bytes,7=>Array,8=>Dict,9=>Tuple,10=>Class,11=>Instance,12=>Closure,13=>Generator,14=>Thread,15=>Future,16=>WeakRef,17=>PropertyRef});
+unit_enum!(BuiltinType {0=>Any,1=>Null,2=>Bool,3=>Int,4=>Float,5=>String,6=>Bytes,7=>Array,8=>Dict,9=>Tuple,10=>Class,11=>Instance,12=>Closure,13=>Generator,14=>Thread,15=>Future,16=>WeakRef,17=>PropertyRef,18=>TextBuffer,19=>ByteBuffer,20=>Set,21=>Range,22=>Iterator});
 
 mod records;
 #[cfg(test)]

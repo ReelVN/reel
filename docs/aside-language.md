@@ -15,7 +15,8 @@ Aside is a dynamic embedded scripting language implemented in safe Rust (`#![for
 
 ## 2. Values, types, and collections
 
-- **Primitives**: `null`, `bool`, 64-bit signed `int` (overflow/div-by-zero errors; mixed `int`/`float` promotes to `float`), 64-bit IEEE `float`, immutable UTF-8 `string`, and `Bytes`.
+- **Primitives**: `null`, `bool`, 64-bit signed `int` (overflow/div-by-zero errors; mixed `int`/`float` promotes to `float`), 64-bit IEEE `float`, immutable UTF-8 `string`, and `bytes`.
+- **Type names** use lower case. Multiword names include `text_buffer` and `byte_buffer`. Use `future` for an asynchronous result, `binding` for an observable reference and `dict` for a dictionary.
 - **Collections**:
   - `array` (`array<T>`): mutable O(1) indexed sequence with slice, search, `map`, `filter`, and stable `sort`. Array literals evaluate and append each element from left to right. A failed element check stops evaluation before the next element.
   - `dict`: mutable insertion-ordered hash map (`d.name` accesses `d["name"]`; own keys precede built-in methods). Hashable keys: scalars, strings, bytes, and hashable tuples.

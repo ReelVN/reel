@@ -129,24 +129,7 @@ pub(super) fn hint_matches(
         ));
     }
     use crate::semantic::TypeHint as T;
-    use bc::BuiltinType as B;
-    let builtin = match hint {
-        T::Any => Some(B::Any),
-        T::Closure => Some(B::Closure),
-        T::Null => Some(B::Null),
-        T::Bool => Some(B::Bool),
-        T::Int => Some(B::Int),
-        T::Float => Some(B::Float),
-        T::String => Some(B::String),
-        T::Array => Some(B::Array),
-        T::Dict => Some(B::Dict),
-        T::Future => Some(B::Future),
-        T::Generator => Some(B::Generator),
-        T::Named(name) if name == "Bytes" => Some(B::Bytes),
-        T::Named(name) if name == "Binding" => Some(B::PropertyRef),
-        T::Named(name) if name == "tuple" => Some(B::Tuple),
-        _ => None,
-    };
+    let builtin = hint.as_builtin();
     let actual = &p.types[id.index()];
     if let Some(builtin) = builtin {
         return Ok(*actual == bc::TypeDef::Builtin(builtin));

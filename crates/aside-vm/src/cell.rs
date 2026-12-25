@@ -61,28 +61,7 @@ impl Heap {
             Int => tag == ValueTag::Int,
             Float => tag == ValueTag::Float,
             _ if tag != ValueTag::Object => false,
-            _ => {
-                let kind = self.read_object(value)?.kind();
-                matches!(
-                    (ty, kind),
-                    (String, ObjectKind::String)
-                        | (Bytes, ObjectKind::Bytes)
-                        | (Array, ObjectKind::Array)
-                        | (Dict, ObjectKind::Dict)
-                        | (Tuple, ObjectKind::Tuple)
-                        | (Class, ObjectKind::Class)
-                        | (Instance, ObjectKind::Instance)
-                        | (Closure, ObjectKind::Closure)
-                        | (Closure, ObjectKind::BoundBuiltin)
-                        | (Closure, ObjectKind::BoundNative)
-                        | (Closure, ObjectKind::BoundScript)
-                        | (Generator, ObjectKind::Generator)
-                        | (Thread, ObjectKind::Thread)
-                        | (Future, ObjectKind::Future)
-                        | (WeakRef, ObjectKind::WeakRef)
-                        | (PropertyRef, ObjectKind::PropertyRef)
-                )
-            }
+            _ => self.read_object(value)?.kind().builtin_type() == Some(ty),
         })
     }
     /// Allocate an initialized mutable cell with no script type constraint.

@@ -23,7 +23,7 @@ aside_host::native_documentation! {
     pub(super) fn documentation {
         /// Read a logical resource through the same loose or packaged asset service
         /// as images and media. Return an awaitable AssetRead; awaiting it yields
-        /// immutable Bytes. Repeated awaits share the completed bytes or failure.
+        /// immutable `bytes`. Repeated awaits share the completed bytes or failure.
         /// `owner` defaults to the current scope or callback owner. Retiring it
         /// cancels pending IO and copying. Cancelling one waiter leaves the shared
         /// request running. Existing resource and VM budgets govern admission.

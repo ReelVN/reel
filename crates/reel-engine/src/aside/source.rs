@@ -413,7 +413,7 @@ fn host_declarations() -> Api {
     super::stage::scrollbar::describe(&mut api);
     api.refine(
         "reel::derive",
-        aside_host::source::named("Binding"),
+        aside_host::source::named("binding"),
         &[("compute", aside_compiler::semantic::TypeHint::Closure)],
     );
     api
@@ -475,15 +475,15 @@ pub fn api_for_target(target: &str) -> Api {
             "bind",
             Intrinsic::Bind,
             "property",
-            aside_host::source::named("Binding"),
-            "Create a Binding to an observable field or indexed property. A control can write through `bind(model.volume)` if the property is writable. Supply either named coefficient to get a read-only float, for example `bind(pose.sway, scale: -2, offset: 12)`. This computes `source * scale + offset` without a script callback. Coefficients are captured once and default to 1 and 0.",
+            aside_host::source::named("binding"),
+            "Create a binding to an observable field or indexed property. A control can write through `bind(model.volume)` if the property is writable. Supply either named coefficient to get a read-only float, for example `bind(pose.sway, scale: -2, offset: 12)`. This computes `source * scale + offset` without a script callback. Coefficients are captured once and default to 1 and 0.",
         ),
         compiler_intrinsic(
             "value_of",
             Intrinsic::ValueOf,
             "value",
             TypeHint::Any,
-            "Read the current value of a Binding. Reading inside derive tracks the source property as a dependency. Ordinary values pass through.",
+            "Read the current value of a binding. Reading inside derive tracks the source property as a dependency. Ordinary values pass through.",
         ),
     ] {
         prelude.push(declaration.symbol.clone());

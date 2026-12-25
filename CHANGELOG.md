@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Use lowercase Aside type names in scripts and host declarations. Rename `Bytes`, `Future`, `Set`, `Range`, `Iterator` and `Binding` to `bytes`, `future`, `set`, `range`, `iterator` and `binding`. Use `text_buffer` and `byte_buffer` for buffers. Completion now lists only runtime types, dropping the unsupported `AsyncIterator` entry.
+
 - Release dialogue references now use a pair of 32-bit byte counts. Each external UTF-8 pool is limited to 4 GiB minus one byte. Inline text, byte and tuple constants use boxed slices. Verified functions hold their instructions directly. Rust hosts can read instructions without a page cache.
 
 - Rebuild compiled Aside programs and ASB packages for B02. The interpreter accepts only the new 32-bit encoding. Each function has a 255-register limit. Rust bytecode producers now use `GetFieldIC` and `SetFieldIC` in place of `MemberGet` and `MemberSet`. The compiler replaces `Clear`, `Clear2` and `Clear3` with `LoadUninit` for loop bindings and `CloseUpvalues` for captured locals. Dead slots receive `null` before suspension at `await`. Array literals append elements in source order and stop on the first failed element check.

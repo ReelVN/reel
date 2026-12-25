@@ -20,6 +20,7 @@ Record layouts follow `model.rs`:
 | --- | --- |
 | `Const` | `0 Null`, `1 Bool`, `2 Int64`, `3 Float64Bits`, `4 Utf8`, `5 Bytes`, `6 Tuple`, `7 Text(u32 offset, u32 length)` |
 | `TypeDef` | `0 Builtin`, `1 Tuple`, `2 Union`, `3 Function`, `4 Named`, `5 StringLiteral`, `6 Record`, `7 Array`, `8 Record (optional fields)` |
+| `BuiltinType` | `0 any`, `1 null`, `2 bool`, `3 int`, `4 float`, `5 string`, `6 bytes`, `7 array`, `8 dict`, `9 tuple`, `10 class`, `11 instance`, `12 closure`, `13 generator`, `14 thread`, `15 future`, `16 weakref`, `17 binding`, `18 text_buffer`, `19 byte_buffer`, `20 set`, `21 range`, `22 iterator` |
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
 | `CaptureKind` | `0 Value`, `1 Cell` |

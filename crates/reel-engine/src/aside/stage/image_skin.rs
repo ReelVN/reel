@@ -39,7 +39,7 @@ pub(in crate::aside) fn contract() -> aside_host::NativeContract {
 pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{NamedType, named, nullable};
-    let variant = TypeHint::Union(vec![TypeHint::String, named("Bytes"), TypeHint::Dict]);
+    let variant = TypeHint::Union(vec![TypeHint::String, named("bytes"), TypeHint::Dict]);
     let mut parameters = vec![
         ("control", named("reel::types::Node")),
         ("base", variant.clone()),

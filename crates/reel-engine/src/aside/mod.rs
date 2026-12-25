@@ -336,6 +336,8 @@ impl SessionVm {
                     } else {
                         error.message.into()
                     }
+                } else if let Some(ty) = info.kind.builtin_type() {
+                    format!("<{}>", ty.name())
                 } else {
                     format!("<{:?}>", info.kind)
                 }

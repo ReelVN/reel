@@ -256,6 +256,7 @@ mod tests {
     fn builtin_projection_preserves_every_runtime_name_default_and_bound_signature() {
         for &name in BUILTIN_TYPE_NAMES {
             assert_eq!(TypeHint::builtin(name).unwrap().to_string(), name);
+            assert_eq!(name, name.to_ascii_lowercase());
         }
         let catalog = builtin_catalog();
         assert!(std::ptr::eq(catalog, builtin_catalog()));

@@ -466,7 +466,7 @@ impl Binder<'_> {
                 for (node, ty) in operands {
                     self.require(node, ty, INT, "range bound");
                 }
-                let name = self.intern_name("Range");
+                let name = self.intern_name(crate::type_names::RANGE);
                 self.intern_type(Type::Named(name))
             }
             K::Shl | K::Shr | K::Amp | K::Pipe | K::Caret => {

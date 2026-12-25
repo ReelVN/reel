@@ -6,13 +6,13 @@ impl FunctionBuilder<'_, '_> {
     fn literal_template(
         &mut self,
         n: h::NodeId,
-        table: bool,
+        dict: bool,
         item: Option<bc::TypeId>,
     ) -> Result<Option<bc::DescriptorId>, Box<Error>> {
         let hir = self.l.m.hir();
         let mut entries = Vec::new();
         for (index, entry) in hir.children(n).enumerate() {
-            let (key, value) = if table {
+            let (key, value) = if dict {
                 let Form::Field {
                     key: h::FieldKey::Name(token),
                     value,
@@ -52,7 +52,7 @@ impl FunctionBuilder<'_, '_> {
             return Ok(None);
         }
         let mut keys = Vec::new();
-        if table {
+        if dict {
             // Keep the first insertion position and last value for repeated keys.
             self.l
                 .b

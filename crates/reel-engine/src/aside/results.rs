@@ -57,12 +57,12 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ),
         (
             Kind::Capture,
-            "A frame capture request from stage.capture. Await it to receive PNG Bytes.",
+            "A frame capture request from stage.capture. Await it to receive PNG bytes.",
             &["cancel"][..],
         ),
         (
             Kind::AssetRead,
-            "A request from assets.read. Await it to receive the asset's Bytes.",
+            "A request from assets.read. Await it to receive the asset's bytes.",
             &["cancel"][..],
         ),
         (
@@ -108,7 +108,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         }
         let mut descriptor = NamedType::new(ty, documentation, members);
         descriptor.await_result = Some(match kind {
-            Kind::Capture | Kind::AssetRead => named("Bytes"),
+            Kind::Capture | Kind::AssetRead => named("bytes"),
             Kind::Window => TypeHint::Union(vec![TypeHint::Dict, TypeHint::Bool]),
             Kind::Condition => TypeHint::Bool,
             Kind::Particle => TypeHint::String,

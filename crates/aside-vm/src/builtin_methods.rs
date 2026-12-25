@@ -67,7 +67,7 @@ methods! {
         "Remove and return the last value. An empty array raises OutOfBounds.";
     HasOwn: "has_own" [Dict] ("key":"any"=None), None => "bool", false,
         "Return whether this dictionary contains its own key. Reactive reads observe the matched field, or the collection when the key is missing.";
-    Slice: "slice" [Array,Tuple] ("range":"Range"=None), None => "Self", false,
+    Slice: "slice" [Array,Tuple] ("range":"range"=None), None => "Self", false,
         "Copy the selected range into a new sequence of the same kind.";
     Insert: "insert" [Array] ("index":"int"=None,"value":"any"=None), None => "array", true,
         "Insert a value at an index, allowing the end position, and return this array.";
@@ -95,9 +95,9 @@ methods! {
         "Return the UTF-8 byte length.";
     ScalarCount: "scalar_count" [String] (), None => "int", false,
         "Count Unicode scalar values.";
-    SliceBytes: "slice_bytes" [String] ("range":"Range"=None), None => "string", false,
+    SliceBytes: "slice_bytes" [String] ("range":"range"=None), None => "string", false,
         "Return the selected UTF-8 byte range. Endpoints must be scalar boundaries.";
-    SliceScalars: "slice_scalars" [String] ("range":"Range"=None), None => "string", false,
+    SliceScalars: "slice_scalars" [String] ("range":"range"=None), None => "string", false,
         "Return the selected Unicode scalar range.";
     StartsWith: "starts_with" [String] ("prefix":"string"=None), None => "bool", false,
         "Return whether this string starts with prefix.";

@@ -402,7 +402,7 @@ impl Binder<'_> {
             self.check(n, RuntimeChecks::NO_WAIT);
         }
         if matches!(intrinsic, Some(Intrinsic::Bind | Intrinsic::Derive)) {
-            let name = self.intern_name("Binding");
+            let name = self.intern_name(crate::type_names::BINDING);
             return self.intern_type(Type::Named(name));
         }
         let result = if let (Some(external), Some(signature)) = (&descriptor, signature) {

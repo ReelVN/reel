@@ -286,19 +286,19 @@ fn binding_annotations_use_the_vm_reference_kind_and_retain_permissions() {
     let api = Api {
         functions: vec![
             Declaration::native(&binding.contract, "A property reference.")
-                .types(named("Binding"), &[]),
+                .types(named("binding"), &[]),
         ],
         ..Default::default()
     };
     let module = analyzed(
         r#"
     fn erase(value) { value }
-    fn keep(value: Binding) -> Binding { value }
+    fn keep(value: binding) -> binding { value }
     fn main() {
-        let writable: Binding = keep(reference());
-        let readonly: Binding = keep(reference(false));
-        if !(writable is Binding) || !(readonly is Binding) { throw "reference kind"; }
-        let mut retained: Binding = writable;
+        let writable: binding = keep(reference());
+        let readonly: binding = keep(reference(false));
+        if !(writable is binding) || !(readonly is binding) { throw "reference kind"; }
+        let mut retained: binding = writable;
         let mut rejected = false;
         try { retained = erase(true); } catch error { rejected = true; }
         if !rejected || retained != writable { throw "binding contract"; }
@@ -357,7 +357,7 @@ fn binding_annotations_use_the_vm_reference_kind_and_retain_permissions() {
                             let (_, writable) = vm.heap().property_ref(reference).unwrap();
                             assert!(
                                 !writable,
-                                "a Binding annotation preserves the readonly reference permission"
+                                "a binding annotation preserves the readonly reference permission"
                             );
                         }
                         vm.discard_delivery(delivery).unwrap();

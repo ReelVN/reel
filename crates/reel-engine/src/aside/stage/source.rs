@@ -13,7 +13,7 @@ fn bindable(ty: TypeHint) -> TypeHint {
     if ty == TypeHint::Any {
         ty
     } else {
-        TypeHint::Union(vec![ty, TypeHint::Named("Binding".into())])
+        TypeHint::Union(vec![ty, TypeHint::Named("binding".into())])
     }
 }
 fn property(owner: &str, doc: PropertyDocumentation) -> Member {

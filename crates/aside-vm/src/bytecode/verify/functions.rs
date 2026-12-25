@@ -299,7 +299,7 @@ pub(super) fn validate_descriptor(
                 check(
                     keys.len() == values.len() && item.is_none(),
                     ErrorKind::Encoding,
-                    "table template lengths or type",
+                    "dictionary template lengths or type",
                 )?;
                 for &key in keys {
                     symbol(p, key)?;

@@ -133,27 +133,61 @@ pub struct TextPoolDescriptor {
     pub byte_len: u32,
     pub digest: [u8; 32],
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum BuiltinType {
-    Any,
-    Null,
-    Bool,
-    Int,
-    Float,
-    String,
-    Bytes,
-    Array,
-    Dict,
-    Tuple,
-    Class,
-    Instance,
-    Closure,
-    Generator,
-    Thread,
-    Future,
-    WeakRef,
-    /// A bind/derive property reference; access permissions belong to the value.
-    PropertyRef,
+macro_rules! builtin_types {
+    ($($variant:ident = $name:literal $(=> $kind:ident)?),+ $(,)?) => {
+        /// Built-in runtime contracts and their canonical Aside spellings.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+        pub enum BuiltinType { $($variant),+ }
+        impl BuiltinType {
+            /// All built-in annotation names available to source tools.
+            pub const NAMES: &'static [&'static str] = &[$($name),+];
+
+            /// Return the script spelling used by diagnostics and host declarations.
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$variant => $name),+ }
+            }
+
+            /// Match an unqualified source name without accepting legacy aliases.
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name { $($name => Some(Self::$variant),)+ _ => None }
+            }
+        }
+        impl crate::ObjectKind {
+            /// Script-visible type of a heap object, if it has a built-in annotation.
+            pub fn builtin_type(self) -> Option<BuiltinType> {
+                match self {
+                    $($(Self::$kind => Some(BuiltinType::$variant),)?)+
+                    Self::BoundBuiltin | Self::BoundNative | Self::BoundScript => Some(BuiltinType::Closure),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+builtin_types! {
+    Any = "any",
+    Null = "null",
+    Bool = "bool",
+    Int = "int",
+    Float = "float",
+    String = "string" => String,
+    Bytes = "bytes" => Bytes,
+    Array = "array" => Array,
+    Dict = "dict" => Dict,
+    Tuple = "tuple" => Tuple,
+    Class = "class" => Class,
+    Instance = "instance" => Instance,
+    Closure = "closure" => Closure,
+    Generator = "generator" => Generator,
+    Thread = "thread" => Thread,
+    Future = "future" => Future,
+    WeakRef = "weakref" => WeakRef,
+    PropertyRef = "binding" => PropertyRef,
+    TextBuffer = "text_buffer" => TextBuffer,
+    ByteBuffer = "byte_buffer" => ByteBuffer,
+    Set = "set" => Set,
+    Range = "range" => Range,
+    Iterator = "iterator" => Iterator,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TypeDef {

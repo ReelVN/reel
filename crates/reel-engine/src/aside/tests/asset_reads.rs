@@ -171,9 +171,9 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
     let code = r#"use std::core;
     fn opening() {
         let request:AssetRead=assets.read("sample");
-        let bytes:Bytes=await request;
+        let bytes:bytes=await request;
         if bytes.len()!=8193 || bytes[0]!=0 || bytes[4095]!=127 || bytes[4096]!=255 || bytes[8192]!=255 {throw "byte storage";}
-        let again:Bytes=await request;
+        let again:bytes=await request;
         if again!=bytes || again[4096]!=255 {throw "terminal identity";}
         let mut errors=0;
         try {bytes[-1];} catch e {if core.error_info().code!="OutOfBounds" {throw "negative byte code";} errors+=1;}

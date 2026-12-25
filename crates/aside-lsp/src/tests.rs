@@ -946,7 +946,7 @@ fn native_types_keep_nominal_members_readonly_defaults_and_definition_documents(
         }),
         write_type: Some(TypeHint::Union(vec![
             TypeHint::Int,
-            TypeHint::Named("Binding".into()),
+            TypeHint::Named("binding".into()),
         ])),
     };
     let mut node_symbol = ExternalSymbol::value("Node", TypeHint::Named(node.into()));
@@ -1081,7 +1081,7 @@ fn native_types_keep_nominal_members_readonly_defaults_and_definition_documents(
             .unwrap(),
     );
     assert!(write_hover.contains("let mut value: int"));
-    assert!(write_hover.contains("Write type: int | Binding"));
+    assert!(write_hover.contains("Write type: int | binding"));
     assert_eq!(
         workspace
             .definition(

@@ -107,13 +107,34 @@ fn value_contracts_run_through_bytecode_and_mutable_aliases() {
 }
 
 #[test]
+fn editor_builtin_annotations_lower_and_roundtrip() {
+    let mut source = String::new();
+    for (i, name) in aside_compiler::semantic::BUILTIN_TYPE_NAMES
+        .iter()
+        .enumerate()
+    {
+        source.push_str(&format!("fn keep{i}(v: {name}) -> {name} {{ v }}\n"));
+    }
+    source.push_str("fn main() -> bool { let r: range = 1..3; r is range }");
+    let compiled = compile_source(&source);
+    let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
+    let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
+    let entry = function_id(program.package(), "main");
+    let mut vm = load_initialized(program, compiled.entry, false);
+    let task = vm
+        .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(finish(&mut vm, task, true).as_bool(), Some(true));
+}
+
+#[test]
 fn bytes_annotations_check_real_values_and_survive_bytecode() {
     let source = r#"
-        fn keep(value: Bytes) -> Bytes { value }
-        fn invalid(value: any) -> Bytes { value }
-        fn main(value: Bytes) -> int {
-            let retained: Bytes|null = keep(value);
-            if !(retained is Bytes) || retained is string { throw "byte kind"; }
+        fn keep(value: bytes) -> bytes { value }
+        fn invalid(value: any) -> bytes { value }
+        fn main(value: bytes) -> int {
+            let retained: bytes|null = keep(value);
+            if !(retained is bytes) || retained is string { throw "byte kind"; }
             let wrong: any = "bytes";
             let mut rejected = 0;
             try { keep(wrong); } catch error { rejected += 1; }

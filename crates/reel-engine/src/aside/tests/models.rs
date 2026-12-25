@@ -106,7 +106,7 @@ fn numeric_bindings_capture_coefficients_and_reject_partial_writes() {
         fn opening() {
             let pose = model(Pose());
             let mut factor = -2;
-            let mapped: Binding = bind(pose.lean, offset: 10, scale: factor);
+            let mapped: binding = bind(pose.lean, offset: 10, scale: factor);
             factor = 7;
             let node = stack(x: mapped, y: bind(pose["lean"], offset: 1),
                 opacity: bind(pose.lean, scale: 2));
