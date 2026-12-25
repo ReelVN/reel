@@ -109,37 +109,18 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
         let task = vm
             .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
             .unwrap();
-        for _ in 0..2000 {
-            if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Sequence { .. })))
-            {
+        loop {
+            let RunOutcome::BudgetYield(usage) = tick(&mut vm, task) else {
+                panic!("expected a single budgeted sequence allocation");
+            };
+            if usage.required_work >= 255 {
                 break;
             }
-            assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
         }
-        let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+        let Some(Frame::Script(s)) = vm.active.frames.data.last() else {
             panic!()
         };
-        assert!(matches!(s.pending, Some(Pending::Sequence { .. })));
         assert!(vm.value(s.regs, 254).is_err());
-        let before = vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len;
-        let RunOutcome::BudgetYield(usage) = vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    work: 0,
-                    ..SliceBudget::default()
-                },
-                || 0,
-            )
-            .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(usage.work, 0);
-        assert_eq!(
-            vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len,
-            before
-        );
         let value = returned(&mut vm, task);
         assert_eq!(vm.heap().sequence_len(value).unwrap(), 254);
         assert_eq!(
@@ -224,35 +205,6 @@ fn dict_tuple_keys_compare_by_value_and_reject_nested_nan() {
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
     fault(&mut vm, task, FaultKind::UnhashableKey);
-}
-
-#[test]
-fn cancellation_during_sequence_build_never_publishes_partial_result() {
-    let mut vm = load(sequence(Opcode::MakeArray, 254));
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    for _ in 0..2000 {
-        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Sequence { .. })))
-        {
-            break;
-        }
-        tick(&mut vm, task);
-    }
-    vm.cancel_task(task).unwrap();
-    let mut idle = false;
-    for _ in 0..1000 {
-        match vm.run_slice(task, SliceBudget::default(), || 0) {
-            Err(VmError::Idle) => {
-                idle = true;
-                break;
-            }
-            Ok(RunOutcome::BudgetYield(_)) => gc(&mut vm),
-            other => panic!("{other:?}"),
-        }
-    }
-    assert!(idle);
-    assert_eq!(vm.stats().frames, 0);
 }
 
 fn spread_rest_package() -> BytecodePackage {

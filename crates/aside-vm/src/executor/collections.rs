@@ -292,55 +292,6 @@ impl Vm {
         s.pending = self.collection_exit(s, FaultKind::Type);
         Ok(true)
     }
-
-    pub(super) fn sequence_step(
-        &mut self,
-        s: &mut ScriptFrame,
-        dest: Reg,
-        window: RegWindow,
-        index: u32,
-        tuple: bool,
-        meter: &mut Meter,
-    ) -> Result<bool, VmError> {
-        let builder = self.value(s.env, 1)?;
-        let (work, extra) = if index < window.len {
-            (
-                1 + self.heap.array_item_work(builder)?,
-                self.heap.append_growth(builder, 1)?,
-            )
-        } else {
-            (1, 0)
-        };
-        if !meter.take(0, work, extra) {
-            return Ok(false);
-        }
-        let result = if index == window.len {
-            if tuple {
-                self.heap.seal_tuple(builder)?;
-            }
-            self.write(s.regs, dest, builder)
-        } else {
-            self.read(s.regs, Reg(window.start.0 + index as u8))
-                .and_then(|value| self.heap.array_push(builder, value).map_err(heap_fault))
-        };
-        match result {
-            Err(kind) => self.collection_fault(s, kind)?,
-            Ok(()) if index == window.len => {
-                self.clear(s.env, 1)?;
-                s.pc = s.instruction_end;
-                s.pending = None;
-            }
-            Ok(()) => {
-                s.pending = Some(Pending::Sequence {
-                    dest,
-                    window,
-                    index: index + 1,
-                    tuple,
-                })
-            }
-        }
-        Ok(true)
-    }
 }
 
 #[derive(Clone, Copy)]

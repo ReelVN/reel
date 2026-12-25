@@ -216,7 +216,7 @@ impl Vm {
                 };
                 let builder = match (op, item) {
                     (Opcode::MakeConstTable, _) => self.heap.alloc_dict(),
-                    (_, Some(ty)) => self.heap.alloc_typed_array(ty),
+                    (_, Some(ty)) => self.heap.alloc_typed_array(ty, &[]),
                     _ => self.heap.alloc_array(&[]),
                 }
                 .map_err(heap_fault)?;
@@ -235,20 +235,17 @@ impl Vm {
                 else {
                     unreachable!()
                 };
-                let builder = if let Some(ty) = item {
-                    self.heap.alloc_typed_array(ty)
-                } else {
-                    self.heap.alloc_array(&[])
+                let values = s
+                    .regs
+                    .window(&self.active.stack, window.start.operand(), window.len)
+                    .map_err(heap_fault)?;
+                let value = match (op, item) {
+                    (Opcode::MakeTuple, _) => self.heap.alloc_tuple(values),
+                    (_, Some(ty)) => self.heap.alloc_typed_array(ty, values),
+                    _ => self.heap.alloc_array(values),
                 }
                 .map_err(heap_fault)?;
-                self.put(s.env, 1, builder).map_err(vm_fault)?;
-                s.pending = Some(Pending::Sequence {
-                    dest: r(a),
-                    window,
-                    index: 0,
-                    tuple: op == Opcode::MakeTuple,
-                });
-                return Ok(false);
+                self.write(s.regs, r(a), value)?;
             }
             Opcode::MakeDict => {
                 let dict = self.heap.alloc_dict().map_err(heap_fault)?;

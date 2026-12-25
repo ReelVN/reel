@@ -58,12 +58,6 @@ impl Vm {
             Pending::Dictionary => self.dict_step(s, m)?,
             Pending::PropertyInput { bytes, len } => self.property_input_step(s, bytes, len, m)?,
             Pending::HostMethod { object, dest } => self.host_method_step(s, object, dest, m)?,
-            Pending::Sequence {
-                dest,
-                window,
-                index,
-                tuple,
-            } => self.sequence_step(s, dest, window, index, tuple, m)?,
             Pending::TextFinish { .. } => self.text_finish_step(s, m)?,
             Pending::TextPush {
                 builder,
@@ -244,7 +238,17 @@ impl Vm {
             Opcode::MakeConstArray | Opcode::MakeConstTable => {
                 (1, self.heap.object_allocation_bytes(1))
             }
-            Opcode::MakeTuple | Opcode::MakeArray => (1, 0),
+            Opcode::MakeTuple | Opcode::MakeArray => {
+                let Descriptor::Sequence(window, item) =
+                    self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
+                    unreachable!()
+                };
+                // A verified window never spans more than 255 registers.
+                let count = u64::from(window.len);
+                let check = item.map_or(0, |ty| 1 + self.type_checks.extra(ty));
+                (1 + count * (1 + check), Values::allocation_bytes(count))
+            }
             Opcode::Throw | Opcode::Rethrow => (
                 f.regions.len() as u64 + self.active.caught.data.len() as u64 + 3,
                 0,

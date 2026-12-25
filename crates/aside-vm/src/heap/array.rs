@@ -115,12 +115,14 @@ impl Heap {
         Ok(())
     }
 
-    /// Construct an empty array with an element type from the admitted code.
+    /// Construct an array with an element type from the admitted code.
     pub(crate) fn alloc_typed_array(
         &mut self,
         item: crate::bytecode::TypeId,
+        values: &[Value],
     ) -> Result<Value, HeapError> {
-        let array = self.alloc_array(&[])?;
+        self.check_array_items(Some(item), values)?;
+        let array = self.alloc_array(values)?;
         let key = self.key(array)?;
         let Payload::Values(_, ty) = &mut self.objects.get_mut(key).unwrap().payload else {
             unreachable!()
@@ -145,7 +147,7 @@ impl Heap {
     /// Start an unpublished work buffer with the receiver's element contract.
     pub(crate) fn alloc_array_like(&mut self, array: Value) -> Result<Value, HeapError> {
         match self.array_item(array)? {
-            Some(item) => self.alloc_typed_array(item),
+            Some(item) => self.alloc_typed_array(item, &[]),
             None => self.alloc_array(&[]),
         }
     }

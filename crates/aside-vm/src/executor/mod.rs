@@ -181,12 +181,6 @@ enum Pending {
     Builtin(builtins::BuiltinCall),
     Bulk(builtins::BulkWork),
     TextBuiltin(builtins::TextWork),
-    Sequence {
-        dest: Reg,
-        window: RegWindow,
-        index: u32,
-        tuple: bool,
-    },
     TextPush {
         builder: Reg,
         input: Reg,
