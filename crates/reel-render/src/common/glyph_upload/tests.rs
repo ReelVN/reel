@@ -1,28 +1,16 @@
 use super::*;
 
-fn pool() -> BudgetPool {
-    BudgetPool::new(
-        reel_core::budget::BudgetCategory::Temporary,
-        reel_core::budget::QueueLimits {
-            max_requests: 256,
-            max_bytes: 1 << 20,
-        },
-    )
-}
-
-fn bitmap(pool: &BudgetPool, value: u8) -> GlyphBitmap {
+fn bitmap(value: u8) -> GlyphBitmap {
     GlyphBitmap {
         x: 0.,
         y: 0.,
         size: [6, 6],
         alpha: vec![value; 36],
-        _storage: pool.reserve(36).unwrap(),
     }
 }
 
 #[test]
-fn merged_writes_preserve_live_gaps_borders_pages_and_budget_lifetime() {
-    let pool = pool();
+fn merged_writes_preserve_live_gaps_borders_and_pages() {
     let mut batch = Batch::default();
     // The old glyph at x=16 must survive. A second page has the same coordinates.
     for (page, x, y, value) in [
@@ -33,9 +21,7 @@ fn merged_writes_preserve_live_gaps_borders_pages_and_budget_lifetime() {
         (0, 24, 0, 5),
         (1, 0, 0, 6),
     ] {
-        batch
-            .push(page, [x, y], bitmap(&pool, value), &pool, u64::MAX)
-            .unwrap();
+        batch.push(page, [x, y], bitmap(value));
     }
     let mut images = [[99u8; 32 * 16]; 2];
     let mut uploads = 0;
@@ -84,22 +70,15 @@ fn merged_writes_preserve_live_gaps_borders_pages_and_budget_lifetime() {
     }
     assert_eq!(images[1][33], 6);
     assert_eq!(images[1][16], 99);
-    assert_eq!(pool.usage().bytes, batch.metadata.as_ref().unwrap().bytes());
-    drop(batch);
-    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[test]
 fn failed_upload_keeps_owners_and_bytes_until_retry_or_cancellation() {
-    let pool = pool();
     let mut batch = Batch::default();
     for index in 0..MAX_PATCHES {
-        batch
-            .push(0, [index as u32 * 8, 0], bitmap(&pool, 4), &pool, u64::MAX)
-            .unwrap();
+        batch.push(0, [index as u32 * 8, 0], bitmap(4));
     }
-    assert!(batch.full(&bitmap(&pool, 4)));
-    let retained = pool.usage().bytes;
+    assert!(batch.full(&bitmap(4)));
     assert!(
         batch
             .flush(
@@ -109,7 +88,7 @@ fn failed_upload_keeps_owners_and_bytes_until_retry_or_cancellation() {
             )
             .is_err()
     );
-    assert_eq!(pool.usage().bytes, retained);
+    assert!(batch.full(&bitmap(4)));
     let mut writes = 0;
     batch
         .flush(
@@ -123,6 +102,5 @@ fn failed_upload_keeps_owners_and_bytes_until_retry_or_cancellation() {
         )
         .unwrap();
     assert_eq!(writes, 1);
-    drop(batch);
-    assert_eq!(pool.usage().bytes, 0);
+    assert!(!batch.full(&bitmap(4)));
 }

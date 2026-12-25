@@ -1,18 +1,9 @@
 use super::*;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one preparation owns the encoder, caches and budget scopes"
-)]
 pub(super) fn flush(
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
     uploads: &mut crate::common::glyph_upload::Batch<Arc<Glyph>>,
-    budgets: &Budgets,
-    local: &Budgets,
-    tickets: &mut Vec<Reservation>,
-    images: &super::super::image_cache::ImageCache,
-    cache: &GlyphCache,
 ) -> Result<(), GpuError> {
     let page = |glyph: &Arc<Glyph>| match glyph.as_ref() {
         Glyph::Image { page, .. } => Arc::as_ptr(page),
@@ -27,15 +18,6 @@ pub(super) fn flush(
             let row = upload.size[0].div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
                 * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let cost = u64::from(row) * u64::from(upload.size[1]);
-            images.make_room(&budgets.resources, cost, gpu.limits.resource_bytes);
-            cache.make_room(&budgets.resources, cost, gpu.limits.resource_bytes);
-            tickets.push(reserve(
-                &budgets.resources,
-                &local.resources,
-                cost,
-                gpu.limits.resource_bytes,
-                "glyph upload",
-            )?);
             let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("glyph atlas batch"),
                 size: cost,

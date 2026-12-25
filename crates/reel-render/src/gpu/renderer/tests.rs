@@ -1,5 +1,6 @@
 //! Resource ownership, presentation and pixel regressions.
 use super::*;
+use reel_core::budget::BudgetPool;
 use crate::test_support::r01_fixture;
 use r01_fixture::*;
 use reel_core::identity::FrameId;
@@ -164,15 +165,9 @@ fn long_text_fixture() -> (
 }
 
 #[cfg(feature = "gpu-tests")]
-fn usage(renderer: &Renderer) -> [u64; 3] {
-    let u = renderer.usage();
-    [u.targets, u.resources, u.transient]
-}
-
-#[cfg(feature = "gpu-tests")]
 fn empty(renderer: &Renderer) {
     assert!(renderer.inflight.is_empty());
-    assert!(renderer.retained.pending.lock().unwrap().entries.is_empty());
+    assert!(renderer.retained.pending.lock().unwrap().is_empty());
     renderer.retained.inputs.clear();
     renderer.effect_results.clear();
     renderer.uniforms.clear();
@@ -180,23 +175,15 @@ fn empty(renderer: &Renderer) {
     renderer.coverage_targets.clear();
     renderer.geometry.clear();
     renderer.images.clear_staging_and_retired();
-    let (white, brush) = renderer
+    let white = renderer
         .white
         .lock()
         .unwrap()
         .as_ref()
-        .map_or((0, 0), |white| {
-            (
-                super::super::resources::WhiteTexture::BYTES,
-                white.brush.bytes(),
-            )
-        });
-    assert_eq!(usage(renderer), [0, white, brush]);
-    assert_eq!(renderer.admission.usage().tickets, 0);
-    assert_eq!(
-        renderer.budgets.resources.usage().tickets,
-        u32::from(white != 0)
-    );
+        .map_or(0, |_| super::super::resources::WhiteTexture::BYTES);
+    assert_eq!(renderer.usage().targets, 0);
+    assert_eq!(renderer.usage().resources, white);
+    assert_eq!(Arc::strong_count(&renderer.owner), 1);
 }
 
 #[test]
@@ -379,22 +366,12 @@ fn image_restore_fixture_with_packed(
 #[test]
 fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
     let (frame, _, handles) = image_restore_fixture([4, 4], false);
-    let normal = crate::gpu::image_plan::collect(
-        [&frame].into_iter(),
-        4096,
-        false,
-        &Default::default(),
-        |_| Ok(()),
-    )
-    .unwrap();
-    let captured = crate::gpu::image_plan::collect(
-        [&frame].into_iter(),
-        4096,
-        true,
-        &Default::default(),
-        |_| Ok(()),
-    )
-    .unwrap();
+    let normal =
+        crate::gpu::image_plan::collect([&frame].into_iter(), 4096, false, &Default::default())
+            .unwrap();
+    let captured =
+        crate::gpu::image_plan::collect([&frame].into_iter(), 4096, true, &Default::default())
+            .unwrap();
     assert_eq!(normal.images.len(), handles.len());
     assert!(captured.images.is_empty());
     assert!(!frame.commands().is_empty());
@@ -540,14 +517,9 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
             }],
         )
         .unwrap();
-    let images = crate::gpu::image_plan::collect(
-        std::iter::once(&frame),
-        8192,
-        true,
-        &Default::default(),
-        |_| Ok(()),
-    )
-    .unwrap();
+    let images =
+        crate::gpu::image_plan::collect(std::iter::once(&frame), 8192, true, &Default::default())
+            .unwrap();
     assert_eq!(
         images.images.len(),
         3,
@@ -658,12 +630,10 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     let budgets = [
         renderer.budgets.targets.clone(),
         renderer.budgets.resources.clone(),
-        renderer.budgets.transient.clone(),
     ];
     drop(renderer);
     for budget in budgets {
         assert_eq!(budget.usage().bytes, 0);
-        assert_eq!(budget.usage().tickets, 0);
     }
 }
 

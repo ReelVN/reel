@@ -169,7 +169,7 @@ fn warm(
         serde_json::json!({"frames":samples.len(),"completion_ms_p50":samples[30],
         "completion_ms_p95":samples[57],"completion_ms_max":samples[59],
         "resources_bytes":usage.resources,"cached_image_bytes":usage.cached_images,
-        "targets_bytes":usage.targets,"transient_bytes":usage.transient,
+"targets_bytes":usage.targets,
         "native_memory":format!("{:?}",renderer.native_memory_usage()?)}),
     )
 }

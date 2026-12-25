@@ -1,7 +1,6 @@
 //! Bounded glyph uploads. Only exact rectangular unions may share a write;
 //! atlas pixels between unrelated allocations always keep their previous value.
 use super::{GpuError, glyph::GlyphBitmap};
-use reel_core::budget::{BudgetPool, BudgetTicket};
 
 const MAX_PATCHES: usize = 64;
 const MAX_ALPHA_BYTES: usize = 64 * 1024;
@@ -15,14 +14,12 @@ struct Patch<T> {
 pub(crate) struct Batch<T> {
     patches: Vec<Patch<T>>,
     bytes: usize,
-    metadata: Option<BudgetTicket>,
 }
 impl<T> Default for Batch<T> {
     fn default() -> Self {
         Self {
             patches: Vec::new(),
             bytes: 0,
-            metadata: None,
         }
     }
 }
@@ -63,36 +60,14 @@ impl<T> Batch<T> {
             || !self.patches.is_empty() && self.bytes + bitmap.alpha.len() > MAX_ALPHA_BYTES
     }
 
-    pub fn push(
-        &mut self,
-        owner: T,
-        origin: [u32; 2],
-        bitmap: GlyphBitmap,
-        pool: &BudgetPool,
-        limit: u64,
-    ) -> Result<(), GpuError> {
+    pub fn push(&mut self, owner: T, origin: [u32; 2], bitmap: GlyphBitmap) {
         debug_assert!(!self.full(&bitmap));
-        if self.patches.len() == self.patches.capacity() {
-            let capacity = (self.patches.capacity().max(4) * 2).min(MAX_PATCHES);
-            let bytes = (capacity * size_of::<Patch<T>>()) as u64;
-            let ticket = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-                domain: "glyph batch",
-                category: Some(pool.category()),
-                requested: bytes,
-                available: limit.saturating_sub(pool.usage().bytes),
-            })?;
-            let mut patches = Vec::with_capacity(capacity);
-            patches.append(&mut self.patches);
-            self.patches = patches;
-            self.metadata = Some(ticket);
-        }
         self.bytes += bitmap.alpha.len();
         self.patches.push(Patch {
             owner,
             origin,
             bitmap,
         });
-        Ok(())
     }
 
     pub fn flush(

@@ -1,7 +1,7 @@
 use super::*;
 use super::{programs::Values, resources::Target};
 use crate::common::{
-    renderer::{Budgets, Reservation},
+    renderer::Budgets,
     replay::{
         self, ChildOutput, DeferredPaint, GroupEffects, GroupPaint, Replay, schedule::ParentReplay,
     },
@@ -41,8 +41,6 @@ pub(super) struct Context<'a> {
     pub limits: crate::common::GpuLimits,
     pub state: replay::State,
     pub budgets: &'a Budgets,
-    pub budget_scope: Budgets,
-    pub tickets: Vec<Reservation>,
     pub failed_native: Vec<super::ownership::NativeTicket>,
     pub images: HashMap<ResourceHandle, Rc<Image>>,
     pub image_cache: &'a mut Images,
@@ -84,7 +82,6 @@ pub(super) struct Context<'a> {
 }
 pub(super) struct Work {
     pub stream_started: bool,
-    _tickets: Vec<Reservation>,
     _failed_native: Vec<super::ownership::NativeTicket>,
     _images: HashMap<ResourceHandle, Rc<Image>>,
     _glyphs: Vec<Rc<draw::Glyph>>,

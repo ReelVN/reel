@@ -22,7 +22,6 @@ pub mod gxm;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 use reel_core::{
-    budget::BudgetTicket,
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_ui::bridge::{PresentationNotice, PresentationOutcome};
@@ -96,29 +95,20 @@ pub enum FailureKind {
     DeviceLost,
     Fatal,
 }
-/// Budgeted missing CPU pixels required by an exact render or capture attempt.
+/// Missing CPU pixels required by a render or capture attempt.
 #[derive(Debug)]
 pub struct PixelDemand {
     resources: Vec<ResourceLease>,
-    _storage: BudgetTicket,
 }
 impl PixelDemand {
-    /// Admit a nonempty, capacity-accounted list, deduplicated by resource handle.
-    /// Rejection returns the original vector and ticket to the producer.
-    pub fn new(
-        mut resources: Vec<ResourceLease>,
-        storage: BudgetTicket,
-    ) -> Result<Self, (Vec<ResourceLease>, BudgetTicket)> {
-        let capacity = resources.capacity().checked_mul(size_of::<ResourceLease>());
-        if resources.is_empty() || capacity.is_none_or(|bytes| bytes as u64 > storage.bytes()) {
-            return Err((resources, storage));
+    /// Deduplicates missing sources by handle. An empty list means no reload is needed.
+    pub fn new(mut resources: Vec<ResourceLease>) -> Option<Self> {
+        if resources.is_empty() {
+            return None;
         }
         resources.sort_unstable_by_key(ResourceLease::handle);
         resources.dedup_by_key(|resource| resource.handle());
-        Ok(Self {
-            resources,
-            _storage: storage,
-        })
+        Some(Self { resources })
     }
     /// Test whether the demand includes this immutable resource identity.
     pub fn contains(&self, handle: ResourceHandle) -> bool {

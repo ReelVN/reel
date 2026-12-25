@@ -1,5 +1,4 @@
 //! Stable effect dependencies and optional materialized output pixels.
-use reel_core::budget::{BudgetPool, BudgetTicket};
 mod admission;
 pub(crate) mod chain;
 pub(crate) mod context;
@@ -233,11 +232,11 @@ impl Source<'_> {
             _ => false,
         }
     }
-    fn into_owned(self, pool: &BudgetPool) -> Option<Source<'static>> {
+    fn into_owned(self) -> Option<Source<'static>> {
         Some(match self {
             Self::Recording(recording) => Source::Recording(recording),
             Self::Output(token) => Source::Output(token),
-            Self::Multiple(images) => Source::Multiple(images.into_owned(pool)?),
+            Self::Multiple(images) => Source::Multiple(images.into_owned()?),
         })
     }
 }
@@ -404,7 +403,6 @@ pub(crate) struct Key {
     coverage_invert: bool,
     resolution_scale: u64,
     grid: Grid,
-    _storage: BudgetTicket,
 }
 impl Key {
     pub(crate) fn matches(&self, probe: &Probe<'_>) -> bool {
@@ -424,25 +422,9 @@ impl Key {
         self.source.same_family(&other.source) && self.definition == other.definition
     }
     /// Optional cache admission: failure leaves the ordinary render path intact.
-    pub(crate) fn new(probe: Probe<'_>, pool: &BudgetPool) -> Option<Self> {
-        let bytes = size_of::<Self>()
-            .checked_add(
-                probe
-                    .effect
-                    .values
-                    .len()
-                    .checked_mul(size_of::<EffectValue>())?,
-            )?
-            .checked_add(
-                probe
-                    .effect
-                    .images
-                    .len()
-                    .checked_mul(size_of::<ResourceHandle>())?,
-            )?;
-        let storage = pool.reserve(bytes as u64).ok()?;
+    pub(crate) fn new(probe: Probe<'_>) -> Option<Self> {
         Some(Self {
-            source: probe.source.into_owned(pool)?,
+            source: probe.source.into_owned()?,
             definition: probe.effect.definition,
             shader: probe.effect.shader,
             values: probe.effect.values.clone(),
@@ -451,7 +433,6 @@ impl Key {
             coverage_invert: probe.effect.coverage_invert,
             resolution_scale: probe.effect.resolution_scale.to_bits(),
             grid: probe.grid,
-            _storage: storage,
         })
     }
 }
@@ -467,7 +448,6 @@ struct Entry<T> {
 }
 struct State<T> {
     entries: Vec<Entry<T>>,
-    metadata: Option<BudgetTicket>,
     next: usize,
     submitted: u64,
     cursor: usize,
@@ -478,7 +458,6 @@ impl<T> Default for State<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            metadata: None,
             next: 1,
             submitted: 0,
             cursor: 0,
@@ -641,7 +620,7 @@ impl<T: Clone> Cache<T> {
     }
     /// Preparation is private to a candidate. It cannot be observed by another
     /// candidate until the renderer successfully submits the producing work.
-    pub(crate) fn prepare(&self, probe: Probe<'_>, pool: &BudgetPool) -> Option<Candidate> {
+    pub(crate) fn prepare(&self, probe: Probe<'_>) -> Option<Candidate> {
         let mut state = self.0.lock().unwrap();
         let anchor = probe.source.anchor();
         let start = state
@@ -657,7 +636,7 @@ impl<T: Clone> Cache<T> {
         let observed = previous.is_some_and(|entry| entry.key.matches(&probe));
         let retain = previous.is_none() || observed;
         let family = previous.map_or(state.next, |entry| entry.token.1);
-        let key = Key::new(probe, pool)?;
+        let key = Key::new(probe)?;
         let token = if observed {
             previous.unwrap().token
         } else {
@@ -673,7 +652,7 @@ impl<T: Clone> Cache<T> {
             observed,
         })
     }
-    pub(crate) fn publish(&self, pending: Pending<T>, pool: &BudgetPool) -> bool {
+    pub(crate) fn publish(&self, pending: Pending<T>) {
         let consumed = match (
             &pending.key.source,
             &pending.output,
@@ -693,40 +672,9 @@ impl<T: Clone> Cache<T> {
         {
             state.entries.remove(index);
         }
-        if state.entries.len() == state.entries.capacity() {
-            let old = state.entries.capacity();
-            let Some(capacity) = old.max(1).checked_mul(2) else {
-                return false;
-            };
-            let Some(peak) = old
-                .checked_add(capacity)
-                .and_then(|v| v.checked_mul(size_of::<Entry<T>>()))
-            else {
-                return false;
-            };
-            if let Some(metadata) = &mut state.metadata {
-                if metadata.resize(peak as u64).is_err() {
-                    return false;
-                }
-            } else {
-                let Ok(ticket) = pool.reserve(peak as u64) else {
-                    return false;
-                };
-                state.metadata = Some(ticket);
-            }
-            let additional = capacity - state.entries.len();
-            state.entries.reserve_exact(additional);
-            let bytes = state.entries.capacity() * size_of::<Entry<T>>();
-            state
-                .metadata
-                .as_mut()
-                .unwrap()
-                .resize(bytes as u64)
-                .expect("admitted cache metadata");
-        }
-        let index = state
-            .entries
-            .partition_point(|entry| entry.key.source.anchor() <= anchor);
+        let index = state.entries[start..]
+            .partition_point(|entry| entry.key.source.anchor() == anchor)
+            + start;
         let submitted = state.submitted;
         state.entries.insert(
             index,
@@ -751,7 +699,6 @@ impl<T: Clone> Cache<T> {
                 input.warming = None;
             }
         }
-        true
     }
     /// Advance only after submission and inspect one optional result at a time.
     pub(crate) fn submitted(&self) {
@@ -770,7 +717,6 @@ impl<T: Clone> Cache<T> {
             state.entries.remove(index);
             if state.entries.is_empty() {
                 state.entries = Vec::new();
-                state.metadata = None;
                 state.cursor = 0;
             } else {
                 state.cursor = index % state.entries.len();
@@ -782,7 +728,6 @@ impl<T: Clone> Cache<T> {
     pub(crate) fn clear(&self) {
         let mut state = self.0.lock().unwrap();
         state.entries = Vec::new();
-        state.metadata = None;
         state.cursor = 0;
     }
     /// Return optional GPU owners and replacement requests while preserving

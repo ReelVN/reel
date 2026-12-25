@@ -3,11 +3,11 @@ use super::{
     Gpu, GpuError, GpuLimits,
     glyph_cache::GlyphCache,
     image_plan,
-    renderer::{Budgets, Reservation, reserve},
+    renderer::Budgets,
     resources::{self, Image},
 };
 use crate::common::resources::{CachedImages, FrameRequest, ResidentImage, UploadOwners};
-use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket};
+use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::resources::{ResourceHandle, ResourceLease, ResourcePixels, ResourceView};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -73,14 +73,12 @@ struct Partial {
     pixels: ResourcePixels,
     next_row: u32,
     end_row: u32,
-    _storage: Reservation,
 }
 
 struct Upload {
     done: Arc<AtomicBool>,
     copies: Vec<Copy>,
-    _admission: BudgetTicket,
-    _storage: Reservation,
+    _owner: Arc<()>,
     staging: super::upload::Batch,
 }
 struct Copy {
@@ -109,17 +107,12 @@ impl ImageCache {
         }
     }
 
-    pub(super) fn prepare_staging(
-        &self,
-        gpu: &Gpu,
-        budgets: &Budgets,
-        viewport_upload: u64,
-    ) -> Result<(), GpuError> {
+    pub(super) fn prepare_staging(&self, gpu: &Gpu, viewport_upload: u64) -> Result<(), GpuError> {
         let budget = self.uploads.lock().unwrap().budget(gpu.limits);
         self.staging
             .lock()
             .unwrap()
-            .warm(gpu, budgets, viewport_upload.min(budget))
+            .warm(gpu, viewport_upload.min(budget))
     }
     pub(super) fn submitted(&self) {
         self.images.lock().unwrap().submitted();
@@ -199,18 +192,13 @@ impl ImageCache {
             .retain(|_, image| image.owners.cancel(request));
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "image demand and the device's existing admission budgets"
-    )]
     pub(super) fn prepare(
         &self,
         gpu: &Gpu,
         request: FrameRequest<'_>,
         required: &mut [image_plan::Required<'_>],
         budgets: &Budgets,
-        local: &Budgets,
-        admission: &BudgetPool,
+        owner: &Arc<()>,
         glyphs: &GlyphCache,
     ) -> Result<HashMap<ResourceHandle, Arc<Image>>, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageAllocate);
@@ -254,49 +242,20 @@ impl ImageCache {
                         && !partial.contains_key(&item.source.handle())
                 })
                 .map(|item| item.source),
-            &budgets.transient,
-            gpu.limits.transient_bytes,
-        )? {
+        ) {
             return Err(GpuError::PixelsNeeded(demand));
         }
         let limit = gpu.limits.resource_bytes;
         let pool = &budgets.resources;
-        image_plan::peak(
-            required.iter().map(|item| {
-                (
-                    item.resident,
-                    if images.contains_key(&item.source.handle()) {
-                        0
-                    } else {
-                        item.minimum_staging
-                    },
-                )
-            }),
-            limit,
-            Some(BudgetCategory::GpuResource),
-        )?;
-        let admitted = admission.reserve(0).map_err(|_| GpuError::Busy)?;
+        let resident = required
+            .iter()
+            .try_fold(0u64, |n, item| n.checked_add(item.resident))
+            .ok_or(GpuError::InvalidSize)?;
+        crate::common::image_plan::check_residency(resident, limit)?;
+        let owner = super::renderer::admit(owner, gpu.limits.max_inflight)?;
         let capacity = required.len() - images.len();
-        let mut buffer_slots = capacity + self.staging.lock().unwrap().mapped_count();
-        let reserve_storage = |slots| {
-            reserve(
-                &budgets.transient,
-                &local.transient,
-                (capacity * (size_of::<Copy>() + size_of::<BudgetTicket>())
-                    + slots * size_of::<Box<super::upload::Buffer>>()
-                    + size_of::<Upload>()) as u64,
-                gpu.limits.transient_bytes,
-                "image upload metadata",
-            )
-        };
-        let storage = reserve_storage(buffer_slots).or_else(|error| {
-            if buffer_slots == capacity {
-                return Err(error);
-            }
-            buffer_slots = capacity;
-            reserve_storage(capacity)
-        })?;
-        if capacity > 1 && buffer_slots > capacity {
+        let mapped = self.staging.lock().unwrap().mapped_count();
+        if capacity > 1 && mapped > 0 {
             // All these uploads gate the same frame. Complete a previously
             // started image first, then use single spans for smaller images
             // before spending the remaining mapped rows on larger uploads.
@@ -311,7 +270,7 @@ impl ImageCache {
                 label: Some("image upload batch"),
             });
         let mut uploaded = Vec::with_capacity(capacity);
-        let mut staging = super::upload::Batch::new(capacity, buffer_slots);
+        let mut staging = super::upload::Batch::new(capacity + mapped);
         let reserve_gpu = |bytes| super::upload::reserve(gpu, budgets, bytes);
         let mut deferred = None;
         let mut started = pacing.as_ref().map(|_| Instant::now());
@@ -334,6 +293,11 @@ impl ImageCache {
                 }
                 work_remaining.max(row)
             } else {
+                if converted != 0 && budget.saturating_sub(converted) < item.staging {
+                    deferred = Some(GpuError::Preparing);
+                    break;
+                }
+                converted += item.staging;
                 item.staging
             };
             let pending = partial.get(&handle);
@@ -369,64 +333,18 @@ impl ImageCache {
                 };
                 (format, source, rows)
             });
-            let new_staging = |requested| {
-                let cache = self.staging.lock().unwrap();
-                if let Some(row) = row {
-                    staging.new_bytes(requested, staging.reusable_row_bytes(&cache, row))
-                } else if cache.capacity() >= requested {
-                    0
-                } else {
-                    requested
-                }
-            };
-            let minimum_staging = new_staging(item.minimum_staging);
-            let minimum = resident + minimum_staging;
-            // Evict for this slice, rather than a whole-image staging buffer.
-            // Only the minimum row is an admission requirement.
-            let preferred_upload = raster
-                .as_ref()
-                .map_or(item.staging, |(_, _, rows)| {
-                    item.minimum_staging * u64::from(rows.end - rows.start)
-                })
-                .min(staging_limit);
-            let preferred_upload = row.map_or(preferred_upload, |row| preferred_upload / row * row);
-            let preferred = resident + new_staging(preferred_upload);
-            glyphs.make_room(pool, preferred, limit);
-            self.make_room(pool, preferred, limit);
-            let mut available = limit.saturating_sub(pool.usage().bytes);
-            if minimum > available && minimum_staging != 0 {
-                self.staging.lock().unwrap().clear();
-                available = limit.saturating_sub(pool.usage().bytes);
-            }
-            if minimum > available {
-                deferred = Some(GpuError::Pressure {
-                    domain: "image upload",
-                    category: Some(pool.category()),
-                    requested: minimum,
-                    available,
-                });
-                break;
+            if resident != 0 {
+                glyphs.make_room(pool, resident, limit);
+                self.make_room(pool, resident, limit);
             }
             if let Some(base_row_bytes) = row {
                 let texture = item.texture.map(|layout| {
                     let descriptor = item.source.texture_descriptor().expect("planned texture");
                     (descriptor, layout)
                 });
-                let (storage_domain, upload_domain) = if texture.is_some() {
-                    ("partial texture upload", "texture upload")
-                } else {
-                    ("partial image upload", "image upload")
-                };
                 let pending = match partial.entry(handle) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        let storage = reserve(
-                            &budgets.transient,
-                            &local.transient,
-                            (size_of::<Partial>() + 4 * size_of::<ResourceHandle>()) as u64,
-                            gpu.limits.transient_bytes,
-                            storage_domain,
-                        )?;
                         let mut image = if let Some(image) = recycled.take() {
                             image
                         } else {
@@ -461,14 +379,9 @@ impl ImageCache {
                         entry.insert(Partial {
                             owners: UploadOwners::new(request),
                             image: Arc::new(image),
-                            pixels: crate::common::image_plan::required_pixels(
-                                item.source,
-                                &budgets.transient,
-                                gpu.limits.transient_bytes,
-                            )?,
+                            pixels: crate::common::image_plan::required_pixels(item.source)?,
                             next_row: rows.start,
                             end_row: rows.end,
-                            _storage: storage,
                         })
                     }
                 };
@@ -481,31 +394,11 @@ impl ImageCache {
                     (None, pending.next_row..pending.end_row)
                 };
                 let row_bytes = level.map_or(base_row_bytes, resources::texture_row_bytes);
-                let count = resources::rows_per_upload(
-                    rows.end,
-                    rows.start,
-                    staging
-                        .row_capacity(
-                            &self.staging.lock().unwrap(),
-                            row_bytes,
-                            limit.saturating_sub(pool.usage().bytes),
-                        )
-                        .min(staging_limit),
-                    row_bytes,
-                );
-                if count == 0 {
-                    deferred = Some(GpuError::Pressure {
-                        domain: upload_domain,
-                        category: Some(pool.category()),
-                        requested: row_bytes,
-                        available: limit.saturating_sub(pool.usage().bytes),
-                    });
-                    break;
-                }
+                let count =
+                    resources::rows_per_upload(rows.end, rows.start, staging_limit, row_bytes);
                 let next_row = pending.next_row + count;
-                match staging.copy_rows(
+                staging.copy_rows(
                     gpu,
-                    budgets,
                     &self.staging,
                     (rows.start..rows.start + count, row_bytes),
                     |rows, span| {
@@ -532,14 +425,7 @@ impl ImageCache {
                             )
                         }
                     },
-                ) {
-                    Ok(()) => (),
-                    Err(error @ GpuError::Pressure { .. }) => {
-                        deferred = Some(error);
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
+                )?;
                 converted += row_bytes * u64::from(count);
                 uploaded.push(Copy {
                     image: pending.image.clone(),
@@ -560,24 +446,9 @@ impl ImageCache {
                 } else {
                     reserve_gpu(item.resident)?
                 };
-                let upload = match self
-                    .staging
-                    .lock()
-                    .unwrap()
-                    .acquire(gpu, budgets, item.staging)
-                {
-                    Ok(buffer) => buffer,
-                    Err(error) => {
-                        deferred = Some(error);
-                        break;
-                    }
-                };
-                if upload.is_none() {
-                    staging.one_off(reserve_gpu(item.staging)?);
-                }
-                let mut image =
-                    super::video::upload(gpu, &mut encoder, source, recycled, upload.as_deref())?;
-                staging.buffers.extend(upload);
+                let upload = self.staging.lock().unwrap().acquire(gpu, item.staging)?;
+                let mut image = super::video::upload(gpu, &mut encoder, source, recycled, &upload)?;
+                staging.buffers.push(upload);
                 image.residency = Some(residency);
                 image.source = Some(item.source.downgrade());
                 let image = Arc::new(image);
@@ -620,8 +491,7 @@ impl ImageCache {
             in_flight.push(Upload {
                 done,
                 copies: uploaded,
-                _admission: admitted,
-                _storage: storage,
+                _owner: owner,
                 staging,
             });
             gpu.check()?;
@@ -635,15 +505,7 @@ impl ImageCache {
                 );
             }
         }
-        match deferred {
-            Some(error) => {
-                if matches!(error, GpuError::Pressure { .. }) {
-                    self.staging.lock().unwrap().clear();
-                }
-                Err(error)
-            }
-            None => Ok(images),
-        }
+        deferred.map_or(Ok(images), Err)
     }
 
     pub(super) fn discard_uploaded_pixels(&self, submitted: &HashMap<ResourceHandle, Arc<Image>>) {
@@ -760,19 +622,6 @@ impl ImageCache {
 
 fn reusable(image: &Arc<Image>) -> bool {
     Arc::strong_count(image) == 1 && image.source.as_ref().is_some_and(|s| s.is_released())
-}
-
-pub(super) fn reserve_local(
-    local: &BudgetPool,
-    bytes: u64,
-    limit: u64,
-) -> Result<BudgetTicket, GpuError> {
-    local.reserve(bytes).map_err(|_| GpuError::Budget {
-        domain: "image upload",
-        category: Some(local.category()),
-        requested: bytes,
-        available: limit.saturating_sub(local.usage().bytes),
-    })
 }
 
 #[test]

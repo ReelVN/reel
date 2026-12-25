@@ -1,12 +1,9 @@
 //! Submitted glyphs share atlas pages. An allocation remains occupied until its
 //! last prepared, in-flight or cache reference goes away, including aborted frames.
-use super::{
-    Gpu, GpuError, glyph,
-    renderer::{Budgets, Reservation, reserve},
-};
+use super::{Gpu, GpuError, glyph, renderer::Budgets};
 use crate::common::glyph_key::CachedRun;
 use guillotiere::{AllocId, AtlasAllocator, size2};
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashMap;
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
@@ -23,7 +20,7 @@ pub(super) struct Page {
     texture: wgpu::Texture,
     allocator: Mutex<AtlasAllocator>,
     pub size: [u32; 2],
-    residency: BudgetTicket,
+    _residency: BudgetTicket,
 }
 pub(super) enum Glyph {
     Empty,
@@ -54,7 +51,6 @@ pub(super) struct GlyphCache {
 #[derive(Default)]
 pub(super) struct FrameGlyphs {
     pub entries: HashMap<RunKey, FrameRun>,
-    pages: HashSet<usize>,
 }
 
 #[derive(Default)]
@@ -70,30 +66,18 @@ struct Pending {
 }
 
 /// Glyph resource preparation needs no quality tier, pipelines or render target.
-/// Its encoder, leases and charges move into the replay context after admission.
 pub(super) struct Preparation<'a> {
     pub gpu: &'a Gpu,
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub cache: &'a GlyphCache,
     pub frame: &'a mut FrameGlyphs,
     pub budgets: &'a Budgets,
-    pub local: &'a Budgets,
-    pub tickets: &'a mut Vec<Reservation>,
     pub images: &'a super::image_cache::ImageCache,
     pub uploads: crate::common::glyph_upload::Batch<Arc<Glyph>>,
 }
 impl crate::common::glyph_plan::Prepare for Preparation<'_> {
     fn finish(&mut self) -> Result<(), GpuError> {
-        upload::flush(
-            self.gpu,
-            self.encoder,
-            &mut self.uploads,
-            self.budgets,
-            self.local,
-            self.tickets,
-            self.images,
-            self.cache,
-        )
+        upload::flush(self.gpu, self.encoder, &mut self.uploads)
     }
 
     fn run(
@@ -122,13 +106,6 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
                         continue;
                     }
                     if let Some(glyph) = cached.and_then(|run| run.glyphs.get(&id)) {
-                        GlyphCache::charge(
-                            &mut self.frame.pages,
-                            glyph,
-                            &self.local.resources,
-                            self.gpu.limits.resource_bytes,
-                            self.tickets,
-                        )?;
                         frame.glyphs.insert(id, glyph.clone());
                     } else if !missing.iter().any(|(pending, _)| *pending == id) {
                         missing.push((id, chunk_index * 32 + offset));
@@ -177,47 +154,12 @@ impl Preparation<'_> {
         let bitmaps = raster.batch(
             &self.cache.raster,
             &indices,
-            glyph::RasterLimits {
-                available: self
-                    .gpu
-                    .limits
-                    .resource_bytes
-                    .saturating_sub(self.local.resources.usage().bytes)
-                    .min(
-                        self.gpu
-                            .limits
-                            .transient_bytes
-                            .saturating_sub(self.budgets.transient.usage().bytes),
-                    ),
-                max_dimension: self
-                    .gpu
-                    .device
-                    .limits()
-                    .max_texture_dimension_2d
-                    .saturating_sub(2),
-                budget: self.budgets.transient.clone(),
-            },
+            self.gpu
+                .device
+                .limits()
+                .max_texture_dimension_2d
+                .saturating_sub(2),
         );
-        // Concurrent coverage/path reservations can exceed the available batch
-        // capacity even when each glyph fits. Release this batch before reducing
-        // concurrency; singleton failures keep the original source diagnostic.
-        if missing.len() > 1
-            && bitmaps.iter().any(|result| {
-                matches!(
-                    result,
-                    Err(GpuError::Budget {
-                        domain: "glyph coverage" | "glyph stroke path",
-                        ..
-                    })
-                )
-            })
-        {
-            drop(bitmaps);
-            crate::common::glyph_plan::Prepare::finish(self)?;
-            let (left, right) = missing.split_at(missing.len() / 2);
-            self.prepare_missing(raster, key, left)?;
-            return self.prepare_missing(raster, key, right);
-        }
         let frame = self.frame.entries.get_mut(key).unwrap();
         let pending = frame.pending.get_or_insert_with(|| Pending {
             source: raster.source.downgrade(),
@@ -229,17 +171,8 @@ impl Preparation<'_> {
                 self.encoder,
                 bitmap?,
                 self.budgets,
-                self.local,
-                self.tickets,
                 self.images,
                 &mut self.uploads,
-            )?;
-            GlyphCache::charge(
-                &mut self.frame.pages,
-                &glyph,
-                &self.local.resources,
-                self.gpu.limits.resource_bytes,
-                self.tickets,
             )?;
             frame.glyphs.insert(id, glyph);
             pending.ids.push(id);
@@ -286,36 +219,12 @@ impl GlyphCache {
             });
         }
     }
-    pub fn charge(
-        pages: &mut HashSet<usize>,
-        glyph: &Arc<Glyph>,
-        local: &BudgetPool,
-        limit: u64,
-        tickets: &mut Vec<Reservation>,
-    ) -> Result<(), GpuError> {
-        let Glyph::Image { page, .. } = glyph.as_ref() else {
-            return Ok(());
-        };
-        let id = Arc::as_ptr(page) as usize;
-        if !pages.contains(&id) {
-            let ticket = super::image_cache::reserve_local(local, page.residency.bytes(), limit)?;
-            tickets.push(Reservation {
-                _shared: None,
-                _local: ticket,
-            });
-            pages.insert(id);
-        }
-        Ok(())
-    }
-    #[allow(clippy::too_many_arguments)]
     pub fn upload(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         bitmap: Option<glyph::GlyphBitmap>,
         budgets: &Budgets,
-        local: &Budgets,
-        tickets: &mut Vec<Reservation>,
         images: &super::image_cache::ImageCache,
         uploads: &mut crate::common::glyph_upload::Batch<Arc<Glyph>>,
     ) -> Result<Arc<Glyph>, GpuError> {
@@ -340,12 +249,7 @@ impl GlyphCache {
             let bytes = u64::from(size[0]) * u64::from(size[1]);
             images.make_room(&budgets.resources, bytes, gpu.limits.resource_bytes);
             self.make_room(&budgets.resources, bytes, gpu.limits.resource_bytes);
-            // Check this preparation's demand before sharing the page globally.
-            let check = super::image_cache::reserve_local(
-                &local.resources,
-                bytes,
-                gpu.limits.resource_bytes,
-            )?;
+            crate::common::image_plan::check_residency(bytes, gpu.limits.resource_bytes)?;
             let residency = budgets
                 .resources
                 .reserve(bytes)
@@ -358,7 +262,6 @@ impl GlyphCache {
                         .resource_bytes
                         .saturating_sub(budgets.resources.usage().bytes),
                 })?;
-            drop(check);
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("shared glyph atlas"),
                 size: wgpu::Extent3d {
@@ -382,7 +285,7 @@ impl GlyphCache {
                 texture,
                 allocator: Mutex::new(allocator),
                 size,
-                residency,
+                _residency: residency,
             });
             pages.push(Arc::downgrade(&page));
             (page, allocation)
@@ -403,15 +306,9 @@ impl GlyphCache {
         };
         let origin = [origin[0] - 1, origin[1] - 1];
         if uploads.full(&bitmap) {
-            upload::flush(gpu, encoder, uploads, budgets, local, tickets, images, self)?;
+            upload::flush(gpu, encoder, uploads)?;
         }
-        uploads.push(
-            glyph.clone(),
-            origin,
-            bitmap,
-            &budgets.transient,
-            gpu.limits.transient_bytes,
-        )?;
+        uploads.push(glyph.clone(), origin, bitmap);
         Ok(glyph)
     }
 }

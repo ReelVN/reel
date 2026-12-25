@@ -91,10 +91,8 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         a: 1.,
                     },
                 );
-                let budgets = crate::common::renderer::Budgets::new(gpu.limits());
                 let ring = crate::gpu::uniform::Ring::new(&gpu);
-                let local = crate::common::renderer::Budgets::new(gpu.limits());
-                let mut uniforms = ring.begin(&gpu, &budgets.transient, &local.transient);
+                let mut uniforms = ring.begin(&gpu);
                 pipelines
                     .composite(
                         &mut uniforms,
@@ -145,7 +143,7 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         depth_or_array_layers: 1,
                     },
                 );
-                for (page, _) in &uniforms.pages {
+                for page in &uniforms.pages {
                     page.upload(&gpu);
                 }
                 gpu.queue.submit([encoder.finish()]);

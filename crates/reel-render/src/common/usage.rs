@@ -16,10 +16,7 @@ pub struct Usage {
     pub retired_images: u64,
     /// The subset of `retired_images` still held by another reader or source lease.
     pub retired_image_readers: u64,
-    /// Accounted staging, geometry and temporary storage, in bytes.
-    pub transient: u64,
-    /// Evictable completed geometry, staging and allocation metadata. This is
-    /// a subset of `transient`; in-flight storage is excluded.
+    /// Evictable geometry cached after GPU completion, reported separately from texture limits.
     pub cached_geometry: u64,
     /// The shared budget's current usage and actual simultaneous high-water
     /// mark, when the backend constrains these domains through one budget group.
@@ -28,8 +25,8 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Current renderer-owned bytes across the three accounting domains.
+    /// Current renderer-owned bytes for render targets and textures.
     pub fn total(self) -> u64 {
-        self.targets + self.resources + self.transient
+        self.targets + self.resources
     }
 }

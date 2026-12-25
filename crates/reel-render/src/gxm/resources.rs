@@ -1,7 +1,7 @@
 pub(super) use super::programs::Target;
 use super::*;
 use crate::common::resources::{FrameRequest, ResidentImage, UploadOwners};
-use reel_core::budget::BudgetCategory;
+use reel_core::budget::BudgetTicket;
 use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
@@ -25,7 +25,6 @@ pub(super) struct Image {
     pub source: Option<ResourceWeak>,
     _storage: Option<super::ownership::NativeTicket>,
     pub(super) _backing: Option<Rc<Image>>,
-    _view_storage: Option<crate::common::renderer::Reservation>,
 }
 impl Image {
     /// Metadata for explicit GXM image sampling in masks and effects.
@@ -81,11 +80,7 @@ impl Image {
             self._backing.is_some() || self.origin != [0; 2],
         )
     }
-    pub(super) fn atlas(
-        backing: Rc<Image>,
-        source: &ResourceLease,
-        storage: crate::common::renderer::Reservation,
-    ) -> Result<Self, GpuError> {
+    pub(super) fn atlas(backing: Rc<Image>, source: &ResourceLease) -> Result<Self, GpuError> {
         let reel_ui::resources::ResourceView::AtlasView {
             image,
             encoding,
@@ -121,7 +116,6 @@ impl Image {
             source: None,
             _storage: None,
             _backing: Some(backing),
-            _view_storage: Some(storage),
         })
     }
 }
@@ -130,7 +124,6 @@ struct Pending {
     owners: UploadOwners,
     source: ResourceLease,
     pixels: Option<ResourcePixels>,
-    _metadata: BudgetTicket,
     image: Rc<Image>,
     plane: usize,
     row: u32,
@@ -147,7 +140,7 @@ pub(super) struct Images {
     pending: HashMap<ResourceHandle, Pending>,
     white: Option<Rc<Image>>,
     failures: Vec<super::ownership::NativeTicket>,
-    scratch: crate::common::resources::UploadScratch,
+    scratch: Vec<u8>,
     retired: crate::common::resources::RetiredImages<Rc<Image>>,
 }
 impl Images {
@@ -191,7 +184,7 @@ impl Images {
         self.retired.clear();
     }
     pub fn release_idle(&mut self) {
-        self.scratch.clear();
+        self.scratch = Vec::new();
         self.retired.clear();
     }
     /// Validate the simultaneous image demand before issuing an upload command.
@@ -204,8 +197,6 @@ impl Images {
     ) -> Result<u64, GpuError> {
         let mut resident = 0u64;
         let mut additional = 0u64;
-        let mut staging = 0;
-        let mut pending_staging = 0;
         let mut claimed = [false; 64];
         for item in required {
             if let Some(descriptor) = item.source.texture_descriptor() {
@@ -241,10 +232,9 @@ impl Images {
                     });
                 }
             }
-            let (bytes, upload) = costs(item)?;
+            let bytes = cost(item)?;
             resident = resident.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
             if !self.entries.contains_key(&item.source.handle()) {
-                pending_staging = pending_staging.max(upload);
                 if !self.pending.contains_key(&item.source.handle()) {
                     let reusable =
                         self.retired.iter().enumerate().find(|(index, image)| {
@@ -257,25 +247,12 @@ impl Images {
                     }
                 }
             }
-            staging = staging.max(upload);
         }
-        if staging > limits.transient_bytes {
-            return Err(GpuError::Budget {
-                domain: "image upload staging",
-                category: Some(BudgetCategory::Temporary),
-                requested: staging,
-                available: limits.transient_bytes,
-            });
-        }
-        crate::common::image_plan::peak(
-            std::iter::once((resident, 0)),
-            limits.resource_bytes,
-            Some(BudgetCategory::GpuResource),
+        crate::common::image_plan::check_residency(
+            resident,
+            limits.resource_bytes.min(total_bytes),
         )?;
-        crate::common::image_plan::peak(std::iter::once((resident, staging)), total_bytes, None)?;
-        additional
-            .checked_add(pending_staging)
-            .ok_or(GpuError::InvalidSize)
+        Ok(additional)
     }
     pub fn prune(&mut self) {
         for (_, entry) in self.entries.extract_if(|_, entry| {
@@ -390,7 +367,6 @@ impl Images {
             source: None,
             _storage: Some(storage),
             _backing: None,
-            _view_storage: None,
         });
         self.white = Some(image.clone());
         Ok(image)
@@ -406,23 +382,13 @@ impl Images {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageAllocate);
         let source = item.source;
         let pixels = if source.pixel_byte_len().is_some() {
-            Some(crate::common::image_plan::required_pixels(
-                source,
-                &budgets.transient,
-                limits.transient_bytes,
-            )?)
+            Some(crate::common::image_plan::required_pixels(source)?)
         } else {
             None
         };
-        let metadata = reserve(
-            &budgets.transient,
-            (size_of::<Pending>() + 4 * size_of::<ResourceHandle>()) as u64,
-            limits.transient_bytes,
-            "partial image metadata",
-        )?;
         let at = item.at;
         let native_import = matches!(source.view(), reel_ui::resources::ResourceView::Yuv420(image) if native_frame(image).is_some());
-        let (bytes, _) = costs(item)?;
+        let bytes = cost(item)?;
         self.make_room(&budgets.resources, bytes, limits.resource_bytes);
         let (layout, format, encoding, kind) = if let Some(image) = source.image_descriptor() {
             if image.format != ImageFormat::Rgba8 {
@@ -578,13 +544,11 @@ impl Images {
             source: Some(source.downgrade()),
             _storage: Some(storage),
             _backing: None,
-            _view_storage: None,
         });
         Ok(Pending {
             owners: UploadOwners::new(request),
             source: source.clone(),
             pixels,
-            _metadata: metadata,
             image,
             plane: 0,
             row: 0,
@@ -640,9 +604,7 @@ impl Images {
                         && !self.pending.contains_key(&item.source.handle())
                 })
                 .map(|item| item.source),
-            &budgets.transient,
-            limits.transient_bytes,
-        )? {
+        ) {
             return Err(GpuError::PixelsNeeded(demand));
         }
         for item in required {
@@ -685,7 +647,7 @@ impl Images {
                 image: pending.image.clone(),
                 complete: false,
             });
-            let complete = progress(gpu, budgets, limits, pending, quota, &mut self.scratch)?;
+            let complete = progress(gpu, pending, quota, &mut self.scratch)?;
             if complete {
                 touched.last_mut().unwrap().complete = true;
                 let pending = self.pending.remove(&source.handle()).unwrap();
@@ -726,28 +688,22 @@ fn plane_format(image: &reel_core::image::Yuv420Image, index: usize) -> native::
 
 /// Use the same native footprint for admission and allocation. CPU upload rows
 /// retain their portable stride, independently of the mapped texture pitch.
-fn costs(item: &crate::common::image_plan::Required<'_>) -> Result<(u64, u64), GpuError> {
+fn cost(item: &crate::common::image_plan::Required<'_>) -> Result<u64, GpuError> {
     if let Some(image) = item.source.image_descriptor() {
-        Ok((
-            super::super::texture_bytes([image.width, image.height], native::TextureFormat::Rgba8)?,
-            u64::from(image.width) * 4,
-        ))
+        super::super::texture_bytes([image.width, image.height], native::TextureFormat::Rgba8)
     } else if let Some(descriptor) = item.source.texture_descriptor() {
         let upload = item.texture.expect("planned texture");
-        Ok((
-            native::mip_texture_layout(
-                descriptor
-                    .storage_layout
-                    .physical_size(upload.layout.storage_size),
-                native_format(descriptor.format),
-                descriptor.mip_count,
-            )?
-            .bytes as u64,
-            0,
-        ))
+        Ok(native::mip_texture_layout(
+            descriptor
+                .storage_layout
+                .physical_size(upload.layout.storage_size),
+            native_format(descriptor.format),
+            descriptor.mip_count,
+        )?
+        .bytes as u64)
     } else if let reel_ui::resources::ResourceView::Yuv420(image) = item.source.view() {
         if native_frame(image).is_some() {
-            return Ok((0, 0));
+            return Ok(0);
         }
         let mut bytes = 0_u64;
         for index in 0..image.plane_count() {
@@ -755,7 +711,7 @@ fn costs(item: &crate::common::image_plan::Required<'_>) -> Result<(u64, u64), G
                 super::super::texture_bytes(image.plane_size(index), plane_format(image, index))?;
             bytes = bytes.checked_add(plane).ok_or(GpuError::InvalidSize)?;
         }
-        Ok((bytes, 0))
+        Ok(bytes)
     } else {
         unreachable!("common image demand validates resource kinds")
     }
@@ -809,11 +765,9 @@ fn recyclable(
 
 fn progress(
     gpu: &super::ownership::Device,
-    budgets: &Budgets,
-    limits: crate::common::GpuLimits,
     pending: &mut Pending,
     quota: &mut u64,
-    scratch: &mut crate::common::resources::UploadScratch,
+    scratch: &mut Vec<u8>,
 ) -> Result<bool, GpuError> {
     if pending.image.native_import {
         return Ok(true);
@@ -911,13 +865,9 @@ fn progress(
             &pending.image.planes[pending.plane - 1]
         };
         if convert {
-            let available = limits
-                .transient_bytes
-                .saturating_sub(budgets.transient.usage().bytes)
-                .max(scratch.capacity());
-            let rows = rows.min((available / row as u64).max(1).min(u64::from(u32::MAX)) as u32);
             let bytes = rows as usize * row;
-            let data = scratch.get(&budgets.transient, limits.transient_bytes, bytes)?;
+            scratch.resize(bytes, 0);
+            let data = scratch.as_mut_slice();
             let start = pending.row as usize * stride;
             let conversion =
                 reel_core::profile::Scope::new(reel_core::profile::Phase::ImageConvert);

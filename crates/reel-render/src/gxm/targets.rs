@@ -1,7 +1,5 @@
 //! Queue-ordered scratch allocation and initialization for GXM replay.
 use super::{GpuError, native, replay::Context, resources::Target};
-use crate::common::renderer::Reservation;
-use reel_core::budget::BudgetCategory;
 #[path = "targets/warming.rs"]
 mod warming;
 pub(super) use warming::Replacements;
@@ -170,24 +168,6 @@ impl Context<'_> {
         let trace_acquire = crate::profiling::TracePass::begin("target-acquire", request);
         #[cfg(feature = "profiling")]
         crate::profiling::record_trace(crate::profiling::TraceKind::TargetAcquire, request);
-        let local = self.budget_scope.targets.reserve(bytes).map_err(|_| {
-            #[cfg(feature = "profiling")]
-            {
-                let mut data = request;
-                data.label = "scratch-budget-denied";
-                data.status = crate::profiling::TraceStatus::Error;
-                crate::profiling::record_trace(crate::profiling::TraceKind::TargetAcquire, data);
-            }
-            GpuError::Budget {
-                domain: "offscreen targets",
-                category: Some(BudgetCategory::Offscreen),
-                requested: bytes,
-                available: self
-                    .limits
-                    .target_bytes
-                    .saturating_sub(self.budget_scope.targets.usage().bytes),
-            }
-        })?;
         // The previous frame's presentation draw precedes this clear on the
         // same graphics queue. Capture outputs use a separate allocation set.
         let cache = if coverage {
@@ -275,10 +255,6 @@ impl Context<'_> {
                     if let Some(storage) = storage {
                         self.failed_native.push(storage);
                     }
-                    self.tickets.push(Reservation {
-                        _shared: None,
-                        _local: local,
-                    });
                     return Err(error);
                 }
             };
@@ -294,10 +270,6 @@ impl Context<'_> {
         if stage {
             self.staged_targets.push(target.clone());
         }
-        self.tickets.push(Reservation {
-            _shared: None,
-            _local: local,
-        });
         target.slot = self.targets.len();
         self.targets.push(target.clone());
         #[cfg(feature = "profiling")]

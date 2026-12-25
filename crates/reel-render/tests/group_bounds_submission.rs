@@ -292,7 +292,7 @@ fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
         let start = std::time::Instant::now();
         let mut prepared = renderer.prepare(&frame).unwrap();
         assert_eq!(renderer.usage().targets, target_bytes);
-        peak = peak.max(renderer.usage().transient);
+        peak = peak.max(renderer.usage().total());
         if let Some((pass, view)) = &output {
             let encode = Region::new(GLOBAL);
             pass.encode(&renderer.gpu().device, &mut prepared, view);
@@ -319,7 +319,7 @@ fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
     }
     elapsed.sort_unstable();
     eprintln!(
-        "wgpu case={case} targets={target_bytes} peak_transient={peak} frames={WARM_FRAMES} allocations={allocs} reallocations={reallocs} allocated_bytes={bytes} encode_allocations={present_allocs} encode_bytes={present_bytes} p50_ns={} p95_ns={}",
+        "wgpu case={case} targets={target_bytes} peak_gpu={peak} frames={WARM_FRAMES} allocations={allocs} reallocations={reallocs} allocated_bytes={bytes} encode_allocations={present_allocs} encode_bytes={present_bytes} p50_ns={} p95_ns={}",
         elapsed[WARM_FRAMES / 2],
         elapsed[WARM_FRAMES * 95 / 100 - 1]
     );

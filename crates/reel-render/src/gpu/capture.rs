@@ -1,4 +1,4 @@
-use super::{GpuError, Renderer, SurfacePass, WgpuBackend, renderer::Reservation};
+use super::{GpuError, Renderer, SurfacePass, WgpuBackend};
 use crate::capture::{CaptureBackend, CapturedPixels};
 use reel_core::{
     budget::{BudgetPool, BudgetTicket, OwnedBytes},
@@ -12,7 +12,8 @@ use std::sync::{
 
 pub(super) struct ReadbackStorage {
     buffer: wgpu::Buffer,
-    _storage: Reservation,
+    _texture: wgpu::Texture,
+    _storage: BudgetTicket,
     _lease: crate::common::resources::ReadbackLease,
 }
 pub struct GpuCapture {
@@ -71,8 +72,8 @@ impl Renderer {
             .reserve(u64::from(size[0]) * u64::from(size[1]) * 4)
             .map_err(|e| GpuError::Readback(e.message))?;
         // Use the window's output conversion, so PNG pixels have the same sRGB appearance.
-        let target_ticket =
-            self.reserve_readback(&prepared, u64::from(size[0]) * u64::from(size[1]) * 4)?;
+        let storage_cost = bytes + u64::from(size[0]) * u64::from(size[1]) * 4;
+        let allocation = self.reserve_readback(storage_cost)?;
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("capture sRGB"),
             size: wgpu::Extent3d {
@@ -100,7 +101,8 @@ impl Renderer {
             &texture.create_view(&Default::default()),
         );
         let storage = Arc::new(ReadbackStorage {
-            _storage: self.reserve_readback(&prepared, bytes)?,
+            _texture: texture.clone(),
+            _storage: allocation,
             _lease: self.readbacks.lease(&wake),
             buffer: self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("capture readback"),
@@ -131,7 +133,6 @@ impl Renderer {
             },
         );
         prepared.capture = Some(storage.clone());
-        prepared.retain_capture_target(target_ticket);
         self.submit(prepared)?;
         let (sender, ready) = std::sync::mpsc::sync_channel(1);
         let map_wake = wake.clone();
@@ -330,7 +331,7 @@ mod tests {
         assert!(!renderer.has_pending());
         let pressure = || GpuError::Pressure {
             domain: "readback",
-            category: Some(BudgetCategory::Temporary),
+            category: Some(BudgetCategory::Offscreen),
             requested: 512,
             available: 0,
         };

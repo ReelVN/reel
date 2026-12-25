@@ -40,7 +40,6 @@ pub fn target_bytes(size: [u32; 2], quality: Quality) -> Result<u64, GpuError> {
 
 struct EffectPin {
     allocation: std::sync::Arc<super::target_cache::Allocation>,
-    _metadata: reel_core::budget::BudgetTicket,
 }
 impl Drop for EffectPin {
     fn drop(&mut self) {
@@ -84,48 +83,25 @@ impl Target {
     pub(super) fn same_allocation(&self, other: &Self) -> bool {
         self.texture == other.texture
     }
-    pub(super) fn pin_effect(
-        &self,
-        token: crate::common::effect_result::Token,
-        pool: &reel_core::budget::BudgetPool,
-    ) -> Option<Self> {
+    pub(super) fn pin_effect(&self, token: crate::common::effect_result::Token) -> Option<Self> {
         let allocation = self.allocation.as_ref()?.upgrade()?;
-        let metadata = pool
-            .reserve((size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64)
-            .ok()?;
         allocation.pin();
         let mut result = self.clone().with_effect_content(token);
-        result.effect_pin = Some(std::sync::Arc::new(EffectPin {
-            allocation,
-            _metadata: metadata,
-        }));
+        result.effect_pin = Some(std::sync::Arc::new(EffectPin { allocation }));
         Some(result)
     }
     /// Mandatory feedback residency uses the same physical pin as effects and
     /// transitions, but never labels recursive output as a reusable effect.
-    pub(super) fn pin_feedback(
-        &self,
-        pool: &reel_core::budget::BudgetPool,
-    ) -> Result<Self, GpuError> {
+    pub(super) fn pin_feedback(&self) -> Result<Self, GpuError> {
         let allocation = self
             .allocation
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(GpuError::InvalidSize)?;
-        let bytes = (size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64;
-        let metadata = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-            domain: "feedback metadata",
-            category: Some(pool.category()),
-            requested: bytes,
-            available: pool.available_bytes(),
-        })?;
         allocation.pin();
         let mut result = self.clone();
         result.clear_effect_content();
-        result.effect_pin = Some(std::sync::Arc::new(EffectPin {
-            allocation,
-            _metadata: metadata,
-        }));
+        result.effect_pin = Some(std::sync::Arc::new(EffectPin { allocation }));
         Ok(result)
     }
     pub fn storage_size(&self) -> [u32; 2] {

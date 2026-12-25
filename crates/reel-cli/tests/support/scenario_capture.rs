@@ -28,7 +28,6 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 struct UsageSample {
     targets: Option<u64>,
     resources: Option<u64>,
-    transient: Option<u64>,
     total: u64,
     cumulative_shared_peak: Option<u64>,
 }
@@ -37,7 +36,6 @@ struct UsagePeaks {
     samples: u64,
     targets: Option<u64>,
     resources: Option<u64>,
-    transient: Option<u64>,
     simultaneous_total: u64,
     at_total_peak: UsageSample,
     cumulative_shared_peak: Option<u64>,
@@ -48,7 +46,6 @@ impl UsagePeaks {
         for (peak, value) in [
             (&mut self.targets, sample.targets),
             (&mut self.resources, sample.resources),
-            (&mut self.transient, sample.transient),
             (
                 &mut self.cumulative_shared_peak,
                 sample.cumulative_shared_peak,
@@ -243,8 +240,7 @@ impl Offscreen {
         UsageSample {
             targets: Some(usage.targets),
             resources: Some(usage.resources),
-            transient: Some(usage.transient),
-            total: usage.targets + usage.resources + usage.transient,
+            total: usage.total(),
             cumulative_shared_peak: None,
         }
     }

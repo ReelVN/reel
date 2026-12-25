@@ -2,7 +2,6 @@
 use super::{
     GpuError,
     effect_result::{Cache, FrameEffects, Raster, Token, chain},
-    renderer::{Budgets, Reservation},
     target_plan::Requirements,
     target_storage::Event,
 };
@@ -272,7 +271,6 @@ impl<T: Clone> Resolved<T> {
         ordinary: u64,
         capacity: u64,
         outputs: Option<(&Cache<T>, [u32; 2])>,
-        pool: &reel_core::budget::BudgetPool,
         same: impl Fn(&T, &T) -> bool,
         bytes: impl Fn(&T) -> Option<u64>,
     ) -> Result<(u64, Self), GpuError> {
@@ -298,7 +296,7 @@ impl<T: Clone> Resolved<T> {
                 bytes,
             })
         };
-        let plan = input.collect_effect_inputs(quality, capacity, pool, &mut resolve)?;
+        let plan = input.collect_effect_inputs(quality, capacity, &mut resolve)?;
         if plan.is_empty() {
             Ok((ordinary, Self::default()))
         } else {
@@ -311,17 +309,13 @@ impl<T: Clone> Resolved<T> {
         cache: &Cache<T>,
         frame: &mut FrameEffects<T>,
         schedule: &mut super::offscreen::Plan,
-        local: &Budgets,
-        limit: u64,
-        reservations: &mut Vec<Reservation>,
-    ) -> Result<Vec<(Token, T)>, GpuError> {
+    ) -> Vec<(Token, T)> {
         let Self { plan, views } = self;
-        let mut pins = Vec::with_capacity(plan.owners().len());
-        for &owner in plan.owners() {
-            let (_, target, bytes) = &views[owner];
-            reservations.push(local.borrow_target(*bytes, limit)?);
-            pins.push(target.clone());
-        }
+        let pins = plan
+            .owners()
+            .iter()
+            .map(|&owner| views[owner].1.clone())
+            .collect();
         let selected: Vec<_> = views
             .into_iter()
             .filter(|(token, _, _)| plan.entries().iter().any(|entry| entry.token == *token))
@@ -330,7 +324,7 @@ impl<T: Clone> Resolved<T> {
         frame.adopt_inputs(pins);
         schedule.set_effect_inputs(plan);
         cache.release_tail_outputs(|token| selected.iter().any(|(kept, _)| *kept == token));
-        Ok(selected)
+        selected
     }
 }
 

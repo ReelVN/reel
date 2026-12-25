@@ -224,108 +224,40 @@ pub(crate) fn collect<'a>(
     Ok(plan)
 }
 
-/// Retain exact missing identities and charge their full vector capacity.
+/// Report exactly the missing sources. The common resident path allocates nothing.
 pub(crate) fn missing_pixels<'a>(
-    sources: impl Iterator<Item = &'a ResourceLease> + Clone,
-    pool: &reel_core::budget::BudgetPool,
-    limit: u64,
-) -> Result<Option<crate::PixelDemand>, GpuError> {
-    let missing =
-        |source: &&ResourceLease| source.pixel_byte_len().is_some() && !source.pixels_resident();
-    if !sources.clone().any(|source| missing(&source)) {
-        return Ok(None);
-    }
-    pixel_demand(sources, pool, limit, missing)
-}
-
-fn pixel_demand<'a>(
     sources: impl Iterator<Item = &'a ResourceLease>,
-    pool: &reel_core::budget::BudgetPool,
-    limit: u64,
-    include: impl FnMut(&&ResourceLease) -> bool,
-) -> Result<Option<crate::PixelDemand>, GpuError> {
-    // Residency can change between the scan and collection. Reserve the
-    // iterator's full bound so a concurrent eviction cannot grow the vector.
-    let capacity = sources.size_hint().1.ok_or(GpuError::InvalidSize)?;
-    let bytes = capacity
-        .checked_mul(size_of::<ResourceLease>())
-        .ok_or(GpuError::InvalidSize)?;
-    let mut storage = pool.reserve(bytes as u64).map_err(|_| GpuError::Pressure {
-        domain: "pixel demand metadata",
-        category: Some(pool.category()),
-        requested: bytes as u64,
-        available: limit.saturating_sub(pool.usage().bytes),
-    })?;
-    let mut resources = Vec::new();
-    resources
-        .try_reserve_exact(capacity)
-        .map_err(|_| GpuError::InvalidSize)?;
-    storage
-        .resize((resources.capacity() * size_of::<ResourceLease>()) as u64)
-        .map_err(|_| GpuError::Pressure {
-            domain: "pixel demand metadata",
-            category: Some(pool.category()),
-            requested: (resources.capacity() * size_of::<ResourceLease>()) as u64,
-            available: limit.saturating_sub(pool.usage().bytes),
-        })?;
-    resources.extend(sources.filter(include).cloned());
-    if resources.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(
-        crate::PixelDemand::new(resources, storage).map_err(|_| GpuError::InvalidSize)?,
-    ))
+) -> Option<crate::PixelDemand> {
+    crate::PixelDemand::new(
+        sources
+            .filter(|s| s.pixel_byte_len().is_some() && !s.pixels_resident())
+            .cloned()
+            .collect(),
+    )
 }
 
-/// Acquire a pixel reader or report a concurrently evicted source.
 pub(crate) fn required_pixels(
     source: &ResourceLease,
-    pool: &reel_core::budget::BudgetPool,
-    limit: u64,
 ) -> Result<reel_ui::resources::ResourcePixels, GpuError> {
-    if let Some(reader) = source.read_pixels() {
-        return Ok(reader);
-    }
-    if source.pixel_byte_len().is_none() {
-        return Err(GpuError::InvalidSize);
-    }
-    // A concurrent restore can satisfy this demand before the player sees it.
-    // The player already completes resident demands without starting IO.
-    let demand =
-        pixel_demand(std::iter::once(source), pool, limit, |_| true)?.expect("one image source");
-    Err(GpuError::PixelsNeeded(demand))
+    source.read_pixels().ok_or_else(|| {
+        if source.pixel_byte_len().is_none() {
+            GpuError::InvalidSize
+        } else {
+            GpuError::PixelsNeeded(crate::PixelDemand::new(vec![source.clone()]).unwrap())
+        }
+    })
 }
 
-/// Every demanded image coexists; only the largest indivisible upload overlaps.
-pub(crate) fn peak(
-    images: impl Iterator<Item = (u64, u64)>,
-    limit: u64,
-    category: Option<BudgetCategory>,
-) -> Result<u64, GpuError> {
-    let mut resident = 0u64;
-    let mut staging = 0u64;
-    for (bytes, upload) in images {
-        resident = resident.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
-        staging = staging.max(upload);
-    }
-    if resident > limit {
+pub(crate) fn check_residency(bytes: u64, limit: u64) -> Result<(), GpuError> {
+    if bytes > limit {
         return Err(GpuError::Budget {
             domain: "image residency",
-            category,
-            requested: resident,
+            category: Some(BudgetCategory::GpuResource),
+            requested: bytes,
             available: limit,
         });
     }
-    let peak = resident.checked_add(staging).ok_or(GpuError::InvalidSize)?;
-    if peak > limit {
-        return Err(GpuError::Budget {
-            domain: "image residency and upload",
-            category,
-            requested: peak,
-            available: limit,
-        });
-    }
-    Ok(resident)
+    Ok(())
 }
 
 #[cfg(test)]

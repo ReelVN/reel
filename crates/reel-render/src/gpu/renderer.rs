@@ -4,7 +4,7 @@ use super::{
     replay::Context,
 };
 use crate::Usage;
-use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits};
+use reel_core::budget::{BudgetCategory, BudgetTicket};
 use reel_ui::frame::RenderFrame;
 use reel_ui::kurbo::Affine;
 use std::collections::HashMap;
@@ -12,6 +12,16 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+
+// Claim first so concurrent preparations cannot both use the last slot.
+// The renderer itself owns the only reference outside uploads and frames.
+pub(super) fn admit(owner: &Arc<()>, limit: usize) -> Result<Arc<()>, GpuError> {
+    let claim = owner.clone();
+    if Arc::strong_count(&claim) - 1 > limit {
+        return Err(GpuError::Busy);
+    }
+    Ok(claim)
+}
 
 pub struct Prepared {
     pub(super) capture: Option<Arc<super::capture::ReadbackStorage>>,
@@ -21,7 +31,6 @@ pub struct Prepared {
     pub(super) size: [u32; 2],
     cache_targets: bool,
     frames: Vec<RenderFrame>,
-    tickets: Vec<Reservation>,
     images: HashMap<reel_ui::resources::ResourceHandle, Arc<super::resources::Image>>,
     white: Option<Arc<super::resources::WhiteTexture>>,
     glyphs: super::glyph_cache::FrameGlyphs,
@@ -33,15 +42,10 @@ pub struct Prepared {
     effect_pins: Vec<super::targets::Target>,
     uniforms: super::uniform::Pages,
     geometry: Vec<super::geometry::Storage>,
-    budget_scope: Budgets,
-    admission: BudgetTicket,
     generation: super::DeviceGeneration,
     owner: Arc<()>,
 }
 impl Prepared {
-    pub(super) fn retain_capture_target(&mut self, reservation: Reservation) {
-        self.tickets.push(reservation);
-    }
     pub fn quality(&self) -> Quality {
         self.quality
     }
@@ -54,7 +58,6 @@ pub(super) struct Inflight {
     present_id: Option<u64>,
     pending_fence: Option<Arc<AtomicBool>>,
     frames: Vec<RenderFrame>,
-    _tickets: Vec<Reservation>,
     images: HashMap<reel_ui::resources::ResourceHandle, Arc<super::resources::Image>>,
     _white: Option<Arc<super::resources::WhiteTexture>>,
     _glyphs: super::glyph_cache::FrameGlyphs,
@@ -63,7 +66,7 @@ pub(super) struct Inflight {
     _transition_reads: Vec<super::retained::TransitionRead>,
     _effect_pins: Vec<super::targets::Target>,
     uniforms: super::uniform::Pages,
-    _admission: BudgetTicket,
+    _owner: Arc<()>,
     geometry: Vec<super::geometry::Storage>,
 }
 impl Inflight {
@@ -95,7 +98,6 @@ fn pressured_usage(cause: &GpuError, usage: Usage) -> Option<u64> {
     match pressure_pool(cause)? {
         BudgetCategory::Offscreen => Some(usage.targets),
         BudgetCategory::GpuResource => Some(usage.resources),
-        BudgetCategory::Temporary => Some(usage.transient),
         _ => None,
     }
 }
@@ -112,7 +114,6 @@ pub struct Renderer {
     inflight: Vec<Inflight>,
     next: u64,
     budgets: Budgets,
-    admission: BudgetPool,
     owner: Arc<()>,
     pipelines: PipelineSlots,
     images: super::image_cache::ImageCache,
@@ -126,7 +127,7 @@ pub struct Renderer {
     uniforms: super::uniform::Ring,
     pub(super) feedback: crate::common::feedback::Cache<super::targets::Target>,
 }
-pub(super) use crate::common::renderer::{Budgets, Reservation, reserve};
+pub(super) use crate::common::renderer::Budgets;
 
 impl Renderer {
     pub fn gpu(&self) -> &Gpu {
@@ -134,13 +135,6 @@ impl Renderer {
     }
     pub fn new(gpu: Gpu) -> Self {
         let budgets = Budgets::new(gpu.limits);
-        let admission = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: gpu.limits.max_inflight.min(u32::MAX as usize) as u32,
-                max_bytes: 0,
-            },
-        );
         Self {
             uniforms: super::uniform::Ring::new(&gpu),
             gpu,
@@ -149,7 +143,6 @@ impl Renderer {
             inflight: Vec::new(),
             next: 1,
             budgets,
-            admission,
             owner: Arc::new(()),
             pipelines: PipelineSlots::default(),
             images: Default::default(),
@@ -173,9 +166,7 @@ impl Renderer {
             self.pipelines
                 .get_coverage(&self.gpu, quality, &pipelines)?;
         }
-        pipelines
-            .masks
-            .prepare_builtin(&self.gpu, quality, &self.budgets.resources)
+        pipelines.masks.prepare_builtin(&self.gpu, quality)
     }
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn prepare_pipelines(&self) -> Result<(), GpuError> {
@@ -202,36 +193,17 @@ impl Renderer {
         }
         let viewport_upload =
             super::resources::row_bytes(size[0]).saturating_mul(u64::from(size[1]));
-        self.images
-            .prepare_staging(&self.gpu, &self.budgets, viewport_upload)?;
+        self.images.prepare_staging(&self.gpu, viewport_upload)?;
         self.gpu.check()
     }
-    pub(super) fn reserve_readback(
-        &self,
-        prepared: &Prepared,
-        bytes: u64,
-    ) -> Result<Reservation, GpuError> {
-        let result = reserve(
-            &self.budgets.transient,
-            &prepared.budget_scope.transient,
-            bytes,
-            self.gpu.limits.transient_bytes,
-            "readback",
-        );
-        if matches!(result, Err(GpuError::Pressure { .. })) {
-            self.geometry.clear();
-            self.uniforms.clear();
-            self.effect_results.clear();
-            self.images.clear_staging_and_retired();
-            return reserve(
-                &self.budgets.transient,
-                &prepared.budget_scope.transient,
-                bytes,
-                self.gpu.limits.transient_bytes,
-                "readback",
-            );
-        }
-        result
+    pub(super) fn reserve_readback(&self, bytes: u64) -> Result<BudgetTicket, GpuError> {
+        let pool = &self.budgets.targets;
+        pool.reserve(bytes).map_err(|_| GpuError::Pressure {
+            domain: "readback",
+            category: Some(pool.category()),
+            requested: bytes,
+            available: pool.available_bytes(),
+        })
     }
     /// Set the CPU time target for image and texture conversion. Native hosts
     /// can set this before viewport warmup and update it when the display
@@ -268,7 +240,6 @@ impl Renderer {
             cached_images,
             retired_images,
             retired_image_readers,
-            transient: self.budgets.transient.usage().bytes,
             cached_geometry: self.geometry.bytes(),
             shared: None,
         }
@@ -281,7 +252,7 @@ impl Renderer {
     pub fn has_pending(&self) -> bool {
         !self.inflight.is_empty()
             || self.has_pending_image_uploads()
-            || !self.retained.pending.lock().unwrap().entries.is_empty()
+            || !self.retained.pending.lock().unwrap().is_empty()
     }
     /// Submitted texture initialization may release staging or make a resource
     /// evictable. Hosts can poll these short-lived completions more frequently.
@@ -321,14 +292,14 @@ impl Renderer {
         }
         {
             let mut retained = self.retained.pending.lock().unwrap();
-            for pending in &mut retained.entries {
+            for pending in retained.iter_mut() {
                 if limit != 0 && std::mem::take(&mut pending.notify_ready) {
                     resources_available = true;
                     limit -= 1;
                 }
                 pending.flight.poll_completion()?;
             }
-            retained.entries.retain_mut(|pending| {
+            retained.retain_mut(|pending| {
                 if limit == 0 || pending.flight.pending_fence.is_some() {
                     return true;
                 }
@@ -488,13 +459,6 @@ impl Renderer {
             } else {
                 self.effect_results.clear();
             }
-            self.uniforms.clear();
-            let metadata_pressure = pressure_pool(&cause) == Some(BudgetCategory::Temporary);
-            if metadata_pressure {
-                self.geometry.clear();
-                self.targets.release_idle();
-                self.coverage_targets.release_idle();
-            }
             match pressure_pool(&cause) {
                 Some(BudgetCategory::Offscreen) => {
                     self.targets.release_idle();
@@ -514,7 +478,7 @@ impl Renderer {
             }
             // Rebuild demand before replaying. If optional cache reclamation
             // releases no capacity, preserve the original pressure result.
-            let result = self.prepare_cached(
+            return self.prepare_cached(
                 frame,
                 second,
                 size,
@@ -526,11 +490,6 @@ impl Renderer {
                     cause,
                 }),
             );
-            if metadata_pressure {
-                self.targets.groups.lock().unwrap().clear();
-                self.coverage_targets.groups.lock().unwrap().clear();
-            }
-            return result;
         }
         result
     }
@@ -567,8 +526,6 @@ impl Renderer {
             self.gpu.check()?;
             self.images.prune();
             self.glyphs.prune();
-            let budget_scope = Budgets::new(self.gpu.limits);
-            let mut tickets = Vec::new();
             let cached_quality = self.retained.inputs.quality();
             let selection = Arc::new(crate::common::retained::Plan::collect(
                 std::iter::once(frame).chain(second.map(|(frame, _)| frame)),
@@ -586,16 +543,6 @@ impl Renderer {
                 self.gpu.device.limits().max_texture_dimension_2d,
                 capture,
                 &selection,
-                |bytes| {
-                    tickets.push(reserve(
-                        &self.budgets.transient,
-                        &budget_scope.transient,
-                        bytes,
-                        self.gpu.limits.transient_bytes,
-                        "image plan",
-                    )?);
-                    Ok(())
-                },
             )?;
             if let Some(retry) = retry.take()
                 && matches!(retry.cause, GpuError::Pressure { .. })
@@ -636,36 +583,20 @@ impl Renderer {
                 crate::common::resources::FrameRequest::new(frame, capture),
                 &mut plan.images,
                 &self.budgets,
-                &budget_scope,
-                &self.admission,
+                &self.owner,
                 &self.glyphs,
             )?;
             // Image uploads own a separate submission slot. Claim the frame's
             // slot after they submit, before building anything a busy retry drops.
-            let admission = self.admission.reserve(0).map_err(|_| GpuError::Busy)?;
+            let owner = admit(&self.owner, self.gpu.limits.max_inflight)?;
             if !plan.aliases.is_empty() {
-                let bytes = (plan.aliases.len() * 128) as u64;
-                tickets.push(reserve(
-                    &self.budgets.transient,
-                    &budget_scope.transient,
-                    bytes,
-                    self.gpu.limits.transient_bytes,
-                    "image plan",
-                )?);
                 images.reserve(plan.aliases.len());
                 for alias in &plan.aliases {
                     let backing = images
                         .get(&alias.backing.handle())
                         .ok_or(GpuError::InvalidSize)?
                         .clone();
-                    let storage = reserve(
-                        &self.budgets.transient,
-                        &budget_scope.transient,
-                        (size_of::<super::resources::Image>() + 2 * size_of::<usize>()) as u64,
-                        self.gpu.limits.transient_bytes,
-                        "image plan",
-                    )?;
-                    let image = super::resources::Image::atlas(backing, alias.source, storage)?;
+                    let image = super::resources::Image::atlas(backing, alias.source)?;
                     images.insert(alias.source.handle(), Arc::new(image));
                 }
             }
@@ -688,8 +619,6 @@ impl Renderer {
                     cache: &self.glyphs,
                     frame: &mut glyphs,
                     budgets: &self.budgets,
-                    local: &budget_scope,
-                    tickets: &mut tickets,
                     images: &self.images,
                 },
             )?;
@@ -761,7 +690,6 @@ impl Renderer {
                                     .raster_key()
                                     .filter(|_| effect_results_enabled)
                                     .map(|key| (&self.effect_results, key)),
-                                &self.budgets.transient,
                                 super::targets::Target::same_allocation,
                                 |target| (input.cost)(target.storage_size()).ok(),
                             )
@@ -849,21 +777,7 @@ impl Renderer {
                     &mask.definition.program,
                     mask.definition.parameters,
                     pass,
-                    &self.budgets.resources,
                 )?;
-            }
-            for image in images.values() {
-                if image.backing.is_some() {
-                    continue;
-                }
-                tickets.push(Reservation {
-                    _shared: None,
-                    _local: super::image_cache::reserve_local(
-                        &budget_scope.resources,
-                        image.residency.as_ref().unwrap().bytes(),
-                        self.gpu.limits.resource_bytes,
-                    )?,
-                });
             }
             target_cache.configure(size, quality);
             let coverage_quality = self.gpu.coverage_quality(quality);
@@ -890,7 +804,6 @@ impl Renderer {
                 quality,
                 state: crate::common::replay::State::new(size),
                 budgets: &self.budgets,
-                tickets,
                 images,
                 image_cache: &self.images,
                 glyph_cache: &self.glyphs,
@@ -913,12 +826,7 @@ impl Renderer {
                 surface: frame.surface_epoch(),
                 feedback_pending: Vec::new(),
                 effect_inputs: Vec::new(),
-                uniforms: self.uniforms.begin(
-                    &self.gpu,
-                    &self.budgets.transient,
-                    &budget_scope.transient,
-                ),
-                budget_scope,
+                uniforms: self.uniforms.begin(&self.gpu),
                 selection,
                 transition_reads: Vec::new(),
                 warm,
@@ -942,10 +850,7 @@ impl Renderer {
                     ctx.effect_results,
                     &mut ctx.frame_effects,
                     &mut ctx.offscreen,
-                    &ctx.budget_scope,
-                    self.gpu.limits.target_bytes,
-                    &mut ctx.tickets,
-                )?;
+                );
             let mut output = ctx.stream(frame.drawing(), transform, second.is_none())?;
             ctx.offscreen.disable_batches();
             let mut frames = vec![frame.clone()];
@@ -969,35 +874,12 @@ impl Renderer {
                 }
                 frames.push(second.clone());
             }
-            ctx.frame_effects.seal(&ctx.target_writes, |target, token| {
-                target.pin_effect(token, &ctx.budgets.transient)
-            });
+            ctx.frame_effects
+                .seal(&ctx.target_writes, |target, token| target.pin_effect(token));
             let (effect_pending, effect_pins) = ctx.frame_effects.into_work();
             drop(ctx.offscreen);
             self.gpu.check()?;
             let retained = if let Some(excluded) = ctx.state.warmed {
-                self.retained
-                    .pending
-                    .lock()
-                    .unwrap()
-                    .reserve(&self.budgets.transient, self.gpu.limits.transient_bytes)?;
-                ctx.tickets.push(Reservation {
-                    _shared: None,
-                    _local: ctx
-                        .budget_scope
-                        .transient
-                        .reserve(size_of::<super::retained::Pending>() as u64)
-                        .map_err(|_| GpuError::Budget {
-                            domain: "retained submission",
-                            category: Some(ctx.budget_scope.transient.category()),
-                            requested: size_of::<super::retained::Pending>() as u64,
-                            available: self
-                                .gpu
-                                .limits
-                                .transient_bytes
-                                .saturating_sub(ctx.budget_scope.transient.usage().bytes),
-                        })?,
-                });
                 let token = ctx
                     .warm
                     .expect("cold retained phase has an admitted output");
@@ -1024,7 +906,6 @@ impl Renderer {
                 quality,
                 size,
                 frames,
-                tickets: ctx.tickets,
                 images: ctx.images,
                 white: ctx.white,
                 glyphs: ctx.glyphs,
@@ -1036,10 +917,8 @@ impl Renderer {
                 effect_pins,
                 uniforms: ctx.uniforms.pages,
                 geometry: ctx.geometry,
-                budget_scope: ctx.budget_scope,
-                admission,
                 generation: self.gpu.generation,
-                owner: self.owner.clone(),
+                owner,
             };
             if let Some(token) = retained {
                 let flight = self.submit_flight(prepared, false);
@@ -1051,7 +930,6 @@ impl Renderer {
                     .pending
                     .lock()
                     .unwrap()
-                    .entries
                     .push(super::retained::Pending {
                         notify_ready: true,
                         flight,
@@ -1074,7 +952,7 @@ impl Renderer {
     }
     // Encoded work stays alive until the fence, even if presentation fails.
     fn submit_flight(&self, mut prepared: Prepared, live: bool) -> Inflight {
-        for (page, _) in &prepared.uniforms {
+        for page in &prepared.uniforms {
             page.upload(&self.gpu);
         }
         if live {
@@ -1085,8 +963,7 @@ impl Renderer {
         self.gpu.submit(prepared.encoder);
         self.effect_results.submitted();
         for pending in prepared.effect_pending {
-            self.effect_results
-                .publish(pending, &self.budgets.transient);
+            self.effect_results.publish(pending);
         }
         self.glyphs.publish(&mut prepared.glyphs);
         let pending_fence = Arc::new(AtomicBool::new(false));
@@ -1099,7 +976,6 @@ impl Renderer {
             _capture: prepared.capture,
             pending_fence: Some(pending_fence),
             frames: prepared.frames,
-            _tickets: prepared.tickets,
             images: prepared.images,
             _white: prepared.white,
             _glyphs: prepared.glyphs,
@@ -1108,7 +984,7 @@ impl Renderer {
             _transition_reads: prepared.transition_reads,
             _effect_pins: prepared.effect_pins,
             uniforms: prepared.uniforms,
-            _admission: prepared.admission,
+            _owner: prepared.owner,
             geometry: prepared.geometry,
         }
     }

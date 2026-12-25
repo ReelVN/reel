@@ -318,11 +318,7 @@ mod tests {
             session: session_id,
             serial: 2,
         };
-        let demand = || {
-            let values = vec![source.clone()];
-            let bytes = values.capacity() * size_of::<ResourceLease>();
-            PixelDemand::new(values, pool.reserve(bytes as u64).unwrap()).unwrap()
-        };
+        let demand = || PixelDemand::new(vec![source.clone()]).unwrap();
         let mut recovery = PixelRecovery::default();
         recovery.request(None, key.clone(), 7, demand());
         recovery.request(Some(capture_id), key.clone(), 7, demand());
@@ -393,18 +389,8 @@ mod tests {
             session: session_id,
             serial: 1,
         };
-        let pool = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 1 << 20,
-            },
-        );
         let baseline = assets.output_pool().usage().bytes;
-        let demand = |values: Vec<ResourceLease>| {
-            let bytes = values.capacity() * size_of::<ResourceLease>();
-            PixelDemand::new(values, pool.reserve(bytes as u64).unwrap()).unwrap()
-        };
+        let demand = |values| PixelDemand::new(values).unwrap();
         let mut recovery = PixelRecovery::default();
         recovery.request(None, key.clone(), 7, demand(vec![abandoned.clone()]));
         recovery.request(
@@ -456,7 +442,6 @@ mod tests {
         assert!(!alias.discard_uploaded_pixels());
         drop(reader);
         assert!(!recovery.active());
-        assert_eq!(pool.usage().bytes, 0);
         assert!(source.discard_uploaded_pixels());
         assert!(alias.discard_uploaded_pixels());
         assert_eq!(assets.output_pool().usage().bytes, baseline);

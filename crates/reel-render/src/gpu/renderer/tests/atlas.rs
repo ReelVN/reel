@@ -80,14 +80,9 @@ fn fixture() -> (
 #[test]
 fn shared_page_views_keep_color() {
     let (frame, _registry, _handles) = fixture();
-    let plan = crate::gpu::image_plan::collect(
-        [&frame].into_iter(),
-        4096,
-        false,
-        &Default::default(),
-        |_| Ok(()),
-    )
-    .unwrap();
+    let plan =
+        crate::gpu::image_plan::collect([&frame].into_iter(), 4096, false, &Default::default())
+            .unwrap();
     assert_eq!(plan.images.len(), 1);
     assert_eq!(plan.aliases.len(), 2);
     let mut renderer = renderer(Default::default());

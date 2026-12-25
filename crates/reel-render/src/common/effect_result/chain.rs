@@ -9,36 +9,6 @@ struct Layer<'a> {
     footprint: Option<reel_ui::resources::EffectSourceFootprint>,
 }
 
-// Author nesting uses an explicit, accounted stack rather than the Rust stack.
-struct Layers<'a> {
-    values: Vec<Layer<'a>>,
-    storage: BudgetTicket,
-}
-impl<'a> Layers<'a> {
-    fn new(pool: &BudgetPool) -> Option<Self> {
-        Some(Self {
-            values: Vec::new(),
-            storage: pool.reserve(0).ok()?,
-        })
-    }
-    fn push(&mut self, layer: Layer<'a>) -> Option<()> {
-        if self.values.len() == self.values.capacity() {
-            let old = self.values.capacity();
-            let next = old.max(1).checked_mul(2)?;
-            let bytes = old.checked_add(next)?.checked_mul(size_of::<Layer<'a>>())?;
-            self.storage.resize(bytes as u64).ok()?;
-            self.values
-                .try_reserve_exact(next - self.values.len())
-                .ok()?;
-            self.storage
-                .resize(self.values.capacity().checked_mul(size_of::<Layer<'a>>())? as u64)
-                .ok()?;
-        }
-        self.values.push(layer);
-        Some(())
-    }
-}
-
 fn group<'a>(drawing: &'a FrameDrawing, range: &Range<usize>) -> Option<&'a FrameGroup> {
     let commands = drawing.commands().slice(range.clone());
     let FrameOp::PushGroup(group) = &commands.get(0)?.op else {
@@ -93,7 +63,6 @@ pub(crate) fn source<'a>(
     grid: Grid,
     groups: &GroupPlan,
     storage_size: &dyn Fn([u32; 2]) -> [u32; 2],
-    pool: &BudgetPool,
 ) -> Option<SourceProof<'a>> {
     if crate::common::feedback::contains(drawing.commands().slice(commands.clone()))
         || crate::common::scopes::intersects_transition(drawing, commands.clone())
@@ -102,7 +71,7 @@ pub(crate) fn source<'a>(
     }
     let mut range = commands;
     let mut grid = grid;
-    let mut layers = Layers::new(pool)?;
+    let mut layers = Vec::new();
     let result = loop {
         let parent = group(drawing, &range)?;
         let effect = parent.effect.as_ref()?;
@@ -166,7 +135,7 @@ pub(crate) fn source<'a>(
             effect,
             grid,
             footprint,
-        })?;
+        });
         range = child_range;
         grid = inner;
     };
@@ -176,11 +145,11 @@ pub(crate) fn source<'a>(
 /// One completed structural/raster proof, independent of submitted metadata.
 pub(crate) struct SourceProof<'a> {
     result: Probe<'a>,
-    layers: Layers<'a>,
+    layers: Vec<Layer<'a>>,
 }
 impl<'a> SourceProof<'a> {
     pub(crate) fn resolve<T: Clone>(mut self, cache: &Cache<T>) -> Option<Probe<'a>> {
-        while let Some(layer) = self.layers.values.pop() {
+        while let Some(layer) = self.layers.pop() {
             let token = cache.lookup_content(&self.result)?;
             self.result = Probe::from_output(token, layer.effect, layer.grid)
                 .with_source_demand(layer.footprint);

@@ -11,7 +11,6 @@ use reel_ui::{
 #[test]
 fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
     let font = Blob::from(crate::test_support::SHAPING_FONT.to_vec());
-    let pool = pool();
     let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
@@ -80,11 +79,7 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
                             density,
                             index,
                             command.origin.at,
-                            crate::gpu::glyph::RasterLimits {
-                                available: u64::MAX,
-                                max_dimension: 8192,
-                                budget: pool.clone(),
-                            },
+                            8192,
                         )
                         .unwrap()
                         .unwrap()

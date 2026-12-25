@@ -41,7 +41,7 @@ pub(super) fn upload(
     encoder: &mut wgpu::CommandEncoder,
     image: &Yuv420Image,
     recycled: Option<Image>,
-    reusable: Option<&super::upload::Buffer>,
+    buffer: &super::upload::Buffer,
 ) -> Result<Image, GpuError> {
     gpu.check()?;
     let size = image.size();
@@ -105,24 +105,10 @@ pub(super) fn upload(
             reuse_count: 0,
             discard_pending: std::sync::atomic::AtomicBool::new(false),
             backing: None,
-            _view_storage: None,
         }
     };
     let (_, staging_size) = costs(image);
-    let one_off;
-    let staging = if let Some(buffer) = reusable {
-        &buffer.buffer
-    } else {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageStagingCreate);
-        one_off = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("YUV video upload"),
-            size: staging_size,
-            usage: wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: true,
-        });
-        &one_off
-    };
-    gpu.check()?;
+    let staging = &buffer.buffer;
     let mut offset = 0u64;
     let planes = output.yuv.as_mut().unwrap();
     planes.color = image.color();
@@ -175,8 +161,6 @@ pub(super) fn upload(
         );
         offset += row * u64::from(h);
     }
-    if let Some(buffer) = reusable {
-        buffer.remap(encoder);
-    }
+    buffer.remap(encoder);
     Ok(output)
 }

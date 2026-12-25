@@ -6,7 +6,7 @@ use super::super::*;
 use crate::gpu::{DeviceGeneration, GpuLimits};
 use crate::test_support::r01_fixture;
 use reel_core::{
-    budget::{BudgetCategory, OwnedBytes, QueueLimits},
+    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion, SurfaceEpoch},
     texture::*,
 };

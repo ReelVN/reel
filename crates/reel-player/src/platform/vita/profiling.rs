@@ -135,7 +135,6 @@ pub(super) fn record_device(
     let sample = [
         renderer.resources,
         renderer.targets,
-        renderer.transient,
         renderer.cached_images,
         renderer.retired_images,
         renderer.retired_image_readers,

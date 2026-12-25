@@ -272,7 +272,7 @@ fn memory(
     let logical = backend.usage();
     report!(
         &mut output,
-        "frozen_memory\t{repetition}\t{phase}\tmain_committed={}\tcdram_committed={}\tpixels_reserved={}\tpixels_used={}\tpixels_idle={}\tpixel_blocks={}\tpixel_block_allocations={}\tdriver_bytes={}\tdriver_targets={}\trenderer_targets={}\trenderer_resources={}\trenderer_transient={}",
+        "frozen_memory\t{repetition}\t{phase}\tmain_committed={}\tcdram_committed={}\tpixels_reserved={}\tpixels_used={}\tpixels_idle={}\tpixel_blocks={}\tpixel_block_allocations={}\tdriver_bytes={}\tdriver_targets={}\trenderer_targets={}\trenderer_resources={}",
         state.main.committed_bytes,
         state.cdram.committed_bytes,
         usage.pixels.reserved_bytes,
@@ -284,7 +284,6 @@ fn memory(
         usage.render_targets,
         logical.targets,
         logical.resources,
-        logical.transient
     );
     Ok(())
 }

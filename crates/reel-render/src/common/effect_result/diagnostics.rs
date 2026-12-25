@@ -81,15 +81,14 @@ pub(super) fn record<T>(entries: &[Entry<T>], probe: &Probe<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{effect, grid, pool, probe};
+    use super::super::tests::{effect, grid, probe};
     use super::*;
 
     #[test]
     fn miss_causes_preserve_overlapping_dependencies_and_distinguish_observations() {
-        let pool = pool();
         let effect = effect();
         let scene = Arc::new(Scene::new());
-        let key = Key::new(probe(&effect, grid(), scene.clone()), &pool).unwrap();
+        let key = Key::new(probe(&effect, grid(), scene.clone())).unwrap();
         let unchanged = probe(&effect, grid(), scene.clone());
         assert_eq!(
             causes(Some(&key), &unchanged, true),

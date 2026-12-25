@@ -7,7 +7,6 @@ use crate::common::{
     scissor::Scissor,
     source_crop::Crop,
 };
-use reel_core::budget::BudgetPool;
 use reel_ui::{frame::FrameDrawing, kurbo::Affine};
 
 /// A shader call must name its actual source and destination rasters. Only
@@ -161,7 +160,6 @@ pub(crate) fn record_hit(effect: &FrameEffect, early: bool) {
 pub(crate) struct CacheContext<'a, C> {
     pub(crate) cache: &'a Cache<C>,
     pub(crate) offscreen: &'a Plan,
-    pub(crate) transient: &'a BudgetPool,
     pub(crate) quality: [u32; 2],
 }
 
@@ -246,7 +244,6 @@ pub(crate) fn query<'a, T, C: Clone>(
             grid,
             &current.groups,
             &storage_size,
-            context.transient,
         ) else {
             return Ok(None);
         };

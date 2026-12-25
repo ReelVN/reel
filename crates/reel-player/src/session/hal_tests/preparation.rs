@@ -417,7 +417,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     use reel_core::identity::{AssetKey, ContentVersion};
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
-        resources::{ResourceLease, ResourceRegistry},
+        resources::ResourceRegistry,
     };
     let mut f = Fixture::new();
     f.sync(0);
@@ -440,12 +440,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     let source = registry.acquire(h).unwrap();
     source.permit_pixel_reload();
     assert!(source.discard_uploaded_pixels());
-    let resources = vec![source.clone()];
-    let ticket = f
-        .pool
-        .reserve((resources.capacity() * size_of::<ResourceLease>()) as u64)
-        .unwrap();
-    let demand = PixelDemand::new(resources, ticket).unwrap();
+    let demand = PixelDemand::new(vec![source.clone()]).unwrap();
     let mut backend = PixelBackend {
         inner: &mut f.backend,
         demand: Some(demand),

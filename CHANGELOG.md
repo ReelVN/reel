@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `GpuLimits::resource_bytes` bounds resident textures and `target_bytes` bounds render targets and capture storage. Upload work is limited by `image_upload_bytes_per_prepare`. The `transient_bytes` and `Usage::transient` fields are removed. `PixelDemand::new(resources)` returns `None` for an empty list.
 - `PresentationBridge::new` takes a candidate count and returns the bridge directly. Geometry export, pointer dispatch and input gates no longer need byte budgets. A key alone cannot keep a discarded frame eligible for presentation.
 - `ReadDeadline::default()` creates a shared scheduling hint. Pause clears the deadline. Up to 4096 client asset requests can await collection or cancellation. `DescribeRequest`, `ReadRequest` and `IoEvent` no longer carry completion reservations. Each accepted operation retains its queue slot until the terminal event is drained.
 - `ResourceRegistry::new(max_resources)` bounds resource identities. `register(version, data)` shares the producer's payload. `ResourceData` accepts `OwnedBytes` directly and replaces `OwnedResource` and `PixelReservation`. Image reload keeps the same identity after releasing CPU pixels.

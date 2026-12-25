@@ -10,7 +10,6 @@ fn image_plan_deduplicates_both_transition_inputs_before_admission() {
         4096,
         false,
         &Default::default(),
-        |_| Ok(()),
     )
     .unwrap();
     assert_eq!(plan.images.len(), handles.len());
@@ -20,13 +19,7 @@ fn image_plan_deduplicates_both_transition_inputs_before_admission() {
         assert_eq!(item.staging, 4 * 256);
     }
     assert!(matches!(
-        crate::gpu::image_plan::collect(
-            [&frame].into_iter(),
-            2,
-            false,
-            &Default::default(),
-            |_| Ok(())
-        ),
+        crate::gpu::image_plan::collect([&frame].into_iter(), 2, false, &Default::default()),
         Err(GpuError::InvalidSize)
     ));
 }
@@ -58,7 +51,7 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
         if let Some(mapped_rows) = mapped_rows {
             renderer
                 .images
-                .prepare_staging(&renderer.gpu, &renderer.budgets, mapped_rows * 64 * 8)
+                .prepare_staging(&renderer.gpu, mapped_rows * 64 * 8)
                 .unwrap();
         }
         for (index, active) in (0..).zip(active_rows) {
@@ -210,47 +203,35 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
 
 #[test]
 #[cfg(feature = "gpu-tests")]
-fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
+fn cold_restore_batches_survive_cancel_with_exact_texture_capacity() {
     let size = [1920, 1080];
     let (frame, mut registry, handles) = image_restore_fixture(size, true);
     let resident = u64::from(size[0]) * u64::from(size[1]) * 8;
     let mut renderer = renderer(crate::gpu::GpuLimits {
-        resource_bytes: 64 << 20,
-        // Exercise residency pressure independently of the per-prepare work quota.
-        image_upload_bytes_per_prepare: 3 * resident,
+        resource_bytes: 3 * resident,
+        image_upload_bytes_per_prepare: 2 * resident,
         ..Default::default()
     });
     assert!(matches!(
         renderer.prepare(&frame),
-        Err(GpuError::Pressure { .. })
+        Err(GpuError::Preparing)
     ));
-    assert_eq!(renderer.usage().resources, 4 * resident);
+    assert_eq!(renderer.usage().resources, 2 * resident);
     assert!(
         renderer.has_pending(),
         "upload progress must wake a frame which was never submitted"
     );
-    assert!(matches!(
-        renderer.prepare(&frame),
-        Err(GpuError::Pressure { .. })
-    ));
     renderer.release_idle();
-    assert_eq!(renderer.usage().resources, 4 * resident);
     renderer
         .gpu
         .device
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
-    assert_eq!(
-        renderer.usage().resources,
-        4 * resident,
-        "callbacks do not retire accounting"
-    );
     assert!(
         renderer.poll().unwrap().is_empty(),
         "uploads have no presentation identity"
     );
-    assert_eq!(renderer.usage().resources, 4 * resident);
-    renderer.release_idle(); // Completed staging is now cached and reclaimable.
+    renderer.release_idle();
     assert_eq!(renderer.usage().resources, 2 * resident);
     let first = renderer.prepare(&frame).unwrap();
     drop(first); // Cancelled rendering retains independently submitted uploads.
@@ -262,8 +243,6 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     assert_eq!(renderer.poll().unwrap().len(), 1);
-    assert_eq!(renderer.usage().resources, 4 * resident);
-    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 3 * resident);
     let reused = renderer.prepare(&frame).unwrap();
     let pixels = renderer.readback(reused).unwrap();
@@ -343,7 +322,6 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
     drain(&mut renderer);
     renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 0);
-    assert_eq!(renderer.usage().transient, 0);
 }
 
 #[test]

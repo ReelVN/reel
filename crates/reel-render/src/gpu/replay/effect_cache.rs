@@ -17,10 +17,6 @@ impl Context<'_> {
         if !self.frame_effects.can_retain(bytes) {
             return Ok(None);
         }
-        self.tickets.push(
-            self.budget_scope
-                .borrow_target(bytes, self.gpu.limits.target_bytes)?,
-        );
         self.frame_effects.retain_hit(hit.clone(), bytes);
         Ok(Some(hit))
     }
@@ -41,7 +37,6 @@ impl Context<'_> {
             effect_source::CacheContext {
                 cache: self.effect_results,
                 offscreen: &self.offscreen,
-                transient: &self.budgets.transient,
                 quality,
             },
         )?

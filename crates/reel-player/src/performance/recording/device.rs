@@ -10,7 +10,6 @@ const CAPACITY: usize = 256;
 pub(super) const NAMES: &[&str] = &[
     "renderer_resources",
     "renderer_targets",
-    "renderer_transient",
     "cached_images",
     "retired_images",
     "retired_image_readers",

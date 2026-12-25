@@ -100,7 +100,7 @@ pub(super) struct GlyphCache {
     entries: hashbrown::HashMap<RunKey, CachedRun<Rc<Glyph>>>,
     pages: Vec<Weak<Page>>,
     raster: glyph::Rasterizer,
-    staging: crate::common::resources::UploadScratch,
+    staging: Vec<u8>,
     pending_glyphs: Vec<Rc<Glyph>>,
     failures: Vec<super::ownership::NativeTicket>,
 }
@@ -126,11 +126,8 @@ impl GlyphCache {
                 let bytes = stride * upload.size[1] as usize;
                 // Coalesced uploads include gaps and glyph borders. Clear all
                 // active rows, including bytes left by a larger previous patch.
-                let data = self.staging.get(
-                    &device.budgets.transient,
-                    device.limits.transient_bytes,
-                    bytes,
-                )?;
+                self.staging.resize(bytes, 0);
+                let data = self.staging.as_mut_slice();
                 data.fill(0);
                 upload.write_rows(stride, |start, source| {
                     data[start..start + source.len()].copy_from_slice(source)
@@ -148,7 +145,7 @@ impl GlyphCache {
         )
     }
     pub fn prune_idle(&mut self) {
-        self.staging.clear();
+        self.staging = Vec::new();
         self.entries
             .retain(|_, run| run.retain(|glyph| Rc::strong_count(glyph) > 1));
         self.pages.retain(|page| page.strong_count() != 0);
@@ -265,13 +262,7 @@ impl GlyphCache {
                 uploads,
             )?;
         }
-        uploads.push(
-            glyph.clone(),
-            [origin[0] - 1, origin[1] - 1],
-            bitmap,
-            &budgets.transient,
-            limits.transient_bytes,
-        )?;
+        uploads.push(glyph.clone(), [origin[0] - 1, origin[1] - 1], bitmap);
         Ok(glyph)
     }
 }
@@ -312,14 +303,7 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
                 let bitmap = raster.glyph(
                     &mut self.glyph_cache.raster,
                     index,
-                    glyph::RasterLimits {
-                        available: self
-                            .limits
-                            .transient_bytes
-                            .saturating_sub(self.budgets.transient.usage().bytes),
-                        max_dimension: self.gpu.capabilities().max_texture_size.saturating_sub(2),
-                        budget: self.budgets.transient.clone(),
-                    },
+                    self.gpu.capabilities().max_texture_size.saturating_sub(2),
                 )?;
                 let glyph = self.glyph_cache.upload(
                     DeviceResources {

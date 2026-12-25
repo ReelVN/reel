@@ -147,7 +147,6 @@ impl Backend {
         let budgets = Budgets {
             resources: pool(BudgetCategory::GpuResource, limits.resource_bytes),
             targets: pool(BudgetCategory::Offscreen, limits.target_bytes),
-            transient: pool(BudgetCategory::Temporary, limits.transient_bytes),
         };
         let programs = Rc::new(programs::Programs::new(&context, &budgets.resources)?);
         Ok(Self {
@@ -205,7 +204,6 @@ impl Backend {
             cached_images,
             retired_images,
             retired_image_readers,
-            transient: self.budgets.transient.usage().bytes,
             cached_geometry: self.geometry.bytes(),
             shared: Some(self._group.usage()),
         }
@@ -301,12 +299,7 @@ impl Backend {
         {
             let cause = result.err().unwrap();
             let resident = self._group.usage().bytes;
-            let metadata_pressure = cause.budget_category() == Some(BudgetCategory::Temporary);
-            if metadata_pressure {
-                self.effect_results.clear();
-            } else {
-                self.effect_results.release_outputs();
-            }
+            self.effect_results.release_outputs();
             self.targets.release_idle();
             self.coverage_targets.release_idle();
             self.check_native()?;
@@ -316,7 +309,7 @@ impl Backend {
             self.check_native()?;
             // Rebuild image demand once before replay. A shared-pressure retry
             // must release real capacity; flights keep all active owners alive.
-            let result = self.prepare_cached(
+            self.prepare_cached(
                 frame,
                 size,
                 capture,
@@ -324,11 +317,7 @@ impl Backend {
                     cause,
                     released: self._group.usage().bytes < resident,
                 }),
-            );
-            if metadata_pressure {
-                self.targets.groups.clear();
-            }
-            result
+            )
         } else {
             result
         }
@@ -368,7 +357,6 @@ impl Backend {
         self.glyphs.prune();
         self.effects.prune();
         self.check_native()?;
-        let local = Budgets::new(limits);
         let selection = std::sync::Arc::new(crate::common::retained::Plan::collect(
             std::iter::once(frame),
             size,
@@ -418,15 +406,7 @@ impl Backend {
                 .targets
                 .output_size()
                 .is_some_and(|cached| cached != size)
-            || image_growth
-                > self.total_bytes.saturating_sub(
-                    self.budgets
-                        .resources
-                        .usage()
-                        .bytes
-                        .saturating_add(self.budgets.targets.usage().bytes)
-                        .saturating_add(self.budgets.transient.usage().bytes),
-                )
+            || image_growth > self.total_bytes.saturating_sub(self._group.usage().bytes)
         {
             self.targets.clear();
             self.coverage_targets.clear();
@@ -489,14 +469,7 @@ impl Backend {
                     .get(&alias.backing.handle())
                     .ok_or(GpuError::InvalidSize)?
                     .clone();
-                let storage = crate::common::renderer::reserve(
-                    &self.budgets.transient,
-                    &local.transient,
-                    (size_of::<resources::Image>() + 2 * size_of::<usize>() + 128) as u64,
-                    limits.transient_bytes,
-                    "image plan",
-                )?;
-                let image = resources::Image::atlas(backing, alias.source, storage)?;
+                let image = resources::Image::atlas(backing, alias.source)?;
                 images.insert(alias.source.handle(), Rc::new(image));
             }
             Ok(ready)
@@ -692,8 +665,7 @@ impl Backend {
         drop(fence_timing);
         self.effect_results.submitted();
         for pending in prepared.take_effect_pending() {
-            self.effect_results
-                .publish(pending, &self.budgets.transient);
+            self.effect_results.publish(pending);
         }
         self.flights.push_back(Flight {
             fence: fence.clone(),

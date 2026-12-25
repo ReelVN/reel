@@ -378,7 +378,6 @@ fn whole_group_opacity_and_nested_masks_clips() {
     let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
     let frame = build(bridge.record(FrameId(5)).unwrap(), empty_snapshot());
     let before_refusal = renderer.usage();
-    let mut retained = None;
     for _ in 0..2 {
         assert!(matches!(
             renderer.prepare(&frame),
@@ -391,8 +390,6 @@ fn whole_group_opacity_and_nested_masks_clips() {
         let usage = renderer.usage();
         assert!(usage.targets <= before_refusal.targets);
         assert!(usage.resources <= before_refusal.resources);
-        // The group plan can remain cached. Retrying the same frame must reuse it.
-        assert_eq!(usage.transient, *retained.get_or_insert(usage.transient));
     }
     let mut bridge = widget_bridge(RecordWidget::new(scene(Color::WHITE)), Affine::IDENTITY);
     let simple = build(bridge.record(FrameId(6)).unwrap(), empty_snapshot());

@@ -5,7 +5,7 @@ mod targets;
 use super::{
     Gpu, GpuError, Quality,
     pipeline::{CompositeOperation, Pipelines},
-    renderer::{Budgets, Reservation},
+    renderer::Budgets,
     resources,
     targets::{Scissor, Target, target_bytes},
 };
@@ -32,8 +32,6 @@ pub(super) struct Context<'a> {
     pub(super) quality: Quality,
     pub(super) state: replay::State,
     pub(super) budgets: &'a Budgets,
-    pub(super) budget_scope: Budgets,
-    pub(super) tickets: Vec<Reservation>,
     pub(super) images: HashMap<reel_ui::resources::ResourceHandle, Arc<resources::Image>>,
     pub(super) image_cache: &'a super::image_cache::ImageCache,
     pub(super) glyph_cache: &'a super::glyph_cache::GlyphCache,

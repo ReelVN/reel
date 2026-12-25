@@ -553,7 +553,6 @@ fn target_request_trace(
 }
 struct EffectPin {
     storage: Rc<TargetStorage>,
-    _metadata: BudgetTicket,
 }
 impl Drop for EffectPin {
     fn drop(&mut self) {
@@ -729,21 +728,13 @@ impl Target {
     pub(super) fn clear_effect_content(&mut self) {
         self.effect_content = None;
     }
-    pub(super) fn pin_effect(
-        &self,
-        token: crate::common::effect_result::Token,
-        pool: &BudgetPool,
-    ) -> Option<Self> {
-        let metadata = pool
-            .reserve((size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64)
-            .ok()?;
+    pub(super) fn pin_effect(&self, token: crate::common::effect_result::Token) -> Option<Self> {
         self._storage
             .effect_pins
             .set(self._storage.effect_pins.get().checked_add(1)?);
         let mut result = self.clone().with_effect_content(token);
         result.effect_pin = Some(Rc::new(EffectPin {
             storage: self._storage.clone(),
-            _metadata: metadata,
         }));
         #[cfg(feature = "profiling")]
         result.trace_event(crate::profiling::TraceKind::TargetCache, "effect-pin");
@@ -751,14 +742,7 @@ impl Target {
     }
     /// Retain feedback through the existing physical scratch pin protocol.
     /// Unlike effect results, history has no reusable effect-content token.
-    pub(super) fn pin_feedback(&self, pool: &BudgetPool) -> Result<Self, GpuError> {
-        let bytes = (size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64;
-        let metadata = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-            domain: "feedback target metadata",
-            category: Some(pool.category()),
-            requested: bytes,
-            available: pool.available_bytes(),
-        })?;
+    pub(super) fn pin_feedback(&self) -> Result<Self, GpuError> {
         let count = self
             ._storage
             .effect_pins
@@ -770,7 +754,6 @@ impl Target {
         result.clear_effect_content();
         result.effect_pin = Some(Rc::new(EffectPin {
             storage: self._storage.clone(),
-            _metadata: metadata,
         }));
         Ok(result)
     }

@@ -213,7 +213,7 @@ mod tests {
             "a new logical view starts unlabelled"
         );
         drop(scratch);
-        let pin = content.pin_effect(token, &budgets.transient).unwrap();
+        let pin = content.pin_effect(token).unwrap();
         let retained = pin.clone();
         content.clear_effect_content();
         assert_eq!(content.effect_token(), None);

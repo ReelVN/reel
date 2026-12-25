@@ -1,7 +1,6 @@
 //! Acquire and recycle physical scratch targets under the current frame budget.
 use super::*;
 use crate::common::source_crop::Crop;
-use reel_core::budget::BudgetCategory;
 
 impl Context<'_> {
     pub(in crate::gpu) fn target(&mut self) -> Result<Target, GpuError> {
@@ -38,20 +37,6 @@ impl Context<'_> {
             self.available_targets.swap_remove(index)
         } else {
             let cost = target_bytes(storage_size, quality)?;
-            let local = self
-                .budget_scope
-                .targets
-                .reserve(cost)
-                .map_err(|_| GpuError::Budget {
-                    domain: "targets",
-                    category: Some(BudgetCategory::Offscreen),
-                    requested: cost,
-                    available: self
-                        .gpu
-                        .limits
-                        .target_bytes
-                        .saturating_sub(self.budget_scope.targets.usage().bytes),
-                })?;
             let cache = if coverage {
                 self.coverage_target_cache
             } else {
@@ -84,10 +69,6 @@ impl Context<'_> {
                     result => break result?,
                 }
             };
-            self.tickets.push(Reservation {
-                _shared: None,
-                _local: local,
-            });
             let mut target = allocation.target.clone();
             target.slot = self.target_allocations.len();
             self.target_allocations.push(allocation);

@@ -57,7 +57,6 @@ fn frame(scene: Scene, size: [u32; 2]) -> RenderFrame {
 #[test]
 fn nv12_submit_holds_producers_until_completion_across_format_changes() {
     use reel_core::{
-        budget::BudgetTicket,
         identity::{AssetKey, ContentVersion, ResourceVersion},
         image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
     };
@@ -71,25 +70,19 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
     #[derive(Debug)]
     struct Pixels {
         planes: [Vec<u8>; 3],
-        _ticket: BudgetTicket,
     }
     impl Yuv420Storage for Pixels {
         fn plane(&self, i: usize) -> &[u8] {
             &self.planes[i]
         }
     }
-    let pool = pool();
     let make_frame = |layout, version| {
         let (planes, strides) = match layout {
             Yuv420Layout::Planar => ([vec![16; 32], vec![128; 8], vec![128; 8]], [4, 2, 2]),
             // Last rows intentionally have no trailing padding.
             Yuv420Layout::Nv12 => ([vec![16; 60], vec![128; 28], vec![]], [8, 8, 0]),
         };
-        let bytes = planes.iter().map(|p| p.len() as u64).sum();
-        let pixels = Arc::new(Pixels {
-            planes,
-            _ticket: pool.reserve(bytes).unwrap(),
-        });
+        let pixels = Arc::new(Pixels { planes });
         let weak = Arc::downgrade(&pixels);
         let image = Yuv420Image::with_layout(
             [4, 8],
@@ -176,7 +169,6 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
         .unwrap();
     renderer.poll().unwrap();
     let (third, third_pixels) = make_frame(Yuv420Layout::Nv12, 4);
-    let settled = renderer.usage().transient;
     let prepared = renderer.prepare(&third).unwrap();
     renderer.submit(prepared).unwrap();
     drop(third);
@@ -188,10 +180,6 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
     renderer.poll().unwrap();
     assert!(third_pixels.upgrade().is_none());
     assert!(!renderer.has_pending_image_uploads());
-    assert_eq!(renderer.usage().transient, settled);
-    renderer.images.clear_staging_and_retired();
-    assert!(renderer.usage().transient < settled);
-    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[test]
@@ -269,7 +257,6 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
             &program,
             [0.; 5],
             crate::gpu::mask::Pass::Transition,
-            &renderer.budgets.resources,
         )
         .unwrap();
     let middle = build_transition(0.5);
@@ -282,7 +269,6 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
             &program,
             [0.; 5],
             crate::gpu::mask::Pass::Transition,
-            &renderer.budgets.resources,
         )
         .unwrap();
     assert!(Arc::ptr_eq(&first.pipeline, &second.pipeline));
@@ -294,7 +280,6 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
             &program,
             [0.; 5],
             crate::gpu::mask::Pass::SourceOver,
-            &renderer.budgets.resources,
         )
         .unwrap();
     assert!(
@@ -792,7 +777,6 @@ fn composed_masks_transform_sample_animate_and_retire() {
                 &program,
                 [0.; 5],
                 crate::gpu::mask::Pass::SourceOver,
-                &renderer.budgets.resources,
             )
             .unwrap();
         if let Some(weak) = &pipeline_identity {
@@ -844,7 +828,6 @@ fn composed_masks_transform_sample_animate_and_retire() {
             &equivalent,
             [0.; 5],
             crate::gpu::mask::Pass::SourceOver,
-            &renderer.budgets.resources,
         )
         .unwrap();
     assert!(
@@ -864,14 +847,9 @@ fn composed_masks_transform_sample_animate_and_retire() {
     pipelines.masks.prune();
     assert_eq!(pipelines.masks.len(), 1, "prepared frame owns the program");
     drop(held);
-    let before = renderer.usage().resources;
     pipelines.masks.prune();
     assert_eq!(pipelines.masks.len(), 0);
     assert!(pipeline_identity.unwrap().upgrade().is_none());
-    assert!(
-        renderer.usage().resources < before,
-        "released pipeline metadata refunds its ticket"
-    );
     for handle in handles {
         registry.retire(handle);
     }
@@ -924,27 +902,6 @@ fn mask_expression_math_edges_and_budget_admission() {
     }
     pipelines.masks.prune();
     assert_eq!(pipelines.masks.len(), 0);
-    let program = MaskProgram::new(vec![c(0.5)], vec![]).unwrap();
-    let empty = reel_core::budget::BudgetPool::new(
-        reel_core::budget::BudgetCategory::GpuResource,
-        reel_core::budget::QueueLimits {
-            max_requests: 100,
-            max_bytes: 1,
-        },
-    );
-    assert!(matches!(
-        pipelines.masks.get(
-            &renderer.gpu,
-            quality,
-            &program,
-            [0.; 5],
-            crate::gpu::mask::Pass::SourceOver,
-            &empty
-        ),
-        Err(GpuError::Budget { .. })
-    ));
-    assert_eq!(empty.usage().bytes, 0);
-    assert_eq!(pipelines.masks.len(), 0);
     let too_many = renderer
         .gpu
         .device
@@ -962,9 +919,7 @@ fn mask_expression_math_edges_and_budget_admission() {
                 &renderer.gpu,
                 quality,
                 &program,
-                [0.; 5], crate::gpu::mask::Pass::SourceOver,
-                &renderer.budgets.resources
-            ),
+                [0.; 5], crate::gpu::mask::Pass::SourceOver),
         Err(GpuError::Budget {
             domain: "mask texture bindings",
             category: None,

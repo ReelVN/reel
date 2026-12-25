@@ -22,7 +22,6 @@ pub(super) struct Stored {
     owner: u64,
     records: Vec<Recording>,
     bounds: Scissor,
-    _storage: BudgetTicket,
 }
 
 impl Images<'_> {
@@ -73,31 +72,15 @@ impl Images<'_> {
                     _ => false,
                 })
     }
-    pub(super) fn into_owned(self, pool: &BudgetPool) -> Option<Images<'static>> {
+    pub(super) fn into_owned(self) -> Option<Images<'static>> {
         if let Self::Stored(stored) = self {
             return Some(Images::Stored(stored));
         }
-        let bytes = size_of::<Stored>()
-            .checked_add(2 * size_of::<usize>())?
-            .checked_add(self.len().checked_mul(size_of::<Recording>())?)?;
-        let mut storage = pool.reserve(bytes as u64).ok()?;
-        let mut records = Vec::new();
-        records.try_reserve_exact(self.len()).ok()?;
-        storage
-            .resize(
-                (size_of::<Stored>()
-                    + 2 * size_of::<usize>()
-                    + records.capacity() * size_of::<Recording>()) as u64,
-            )
-            .ok()?;
-        for record in self.records() {
-            records.push(record?);
-        }
+        let records = self.records().collect::<Option<Vec<_>>>()?;
         Some(Images::Stored(Arc::new(Stored {
             owner: self.owner(),
             bounds: self.bounds(),
             records,
-            _storage: storage,
         })))
     }
 }

@@ -2,15 +2,9 @@
 use super::*;
 #[cfg(feature = "gpu-tests")]
 #[test]
-fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
-    use crate::common::glyph::{RasterLimits, RasterRun, Rasterizer};
+fn parallel_glyph_batches_preserve_pixels_and_source_errors() {
+    use crate::common::glyph::{RasterRun, Rasterizer};
     let (_registry, _handle, frame, _bridge) = long_text_fixture();
-    let budgets = Budgets::new(Default::default());
-    let limits = RasterLimits {
-        available: u64::MAX,
-        max_dimension: 8192,
-        budget: budgets.transient.clone(),
-    };
     let mut serial = Rasterizer::default();
     let batch_context = crate::common::glyph::Rasterizers::default();
     let mut glyphs = 0;
@@ -34,9 +28,9 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
         let raster = RasterRun::new(frame.drawing(), run, 1., command.origin.at).unwrap();
         let expected: Vec<_> = indices
             .iter()
-            .map(|&index| raster.glyph(&mut serial, index, limits.clone()).unwrap())
+            .map(|&index| raster.glyph(&mut serial, index, 8192).unwrap())
             .collect();
-        let actual = raster.batch(&batch_context, &indices, limits.clone());
+        let actual = raster.batch(&batch_context, &indices, 8192);
         glyphs += indices.len();
         for (actual, expected) in actual.into_iter().zip(expected) {
             let pixels = |bitmap: Option<crate::common::glyph::GlyphBitmap>| {
@@ -44,16 +38,13 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
             };
             assert_eq!(pixels(actual.unwrap()), pixels(expected));
         }
-        assert_eq!(budgets.transient.usage().bytes, 0);
         let mut invalid = run.clone();
         invalid.glyphs[indices[0]].id = u32::MAX;
         let raster = RasterRun::new(frame.drawing(), &invalid, 1., command.origin.at).unwrap();
-        let results = raster.batch(&batch_context, &indices, limits.clone());
+        let results = raster.batch(&batch_context, &indices, 8192);
         assert!(
             matches!(&results[0], Err(GpuError::Unsupported { at, record: "glyph id" }) if *at == command.origin.at)
         );
-        drop(results);
-        assert_eq!(budgets.transient.usage().bytes, 0);
     }
     assert!(glyphs > 32);
 }
@@ -96,7 +87,6 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
         .pending
         .lock()
         .unwrap()
-        .entries
         .iter()
         .flat_map(|pending| {
             pending
@@ -118,7 +108,6 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
             .pending
             .lock()
             .unwrap()
-            .entries
             .iter()
             .all(|pending| {
                 pending
@@ -160,7 +149,6 @@ fn alternating_font_handles_preserve_rasterized_pixels() {
         peniko::Blob,
         resources::{ResourceData, ResourceRegistry},
     };
-    let pool = pool();
     let bytes = crate::test_support::LATIN_FONT;
     let mut registry = ResourceRegistry::new(2).unwrap();
     let mut handles = Vec::new();
@@ -213,21 +201,10 @@ fn alternating_font_handles_preserve_rasterized_pixels() {
     let mut reference = None;
     for handle in handles.iter().copied().cycle().take(8) {
         run.font = handle;
-        let bitmap = crate::common::glyph::rasterize(
-            &mut raster,
-            frame.drawing(),
-            &run,
-            1.,
-            0,
-            at,
-            crate::common::glyph::RasterLimits {
-                available: u64::MAX,
-                max_dimension: 8192,
-                budget: pool.clone(),
-            },
-        )
-        .unwrap()
-        .unwrap();
+        let bitmap =
+            crate::common::glyph::rasterize(&mut raster, frame.drawing(), &run, 1., 0, at, 8192)
+                .unwrap()
+                .unwrap();
         let value = (bitmap.x, bitmap.y, bitmap.size, bitmap.alpha);
         if let Some(reference) = &reference {
             assert_eq!(&value, reference);
@@ -246,7 +223,6 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
         peniko::Blob,
         resources::{ResourceData, ResourceRegistry},
     };
-    let pool = pool();
     let bytes = crate::test_support::LATIN_FONT.to_vec();
     let font = Blob::from(bytes);
     let mut registry = ResourceRegistry::new(1).unwrap();
@@ -303,11 +279,7 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
             1.,
             0,
             command.origin.at,
-            crate::gpu::glyph::RasterLimits {
-                available: u64::MAX,
-                max_dimension: 8192,
-                budget: pool.clone(),
-            },
+            8192,
         )
         .unwrap()
         .unwrap();
@@ -319,11 +291,7 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
                 density,
                 0,
                 command.origin.at,
-                crate::gpu::glyph::RasterLimits {
-                    available: u64::MAX,
-                    max_dimension: 8192,
-                    budget: pool.clone(),
-                },
+                8192,
             )
             .unwrap()
             .unwrap();

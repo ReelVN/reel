@@ -5,7 +5,6 @@ use crate::common::{
     replay::{EffectOutput, EffectPass, GroupEffects},
     scissor::Scissor,
 };
-use reel_core::budget::BudgetPool;
 use reel_ui::{
     frame::{FrameDrawing, FrameEffect, RecordLocation},
     kurbo::Affine,
@@ -29,18 +28,11 @@ pub(super) struct Compiled {
     parameters: Vec<Option<native::Uniform>>,
     textures: Vec<Option<native::Uniform>>,
     texture_meta: Option<native::Uniform>,
-    _storage: super::ownership::NativeTicket,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one prepared fragment and its fixed execution variant"
-)]
 fn compile(
     gpu: &super::ownership::Device,
     shader: &effect_plan::Shader<'_>,
-    budget: &BudgetPool,
-    limit: u64,
     at: RecordLocation,
     padded: bool,
     masked: bool,
@@ -77,14 +69,6 @@ fn compile(
         record: "missing effect variant",
     })?;
     let code = super::super::effect_code(format, bytes, at)?;
-    let storage = effect_cache::reserve(
-        budget,
-        size_of::<Compiled>()
-            + 2 * size_of::<usize>()
-            + (count + descriptor.textures as usize) * size_of::<Option<native::Uniform>>(),
-        limit,
-    )?;
-    let storage = gpu.ticket(storage);
     let program = programs::create_program(
         gpu,
         code,
@@ -112,7 +96,6 @@ fn compile(
             .collect(),
         texture_meta: program.uniform("reel_texture_meta[0]"),
         program,
-        _storage: storage,
     }))
 }
 
@@ -194,7 +177,7 @@ impl GroupEffects for Context<'_> {
         } else {
             output.view.allocated_bytes() as u64
         };
-        let Some(candidate) = self.effect_results.prepare(probe, &self.budgets.transient) else {
+        let Some(candidate) = self.effect_results.prepare(probe) else {
             return Ok(output);
         };
         let output = output.with_effect_content(candidate.token);
@@ -224,7 +207,7 @@ impl GroupEffects for Context<'_> {
             );
             return Ok(output);
         }
-        let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient) else {
+        let Some(pinned) = output.pin_effect(candidate.token) else {
             return Ok(output);
         };
         self.frame_effects
@@ -307,32 +290,19 @@ impl GroupEffects for Context<'_> {
         } else {
             usize::from(padded) + 2 * usize::from(coverage.is_some())
         }];
-        let compiled = if let Some(compiled) = cache.get(
-            descriptor.shader_key,
-            lease,
-            &self.budgets.resources,
-            self.limits.resource_bytes,
-        )? {
+        let compiled = if let Some(compiled) = cache.get(descriptor.shader_key, lease) {
             compiled
         } else {
             let compiled = compile(
                 self.gpu,
                 &shader,
-                &self.budgets.resources,
-                self.limits.resource_bytes,
                 at,
                 padded,
                 coverage.is_some(),
                 overwrite.is_some(),
                 diagonal,
             )?;
-            cache.insert(
-                descriptor.shader_key,
-                lease,
-                compiled.clone(),
-                &self.budgets.resources,
-                self.limits.resource_bytes,
-            )?;
+            cache.insert(descriptor.shader_key, lease, compiled.clone());
             compiled
         };
         self.initialize_target(&output, overwrite)?;

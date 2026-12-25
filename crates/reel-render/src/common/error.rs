@@ -1,13 +1,15 @@
 use reel_core::budget::BudgetCategory;
 use reel_ui::frame::RecordLocation;
 #[derive(Clone, Copy, Debug)]
+/// Physical GPU residency and preparation limits.
 pub struct GpuLimits {
+    /// Combined byte ceiling for render targets and capture storage.
     pub target_bytes: u64,
+    /// Resident image and glyph textures, counted once per allocation.
     pub resource_bytes: u64,
-    pub transient_bytes: u64,
+    /// Maximum number of prepared frames, submissions and uploads awaiting completion.
     pub max_inflight: usize,
-    /// Maximum converted image staging bytes per preparation. A single complete
-    /// source row may exceed this limit so every valid image can make progress.
+    /// Bytes of upload work per preparation. One complete row or video frame may exceed the limit.
     pub image_upload_bytes_per_prepare: u64,
 }
 impl Default for GpuLimits {
@@ -15,7 +17,6 @@ impl Default for GpuLimits {
         Self {
             target_bytes: 128 << 20,
             resource_bytes: 128 << 20,
-            transient_bytes: 32 << 20,
             max_inflight: 2,
             image_upload_bytes_per_prepare: 4 << 20,
         }
@@ -120,15 +121,6 @@ impl GpuError {
             Self::Shader { source, .. } => source.is_memory_pressure(),
             Self::Pressure { .. } | Self::Allocation { .. } => true,
             _ => false,
-        }
-    }
-
-    #[cfg(any(feature = "gxm", test))]
-    pub(crate) fn budget_category(&self) -> Option<BudgetCategory> {
-        match self {
-            Self::Shader { source, .. } => source.budget_category(),
-            Self::Pressure { category, .. } | Self::Budget { category, .. } => *category,
-            _ => None,
         }
     }
 
@@ -238,7 +230,6 @@ mod tests {
             pending: false,
         };
         assert!(error.is_memory_pressure());
-        assert_eq!(error.budget_category(), None);
         let waiting = error.after_reclamation(true);
         assert!(waiting.is_retryable());
         assert_eq!(waiting.kind(), FailureKind::Pressure);
@@ -262,19 +253,18 @@ mod tests {
             },
             asset: "effect.gxp".into(),
             source: Box::new(GpuError::Pressure {
-                domain: "image upload scratch",
-                category: Some(BudgetCategory::Temporary),
+                domain: "offscreen targets",
+                category: Some(BudgetCategory::Offscreen),
                 requested: 4096,
                 available: 0,
             }),
         };
         assert!(error.is_memory_pressure());
-        assert_eq!(error.budget_category(), Some(BudgetCategory::Temporary));
         let exhausted = error.after_reclamation(false);
         assert_eq!(exhausted.kind(), FailureKind::Refused);
         assert!(matches!(exhausted, GpuError::Shader { source, .. }
         if matches!(*source, GpuError::Budget {
-            category: Some(BudgetCategory::Temporary), requested: 4096, ..
+            category: Some(BudgetCategory::Offscreen), requested: 4096, ..
         })));
         let device = GpuError::Device("invalid native handle".into());
         assert!(!device.is_memory_pressure());

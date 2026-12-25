@@ -1,7 +1,6 @@
 //! WGPU storage costs for the shared CPU-only image demand.
 use super::{GpuError, resources};
 use crate::common::image_plan;
-pub(super) use image_plan::peak;
 use reel_ui::{
     frame::{RecordLocation, RenderFrame},
     peniko::ImageFormat,
@@ -27,10 +26,8 @@ pub(super) fn collect<'a>(
     max_dimension: u32,
     capture: bool,
     selection: &crate::common::retained::Plan,
-    mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<Plan<'a>, GpuError> {
     let plan = image_plan::collect(frames, max_dimension, capture, selection)?;
-    reserve((plan.images.len() * size_of::<Required<'_>>()) as u64)?;
     let images = plan
         .images
         .into_iter()
@@ -88,75 +85,4 @@ pub(super) fn collect<'a>(
         aliases: plan.aliases,
         masks: plan.masks,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use reel_core::budget::BudgetCategory;
-
-    const CATEGORY: Option<BudgetCategory> = Some(BudgetCategory::GpuResource);
-
-    #[test]
-    fn cold_images_fit_with_row_staging_and_residency_excess_is_permanent() {
-        let resident = 1920 * 1080 * 8;
-        let staging = resources::upload_cost([1920, 1080]).unwrap() - resident;
-        let limit = 128 << 20;
-        assert!(5 * (resident + staging) > limit);
-        assert_eq!(
-            peak(std::iter::repeat_n((resident, staging), 5), limit, CATEGORY).unwrap(),
-            5 * resident
-        );
-        let row = resources::row_bytes(1920);
-        assert_eq!(
-            peak(std::iter::repeat_n((resident, row), 8), limit, CATEGORY).unwrap(),
-            8 * resident
-        );
-        assert!(matches!(
-            peak(std::iter::repeat_n((resident, row), 9), limit, CATEGORY),
-            Err(GpuError::Budget {
-                domain: "image residency",
-                ..
-            })
-        ));
-        // A warm frame needs residency only, independent of the original upload peak.
-        assert_eq!(
-            peak(std::iter::repeat_n((resident, 0), 8), limit, CATEGORY).unwrap(),
-            8 * resident
-        );
-    }
-
-    #[test]
-    fn large_image_upload_progresses_with_only_one_row_of_spare_capacity() {
-        let size = [2048, 1959];
-        let resident = u64::from(size[0]) * u64::from(size[1]) * 8;
-        let row = resources::row_bytes(size[0]);
-        let limit = resident + row;
-        assert!(resources::upload_cost(size).unwrap() > limit);
-        assert_eq!(
-            peak(std::iter::once((resident, row)), limit, CATEGORY).unwrap(),
-            resident
-        );
-        let mut next = 0;
-        let mut converted = 0;
-        while next < size[1] {
-            let count = resources::rows_per_upload(size[1], next, limit - resident, row);
-            assert_eq!(count, 1);
-            next += count;
-            converted += u64::from(count) * u64::from(size[0]);
-        }
-        assert_eq!(converted, u64::from(size[0]) * u64::from(size[1]));
-        assert_eq!(resources::rows_per_upload(size[1], 0, row - 1, row), 0);
-        assert_eq!(
-            resources::rows_per_upload(size[1], size[1] - 1, 4 * row, row),
-            1
-        );
-        assert!(matches!(
-            peak(std::iter::once((resident, row)), limit - 1, CATEGORY),
-            Err(GpuError::Budget {
-                domain: "image residency and upload",
-                ..
-            })
-        ));
-    }
 }

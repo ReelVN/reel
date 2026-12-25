@@ -28,7 +28,6 @@ impl Limits {
         crate::common::GpuLimits {
             resource_bytes: memory.main.capacity_bytes.saturating_add(targets),
             target_bytes: targets,
-            transient_bytes: memory.main.capacity_bytes,
             max_inflight: self.max_inflight,
             image_upload_bytes_per_prepare: self.image_upload_bytes_per_prepare,
         }

@@ -35,7 +35,6 @@ pub struct Image {
     pub(super) reuse_count: u8,
     pub(super) discard_pending: std::sync::atomic::AtomicBool,
     pub(super) backing: Option<std::sync::Arc<Image>>,
-    pub(super) _view_storage: Option<super::renderer::Reservation>,
 }
 impl Image {
     pub(super) fn brush_cache(&self) -> &super::draw::BrushCache {
@@ -69,7 +68,6 @@ impl Image {
     pub(super) fn atlas(
         backing: std::sync::Arc<Image>,
         source: &ResourceLease,
-        storage: super::renderer::Reservation,
     ) -> Result<Self, GpuError> {
         let reel_ui::resources::ResourceView::AtlasView {
             image,
@@ -102,7 +100,6 @@ impl Image {
             reuse_count: 0,
             discard_pending: std::sync::atomic::AtomicBool::new(false),
             backing: Some(backing),
-            _view_storage: Some(storage),
         })
     }
 }
@@ -138,7 +135,7 @@ pub(super) fn image_rows(
     at: RecordLocation,
     target: &Image,
     rows: std::ops::Range<u32>,
-    staging: Option<super::upload::Span<'_>>,
+    staging: super::upload::Span<'_>,
 ) -> Result<(), GpuError> {
     let (lease, pixels) = source;
     let Some(image) = lease.image_descriptor() else {
@@ -215,8 +212,6 @@ pub(super) fn image_rows(
         },
     )
 }
-#[cfg(test)]
-pub use crate::common::resources::upload_cost;
 
 pub(super) fn row_bytes(width: u32) -> u64 {
     raster_row_bytes(width, wgpu::TextureFormat::Rgba16Float)
@@ -366,7 +361,6 @@ pub(super) fn create_image(
         reuse_count: 0,
         discard_pending: std::sync::atomic::AtomicBool::new(false),
         backing: None,
-        _view_storage: None,
     })
 }
 
@@ -496,7 +490,6 @@ pub(super) fn create_texture(
         reuse_count: 0,
         discard_pending: std::sync::atomic::AtomicBool::new(false),
         backing: None,
-        _view_storage: None,
     })
 }
 pub(super) fn create_sampled_storage(
@@ -523,7 +516,7 @@ pub(super) fn texture_rows(
     target: &Image,
     upload: TextureUploadLayout,
     rows: std::ops::Range<u32>,
-    reusable: Option<super::upload::Span<'_>>,
+    staging: super::upload::Span<'_>,
 ) -> Result<(), GpuError> {
     let (source, pixels) = source;
     let Some(descriptor) = source.texture_descriptor() else {
@@ -536,23 +529,6 @@ pub(super) fn texture_rows(
         let (entries, _) = pixels.bytes()[offset as usize..].as_chunks::<4>();
         entries
     });
-    let owned;
-    let staging = if let Some(span) = reusable {
-        span
-    } else {
-        let _timing = Scope::new(Phase::ImageStagingCreate);
-        owned = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bounded texture block upload"),
-            size: row * u64::from(count),
-            usage: wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: true,
-        });
-        super::upload::Span {
-            buffer: &owned,
-            offset: 0,
-        }
-    };
-    gpu.check()?;
     let _transfer = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
     {
         let mut mapping = staging
@@ -623,9 +599,6 @@ pub(super) fn texture_rows(
             }
         }
     }
-    if reusable.is_none() {
-        staging.buffer.unmap();
-    }
     let edge = descriptor.format.block_size();
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
@@ -660,35 +633,15 @@ fn upload_rows_with(
     encoder: &mut wgpu::CommandEncoder,
     image: &Image,
     rows: std::ops::Range<u32>,
-    reusable: Option<super::upload::Span<'_>>,
+    staging: super::upload::Span<'_>,
     fill: impl FnOnce((&wgpu::Buffer, u64)) -> Result<(), GpuError>,
 ) -> Result<(), GpuError> {
     gpu.check()?;
     let size = image.size;
     let row = raster_row_bytes(size[0], image.texture.format()) as u32;
     let height = rows.end - rows.start;
-    let owned;
-    let staging = if let Some(span) = reusable {
-        span
-    } else {
-        let _timing = Scope::new(Phase::ImageStagingCreate);
-        owned = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bounded image upload"),
-            size: u64::from(row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: true,
-        });
-        super::upload::Span {
-            buffer: &owned,
-            offset: 0,
-        }
-    };
-    gpu.check()?;
     let _transfer = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
     fill((staging.buffer, staging.offset))?;
-    if reusable.is_none() {
-        staging.buffer.unmap();
-    }
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
             buffer: staging.buffer,

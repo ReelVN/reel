@@ -19,18 +19,6 @@ pub(super) struct BrushCache(Mutex<Option<Box<CachedBrush>>>);
 struct CachedBrush {
     layout: wgpu::BindGroupLayout,
     group: wgpu::BindGroup,
-    _storage: reel_core::budget::BudgetTicket,
-}
-
-#[cfg(all(test, feature = "gpu-tests"))]
-impl BrushCache {
-    pub(super) fn bytes(&self) -> u64 {
-        self.0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or(0, |brush| brush._storage.bytes())
-    }
 }
 
 pub(super) struct PaintBatch {
@@ -177,16 +165,6 @@ impl Context<'_> {
         }
         let bytes = resources::WhiteTexture::BYTES;
         let limit = self.gpu.limits.resource_bytes;
-        let local = self
-            .budget_scope
-            .resources
-            .reserve(bytes)
-            .map_err(|_| GpuError::Budget {
-                domain: "resources",
-                category: Some(self.budget_scope.resources.category()),
-                requested: bytes,
-                available: limit.saturating_sub(self.budget_scope.resources.usage().bytes),
-            })?;
         let mut shared = self.white_cache.lock().unwrap();
         let image = if let Some(image) = shared.as_ref() {
             image.clone()
@@ -204,10 +182,6 @@ impl Context<'_> {
             *shared = Some(image.clone());
             image
         };
-        self.tickets.push(crate::common::renderer::Reservation {
-            _shared: None,
-            _local: local,
-        });
         self.white = Some(image.clone());
         Ok(image)
     }
@@ -850,15 +824,10 @@ impl Context<'_> {
                 binding.layout = layout.clone();
                 binding.group = state.create_brush(self.gpu, &self.pipelines, None, None);
             }
-        } else if let Ok(storage) = self
-            .budgets
-            .transient
-            .reserve(size_of::<CachedBrush>() as u64)
-        {
+        } else {
             *cached = Some(Box::new(CachedBrush {
                 layout: layout.clone(),
                 group: state.create_brush(self.gpu, &self.pipelines, None, None),
-                _storage: storage,
             }));
         }
         state.brush = cached.as_ref().map(|binding| binding.group.clone());

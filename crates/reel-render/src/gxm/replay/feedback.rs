@@ -38,7 +38,7 @@ impl Context<'_> {
             self.feedback_inputs.push(baseline.clone());
         }
         if pass.mode == crate::common::feedback::Mode::Live && self.warm.is_none() {
-            let pinned = output.pin_feedback(&self.budgets.transient)?;
+            let pinned = output.pin_feedback()?;
             let pending = request.finish(pinned, source_excluded);
             self.feedback_pending.push(pending);
         }

@@ -146,7 +146,6 @@ fn effect_blend_variants_share_the_shader_and_layouts() {
         })
         .unwrap();
     let shader = super::effect_plan::shader(frame.drawing(), effect, at).unwrap();
-    let pool = r01_fixture::pool();
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
         None,
@@ -161,12 +160,10 @@ fn effect_blend_variants_share_the_shader_and_layouts() {
     };
     let cache = super::Cache::default();
     let ordinary = cache
-        .get(
-            &gpu, quality, false, false, false, false, &shader, &pool, at,
-        )
+        .get(&gpu, quality, false, false, false, false, &shader, at)
         .unwrap();
     let blended = cache
-        .get(&gpu, quality, false, true, false, false, &shader, &pool, at)
+        .get(&gpu, quality, false, true, false, false, &shader, at)
         .unwrap();
     assert!(std::sync::Arc::ptr_eq(&ordinary.shader, &blended.shader));
 }

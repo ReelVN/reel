@@ -151,7 +151,6 @@ impl ChildOutput for Context<'_> {
                 &definition.program,
                 definition.parameters,
                 super::super::mask::Pass::group(blend),
-                &self.budgets.resources,
             )?;
             let images = definition
                 .images
@@ -237,7 +236,6 @@ impl ChildOutput for Context<'_> {
             &definition.program,
             definition.parameters,
             super::super::mask::Pass::Transition,
-            &self.budgets.resources,
         )?;
         self.ensure_sampled(old);
         self.ensure_sampled(new);

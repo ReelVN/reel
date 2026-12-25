@@ -4,7 +4,6 @@ use crate::common::target_plan::{
     self,
     macrotile::{Candidate, Key, OWNER_MAX_CELLS, Selection},
 };
-use reel_core::budget::BudgetCategory;
 use smallvec::SmallVec;
 
 pub(super) struct Source {
@@ -18,7 +17,7 @@ fn optional_pressure(error: &GpuError) -> bool {
         || matches!(
             error,
             GpuError::Budget {
-                domain: "transient" | "offscreen targets",
+                domain: "offscreen targets",
                 ..
             }
         )
@@ -32,7 +31,6 @@ impl Context<'_> {
         frame: &RenderFrame,
         ordinary_bytes: u64,
     ) -> Result<u64, GpuError> {
-        let checkpoint = self.tickets.len();
         let enabled = !self.capture && self.target_storage == native::TargetStorage::Linear;
         #[cfg(feature = "profiling")]
         let enabled = enabled && !crate::profiling::serial_effect_timing();
@@ -63,7 +61,7 @@ impl Context<'_> {
                 self,
                 optional_pressure,
                 |context| context.prepare_macro_targets(selection),
-                |context| context.rollback_target_plan(checkpoint),
+                Self::rollback_target_plan,
                 |context| context.prepare_targets().map(|()| ordinary_bytes),
             )?
         } else {
@@ -82,7 +80,7 @@ impl Context<'_> {
         Ok(bytes)
     }
 
-    fn rollback_target_plan(&mut self, checkpoint: usize) -> Result<(), GpuError> {
+    fn rollback_target_plan(&mut self) -> Result<(), GpuError> {
         drop(std::mem::take(&mut self.macrotile_sources));
         drop(std::mem::take(&mut self.macrotile_outputs));
         drop(std::mem::take(&mut self.staged_targets));
@@ -90,7 +88,6 @@ impl Context<'_> {
         drop(std::mem::take(&mut self.targets));
         self.target_writes = Default::default();
         self.planned_targets = None;
-        self.tickets.truncate(checkpoint);
         self.gpu.check()
     }
 
@@ -131,23 +128,6 @@ impl Context<'_> {
                     native::MacrotileLayout::new(plan.cell, plan.grid).map_err(native_error)?;
                 let sizes = [plan.storage; OWNER_MAX_CELLS];
                 let sizes = &sizes[..plan.owner_cells];
-                let footprint = self
-                    .gpu
-                    .macrotile_target_footprint(layout, sizes)
-                    .map_err(native_error)?;
-                let local = self
-                    .budget_scope
-                    .targets
-                    .reserve(footprint.texture.texture_bytes)
-                    .map_err(|_| GpuError::Pressure {
-                        domain: "offscreen targets",
-                        category: Some(BudgetCategory::Offscreen),
-                        requested: footprint.texture.texture_bytes,
-                        available: self
-                            .limits
-                            .target_bytes
-                            .saturating_sub(self.budget_scope.targets.usage().bytes),
-                    })?;
                 let (mut targets, cache_new) = if let Some(set) = resident[plan.owner].take() {
                     reel_core::profile::count(reel_core::profile::Phase::TargetReused);
                     (set, false)
@@ -207,10 +187,6 @@ impl Context<'_> {
                         !recovered,
                     )
                 };
-                self.tickets.push(Reservation {
-                    _shared: None,
-                    _local: local,
-                });
                 for target in &mut targets.cells {
                     target.slot = self.targets.len();
                     self.target_writes.begin(target.slot);
@@ -235,7 +211,7 @@ impl Context<'_> {
         }
         self.prepare_targets()?;
         // Cache insertion cannot fail the prepared work. Until here, no new
-        // atlas is retained outside the unsubmitted preparation and its tickets.
+        // atlas is retained outside the unsubmitted preparation.
         for (owner, cache_new) in &owners {
             if *cache_new {
                 self.target_cache.insert_macrotile(owner);

@@ -362,17 +362,6 @@ fn deeply_nested_masks_use_target_budget_and_preserve_pixels() {
     ));
     assert!(!error.is_retryable());
     assert_eq!(low.usage().targets, 0);
-    let initial = low.usage().transient;
-    for _ in 0..3 {
-        assert!(matches!(
-            low.prepare(&frame),
-            Err(GpuError::Budget {
-                domain: "targets",
-                ..
-            })
-        ));
-        assert_eq!(low.usage().transient, initial);
-    }
     let mut exact = renderer_with_limits(GpuLimits::default());
     eprintln!("96 nested masks: {:?}", exact.gpu().adapter.get_info());
     let pixels = exact.readback(exact.prepare(&frame).unwrap()).unwrap();

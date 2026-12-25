@@ -1,6 +1,5 @@
 //! Fixed image-threshold pipelines and live scalar-mask structures per quality.
 use super::{Gpu, GpuError, Quality, pipeline, targets::Target};
-use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::{
     frame::FrameImageMask,
     kurbo::Affine,
@@ -13,7 +12,6 @@ pub(super) struct Cache(Mutex<State>);
 #[derive(Default)]
 struct State {
     entries: Vec<Entry>,
-    storage: Option<BudgetTicket>,
     split: crate::common::mask::split::Cache,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,7 +38,6 @@ struct Entry {
     images: usize,
     programs: Vec<Weak<MaskProgram>>,
     pipeline: Arc<Compiled>,
-    storage: BudgetTicket,
 }
 pub(super) struct Compiled {
     layout: wgpu::BindGroupLayout,
@@ -51,52 +48,14 @@ pub(super) struct Prepared {
     pub(super) pipeline: Arc<Compiled>,
     split: Option<crate::common::mask::split::Prepared>,
 }
-fn reserve(budget: &BudgetPool, bytes: usize, gpu: &Gpu) -> Result<BudgetTicket, GpuError> {
-    budget.reserve(bytes as u64).map_err(|_| GpuError::Budget {
-        domain: "mask pipeline metadata",
-        category: Some(budget.category()),
-        requested: bytes as u64,
-        available: gpu
-            .limits
-            .resource_bytes
-            .saturating_sub(budget.usage().bytes),
-    })
-}
-fn resize(
-    ticket: &mut BudgetTicket,
-    bytes: usize,
-    gpu: &Gpu,
-    budget: &BudgetPool,
-) -> Result<(), GpuError> {
-    ticket.resize(bytes as u64).map_err(|_| GpuError::Budget {
-        domain: "mask pipeline metadata",
-        category: Some(ticket.category()),
-        requested: bytes as u64,
-        available: gpu
-            .limits
-            .resource_bytes
-            .saturating_sub(budget.usage().bytes),
-    })
-}
 impl Cache {
     pub(super) fn prune(&self) {
         let mut state = self.0.lock().unwrap();
         state.split.prune();
-        let previous = state.entries.len();
         state.entries.retain_mut(|entry| {
             entry.programs.retain(|p| p.strong_count() != 0);
             entry.builtin || !entry.programs.is_empty()
         });
-        if state.entries.len() != previous || state.entries.is_empty() {
-            state.entries.shrink_to_fit();
-            let bytes = state.entries.capacity() * size_of::<Entry>();
-            if let Some(storage) = &mut state.storage {
-                storage.resize(bytes as u64).unwrap();
-            }
-            if state.entries.is_empty() {
-                state.storage = None;
-            }
-        }
     }
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn len(&self) -> usize {
@@ -109,7 +68,6 @@ impl Cache {
         program: &Arc<MaskProgram>,
         parameters: [f32; 5],
         pass: Pass,
-        budget: &BudgetPool,
     ) -> Result<Prepared, GpuError> {
         self.prune();
         let mut state = self.0.lock().unwrap();
@@ -159,15 +117,6 @@ impl Cache {
                     .iter()
                     .any(|p| p.as_ptr() == Arc::as_ptr(program))
             {
-                if entry.programs.len() == entry.programs.capacity() {
-                    let capacity = entry.programs.len() + 1;
-                    let bytes = entry.operations.capacity() * size_of::<MaskOp>()
-                        + capacity * size_of::<Weak<MaskProgram>>()
-                        + size_of::<Compiled>()
-                        + 2 * size_of::<usize>();
-                    resize(&mut entry.storage, bytes, gpu, budget)?;
-                    entry.programs.reserve_exact(1);
-                }
                 entry.programs.push(Arc::downgrade(program));
             }
             return Ok(Prepared {
@@ -185,36 +134,9 @@ impl Cache {
                 available: texture_limit as u64,
             });
         }
-        // Count formatting bytes before allocating the source. Driver-private compiler
-        // storage is owned by wgpu; generated source and cache metadata are charged here.
-        let mut count = Counter(0);
-        shader_with_split(program, split_plan, &mut count).unwrap();
-        let _construction = reserve(
-            budget,
-            count.0 + (8 + program.sources().len()) * size_of::<wgpu::BindGroupLayoutEntry>(),
-            gpu,
-        )?;
-        let mut code = String::with_capacity(count.0);
+        let mut code = String::new();
         shader_with_split(program, split_plan, &mut code).unwrap();
         let builtin = program.is_image_threshold();
-        let bytes = size_of_val(program.operations())
-            + if builtin {
-                0
-            } else {
-                size_of::<Weak<MaskProgram>>()
-            }
-            + size_of::<Compiled>()
-            + 2 * size_of::<usize>();
-        let storage = reserve(budget, bytes, gpu)?;
-        if state.entries.len() == state.entries.capacity() {
-            let bytes = (state.entries.len() + 1) * size_of::<Entry>();
-            if let Some(ticket) = &mut state.storage {
-                resize(ticket, bytes, gpu, budget)?;
-            } else {
-                state.storage = Some(reserve(budget, bytes, gpu)?);
-            }
-            state.entries.reserve_exact(1);
-        }
         let (layout, render) = pipeline::validated(gpu, || {
             let mut bindings = Vec::with_capacity(8 + program.sources().len());
             bindings.extend([
@@ -275,19 +197,13 @@ impl Cache {
                 vec![Arc::downgrade(program)]
             },
             pipeline: compiled.clone(),
-            storage,
         });
         Ok(Prepared {
             pipeline: compiled,
             split,
         })
     }
-    pub(super) fn prepare_builtin(
-        &self,
-        gpu: &Gpu,
-        quality: Quality,
-        budget: &BudgetPool,
-    ) -> Result<(), GpuError> {
+    pub(super) fn prepare_builtin(&self, gpu: &Gpu, quality: Quality) -> Result<(), GpuError> {
         if self
             .0
             .lock()
@@ -304,15 +220,7 @@ impl Cache {
             &MaskProgram::image("image-threshold".into()),
             [0.; 5],
             Pass::Transition,
-            budget,
         )?;
-        Ok(())
-    }
-}
-struct Counter(usize);
-impl std::fmt::Write for Counter {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        self.0 += text.len();
         Ok(())
     }
 }

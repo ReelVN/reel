@@ -4,7 +4,6 @@ use crate::common::{
     effect_inputs as selected,
     effect_result::{Grid, Raster, chain},
 };
-use reel_core::budget::BudgetPool;
 
 #[derive(Clone, Copy)]
 pub(super) struct Source {
@@ -24,7 +23,6 @@ pub(super) fn ordinary(group: &FrameGroup) -> bool {
 }
 pub(super) struct Collector<'a> {
     quality: [u32; 2],
-    pool: &'a BudgetPool,
     lookup: &'a mut dyn FnMut(chain::SourceProof<'_>) -> Option<selected::Hit>,
     scans: u64,
 }
@@ -59,7 +57,6 @@ impl Collector<'_> {
             grid,
             &current.groups,
             &|size| schedule.storage_size(size),
-            self.pool,
         )?;
         let hit = (self.lookup)(proof)?;
         Some(selected::Candidate {
@@ -123,7 +120,6 @@ impl Input<'_> {
         &self,
         quality: [u32; 2],
         limit: u64,
-        pool: &BudgetPool,
         lookup: &mut dyn FnMut(chain::SourceProof<'_>) -> Option<selected::Hit>,
     ) -> Result<selected::Plan, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::OffscreenPlan);
@@ -134,7 +130,6 @@ impl Input<'_> {
         let started = std::time::Instant::now();
         let mut collector = Collector {
             quality,
-            pool,
             lookup,
             scans: 0,
         };

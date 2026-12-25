@@ -11,7 +11,6 @@ use swash::{
 };
 
 mod run;
-mod stroke;
 pub(crate) use run::RasterRun;
 #[cfg(feature = "wgpu")]
 pub(crate) use run::Rasterizers;
@@ -23,6 +22,7 @@ pub(crate) struct Rasterizer {
     scale: ScaleContext,
     outline: Outline,
     scratch: zeno::Scratch,
+    stroke: Vec<zeno::Command>,
     // Swash's convenience constructor creates a fresh cache identity each time.
     // Keep the last face identity so adjacent glyphs share its parsed tables.
     face: Option<(
@@ -37,7 +37,6 @@ pub struct GlyphBitmap {
     pub y: f64,
     pub size: [u32; 2],
     pub alpha: Vec<u8>,
-    pub(super) _storage: reel_core::budget::BudgetTicket,
 }
 
 impl GlyphBitmap {
@@ -50,13 +49,6 @@ impl GlyphBitmap {
             write(start, source);
         }
     }
-}
-
-#[derive(Clone)]
-pub struct RasterLimits {
-    pub available: u64,
-    pub max_dimension: u32,
-    pub budget: reel_core::budget::BudgetPool,
 }
 
 /// Half-octave densities cover the physical magnification while keeping animated
@@ -119,15 +111,16 @@ pub fn rasterize(
     density: f64,
     index: usize,
     at: RecordLocation,
-    limits: RasterLimits,
+    max_dimension: u32,
 ) -> Result<Option<GlyphBitmap>, GpuError> {
-    RasterRun::new(frame, run, density, at)?.glyph(context, index, limits)
+    RasterRun::new(frame, run, density, at)?.glyph(context, index, max_dimension)
 }
 
 struct PreparedRasterizer<'a> {
     scaler: Scaler<'a>,
     outline: &'a mut Outline,
     scratch: &'a mut zeno::Scratch,
+    stroke: &'a mut Vec<zeno::Command>,
 }
 
 impl Rasterizer {
@@ -171,6 +164,7 @@ impl Rasterizer {
             scaler,
             outline: &mut self.outline,
             scratch: &mut self.scratch,
+            stroke: &mut self.stroke,
         })
     }
 }
@@ -181,7 +175,7 @@ fn rasterize_glyph(
     density: f64,
     index: usize,
     at: RecordLocation,
-    limits: RasterLimits,
+    max_dimension: u32,
 ) -> Result<Option<GlyphBitmap>, GpuError> {
     let outline_timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphOutline);
     let glyph = &run.glyphs[index];
@@ -288,23 +282,18 @@ fn rasterize_glyph(
     if matches!(style, zeno::Style::Stroke(_)) {
         let stroke_timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphStroke);
         // Zeno otherwise expands the stroke once for bounds and again for pixels.
-        let mut path = stroke::StrokePath::new(&limits.budget, limits.available)?;
+        prepared.stroke.clear();
         let fill = prepared
             .scratch
-            .apply(outline.path(), style, None, &mut path);
-        path.finish()?;
-        let available = limits.available.saturating_sub(path.bytes());
+            .apply(outline.path(), style, None, prepared.stroke);
         drop(stroke_timing);
         raster_mask(
-            path.commands(),
+            prepared.stroke.as_slice(),
             fill.into(),
             prepared.scratch,
             None,
             at,
-            RasterLimits {
-                available,
-                ..limits
-            },
+            max_dimension,
         )
     } else {
         raster_mask(
@@ -313,7 +302,7 @@ fn rasterize_glyph(
             prepared.scratch,
             Some(outline.bounds()),
             at,
-            limits,
+            max_dimension,
         )
     }
 }
@@ -324,11 +313,7 @@ fn raster_mask(
     scratch: &mut zeno::Scratch,
     bounds: Option<zeno::Bounds>,
     at: RecordLocation,
-    RasterLimits {
-        available,
-        max_dimension,
-        budget,
-    }: RasterLimits,
+    max_dimension: u32,
 ) -> Result<Option<GlyphBitmap>, GpuError> {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphCoverage);
     let mut mask = zeno::Mask::with_scratch(path, scratch);
@@ -354,22 +339,6 @@ fn raster_mask(
             record: "glyph raster exceeds device texture dimensions",
         });
     }
-    let cost = super::resources::upload_cost(size)?;
-    if cost > available {
-        return Err(GpuError::Budget {
-            domain: "glyph raster",
-            category: Some(budget.category()),
-            requested: cost,
-            available,
-        });
-    }
-    let bytes = u64::from(size[0]) * u64::from(size[1]);
-    let storage = budget.reserve(bytes).map_err(|_| GpuError::Budget {
-        domain: "glyph coverage",
-        category: Some(budget.category()),
-        requested: bytes,
-        available,
-    })?;
     let mut alpha = vec![0; size[0] as usize * size[1] as usize];
     let placement = mask.render_into(&mut alpha, None);
     let (left, top) = min.map_or((placement.left, placement.top), |min| {
@@ -380,7 +349,6 @@ fn raster_mask(
         y: -f64::from(top),
         size,
         alpha,
-        _storage: storage,
     }))
 }
 
@@ -404,11 +372,6 @@ fn fill_bounds_preserve_glyph_placement_and_coverage() {
     let mut scale = ScaleContext::new();
     let mut scaler = scale.builder(font).size(29.4).hint(true).build();
     let mut scratch = zeno::Scratch::new();
-    let limits = RasterLimits {
-        available: 1 << 20,
-        max_dimension: 2048,
-        budget: super::renderer::Budgets::new(Default::default()).transient,
-    };
     let at = RecordLocation {
         fragment: 0,
         command: 0,
@@ -421,16 +384,9 @@ fn fill_bounds_preserve_glyph_placement_and_coverage() {
         outline.transform(&zeno::Transform::new(-1., 0.1, -0.13, 0.77, 1.1, -3.53));
         for fill in [zeno::Fill::NonZero, zeno::Fill::EvenOdd] {
             let mut render = |bounds| {
-                raster_mask(
-                    outline.path(),
-                    fill.into(),
-                    &mut scratch,
-                    bounds,
-                    at,
-                    limits.clone(),
-                )
-                .unwrap()
-                .unwrap()
+                raster_mask(outline.path(), fill.into(), &mut scratch, bounds, at, 2048)
+                    .unwrap()
+                    .unwrap()
             };
             let expected = render(None);
             let actual = render(Some(outline.bounds()));
@@ -446,13 +402,11 @@ fn fill_bounds_preserve_glyph_placement_and_coverage() {
 #[cfg(test)]
 #[test]
 fn glyph_alpha_padding_preserves_coverage_and_zero_border() {
-    let budgets = super::renderer::Budgets::new(super::GpuLimits::default());
     let bitmap = GlyphBitmap {
         x: 0.,
         y: 0.,
         size: [2, 2],
         alpha: vec![0, 255, 17, 89],
-        _storage: budgets.transient.reserve(4).unwrap(),
     };
     for stride in [4, 8, 256] {
         let mut output = vec![0; 4 * stride];
@@ -508,7 +462,6 @@ mod stroke_tests {
             .map(|ch| scaler.scale_outline(font.charmap().map(ch)).unwrap())
             .collect();
         let mut scratch = zeno::Scratch::new();
-        let budget = super::super::renderer::Budgets::new(Default::default()).transient;
         for width in [1.171875, 3.125, 6.25] {
             for join in [zeno::Join::Round, zeno::Join::Miter, zeno::Join::Bevel] {
                 for dashes in [&[][..], &[2., 3.][..]] {
@@ -521,20 +474,18 @@ mod stroke_tests {
                     });
                     for outline in &outlines {
                         let expected = bitmap(outline.path(), style, &mut scratch);
-                        let mut expanded = stroke::StrokePath::new(&budget, 1 << 20).unwrap();
+                        let mut expanded = Vec::new();
                         let fill = scratch.apply(outline.path(), style, None, &mut expanded);
-                        expanded.finish().unwrap();
-                        let actual = bitmap(expanded.commands(), fill.into(), &mut scratch);
+                        let actual = bitmap(expanded.as_slice(), fill.into(), &mut scratch);
                         assert_eq!(
                             actual,
                             expected,
                             "width={width} commands={}",
-                            expanded.commands().len()
+                            expanded.len()
                         );
                     }
                 }
             }
         }
-        assert_eq!(budget.usage().bytes, 0);
     }
 }

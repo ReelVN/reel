@@ -5,7 +5,6 @@ use crate::common::{
     replay::{EffectOutput, EffectPass, GroupEffects},
     scissor::Scissor,
 };
-use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::{
     frame::{FrameDrawing, FrameEffect, RecordLocation},
     kurbo::Affine,
@@ -18,13 +17,11 @@ pub(super) struct Cache(Mutex<[effect_cache::Cache<Arc<Compiled>>; 9]>);
 pub(super) struct Compiled {
     pipeline: wgpu::RenderPipeline,
     shader: Arc<Shader>,
-    _storage: BudgetTicket,
 }
 struct Shader {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
-    _storage: BudgetTicket,
 }
 impl Cache {
     pub(super) fn prune(&self) {
@@ -34,7 +31,7 @@ impl Cache {
     }
     #[expect(
         clippy::too_many_arguments,
-        reason = "compiled effect variants and their budget owner"
+        reason = "shader bindings and render pipeline variant"
     )]
     fn get(
         &self,
@@ -45,7 +42,6 @@ impl Cache {
         masked: bool,
         full_target: bool,
         shader: &effect_plan::Shader<'_>,
-        budget: &BudgetPool,
         at: RecordLocation,
     ) -> Result<Arc<Compiled>, GpuError> {
         let effect_plan::Shader {
@@ -85,12 +81,7 @@ impl Cache {
         } else {
             usize::from(padded) + 2 * usize::from(terminal) + 4 * usize::from(masked)
         };
-        if let Some(compiled) = caches[variant].get(
-            descriptor.shader_key,
-            lease,
-            budget,
-            gpu.limits.resource_bytes,
-        )? {
+        if let Some(compiled) = caches[variant].get(descriptor.shader_key, lease) {
             return Ok(compiled);
         }
         // The vertex stream and blend state select a pipeline. They do not
@@ -106,11 +97,6 @@ impl Cache {
             .iter()
             .find_map(|cache| cache.peek(descriptor.shader_key))
             .map(|compiled| compiled.shader.clone());
-        let storage = effect_cache::reserve(
-            budget,
-            size_of::<Compiled>() + 2 * size_of::<usize>(),
-            gpu.limits.resource_bytes,
-        )?;
         let shader_error = |error| GpuError::Shader {
             at,
             asset: lease.version().key.0.clone(),
@@ -119,7 +105,7 @@ impl Cache {
         let (shader, pipeline) = pipeline::validated(gpu, || {
             let shader = match existing_shader {
                 Some(shader) => shader,
-                None => shader_program(gpu, descriptor, bytes, masked, full_target, budget, at)?,
+                None => shader_program(gpu, descriptor, bytes, masked, full_target, at)?,
             };
             let pipeline = pipeline::pipeline_with_layout(
                 &gpu.device,
@@ -142,18 +128,8 @@ impl Cache {
             Ok::<_, GpuError>((shader, pipeline))
         })
         .map_err(shader_error)??;
-        let compiled = Arc::new(Compiled {
-            pipeline,
-            shader,
-            _storage: storage,
-        });
-        caches[variant].insert(
-            descriptor.shader_key,
-            lease,
-            compiled.clone(),
-            budget,
-            gpu.limits.resource_bytes,
-        )?;
+        let compiled = Arc::new(Compiled { pipeline, shader });
+        caches[variant].insert(descriptor.shader_key, lease, compiled.clone());
         Ok(compiled)
     }
 }
@@ -164,7 +140,6 @@ fn shader_program(
     bytes: &[u8],
     masked: bool,
     full_target: bool,
-    budget: &BudgetPool,
     at: RecordLocation,
 ) -> Result<Arc<Shader>, GpuError> {
     let bytes = if full_target {
@@ -180,21 +155,11 @@ fn shader_program(
         at,
         record: "effect WGSL encoding",
     })?;
-    let storage = effect_cache::reserve(
-        budget,
-        size_of::<Shader>() + 2 * size_of::<usize>(),
-        gpu.limits.resource_bytes,
-    )?;
     let entry_capacity = 3
         + usize::from(descriptor.source_sampler)
         + usize::from(descriptor.textures != 0)
         + descriptor.textures as usize
         + usize::from(masked);
-    let _layout_storage = effect_cache::reserve(
-        budget,
-        entry_capacity * size_of::<wgpu::BindGroupLayoutEntry>(),
-        gpu.limits.resource_bytes,
-    )?;
     let mut entries = Vec::with_capacity(entry_capacity);
     entries.extend([
         pipeline::sampler(1),
@@ -232,7 +197,6 @@ fn shader_program(
         layout,
         pipeline_layout,
         module,
-        _storage: storage,
     }))
 }
 impl Context<'_> {
@@ -293,7 +257,7 @@ impl GroupEffects for Context<'_> {
         };
         let early_reusable = pass.early_reusable();
         let bytes = super::targets::target_bytes(output.storage_size(), self.quality)?;
-        let Some(candidate) = self.effect_results.prepare(probe, &self.budgets.transient) else {
+        let Some(candidate) = self.effect_results.prepare(probe) else {
             return Ok(output);
         };
         let output = output.with_effect_content(candidate.token);
@@ -305,7 +269,7 @@ impl GroupEffects for Context<'_> {
             );
             return Ok(output);
         }
-        let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient) else {
+        let Some(pinned) = output.pin_effect(candidate.token) else {
             return Ok(output);
         };
         self.frame_effects
@@ -371,7 +335,6 @@ impl GroupEffects for Context<'_> {
             coverage.is_some(),
             overwrite.is_some(),
             &shader,
-            &self.budgets.resources,
             at,
         )?;
         let coordinates = self.uniforms.write(bytemuck::cast_slice(&context))?;

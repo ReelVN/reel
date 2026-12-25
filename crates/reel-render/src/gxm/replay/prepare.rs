@@ -43,8 +43,6 @@ pub(in crate::gxm) fn prepare(
         limits,
         state: replay::State::new(size),
         budgets,
-        budget_scope: Budgets::new(limits),
-        tickets: Vec::new(),
         failed_native: Vec::new(),
         images,
         image_cache,
@@ -159,7 +157,6 @@ pub(in crate::gxm) fn prepare(
                         .frame_effects
                         .enabled()
                         .then_some((context.effect_results, EFFECT_QUALITY)),
-                    &budgets.transient,
                     Target::same_allocation,
                     |target| Some(target.view.allocated_bytes() as u64),
                 )
@@ -183,10 +180,7 @@ pub(in crate::gxm) fn prepare(
             context.effect_results,
             &mut context.frame_effects,
             &mut context.offscreen,
-            &context.budget_scope,
-            context.limits.target_bytes,
-            &mut context.tickets,
-        )?;
+        );
         let bytes = context.prepare_target_plan(frame, bytes)?;
         context.frame_effects.plan(bytes, scratch_capacity);
         context.prepare_effect_replacements()?;
@@ -196,7 +190,7 @@ pub(in crate::gxm) fn prepare(
             context
                 .frame_effects
                 .seal(&context.target_writes, |target, token| {
-                    target.pin_effect(token, &budgets.transient)
+                    target.pin_effect(token)
                 });
         }
         drop(std::mem::take(&mut context.offscreen));
@@ -213,7 +207,6 @@ pub(in crate::gxm) fn prepare(
     let (effect_pending, effect_pins) = context.frame_effects.into_work();
     let work = Work {
         stream_started,
-        _tickets: context.tickets,
         _failed_native: context.failed_native,
         _images: context.images,
         _glyphs: context.glyphs,

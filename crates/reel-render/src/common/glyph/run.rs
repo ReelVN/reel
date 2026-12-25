@@ -1,5 +1,5 @@
 //! CPU-only glyph preparation; device adapters own atlas allocation and uploads.
-use super::{GlyphBitmap, GpuError, RasterLimits, Rasterizer};
+use super::{GlyphBitmap, GpuError, Rasterizer};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, RecordLocation},
     resources::ResourceLease,
@@ -59,14 +59,14 @@ impl<'a> RasterRun<'a> {
         &self,
         context: &mut Rasterizer,
         index: usize,
-        limits: RasterLimits,
+        max_dimension: u32,
     ) -> Result<Option<GlyphBitmap>, GpuError> {
         let mut result = Ok(None);
         self.rasterize(
             context,
             std::slice::from_ref(&index),
             std::slice::from_mut(&mut result),
-            limits,
+            max_dimension,
         );
         result
     }
@@ -76,7 +76,7 @@ impl<'a> RasterRun<'a> {
         context: &mut Rasterizer,
         indices: &[usize],
         results: &mut [Result<Option<GlyphBitmap>, GpuError>],
-        limits: RasterLimits,
+        max_dimension: u32,
     ) {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GlyphRaster);
         let mut prepared = match context.prepare(self.source, self.run, self.density) {
@@ -98,7 +98,7 @@ impl<'a> RasterRun<'a> {
                 self.density,
                 index,
                 self.at,
-                limits.clone(),
+                max_dimension.clone(),
             );
         }
     }
@@ -110,7 +110,7 @@ impl<'a> RasterRun<'a> {
         &self,
         contexts: &Rasterizers,
         indices: &[usize],
-        limits: RasterLimits,
+        max_dimension: u32,
     ) -> smallvec::SmallVec<[Result<Option<GlyphBitmap>, GpuError>; 32]> {
         let mut results: smallvec::SmallVec<[_; 32]> = indices.iter().map(|_| Ok(None)).collect();
         #[cfg(not(target_arch = "wasm32"))]
@@ -124,12 +124,12 @@ impl<'a> RasterRun<'a> {
                 .zip(contexts.0.par_iter())
                 .for_each(|((results, indices), context)| {
                     let mut context = context.lock().unwrap();
-                    self.rasterize(&mut context, indices, results, limits.clone());
+                    self.rasterize(&mut context, indices, results, max_dimension.clone());
                 });
             return results;
         }
         let mut context = contexts.0[0].lock().unwrap();
-        self.rasterize(&mut context, indices, &mut results, limits);
+        self.rasterize(&mut context, indices, &mut results, max_dimension);
         results
     }
 }

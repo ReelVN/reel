@@ -1,14 +1,13 @@
-use super::{GpuError, GpuLimits};
-use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits};
+#[cfg(feature = "wgpu")]
+use super::GpuLimits;
+use reel_core::budget::BudgetPool;
+#[cfg(feature = "wgpu")]
+use reel_core::budget::{BudgetCategory, QueueLimits};
 pub(crate) struct Budgets {
     pub(crate) targets: BudgetPool,
     pub(crate) resources: BudgetPool,
-    pub(crate) transient: BudgetPool,
 }
-pub(crate) struct Reservation {
-    pub(crate) _shared: Option<BudgetTicket>,
-    pub(crate) _local: BudgetTicket,
-}
+#[cfg(feature = "wgpu")]
 impl Budgets {
     pub(crate) fn new(limits: GpuLimits) -> Self {
         let pool = |category, max_bytes| {
@@ -23,47 +22,6 @@ impl Budgets {
         Self {
             targets: pool(BudgetCategory::Offscreen, limits.target_bytes),
             resources: pool(BudgetCategory::GpuResource, limits.resource_bytes),
-            transient: pool(BudgetCategory::Temporary, limits.transient_bytes),
         }
     }
-    /// A cached physical target already owns a shared ticket. Charge this
-    /// preparation once for its independent use of that allocation.
-    pub(crate) fn borrow_target(&self, bytes: u64, limit: u64) -> Result<Reservation, GpuError> {
-        let local = self.targets.reserve(bytes).map_err(|_| GpuError::Budget {
-            domain: "offscreen targets",
-            category: Some(BudgetCategory::Offscreen),
-            requested: bytes,
-            available: limit.saturating_sub(self.targets.usage().bytes),
-        })?;
-        Ok(Reservation {
-            _shared: None,
-            _local: local,
-        })
-    }
-}
-pub(crate) fn reserve(
-    pool: &BudgetPool,
-    local: &BudgetPool,
-    bytes: u64,
-    limit: u64,
-    domain: &'static str,
-) -> Result<Reservation, GpuError> {
-    // Test the preparation's own live demand first. Other preparations cannot
-    // hide a request which already exceeds this preparation's own quota.
-    let local = local.reserve(bytes).map_err(|_| GpuError::Budget {
-        domain,
-        category: Some(local.category()),
-        requested: bytes,
-        available: limit.saturating_sub(local.usage().bytes),
-    })?;
-    let shared = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-        domain,
-        category: Some(pool.category()),
-        requested: bytes,
-        available: limit.saturating_sub(pool.usage().bytes),
-    })?;
-    Ok(Reservation {
-        _shared: Some(shared),
-        _local: local,
-    })
 }

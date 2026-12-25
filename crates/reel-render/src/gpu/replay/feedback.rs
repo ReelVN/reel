@@ -32,15 +32,6 @@ impl Context<'_> {
             self.state.scissor = scissor;
             return Ok(output);
         }
-        // Always materialize separately: a child/effect may already own source
-        // pixels, and neither those pixels nor the baseline may be overwritten.
-        if let Some(previous) = &request.baseline {
-            let bytes = target_bytes(previous.storage_size(), self.quality)?;
-            self.tickets.push(
-                self.budget_scope
-                    .borrow_target(bytes, self.gpu.limits.target_bytes)?,
-            );
-        }
         let output = self.target()?;
         self.combine(
             &output,
@@ -65,7 +56,7 @@ impl Context<'_> {
         }
         if pass.mode == crate::common::feedback::Mode::Live {
             self.ensure_sampled(&source.view);
-            let output = source.pin_feedback(&self.budgets.transient)?;
+            let output = source.pin_feedback()?;
             self.frame_effects.hold(output.clone());
             self.feedback_pending
                 .push(request.finish(output, source_excluded));

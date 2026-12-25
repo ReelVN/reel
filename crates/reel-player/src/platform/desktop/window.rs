@@ -30,9 +30,8 @@ use winit::{event_loop::ActiveEventLoop, window::Window};
 
 type Error = Box<dyn std::error::Error>;
 
-/// Desktop windows allow 1 GiB each for GPU resources and offscreen targets,
-/// 64 MiB for transient rendering data and up to 64 MiB per image upload batch.
-/// Explicit limits bypass this selection. Reservations follow actual usage.
+/// Desktop windows default to 1 GiB each for textures and render targets,
+/// with up to 64 MiB per image upload batch.
 fn default_gpu_limits() -> GpuLimits {
     let mut limits = GpuLimits::default();
     if cfg!(any(
@@ -42,7 +41,6 @@ fn default_gpu_limits() -> GpuLimits {
     )) {
         limits.resource_bytes = 1 << 30;
         limits.target_bytes = 1 << 30;
-        limits.transient_bytes = 64 << 20;
         limits.image_upload_bytes_per_prepare = 64 << 20;
     }
     limits
