@@ -26,7 +26,7 @@ mod mask_dag;
 use mask_dag::operations;
 
 #[test]
-fn split_masks_submit_parameter_updates_with_wgpu() {
+fn mask_graphs_submit_parameter_updates_with_wgpu() {
     let pool = pool();
     let mut registry = ResourceRegistry::new(4).unwrap();
     let handles: Vec<_> = (0..4)
@@ -135,10 +135,7 @@ fn split_masks_submit_parameter_updates_with_wgpu() {
             wgpu_renderer.poll().unwrap();
             let bytes = wgpu_renderer.usage().resources;
             if let Some(previous) = wgpu_resident {
-                assert_eq!(
-                    bytes, previous,
-                    "split parameters reuse pipeline and CPU plan storage"
-                );
+                assert_eq!(bytes, previous, "parameter updates reuse the mask pipeline");
             }
             wgpu_resident = Some(bytes);
         }

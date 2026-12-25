@@ -109,7 +109,7 @@ fn sampled_program() -> Arc<EffectProgram> {
 
 /// Independent RGBA accumulators share each fetched vector. Scheduling one
 /// output channel at a time would keep all 61 vectors live across the others.
-fn sampling_program(radius: i32) -> Arc<EffectProgram> {
+pub(crate) fn sampling_program(radius: i32) -> Arc<EffectProgram> {
     sampling_offsets(&(-radius..=radius).map(|n| n as f32).collect::<Vec<_>>())
 }
 fn sampling_offsets(offsets: &[f32]) -> Arc<EffectProgram> {
@@ -816,9 +816,6 @@ fn independent_coverage_tail_preserves_typed_author_program_and_sampler_bound() 
         true
     ));
 }
-
-#[path = "effect_output_tests.rs"]
-mod output_tests;
 
 #[test]
 fn predicates_short_varying_choices_and_retains_uniform_sampling_branches() {

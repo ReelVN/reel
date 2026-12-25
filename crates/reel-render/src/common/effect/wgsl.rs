@@ -50,13 +50,19 @@ fn reel_output(color: vec4<f32>, coverage: f32) -> vec4<f32> {
     var stored = color;
     if mode == 1.0 { stored = floor(clamp(color, vec4(0.0), vec4(1.0)) * 255.0 + 0.5) / 255.0; }
     if mode == 2.0 { stored = quantizeToF16(color); }
-    return stored * coverage * reel_context.slots[2].w;
-}
 "#,
     );
     if masked {
-        source = source.replace("return stored * coverage * reel_context.slots[2].w;", "if reel_context.slots[3].w != 0.0 { stored *= reel_context.slots[2].w; if mode == 1.0 { stored = floor(clamp(stored, vec4(0.0), vec4(1.0)) * 255.0 + 0.5) / 255.0; } if mode == 2.0 { stored = quantizeToF16(stored); } return stored * coverage; } return stored * coverage * reel_context.slots[2].w;");
+        source.push_str(r#"
+    if reel_context.slots[3].w != 0.0 {
+        stored *= reel_context.slots[2].w;
+        if mode == 1.0 { stored = floor(clamp(stored, vec4(0.0), vec4(1.0)) * 255.0 + 0.5) / 255.0; }
+        if mode == 2.0 { stored = quantizeToF16(stored); }
+        return stored * coverage;
     }
+"#);
+    }
+    source.push_str("    return stored * coverage * reel_context.slots[2].w;\n}\n");
     if generated.output_type == EffectType::Float {
         source.push_str("struct ReelEffectVarying { @builtin(position) position: vec4<f32>, @location(0) implicit_source_uv: vec2<f32> }\n");
     } else if masked {

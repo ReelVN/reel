@@ -49,8 +49,6 @@ impl Emitter<'_> {
             }
             if let Some(reduction) = self.reduction(scope, id) {
                 pending.extend(reduction.dependencies());
-            } else if let Some(reduction) = self.scalar_reduction(scope, id) {
-                pending.extend(reduction.dependencies());
             } else {
                 let op = &self.program.nodes()[id.0 as usize].op;
                 if let EffectOp::Select { condition, .. } = *op {

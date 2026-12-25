@@ -23,8 +23,6 @@ use std::rc::Rc;
 mod cg;
 #[path = "effect/control_flow.rs"]
 mod control_flow;
-#[path = "effect/emit_reduction.rs"]
-mod emit_reduction;
 #[path = "effect/gxp_compiler.rs"]
 pub mod gxp_compiler;
 #[path = "effect/preparation.rs"]
@@ -32,8 +30,6 @@ mod preparation;
 pub use preparation::{MAX_SHADER_BYTES, PreparedShader, ShaderTarget, prepare_shader};
 #[path = "effect/reduction.rs"]
 mod reduction;
-#[path = "effect/scalar_reduction.rs"]
-mod scalar_reduction;
 #[path = "effect/wgsl.rs"]
 mod wgsl;
 
@@ -112,32 +108,26 @@ pub fn compile_fragment(
     compile_fragment_with_tail(program, language, OutputTail::Ordinary, max_source_bytes)
 }
 /// Generate one fixed variant without changing the authored effect graph.
-/// If bounded loop blocks exceed the complete source limit, retry the original
-/// four-tap and single-tap loops so an optimization cannot reject a previously
-/// admitted shader.
 pub fn compile_fragment_with_tail(
     program: &EffectProgram,
     language: Language,
     tail: OutputTail,
     max_source_bytes: usize,
 ) -> Result<EffectFragment, GenerateError> {
-    let compile = |max_block_width| -> Result<_, GenerateError> {
-        let generated = generate_inner(program, language, max_source_bytes, max_block_width)?;
-        if tail == OutputTail::AlphaCoverage
-            && !EffectShaderDescriptor::supports_coverage(
-                generated.output_type,
-                program.textures().len() as u32,
-                generated.samples_source,
-            )
-        {
-            return Err(GenerateError::UnsupportedTail);
-        }
-        match language {
-            Language::Wgsl => wgsl::compile(program, generated, tail, max_source_bytes),
-            Language::Cg => cg::compile(program, generated, tail, max_source_bytes),
-        }
-    };
-    source_fallback(compile)
+    let generated = generate(program, language, max_source_bytes)?;
+    if tail == OutputTail::AlphaCoverage
+        && !EffectShaderDescriptor::supports_coverage(
+            generated.output_type,
+            program.textures().len() as u32,
+            generated.samples_source,
+        )
+    {
+        return Err(GenerateError::UnsupportedTail);
+    }
+    match language {
+        Language::Wgsl => wgsl::compile(program, generated, tail, max_source_bytes),
+        Language::Cg => cg::compile(program, generated, tail, max_source_bytes),
+    }
 }
 
 /// The shader language of a prepared pipeline.
@@ -265,32 +255,10 @@ impl std::error::Error for GenerateError {}
 /// Traversal uses an explicit CPU work stack so graph depth cannot overflow it.
 /// The byte limit covers the returned declarations and function, including helpers;
 /// backend-owned entry points and source hooks have their own admission budget.
-/// Simple long sampling reductions use four or five ordered taps per iteration.
-/// A source-limit retry caps blocks at four taps, then retains the single-tap loop.
 pub fn generate(
     program: &EffectProgram,
     language: Language,
     max_source_bytes: usize,
-) -> Result<GeneratedEffect, GenerateError> {
-    source_fallback(|width| generate_inner(program, language, max_source_bytes, width))
-}
-
-fn source_fallback<T>(
-    mut build: impl FnMut(usize) -> Result<T, GenerateError>,
-) -> Result<T, GenerateError> {
-    match build(5) {
-        Err(GenerateError::SourceLimit { .. }) => match build(4) {
-            Err(GenerateError::SourceLimit { .. }) => build(1),
-            result => result,
-        },
-        result => result,
-    }
-}
-fn generate_inner(
-    program: &EffectProgram,
-    language: Language,
-    max_source_bytes: usize,
-    max_block_width: usize,
 ) -> Result<GeneratedEffect, GenerateError> {
     // Every declared parameter needs at least one sixteen-byte slot and more
     // than sixteen source bytes. Reject oversized layouts before allocating them.
@@ -347,8 +315,6 @@ fn generate_inner(
         next_name: 0,
         samples_source: false,
         reductions: HashMap::new(),
-        scalar_reductions: HashMap::new(),
-        max_block_width,
         varying: control_flow::varying(program),
     };
     emitter.run()?;
@@ -429,13 +395,12 @@ struct Scope {
 enum Task {
     Scope(usize, EffectNodeId),
     Emit(usize, EffectNodeId),
-    Reduction(emit_reduction::Continuation),
-    ScalarSum {
+    EndSum {
         scope: usize,
         body: usize,
         id: EffectNodeId,
         name: usize,
-        term: EffectNodeId,
+        sum: Rc<reduction::Reduction>,
     },
     Otherwise {
         parent: usize,
@@ -462,35 +427,21 @@ struct Emitter<'a> {
     scopes: Vec<Scope>,
     next_name: usize,
     samples_source: bool,
-    reductions: HashMap<EffectNodeId, Option<reduction::Reduction>>,
-    scalar_reductions: HashMap<EffectNodeId, Option<Rc<scalar_reduction::ScalarReduction>>>,
-    max_block_width: usize,
+    reductions: HashMap<EffectNodeId, Option<Rc<reduction::Reduction>>>,
     varying: Vec<bool>,
 }
 
 impl Emitter<'_> {
-    fn reduction(&mut self, scope: usize, id: EffectNodeId) -> Option<reduction::Reduction> {
-        if self.scopes[scope].substituted {
+    fn reduction(&mut self, scope: usize, id: EffectNodeId) -> Option<Rc<reduction::Reduction>> {
+        if self.scopes[scope].substituted
+            || !matches!(self.program.nodes()[id.0 as usize].op, EffectOp::Vec4(_))
+        {
             return None;
         }
         let program = self.program;
         self.reductions
             .entry(id)
-            .or_insert_with(|| reduction::Reduction::find(program, id))
-            .clone()
-    }
-    fn scalar_reduction(
-        &mut self,
-        scope: usize,
-        id: EffectNodeId,
-    ) -> Option<Rc<scalar_reduction::ScalarReduction>> {
-        if self.language != Language::Wgsl || self.scopes[scope].substituted {
-            return None;
-        }
-        let program = self.program;
-        self.scalar_reductions
-            .entry(id)
-            .or_insert_with(|| scalar_reduction::ScalarReduction::find(program, id).map(Rc::new))
+            .or_insert_with(|| reduction::Reduction::find(program, id).map(Rc::new))
             .clone()
     }
     fn lookup(&self, mut scope: usize, id: EffectNodeId) -> Option<usize> {
@@ -560,10 +511,6 @@ impl Emitter<'_> {
                             pending.extend(reduction.dependencies());
                             continue;
                         }
-                        if let Some(reduction) = self.scalar_reduction(scope, id) {
-                            pending.extend(reduction.dependencies());
-                            continue;
-                        }
                         let op = &self.program.nodes()[id.0 as usize].op;
                         if let EffectOp::Select {
                             condition,
@@ -594,10 +541,6 @@ impl Emitter<'_> {
                     }
                     if let Some(reduction) = self.reduction(scope, id) {
                         self.begin_reduction(scope, id, reduction, &mut tasks)?;
-                        continue;
-                    }
-                    if let Some(reduction) = self.scalar_reduction(scope, id) {
-                        reduction.emit(self, scope, id, &mut tasks)?;
                         continue;
                     }
                     let node = self.program.nodes()[id.0 as usize].clone();
@@ -651,17 +594,29 @@ impl Emitter<'_> {
                     )?;
                     self.scopes[scope].values.insert(id, name);
                 }
-                Task::Reduction(continuation) => self.emit_reduction(continuation, &mut tasks)?,
-                Task::ScalarSum {
+                Task::EndSum {
                     scope,
                     body,
                     id,
                     name,
-                    term,
+                    sum,
                 } => {
-                    let term = self.value(body, term);
-                    self.line(body, &format!("reel_n{name} += {term};"))?;
+                    self.line(
+                        body,
+                        &format!("reel_n{name} += {};", self.value(body, sum.sample)),
+                    )?;
                     self.line(scope, "}")?;
+                    for &(op, right) in &sum.scale {
+                        self.line(
+                            scope,
+                            &format!(
+                                "reel_n{name} = reel_n{name} {} {}({});",
+                                binary_name(op),
+                                self.language.ty(EffectType::Vec4),
+                                self.value(scope, right)
+                            ),
+                        )?;
+                    }
                     self.scopes[scope].values.insert(id, name);
                 }
                 Task::Otherwise {
@@ -930,7 +885,7 @@ fn constant(language: Language, value: EffectValue) -> String {
 
 #[cfg(test)]
 #[path = "effect_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 fn unary_name(op: EffectUnary) -> &'static str {
     match op {

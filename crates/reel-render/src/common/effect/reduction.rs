@@ -9,7 +9,6 @@ use super::*;
 /// fixed loop, bounding the compiler's simultaneous coordinate temporaries.
 const UNROLLED_SAMPLES: usize = 16;
 
-#[derive(Clone)]
 pub(super) struct Reduction {
     pub initial: [EffectNodeId; 4],
     pub sample: EffectNodeId,
@@ -26,95 +25,6 @@ pub(super) struct Reduction {
     pub dependent: BTreeSet<u32>,
 }
 impl Reduction {
-    pub fn iterations(&self) -> usize {
-        ((i64::from(self.end) - i64::from(self.first)) / i64::from(self.step)) as usize
-    }
-    /// Four or five ordered taps amortize branch control with bounded liveness.
-    /// Keep short reductions, integer-conversion boundaries and complex/branched
-    /// coordinate bodies on the original single-tap loop.
-    pub fn block_width(&self, program: &EffectProgram) -> usize {
-        if self.float_counter
-            && self.iterations() >= 32
-            && self.dependent.len() <= 8
-            && self.small_invariants(program)
-            && matches!(
-                program.nodes()[self.sample.0 as usize].op,
-                EffectOp::SourceSample { .. }
-            )
-            && self.dependent.iter().all(|&id| {
-                if matches!(
-                    program.nodes()[id as usize].op,
-                    EffectOp::SourceSample { .. }
-                ) {
-                    return id == self.sample.0;
-                }
-                matches!(
-                    program.nodes()[id as usize].op,
-                    EffectOp::Constant(EffectValue::Float(_))
-                        | EffectOp::Extract { .. }
-                        | EffectOp::Vec2(_)
-                        | EffectOp::Binary {
-                            op: EffectBinary::Add
-                                | EffectBinary::Subtract
-                                | EffectBinary::Multiply
-                                | EffectBinary::Divide,
-                            ..
-                        }
-                )
-            })
-        {
-            // Five taps reduce loop control and expose more independent reads.
-            // Keep four when five would enlarge the straight-line remainder.
-            // Wider blocks substantially increase Sony Cg temporary registers.
-            if self.iterations() % 5 <= self.iterations() % 4 {
-                5
-            } else {
-                4
-            }
-        } else {
-            1
-        }
-    }
-    fn small_invariants(&self, program: &EffectProgram) -> bool {
-        let mut visited = BTreeSet::new();
-        let mut pending: Vec<_> = self.dependencies().collect();
-        let mut components = 0;
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id.0) {
-                continue;
-            }
-            let node = &program.nodes()[id.0 as usize];
-            components += match node.ty {
-                EffectType::Bool | EffectType::Float => 1,
-                EffectType::Vec2 => 2,
-                EffectType::Vec3 => 3,
-                EffectType::Vec4 => 4,
-            };
-            if components > 16
-                || !matches!(
-                    node.op,
-                    EffectOp::Constant(_)
-                        | EffectOp::Input(_)
-                        | EffectOp::Parameter(_)
-                        | EffectOp::Extract { .. }
-                        | EffectOp::Vec2(_)
-                        | EffectOp::Vec3(_)
-                        | EffectOp::Vec4(_)
-                        | EffectOp::Binary {
-                            op: EffectBinary::Add
-                                | EffectBinary::Subtract
-                                | EffectBinary::Multiply
-                                | EffectBinary::Divide,
-                            ..
-                        }
-                )
-            {
-                return false;
-            }
-            pending.extend(dependencies(&node.op));
-        }
-        true
-    }
     pub fn dependencies(&self) -> impl Iterator<Item = EffectNodeId> + '_ {
         self.initial
             .into_iter()
@@ -256,7 +166,7 @@ impl Reduction {
         }
         let end = integers.last()?.checked_add(step)?;
         scale.reverse();
-        let (invariant, dependent) = invariants(program, sample, &[constant]);
+        let (invariant, dependent) = invariants(program, sample, constant);
         Some(Self {
             initial: lanes,
             sample,
@@ -277,7 +187,7 @@ impl Reduction {
 /// Match typed operations and edge positions, recording only changed float
 /// literals. Shared IDs are already the same expression; no algebraic matching
 /// or commutation can change the source operation order.
-pub(super) fn differences(
+fn differences(
     program: &EffectProgram,
     template: EffectNodeId,
     candidate: EffectNodeId,
@@ -348,10 +258,10 @@ pub(super) fn differences(
 
 /// Hoist only unconditional invariant inputs. Branch-local source reads and
 /// undefined arithmetic keep their selected scope inside the loop body.
-pub(super) fn invariants(
+fn invariants(
     program: &EffectProgram,
     sample: EffectNodeId,
-    literals: &[EffectNodeId],
+    literal: EffectNodeId,
 ) -> (Vec<EffectNodeId>, BTreeSet<u32>) {
     let mut reachable = BTreeSet::new();
     let mut pending = vec![sample];
@@ -362,7 +272,7 @@ pub(super) fn invariants(
     }
     let mut dependent = BTreeSet::new();
     for id in reachable {
-        if literals.contains(&EffectNodeId(id))
+        if id == literal.0
             || dependencies(&program.nodes()[id as usize].op)
                 .iter()
                 .any(|input| dependent.contains(&input.0))
@@ -374,7 +284,7 @@ pub(super) fn invariants(
     let mut visited = BTreeSet::new();
     let mut pending = vec![sample];
     while let Some(id) = pending.pop() {
-        if literals.contains(&id) || !visited.insert(id.0) {
+        if id == literal || !visited.insert(id.0) {
             continue;
         }
         if !dependent.contains(&id.0) {
@@ -386,4 +296,59 @@ pub(super) fn invariants(
         }
     }
     (invariant.into_iter().map(EffectNodeId).collect(), dependent)
+}
+
+impl Emitter<'_> {
+    pub(super) fn begin_reduction(
+        &mut self,
+        scope: usize,
+        id: EffectNodeId,
+        sum: Rc<Reduction>,
+        tasks: &mut Vec<Task>,
+    ) -> Result<(), GenerateError> {
+        let name = self.next_name;
+        let counter = name + 1;
+        self.next_name += 2;
+        self.line(scope, &self.language.mutable(EffectType::Vec4, name))?;
+        let initial = sum.initial.map(|id| self.value(scope, id));
+        let initial = construct(self.language, EffectType::Vec4, &initial);
+        self.line(scope, &format!("reel_n{name} = {initial};"))?;
+        if self.language == Language::Cg {
+            self.line(scope, "#pragma loop (unroll: never)")?;
+        }
+        let declaration = match (self.language, sum.float_counter) {
+            (Language::Cg, true) => format!("float reel_i{name}"),
+            (Language::Cg, false) => format!("int reel_i{name}"),
+            (Language::Wgsl, true) => format!("var reel_i{name}: f32"),
+            (Language::Wgsl, false) => format!("var reel_i{name}: i32"),
+        };
+        self.line(
+            scope,
+            &format!(
+                "for ({declaration} = {}; reel_i{name} != {}; reel_i{name} += {}) {{",
+                sum.first, sum.end, sum.step
+            ),
+        )?;
+        let body = self.child(scope);
+        self.scopes[body].blocked.clone_from(&sum.dependent);
+        self.scopes[body].substituted = true;
+        let value = format!("{}(reel_i{name})", self.language.ty(EffectType::Float));
+        self.line(
+            body,
+            &self
+                .language
+                .declaration(EffectType::Float, counter, &value),
+        )?;
+        self.scopes[body].values.insert(sum.constant, counter);
+        let sample = sum.sample;
+        tasks.push(Task::EndSum {
+            scope,
+            body,
+            id,
+            name,
+            sum,
+        });
+        tasks.push(Task::Scope(body, sample));
+        Ok(())
+    }
 }

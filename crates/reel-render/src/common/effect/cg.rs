@@ -4,34 +4,12 @@
 use super::*;
 use std::fmt::Write;
 
-#[path = "cg/normalized_output.rs"]
-mod normalized_output;
-
 const OUTPUT: &str = r#"
 float4 reel_output(float4 color, float coverage) {
     float mode = reel_context[1].w;
     if (mode == 0.0) return color;
     float4 stored = color;
     if (mode == 1.0) stored = floor(clamp(color, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
-    return stored * coverage * reel_context[2].w;
-}
-"#;
-
-// Only a proved nonnegative, finite output can eagerly evaluate both legs:
-// multiplying an unselected NaN/infinity by zero would change the result.
-// Author arithmetic, including signed-zero provenance, stays unchanged. A final
-// zero sign from opacity may be lost by selection; GXM's UCHAR4 replacement or
-// fixed-function source-over writes both signs to the same UNORM zero byte.
-const NORMALIZED_OUTPUT: &str = r#"
-float4 reel_output(float4 color, float coverage) {
-    float mode = reel_context[1].w;
-    float quantize = float(mode == 1.0);
-    float terminal = float(mode != 0.0);
-    float4 quantized = floor(clamp(color, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
-    float4 stored = color * (1.0 - quantize) + quantized * quantize;
-    float4 composed = stored * coverage * reel_context[2].w;
-    return color * (1.0 - terminal) + composed * terminal;
-}
 "#;
 
 pub(super) const PIXEL_KILL: &str = "clip(0.5 - float(any(fragment_position.xy < reel_clip_rect.xy) || any(fragment_position.xy >= reel_clip_rect.zw)));";
@@ -51,10 +29,6 @@ pub(super) fn compile(
     let mut source =
         String::from("uniform float4 reel_context[10];\nuniform float4 reel_clip_rect;\n");
     let masked = tail == OutputTail::AlphaCoverage;
-    // The ordinary GXM tail has finite coverage/opacity in [0, 1] and modes
-    // 0/1/2. Preserve its original quantization and multiplication order while
-    // letting the compiler keep a proved normalized program in parallel mode.
-    let normalized_output = tail == OutputTail::Ordinary && normalized_output::proven(program);
     source.push_str(&generated.declarations);
     if masked {
         writeln!(
@@ -78,14 +52,19 @@ float4 reel_source_sample(float2 uv) {
 }
 "#);
     }
-    source.push_str(if normalized_output {
-        NORMALIZED_OUTPUT
-    } else {
-        OUTPUT
-    });
+    source.push_str(OUTPUT);
     if masked {
-        source = source.replace("return stored * coverage * reel_context[2].w;", "if (reel_context[3].w != 0.0) { stored *= reel_context[2].w; stored = floor(clamp(stored, 0.0, 1.0) * 255.0 + 0.5) / 255.0; return stored * coverage; } return stored * coverage * reel_context[2].w;");
+        source.push_str(
+            r#"
+    if (reel_context[3].w != 0.0) {
+        stored *= reel_context[2].w;
+        stored = floor(clamp(stored, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+        return stored * coverage;
     }
+"#,
+        );
+    }
+    source.push_str("    return stored * coverage * reel_context[2].w;\n}\n");
     texture_functions(program, source_sampler, &mut source, limit)?;
     source.push_str(&generated.function);
     source.push_str("\nfloat4 main(float2 v_uv : TEXCOORD0, float4 fragment_position : WPOS");
@@ -121,10 +100,6 @@ float4 reel_source_sample(float2 uv) {
         source.push_str("float coverage = clamp(reel_effect(uv, position, reel_context[4].zw), 0.0, 1.0); float mode = reel_context[0].w; if (mode >= 2.0) { coverage = 1.0 - coverage; } if (mode == 1.0 || mode == 2.0) { return reel_output(float4(coverage), reel_tail_coverage); } return reel_output(reel_implicit_source * coverage, reel_tail_coverage);\n}\n");
     } else {
         source.push_str("return reel_output(reel_effect(uv, position, reel_context[4].zw), reel_tail_coverage);\n}\n");
-    }
-    if source.len() > limit && normalized_output {
-        // Drop the optional output specialization when the source budget requires it.
-        source = source.replace(NORMALIZED_OUTPUT, OUTPUT);
     }
     if source.len() > limit {
         return Err(GenerateError::SourceLimit { limit });

@@ -396,51 +396,7 @@ fn dynamic_clamp_uniforms_match_scalar_reference_pixels() {
 }
 
 #[test]
-fn compact_scalar_sampling_matches_unrolled_pixels() {
-    fn program(compact: bool) -> std::sync::Arc<EffectProgram> {
-        let mut nodes = Vec::new();
-        let mut add = |ty, op| {
-            let id = EffectNodeId(nodes.len() as u32);
-            nodes.push(EffectNode { ty, op });
-            id
-        };
-        let binary = |op, left, right| EffectOp::Binary { op, left, right };
-        let float = |value: f32| EffectOp::Constant(EffectValue::Float(value.to_bits()));
-        let uv = add(EffectType::Vec2, EffectOp::Input(EffectInput::Uv));
-        let u = add(EffectType::Float, EffectOp::Extract { value: uv, lane: 0 });
-        let v = add(EffectType::Float, EffectOp::Extract { value: uv, lane: 1 });
-        let offsets = [-0.125, -0.0625, 0., 0.0625, 0.125]
-            .map(|offset| add(EffectType::Float, float(offset)));
-        let zero = offsets[2];
-        let one = add(EffectType::Float, float(1.));
-        let mut sum = zero;
-        for (row, y) in offsets.into_iter().enumerate() {
-            let y = add(EffectType::Float, binary(EffectBinary::Add, v, y));
-            for (column, x) in offsets.into_iter().enumerate() {
-                let x = add(EffectType::Float, binary(EffectBinary::Add, u, x));
-                let uv = add(EffectType::Vec2, EffectOp::Vec2([x, y]));
-                let color = add(EffectType::Vec4, EffectOp::SourceSample { uv });
-                let red = add(
-                    EffectType::Float,
-                    EffectOp::Extract {
-                        value: color,
-                        lane: 0,
-                    },
-                );
-                let weight = add(EffectType::Float, float((1 + row + column) as f32 / 128.));
-                let term = add(
-                    EffectType::Float,
-                    binary(EffectBinary::Multiply, red, weight),
-                );
-                // Swapping the two finite addends leaves the accumulation order
-                // across taps intact while keeping the reference unrolled.
-                let (left, right) = if compact { (sum, term) } else { (term, sum) };
-                sum = add(EffectType::Float, binary(EffectBinary::Add, left, right));
-            }
-        }
-        let output = add(EffectType::Vec4, EffectOp::Vec4([sum, sum, sum, one]));
-        EffectProgram::new(vec![], nodes, output).unwrap()
-    }
+fn long_rgba_sampling_matches_unrolled_pixels() {
     let mut renderer = Renderer::new(
         pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
@@ -450,13 +406,28 @@ fn compact_scalar_sampling_matches_unrolled_pixels() {
         ))
         .unwrap(),
     );
-    let mut capture = |compact| {
-        let program = program(compact);
-        let source =
+    let mut capture = |compact: bool| {
+        let mut program = crate::effect::tests::sampling_program(9);
+        if !compact {
+            // Swap the two finite addends without changing the order of the taps.
+            // The loop recognizer only folds sums with the sample on the right.
+            let mut nodes = program.nodes().to_vec();
+            for node in &mut nodes {
+                if let EffectOp::Binary {
+                    op: EffectBinary::Add,
+                    left,
+                    right,
+                } = &mut node.op
+                {
+                    std::mem::swap(left, right);
+                }
+            }
+            program = EffectProgram::new(vec![], nodes, program.output()).unwrap();
+        }
+        let fragment =
             crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 32768)
-                .unwrap()
-                .source;
-        assert_eq!(source.contains("array<f32, 25>"), compact);
+                .unwrap();
+        assert_eq!(fragment.source.contains("for (var reel_i"), compact);
         let frame = coverage_program_frame(program, false, true, |scene| {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
