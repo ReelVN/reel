@@ -30,7 +30,6 @@ pub(crate) mod occlusion_plan;
 pub(crate) mod offscreen;
 pub(crate) mod precision;
 pub(crate) mod quad_instances;
-pub(crate) mod sampling_domain;
 pub(crate) mod scissor;
 pub(crate) mod source_crop;
 pub(crate) mod source_plan;

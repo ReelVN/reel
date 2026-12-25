@@ -71,7 +71,6 @@ impl<'a> Paint<'a> {
             opaque,
             replace_transparent: false,
             scissor,
-            interior: None,
         }
     }
 }

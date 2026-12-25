@@ -23,19 +23,6 @@ pub(super) fn print(rows: &mut Vec<EffectSample>, line: &mut String, elapsed_ms:
             inputs.rejected_owners,
         );
     }
-    if let Some((paint, dropped)) = reel_render::profiling::drain_paint_regions()
-        && (paint.batches != 0 || paint.transparent_replacements != 0 || dropped != 0)
-    {
-        eprintln!(
-            "[reel-paint-regions] t_ms={elapsed_ms} batches={} extra_draws={} original_scissor_pixels={} direct_scissor_pixels={} transparent_replacements={} transparent_scissor_pixels={} dropped={dropped}",
-            paint.batches,
-            paint.extra_draws,
-            paint.original_pixels,
-            paint.direct_pixels,
-            paint.transparent_replacements,
-            paint.transparent_pixels,
-        );
-    }
     if let Some((frame, dropped)) = reel_render::profiling::drain_frame_completion()
         && (frame.completed != 0 || frame.timeouts != 0 || frame.errors != 0 || dropped != 0)
     {

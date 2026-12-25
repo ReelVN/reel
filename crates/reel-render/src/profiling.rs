@@ -27,19 +27,11 @@ pub use trace::{
 pub(crate) use trace::{
     TraceAttempt, TraceLink, TracePass, record_trace, trace_completed, trace_link, trace_submission,
 };
-mod paint;
-mod paint_domain;
 mod passes;
 mod source_crop;
 #[cfg(all(feature = "gxm", target_os = "vita"))]
 pub(crate) use frames::FrameCompletion;
 pub use frames::{FrameCompletionTiming, drain_frame_completion, set_frame_completion};
-#[cfg(all(feature = "gxm", target_os = "vita"))]
-pub(crate) use paint::record_paint_regions;
-pub use paint::{PaintRegions, drain_paint_regions};
-pub use paint_domain::{PaintDomain, drain_paint_domain};
-#[cfg(feature = "wgpu")]
-pub(crate) use paint_domain::{paint_domain_enabled, record_paint_domain};
 #[cfg(all(feature = "gxm", target_os = "vita"))]
 pub(crate) use passes::record_serial_pass;
 pub use passes::{SerialPassTiming, drain_serial_passes};

@@ -654,52 +654,6 @@ impl Context<'_> {
                 .then(|| mesh.direct_paint(source, repeat, appearance.as_ref()))
                 .flatten()
         };
-        let dimensions = image.texture().size();
-        let direct = crate::common::sampling_domain::direct_paint(
-            &mesh,
-            direct,
-            [dimensions.width, dimensions.height],
-            self.state.size,
-            self.state.scissor,
-            image.texture().mip_level_count(),
-        );
-        #[cfg(feature = "profiling")]
-        if crate::profiling::paint_domain_enabled()
-            && !coverage
-            && yuv.is_none()
-            && source == mesh::PaintSource::Texture
-        {
-            let mut plain = appearance.unwrap_or_default();
-            plain[5][3] = 0.;
-            plain[7][3] = 0.;
-            let sampling = direct.or_else(|| mesh.direct_paint(source, repeat, Some(&plain)));
-            if matches!(sampling, Some(mesh::DirectPaint::RegionalRgba)) {
-                let scissor = self
-                    .state
-                    .scissor
-                    .for_vertices(&mesh.vertices, self.state.size);
-                let pixels = u64::from(scissor.width) * u64::from(scissor.height);
-                let inner = crate::common::sampling_domain::regional_interior(
-                    &mesh,
-                    [dimensions.width, dimensions.height],
-                    self.state.size,
-                    scissor,
-                    image.texture().mip_level_count(),
-                );
-                crate::profiling::record_paint_domain(crate::profiling::PaintDomain {
-                    candidates: 1,
-                    single_quads: u64::from(mesh.vertices.len() == 4 && mesh.indices.len() == 6),
-                    mipmapped: u64::from(image.texture().mip_level_count() > 1),
-                    small_scissors: u64::from(pixels < 65_536),
-                    vertices: mesh.vertices.len() as u64,
-                    original_pixels: pixels,
-                    admitted: u64::from(inner.is_some()),
-                    direct_pixels: inner.map_or(0, |s| u64::from(s.width) * u64::from(s.height)),
-                    dropped: 0,
-                    ..Default::default()
-                });
-            }
-        }
         let state = PaintState {
             bounded: mesh.bounded_color.paint(direct),
             direct,
@@ -734,20 +688,6 @@ impl Context<'_> {
             .is_some_and(|batch| batch.geometry.full(&mesh))
         {
             self.flush_draws()?;
-        }
-        #[cfg(feature = "profiling")]
-        if crate::profiling::paint_domain_enabled()
-            && self.paint_batch.is_none()
-            && self.target_writes.pending(target.slot)
-            && state.opaque.is_none()
-            && crate::common::target_writes::single_quad(&mesh, self.state.size)
-        {
-            crate::profiling::record_paint_domain(crate::profiling::PaintDomain {
-                transparent_quads: 1,
-                transparent_pixels: u64::from(state.scissor.width)
-                    * u64::from(state.scissor.height),
-                ..Default::default()
-            });
         }
         if let Some(batch) = &mut self.paint_batch {
             batch.geometry.push(mesh, state)

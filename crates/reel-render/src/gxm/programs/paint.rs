@@ -54,13 +54,6 @@ impl Kind {
             (DirectPaint::Coverage, _) => Self::DirectCoverage,
         }
     }
-    pub(crate) fn unclamped(self) -> Option<Self> {
-        match self {
-            Self::Regional => Some(Self::Direct),
-            Self::RegionalBounded => Some(Self::DirectBounded),
-            _ => None,
-        }
-    }
 }
 pub(crate) struct PaintPrograms {
     entries: [OnceCell<Box<Shader>>; COUNT * 4],
