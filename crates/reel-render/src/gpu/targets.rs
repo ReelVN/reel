@@ -1,7 +1,5 @@
 use super::{GpuError, Quality};
 pub(super) use crate::common::scissor::Scissor;
-#[cfg(test)]
-pub(super) use crate::common::target_plan::target_pixels;
 
 #[allow(
     unsafe_code,

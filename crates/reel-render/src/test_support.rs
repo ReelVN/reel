@@ -36,34 +36,6 @@ pub(crate) mod fixture;
 #[path = "../../reel-ui/tests/support/r01_fixture.rs"]
 pub(crate) mod r01_fixture;
 
-#[cfg(all(test, any(feature = "wgpu", feature = "gxm")))]
-#[track_caller]
-pub(crate) fn source_sample_program(
-    parameters: Vec<reel_ui::stage::effect::EffectParameter>,
-) -> std::sync::Arc<reel_ui::stage::effect::EffectProgram> {
-    use reel_ui::stage::effect::{
-        EffectInput, EffectNode, EffectNodeId, EffectOp, EffectProgram, EffectType,
-    };
-
-    EffectProgram::new(
-        parameters,
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap()
-}
-
 /// Build the legacy inline test brush from an explicit owning pixel reader.
 #[cfg(all(test, any(feature = "wgpu", feature = "gxm")))]
 pub(crate) fn image_data(lease: &reel_ui::resources::ResourceLease) -> reel_ui::peniko::ImageData {

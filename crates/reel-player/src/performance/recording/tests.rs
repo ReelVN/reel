@@ -6,9 +6,11 @@ mod lifecycle;
 #[test]
 fn recording_keeps_bounded_history_and_writes_complete_totals() {
     let mut recording = Recording::new();
+    // Exercise the sampling entry point before filling the history with timed rows.
+    recording.record(Instant::now(), None, 4096, "First");
     let draw = reel_core::profile::Phase::Draw as usize;
-    let startup_calls = recording.startup.phases.calls[draw];
-    for index in 1..=600 {
+    let initial_calls = recording.total.phases.calls[draw];
+    for index in 2..=600 {
         let mut row = Row {
             elapsed: index * 300_000,
             active: 60_000,
@@ -25,7 +27,8 @@ fn recording_keeps_bounded_history_and_writes_complete_totals() {
     assert_eq!(recording.segments[0].1.loops, 300);
     assert_eq!(recording.segment.1.loops, 300);
     recording.record_device([77; device::NAMES.len()], 512, 256);
-    assert_eq!(recording.total.phases.calls[draw], startup_calls + 600);
+    assert_eq!(recording.total.gpu, 4096);
+    assert_eq!(recording.total.phases.calls[draw], initial_calls + 599);
     let mut output = Vec::new();
     recording
         .report(&mut output, "Window\tlight", "Device failure")

@@ -571,5 +571,5 @@ impl GroupEffects for Context<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests;

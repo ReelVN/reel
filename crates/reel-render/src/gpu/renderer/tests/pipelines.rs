@@ -301,7 +301,7 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
             drawing.pop_group();
             let frame = frame(drawing, [400, 300]);
             let expected_targets = if masked || clipped { 4 } else { 3 };
-            let planned = crate::gpu::targets::target_pixels(
+            let planned = crate::common::target_plan::target_pixels(
                 &frame,
                 None,
                 [400, 300],

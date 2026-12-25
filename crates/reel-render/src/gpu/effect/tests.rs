@@ -1,4 +1,3 @@
-#[cfg(feature = "gpu-tests")]
 use crate::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
 use crate::test_support::r01_fixture;
 use reel_core::{
@@ -15,11 +14,30 @@ use reel_ui::{
     stage::effect::*,
 };
 
+fn source_sample_program() -> std::sync::Arc<EffectProgram> {
+    EffectProgram::new(
+        vec![],
+        vec![
+            EffectNode {
+                ty: EffectType::Vec2,
+                op: EffectOp::Input(EffectInput::Uv),
+            },
+            EffectNode {
+                ty: EffectType::Vec4,
+                op: EffectOp::SourceSample {
+                    uv: EffectNodeId(0),
+                },
+            },
+        ],
+        EffectNodeId(1),
+    )
+    .unwrap()
+}
+
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outputs() {
     let pool = r01_fixture::pool();
-    let program = crate::test_support::source_sample_program(vec![]);
+    let program = source_sample_program();
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 16384).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(
@@ -124,16 +142,12 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
     }
 }
 
-fn coverage_frame(variant: bool) -> reel_ui::frame::RenderFrame {
-    coverage_frame_variant(variant, false, false)
-}
-
 fn coverage_frame_variant(
     variant: bool,
     full: bool,
     materialized: bool,
 ) -> reel_ui::frame::RenderFrame {
-    let program = crate::test_support::source_sample_program(vec![]);
+    let program = source_sample_program();
     coverage_program_frame(program, variant, full, materialized, |_| {})
 }
 
@@ -271,12 +285,11 @@ fn coverage_program_frame(
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn independent_coverage_submission_charges_color_and_mask_targets() {
     let viewport_pixels = 160 * 120;
     let local_source_pixels = 64 * 48;
     for variant in [false, true] {
-        let frame = coverage_frame(variant);
+        let frame = coverage_frame_variant(variant, false, false);
         // The fused tail samples the local source directly. The ordinary effect
         // also materializes a viewport-sized color result.
         let color_pixels = local_source_pixels + viewport_pixels * if variant { 1 } else { 2 };
@@ -327,7 +340,6 @@ fn independent_coverage_submission_charges_color_and_mask_targets() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn full_target_effect_keeps_local_domain_and_initializes_unwritten_pixels() {
     let make_renderer = || {
         Renderer::new(
@@ -358,7 +370,6 @@ fn full_target_effect_keeps_local_domain_and_initializes_unwritten_pixels() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn dynamic_clamp_uniforms_match_scalar_reference_pixels() {
     fn program(minimum: f32, maximum: f32, dynamic: bool) -> std::sync::Arc<EffectProgram> {
         let mut nodes = Vec::new();
@@ -452,7 +463,6 @@ fn dynamic_clamp_uniforms_match_scalar_reference_pixels() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn compact_scalar_sampling_matches_unrolled_pixels() {
     fn program(compact: bool) -> std::sync::Arc<EffectProgram> {
         let mut nodes = Vec::new();
