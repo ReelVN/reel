@@ -250,14 +250,40 @@ fn rethrow_keeps_original_fault_source_through_nested_catches_and_gc() {
 
 #[test]
 fn exhausted_unwind_records_preserve_the_complete_fault_until_hard_teardown() {
-    let p = finally_program(true);
-    let registry = support(&p);
+    // A Leave inside the outer finally must keep the original throw pending.
+    let mut p = fixtures::exception_regions();
+    let f = &mut p.functions[0];
+    let i = Instruction::new;
+    f.code = vec![
+        i(Opcode::LoadConst, 0, 1, 0),
+        i(Opcode::Throw, 0, 0, 0),
+        i(Opcode::Leave, 4, 0, 0),
+        i(Opcode::EndFinally, 0, 0, 0),
+        i(Opcode::EndFinally, 1, 0, 0),
+        i(Opcode::Return, 0, 0, 0),
+    ];
+    let range = |start, end| PcRange {
+        start: Pc(start),
+        end: Pc(end),
+    };
+    f.regions = vec![
+        ExceptionRegion {
+            protected: range(2, 3),
+            catch: None,
+            finally: Some(range(3, 4)),
+        },
+        ExceptionRegion {
+            protected: range(0, 2),
+            catch: None,
+            finally: Some(range(2, 5)),
+        },
+    ];
     let mut limits = VmLimits::default();
     // Leave space for the first finally, but not its nested handler.
     limits.max_unwinds = 1;
     let mut v = Vm::load(
         verify(p, Limits::default()).unwrap(),
-        registry,
+        RuntimeSupport::default(),
         limits,
         SessionEpoch(4),
     )

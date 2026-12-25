@@ -143,7 +143,7 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
             )
             .unwrap();
         }
-        let io = crate::assets::tests::memory_reader::MemoryReader::new(io, wake, false, None);
+        let io = crate::assets::tests::memory_reader::MemoryReader::new(io, wake, false);
         control = Some(io.control());
         Box::new(io)
     });

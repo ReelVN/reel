@@ -32,9 +32,6 @@ fn drive(vm: &mut Session) {
     panic!("virtual list did not settle");
 }
 fn prepared(n: usize) -> Session {
-    prepared_options(n, false)
-}
-fn prepared_options(n: usize, follow_end: bool) -> Session {
     let code = format!(
         r#"
         let mut builds=0; let mut keys=0; let mut sources=0; let mut next={n};
@@ -42,7 +39,7 @@ fn prepared_options(n: usize, follow_end: bool) -> Session {
         fn opening() {{
             let mut i=0; while i<{n} {{ data.items.append(i); i+=1; }}
             stage.replace(column() {{
-                scroll(width:320,height:120,follow_end:{follow_end}) {{
+                scroll(width:320,height:120,follow_end:false) {{
                     list(|| {{ sources+=1; data.items }},key:|x|{{keys+=1;x}},virtual:true,build:|row|{{
                         builds+=1;
                         column(height:20+(row.value%3)*20) {{ button(f"row {{row.value}}"); }}

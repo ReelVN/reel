@@ -2,84 +2,12 @@
 use super::*;
 use reel_ui::{
     WritingMode,
-    app::{RenderRoot, RenderRootOptions, VisualLayerKind, WindowSizePolicy},
-    core::{
-        DefaultProperties, NewWidget, RevealFade, StyleProperty, TextGradient, TextGradientSpace,
-    },
-    dpi::PhysicalSize,
+    core::{NewWidget, RevealFade, StyleProperty, TextGradient, TextGradientSpace},
     frame::{FrameDraw, FrameGlyphRun, FrameOp},
-    imaging::record::Command,
     kurbo::{Point, Vec2},
-    peniko::{Blob, GradientKind, color::ColorSpaceTag},
-    resources::{ResourceData, ResourceHandle, ResourceRegistry, ResourceSnapshot},
+    peniko::GradientKind,
     widgets::Label,
 };
-
-fn font_fixture() -> (Blob<u8>, ResourceRegistry, ResourceHandle) {
-    let bytes = crate::test_support::SHAPING_FONT.to_vec();
-    let font = Blob::from(bytes);
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let handle = registry
-        .register(
-            reel_core::identity::ResourceVersion {
-                key: reel_core::identity::AssetKey("gradient-font".into()),
-                version: reel_core::identity::ContentVersion([1; 32]),
-            },
-            ResourceData::Font(font.clone()),
-        )
-        .unwrap();
-    (font, registry, handle)
-}
-
-fn label_frame(
-    label: Label,
-    font: &Blob<u8>,
-    snapshot: ResourceSnapshot,
-    brush_transform: Option<Affine>,
-    color_space: ColorSpaceTag,
-) -> RenderFrame {
-    let mut root = RenderRoot::new(
-        NewWidget::new(label),
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 300),
-            scale_factor: 1.,
-            default_font: Some(font.clone()),
-        },
-    );
-    let (plan, _) = root.redraw();
-    let mut recording = Scene::new();
-    for layer in &plan.layers {
-        let VisualLayerKind::Scene(scene) = &layer.kind else {
-            continue;
-        };
-        for command in scene.commands().iter() {
-            let Command::Draw(id) = command else {
-                continue;
-            };
-            let Draw::GlyphRun(run) = scene.draw_op(*id) else {
-                continue;
-            };
-            let mut run = run.clone();
-            assert!(run.glyphs.iter().all(|glyph| glyph.id != 0));
-            let reel_ui::imaging::Brush::Gradient(gradient) = &mut run.brush else {
-                panic!("Label must produce the real gradient glyph path")
-            };
-            // The source API has no brush-transform or interpolation-space setter.
-            // Exercise these existing drawing-record fields without changing coverage.
-            run.brush_transform = brush_transform;
-            gradient.interpolation_cs = color_space;
-            recording.draw(Draw::GlyphRun(run));
-        }
-    }
-    let mut widget = RecordWidget::new(recording);
-    widget.clip = false;
-    let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    build(bridge.record(FrameId(1)).unwrap(), snapshot)
-}
 
 fn runs(frame: &RenderFrame) -> impl Iterator<Item = &FrameGlyphRun> {
     frame
@@ -122,7 +50,7 @@ fn color_centroid(pixels: &[[f32; 4]], channel: usize) -> Point {
 
 #[test]
 fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
-    let (font, registry, handle) = font_fixture();
+    let (font, registry, handle) = font_fixture(crate::test_support::SHAPING_FONT);
     let mut renderer = renderer(Default::default());
     eprintln!("adapter={:?}", renderer.gpu.adapter.get_info());
     for mode in [
@@ -133,26 +61,35 @@ fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
         for space in [TextGradientSpace::Bounds, TextGradientSpace::Glyph] {
             let make_frame = |opacity: f64, reverse: bool| {
                 let colors = [[255, 0, 0, 255], [0, 0, 255, 255]];
-                label_frame(
-                    Label::new("田H")
-                        .with_style(StyleProperty::FontSize(120.))
-                        .with_writing_mode(mode)
-                        .with_gradient(Some(TextGradient {
-                            from: colors[usize::from(reverse)],
-                            to: colors[usize::from(!reverse)],
-                            angle: 180.,
-                            space,
-                        }))
-                        .with_reveal_fade(Some(RevealFade {
-                            from: 0,
-                            progress: opacity,
-                            step: 0.,
-                        })),
+                let mut bridge = label_bridge(
+                    NewWidget::new(
+                        Label::new("田H")
+                            .with_style(StyleProperty::FontSize(120.))
+                            .with_writing_mode(mode)
+                            .with_gradient(Some(TextGradient {
+                                from: colors[usize::from(reverse)],
+                                to: colors[usize::from(!reverse)],
+                                angle: 180.,
+                                space,
+                            }))
+                            .with_reveal_fade(Some(RevealFade {
+                                from: 0,
+                                progress: opacity,
+                                step: 0.,
+                            })),
+                    ),
                     &font,
+                );
+                let frame = build(
+                    bridge.record(FrameId(1)).unwrap(),
                     registry.freeze(&[handle]).unwrap(),
-                    None,
-                    ColorSpaceTag::Srgb,
-                )
+                );
+                assert!(
+                    runs(&frame)
+                        .flat_map(|run| run.glyphs.iter())
+                        .all(|glyph| glyph.id != 0)
+                );
+                frame
             };
             let full = make_frame(1., false);
             let (transform, start, axis) = gradient_axis(runs(&full).next().unwrap());

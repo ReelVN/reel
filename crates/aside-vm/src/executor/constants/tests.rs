@@ -295,37 +295,22 @@ fn finish_default(vm: &mut Vm, task: TaskId) -> DeliveryId {
     panic!("default constant did not settle")
 }
 
-fn assert_default_tuple_dag(vm: &Vm, value: Value, shared: bool) {
-    let mut pending = vec![(value, 60)];
-    let mut seen = std::collections::HashSet::new();
-    while let Some((value, depth)) = pending.pop() {
-        if !seen.insert((value.object_key().unwrap(), depth)) {
-            continue;
-        }
-        if depth == 0 {
-            assert_eq!(vm.heap.info(value).unwrap().kind, ObjectKind::String);
-            assert_eq!(
-                vm.heap.byte_segment(value, 0).unwrap(),
-                "共用immutable😀".as_bytes()
-            );
-        } else {
-            let info = vm.heap.info(value).unwrap();
-            assert_eq!(info.kind, ObjectKind::Tuple);
-            assert_eq!(info.len, 2);
-            let a = vm.heap.get_field(value, 0).unwrap();
-            let b = vm.heap.get_field(value, 1).unwrap();
-            if shared {
-                assert!(
-                    a.same_bits(b),
-                    "the live constant cache shares DAG children"
-                );
-            }
-            pending.extend([(a, depth - 1), (b, depth - 1)]);
-        }
+fn assert_default_tuple_dag(vm: &Vm, mut value: Value) {
+    for _ in 0..60 {
+        let info = vm.heap.info(value).unwrap();
+        assert_eq!(info.kind, ObjectKind::Tuple);
+        assert_eq!(info.len, 2);
+        let first = vm.heap.get_field(value, 0).unwrap();
+        assert!(
+            first.same_bits(vm.heap.get_field(value, 1).unwrap()),
+            "the live constant cache shares DAG children"
+        );
+        value = first;
     }
-    assert!(
-        seen.len() < 128,
-        "tuple DAG expanded as an exponential tree"
+    assert_eq!(vm.heap.info(value).unwrap().kind, ObjectKind::String);
+    assert_eq!(
+        vm.heap.byte_segment(value, 0).unwrap(),
+        "共用immutable😀".as_bytes()
     );
     assert!(vm.heap.stats().live_objects < 128);
 }
@@ -354,7 +339,7 @@ fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
     let delivery = finish_default(&mut live, task);
-    assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap(), true);
+    assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap());
     live.discard_delivery(delivery).unwrap();
     collect(&mut live);
     // A direct entry does not need a rooted first-class function value.

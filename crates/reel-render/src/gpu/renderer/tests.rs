@@ -97,6 +97,51 @@ fn frame_from_widget(
         .unwrap()
 }
 
+fn font_fixture(
+    bytes: &[u8],
+) -> (
+    reel_ui::peniko::Blob<u8>,
+    reel_ui::resources::ResourceRegistry,
+    reel_ui::resources::ResourceHandle,
+) {
+    use reel_ui::resources::{ResourceData, ResourceRegistry};
+    let font = reel_ui::peniko::Blob::from(bytes.to_vec());
+    let mut registry = ResourceRegistry::new(4).unwrap();
+    let handle = registry
+        .register(
+            reel_core::identity::ResourceVersion {
+                key: reel_core::identity::AssetKey("label-font".into()),
+                version: reel_core::identity::ContentVersion([1; 32]),
+            },
+            ResourceData::Font(font.clone()),
+        )
+        .unwrap();
+    (font, registry, handle)
+}
+
+fn label_bridge(
+    label: reel_ui::core::NewWidget<reel_ui::widgets::Label>,
+    font: &reel_ui::peniko::Blob<u8>,
+) -> reel_ui::bridge::PresentationBridge {
+    use reel_ui::{
+        app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
+        core::DefaultProperties,
+        dpi::PhysicalSize,
+    };
+    r01_fixture::bridge(RenderRoot::new(
+        label,
+        |_| {},
+        RenderRootOptions {
+            default_properties: Arc::new(DefaultProperties::new()),
+            use_system_fonts: false,
+            size_policy: WindowSizePolicy::User,
+            size: PhysicalSize::new(400, 300),
+            scale_factor: 1.,
+            default_font: Some(font.clone()),
+        },
+    ))
+}
+
 #[cfg(feature = "gpu-tests")]
 fn long_text_fixture() -> (
     reel_ui::resources::ResourceRegistry,
@@ -104,27 +149,10 @@ fn long_text_fixture() -> (
     RenderFrame,
     reel_ui::bridge::PresentationBridge,
 ) {
-    use reel_ui::{
-        app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-        core::*,
-        dpi::PhysicalSize,
-        peniko::Blob,
-        resources::{ResourceData, ResourceRegistry},
-    };
-    let bytes = crate::test_support::LATIN_FONT.to_vec();
-    let font = Blob::from(bytes);
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let handle = registry
-        .register(
-            reel_core::identity::ResourceVersion {
-                key: reel_core::identity::AssetKey("atlas-font".into()),
-                version: reel_core::identity::ContentVersion([1; 32]),
-            },
-            ResourceData::Font(font.clone()),
-        )
-        .unwrap();
+    use reel_ui::core::*;
+    let (font, registry, handle) = font_fixture(crate::test_support::LATIN_FONT);
     let text = "Chat history: office ffi Reel 0123456789. ".repeat(160);
-    let root = RenderRoot::new(
+    let mut bridge = label_bridge(
         NewWidget::new(
             reel_ui::widgets::Label::new(text)
                 // Keep thousands of painted glyphs in the viewport now that Label
@@ -142,17 +170,8 @@ fn long_text_fixture() -> (
             reel_ui::properties::LineBreaking::WordWrap,
             reel_ui::properties::ContentColor::new(Color::WHITE),
         )),
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 300),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
+        &font,
     );
-    let mut bridge = r01_fixture::bridge(root);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
         registry.freeze(&[handle]).unwrap(),

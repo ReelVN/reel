@@ -200,7 +200,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            Box::new(MemoryReader::new(io, wake, true, None))
+            Box::new(MemoryReader::new(io, wake, true))
         })
     }
 

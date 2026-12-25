@@ -66,18 +66,6 @@ fn program(color: bool) -> Arc<EffectProgram> {
     )
     .unwrap()
 }
-fn frames(color: bool) -> Vec<RenderFrame> {
-    frames_with_texture(color, false)
-}
-fn frames_with_texture(color: bool, external: bool) -> Vec<RenderFrame> {
-    frames_with_inputs(color, external, false)
-}
-fn frames_with_inputs(color: bool, external: bool, coverage: bool) -> Vec<RenderFrame> {
-    frames_with_mode(color, external, coverage, false)
-}
-fn frames_with_mode(color: bool, external: bool, coverage: bool, plain: bool) -> Vec<RenderFrame> {
-    frames_with_chain(color, external, coverage, plain, 1)
-}
 fn frames_with_chain(
     color: bool,
     external: bool,
@@ -333,11 +321,14 @@ fn frames_with_chain(
 
 #[test]
 fn prepared_effect_frame_retains_bounds_values_and_shader() {
-    for color in [false, true] {
-        let _ = frames(color);
+    for (color, external, coverage) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        frames_with_chain(color, external, coverage, false, 1);
     }
-    let _ = frames_with_texture(false, true);
-    let _ = frames_with_inputs(false, true, true);
 }
 
 #[cfg(feature = "gpu-tests")]

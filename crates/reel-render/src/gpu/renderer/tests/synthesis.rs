@@ -1,33 +1,17 @@
 //! CPU-only coverage regression using the CJK shaping font.
 use super::*;
-use reel_ui::{
-    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    core::*,
-    dpi::PhysicalSize,
-    peniko::Blob,
-    resources::{ResourceData, ResourceRegistry},
-};
+use reel_ui::core::{NewWidget, StyleProperty};
 
 #[test]
 fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
-    let font = Blob::from(crate::test_support::SHAPING_FONT.to_vec());
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let handle = registry
-        .register(
-            reel_core::identity::ResourceVersion {
-                key: reel_core::identity::AssetKey("synthesis-font".into()),
-                version: reel_core::identity::ContentVersion([1; 32]),
-            },
-            ResourceData::Font(font.clone()),
-        )
-        .unwrap();
+    let (font, registry, handle) = font_fixture(crate::test_support::SHAPING_FONT);
     let mut raster = crate::gpu::glyph::Rasterizer::default();
     for text in [
         "通过令人目眩的街道，突然产生了这样的想法。",
         "街边的展览板到处安置着3D全息投影。",
         "自称IT强国，韩国。",
     ] {
-        let root = RenderRoot::new(
+        let mut bridge = label_bridge(
             NewWidget::new(
                 reel_ui::widgets::Label::new(text)
                     .with_style(StyleProperty::FontFamily("Reel Shaping Fixture".into()))
@@ -36,17 +20,8 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
                         reel_ui::reel_text::FontWeight::new(700.),
                     )),
             ),
-            |_| {},
-            RenderRootOptions {
-                default_properties: Arc::new(DefaultProperties::new()),
-                use_system_fonts: false,
-                size_policy: WindowSizePolicy::User,
-                size: PhysicalSize::new(400, 300),
-                scale_factor: 1.,
-                default_font: Some(font.clone()),
-            },
+            &font,
         );
-        let mut bridge = r01_fixture::bridge(root);
         let frame = build(
             bridge.record(FrameId(1)).unwrap(),
             registry.freeze(&[handle]).unwrap(),

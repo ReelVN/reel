@@ -15,14 +15,6 @@ pub const ECHO_COMPLETIONS: [EchoCompletion; 2] = [EchoCompletion::Ready, EchoCo
 fn instruction(op: Opcode, a: u32, b: u32, c: u32) -> Instruction {
     Instruction::new(op, a, b, c)
 }
-fn parameter(name: u32, ty: u32, mutable: bool) -> Parameter {
-    Parameter {
-        name: SymbolId(name),
-        ty: TypeId(ty),
-        mutable,
-        default: None,
-    }
-}
 fn signature(parameters: Vec<Parameter>, return_type: u32, effects: Effects) -> Signature {
     Signature {
         parameters,
@@ -94,7 +86,16 @@ pub fn helper_native() -> BytecodePackage {
     let mut p = base();
     p.capabilities = vec![SymbolId(5)];
     p.signatures = vec![
-        signature(vec![parameter(4, 1, false)], 1, Effects::ALL),
+        signature(
+            vec![Parameter {
+                name: SymbolId(4),
+                ty: TypeId(1),
+                mutable: false,
+                default: None,
+            }],
+            1,
+            Effects::ALL,
+        ),
         signature(vec![], 1, Effects::ALL),
     ];
     p.natives = vec![NativeDef {

@@ -1,22 +1,12 @@
 use super::*;
 
-fn literal(count: u32, long: bool) -> BytecodePackage {
-    let keys = (0..count)
-        .chain(std::iter::once(7))
-        .map(|i| {
-            if long && i == 15 {
-                "x".repeat(65)
-            } else {
-                format!("pose {i}")
-            }
-        })
-        .collect::<Vec<_>>();
+fn literal(count: u32) -> BytecodePackage {
     let mut constants = Vec::new();
     let mut code = Vec::new();
     let mut fields = Vec::new();
-    for (i, key) in keys.into_iter().enumerate() {
+    for (i, key) in (0..count).chain([7]).enumerate() {
         let register = i as u32 * 2;
-        constants.push(Const::Utf8(key.into()));
+        constants.push(Const::Utf8(format!("pose {key}").into()));
         constants.push(Const::Int(i as i64));
         code.push(op(Opcode::LoadConst, register, register, 0));
         code.push(op(Opcode::LoadConst, register + 1, register + 1, 0));
@@ -28,7 +18,8 @@ fn literal(count: u32, long: bool) -> BytecodePackage {
     package(constants, code, vec![Descriptor::Dict(fields)], result + 1)
 }
 
-fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
+fn execute(count: u32, collect: bool) -> u64 {
+    let mut vm = load(literal(count));
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
@@ -39,7 +30,7 @@ fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
                 task,
                 SliceBudget {
                     instructions: 100_000,
-                    work: work.max(vm.last_usage.required_work),
+                    work: 4096.max(vm.last_usage.required_work),
                     allocation_bytes: (16 << 20).max(vm.last_usage.required_allocation),
                     deadline_ns: None,
                 },
@@ -52,7 +43,7 @@ fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
         }
         assert!(matches!(out, RunOutcome::BudgetYield(_)), "{out:?}");
         if collect {
-            gc(vm);
+            gc(&mut vm);
         }
     };
     assert_eq!(vm.heap.dict_len(result).unwrap(), count);
@@ -68,10 +59,8 @@ fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
 
 #[test]
 fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
-    let mut indexed = load(literal(63, false));
-    let indexed_work = execute(&mut indexed, 63, 4096, false);
-    let mut larger = load(literal(126, false));
-    let larger_work = execute(&mut larger, 126, 4096, true);
+    let indexed_work = execute(63, false);
+    let larger_work = execute(126, true);
     assert!(
         larger_work * 2 < indexed_work * 5,
         "{indexed_work} -> {larger_work}"

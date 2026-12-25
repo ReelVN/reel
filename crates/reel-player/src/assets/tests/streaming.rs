@@ -54,7 +54,6 @@ fn cancel_and_close_release_in_flight_readers_without_a_host_pump() {
                 MemoryAssetIo::new(limits, wake.clone()),
                 wake.clone(),
                 false,
-                None,
             );
             control = Some(io.control());
             Box::new(io)

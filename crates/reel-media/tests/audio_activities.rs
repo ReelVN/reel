@@ -31,9 +31,6 @@ impl Rig {
         Self::with_mixer_capacity(slots, 64)
     }
     fn with_mixer_capacity(slots: u32, max_sounds: usize) -> Self {
-        Self::with_fill(slots, max_sounds, true)
-    }
-    fn with_fill(slots: u32, max_sounds: usize, take_fill: bool) -> Self {
         let control_wakes = Arc::new(AtomicUsize::new(0));
         let count = control_wakes.clone();
         let control_thread = std::thread::current().id();
@@ -65,10 +62,8 @@ impl Rig {
         let mut activities = AudioActivityService::new(mixer, slots, MediaEpoch(7), wake.clone())
             .ok()
             .unwrap();
-        if take_fill {
-            assert!(output.start(activities.take_fill().unwrap()).is_ok());
-            assert!(activities.take_fill().is_none());
-        }
+        assert!(output.start(activities.take_fill().unwrap()).is_ok());
+        assert!(activities.take_fill().is_none());
         Self {
             reclaim,
             output,

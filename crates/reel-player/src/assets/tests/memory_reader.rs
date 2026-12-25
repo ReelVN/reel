@@ -1,8 +1,8 @@
 //! Shared manual-completion host; each reader drains only its own terminals.
 use reel_core::{
-    identity::{ContentVersion, IoId},
-    io::{AssetIo, DescribeRequest, IoCaps, IoEvent, IoPayload, ReadRequest},
-    result::{RejectCode, RejectReason, Rejected, Terminal},
+    identity::IoId,
+    io::{AssetIo, DescribeRequest, IoCaps, IoEvent, ReadRequest},
+    result::{RejectCode, RejectReason, Rejected},
     test_support::MemoryAssetIo,
     wake::WakeSignal,
 };
@@ -22,15 +22,9 @@ pub(crate) struct MemoryReader {
     client: u64,
     owned: BTreeSet<IoId>,
     auto_complete: bool,
-    description: Option<Option<ContentVersion>>,
 }
 impl MemoryReader {
-    pub(crate) fn new(
-        mut io: MemoryAssetIo,
-        wake: WakeSignal,
-        auto_complete: bool,
-        description: Option<Option<ContentVersion>>,
-    ) -> Self {
+    pub(crate) fn new(mut io: MemoryAssetIo, wake: WakeSignal, auto_complete: bool) -> Self {
         let clients = Arc::new(Mutex::new(Clients {
             wakes: BTreeMap::from([(0, wake)]),
             next: 1,
@@ -44,7 +38,6 @@ impl MemoryReader {
             client: 0,
             owned: BTreeSet::new(),
             auto_complete,
-            description,
         }
     }
     pub(crate) fn control(&self) -> Arc<Mutex<MemoryAssetIo>> {
@@ -105,7 +98,6 @@ impl AssetIo for MemoryReader {
             client,
             owned: BTreeSet::new(),
             auto_complete: self.auto_complete,
-            description: self.description,
         }))
     }
     fn capabilities(&self) -> IoCaps {
@@ -142,13 +134,8 @@ impl AssetIo for MemoryReader {
             .lock()
             .unwrap()
             .poll_selected(out, limit, |id| self.owned.contains(&id));
-        for event in &mut out[first..] {
+        for event in &out[first..] {
             self.owned.remove(&event.id);
-            if let Some(version) = self.description
-                && let Terminal::Completed(IoPayload::Described(info)) = &mut event.result
-            {
-                info.version = version;
-            }
         }
         if out.len() != first {
             let wakes = self

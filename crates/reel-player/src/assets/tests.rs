@@ -96,7 +96,7 @@ pub(crate) fn prepared_effect_assets(
                 .unwrap();
             }
         }
-        Box::new(MemoryReader::new(io, wake, true, None))
+        Box::new(MemoryReader::new(io, wake, true))
     })
 }
 
@@ -583,9 +583,6 @@ fn prepared_versions_share_only_live_matching_kinds_and_respect_explicit_retirem
 }
 
 pub(crate) fn memory_assets() -> Assets {
-    memory_assets_with_description(None)
-}
-fn memory_assets_with_description(version: Option<Option<ContentVersion>>) -> Assets {
     with_reader(AssetOptions::default(), |wake| {
         let limits = QueueLimits {
             max_requests: 32,
@@ -606,7 +603,7 @@ fn memory_assets_with_description(version: Option<Option<ContentVersion>>) -> As
             )
             .unwrap();
         }
-        Box::new(MemoryReader::new(io, wake, true, version))
+        Box::new(MemoryReader::new(io, wake, true))
     })
 }
 

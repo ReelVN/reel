@@ -91,8 +91,7 @@ pub(super) fn reach(vm: &mut Vm, task: TaskId, goal: impl Fn(&Vm) -> bool) {
     panic!("stage did not make bounded progress");
 }
 
-fn bound_call(script: bool) -> (Vm, TaskId) {
-    use crate::class::{ClassSlot, State};
+fn bound_native_call() -> (Vm, TaskId) {
     let mut p = fixtures::helper_native();
     p.signatures[0].parameters[0].ty = TypeId(0);
     p.functions[1].bindings[0].ty = TypeId(0);
@@ -101,17 +100,10 @@ fn bound_call(script: bool) -> (Vm, TaskId) {
     let mut native = p.functions[1].clone();
     native.descriptors.clear();
     native.source_map.clear();
-    if script {
-        native.code = vec![
-            Instruction::new(Opcode::LoadConst, 1, 2, 0),
-            Instruction::new(Opcode::Return, 1, 0, 0),
-        ];
-    } else {
-        native.kind = FunctionKind::Native(NativeId(0));
-        native.register_count = 0;
-        native.bindings.clear();
-        native.code.clear();
-    }
+    native.kind = FunctionKind::Native(NativeId(0));
+    native.register_count = 0;
+    native.bindings.clear();
+    native.code.clear();
     p.functions.push(native);
     let f = &mut p.functions[1];
     let Descriptor::Call(call) = &mut f.descriptors[0] else {
@@ -123,23 +115,9 @@ fn bound_call(script: bool) -> (Vm, TaskId) {
         len: 0,
     });
     let mut vm = load(p, support);
-    let method = if script {
-        let closure = vm
-            .heap
-            .alloc_record(ObjectKind::Closure, &[Value::int(2)])
-            .unwrap();
-        let mut layout = [Value::NULL; 9];
-        layout[ClassSlot::Fields as usize] = vm.heap.alloc_array(&[]).unwrap();
-        let class = vm.heap.alloc_record(ObjectKind::Class, &layout).unwrap();
-        let receiver = vm.heap.alloc_instance(class, 0, State::Ready).unwrap();
-        vm.heap
-            .alloc_record(ObjectKind::BoundScript, &[closure, receiver, Value::NULL])
-            .unwrap()
-    } else {
-        let dict = vm.heap.alloc_dict().unwrap();
-        let host = vm.heap.alloc_host(dict, &[], None).unwrap();
-        vm.bind_native(host, FunctionId(2)).unwrap()
-    };
+    let dict = vm.heap.alloc_dict().unwrap();
+    let host = vm.heap.alloc_host(dict, &[], None).unwrap();
+    let method = vm.bind_native(host, FunctionId(2)).unwrap();
     let task = vm
         .start(FunctionId(1), &[method], OWNER, Context::Ordinary)
         .unwrap();
@@ -148,7 +126,7 @@ fn bound_call(script: bool) -> (Vm, TaskId) {
 
 #[test]
 fn interleaved_observers_keep_their_reads_after_retirement() {
-    let (mut vm, first) = bound_call(false);
+    let (mut vm, first) = bound_native_call();
     let start = |vm: &mut Vm, task| {
         let RunOutcome::HostCall(ticket) =
             vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
@@ -263,7 +241,7 @@ fn interleaved_observers_keep_their_reads_after_retirement() {
 
 #[test]
 fn bound_native_call_while_another_task_is_selected() {
-    let (mut vm, task) = bound_call(false);
+    let (mut vm, task) = bound_native_call();
     reach(&mut vm, task, |v| {
         matches!(v.active.frames.data.last(), Some(Frame::Native(_)))
     });

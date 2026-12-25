@@ -28,14 +28,8 @@ struct Fixture {
 }
 
 fn virtual_fixture(total: usize) -> (Fixture, NodeId, NodeId) {
-    virtual_fixture_with_font(total, None)
-}
-fn virtual_fixture_with_font(
-    total: usize,
-    font: Option<reel_ui::peniko::Blob<u8>>,
-) -> (Fixture, NodeId, NodeId) {
     use reel_ui::stage::{VirtualListView, VirtualRow};
-    let mut f = Fixture::new(font);
+    let mut f = Fixture::new(None);
     let mut stage = Stage::default();
     let row = stage
         .create(
@@ -99,9 +93,6 @@ fn virtual_fixture_with_font(
 
 impl Fixture {
     fn new(font: Option<reel_ui::peniko::Blob<u8>>) -> Self {
-        Self::with_canvas(font, None)
-    }
-    fn with_canvas(font: Option<reel_ui::peniko::Blob<u8>>, canvas: Option<[u32; 2]>) -> Self {
         let mut stage = Stage::default();
         let red = stage
             .create(
@@ -158,13 +149,8 @@ impl Fixture {
         ui.set_stage(&stage);
         let widget = ui.widget().prepare();
         let id = widget.id();
-        let widget = if let Some(size) = canvas {
-            reel_ui::core::NewWidget::new(reel_ui::widgets::Canvas::new(widget, size)).erased()
-        } else {
-            widget.erased()
-        };
         let root_widget = RenderRoot::new(
-            widget,
+            widget.erased(),
             |_| {},
             RenderRootOptions {
                 default_properties: Arc::new(DefaultProperties::new()),
