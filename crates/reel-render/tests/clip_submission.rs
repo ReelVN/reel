@@ -10,7 +10,7 @@ mod r01_fixture;
 use r01_fixture::*;
 use reel_core::identity::FrameId;
 use reel_ui::{
-    frame::{FrameBuild, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     imaging::{
         Composite,
         record::{Clip, Draw, Geometry, Scene},
@@ -60,19 +60,20 @@ fn compile_scene(scene: Scene) -> RenderFrame {
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let pool = pool();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [960., 544.],
-            physical_size: SIZE,
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [960., 544.],
+                physical_size: SIZE,
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap()
 }
 
 #[cfg(feature = "profiling")]

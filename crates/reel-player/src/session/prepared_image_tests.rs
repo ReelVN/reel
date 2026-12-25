@@ -152,7 +152,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         identity::FrameId,
     };
     use reel_ui::{
-        frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
+        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
         peniko::Brush,
         resources::ResourceSnapshot,
     };
@@ -217,27 +217,18 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
     assert!(recorded.len() >= 2);
     let snapshot =
         ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-    let mut build = FrameBuild::new(
-        source,
-        snapshot,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        BuildLimits { max_bytes: 4 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 64,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
-        .unwrap()
-        .complete
-    {}
-    let frame = build.finish().unwrap();
+    let frame = source
+        .compile(
+            snapshot,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            BuildLimits { max_bytes: 4 << 20 },
+            &pool,
+        )
+        .unwrap();
     let handles: Vec<_> = frame
         .commands()
         .iter()
@@ -288,7 +279,7 @@ fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
         identity::FrameId,
     };
     use reel_ui::{
-        frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
+        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
         imaging::record::Geometry,
         kurbo::{Point, Rect},
         peniko::Brush,
@@ -342,27 +333,20 @@ fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
         );
         let resources =
             ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(index + 1)).unwrap(),
-            resources,
-            FrameInfo {
-                logical_size: [640., 420.],
-                physical_size: [640, 420],
-            },
-            BuildLimits { max_bytes: 4 << 20 },
-            &pool,
-        )
-        .unwrap();
-        while !build
-            .step(StepBudget {
-                max_commands: 64,
-                max_units: 65536,
-                max_bytes: 1 << 20,
-            })
+        let frame = bridge
+            .record(FrameId(index + 1))
             .unwrap()
-            .complete
-        {}
-        let frame = build.finish().unwrap();
+            .compile(
+                resources,
+                FrameInfo {
+                    logical_size: [640., 420.],
+                    physical_size: [640, 420],
+                },
+                &[],
+                BuildLimits { max_bytes: 4 << 20 },
+                &pool,
+            )
+            .unwrap();
         let draws = frame
             .commands()
             .iter()
@@ -478,7 +462,7 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
             identity::FrameId,
         };
         use reel_ui::{
-            frame::{BuildLimits, FrameBuild, FrameInfo, StepBudget},
+            frame::{BuildLimits, FrameInfo},
             resources::ResourceSnapshot,
         };
         let pool = BudgetPool::new(
@@ -491,27 +475,18 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
         let source = bridge.record(FrameId(1)).unwrap();
         let resources =
             ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-        let mut build = FrameBuild::new(
-            source,
-            resources,
-            FrameInfo {
-                logical_size: [640., 420.],
-                physical_size: [640, 420],
-            },
-            BuildLimits { max_bytes: 4 << 20 },
-            &pool,
-        )
-        .unwrap();
-        while !build
-            .step(StepBudget {
-                max_commands: 64,
-                max_units: 8192,
-                max_bytes: 64 << 10,
-            })
-            .unwrap()
-            .complete
-        {}
-        let frame = build.finish().unwrap();
+        let frame = source
+            .compile(
+                resources,
+                FrameInfo {
+                    logical_size: [640., 420.],
+                    physical_size: [640, 420],
+                },
+                &[],
+                BuildLimits { max_bytes: 4 << 20 },
+                &pool,
+            )
+            .unwrap();
         let clips = frame
             .commands()
             .iter()

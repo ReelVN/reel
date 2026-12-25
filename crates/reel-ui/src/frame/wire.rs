@@ -1,5 +1,6 @@
 //! Snapshot adapters for portable drawing types supplied by Imaging.
 use super::*;
+use crate::kurbo::BezPath;
 
 pub(super) fn save_clip<C: std::borrow::Borrow<Clip>, S: Serializer>(
     clip: &C,

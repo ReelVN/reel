@@ -299,7 +299,7 @@ fn assert_samples(pixels: &[[f32; 4]]) {
     // A too-small target still fits the two borders, with no hole or overlap.
     check(181, 112, [1., 0., 0., 1.]);
     check(190, 137, [0., 1., 1., 1.]);
-    // Ordinary images keep the original mapping direction after FrameBuild conversion.
+    // Ordinary images keep the original mapping direction after the frame compiler conversion.
     check(30, 230, [1., 0., 0., 1.]);
     check(140, 270, [0., 1., 1., 1.]);
     // Tile transforms and the generic image path share the same source mapping.
@@ -338,26 +338,21 @@ fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
         composite: Composite::default(),
     });
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let mut frame = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    loop {
-        match frame.step(step_budget()) {
-            Err(error) => {
-                assert_eq!(error.kind, reel_ui::frame::BuildErrorKind::InvalidRecord);
-                break;
-            }
-            Ok(progress) => assert!(!progress.complete, "invalid inverse reached a render frame"),
-        }
-    }
+    let error = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            registry.freeze(&[handle], &pool).unwrap(),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, reel_ui::frame::BuildErrorKind::InvalidRecord);
 }
 
 #[test]
@@ -396,26 +391,25 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
     }
     let restored = restore.finish().unwrap();
     let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
-    let mut next = FrameBuild::new(
-        bridge.record(FrameId(2)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    next.set_transitions(vec![FrameTransition {
-        root: None,
-        previous: restored,
-        progress: 0.,
-        mask: None,
-    }])
-    .unwrap();
-    while !next.step(step_budget()).unwrap().complete {}
-    let next = next.finish().unwrap();
+    let next = bridge
+        .record(FrameId(2))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[FrameTransition {
+                root: None,
+                previous: restored,
+                progress: 0.,
+                mask: None,
+            }],
+            limits(),
+            &pool,
+        )
+        .unwrap();
     assert!(matches!(renderer.prepare(&next), Err(GpuError::Preparing)));
     renderer
         .gpu()

@@ -9,7 +9,7 @@ use reel_engine::{Epoch, Reading, SessionId, aside::transitions::TransitionPhase
 use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
     core::WidgetId,
-    frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameInfo, RenderFrame},
     resources::ResourceSnapshot,
 };
 
@@ -23,30 +23,19 @@ fn candidate(
     let driver = story;
     driver.sync(bridge, root).unwrap();
     let (source, receipt) = driver.record(bridge, root, FrameId(id)).unwrap().unwrap();
-    let mut build = FrameBuild::new(
-        source,
-        ResourceSnapshot::capture(std::iter::empty(), pool).unwrap(),
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        BuildLimits { max_bytes: 8 << 20 },
-        pool,
-    )
-    .unwrap();
-    build
-        .set_transitions(receipt.frame_transitions().to_vec())
+    let frame = source
+        .compile(
+            ResourceSnapshot::capture(std::iter::empty(), pool).unwrap(),
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            receipt.frame_transitions(),
+            BuildLimits { max_bytes: 8 << 20 },
+            pool,
+        )
         .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 64,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        })
-        .unwrap()
-        .complete
-    {}
-    (receipt, build.finish().unwrap())
+    (receipt, frame)
 }
 
 #[test]

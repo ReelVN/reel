@@ -5,7 +5,7 @@ use r01_fixture::*;
 #[cfg(feature = "gpu-tests")]
 use reel_core::budget::BudgetCategory;
 use reel_core::identity::FrameId;
-use reel_ui::frame::{FrameBuild, FrameInfo};
+use reel_ui::frame::{FrameInfo};
 use reel_ui::{
     imaging::{
         Composite,
@@ -90,19 +90,20 @@ fn frame_from_widget(
 ) -> RenderFrame {
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        snapshot,
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [64, 48],
-        },
-        limits(),
-        pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            snapshot,
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [64, 48],
+            },
+            &[],
+            limits(),
+            pool,
+        )
+        .unwrap()
 }
 
 #[cfg(feature = "gpu-tests")]
@@ -540,27 +541,25 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
     let mut widget = RecordWidget::new(scene);
     widget.capture_included = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [64, 48],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    build
-        .set_transitions(vec![FrameTransition {
-            root: None,
-            previous: retain.finish().unwrap(),
-            progress: 0.5,
-            mask: None,
-        }])
+    let frame = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [64, 48],
+            },
+            &[FrameTransition {
+                root: None,
+                previous: retain.finish().unwrap(),
+                progress: 0.5,
+                mask: None,
+            }],
+            limits(),
+            &pool,
+        )
         .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
     let images = crate::gpu::image_plan::collect(
         std::iter::once(&frame),
         8192,
@@ -634,27 +633,25 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [64, 48],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    build
-        .set_transitions(vec![FrameTransition {
-            root: None,
-            previous: restored,
-            progress: 0.5,
-            mask: None,
-        }])
+    let frame = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [64, 48],
+            },
+            &[FrameTransition {
+                root: None,
+                previous: restored,
+                progress: 0.5,
+                mask: None,
+            }],
+            limits(),
+            &pool,
+        )
         .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
     let mut renderer = renderer(Default::default());
     assert!(matches!(renderer.prepare(&frame), Err(GpuError::Preparing)));
     renderer

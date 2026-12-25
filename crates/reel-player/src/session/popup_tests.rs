@@ -723,7 +723,7 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
 fn whole_stage_retention_groups_popups_once_and_excludes_the_host_background() {
     use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
     use reel_ui::{
-        frame::{BuildLimits, FrameBuild, FrameInfo, RetainBuild, StepBudget},
+        frame::{BuildLimits, FrameInfo, RetainBuild, StepBudget},
         resources::ResourceSnapshot,
     };
     const SOURCE: &str = r##"fn main(){
@@ -762,19 +762,18 @@ fn whole_stage_retention_groups_popups_once_and_excludes_the_host_background() {
         max_bytes: 64 << 10,
     };
     let resources = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
-    let mut build = FrameBuild::new(
-        recording,
-        resources,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        limits,
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step).unwrap().complete {}
-    let frame = build.finish().unwrap();
+    let frame = recording
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            limits,
+            &pool,
+        )
+        .unwrap();
     let mut build = RetainBuild::new(&frame, Some(content), limits, &pool).unwrap();
     while !build.step(step).unwrap().complete {}
     let retained = build.finish().unwrap();
@@ -824,7 +823,7 @@ fn raster_frame(
 ) -> reel_ui::frame::RenderFrame {
     use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
     use reel_ui::{
-        frame::{BuildLimits, FrameBuild, FrameInfo},
+        frame::{BuildLimits, FrameInfo},
         resources::ResourceSnapshot,
     };
     settle_images(ui, bridge, root);
@@ -839,27 +838,18 @@ fn raster_frame(
     );
     let resources =
         ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-    let mut build = FrameBuild::new(
-        source,
-        resources,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        BuildLimits { max_bytes: 8 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(reel_ui::frame::StepBudget {
-            max_commands: 1,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        })
-        .unwrap()
-        .complete
-    {}
-    let frame = build.finish().unwrap();
+    let frame = source
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            BuildLimits { max_bytes: 8 << 20 },
+            &pool,
+        )
+        .unwrap();
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
             key,

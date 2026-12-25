@@ -178,32 +178,18 @@ pub fn widget_bridge(widget: RecordWidget, transform: Affine) -> PresentationBri
     bridge(root(widget.prepare().with_transform(transform)).0)
 }
 pub fn build(source: RecordedSource, snapshot: ResourceSnapshot, pool: &BudgetPool) -> RenderFrame {
-    let mut build = FrameBuild::new(
-        source,
-        snapshot,
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        pool,
-    )
-    .unwrap();
-    let mut slice = step_budget();
-    for _ in 0..100_000 {
-        let p = build.step(slice).unwrap();
-        assert!(
-            p.units <= slice.max_units
-                && p.bytes <= slice.max_bytes
-                && p.commands <= slice.max_commands
-        );
-        if p.complete {
-            return build.finish().unwrap();
-        }
-        slice.max_units = slice.max_units.max(p.minimum_units);
-        slice.max_bytes = slice.max_bytes.max(p.minimum_bytes);
-    }
-    panic!("bounded build made no final progress")
+    source
+        .compile(
+            snapshot,
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits(),
+            pool,
+        )
+        .unwrap()
 }
 pub fn empty_snapshot(pool: &BudgetPool) -> ResourceSnapshot {
     ResourceRegistry::new(0, 0)

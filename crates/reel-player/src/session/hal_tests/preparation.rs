@@ -484,31 +484,22 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
             let Some((recorded, receipt)) = f.story.record(bridge, f.root, id)? else {
                 return Ok(None);
             };
-            let mut build = FrameBuild::new(
-                recorded,
-                ResourceSnapshot::capture(std::iter::once(Ok(source.clone())), &f.pool).unwrap(),
-                FrameInfo {
-                    logical_size: [640., 420.],
-                    physical_size: info.physical_size,
-                },
-                BuildLimits { max_bytes: 8 << 20 },
-                &f.pool,
-            )
-            .unwrap();
-            let mut budget = StepBudget {
-                max_commands: 64,
-                max_units: 8192,
-                max_bytes: 64 << 10,
-            };
-            loop {
-                let progress = build.step(budget).unwrap();
-                if progress.complete {
-                    break;
-                }
-                budget.max_units = budget.max_units.max(progress.minimum_units);
-                budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-            }
-            Ok(Some((build.finish().unwrap(), receipt)))
+            Ok(Some((
+                recorded
+                    .compile(
+                        ResourceSnapshot::capture(std::iter::once(Ok(source.clone())), &f.pool)
+                            .unwrap(),
+                        FrameInfo {
+                            logical_size: [640., 420.],
+                            physical_size: info.physical_size,
+                        },
+                        &[],
+                        BuildLimits { max_bytes: 8 << 20 },
+                        &f.pool,
+                    )
+                    .unwrap(),
+                receipt,
+            )))
         })
         .unwrap();
     assert!(pending.pixels.is_none());

@@ -11,7 +11,7 @@ use crate::{
         self, Composite, Filter, MaskMode,
         record::{self, Clip, Command, Draw, Geometry, Scene},
     },
-    kurbo::{Affine, BezPath, PathEl, Rect, Stroke, Vec2},
+    kurbo::{Affine, PathEl, Rect, Stroke, Vec2},
     peniko::{self, Brush, Gradient, ImageBrush, Style},
 };
 use reel_core::{
@@ -348,23 +348,16 @@ pub struct FrameGlyphRun {
     pub composite: Composite,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct OwnedText(Vec<u8>);
-impl OwnedText {
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("compiler copied complete UTF-8 source")
-    }
-}
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum FrameContextKind {
     Label,
     Widget,
     ChildIndex,
     Slot,
-    Named(OwnedText),
+    Named(String),
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum FrameContextValue {
-    Str(OwnedText),
+    Str(String),
     U64(u64),
     I64(i64),
     Usize(usize),
@@ -372,7 +365,7 @@ pub enum FrameContextValue {
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameSourceLocation {
-    pub file: OwnedText,
+    pub file: String,
     pub line: u32,
     pub column: u32,
 }
@@ -542,422 +535,11 @@ enum ScopeKind {
     Clip,
     Group,
 }
-#[derive(Debug)]
-struct Scope {
-    kind: ScopeKind,
-    command: usize,
-    ink: InkBounds,
-}
-#[derive(Debug)]
-struct Cursor {
-    layer: usize,
-    path: Vec<record::MaskId>,
-    stream: Option<usize>,
-    position: usize,
-    scopes: Vec<Scope>,
-    contexts: Vec<usize>,
-    clips: Vec<usize>,
-    groups: Vec<usize>,
-    owner: WidgetId,
-    owner_range: usize,
-}
-impl Cursor {
-    fn storage_bytes(&self) -> usize {
-        self.path.capacity() * size_of::<record::MaskId>()
-            + self.scopes.capacity() * size_of::<Scope>()
-            + (self.contexts.capacity() + self.clips.capacity() + self.groups.capacity())
-                * size_of::<usize>()
-    }
-    fn advance_command(&mut self, plan: &crate::app::VisualLayerPlan) {
-        self.position += 1;
-        if self.stream.is_some() {
-            return;
-        }
-        let layer = &plan.layers[self.layer];
-        // Ranges are contiguous producer metadata. At most one neighbor is read
-        // per prepaid commit; never scan after work exhaustion to diagnose it.
-        if layer
-            .command_owners()
-            .get(self.owner_range)
-            .is_some_and(|r| r.commands.end == self.position)
-        {
-            self.owner_range += 1;
-            self.owner = layer
-                .command_owners()
-                .get(self.owner_range)
-                .map_or(layer.widget_id, |r| r.owner);
-        }
-    }
-    fn advance_fragment(&mut self, plan: &crate::app::VisualLayerPlan) {
-        self.layer += 1;
-        self.position = 0;
-        self.owner_range = 0;
-        if let Some(layer) = plan.layers.get(self.layer) {
-            self.owner = layer
-                .command_owners()
-                .first()
-                .map_or(layer.widget_id, |r| r.owner);
-        }
-    }
-}
-#[derive(Debug)]
-struct MaskMapping {
-    scene: usize,
-    local: record::MaskId,
-    index: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum CopyField {
-    PathElements,
-    DashPattern,
-    GradientStops,
-    Glyphs,
-    NormalizedCoords,
-    Filters,
-    ContextName,
-    ContextValue,
-    SourceFile,
-    Done,
-}
-
-impl CopyField {
-    // Resolving each field consumes work even when it has no elements.
-    fn next(self) -> Self {
-        match self {
-            Self::PathElements => Self::DashPattern,
-            Self::DashPattern => Self::GradientStops,
-            Self::GradientStops => Self::Glyphs,
-            Self::Glyphs => Self::NormalizedCoords,
-            Self::NormalizedCoords => Self::Filters,
-            Self::Filters => Self::ContextName,
-            Self::ContextName => Self::ContextValue,
-            Self::ContextValue => Self::SourceFile,
-            Self::SourceFile => Self::Done,
-            Self::Done => unreachable!("completed copy job is ready to commit"),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct CopyJob {
-    command: FrameCommand,
-    field: CopyField,
-    index: usize,
-    ink: InkBounds,
-    descend: Option<(record::MaskId, usize)>,
-}
-struct Building {
-    source: RecordedSource,
-    transitions: Vec<FrameTransition>,
-    resources: ResourceSnapshot,
-    info: FrameInfo,
-    commands: Buffer,
-    recordings: Vec<Option<RecordingSource>>,
-    masks: Vec<FrameMask>,
-    cursors: Vec<Cursor>,
-    mappings: Vec<MaskMapping>,
-    job: Option<CopyJob>,
-    budget: DrawingBudget,
-    complete: bool,
-    start_credit: u64,
-    allocation_need: Option<u64>,
-    allocation_credit: u64,
-}
-pub struct FrameBuild {
-    state: Option<Building>,
-    error: Option<BuildError>,
-}
-impl Drop for FrameBuild {
-    fn drop(&mut self) {
-        if let Some(state) = &self.state {
-            state.source.key.cancel();
-        }
-    }
-}
-impl FrameBuild {
-    /// Reserves each frame/scratch allocation before growing its storage.
-    /// The per-frame limit bounds this build; the pool bounds simultaneous frames.
-    /// Source Scene/cache residency is the producer's separate, measured account.
-    pub fn new(
-        mut source: RecordedSource,
-        resources: ResourceSnapshot,
-        info: FrameInfo,
-        limits: BuildLimits,
-        pool: &BudgetPool,
-    ) -> Result<Self, BuildError> {
-        let at = RecordLocation {
-            fragment: 0,
-            command: 0,
-            mask_depth: 0,
-            owner: source.plan.layers.first().map_or_else(
-                || source.geometry[0].id,
-                |l| l.command_owners().first().map_or(l.widget_id, |r| r.owner),
-            ),
-        };
-        let error = |kind| {
-            source.key.cancel();
-            BuildError { at, kind }
-        };
-        if source.plan.layers.len() > u32::MAX as usize {
-            return Err(error(BuildErrorKind::Capacity));
-        }
-        if info.logical_size.iter().any(|v| !v.is_finite() || *v < 0.)
-            || !source.geometry.scale_factor().is_finite()
-            || source.geometry.scale_factor() <= 0.
-        {
-            return Err(error(BuildErrorKind::InvalidRecord));
-        }
-        let mut counts = [0usize; 5];
-        for layer in &source.plan.layers {
-            match &layer.kind {
-                VisualLayerKind::Scene(s) => count_scene(s, &mut counts),
-                VisualLayerKind::External { .. } => {
-                    counts[0] += 1;
-                    counts[4] += 1;
-                }
-            }
-        }
-        if counts[0] > u32::MAX as usize {
-            return Err(error(BuildErrorKind::Capacity));
-        }
-        let initial = size_of::<FrameData>()
-            .checked_add(4 * size_of::<usize>() + size_of::<Building>() + size_of::<FrameDrawing>())
-            .and_then(|n| n.checked_add(storage_bytes(counts)?))
-            .and_then(|n| {
-                n.checked_add(
-                    source
-                        .plan
-                        .layers
-                        .len()
-                        .checked_mul(size_of::<Option<RecordingSource>>())?,
-                )
-            })
-            .and_then(|n| {
-                n.checked_add(
-                    source
-                        .plan
-                        .subtrees
-                        .capacity()
-                        .checked_mul(size_of::<FrameSubtree>())?,
-                )
-            })
-            .and_then(|n| {
-                n.checked_add(
-                    source
-                        .plan
-                        .capture_exclusions
-                        .capacity()
-                        .checked_mul(size_of::<Range<usize>>())?,
-                )
-            })
-            .and_then(|n| n.checked_add(size_of::<Cursor>()))
-            .ok_or_else(|| error(BuildErrorKind::Bytes))?;
-        let budget = DrawingBudget::reserve(pool, limits, initial as u64).map_err(error)?;
-        let recordings = source
-            .plan
-            .layers
-            .iter()
-            .map(|layer| match &layer.kind {
-                VisualLayerKind::Scene(scene) => Some(RecordingSource {
-                    root: Arc::downgrade(scene),
-                    mask_path: Vec::new(),
-                }),
-                VisualLayerKind::External { .. } => None,
-            })
-            .collect();
-        let commands = std::mem::take(&mut source.reusable).prepare(counts);
-        let cursor = Cursor {
-            layer: 0,
-            path: Vec::new(),
-            stream: None,
-            position: 0,
-            scopes: Vec::new(),
-            contexts: Vec::new(),
-            clips: Vec::new(),
-            groups: Vec::new(),
-            owner: at.owner,
-            owner_range: 0,
-        };
-        let cursors = vec![cursor];
-        Ok(Self {
-            state: Some(Building {
-                source,
-                transitions: Vec::new(),
-                resources,
-                info,
-                commands,
-                recordings,
-                masks: Vec::new(),
-                cursors,
-                mappings: Vec::new(),
-                job: None,
-                budget,
-                complete: false,
-                start_credit: 0,
-                allocation_need: None,
-                allocation_credit: 0,
-            }),
-            error: None,
-        })
-    }
-    pub fn set_transitions(&mut self, transitions: Vec<FrameTransition>) -> Result<(), BuildError> {
-        let state = self.state.as_mut().expect("unfinished build");
-        if !state.commands.ops.is_empty() || state.job.is_some() || state.complete {
-            return Err(state.error(BuildErrorKind::InvalidRecord));
-        }
-        let bytes = transitions
-            .iter()
-            .try_fold(
-                transitions.capacity() * size_of::<FrameTransition>(),
-                |bytes, t| {
-                    bytes.checked_add(
-                        2 * size_of::<SceneTransition>()
-                            + 3 * size_of::<Option<WidgetId>>()
-                            + size_of::<usize>()
-                            + t.mask
-                                .as_ref()
-                                .map_or(0, |m| m.images.len() * size_of::<ResourceHandle>()),
-                    )
-                },
-            )
-            .ok_or_else(|| state.error(BuildErrorKind::Bytes))?;
-        state
-            .budget
-            .charge(bytes as u64)
-            .map_err(|kind| state.error(kind))?;
-        state.transitions = transitions;
-        Ok(())
-    }
-    pub fn step(&mut self, budget: StepBudget) -> Result<BuildProgress, BuildError> {
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        let state = self.state.as_mut().expect("unfinished build");
-        match state.step(budget) {
-            Ok(progress) => Ok(progress),
-            Err(error) => {
-                state.source.key.cancel();
-                self.error = Some(error);
-                self.state = None;
-                Err(error)
-            }
-        }
-    }
-    pub fn cancel(self) {}
-    pub fn finish(mut self) -> Result<RenderFrame, BuildError> {
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        let state = self.state.take().expect("unfinished build");
-        if !state.complete {
-            state.source.key.cancel();
-            return Err(state.error(BuildErrorKind::Incomplete));
-        }
-        let Building {
-            mut source,
-            transitions,
-            resources,
-            info,
-            commands,
-            recordings,
-            masks,
-            budget,
-            cursors,
-            mappings,
-            ..
-        } = state;
-        let scratch = size_of::<Building>()
-            + cursors.capacity() * size_of::<Cursor>()
-            + cursors.iter().map(Cursor::storage_bytes).sum::<usize>()
-            + mappings.capacity() * size_of::<MaskMapping>()
-            + masks.capacity() * size_of::<FrameMask>()
-            + transitions.capacity() * size_of::<FrameTransition>();
-        let subtrees = std::mem::take(&mut source.plan.subtrees);
-        let body_end = source.plan.body_commands;
-        let capture_exclusions = std::mem::take(&mut source.plan.capture_exclusions);
-        let (compiled, transition_roots) = retained::compile_transitions(
-            &transitions,
-            &subtrees,
-            body_end,
-            &source.geometry,
-            &resources,
-        )?;
-        let RecordedSource {
-            key,
-            geometry,
-            guard,
-            ..
-        } = source;
-        let masks: BTreeMap<u32, Arc<FrameMask>> = masks
-            .into_iter()
-            .enumerate()
-            .map(|(i, mask)| (i as u32, Arc::new(mask)))
-            .collect();
-        drop((cursors, mappings, transitions));
-        let feedback = commands
-            .groups
-            .iter()
-            .chain(masks.values().flat_map(|m| &m.commands.groups))
-            .filter(|g| g.feedback.is_some())
-            .map(|g| g.owner);
-        let count = feedback.clone().count();
-        let feedback_bytes = if count == 0 {
-            0
-        } else {
-            count * (size_of::<FeedbackSnapshot>() + 4 * size_of::<usize>() + size_of::<WidgetId>())
-                + 2 * size_of::<usize>()
-        };
-        let ticket = budget
-            .finish(scratch as u64, feedback_bytes as u64)
-            .map_err(retained::error)?;
-        let feedback_snapshots = if count == 0 {
-            None
-        } else {
-            let mut owners: Vec<_> = feedback.collect();
-            owners.sort_unstable_by_key(|owner| owner.0);
-            owners.dedup();
-            Some(Arc::from(
-                owners
-                    .into_iter()
-                    .map(|owner| Arc::new(FeedbackSnapshot::new(owner)))
-                    .collect::<Vec<_>>(),
-            ))
-        };
-        Ok(RenderFrame {
-            feedback_capture: None,
-            inner: Arc::new(FrameData {
-                key,
-                info,
-                geometry,
-                drawing: Arc::new(FrameDrawing {
-                    commands,
-                    recordings,
-                    capture_exclusions,
-                    masks,
-                    resources,
-                    transitions: compiled,
-                    feedback_snapshots,
-                    _feedback_capture: None,
-                    ticket,
-                }),
-                subtrees,
-                body_end,
-                transition_roots,
-                _guard: guard,
-            }),
-        })
-    }
-}
 mod build;
-use build::{DrawingBudget, count_scene, storage_bytes, growth_bytes};
+use build::{DrawingBudget, storage_bytes, growth_bytes};
 
 mod validation;
-use validation::{
-    finite, inflate_aa, valid_composite, valid_dash, valid_filter, valid_glyph, valid_path_element,
-    valid_stop, validate_op,
-};
+use validation::{finite, inflate_aa, valid_composite, validate_op};
 fn geometry_bytes(g: &Geometry) -> Option<usize> {
     match g {
         Geometry::Path(p) => p.elements().len().checked_mul(size_of::<PathEl>()),
@@ -1040,26 +622,6 @@ fn payload_bytes(scene: &Scene, c: &Command) -> Option<usize> {
         _ => Some(0),
     }
 }
-fn empty_geometry(g: &Geometry) -> Geometry {
-    match g {
-        Geometry::Rect(r) => Geometry::Rect(*r),
-        Geometry::RoundedRect(r) => Geometry::RoundedRect(*r),
-        Geometry::Path(p) => Geometry::Path(BezPath::with_capacity(p.elements().len())),
-    }
-}
-fn empty_stroke(s: &Stroke) -> Stroke {
-    let mut stroke = Stroke {
-        width: s.width,
-        join: s.join,
-        miter_limit: s.miter_limit,
-        start_cap: s.start_cap,
-        end_cap: s.end_cap,
-        dash_pattern: Default::default(),
-        dash_offset: s.dash_offset,
-    };
-    stroke.dash_pattern.reserve_exact(s.dash_pattern.len());
-    stroke
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ImagePaint {
     pub(crate) color: [f32; 4],
@@ -1112,7 +674,7 @@ fn image_sampling_transform(
     }
 }
 
-fn empty_brush(
+fn frame_brush(
     b: &imaging::Brush,
     resources: &ResourceSnapshot,
     paint: ImagePaint,
@@ -1142,18 +704,7 @@ fn empty_brush(
     }
     Ok(match b {
         imaging::Brush::Solid(c) => Brush::Solid(*c),
-        imaging::Brush::Gradient(g) => {
-            let mut gradient = Gradient {
-                kind: g.kind,
-                extend: g.extend,
-                interpolation_cs: g.interpolation_cs,
-                hue_direction: g.hue_direction,
-                interpolation_alpha_space: g.interpolation_alpha_space,
-                stops: Default::default(),
-            };
-            gradient.stops.reserve_exact(g.stops.len());
-            Brush::Gradient(gradient)
-        }
+        imaging::Brush::Gradient(g) => Brush::Gradient(g.clone()),
         imaging::Brush::Image(i) => {
             let imaging::Image::Raster(image) = &i.image else {
                 return Err(BuildErrorKind::InvalidRecord);
@@ -1174,30 +725,11 @@ fn empty_brush(
         }
     })
 }
-fn empty_clip(c: &Clip, t: Affine) -> Clip {
-    match c {
-        Clip::Fill {
-            transform,
-            shape,
-            fill_rule,
-        } => Clip::Fill {
-            transform: t * *transform,
-            shape: empty_geometry(shape),
-            fill_rule: *fill_rule,
-        },
-        Clip::Stroke {
-            transform,
-            shape,
-            stroke,
-        } => Clip::Stroke {
-            transform: t * *transform,
-            shape: empty_geometry(shape),
-            stroke: empty_stroke(stroke),
-        },
-    }
-}
-fn text(n: usize) -> OwnedText {
-    OwnedText(Vec::with_capacity(n))
+fn transformed_clip(c: &Clip, t: Affine) -> Clip {
+    let mut clip = c.clone();
+    let (Clip::Fill { transform, .. } | Clip::Stroke { transform, .. }) = &mut clip;
+    *transform = t * *transform;
+    clip
 }
 fn make_op(
     scene: &Scene,
@@ -1211,7 +743,7 @@ fn make_op(
     Ok(match c {
         Command::PushClip(id) => (
             LocalId::Clip(*id),
-            FrameOp::PushClip(empty_clip(scene.clip(*id), t)),
+            FrameOp::PushClip(transformed_clip(scene.clip(*id), t)),
         ),
         Command::PopClip => (LocalId::None, FrameOp::PopClip),
         Command::PopGroup => (LocalId::None, FrameOp::PopGroup),
@@ -1287,7 +819,6 @@ fn make_op(
                 })
                 .transpose()?;
             if !invert.is_finite()
-                || feedback.as_ref().is_some_and(|sample| !sample.is_valid())
                 || !(0. ..=1.).contains(&invert)
                 || !finite(effect)
                 || !valid_composite(g.composite)
@@ -1302,11 +833,11 @@ fn make_op(
                     image_mask,
                     effect: prepared_effect,
                     mask_effect: prepared_mask,
-                    clip: g.clip.as_ref().map(|c| empty_clip(c, t)),
+                    clip: g.clip.as_ref().map(|c| transformed_clip(c, t)),
                     mask,
-                    filters: Vec::with_capacity(
-                        filter_chain(g).ok_or(BuildErrorKind::InvalidRecord)?.len(),
-                    ),
+                    filters: filter_chain(g)
+                        .ok_or(BuildErrorKind::InvalidRecord)?
+                        .to_vec(),
                     composite: GroupComposite {
                         alpha: g.composite.alpha,
                         blend: blend.unwrap_or_else(|| g.composite.blend.into()),
@@ -1328,17 +859,17 @@ fn make_op(
                         imaging::ContextKindRef::Widget => FrameContextKind::Widget,
                         imaging::ContextKindRef::ChildIndex => FrameContextKind::ChildIndex,
                         imaging::ContextKindRef::Slot => FrameContextKind::Slot,
-                        imaging::ContextKindRef::Named(s) => FrameContextKind::Named(text(s.len())),
+                        imaging::ContextKindRef::Named(s) => FrameContextKind::Named(s.to_owned()),
                     },
                     value: match c.value {
-                        imaging::ContextValueRef::Str(s) => FrameContextValue::Str(text(s.len())),
+                        imaging::ContextValueRef::Str(s) => FrameContextValue::Str(s.to_owned()),
                         imaging::ContextValueRef::U64(v) => FrameContextValue::U64(v),
                         imaging::ContextValueRef::I64(v) => FrameContextValue::I64(v),
                         imaging::ContextValueRef::Usize(v) => FrameContextValue::Usize(v),
                         imaging::ContextValueRef::Bool(v) => FrameContextValue::Bool(v),
                     },
                     source: c.source.map(|s| FrameSourceLocation {
-                        file: text(s.file.len()),
+                        file: s.file.to_owned(),
                         line: s.line,
                         column: s.column,
                     }),
@@ -1357,9 +888,9 @@ fn make_op(
                 } => FrameDraw::Fill {
                     transform: t * *transform,
                     fill_rule: *fill_rule,
-                    brush: empty_brush(brush, resources, paint)?,
+                    brush: frame_brush(brush, resources, paint)?,
                     brush_transform: image_sampling_transform(brush, *brush_transform, paint)?,
-                    shape: empty_geometry(shape),
+                    shape: shape.clone(),
                     composite: *composite,
                 },
                 Draw::Stroke {
@@ -1371,10 +902,10 @@ fn make_op(
                     composite,
                 } => FrameDraw::Stroke {
                     transform: t * *transform,
-                    stroke: empty_stroke(stroke),
-                    brush: empty_brush(brush, resources, paint)?,
+                    stroke: stroke.clone(),
+                    brush: frame_brush(brush, resources, paint)?,
                     brush_transform: image_sampling_transform(brush, *brush_transform, paint)?,
-                    shape: empty_geometry(shape),
+                    shape: shape.clone(),
                     composite: *composite,
                 },
                 Draw::GlyphRun(g) => FrameDraw::GlyphRun(FrameGlyphRun {
@@ -1397,13 +928,10 @@ fn make_op(
                     font_size: g.font_size,
                     font_embolden: g.font_embolden,
                     hint: g.hint,
-                    normalized_coords: Vec::with_capacity(g.normalized_coords.len()),
-                    style: match &g.style {
-                        Style::Fill(f) => Style::Fill(*f),
-                        Style::Stroke(s) => Style::Stroke(empty_stroke(s)),
-                    },
-                    glyphs: Vec::with_capacity(g.glyphs.len()),
-                    brush: empty_brush(
+                    normalized_coords: g.normalized_coords.to_vec(),
+                    style: g.style.clone(),
+                    glyphs: g.glyphs.to_vec(),
+                    brush: frame_brush(
                         &g.brush,
                         resources,
                         ImagePaint {
@@ -1420,7 +948,6 @@ fn make_op(
                     })
                 }
             };
-            validate_draw(&draw)?;
             (LocalId::Draw(*id), FrameOp::Draw(draw))
         }
     })
@@ -1461,6 +988,3 @@ fn validate_draw(d: &FrameDraw) -> Result<(), BuildErrorKind> {
         Err(BuildErrorKind::InvalidRecord)
     }
 }
-
-mod copy;
-use copy::{copy_field, draw_ink, field_size, initial_ink, source_glyph};

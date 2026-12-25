@@ -265,7 +265,7 @@ impl Plan {
                     }
                     FrameOp::Draw(draw) => {
                         let measure = scopes.last().is_some_and(|scope| scope.measure);
-                        // FrameBuild already bounded ordinary paths. Revisit their
+                        // The frame compiler already bounded ordinary paths. Revisit their
                         // geometry only while replacing an unknown enclosing ink.
                         if !measure && !matches!(draw, FrameDraw::GlyphRun(_)) {
                             continue;

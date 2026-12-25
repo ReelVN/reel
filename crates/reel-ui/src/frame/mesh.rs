@@ -184,17 +184,3 @@ impl FrameMesh {
         InkBounds::Rect(self.warp.ink_bounds(self.bounds))
     }
 }
-
-impl Building {
-    pub(super) fn image_warp(&self) -> Option<&ImageWarp> {
-        let c = self.cursors.last()?;
-        if c.stream.is_some() {
-            return None;
-        }
-        self.source.plan.layers[c.layer]
-            .command_owners()
-            .get(c.owner_range)?
-            .image_warp
-            .as_ref()
-    }
-}

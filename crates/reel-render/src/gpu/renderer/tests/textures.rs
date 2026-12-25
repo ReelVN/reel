@@ -15,7 +15,7 @@ use reel_ui::{
     bridge::{BridgeLimits, PresentationBridge},
     core::*,
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameBuild, FrameInfo, ImageAlphaLayout, StepBudget},
+    frame::{BuildLimits, FrameInfo, ImageAlphaLayout},
     kurbo::{Insets, Rect},
     resources::{ResourceLease, ResourceRegistry, ResourceSnapshot},
     widgets::Image,
@@ -108,27 +108,20 @@ fn frame(lease: ResourceLease, variant: u32, pool: &BudgetPool) -> RenderFrame {
         )
         .unwrap()
     };
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(u64::from(variant) + 1)).unwrap(),
-        ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
-        FrameInfo {
-            logical_size: [64., 48.],
-            physical_size: [64, 48],
-        },
-        BuildLimits { max_bytes: 1 << 20 },
-        pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 128,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
+    bridge
+        .record(FrameId(u64::from(variant) + 1))
         .unwrap()
-        .complete
-    {}
-    build.finish().unwrap()
+        .compile(
+            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            FrameInfo {
+                logical_size: [64., 48.],
+                physical_size: [64, 48],
+            },
+            &[],
+            BuildLimits { max_bytes: 1 << 20 },
+            pool,
+        )
+        .unwrap()
 }
 
 #[test]
@@ -231,27 +224,20 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
         },
     )
     .unwrap();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture(leases.iter().cloned().map(Ok), &pool).unwrap(),
-        FrameInfo {
-            logical_size: [96., 48.],
-            physical_size: [96, 48],
-        },
-        BuildLimits { max_bytes: 1 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 128,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
+    let frame = bridge
+        .record(FrameId(1))
         .unwrap()
-        .complete
-    {}
-    let frame = build.finish().unwrap();
+        .compile(
+            ResourceSnapshot::capture(leases.iter().cloned().map(Ok), &pool).unwrap(),
+            FrameInfo {
+                logical_size: [96., 48.],
+                physical_size: [96, 48],
+            },
+            &[],
+            BuildLimits { max_bytes: 1 << 20 },
+            &pool,
+        )
+        .unwrap();
     let images: Vec<_> = frame
         .commands()
         .iter()
@@ -735,25 +721,18 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
     });
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
     let resources = ResourceSnapshot::capture([Ok(lease), Ok(shader)].into_iter(), pool).unwrap();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        resources,
-        FrameInfo {
-            logical_size: [64., 48.],
-            physical_size: [64, 48],
-        },
-        BuildLimits { max_bytes: 1 << 20 },
-        pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 128,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
+    bridge
+        .record(FrameId(1))
         .unwrap()
-        .complete
-    {}
-    build.finish().unwrap()
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [64., 48.],
+                physical_size: [64, 48],
+            },
+            &[],
+            BuildLimits { max_bytes: 1 << 20 },
+            pool,
+        )
+        .unwrap()
 }

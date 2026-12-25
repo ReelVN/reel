@@ -19,7 +19,7 @@ use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
     core::{DefaultProperties, Widget, WidgetId, WindowEvent},
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameInfo, RenderFrame},
     resources::{ResourceLease, ResourceSnapshot},
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -688,34 +688,18 @@ impl ScenarioCapture {
                 .collect::<Vec<_>>();
             let resources = ResourceSnapshot::capture(leases.into_iter(), &self.pool).unwrap();
             let size = self.size.unwrap();
-            let mut build = FrameBuild::new(
-                source,
-                resources,
-                FrameInfo {
-                    logical_size: size.map(f64::from),
-                    physical_size: size,
-                },
-                BuildLimits { max_bytes: 8 << 20 },
-                &self.pool,
-            )
-            .unwrap();
-            build
-                .set_transitions(receipt.frame_transitions().to_vec())
+            let candidate = source
+                .compile(
+                    resources,
+                    FrameInfo {
+                        logical_size: size.map(f64::from),
+                        physical_size: size,
+                    },
+                    receipt.frame_transitions(),
+                    BuildLimits { max_bytes: 8 << 20 },
+                    &self.pool,
+                )
                 .unwrap();
-            let mut budget = StepBudget {
-                max_commands: 64,
-                max_units: 8192,
-                max_bytes: 64 << 10,
-            };
-            loop {
-                let progress = build.step(budget).unwrap();
-                if progress.complete {
-                    break;
-                }
-                budget.max_units = budget.max_units.max(progress.minimum_units);
-                budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-            }
-            let candidate = build.finish().unwrap();
             (
                 candidate,
                 receipt,

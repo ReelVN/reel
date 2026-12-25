@@ -76,18 +76,20 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
     let image = test_image_data(&lease);
     let weak = lease.downgrade();
     let mut bridge = widget_bridge(RecordWidget::new(image_scene(&image)), Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[h], &pool).unwrap(),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        r01_fixture::limits(),
-        &pool,
-    )
-    .unwrap();
-    build.step(step_budget()).unwrap();
+    let frame = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            registry.freeze(&[h], &pool).unwrap(),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            r01_fixture::limits(),
+            &pool,
+        )
+        .unwrap();
     registry.retire(h);
     assert!(registry.acquire(h).is_err());
     assert_eq!(
@@ -105,8 +107,6 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
     let mut backend = RecordingBackend::new(limits()).unwrap();
     backend.configure(surface()).unwrap();
     drop(lease);
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
     assert!(bridge.accepted_key().is_none());
     let resources: Vec<_> = frame
         .commands()

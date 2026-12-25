@@ -3,7 +3,7 @@ use super::{DeviceBackend, Error, Result, color_capture::capture, log, r01_fixtu
 use reel_core::identity::FrameId;
 use reel_ui::{
     core::PaintImageMask,
-    frame::{FrameBuild, FrameInfo, FrameTransition, RenderFrame, RetainBuild, RetainedScene},
+    frame::{FrameInfo, FrameTransition, RenderFrame, RetainBuild, RetainedScene},
     imaging::{
         Composite,
         record::{Clip, Draw, Geometry, Group, Scene},
@@ -96,24 +96,20 @@ fn frame(scene: Scene, id: u64, transitions: Vec<FrameTransition>) -> Result<Ren
     widget.clip = false;
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
     let pool = r01_fixture::pool();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(id)).map_err(error)?,
-        r01_fixture::empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: SIZE.map(f64::from),
-            physical_size: SIZE,
-        },
-        r01_fixture::limits(),
-        &pool,
-    )
-    .map_err(error)?;
-    build.set_transitions(transitions).map_err(error)?;
-    while !build
-        .step(r01_fixture::step_budget())
+    bridge
+        .record(FrameId(id))
         .map_err(error)?
-        .complete
-    {}
-    build.finish().map_err(error)
+        .compile(
+            r01_fixture::empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: SIZE.map(f64::from),
+                physical_size: SIZE,
+            },
+            &transitions,
+            r01_fixture::limits(),
+            &pool,
+        )
+        .map_err(error)
 }
 
 fn retain(frame: &RenderFrame) -> Result<RetainedScene> {

@@ -183,7 +183,7 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
     use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits};
     use reel_core::identity::{AssetKey, ContentVersion, ResourceVersion};
     use reel_engine::aside::{SliceBudget, VmLimits};
-    use reel_ui::frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget};
+    use reel_ui::frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp};
     use reel_ui::resources::{ResourceHandle, ResourceRegistry};
 
     fn labels(widget: WidgetRef<'_, dyn Widget>, out: &mut Vec<(WidgetId, String)>) {
@@ -215,27 +215,18 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
                 max_bytes: 32 << 20,
             },
         );
-        let mut build = FrameBuild::new(
-            source,
-            resources.0.freeze(resources.1, &pool).unwrap(),
-            FrameInfo {
-                logical_size: [640., 420.],
-                physical_size: [640, 420],
-            },
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
-        )
-        .unwrap();
-        while !build
-            .step(StepBudget {
-                max_commands: 64,
-                max_units: 8192,
-                max_bytes: 64 << 10,
-            })
-            .unwrap()
-            .complete
-        {}
-        let frame = build.finish().unwrap();
+        let frame = source
+            .compile(
+                resources.0.freeze(resources.1, &pool).unwrap(),
+                FrameInfo {
+                    logical_size: [640., 420.],
+                    physical_size: [640, 420],
+                },
+                &[],
+                BuildLimits { max_bytes: 8 << 20 },
+                &pool,
+            )
+            .unwrap();
         assert!(frame.commands().iter().any(|command| matches!(&command.op,
                 FrameOp::Draw(FrameDraw::GlyphRun(run)) if run.font_size == 40. && !run.glyphs.is_empty() && run.glyphs.iter().all(|glyph| glyph.id != 0)
             )), "the Chinese title must produce glyphs from the fixture font");

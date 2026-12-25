@@ -1,31 +1,6 @@
 //! Validation at the saved drawing boundary, before publication to a renderer.
 use super::*;
 
-// The shallow fields have already been checked by validate_op.
-fn path_elements(value: &Geometry) -> bool {
-    match value {
-        Geometry::Path(path) => path.elements().iter().copied().all(valid_path_element),
-        _ => true,
-    }
-}
-fn dash_pattern(value: &Stroke) -> bool {
-    value.dash_pattern.iter().copied().all(valid_dash)
-}
-fn clip_contents(value: &Clip) -> bool {
-    match value {
-        Clip::Fill { shape, .. } => path_elements(shape),
-        Clip::Stroke { shape, stroke, .. } => path_elements(shape) && dash_pattern(stroke),
-    }
-}
-fn gradient_stops(value: &FrameBrush) -> bool {
-    match value {
-        Brush::Gradient(gradient) => gradient.stops.iter().copied().all(valid_stop),
-        _ => true,
-    }
-}
-fn text(value: &OwnedText) -> bool {
-    std::str::from_utf8(&value.0).is_ok()
-}
 pub(super) fn mask(value: &FrameImageMask) -> bool {
     value.bounds.is_finite()
         && value.parameters.iter().all(|v| v.is_finite())
@@ -38,11 +13,8 @@ pub(super) fn command(
 ) -> Result<(), RetainError> {
     validate_op(&command.op).map_err(retained::error)?;
     let valid = match &command.op {
-        FrameOp::PushClip(value) => clip_contents(value),
         FrameOp::PushGroup(value) => {
-            value.clip.as_ref().is_none_or(clip_contents)
-                && value.filters.iter().copied().all(valid_filter)
-                && value.invert.is_finite()
+            value.invert.is_finite()
                 && (0. ..=1.).contains(&value.invert)
                 && value.composite.alpha.is_finite()
                 && (0. ..=1.).contains(&value.composite.alpha)
@@ -51,52 +23,13 @@ pub(super) fn command(
                 && value.mask.is_none_or(|reference| {
                     finite(reference.transform)
                         && masks.contains_key(&reference.mask)
-                        // FrameBuild allocates a mask before descending into its owned scene.
+                    // The compiler numbers a mask before its children.
                         && current_mask.is_none_or(|id| reference.mask > id)
                 })
                 && match value.ink_bounds {
                     InkBounds::Rect(r) => r.is_finite(),
                     _ => true,
                 }
-        }
-        FrameOp::Draw(draw) => {
-            validate_draw(draw).map_err(retained::error)?;
-            match draw {
-                FrameDraw::Fill { shape, brush, .. } => {
-                    path_elements(shape) && gradient_stops(brush)
-                }
-                FrameDraw::Stroke {
-                    shape,
-                    stroke,
-                    brush,
-                    ..
-                } => path_elements(shape) && dash_pattern(stroke) && gradient_stops(brush),
-                FrameDraw::GlyphRun(value) => {
-                    gradient_stops(&value.brush)
-                        && value.glyphs.iter().copied().all(valid_glyph)
-                        && match &value.style {
-                            Style::Stroke(value) => dash_pattern(value),
-                            _ => true,
-                        }
-                }
-                FrameDraw::BlurredRoundedRect(_) | FrameDraw::Mesh(_) => true,
-                FrameDraw::Sprites(s) => s.instances.iter().copied().all(FrameSprite::is_valid),
-                FrameDraw::External(_) => {
-                    return Err(retained::error(BuildErrorKind::UnsupportedRecord));
-                }
-            }
-        }
-        FrameOp::PushContext(context) => {
-            (match &context.kind {
-                FrameContextKind::Named(value) => text(value),
-                _ => true,
-            }) && (match &context.value {
-                FrameContextValue::Str(value) => text(value),
-                _ => true,
-            }) && context
-                .source
-                .as_ref()
-                .is_none_or(|value| text(&value.file))
         }
         _ => true,
     };

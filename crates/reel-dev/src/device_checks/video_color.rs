@@ -6,7 +6,7 @@ use reel_core::{
     image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
 };
 use reel_ui::{
-    frame::{FrameBuild, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     imaging::record::Scene,
     kurbo::{Affine, Rect},
     resources::ResourceRegistry,
@@ -90,27 +90,20 @@ fn frame(pool: &BudgetPool, color: YuvColor, layout: Yuv420Layout, id: u8) -> Re
         Default::default(),
     ));
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(id.into())).map_err(error)?,
-        registry.freeze(&[handle], pool).map_err(error)?,
-        FrameInfo {
-            logical_size: [64., 16.],
-            physical_size: SIZE,
-        },
-        r01_fixture::limits(),
-        pool,
-    )
-    .map_err(error)?;
-    let mut budget = r01_fixture::step_budget();
-    loop {
-        let progress = build.step(budget).map_err(error)?;
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    build.finish().map_err(error)
+    bridge
+        .record(FrameId(id.into()))
+        .map_err(error)?
+        .compile(
+            registry.freeze(&[handle], pool).map_err(error)?,
+            FrameInfo {
+                logical_size: [64., 16.],
+                physical_size: SIZE,
+            },
+            &[],
+            r01_fixture::limits(),
+            pool,
+        )
+        .map_err(error)
 }
 
 // Independent f64 reference: range expansion, Kr/Kb YCbCr matrix, inverse OETF.

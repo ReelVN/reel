@@ -10,10 +10,7 @@ use reel_core::{
 use reel_ui::{
     bridge::PresentationBridge,
     core::{Widget, WidgetId},
-    frame::{
-        FrameBuild, FrameGlyphRun, FrameInfo, FrameTransition, InkBounds, RecordLocation,
-        RetainBuild,
-    },
+    frame::{FrameGlyphRun, FrameInfo, FrameTransition, InkBounds, RecordLocation, RetainBuild},
     imaging::{
         Composite,
         record::{Draw, Geometry, Scene},
@@ -43,34 +40,25 @@ fn build(
     resources: ResourceSnapshot,
     pool: &BudgetPool,
 ) -> RenderFrame {
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(id)).unwrap(),
-        resources,
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        f::limits(),
-        pool,
-    )
-    .unwrap();
-    build
-        .set_transitions(vec![FrameTransition {
-            root: target,
-            previous: previous.clone(),
-            progress: 0.5,
-            mask: None,
-        }])
-        .unwrap();
-    let mut budget = f::step_budget();
-    loop {
-        let progress = build.step(budget).unwrap();
-        if progress.complete {
-            return build.finish().unwrap();
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
+    bridge
+        .record(FrameId(id))
+        .unwrap()
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[FrameTransition {
+                root: target,
+                previous: previous.clone(),
+                progress: 0.5,
+                mask: None,
+            }],
+            f::limits(),
+            pool,
+        )
+        .unwrap()
 }
 fn plan(frame: &RenderFrame, cache: &Cache<(), u8>, budgets: &Budgets) -> Plan {
     Plan::collect(
@@ -160,20 +148,16 @@ fn an_earlier_empty_transition_mask_mapping_invalidates_the_later_backdrop() {
         parameters: [0.; 5],
     };
     let build_pair = |bridge: &mut PresentationBridge, id| {
-        let mut builder = FrameBuild::new(
-            bridge.record(FrameId(id)).unwrap(),
-            f::empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            f::limits(),
-            &pool,
-        )
-        .unwrap();
-        builder
-            .set_transitions(
-                targets
+        bridge
+            .record(FrameId(id))
+            .unwrap()
+            .compile(
+                f::empty_snapshot(&pool),
+                FrameInfo {
+                    logical_size: [400., 300.],
+                    physical_size: [400, 300],
+                },
+                &targets
                     .iter()
                     .enumerate()
                     .map(|(index, target)| FrameTransition {
@@ -182,18 +166,11 @@ fn an_earlier_empty_transition_mask_mapping_invalidates_the_later_backdrop() {
                         progress: 0.5,
                         mask: (index == 0).then(|| mask.clone()),
                     })
-                    .collect(),
+                    .collect::<Vec<_>>(),
+                f::limits(),
+                &pool,
             )
-            .unwrap();
-        let mut budget = f::step_budget();
-        loop {
-            let progress = builder.step(budget).unwrap();
-            if progress.complete {
-                return builder.finish().unwrap();
-            }
-            budget.max_units = budget.max_units.max(progress.minimum_units);
-            budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-        }
+            .unwrap()
     };
     let budgets = Budgets::new(Default::default());
     let all_hot = |frame: &RenderFrame| {

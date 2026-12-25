@@ -17,7 +17,7 @@ fn early_lookup_requires_complete_ordered_image_sources() {
     use reel_core::{budget::OwnedBytes, identity::*};
     use reel_ui::{
         core::Widget,
-        frame::{FrameBuild, FrameTransition, RetainBuild},
+        frame::{FrameTransition, RetainBuild},
         imaging::record::{Draw, Geometry, Group},
         kurbo::{Point, Size},
         peniko::{ImageAlphaType, ImageFormat},
@@ -72,30 +72,30 @@ fn early_lookup_requires_complete_ordered_image_sources() {
         root.inner
             .add(sibling, Point::new(32., 0.), Size::new(32., 32.));
         let mut bridge = r01_fixture::widget_bridge(root, Affine::IDENTITY);
-        let mut build = |id, transitions| {
-            let mut build = FrameBuild::new(
-                bridge.record(FrameId(id)).unwrap(),
-                registry.freeze(&[image], &pool).unwrap(),
-                reel_ui::frame::FrameInfo {
-                    logical_size: [64., 32.],
-                    physical_size: [64, 32],
-                },
-                r01_fixture::limits(),
-                &pool,
-            )
-            .unwrap();
-            build.set_transitions(transitions).unwrap();
-            while !build.step(r01_fixture::step_budget()).unwrap().complete {}
-            build.finish().unwrap()
+        let mut build = |id, transitions: &[FrameTransition]| {
+            bridge
+                .record(FrameId(id))
+                .unwrap()
+                .compile(
+                    registry.freeze(&[image], &pool).unwrap(),
+                    reel_ui::frame::FrameInfo {
+                        logical_size: [64., 32.],
+                        physical_size: [64, 32],
+                    },
+                    transitions,
+                    r01_fixture::limits(),
+                    &pool,
+                )
+                .unwrap()
         };
-        let previous = build(1, vec![]);
+        let previous = build(1, &[]);
         let mut retain =
             RetainBuild::new(&previous, Some(target), r01_fixture::limits(), &pool).unwrap();
         while !retain.step(r01_fixture::step_budget()).unwrap().complete {}
         let previous = retain.finish().unwrap();
         let frame = build(
             2,
-            vec![FrameTransition {
+            &[FrameTransition {
                 root: Some(target),
                 previous: previous.clone(),
                 progress: 0.5,
@@ -104,7 +104,7 @@ fn early_lookup_requires_complete_ordered_image_sources() {
         );
         let overlapping = build(
             3,
-            vec![FrameTransition {
+            &[FrameTransition {
                 root: None,
                 previous,
                 progress: 0.5,

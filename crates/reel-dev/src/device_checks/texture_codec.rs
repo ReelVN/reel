@@ -8,11 +8,9 @@ use reel_core::{
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
     texture::{TextureHeader, TexturePayload},
 };
-use reel_render::{
-    AlphaMode, PresentOutcome, RenderBackend, SurfaceInfo, capture::CaptureEncoding,
-};
+use reel_render::{AlphaMode, PresentOutcome, RenderBackend, SurfaceInfo, capture::CaptureEncoding};
 use reel_ui::{
-    frame::{FrameBuild, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     imaging::record::Scene,
     kurbo::{Affine, Rect},
     resources::{ColorEncoding, ResourceLease, ResourceRegistry},
@@ -113,27 +111,20 @@ fn frame(lease: &ResourceLease, index: u64, pool: &BudgetPool) -> Result<RenderF
     let snapshot =
         reel_ui::resources::ResourceSnapshot::capture([Ok(lease.clone())].into_iter(), pool)
             .map_err(error)?;
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(index)).map_err(error)?,
-        snapshot,
-        FrameInfo {
-            logical_size: SIZE.map(f64::from),
-            physical_size: SIZE,
-        },
-        r01_fixture::limits(),
-        pool,
-    )
-    .map_err(error)?;
-    let mut budget = r01_fixture::step_budget();
-    loop {
-        let progress = build.step(budget).map_err(error)?;
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    build.finish().map_err(error)
+    bridge
+        .record(FrameId(index))
+        .map_err(error)?
+        .compile(
+            snapshot,
+            FrameInfo {
+                logical_size: SIZE.map(f64::from),
+                physical_size: SIZE,
+            },
+            &[],
+            r01_fixture::limits(),
+            pool,
+        )
+        .map_err(error)
 }
 
 fn present(renderer: &mut DeviceBackend, frame: &RenderFrame) -> Result<f64> {

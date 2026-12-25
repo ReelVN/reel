@@ -135,7 +135,7 @@ impl Scissor {
         Self::conservative_bounds(bounds, size)
     }
     /// Bound a completed group's output in frame coordinates, independently of
-    /// its effect-local transform. FrameBuild includes shader effects' logical
+    /// its effect-local transform. the frame compiler includes shader effects' logical
     /// output domain. Only zero-source identity blends qualify.
     /// Retained transitions can draw an older, larger source absent from this ink.
     pub fn group_bounds(

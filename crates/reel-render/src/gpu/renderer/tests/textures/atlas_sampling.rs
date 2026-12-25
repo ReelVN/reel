@@ -40,27 +40,20 @@ fn pattern(
         },
     )
     .unwrap();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
-        FrameInfo {
-            logical_size: [64., 48.],
-            physical_size: [64, 48],
-        },
-        BuildLimits { max_bytes: 1 << 20 },
-        pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 128,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
+    bridge
+        .record(FrameId(1))
         .unwrap()
-        .complete
-    {}
-    build.finish().unwrap()
+        .compile(
+            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            FrameInfo {
+                logical_size: [64., 48.],
+                physical_size: [64, 48],
+            },
+            &[],
+            BuildLimits { max_bytes: 1 << 20 },
+            pool,
+        )
+        .unwrap()
 }
 fn error(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
     a.iter()
@@ -116,19 +109,20 @@ fn panned_image(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
         },
     ));
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(3)).unwrap(),
-        ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        r01_fixture::limits(),
-        pool,
-    )
-    .unwrap();
-    while !build.step(r01_fixture::step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(3))
+        .unwrap()
+        .compile(
+            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            r01_fixture::limits(),
+            pool,
+        )
+        .unwrap()
 }
 
 #[test]
@@ -300,19 +294,20 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
         }),
     ));
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(2)).unwrap(),
-        registry.freeze(&[alias], &pool).unwrap(),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        r01_fixture::limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(r01_fixture::step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
+    let frame = bridge
+        .record(FrameId(2))
+        .unwrap()
+        .compile(
+            registry.freeze(&[alias], &pool).unwrap(),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            r01_fixture::limits(),
+            &pool,
+        )
+        .unwrap();
     let prepared = renderer.prepare(&frame).unwrap();
     assert!(
         prepared

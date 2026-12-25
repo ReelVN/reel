@@ -777,18 +777,18 @@ pub(super) fn command_payload_bytes(command: CommandRef<'_>) -> u64 {
         }
         FrameOp::PushContext(context) => {
             let name = match &context.kind {
-                FrameContextKind::Named(text) => text.0.capacity(),
+                FrameContextKind::Named(text) => text.capacity(),
                 _ => 0,
             };
             let value = match &context.value {
-                FrameContextValue::Str(text) => text.0.capacity(),
+                FrameContextValue::Str(text) => text.capacity(),
                 _ => 0,
             };
             name + value
                 + context
                     .source
                     .as_ref()
-                    .map_or(0, |source| source.file.0.capacity())
+                    .map_or(0, |source| source.file.capacity())
         }
         _ => 0,
     };

@@ -8,7 +8,7 @@ mod r01_fixture;
 use r01_fixture::*;
 use reel_core::identity::FrameId;
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, Renderer};
-use reel_ui::frame::{FrameBuild, FrameInfo, RenderFrame, StepBudget};
+use reel_ui::frame::{FrameInfo, RenderFrame};
 use reel_ui::{
     imaging::{
         Composite, MaskMode,
@@ -403,31 +403,20 @@ fn deeply_nested_masks_use_target_budget_and_preserve_pixels() {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [16, 16],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    let mut budget = StepBudget {
-        max_commands: 64,
-        max_units: 8192,
-        max_bytes: 64 << 10,
-    };
-    loop {
-        let progress = build.step(budget).unwrap();
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    let frame = build.finish().unwrap();
+    let frame = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [16, 16],
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap();
     let low = renderer_with_limits(GpuLimits {
         target_bytes: 8 << 10,
         ..Default::default()

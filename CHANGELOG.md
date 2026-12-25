@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rust hosts now call `source.compile(resources, info, transitions, limits, pool)` to produce a live `RenderFrame`. The `FrameBuild` stepping API has been removed. Frame context text uses `String`.
 - Rust renderers read borrowed `Commands` from drawings and masks. Use `at`, `get`, `slice` or `iter` to resolve payloads. External draws are represented by `FrameDraw::External`.
 - The player retains accepted input geometry across refused frames. Hosts can call `Player::set_accessibility_active` to receive accepted AccessKit updates via `RenderRootSignal::Accessibility` and submit requests with `Player::access_event`.
 

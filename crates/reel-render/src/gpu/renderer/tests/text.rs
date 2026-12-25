@@ -73,24 +73,22 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
         budget.max_units = budget.max_units.max(progress.minimum_units);
         budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(2)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        frame.info(),
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    build
-        .set_transitions(vec![FrameTransition {
-            root: None,
-            previous: retain.finish().unwrap(),
-            progress: 0.5,
-            mask: None,
-        }])
+    let transitioning = bridge
+        .record(FrameId(2))
+        .unwrap()
+        .compile(
+            registry.freeze(&[handle], &pool).unwrap(),
+            frame.info(),
+            &[FrameTransition {
+                root: None,
+                previous: retain.finish().unwrap(),
+                progress: 0.5,
+                mask: None,
+            }],
+            limits(),
+            &pool,
+        )
         .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let transitioning = build.finish().unwrap();
     let mut subject = renderer(Default::default());
     assert!(matches!(
         subject.prepare(&transitioning),

@@ -85,27 +85,21 @@ impl RegionalInstances {
         }
         let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
         bridge.handle_window_event(WindowEvent::Resize(PhysicalSize::new(SIZE[0], SIZE[1])));
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(index as u64 + 1)).map_err(error)?,
-            ResourceSnapshot::capture([Ok(self.image.clone())].into_iter(), pool).map_err(error)?,
-            FrameInfo {
-                logical_size: SIZE.map(f64::from),
-                physical_size: SIZE,
-            },
-            r01_fixture::limits(),
-            pool,
-        )
-        .map_err(error)?;
-        let mut budget = r01_fixture::step_budget();
-        loop {
-            let progress = build.step(budget).map_err(error)?;
-            if progress.complete {
-                break;
-            }
-            budget.max_units = budget.max_units.max(progress.minimum_units);
-            budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-        }
-        build.finish().map_err(error)
+        bridge
+            .record(FrameId(index as u64 + 1))
+            .map_err(error)?
+            .compile(
+                ResourceSnapshot::capture([Ok(self.image.clone())].into_iter(), pool)
+                    .map_err(error)?,
+                FrameInfo {
+                    logical_size: SIZE.map(f64::from),
+                    physical_size: SIZE,
+                },
+                &[],
+                r01_fixture::limits(),
+                pool,
+            )
+            .map_err(error)
     }
 }
 

@@ -28,7 +28,7 @@ pub(super) fn valid_geometry(g: &Geometry) -> bool {
     match g {
         Geometry::Rect(r) => r.is_finite(),
         Geometry::RoundedRect(r) => r.is_finite(),
-        Geometry::Path(_) => true,
+        Geometry::Path(p) => p.elements().iter().copied().all(valid_path_element),
     }
 }
 pub(super) fn valid_stroke(s: &Stroke) -> bool {
@@ -37,6 +37,7 @@ pub(super) fn valid_stroke(s: &Stroke) -> bool {
         && s.miter_limit.is_finite()
         && s.miter_limit >= 0.
         && s.dash_offset.is_finite()
+        && s.dash_pattern.iter().copied().all(valid_dash)
 }
 pub(super) fn valid_clip(c: &Clip) -> bool {
     match c {
@@ -79,20 +80,23 @@ pub(super) fn valid_brush(b: &FrameBrush) -> bool {
                 && i.sampler.alpha.is_finite()
                 && (0.0..=1.).contains(&i.sampler.alpha)
         }
-        Brush::Gradient(g) => match g.kind {
-            peniko::GradientKind::Linear(g) => g.start.is_finite() && g.end.is_finite(),
-            peniko::GradientKind::Radial(g) => {
-                g.start_center.is_finite()
-                    && g.end_center.is_finite()
-                    && g.start_radius.is_finite()
-                    && g.end_radius.is_finite()
-                    && g.start_radius >= 0.
-                    && g.end_radius >= 0.
-            }
-            peniko::GradientKind::Sweep(g) => {
-                g.center.is_finite() && g.start_angle.is_finite() && g.end_angle.is_finite()
-            }
-        },
+        Brush::Gradient(g) => {
+            g.stops.iter().copied().all(valid_stop)
+                && match g.kind {
+                    peniko::GradientKind::Linear(g) => g.start.is_finite() && g.end.is_finite(),
+                    peniko::GradientKind::Radial(g) => {
+                        g.start_center.is_finite()
+                            && g.end_center.is_finite()
+                            && g.start_radius.is_finite()
+                            && g.end_radius.is_finite()
+                            && g.start_radius >= 0.
+                            && g.end_radius >= 0.
+                    }
+                    peniko::GradientKind::Sweep(g) => {
+                        g.center.is_finite() && g.start_angle.is_finite() && g.end_angle.is_finite()
+                    }
+                }
+        }
     }
 }
 pub(super) fn valid_filter(f: Filter) -> bool {
@@ -121,10 +125,14 @@ pub(super) fn valid_filter(f: Filter) -> bool {
     }
 }
 pub(super) fn validate_op(op: &FrameOp) -> Result<(), BuildErrorKind> {
+    if let FrameOp::Draw(draw) = op {
+        validate_draw(draw)?;
+    }
     let valid = match op {
         FrameOp::PushClip(c) => valid_clip(c),
         FrameOp::PushGroup(g) => {
             g.clip.as_ref().is_none_or(valid_clip)
+                && g.filters.iter().copied().all(valid_filter)
                 && g.feedback.as_ref().is_none_or(FrameFeedback::is_valid)
                 && g.effect
                     .iter()
@@ -145,6 +153,7 @@ pub(super) fn validate_op(op: &FrameOp) -> Result<(), BuildErrorKind> {
                 && s.bounds.width() > 0.
                 && s.bounds.height() > 0.
                 && valid_brush(&Brush::Image(s.brush))
+                && s.instances.iter().copied().all(FrameSprite::is_valid)
         }
         FrameOp::Draw(FrameDraw::Mesh(mesh)) => {
             mesh.bounds.is_finite()
@@ -155,6 +164,7 @@ pub(super) fn validate_op(op: &FrameOp) -> Result<(), BuildErrorKind> {
         }
         FrameOp::Draw(FrameDraw::GlyphRun(g)) => {
             valid_brush(&g.brush)
+                && g.glyphs.iter().copied().all(valid_glyph)
                 && match &g.style {
                     Style::Stroke(s) => valid_stroke(s),
                     _ => true,

@@ -259,7 +259,7 @@ mod tests {
         identity::FrameId,
     };
     use reel_ui::{
-        frame::{FrameBuild, FrameInfo},
+        frame::{FrameInfo},
         imaging::{
             Composite,
             record::{Draw, Geometry, Scene},
@@ -294,19 +294,20 @@ mod tests {
         let mut widget = RecordWidget::new(scene);
         widget.clip = false;
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&source_pool),
-            FrameInfo {
-                logical_size: [65., 11.],
-                physical_size: [65, 11],
-            },
-            limits(),
-            &source_pool,
-        )
-        .unwrap();
-        while !build.step(step_budget()).unwrap().complete {}
-        let frame = build.finish().unwrap();
+        let frame = bridge
+            .record(FrameId(1))
+            .unwrap()
+            .compile(
+                empty_snapshot(&source_pool),
+                FrameInfo {
+                    logical_size: [65., 11.],
+                    physical_size: [65, 11],
+                },
+                &[],
+                limits(),
+                &source_pool,
+            )
+            .unwrap();
         let output = BudgetPool::new(
             BudgetCategory::Temporary,
             QueueLimits {

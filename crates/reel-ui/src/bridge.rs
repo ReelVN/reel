@@ -105,7 +105,7 @@ impl Drop for CandidateGuard {
         }
     }
 }
-/// One real paint/geometry cycle, moved into the resumable compiler without flattening.
+/// One paint and geometry cycle, consumed by the live frame compiler.
 #[derive(Debug)]
 pub struct RecordedSource {
     pub(crate) reusable: crate::frame::Buffer,
@@ -124,7 +124,7 @@ impl RecordedSource {
     }
     /// Explicit CPU reference; returns UnsupportedRecord for resource draws and
     /// blend modes Imaging cannot express.
-    /// Production FrameBuild never calls this.
+    /// The frame compiler never calls this.
     pub fn scene(&self) -> Result<&Scene, crate::frame::BuildError> {
         self.reference_scene
             .get_or_init(|| {

@@ -6,7 +6,7 @@ use reel_core::{
 };
 use reel_ui::{
     core::PaintImageMask,
-    frame::{FrameBuild, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     imaging::record::{Clip, Draw, Geometry, Group, Scene},
     kurbo::{Affine, Rect},
     peniko::{Color, ImageAlphaType, ImageFormat},
@@ -148,27 +148,20 @@ fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFram
         parameters: [0.53, 0.12, -0.17, 0., if clip == 2 { 1. } else { 0. }],
     });
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(id)).map_err(error)?,
-        registry.freeze(&handles, &pool).map_err(error)?,
-        FrameInfo {
-            logical_size: [w, h],
-            physical_size: size,
-        },
-        r01_fixture::limits(),
-        &pool,
-    )
-    .map_err(error)?;
-    let mut budget = r01_fixture::step_budget();
-    loop {
-        let progress = build.step(budget).map_err(error)?;
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    build.finish().map_err(error)
+    bridge
+        .record(FrameId(id))
+        .map_err(error)?
+        .compile(
+            registry.freeze(&handles, &pool).map_err(error)?,
+            FrameInfo {
+                logical_size: [w, h],
+                physical_size: size,
+            },
+            &[],
+            r01_fixture::limits(),
+            &pool,
+        )
+        .map_err(error)
 }
 
 pub(super) fn run(renderer: &mut DeviceBackend, reference: bool) -> Result {

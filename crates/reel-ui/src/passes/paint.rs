@@ -127,7 +127,7 @@ impl LayerCollector {
         let group = Group {
             composite: Composite {
                 alpha: opacity,
-                // FrameBuild reads the actual mode from group provenance.
+                // The frame compiler reads the actual mode from group provenance.
                 blend: blend.imaging().unwrap_or_default(),
             },
             ..Default::default()

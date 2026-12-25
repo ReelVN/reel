@@ -14,7 +14,7 @@ use reel_core::{
 use reel_engine::aside::{SliceBudget, VmLimits};
 use reel_ui::{
     bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
-    frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp, RenderFrame},
     peniko::Brush,
     resources::ResourceSnapshot,
     widgets::Image,
@@ -149,24 +149,15 @@ fn frame_with_receipt(
 
     let resources =
         ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-    let mut build = FrameBuild::new(
-        source,
-        resources,
-        info,
-        BuildLimits { max_bytes: 8 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 64,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        })
-        .unwrap()
-        .complete
-    {}
-    let frame = build.finish().unwrap();
+    let frame = source
+        .compile(
+            resources,
+            info,
+            &[],
+            BuildLimits { max_bytes: 8 << 20 },
+            &pool,
+        )
+        .unwrap();
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
             key,

@@ -14,7 +14,7 @@ use reel_render::effect::{Language, compile_fragment};
 use reel_ui::{
     core::PaintEffect,
     core::Widget,
-    frame::{FrameBuild, FrameInfo, FrameOp, InkBounds, RenderFrame, RetainBuild},
+    frame::{FrameInfo, FrameOp, InkBounds, RenderFrame, RetainBuild},
     imaging::{
         Composite,
         record::{Draw, Geometry, Scene},
@@ -251,24 +251,25 @@ fn frames_with_chain(
             );
             widget_bridge(ancestor, Affine::IDENTITY)
         };
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(index + 1)).unwrap(),
-            registry
-                .freeze(
-                    &std::iter::once(shader).chain(texture).collect::<Vec<_>>(),
-                    &pool,
-                )
-                .unwrap(),
-            FrameInfo {
-                logical_size: [160., 120.],
-                physical_size: SIZE,
-            },
-            limits(),
-            &pool,
-        )
-        .unwrap();
-        while !build.step(step_budget()).unwrap().complete {}
-        let frame = build.finish().unwrap();
+        let frame = bridge
+            .record(FrameId(index + 1))
+            .unwrap()
+            .compile(
+                registry
+                    .freeze(
+                        &std::iter::once(shader).chain(texture).collect::<Vec<_>>(),
+                        &pool,
+                    )
+                    .unwrap(),
+                FrameInfo {
+                    logical_size: [160., 120.],
+                    physical_size: SIZE,
+                },
+                &[],
+                limits(),
+                &pool,
+            )
+            .unwrap();
         let group = frame
             .commands()
             .iter()
@@ -376,35 +377,25 @@ fn retained_effect_transition_frames() -> Vec<RenderFrame> {
         .into_iter()
         .enumerate()
         .map(|(index, progress)| {
-            let mut build = FrameBuild::new(
-                bridge.record(FrameId(index as u64 + 10)).unwrap(),
-                empty_snapshot(&pool),
-                FrameInfo {
-                    logical_size: SIZE.map(f64::from),
-                    physical_size: SIZE,
-                },
-                limits(),
-                &pool,
-            )
-            .unwrap();
-            build
-                .set_transitions(vec![reel_ui::frame::FrameTransition {
-                    root: None,
-                    previous: previous.clone(),
-                    progress,
-                    mask: None,
-                }])
-                .unwrap();
-            let mut budget = step_budget();
-            loop {
-                let progress = build.step(budget).unwrap();
-                if progress.complete {
-                    break;
-                }
-                budget.max_units = budget.max_units.max(progress.minimum_units);
-                budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-            }
-            build.finish().unwrap()
+            bridge
+                .record(FrameId(index as u64 + 10))
+                .unwrap()
+                .compile(
+                    empty_snapshot(&pool),
+                    FrameInfo {
+                        logical_size: SIZE.map(f64::from),
+                        physical_size: SIZE,
+                    },
+                    &[reel_ui::frame::FrameTransition {
+                        root: None,
+                        previous: previous.clone(),
+                        progress,
+                        mask: None,
+                    }],
+                    limits(),
+                    &pool,
+                )
+                .unwrap()
         })
         .collect()
 }
@@ -497,19 +488,20 @@ fn mixed_extent_effect_frame() -> RenderFrame {
         );
     }
     let mut bridge = widget_bridge(root, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[shader], &pool).unwrap(),
-        FrameInfo {
-            logical_size: [160., 120.],
-            physical_size: SIZE,
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            registry.freeze(&[shader], &pool).unwrap(),
+            FrameInfo {
+                logical_size: [160., 120.],
+                physical_size: SIZE,
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap()
 }
 
 #[test]

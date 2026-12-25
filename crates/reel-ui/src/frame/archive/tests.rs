@@ -1,4 +1,5 @@
 use super::*;
+use crate::kurbo::BezPath;
 use reel_core::budget::{BudgetCategory, QueueLimits};
 
 fn pool() -> BudgetPool {
@@ -109,14 +110,6 @@ fn saved_drawing_rejects_broken_scopes_mask_cycles_and_nonfinite_geometry() {
             command(FrameOp::PopClip),
         ],
         vec![command(FrameOp::PopContext)],
-        vec![
-            command(FrameOp::PushContext(FrameContext {
-                kind: FrameContextKind::Label,
-                value: FrameContextValue::Str(OwnedText(vec![0xff])),
-                source: None,
-            })),
-            command(FrameOp::PopContext),
-        ],
     ] {
         assert_eq!(
             restore(&saved(commands, BTreeMap::new())).unwrap_err().kind,

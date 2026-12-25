@@ -13,7 +13,7 @@ use reel_core::{
 };
 use reel_ui::{
     core::{PaintEffect, PaintImageMask},
-    frame::{FrameBuild, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     imaging::{
         Composite,
         record::{Draw, Geometry, Group, Scene},
@@ -273,27 +273,18 @@ impl Assets {
             .registry
             .freeze(&self.handles, &self.pool)
             .map_err(error)?;
-        let mut build = FrameBuild::new(
-            source,
-            snapshot,
-            FrameInfo {
-                logical_size: [960., 544.],
-                physical_size: SIZE,
-            },
-            r01_fixture::limits(),
-            &self.pool,
-        )
-        .map_err(error)?;
-        let mut budget = r01_fixture::step_budget();
-        loop {
-            let progress = build.step(budget).map_err(error)?;
-            if progress.complete {
-                break;
-            }
-            budget.max_units = budget.max_units.max(progress.minimum_units);
-            budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-        }
-        build.finish().map_err(error)
+        source
+            .compile(
+                snapshot,
+                FrameInfo {
+                    logical_size: [960., 544.],
+                    physical_size: SIZE,
+                },
+                &[],
+                r01_fixture::limits(),
+                &self.pool,
+            )
+            .map_err(error)
     }
 }
 

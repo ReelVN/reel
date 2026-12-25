@@ -290,7 +290,7 @@ pub(crate) fn shader<'a>(
             record: "effect shader resource kind",
         });
     };
-    // FrameBuild and retained restoration validate the descriptor and complete
+    // The frame compiler and retained restoration validate the descriptor and complete
     // value schema before publishing the immutable drawing.
     Ok(Shader {
         lease,

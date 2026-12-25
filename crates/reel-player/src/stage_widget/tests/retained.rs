@@ -5,10 +5,7 @@ use reel_core::{
     image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
 };
 use reel_ui::{
-    frame::{
-        BuildLimits, FrameBuild, FrameInfo, RetainBuild, RetainedScene, SavedRetainedScene,
-        StepBudget,
-    },
+    frame::{BuildLimits, FrameInfo, RetainBuild, RetainedScene, SavedRetainedScene, StepBudget},
     peniko::{ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, ResourceRegistry, ResourceSnapshot},
     stage::ImageSource,
@@ -77,19 +74,19 @@ fn picture(first: ResourceLease, second: ResourceLease, pool: &BudgetPool) -> Re
     let resources =
         ResourceSnapshot::capture(fixture.ui.image_resources().iter().cloned().map(Ok), pool)
             .unwrap();
-    let mut frame = FrameBuild::new(
-        recorded.source,
-        resources,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        LIMITS,
-        pool,
-    )
-    .unwrap();
-    while !frame.step(STEP).unwrap().complete {}
-    let frame = frame.finish().unwrap();
+    let frame = recorded
+        .source
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            LIMITS,
+            pool,
+        )
+        .unwrap();
     let mut retain = RetainBuild::new(&frame, None, LIMITS, pool).unwrap();
     while !retain.step(STEP).unwrap().complete {}
     let retained = retain.finish().unwrap();
@@ -378,20 +375,19 @@ fn capture_frame(
     f.accept(&recorded);
     let resources =
         ResourceSnapshot::capture(f.ui.image_resources().iter().cloned().map(Ok), pool).unwrap();
-    let mut build = FrameBuild::new(
-        recorded.source,
-        resources,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        LIMITS,
-        pool,
-    )
-    .unwrap();
-    build.set_transitions(transitions).unwrap();
-    while !build.step(STEP).unwrap().complete {}
-    build.finish().unwrap()
+    recorded
+        .source
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &transitions,
+            LIMITS,
+            pool,
+        )
+        .unwrap()
 }
 fn retain_frame(
     frame: &reel_ui::frame::RenderFrame,

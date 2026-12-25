@@ -6,7 +6,7 @@ use reel_core::{
     texture::*,
 };
 use reel_ui::{
-    frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp, RenderFrame},
     peniko::{Brush, ImageAlphaType, ImageFormat},
     resources::{ResourceRegistry, ResourceSnapshot},
     stage::particles::*,
@@ -163,27 +163,18 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
     let source = bridge.record(FrameId(1)).unwrap();
     let snapshot =
         ResourceSnapshot::capture(view.resources.iter().cloned().map(Ok), &pool).unwrap();
-    let mut build = FrameBuild::new(
-        source,
-        snapshot,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        BuildLimits { max_bytes: 4 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 64,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
-        .unwrap()
-        .complete
-    {}
-    let frame = build.finish().unwrap();
+    let frame = source
+        .compile(
+            snapshot,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            BuildLimits { max_bytes: 4 << 20 },
+            &pool,
+        )
+        .unwrap();
     let batches: Vec<_> = frame
         .commands()
         .iter()

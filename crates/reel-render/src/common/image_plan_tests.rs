@@ -7,7 +7,7 @@ use reel_core::{
 };
 use reel_ui::{
     core::PaintImageMask,
-    frame::{FrameBuild, FrameInfo, FrameTransition, RetainBuild},
+    frame::{FrameInfo, FrameTransition, RetainBuild},
     imaging::record::Scene,
     kurbo::{Affine, Rect},
     peniko::{ImageAlphaType, ImageFormat},
@@ -162,32 +162,30 @@ fn transition_zero_demand_includes_previous_target_and_mask_without_unused_lease
     while !retain.step(step_budget()).unwrap().complete {}
     let previous = retain.finish().unwrap();
     let mut bridge = widget_bridge(widget(&images[1]), Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(2)).unwrap(),
-        ResourceSnapshot::capture(images[1..].iter().cloned().map(Ok), &pool).unwrap(),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    build
-        .set_transitions(vec![FrameTransition {
-            root: None,
-            previous,
-            progress: 0.,
-            mask: Some(PaintImageMask {
-                program: reel_ui::stage::MaskProgram::image("mask".into()),
-                images: vec![images[2].clone()].into(),
-                bounds: Rect::new(0., 0., 400., 300.),
-                parameters: [0., 0., 0., 0., 0.],
-            }),
-        }])
+    let frame = bridge
+        .record(FrameId(2))
+        .unwrap()
+        .compile(
+            ResourceSnapshot::capture(images[1..].iter().cloned().map(Ok), &pool).unwrap(),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[FrameTransition {
+                root: None,
+                previous,
+                progress: 0.,
+                mask: Some(PaintImageMask {
+                    program: reel_ui::stage::MaskProgram::image("mask".into()),
+                    images: vec![images[2].clone()].into(),
+                    bounds: Rect::new(0., 0., 400., 300.),
+                    parameters: [0., 0., 0., 0., 0.],
+                }),
+            }],
+            limits(),
+            &pool,
+        )
         .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
     let plan = collect(
         std::iter::once(&frame),
         4096,

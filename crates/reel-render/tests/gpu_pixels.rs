@@ -899,20 +899,18 @@ fn transition_frame(
     pool: &reel_core::budget::BudgetPool,
 ) -> reel_ui::frame::RenderFrame {
     use reel_ui::frame::*;
-    let mut builder = FrameBuild::new(
-        source,
-        empty_snapshot(pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        pool,
-    )
-    .unwrap();
-    builder.set_transitions(transitions).unwrap();
-    while !builder.step(step_budget()).unwrap().complete {}
-    builder.finish().unwrap()
+    source
+        .compile(
+            empty_snapshot(pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &transitions,
+            limits(),
+            pool,
+        )
+        .unwrap()
 }
 #[test]
 fn retained_transition_uses_current_parent_backdrop_and_replaces_linear_pixels() {

@@ -18,7 +18,7 @@ use reel_ui::{
     },
     core::*,
     dpi::{PhysicalPosition, PhysicalSize},
-    frame::{BuildLimits, FrameBuild, FrameInfo, FrameTransition, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameInfo, FrameTransition, RenderFrame},
     resources::ResourceSnapshot,
 };
 use std::sync::Arc;
@@ -124,32 +124,18 @@ pub fn build_frame(
     size: [u32; 2],
     transitions: &[FrameTransition],
 ) -> RenderFrame {
-    let mut build = FrameBuild::new(
-        recording,
-        resources,
-        FrameInfo {
-            logical_size: size.map(f64::from),
-            physical_size: size,
-        },
-        BuildLimits { max_bytes: 8 << 20 },
-        pool,
-    )
-    .unwrap();
-    build.set_transitions(transitions.to_vec()).unwrap();
-    let mut budget = StepBudget {
-        max_commands: 64,
-        max_units: 8192,
-        max_bytes: 64 << 10,
-    };
-    loop {
-        let progress = build.step(budget).unwrap();
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    build.finish().unwrap()
+    recording
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: size.map(f64::from),
+                physical_size: size,
+            },
+            transitions,
+            BuildLimits { max_bytes: 8 << 20 },
+            pool,
+        )
+        .unwrap()
 }
 
 pub fn present(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, frame: u64) {

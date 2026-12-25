@@ -551,23 +551,18 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
                 SurfaceEpoch(1),
                 PresentationOutcome::Accepted(FrameId(1)),
             );
-            let mut build = FrameBuild::new(
-                source,
-                empty_snapshot(&pool),
-                FrameInfo {
-                    logical_size: [400., 300.],
-                    physical_size: [400, 300],
-                },
-                limits(),
-                &pool,
-            )
-            .unwrap();
-            let error = loop {
-                match build.step(step_budget()) {
-                    Err(e) => break e,
-                    Ok(p) => assert!(!p.complete, "invalid record unexpectedly completed"),
-                }
-            };
+            let error = source
+                .compile(
+                    empty_snapshot(&pool),
+                    FrameInfo {
+                        logical_size: [400., 300.],
+                        physical_size: [400, 300],
+                    },
+                    &[],
+                    limits(),
+                    &pool,
+                )
+                .unwrap_err();
             assert_eq!(
                 error.at.owner, child,
                 "case {case}: Inline child failure belongs to its painter"
@@ -660,82 +655,13 @@ fn ticket(pool: &BudgetPool, n: usize) -> reel_core::budget::BudgetTicket {
     pool.reserve(n as u64).unwrap()
 }
 
-#[test]
-fn small_work_slices_keep_inline_child_ownership() {
-    let pool = pool();
-    for (slice_units, parent_draw) in [(1, true), (64, true), (1, false), (64, false)] {
-        let mut parent = RecordWidget::new(if parent_draw {
-            fill(Color::BLACK)
-        } else {
-            Scene::new()
-        });
-        parent.clip = false;
-        let mut child = RecordWidget::new(fill(Color::WHITE));
-        child.clip = false;
-        let child_id = parent
-            .inner
-            .add(child.prepare(), Point::new(13., 19.), Size::new(40., 30.));
-        let parent = parent.prepare();
-        let parent_id = parent.id();
-        let mut bridge = bridge(fixture::root(parent).0);
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            limits(),
-            &pool,
-        )
-        .unwrap();
-        let mut slice = StepBudget {
-            max_commands: 1,
-            max_units: slice_units,
-            max_bytes: 4096,
-        };
-        let mut complete = false;
-        for _ in 0..256 {
-            let progress = build.step(slice).unwrap();
-            assert!(
-                progress.units <= slice.max_units
-                    && progress.bytes <= slice.max_bytes
-                    && progress.commands <= 1
-            );
-            if progress.complete {
-                complete = true;
-                break;
-            }
-            slice.max_units = slice.max_units.max(progress.minimum_units);
-            slice.max_bytes = slice.max_bytes.max(progress.minimum_bytes);
-        }
-        assert!(complete);
-        let frame = build.finish().unwrap();
-        let expected = if parent_draw {
-            vec![parent_id, child_id]
-        } else {
-            vec![child_id]
-        };
-        assert_eq!(
-            frame
-                .commands()
-                .iter()
-                .map(|c| c.origin.at.owner)
-                .collect::<Vec<_>>(),
-            expected
-        );
-        drop(frame);
-        assert_eq!(pool.usage().bytes, 0);
-        assert_eq!(bridge.pending_count(), 0);
-    }
-}
 fn affine_agrees(actual: Affine, expected: Affine) {
     for (a, e) in actual.as_coeffs().into_iter().zip(expected.as_coeffs()) {
         assert!((a - e).abs() < 1e-12, "{actual:?} != {expected:?}");
     }
 }
 #[test]
-fn source_drop_cancel_epoch_and_success_keep_the_exact_acceptance_gate() {
+fn failed_cancelled_and_foreign_recordings_cannot_be_accepted() {
     let mut bridge = widget_bridge(RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
     let pool = pool();
     let source = bridge.record(FrameId(1)).unwrap();
@@ -745,24 +671,19 @@ fn source_drop_cancel_epoch_and_success_keep_the_exact_acceptance_gate() {
         SurfaceEpoch(1),
         PresentationOutcome::Accepted(FrameId(1)),
     );
-    let mut b = FrameBuild::new(
-        source,
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    b.step(StepBudget {
-        max_commands: 1,
-        max_units: 1,
-        max_bytes: 4096,
-    })
-    .unwrap();
-    b.cancel();
+    let error = source
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            BuildLimits { max_bytes: 1 },
+            &pool,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, BuildErrorKind::Bytes);
     assert_eq!(bridge.pending_count(), 0);
     assert_eq!(pool.usage().bytes, 0);
     assert_eq!(bridge.resolve(outstanding), NoticeResult::StaleOrForeign);
@@ -775,20 +696,21 @@ fn source_drop_cancel_epoch_and_success_keep_the_exact_acceptance_gate() {
         NoticeResult::StaleOrForeign
     );
     let source = bridge.record(FrameId(2)).unwrap();
-    let mut b = FrameBuild::new(
-        source,
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
     bridge.replace_surface(SurfaceEpoch(2));
     assert_eq!(
-        b.step(step_budget()).unwrap_err().kind,
+        source
+            .compile(
+                empty_snapshot(&pool),
+                FrameInfo {
+                    logical_size: [400., 300.],
+                    physical_size: [400, 300],
+                },
+                &[],
+                limits(),
+                &pool
+            )
+            .unwrap_err()
+            .kind,
         BuildErrorKind::Cancelled
     );
     assert_eq!(pool.usage().bytes, 0);
@@ -817,17 +739,6 @@ fn source_drop_cancel_epoch_and_success_keep_the_exact_acceptance_gate() {
     );
     let source = bridge.record(FrameId(4)).unwrap();
     let key = source.key();
-    let mut b = FrameBuild::new(
-        source,
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
             key,
@@ -837,7 +748,19 @@ fn source_drop_cancel_epoch_and_success_keep_the_exact_acceptance_gate() {
         NoticeResult::NotPresented
     );
     assert_eq!(
-        b.step(step_budget()).unwrap_err().kind,
+        source
+            .compile(
+                empty_snapshot(&pool),
+                FrameInfo {
+                    logical_size: [400., 300.],
+                    physical_size: [400, 300],
+                },
+                &[],
+                limits(),
+                &pool
+            )
+            .unwrap_err()
+            .kind,
         BuildErrorKind::Cancelled
     );
     assert_eq!(bridge.accepted_key().unwrap().frame_id(), FrameId(3));
@@ -1022,23 +945,20 @@ fn portable_profile_rejects_crossed_lifetimes_with_location_and_releases() {
     assert!(scene.validate().is_ok());
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
     let pool = pool();
-    let mut b = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    let error = loop {
-        match b.step(step_budget()) {
-            Err(e) => break e,
-            Ok(p) => assert!(!p.complete),
-        }
-    };
+    let error = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap_err();
     assert_eq!(error.kind, BuildErrorKind::UnsupportedRecord);
     assert_eq!(error.at.mask_depth, 0);
     assert_eq!(bridge.pending_count(), 0);
@@ -1148,7 +1068,7 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
     assert!(frame.drawing().recording(origin).is_none());
 }
 #[test]
-fn large_path_gradient_glyph_variation_dash_and_utf8_resume_then_retire() {
+fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
     let pool = pool();
     let mut registry = ResourceRegistry::new(2, 8192).unwrap();
     let blob = Blob::new(Arc::new([1u8, 2, 3, 4]));
@@ -1208,33 +1128,18 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_resume_then_retire() {
         "explicit retirement closes weak admission"
     );
     assert!(registry.acquire(handle).is_err());
-    let mut b = FrameBuild::new(
-        source,
-        frozen,
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    let mut slices = 0;
-    loop {
-        let p = b.step(step_budget()).unwrap();
-        assert!(p.units <= 128 && p.bytes <= 4096 && p.commands <= 2);
-        slices += 1;
-        if p.complete {
-            break;
-        }
-        assert!(
-            p.units > 0 || p.bytes > 0,
-            "payload copying or prepaid capacity must advance"
-        );
-        assert!(slices < 10000);
-    }
-    let frame = b.finish().unwrap();
-    assert!(slices > 100);
+    let frame = source
+        .compile(
+            frozen,
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap();
     assert!(!weak.is_released());
     assert!(bridge.accepted_key().is_none());
     let c = frame
@@ -1319,47 +1224,25 @@ fn blob_collision_is_not_a_content_version_and_old_registry_handles_are_foreign(
     let mut scene = Scene::new();
     scene.draw(Draw::GlyphRun(record::GlyphRun::new(fb)));
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let mut b = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        r.freeze(&[h], &pool).unwrap(),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    let e = loop {
-        if let Err(e) = b.step(step_budget()) {
-            break e;
-        }
-    };
+    let e = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            r.freeze(&[h], &pool).unwrap(),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap_err();
     assert_eq!(e.kind, BuildErrorKind::MissingResource { blob_id: 9 });
     assert_eq!(bridge.pending_count(), 0);
 }
 #[test]
-fn byte_exhaustion_fails_before_publication() {
-    let pool = pool();
-    let mut bridge = widget_bridge(RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let error = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        BuildLimits { max_bytes: 1 },
-        &pool,
-    )
-    .err()
-    .unwrap();
-    assert_eq!(error.kind, BuildErrorKind::Bytes);
-    assert_eq!(bridge.pending_count(), 0);
-    assert_eq!(pool.usage().bytes, 0);
-}
-#[test]
-fn large_scene_and_nested_masks_use_growing_stacks_and_small_work_slices() {
+fn nested_masks_keep_the_innermost_drawing_and_release_with_the_frame() {
     let mut scene = Scene::new();
     for _ in 0..4097 {
         scene.draw(Draw::Fill {
@@ -1394,7 +1277,6 @@ fn large_scene_and_nested_masks_use_growing_stacks_and_small_work_slices() {
         4097
     );
     assert_eq!(pool.usage().bytes, frame.accounted_bytes());
-    assert!(pool.usage().peak_bytes > frame.accounted_bytes());
     drop(frame);
     assert_eq!(bridge.pending_count(), 0);
     assert_eq!(pool.usage().bytes, 0);
@@ -1428,19 +1310,20 @@ fn ink_bounds_cover_stroke_aa_at_dpi_and_finite_overflow_is_unbounded() {
         let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
         bridge.handle_window_event(WindowEvent::Rescale(dpi));
         let pool = pool();
-        let mut builder = FrameBuild::new(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [400. / dpi, 300. / dpi],
-                physical_size: [400, 300],
-            },
-            limits(),
-            &pool,
-        )
-        .unwrap();
-        while !builder.step(step_budget()).unwrap().complete {}
-        let frame = builder.finish().unwrap();
+        let frame = bridge
+            .record(FrameId(1))
+            .unwrap()
+            .compile(
+                empty_snapshot(&pool),
+                FrameInfo {
+                    logical_size: [400. / dpi, 300. / dpi],
+                    physical_size: [400, 300],
+                },
+                &[],
+                limits(),
+                &pool,
+            )
+            .unwrap();
         let group = frame
             .commands()
             .iter()
@@ -1494,22 +1377,18 @@ fn nonfinite_record_has_a_localized_failure() {
         })
         })
         .unwrap();
-    let mut b = FrameBuild::new(
-        source,
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    let e = loop {
-        if let Err(e) = b.step(step_budget()) {
-            break e;
-        }
-    };
+    let e = source
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap_err();
     assert_eq!(e.kind, BuildErrorKind::InvalidRecord);
     assert_eq!((e.at.fragment, e.at.command, e.at.owner), expected);
     assert_eq!(bridge.pending_count(), 0);
@@ -1862,35 +1741,33 @@ fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
             node.ctx.set_stashed(&mut child.0, true);
         }
     });
-    let mut builder = FrameBuild::new(
-        bridge.record(FrameId(2)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    builder
-        .set_transitions(vec![
-            FrameTransition {
-                root: Some(second),
-                previous: previous[1].clone(),
-                progress: 0.75,
-                mask: None,
+    let frame = bridge
+        .record(FrameId(2))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
             },
-            FrameTransition {
-                root: Some(first),
-                previous: previous[0].clone(),
-                progress: 0.25,
-                mask: None,
-            },
-        ])
+            &[
+                FrameTransition {
+                    root: Some(second),
+                    previous: previous[1].clone(),
+                    progress: 0.75,
+                    mask: None,
+                },
+                FrameTransition {
+                    root: Some(first),
+                    previous: previous[0].clone(),
+                    progress: 0.25,
+                    mask: None,
+                },
+            ],
+            limits(),
+            &pool,
+        )
         .unwrap();
-    while !builder.step(step_budget()).unwrap().complete {}
-    let frame = builder.finish().unwrap();
     assert_eq!(
         frame.drawing().transitions()[0].commands,
         frame.drawing().transitions()[1].commands

@@ -29,7 +29,7 @@ use reel_ui::{
 };
 #[cfg(feature = "gpu-tests")]
 use reel_ui::{
-    frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameInfo, RenderFrame},
     resources::ResourceSnapshot,
 };
 use std::sync::Arc;
@@ -265,27 +265,19 @@ impl Fixture {
             },
         );
         let resources = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
-        let mut build = FrameBuild::new(
-            source.source,
-            resources,
-            FrameInfo {
-                logical_size: [640., 420.],
-                physical_size: [640, 420],
-            },
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
-        )
-        .unwrap();
-        while !build
-            .step(StepBudget {
-                max_commands: 64,
-                max_units: 8192,
-                max_bytes: 64 << 10,
-            })
+        source
+            .source
+            .compile(
+                resources,
+                FrameInfo {
+                    logical_size: [640., 420.],
+                    physical_size: [640, 420],
+                },
+                &[],
+                BuildLimits { max_bytes: 8 << 20 },
+                &pool,
+            )
             .unwrap()
-            .complete
-        {}
-        build.finish().unwrap()
     }
 }
 fn affine(actual: Affine, expected: [f64; 6]) {
@@ -1158,7 +1150,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         image::{Yuv420Image, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
     };
     use reel_ui::{
-        frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
+        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
         peniko::Brush,
         resources::{ResourceRegistry, ResourceSnapshot},
         stage::ImageSource,
@@ -1301,27 +1293,19 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         assert_eq!(image.plane(0).as_ptr(), pointer);
         let root_geometry = source.geometry().get(f.widgets()[&f.root]).unwrap();
         let button_center = root_geometry.window_transform * root_geometry.size.to_rect().center();
-        let mut build = FrameBuild::new(
-            source.source,
-            snapshot,
-            FrameInfo {
-                logical_size: [640., 420.],
-                physical_size: [640, 420],
-            },
-            BuildLimits { max_bytes: 8 << 20 },
-            &frames,
-        )
-        .unwrap();
-        while !build
-            .step(StepBudget {
-                max_commands: 1,
-                max_units: 1024,
-                max_bytes: 64 << 10,
-            })
-            .unwrap()
-            .complete
-        {}
-        let frame = build.finish().unwrap();
+        let frame = source
+            .source
+            .compile(
+                snapshot,
+                FrameInfo {
+                    logical_size: [640., 420.],
+                    physical_size: [640, 420],
+                },
+                &[],
+                BuildLimits { max_bytes: 8 << 20 },
+                &frames,
+            )
+            .unwrap();
         assert!(
             frame
                 .commands()

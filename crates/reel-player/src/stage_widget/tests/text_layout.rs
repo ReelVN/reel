@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_identity() {
     use reel_ui::{
-        frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
+        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
         reel_text::fontique::{Collection, CollectionOptions},
         resources::ResourceSnapshot,
     };
@@ -86,27 +86,19 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
     assert_eq!(used_fonts(&reordered), [cjk.id()].into());
     // Old frames retain their original font data and glyph selection.
     assert_eq!(used_fonts(&mixed).len(), 2);
-    let mut build = FrameBuild::new(
-        mixed.source,
-        ResourceSnapshot::capture([Ok(latin_lease), Ok(cjk_lease)].into_iter(), &pool).unwrap(),
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        BuildLimits { max_bytes: 8 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 64,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        })
-        .unwrap()
-        .complete
-    {}
-    let frame = build.finish().unwrap();
+    let frame = mixed
+        .source
+        .compile(
+            ResourceSnapshot::capture([Ok(latin_lease), Ok(cjk_lease)].into_iter(), &pool).unwrap(),
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            BuildLimits { max_bytes: 8 << 20 },
+            &pool,
+        )
+        .unwrap();
     let frame_fonts = frame
         .commands()
         .iter()

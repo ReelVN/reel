@@ -99,7 +99,7 @@ impl VisualLayerPlan {
     ///
     /// Return UnsupportedRecord before writing when Imaging cannot represent a
     /// subtree blend or a typed resource image draw.
-    /// Production FrameBuild reads the original plan and preserves every Reel blend.
+    /// The frame compiler reads the original plan and preserves every Reel blend.
     pub fn replay_into<S>(&self, sink: &mut S) -> Result<(), crate::frame::BuildError>
     where
         S: PaintSink + ?Sized,

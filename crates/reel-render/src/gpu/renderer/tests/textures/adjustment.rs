@@ -40,27 +40,20 @@ fn adjusted_frame(
         },
     )
     .unwrap();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
-        FrameInfo {
-            logical_size: [16., 8.],
-            physical_size: [16, 8],
-        },
-        BuildLimits { max_bytes: 1 << 20 },
-        pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 128,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
+    bridge
+        .record(FrameId(1))
         .unwrap()
-        .complete
-    {}
-    build.finish().unwrap()
+        .compile(
+            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            FrameInfo {
+                logical_size: [16., 8.],
+                physical_size: [16, 8],
+            },
+            &[],
+            BuildLimits { max_bytes: 1 << 20 },
+            pool,
+        )
+        .unwrap()
 }
 
 #[test]

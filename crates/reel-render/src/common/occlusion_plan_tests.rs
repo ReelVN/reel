@@ -35,26 +35,20 @@ fn frame_with_logical(scene: Scene, logical_size: [f64; 2]) -> RenderFrame {
     let mut widget = f::RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = f::widget_bridge(widget, Affine::IDENTITY);
-    let mut build = reel_ui::frame::FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        f::empty_snapshot(&pool),
-        reel_ui::frame::FrameInfo {
-            logical_size,
-            physical_size: [400, 300],
-        },
-        f::limits(),
-        &pool,
-    )
-    .unwrap();
-    let mut budget = f::step_budget();
-    loop {
-        let progress = build.step(budget).unwrap();
-        if progress.complete {
-            return build.finish().unwrap();
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            f::empty_snapshot(&pool),
+            reel_ui::frame::FrameInfo {
+                logical_size,
+                physical_size: [400, 300],
+            },
+            &[],
+            f::limits(),
+            &pool,
+        )
+        .unwrap()
 }
 fn selection(frame: &RenderFrame) -> retained::Plan {
     let budgets = Budgets::new(Default::default());

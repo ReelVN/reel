@@ -6,7 +6,7 @@ use reel_core::{
 };
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, Renderer};
 use reel_ui::{
-    frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameInfo, RenderFrame},
     resources::ResourceSnapshot,
     stage::CameraView,
 };
@@ -21,27 +21,20 @@ fn frame(ui: &Game, bridge: &mut PresentationBridge, id: u64) -> RenderFrame {
     );
     let resources =
         ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(id)).unwrap(),
-        resources,
-        FrameInfo {
-            logical_size: [640., 420.],
-            physical_size: [640, 420],
-        },
-        BuildLimits { max_bytes: 8 << 20 },
-        &pool,
-    )
-    .unwrap();
-    while !build
-        .step(StepBudget {
-            max_commands: 256,
-            max_units: 32768,
-            max_bytes: 1 << 20,
-        })
+    bridge
+        .record(FrameId(id))
         .unwrap()
-        .complete
-    {}
-    build.finish().unwrap()
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [640., 420.],
+                physical_size: [640, 420],
+            },
+            &[],
+            BuildLimits { max_bytes: 8 << 20 },
+            &pool,
+        )
+        .unwrap()
 }
 
 fn prepare_frame(renderer: &mut Renderer, frame: &RenderFrame) -> reel_render::gpu::Prepared {

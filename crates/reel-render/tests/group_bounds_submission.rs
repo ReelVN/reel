@@ -10,7 +10,7 @@ mod r01_fixture;
 use r01_fixture::*;
 use reel_core::identity::FrameId;
 use reel_ui::{
-    frame::{FrameBuild, FrameInfo, FrameOp, InkBounds, RenderFrame},
+    frame::{FrameInfo, FrameOp, InkBounds, RenderFrame},
     imaging::{
         Composite, MaskMode,
         record::{AppliedMask, Draw, Geometry, Group, Mask, Scene},
@@ -87,19 +87,20 @@ fn frame() -> RenderFrame {
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let pool = pool();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [960., 544.],
-            physical_size: SIZE,
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
+    let frame = bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [960., 544.],
+                physical_size: SIZE,
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap();
     let mut groups = 0;
     let mut pixels = 0;
     for command in frame.commands().iter() {
@@ -159,19 +160,20 @@ fn source_over_frame() -> RenderFrame {
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let pool = pool();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(3)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [960., 544.],
-            physical_size: SIZE,
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
+    let frame = bridge
+        .record(FrameId(3))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [960., 544.],
+                physical_size: SIZE,
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap();
     assert_eq!(
         frame
             .commands()
@@ -208,19 +210,20 @@ fn nested_isolation_frame() -> RenderFrame {
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let pool = pool();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(4)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [960., 544.],
-            physical_size: SIZE,
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    let frame = build.finish().unwrap();
+    let frame = bridge
+        .record(FrameId(4))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [960., 544.],
+                physical_size: SIZE,
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap();
     assert_eq!(
         frame
             .commands()
@@ -425,19 +428,20 @@ fn separable_frame(blend: reel_ui::frame::BlendMode, masked: bool) -> RenderFram
     }
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let pool = pool();
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        FrameInfo {
-            logical_size: [960., 544.],
-            physical_size: SIZE,
-        },
-        limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: [960., 544.],
+                physical_size: SIZE,
+            },
+            &[],
+            limits(),
+            &pool,
+        )
+        .unwrap()
 }
 fn separable_modes() -> [reel_ui::frame::BlendMode; 7] {
     use reel_ui::peniko::Mix;

@@ -10,10 +10,7 @@ use reel_ui::{
     bridge::{BridgeLimits, PresentationBridge},
     core::*,
     dpi::PhysicalSize,
-    frame::{
-        BuildLimits, FrameBuild, FrameInfo, ImageAlphaLayout, ImageColorAdjustment, RenderFrame,
-        StepBudget,
-    },
+    frame::{BuildLimits, FrameInfo, ImageAlphaLayout, ImageColorAdjustment, RenderFrame},
     kurbo::Rect,
     peniko::Color,
     resources::{ColorEncoding, ResourceLease, ResourceRegistry, ResourceSnapshot},
@@ -71,27 +68,20 @@ fn frame(
         },
     )
     .map_err(error)?;
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).map_err(error)?,
-        ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).map_err(error)?,
-        FrameInfo {
-            logical_size: SIZE.map(f64::from),
-            physical_size: SIZE,
-        },
-        BuildLimits { max_bytes: 1 << 20 },
-        pool,
-    )
-    .map_err(error)?;
-    while !build
-        .step(StepBudget {
-            max_commands: 128,
-            max_units: 65536,
-            max_bytes: 1 << 20,
-        })
+    bridge
+        .record(FrameId(1))
         .map_err(error)?
-        .complete
-    {}
-    build.finish().map_err(error)
+        .compile(
+            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).map_err(error)?,
+            FrameInfo {
+                logical_size: SIZE.map(f64::from),
+                physical_size: SIZE,
+            },
+            &[],
+            BuildLimits { max_bytes: 1 << 20 },
+            pool,
+        )
+        .map_err(error)
 }
 fn decode(value: f64) -> f64 {
     if value <= 0.04045 {

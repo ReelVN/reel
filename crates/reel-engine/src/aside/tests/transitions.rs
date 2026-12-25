@@ -18,7 +18,7 @@ fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
         bridge::{BridgeLimits, PresentationBridge},
         core::{DefaultProperties, Widget},
         dpi::PhysicalSize,
-        frame::{BuildLimits, FrameBuild, FrameInfo, RetainBuild, StepBudget},
+        frame::{BuildLimits, FrameInfo, RetainBuild, StepBudget},
         resources::ResourceRegistry,
         widgets::Slider,
     };
@@ -65,19 +65,18 @@ fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
         .unwrap()
         .freeze(&[], &pool)
         .unwrap();
-    let mut build = FrameBuild::new(
-        source,
-        resources,
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: [400, 300],
-        },
-        limits,
-        &pool,
-    )
-    .unwrap();
-    while !build.step(budget).unwrap().complete {}
-    let frame = build.finish().unwrap();
+    let frame = source
+        .compile(
+            resources,
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: [400, 300],
+            },
+            &[],
+            limits,
+            &pool,
+        )
+        .unwrap();
     let mut retain = RetainBuild::new(&frame, None, limits, &pool).unwrap();
     while !retain.step(budget).unwrap().complete {}
     Arc::new(retain.finish().unwrap())

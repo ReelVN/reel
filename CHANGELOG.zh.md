@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- Rust 宿主现在用 `source.compile(resources, info, transitions, limits, pool)` 直接得到实时 `RenderFrame`。已移除 `FrameBuild` 分步接口，帧上下文文本改用 `String`。
 - Rust 渲染器从绘图和遮罩借用 `Commands`，用 `at`、`get`、`slice` 或 `iter` 读取载荷。外部绘制改用 `FrameDraw::External`。
 - 拒帧后播放器保留已接受的命中几何。宿主可调用 `Player::set_accessibility_active` 启用无障碍支持，通过 `RenderRootSignal::Accessibility` 接收已接受帧的 AccessKit 更新，并用 `Player::access_event` 提交请求。
 

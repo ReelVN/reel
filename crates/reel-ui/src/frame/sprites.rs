@@ -161,34 +161,7 @@ impl FrameSprites {
                 ink.union(InkBounds::Rect(self.bounds).transformed(s.transform(self.bounds)))
             })
     }
-}
-
-impl Building {
-    fn sprite_source(&self) -> Result<Option<&SpriteInstances>, BuildError> {
-        let c = self.cursors.last().unwrap();
-        if c.stream.is_some() {
-            return Ok(None);
-        }
-        self.source.plan.layers[c.layer]
-            .command_owners()
-            .get(c.owner_range)
-            .and_then(|range| range.sprites.as_ref())
-            .map(|result| result.as_ref().map_err(|kind| self.error(*kind)))
-            .transpose()
-    }
-    pub(super) fn sprite_bytes(&self) -> Result<usize, BuildError> {
-        self.sprite_source()?.map_or(Ok(0), |source| {
-            source
-                .as_slice()
-                .len()
-                .checked_mul(size_of::<FrameSprite>())
-                .ok_or_else(|| self.error(BuildErrorKind::Bytes))
-        })
-    }
-    pub(super) fn sprite_op(&self, op: FrameOp) -> Result<FrameOp, BuildError> {
-        let Some(source) = self.sprite_source()? else {
-            return Ok(op);
-        };
+    pub(super) fn from_fill(op: FrameOp, source: &SpriteInstances) -> Result<Self, BuildErrorKind> {
         let FrameOp::Draw(FrameDraw::Fill {
             transform,
             shape: Geometry::Rect(bounds),
@@ -197,69 +170,21 @@ impl Building {
             ..
         }) = op
         else {
-            return Err(self.error(BuildErrorKind::InvalidRecord));
+            return Err(BuildErrorKind::InvalidRecord);
         };
-        if bounds.width() <= 0. || bounds.height() <= 0. {
-            return Err(self.error(BuildErrorKind::InvalidRecord));
+        let mut instances = Vec::with_capacity(source.as_slice().len());
+        for s in source.as_slice() {
+            if !s.is_valid() {
+                return Err(BuildErrorKind::InvalidRecord);
+            }
+            instances.push(s.compiled(bounds));
         }
-        Ok(FrameOp::Draw(FrameDraw::Sprites(FrameSprites {
+        Ok(Self {
             transform,
             bounds,
             brush,
             composite,
-            instances: Vec::with_capacity(source.as_slice().len()),
-        })))
-    }
-    pub(super) fn copy_sprites(
-        &mut self,
-        p: &mut BuildProgress,
-        budget: &StepBudget,
-    ) -> Result<bool, BuildError> {
-        let start = self.job.as_ref().unwrap().index;
-        let source = self.sprite_source()?.expect("sprite source").as_slice();
-        let remaining = source.len() - start;
-        let units = 1 + 2 * self.cursors.last().unwrap().path.len() as u64;
-        let bytes = size_of::<FrameSprite>() as u64;
-        let count = (remaining as u64)
-            .min((budget.max_units - p.units) / units)
-            .min((budget.max_bytes - p.bytes) / bytes) as usize;
-        if remaining != 0 && count == 0 {
-            p.minimum_units = units;
-            p.minimum_bytes = bytes;
-            return Ok(false);
-        }
-        let source = self.sprite_source()?.expect("sprite source").clone();
-        let job = self.job.as_mut().unwrap();
-        let FrameOp::Draw(FrameDraw::Sprites(batch)) = &mut job.command.op else {
-            unreachable!()
-        };
-        for &instance in &source.as_slice()[start..start + count] {
-            if !instance.is_valid() {
-                return Err(BuildError {
-                    at: job.command.origin.at,
-                    kind: BuildErrorKind::InvalidRecord,
-                });
-            }
-            let instance = instance.compiled(batch.bounds);
-            if !instance.is_valid() {
-                return Err(BuildError {
-                    at: job.command.origin.at,
-                    kind: BuildErrorKind::InvalidRecord,
-                });
-            }
-            if instance.alpha > 0. && instance.has_area() {
-                job.ink = job.ink.union(
-                    InkBounds::Rect(batch.bounds).transformed(instance.transform(batch.bounds)),
-                );
-            }
-            batch.instances.push(instance);
-        }
-        job.index += count;
-        p.units += count as u64 * units;
-        p.bytes += count as u64 * bytes;
-        if count == remaining {
-            job.field = CopyField::Done;
-        }
-        Ok(true)
+            instances,
+        })
     }
 }

@@ -16,7 +16,7 @@ use reel_ui::{
     core::pointer::PointerButtons,
     core::*,
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
+    frame::{BuildLimits, FrameInfo, RenderFrame, StepBudget},
     resources::ResourceLease,
 };
 use std::sync::{Arc, OnceLock};
@@ -1204,33 +1204,22 @@ pub(crate) fn build_frame(
             _ => format!("snapshot: {error:?}").into(),
         }
     })?;
-    let mut build = FrameBuild::new(
-        source,
-        snapshot,
-        FrameInfo {
-            logical_size: info
-                .physical_size
-                .map(|size| f64::from(size) / info.scale_factor),
-            physical_size: info.physical_size,
-        },
-        DRAWING_LIMITS,
-        pool,
-    )
-    .map_err(build_failure)?;
+    let frame = source
+        .compile(
+            snapshot,
+            FrameInfo {
+                logical_size: info
+                    .physical_size
+                    .map(|size| f64::from(size) / info.scale_factor),
+                physical_size: info.physical_size,
+            },
+            projection.as_ref().map_or(&[], |p| p.frame_transitions()),
+            DRAWING_LIMITS,
+            pool,
+        )
+        .map_err(build_failure)?;
     if let Some(receipt) = &mut projection {
-        build
-            .set_transitions(std::mem::take(&mut receipt.frame_transitions))
-            .map_err(build_failure)?;
+        receipt.frame_transitions.clear();
     }
-    let mut budget = DRAWING_STEP;
-    loop {
-        let progress = build.step(budget).map_err(build_failure)?;
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    let frame = build.finish().map_err(build_failure)?;
     Ok(Some((frame, projection)))
 }

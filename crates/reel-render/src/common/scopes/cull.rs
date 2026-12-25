@@ -70,23 +70,20 @@ mod tests {
         widget.clip = false;
         widget.opacity = 0.5;
         let mut bridge = crate::test_support::r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-        let mut build = reel_ui::frame::FrameBuild::new(
-            bridge.record(reel_core::identity::FrameId(1)).unwrap(),
-            crate::test_support::r01_fixture::empty_snapshot(&pool),
-            reel_ui::frame::FrameInfo {
-                logical_size: [160., 120.],
-                physical_size: [160, 120],
-            },
-            crate::test_support::r01_fixture::limits(),
-            &pool,
-        )
-        .unwrap();
-        while !build
-            .step(crate::test_support::r01_fixture::step_budget())
+        let frame = bridge
+            .record(reel_core::identity::FrameId(1))
             .unwrap()
-            .complete
-        {}
-        let frame = build.finish().unwrap();
+            .compile(
+                crate::test_support::r01_fixture::empty_snapshot(&pool),
+                reel_ui::frame::FrameInfo {
+                    logical_size: [160., 120.],
+                    physical_size: [160, 120],
+                },
+                &[],
+                crate::test_support::r01_fixture::limits(),
+                &pool,
+            )
+            .unwrap();
         let commands = frame.commands();
         let first = commands
             .iter()

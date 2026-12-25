@@ -154,6 +154,7 @@ impl MaskExecution {
 /// still retain separate GPU allocations until the submission completes.
 #[derive(Default)]
 struct Scratch {
+    has_effects: bool,
     cropped: bool,
     output_crops: Vec<super::effect_output::Entry>,
     exact: Vec<[u32; 2]>,
@@ -693,6 +694,7 @@ impl Input<'_> {
                             }
                             GroupStep::Enter(batch) => batch,
                         };
+                        scratch.has_effects |= group.effect.is_some();
                         let isolated = !current.groups.can_inline(current.cursor.next - 1);
                         let parent_scissor = current.scissor;
                         let ink = glyph_plan.group_ink(group);

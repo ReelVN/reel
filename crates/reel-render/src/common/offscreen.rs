@@ -146,7 +146,7 @@ impl Plan {
         clippy::too_many_arguments,
         reason = "one physical frame and its target admission policy"
     )]
-    pub(crate) fn choose_with_groups<R, T>(
+    pub(crate) fn choose_with_groups<R, T: Default>(
         frame: &RenderFrame,
         second: Option<&RenderFrame>,
         size: [u32; 2],
@@ -228,6 +228,7 @@ impl Plan {
                 traversal.push(reserve(bytes)?);
                 Ok(())
             })?;
+            let has_effects = measured.has_effects;
             let sampled_backdrop = measured.sampled_backdrop;
             let empty_resident = super::target_plan::Requirements::default();
             let resident = resident.map_or(&empty_resident, |owners| {
@@ -244,7 +245,7 @@ impl Plan {
                 Ok(())
             })?;
             let mut bytes = measured.bytes;
-            if bytes > byte_limit {
+            if has_effects && bytes > byte_limit {
                 // A submitted immutable prefix can fit even when reproducing
                 // its complete cold scratch chain cannot. Resolve it on this
                 // unchanged map before storage folding or batch/raster fallback.
@@ -456,7 +457,7 @@ impl Plan {
                 // Freeze ordinary capacities first: their rounded denominators
                 // are part of the original source sampling phase. Only then
                 // replace proved raw writes with exact physical backing slices.
-                if !capture && samples == 1 && second.is_none() && !crop_disabled {
+                if has_effects && !capture && samples == 1 && second.is_none() && !crop_disabled {
                     drop(measured);
                     traversal.clear();
                     plan.physical_crops = true;
@@ -556,7 +557,11 @@ impl Plan {
                     cost,
                     coverage_cost,
                 };
-                let (bytes, inputs) = collect(&input, bytes, byte_limit)?;
+                let (bytes, inputs) = if has_effects {
+                    collect(&input, bytes, byte_limit)?
+                } else {
+                    (bytes, T::default())
+                };
                 return Ok((plan, bytes, retained, inputs));
             }
             plan.storage = super::target_storage::Plan::default();

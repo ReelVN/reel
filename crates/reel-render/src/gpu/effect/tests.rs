@@ -7,7 +7,7 @@ use reel_core::{
 };
 use reel_ui::{
     core::PaintEffect,
-    frame::{FrameBuild, FrameInfo},
+    frame::{FrameInfo},
     imaging::record::{Draw, Geometry, Scene},
     kurbo::{Affine, Rect},
     peniko::Color,
@@ -70,19 +70,20 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
             resolution_scale: 1.,
         });
         let mut bridge = r01_fixture::widget_bridge(widget, transform);
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(1)).unwrap(),
-            registry.freeze(&[handle], &pool).unwrap(),
-            FrameInfo {
-                logical_size: [160., 120.],
-                physical_size: [160, 120],
-            },
-            r01_fixture::limits(),
-            &pool,
-        )
-        .unwrap();
-        while !build.step(r01_fixture::step_budget()).unwrap().complete {}
-        let frame = build.finish().unwrap();
+        let frame = bridge
+            .record(FrameId(1))
+            .unwrap()
+            .compile(
+                registry.freeze(&[handle], &pool).unwrap(),
+                FrameInfo {
+                    logical_size: [160., 120.],
+                    physical_size: [160, 120],
+                },
+                &[],
+                r01_fixture::limits(),
+                &pool,
+            )
+            .unwrap();
         for (format, stride) in [
             (wgpu::TextureFormat::Rgba16Float, 8),
             (wgpu::TextureFormat::Rgba8Unorm, 4),
@@ -299,19 +300,20 @@ fn coverage_program_frame(
             Affine::rotate(0.17)
         },
     );
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        FrameInfo {
-            logical_size: [160., height],
-            physical_size: [160, height as u32],
-        },
-        r01_fixture::limits(),
-        &pool,
-    )
-    .unwrap();
-    while !build.step(r01_fixture::step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            registry.freeze(&[handle], &pool).unwrap(),
+            FrameInfo {
+                logical_size: [160., height],
+                physical_size: [160, height as u32],
+            },
+            &[],
+            r01_fixture::limits(),
+            &pool,
+        )
+        .unwrap()
 }
 
 #[test]

@@ -3,7 +3,7 @@ use super::super::*;
 use crate::test_support::r01_fixture;
 use r01_fixture::*;
 use reel_core::identity::FrameId;
-use reel_ui::frame::{FrameBuild, FrameInfo};
+use reel_ui::frame::{FrameInfo};
 use reel_ui::{
     imaging::{
         Composite,
@@ -41,19 +41,20 @@ fn frame(scene: Scene, size: [u32; 2], pool: &BudgetPool) -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let mut build = FrameBuild::new(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(pool),
-        FrameInfo {
-            logical_size: [400., 300.],
-            physical_size: size,
-        },
-        limits(),
-        pool,
-    )
-    .unwrap();
-    while !build.step(step_budget()).unwrap().complete {}
-    build.finish().unwrap()
+    bridge
+        .record(FrameId(1))
+        .unwrap()
+        .compile(
+            empty_snapshot(pool),
+            FrameInfo {
+                logical_size: [400., 300.],
+                physical_size: size,
+            },
+            &[],
+            limits(),
+            pool,
+        )
+        .unwrap()
 }
 #[test]
 fn nv12_submit_holds_producers_until_completion_across_format_changes() {
@@ -126,19 +127,23 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
         let snapshot =
             ResourceSnapshot::capture([registry.acquire(handle)].into_iter(), &pool).unwrap();
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(version.into())).unwrap(),
-            snapshot,
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            limits(),
-            &pool,
+        (
+            bridge
+                .record(FrameId(version.into()))
+                .unwrap()
+                .compile(
+                    snapshot,
+                    FrameInfo {
+                        logical_size: [400., 300.],
+                        physical_size: [400, 300],
+                    },
+                    &[],
+                    limits(),
+                    &pool,
+                )
+                .unwrap(),
+            weak,
         )
-        .unwrap();
-        while !build.step(step_budget()).unwrap().complete {}
-        (build.finish().unwrap(), weak)
     };
     // Keep two submitted pictures and their upload batches alive together.
     let mut renderer = renderer(crate::gpu::GpuLimits {
@@ -212,32 +217,30 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
         let mut widget = RecordWidget::new(scene(Color::WHITE));
         widget.clip = false;
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            limits(),
-            &pool,
-        )
-        .unwrap();
-        build
-            .set_transitions(vec![FrameTransition {
-                root: None,
-                previous: previous.clone(),
-                progress,
-                mask: Some(PaintImageMask {
-                    program: program.clone(),
-                    images: Vec::new().into(),
-                    bounds: Rect::new(0., 0., 400., 300.),
-                    parameters: [0.; 5],
-                }),
-            }])
-            .unwrap();
-        while !build.step(step_budget()).unwrap().complete {}
-        build.finish().unwrap()
+        bridge
+            .record(FrameId(1))
+            .unwrap()
+            .compile(
+                empty_snapshot(&pool),
+                FrameInfo {
+                    logical_size: [400., 300.],
+                    physical_size: [400, 300],
+                },
+                &[FrameTransition {
+                    root: None,
+                    previous: previous.clone(),
+                    progress,
+                    mask: Some(PaintImageMask {
+                        program: program.clone(),
+                        images: Vec::new().into(),
+                        bounds: Rect::new(0., 0., 400., 300.),
+                        parameters: [0.; 5],
+                    }),
+                }],
+                limits(),
+                &pool,
+            )
+            .unwrap()
     };
     let prepare = |renderer: &mut Renderer, frame: &RenderFrame| {
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -2,6 +2,7 @@
 use super::*;
 
 pub(crate) struct Measured {
+    pub has_effects: bool,
     pub(crate) cropped: bool,
     pub bytes: u64,
     pub local_backdrop: bool,
@@ -89,6 +90,7 @@ impl Input<'_> {
         let coverage_bytes = scratch.coverage_cost(self.coverage_cost)?;
         let bytes = self.total_bytes(scratch.cost(self.cost)?, coverage_bytes)?;
         Ok(Measured {
+            has_effects: scratch.has_effects,
             cropped: scratch.cropped,
             bytes,
             local_backdrop: scratch.local_backdrop,
