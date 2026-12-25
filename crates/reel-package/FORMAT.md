@@ -1,24 +1,26 @@
-# Reel ASB v4
+# Reel ASB v5
 
-ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `4.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
+ASB packages verified Aside bytecode, entry indices, and optional distribution configuration (format version `5.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
 
 ## Container layout
 
-All integers are little-endian.
-- The 200-byte header contains `REELASB\0`, `major:u16` (4), `minor:u16` (0), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (200), `index_len:u64`, a 32-byte BLAKE3 digest and `game_id` in 128 zero-padded UTF-8 bytes. The digest covers `game_id` and both tables that follow. An ASB without a distribution uses an empty ID.
+The fixed header, index and effect records use little-endian integers. Kinds 2 and 3 use postcard in declaration order.
+- The 200-byte header contains `REELASB\0`, `major:u16` (5), `minor:u16` (0), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (200), `index_len:u64`, a 32-byte BLAKE3 digest and `game_id` in 128 zero-padded UTF-8 bytes. The digest covers `game_id` and both tables that follow. An ASB without a distribution uses an empty ID.
 - The index begins with `volume_count` records of 41 bytes each. Each stores `kind:u8` (2 for RTP, 1 for RPK), `byte_len:u64` and the 32-byte BLAKE3 digest of the archive’s padded game ID and on-disk index. The optional text volume comes first, then the resource volumes in manifest order. Mounting rejects mismatches before playback.
 - **56-byte index records**: `kind:u32`, `flags:u32`, `offset:u64` (file-relative), `length:u64`, and 32-byte BLAKE3 payload digest.
 
 | Kind | Payload | Presence |
 | --- | --- | --- |
 | 1 | B02 directory including per-function digests | Required |
-| 2 | UTF-8 JSON code metadata, schema 1 | Required |
-| 3 | UTF-8 JSON `Distribution` | Exported projects |
+| 2 | postcard `(initializer: u32, game_entry: Option<u32>)` | Required |
+| 3 | postcard `Distribution` | Exported projects |
 | 4 | Effect definitions and linked function bindings | Projects using compiled effects |
 
 Kinds 1–4 set `flags=1` when present. Readers reject unknown required sections and unknown flag bits. Section kinds are unique and occupy disjoint ranges outside the header and index. Full decoding verifies all payload digests, then ignores unknown optional sections (`flags=0`). The seekable distribution reader validates the header, index, and `Distribution` only.
 
 Kind 1 is the last indexed section. Its digest covers the [B02 directory](../aside-vm/src/bytecode/FORMAT.md). The remaining bytes of the ASB contain the contiguous function bodies belonging to that directory. The B02 total length includes these bodies. A player retains the original file and validates each body when it first needs to execute it.
+
+Kind 2 identifies the synthetic `aside::project` initializer and optional ordinary, capture-free story function with no required arguments. Both indices refer to B02. The directory digest covers the linked program. The metadata omits source, binding and declaration tables.
 
 `Distribution` holds optional `text`, ordered `resources`, optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
 

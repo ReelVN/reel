@@ -62,8 +62,8 @@ pub fn story_from_package(
     })?;
     Ok(CompiledStory {
         program,
-        initializer: bc::FunctionId(metadata.initializer.function_id),
-        entry: bc::FunctionId(entry.function_id),
+        initializer: bc::FunctionId(metadata.initializer),
+        entry: bc::FunctionId(entry),
         effects: std::sync::Arc::new(effects),
     })
 }

@@ -77,17 +77,6 @@ impl VerifiedProgram {
             ))
     }
 
-    /// Logical instructions and local descriptors in the requested function.
-    pub fn function_counts(&self, id: FunctionId) -> (usize, usize) {
-        if let Some(dir) = &self.0.external {
-            let b = &dir.blocks[id.index()];
-            (b.instructions as usize, b.descriptors as usize)
-        } else {
-            let f = &self.package().functions[id.index()];
-            (f.code.len(), f.descriptors.len())
-        }
-    }
-
     /// Inspect one verified function, reading its block only when the package is paged.
     pub fn inspect_function<T>(
         &self,

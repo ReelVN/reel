@@ -186,7 +186,6 @@ pub(super) fn lower_prepared<'a>(
         active: Vec::new(),
         owned: Vec::new(),
         functions: Vec::new(),
-        binding_identities: Vec::new(),
         generated,
         source: bc::SourceId(0),
         module: module_id,
@@ -393,8 +392,6 @@ pub(super) fn lower_prepared<'a>(
             &mut declarations,
             super::DeclarationMetadata {
                 name,
-                source_symbol,
-                source_function: h::FunctionId(index as u32),
                 global,
                 output: lower.outputs[index].expect("module declaration remains selected"),
                 span: symbol.declaration,
@@ -404,19 +401,6 @@ pub(super) fn lower_prepared<'a>(
     lower.b.release(lower.type_cache);
     lower.b.release(lower.contracts);
     lower.b.release(lower.member_only);
-    let mut global_identities = Vec::new();
-    lower.b.work(lower.globals.len() as u64)?;
-    for (i, &global) in lower.globals.iter().enumerate() {
-        if let Some(global) = global {
-            lower.b.push(
-                &mut global_identities,
-                super::GlobalIdentity {
-                    global,
-                    source: h::SymbolId(i as u32),
-                },
-            )?;
-        }
-    }
     lower.b.release(lower.globals);
     for values in lower.owned.drain(..) {
         lower.b.release(values);
@@ -492,8 +476,6 @@ pub(super) fn lower_prepared<'a>(
     lower.b.release(lower.outputs);
     let metadata_capacity = lower.b.stats.capacity_bytes - metadata_before
         + outputs_capacity
-        + lower.binding_identities.capacity() * std::mem::size_of::<super::BindingIdentity>()
-        + global_identities.capacity() * std::mem::size_of::<super::GlobalIdentity>()
         + declarations.capacity() * std::mem::size_of::<super::DeclarationMetadata>();
     let metadata = Metadata {
         entry_context: m.entry_context(),
@@ -503,10 +485,7 @@ pub(super) fn lower_prepared<'a>(
         source_version,
         imports,
         external_bindings,
-        bindings: lower.binding_identities,
-        globals: global_identities,
         natives,
-        symbol_count: m.symbols().len() as u32,
         source_span: m.hir().node(h::NodeId(0)).span,
         capacity_bytes: metadata_capacity,
     };
@@ -583,7 +562,6 @@ struct Lowerer<'a> {
     active: Vec<u8>,
     owned: Vec<Vec<h::SymbolId>>,
     functions: Vec<Function>,
-    binding_identities: Vec<super::BindingIdentity>,
     generated: &'a mut Vec<Option<bc::FunctionId>>,
     source: bc::SourceId,
     module: bc::ModuleId,
@@ -1403,17 +1381,6 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             .stats
             .max_function_registers
             .max(self.registers.high);
-        self.l.b.work(self.locals.len() as u64)?;
-        for &(source, binding, _) in &self.locals {
-            self.l.b.push(
-                &mut self.l.binding_identities,
-                super::BindingIdentity {
-                    function: self.ir.output,
-                    binding,
-                    source,
-                },
-            )?;
-        }
         self.l.b.release(self.locals);
         self.l.b.release(self.captures);
         self.l.b.release(self.loops);

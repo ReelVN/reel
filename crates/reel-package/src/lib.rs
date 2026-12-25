@@ -1,4 +1,4 @@
-//! ASB 4 containers for linked source graphs and embedded distribution metadata.
+//! ASB 5 containers for verified Aside code, entry points and distribution settings.
 pub mod archive;
 mod codec;
 mod effects;
@@ -15,19 +15,14 @@ pub use codec::{
 };
 pub use metadata::*;
 
+/// Size limits applied before reading the selected sections.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub max_file_bytes: usize,
     pub max_metadata_bytes: usize,
     pub max_sections: usize,
-    pub max_metadata_records: usize,
-    pub max_source_symbols: u32,
-    pub max_json_depth: usize,
-    pub max_json_string_bytes: usize,
-    pub max_json_tokens: usize,
-    /// Container hashing/scanning and conservative metadata validation work.
-    /// B02 decoding/verification each retain their own independent work budget.
-    pub max_work: u64,
+    /// Combined effect definition and binding count.
+    pub max_effect_records: usize,
     pub bytecode: bc::Limits,
 }
 impl Default for Limits {
@@ -36,12 +31,7 @@ impl Default for Limits {
             max_file_bytes: isize::MAX as usize,
             max_metadata_bytes: isize::MAX as usize,
             max_sections: u32::MAX as usize,
-            max_metadata_records: u32::MAX as usize,
-            max_source_symbols: u32::MAX,
-            max_json_depth: 16,
-            max_json_string_bytes: u32::MAX as usize,
-            max_json_tokens: u32::MAX as usize,
-            max_work: u64::MAX,
+            max_effect_records: u32::MAX as usize,
             bytecode: bc::Limits::default(),
         }
     }
@@ -122,22 +112,4 @@ impl CodePackage {
 }
 pub fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
-}
-
-pub(crate) struct Budget {
-    remaining: u64,
-}
-impl Budget {
-    pub fn new(limits: Limits) -> Self {
-        Self {
-            remaining: limits.max_work,
-        }
-    }
-    pub fn charge(&mut self, amount: usize) -> Result<(), Error> {
-        self.remaining = self
-            .remaining
-            .checked_sub(amount as u64)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "ASB work budget exceeded"))?;
-        Ok(())
-    }
 }

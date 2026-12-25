@@ -236,26 +236,6 @@ fn default_closures_capture_the_function_parameters_and_lexical_environment() {
     assert_eq!(f.bindings[0].storage, bc::BindingStorage::Cell(bc::Reg(0)));
     let s = &p.signatures[f.signature.index()];
     assert_eq!(s.parameters[1].default, Some(bc::ParameterDefault::Inline));
-    let body_identity = ir
-        .metadata()
-        .bindings
-        .iter()
-        .find(|i| {
-            i.function
-                == p.functions
-                    .iter()
-                    .position(|a| std::ptr::eq(a, f))
-                    .map(|i| bc::FunctionId(i as u32))
-                    .unwrap()
-                && i.binding == bc::BindingId(0)
-        })
-        .unwrap();
-    assert_eq!(
-        ir.metadata()
-            .symbol_reference(body_identity.source)
-            .unwrap(),
-        module.symbol_reference(body_identity.source).unwrap()
-    );
     let result = ir.emit().unwrap();
     let f = function(result.program.package(), "f");
     assert_eq!(pcs(f, bc::Opcode::CellNew).len(), 1);

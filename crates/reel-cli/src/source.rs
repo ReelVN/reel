@@ -461,7 +461,7 @@ fn compilation_report(
             "encoded_bytes": built.map_or(checked.compilation.program.stats().encoded_bytes, |(a, _)| a.bytecode_bytes),
             "entry": {"kind": "project-initializer", "function_id": checked.compilation.initializer.0},
             "story_entry": entry,
-            "modules": checked.modules.iter().map(|m| json!({"module": m.canonical_path, "source_version": m.source_version})).collect::<Vec<_>>(),
+            "modules": checked.compilation.modules.iter().map(|m| json!({"module": m.metadata.canonical_path, "source_version": m.metadata.source_version})).collect::<Vec<_>>(),
             "limits": package_limits_json(),
             "artifact": built.map(|(a, output)| json!({"path": output.to_str(), "format": "ASB", "major": reel_package::VERSION, "minor": 0,
                 "bytes": a.bytes.len(), "blake3": a.blake3, "game_entry": a.game_entry, "module_only": a.game_entry.is_none(),

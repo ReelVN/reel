@@ -134,7 +134,7 @@ pub struct Compilation {
     pub metadata: Metadata,
     pub entry: bc::FunctionId,
 }
-/// Exact source/resolver identities retained beside the numeric wire version.
+/// Module and declaration information for compiler clients.
 /// Arc descriptors retain their original analysis/link identity.
 #[derive(Debug)]
 pub struct Metadata {
@@ -146,10 +146,7 @@ pub struct Metadata {
     pub source_version: String,
     pub imports: Vec<hir::Import>,
     pub external_bindings: Vec<hir::ExternalBinding>,
-    pub bindings: Vec<BindingIdentity>,
-    pub globals: Vec<GlobalIdentity>,
     pub natives: Vec<NativeIdentity>,
-    pub symbol_count: u32,
     pub source_span: TextRange,
     pub(crate) capacity_bytes: usize,
 }
@@ -166,8 +163,6 @@ pub struct FunctionMetadata {
 #[derive(Debug, Clone, Copy)]
 pub struct DeclarationMetadata {
     pub name: bc::SymbolId,
-    pub source_symbol: hir::SymbolId,
-    pub source_function: hir::FunctionId,
     pub global: bc::GlobalId,
     pub output: bc::FunctionId,
     pub span: TextRange,
@@ -177,26 +172,6 @@ pub struct NativeIdentity {
     pub target: ExternalTarget,
     pub native: bc::NativeId,
     pub reference: std::sync::Arc<crate::semantic::SymbolReference>,
-}
-#[derive(Debug, Clone, Copy)]
-pub struct BindingIdentity {
-    pub function: bc::FunctionId,
-    pub binding: bc::BindingId,
-    pub source: hir::SymbolId,
-}
-#[derive(Debug, Clone, Copy)]
-pub struct GlobalIdentity {
-    pub global: bc::GlobalId,
-    pub source: hir::SymbolId,
-}
-impl Metadata {
-    pub fn symbol_reference(&self, slot: hir::SymbolId) -> Option<hir::LocalSymbolRef<'_>> {
-        (slot.0 < self.symbol_count).then_some(hir::LocalSymbolRef {
-            module: &self.canonical_path,
-            version: &self.source_version,
-            slot,
-        })
-    }
 }
 impl IrModule {
     /// Consumes the IR, relocates block edges/regions and runs the shared verifier.

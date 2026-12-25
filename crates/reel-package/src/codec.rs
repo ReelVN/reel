@@ -1,14 +1,14 @@
 use super::{
-    Budget, CodePackage, EffectProducts, Error, ErrorKind, Limits, Metadata,
-    distribution::Distribution, require,
+    CodePackage, EffectProducts, Error, ErrorKind, Limits, Metadata, distribution::Distribution,
+    require,
 };
 use crate::archive::VolumeId;
 use aside_vm::bytecode as bc;
 use std::borrow::Cow;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 const MINOR: u16 = 0;
 pub const HEADER_LEN: usize = 72 + crate::distribution::GAME_ID_BYTES;
 pub const INDEX_ENTRY_LEN: usize = 56;
@@ -29,23 +29,19 @@ pub fn encode(
 ) -> Result<Vec<u8>, Error> {
     let bytecode = encoded.directory();
     let bodies = &encoded.as_bytes()[bytecode.len()..];
-    let mut budget = Budget::new(limits);
     require(
         encoded.as_bytes().len() <= limits.bytecode.max_bytes,
         ErrorKind::Limit,
         "B02 byte budget exceeded",
     )?;
-    budget.charge(bytecode.len())?;
-    let bytecode_hash = blake3::hash(bytecode);
-    metadata.validate(encoded.program(), bytecode_hash, limits, &mut budget)?;
-    effects.validate(encoded.program(), limits, &mut budget)?;
+    metadata.validate(encoded.program())?;
+    effects.validate(encoded.program(), limits)?;
     let effect_bytes = if effects.is_empty() {
         Vec::new()
     } else {
         effects.encode(limits)?
     };
-    let json = json_bytes(metadata, limits)?;
-    budget.charge(json.len())?;
+    let metadata = section_bytes(metadata, limits)?;
     let volumes = distribution.map_or(&[][..], |d| d.volumes.as_slice());
     let game_id = distribution.map_or("", |d| d.game_id.as_str());
     let distribution = distribution
@@ -53,13 +49,12 @@ pub fn encode(
             distribution
                 .validate()
                 .map_err(|e| Error::new(ErrorKind::Metadata, e.to_string()))?;
-            json_bytes(distribution, limits)
+            section_bytes(distribution, limits)
         })
         .transpose()?;
     let distribution_bytes = distribution.as_deref().unwrap_or_default();
-    budget.charge(distribution_bytes.len())?;
     let sections = [
-        (METADATA, json.as_slice()),
+        (METADATA, metadata.as_slice()),
         (DISTRIBUTION, distribution_bytes),
         (EFFECTS, effect_bytes.as_slice()),
         (BYTECODE, bytecode),
@@ -91,7 +86,6 @@ pub fn encode(
         ErrorKind::Limit,
         "container byte budget exceeded",
     )?;
-    budget.charge(total)?;
     let mut out = Vec::new();
     out.try_reserve_exact(total)
         .map_err(|e| Error::new(ErrorKind::Limit, e.to_string()))?;
@@ -99,12 +93,7 @@ pub fn encode(
     out.extend_from_slice(records);
     let mut offset = HEADER_LEN + index_len;
     for (kind, bytes) in sections.clone() {
-        let hash = if kind == BYTECODE {
-            bytecode_hash
-        } else {
-            blake3::hash(bytes)
-        };
-        index_entry(&mut out, kind, offset, bytes.len(), hash);
+        index_entry(&mut out, kind, offset, bytes.len(), blake3::hash(bytes));
         offset += bytes.len();
     }
     out[..8].copy_from_slice(MAGIC);
@@ -124,15 +113,15 @@ pub fn encode(
     Ok(out)
 }
 
-fn json_bytes(value: &impl serde::Serialize, limits: Limits) -> Result<Vec<u8>, Error> {
-    let mut writer = BoundedWriter {
-        bytes: Vec::new(),
-        limit: limits.max_metadata_bytes,
-    };
-    serde_json::to_writer(&mut writer, value)
-        .map_err(|e| Error::new(ErrorKind::Limit, e.to_string()))?;
-    preflight_json(&writer.bytes, limits)?;
-    Ok(writer.bytes)
+fn section_bytes(value: &impl serde::Serialize, limits: Limits) -> Result<Vec<u8>, Error> {
+    let bytes =
+        postcard::to_allocvec(value).map_err(|e| Error::new(ErrorKind::Metadata, e.to_string()))?;
+    require(
+        bytes.len() <= limits.max_metadata_bytes,
+        ErrorKind::Limit,
+        "metadata byte limit exceeded",
+    )?;
+    Ok(bytes)
 }
 
 fn index_entry(out: &mut Vec<u8>, kind: u32, offset: usize, length: usize, hash: blake3::Hash) {
@@ -165,8 +154,6 @@ fn decode_bytes(
     limits: Limits,
     read: Option<Box<bc::ReadAt>>,
 ) -> Result<CodePackage, Error> {
-    let mut budget = Budget::new(limits);
-    budget.charge(input.len())?;
     let index = parse_header(input, total, limits)?;
     let bytes = input
         .get(index.clone())
@@ -181,7 +168,6 @@ fn decode_bytes(
     decode_sections(
         directory,
         limits,
-        &mut budget,
         |section| Ok(Cow::Borrowed(&input[section.range.clone()])),
         |section, bytes| {
             let start = section.range.start;
@@ -204,14 +190,12 @@ pub fn decode_reader(
     mut reader: impl Read + Seek + Send + 'static,
     limits: Limits,
 ) -> io::Result<CodePackage> {
-    let mut budget = Budget::new(limits);
-    let (total, directory) = read_index(&mut reader, limits, &mut budget)?;
+    let (total, directory) = read_index(&mut reader, limits)?;
     let file = std::sync::Arc::new(std::sync::Mutex::new(reader));
     let body = file.clone();
     decode_sections(
         directory,
         limits,
-        &mut budget,
         |section| {
             read_range(&mut *file.lock().unwrap(), section.range.clone())
                 .map(Cow::Owned)
@@ -242,41 +226,36 @@ struct Directory {
 fn decode_sections<'a>(
     mut directory: Directory,
     limits: Limits,
-    budget: &mut Budget,
     mut read: impl FnMut(&Section) -> Result<Cow<'a, [u8]>, Error>,
     code: impl FnOnce(&Section, &[u8]) -> Result<bc::VerifiedProgram, bc::Error>,
 ) -> Result<CodePackage, Error> {
     let bytecode = directory.sections.pop().unwrap();
-    let mut metadata = None;
+    let mut metadata: Option<Metadata> = None;
     let mut distribution = None;
     let mut effects = EffectProducts::default();
     for section in &directory.sections {
         let bytes = read(section)?;
         check_digest(&bytes, &section.digest)?;
         match section.kind {
-            METADATA => metadata = Some(decode_json::<Metadata>(&bytes, limits, budget)?),
+            METADATA => metadata = Some(unpack(&bytes)?),
             DISTRIBUTION => {
                 distribution = Some(decode_distribution(
                     &bytes,
                     std::mem::take(&mut directory.game_id),
                     std::mem::take(&mut directory.volumes),
-                    limits,
-                    budget,
                 )?)
             }
-            EFFECTS => effects = EffectProducts::decode(&bytes, limits, budget)?,
+            EFFECTS => effects = EffectProducts::decode(&bytes, limits)?,
             _ => (),
         }
     }
     let bytes = read(&bytecode)?;
     check_digest(&bytes, &bytecode.digest)?;
-    budget.charge(bytes.len())?;
     let program =
         code(&bytecode, &bytes).map_err(|e| Error::new(ErrorKind::Bytecode, e.to_string()))?;
-    let digest = bytecode.digest;
     let metadata = metadata.expect("required metadata");
-    metadata.validate(&program, digest.into(), limits, budget)?;
-    effects.validate(&program, limits, budget)?;
+    metadata.validate(&program)?;
+    effects.validate(&program, limits)?;
     Ok(CodePackage {
         metadata,
         distribution,
@@ -290,8 +269,7 @@ pub fn read_distribution(
     reader: &mut (impl Read + Seek),
     limits: Limits,
 ) -> io::Result<Option<Distribution>> {
-    let mut budget = Budget::new(limits);
-    let (_, directory) = read_index(reader, limits, &mut budget)?;
+    let (_, directory) = read_index(reader, limits)?;
     let Some(section) = directory
         .sections
         .iter()
@@ -299,34 +277,19 @@ pub fn read_distribution(
     else {
         return Ok(None);
     };
-    budget
-        .charge(section.range.len())
-        .map_err(io::Error::other)?;
-    let json = read_range(reader, section.range.clone())?;
-    check_digest(&json, &section.digest).map_err(io::Error::other)?;
-    decode_distribution(
-        &json,
-        directory.game_id,
-        directory.volumes,
-        limits,
-        &mut budget,
-    )
-    .map(Some)
-    .map_err(io::Error::other)
+    let bytes = read_range(reader, section.range.clone())?;
+    check_digest(&bytes, &section.digest).map_err(io::Error::other)?;
+    decode_distribution(&bytes, directory.game_id, directory.volumes)
+        .map(Some)
+        .map_err(io::Error::other)
 }
 
-fn read_index(
-    reader: &mut (impl Read + Seek),
-    limits: Limits,
-    budget: &mut Budget,
-) -> io::Result<(usize, Directory)> {
+fn read_index(reader: &mut (impl Read + Seek), limits: Limits) -> io::Result<(usize, Directory)> {
     let total = usize::try_from(reader.seek(SeekFrom::End(0))?).map_err(io::Error::other)?;
     reader.seek(SeekFrom::Start(0))?;
     let mut header = [0; HEADER_LEN];
-    budget.charge(HEADER_LEN).map_err(io::Error::other)?;
     reader.read_exact(&mut header)?;
     let index_range = parse_header(&header, total, limits).map_err(io::Error::other)?;
-    budget.charge(index_range.len()).map_err(io::Error::other)?;
     let index = read_range(reader, index_range.clone())?;
     parse_index(&header, &index, index_range, total, limits)
         .map(|directory| (total, directory))
@@ -501,30 +464,23 @@ fn check_digest(bytes: &[u8], digest: &[u8; 32]) -> Result<(), Error> {
     )
 }
 
-fn decode_json<T: serde::de::DeserializeOwned>(
-    json: &[u8],
-    limits: Limits,
-    budget: &mut Budget,
-) -> Result<T, Error> {
-    budget.charge(
-        json.len()
-            .checked_mul(2)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "metadata work overflow"))?,
+fn unpack<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    let (value, rest) = postcard::take_from_bytes(bytes)
+        .map_err(|e| Error::new(ErrorKind::Metadata, e.to_string()))?;
+    require(
+        rest.is_empty(),
+        ErrorKind::Metadata,
+        "trailing section data",
     )?;
-    preflight_json(json, limits)?;
-    // Deserialize straight to bounded, closed DTOs. Derived struct visitors
-    // reject duplicate/unknown fields; no unbounded serde_json::Value tree.
-    serde_json::from_slice(json).map_err(|e| Error::new(ErrorKind::Metadata, e.to_string()))
+    Ok(value)
 }
 
 fn decode_distribution(
-    json: &[u8],
+    bytes: &[u8],
     game_id: String,
     volumes: Vec<VolumeId>,
-    limits: Limits,
-    budget: &mut Budget,
 ) -> Result<Distribution, Error> {
-    let mut distribution: Distribution = decode_json(json, limits, budget)?;
+    let mut distribution: Distribution = unpack(bytes)?;
     distribution.game_id = game_id;
     distribution.volumes = volumes;
     distribution
@@ -552,106 +508,4 @@ fn range(offset: u64, len: u64, total: usize) -> Result<std::ops::Range<usize>, 
     let end = usize::try_from(end)
         .map_err(|_| Error::new(ErrorKind::Encoding, "end does not fit usize"))?;
     Ok(start..end)
-}
-/// Allocation-free lexical admission. Byte scan work is at most the explicit
-/// metadata-byte limit; tokens/containers/strings are bounded before serde runs.
-fn preflight_json(bytes: &[u8], limits: Limits) -> Result<(), Error> {
-    require(
-        bytes.len() <= limits.max_metadata_bytes,
-        ErrorKind::Limit,
-        "metadata byte budget exceeded",
-    )?;
-    let (mut depth, mut objects, mut tokens, mut string_bytes) = (0usize, 0usize, 0usize, 0usize);
-    let (mut string, mut escaped, mut scalar) = (false, false, false);
-    for &byte in bytes {
-        if string {
-            if !escaped && byte == b'"' {
-                string = false;
-            } else {
-                string_bytes += 1;
-                require(
-                    string_bytes <= limits.max_json_string_bytes,
-                    ErrorKind::Limit,
-                    "JSON string budget exceeded",
-                )?;
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                }
-            }
-            continue;
-        }
-        match byte {
-            b'"' => {
-                string = true;
-                escaped = false;
-                string_bytes = 0;
-                scalar = false;
-                tokens += 1;
-            }
-            b'{' | b'[' => {
-                depth += 1;
-                tokens += 1;
-                scalar = false;
-                if byte == b'{' {
-                    objects += 1;
-                }
-                require(
-                    depth <= limits.max_json_depth && objects <= limits.max_metadata_records,
-                    ErrorKind::Limit,
-                    "JSON nesting/record budget exceeded",
-                )?;
-            }
-            b'}' | b']' => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| Error::new(ErrorKind::Metadata, "unbalanced JSON"))?;
-                tokens += 1;
-                scalar = false;
-            }
-            b',' | b':' => {
-                tokens += 1;
-                scalar = false;
-            }
-            b' ' | b'\n' | b'\r' | b'\t' => {
-                scalar = false;
-            }
-            _ => {
-                if !scalar {
-                    tokens += 1;
-                    scalar = true;
-                }
-            }
-        }
-        require(
-            tokens <= limits.max_json_tokens,
-            ErrorKind::Limit,
-            "JSON token/work budget exceeded",
-        )?;
-    }
-    require(
-        depth == 0 && !string,
-        ErrorKind::Metadata,
-        "unterminated JSON",
-    )
-}
-struct BoundedWriter {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-impl Write for BoundedWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(std::io::Error::other("metadata byte budget exceeded"));
-        }
-        self.bytes
-            .try_reserve(bytes.len())
-            .map_err(std::io::Error::other)?;
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }

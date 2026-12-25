@@ -1,5 +1,5 @@
 //! Opaque effect definitions and verified bytecode-function bindings in ASB v1.
-use super::{Budget, Error, ErrorKind, Limits, require};
+use super::{Error, ErrorKind, Limits, require};
 use aside_vm::bytecode as bc;
 use std::collections::BTreeSet;
 
@@ -51,17 +51,14 @@ impl EffectProducts {
         &self,
         program: &bc::VerifiedProgram,
         limits: Limits,
-        budget: &mut Budget,
     ) -> Result<(), Error> {
         require(
-            self.definitions.len().saturating_add(self.bindings.len())
-                <= limits.max_metadata_records,
+            self.definitions.len().saturating_add(self.bindings.len()) <= limits.max_effect_records,
             ErrorKind::Limit,
             "effect product record budget exceeded",
         )?;
         let mut identities = BTreeSet::new();
         for definition in &self.definitions {
-            budget.charge(definition.bytes.len())?;
             require(
                 !definition.bytes.is_empty(),
                 ErrorKind::Encoding,
@@ -81,7 +78,6 @@ impl EffectProducts {
         let mut functions = BTreeSet::new();
         let mut used = vec![false; self.definitions.len()];
         for binding in &self.bindings {
-            budget.charge(1)?;
             let function = program
                 .package()
                 .functions
@@ -96,7 +92,6 @@ impl EffectProducts {
                 "effect function must belong to its module and be plain without captures",
             )?;
             if let EffectBindingKind::MaskTemplate { key } = &binding.kind {
-                budget.charge(key.len())?;
                 require(
                     !key.is_empty(),
                     ErrorKind::Metadata,
@@ -174,18 +169,17 @@ impl EffectProducts {
         Ok(bytes)
     }
 
-    pub(crate) fn decode(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<Self, Error> {
+    pub(crate) fn decode(bytes: &[u8], limits: Limits) -> Result<Self, Error> {
         require(
             bytes.len() <= limits.max_metadata_bytes,
             ErrorKind::Limit,
             "effect product byte budget exceeded",
         )?;
-        budget.charge(bytes.len())?;
         let mut input = bytes;
         let definitions = u32::from_le_bytes(take(&mut input, 4)?.try_into().unwrap()) as usize;
         let bindings = u32::from_le_bytes(take(&mut input, 4)?.try_into().unwrap()) as usize;
         require(
-            definitions.saturating_add(bindings) <= limits.max_metadata_records,
+            definitions.saturating_add(bindings) <= limits.max_effect_records,
             ErrorKind::Limit,
             "effect product record budget exceeded",
         )?;
@@ -315,21 +309,15 @@ mod tests {
             }],
         };
         let encoded = products.encode(limits).unwrap();
-        assert_eq!(
-            EffectProducts::decode(&encoded, limits, &mut Budget::new(limits)).unwrap(),
-            products
-        );
+        assert_eq!(EffectProducts::decode(&encoded, limits).unwrap(), products);
         for length in 0..encoded.len() {
-            assert!(
-                EffectProducts::decode(&encoded[..length], limits, &mut Budget::new(limits))
-                    .is_err()
-            );
+            assert!(EffectProducts::decode(&encoded[..length], limits).is_err());
         }
         let mut corrupted = encoded.clone();
         corrupted[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(EffectProducts::decode(&corrupted, limits, &mut Budget::new(limits)).is_err());
+        assert!(EffectProducts::decode(&corrupted, limits).is_err());
         let mut trailing = encoded;
         trailing.push(0);
-        assert!(EffectProducts::decode(&trailing, limits, &mut Budget::new(limits)).is_err());
+        assert!(EffectProducts::decode(&trailing, limits).is_err());
     }
 }

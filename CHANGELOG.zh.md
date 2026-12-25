@@ -16,7 +16,7 @@
 
 - 图片统一重新导出为无损 WebP，可配置缩放和透明裁边，布局沿用原图尺寸。`ResourceRegistry::register_image` 直接接收 RGBA8 像素，去掉格式参数。内存图片、`stage.capture` 与存档缩略图使用裸 WebP。移除旧纹理、图集和瓦片配置及 `prepare-image`、`prepare-texture` 命令。
 
-- 请为 ASB 4 和 B02 修订版 4 重新导出游戏。原生和 Web 播放器首次执行函数时加载函数体，缓存淘汰后仍可访问类定义。Rust 宿主使用 `VerifiedProgram::decode` 加载完整字节码，使用 `VerifiedProgram::decode_directory` 按范围读取。
+- 请为 ASB 5 和 B02 修订版 4 重新导出游戏。包内入口索引和发行配置采用 postcard，CLI 报告入口函数索引并移除 JSON 解析上限。原生和 Web 播放器首次执行函数时加载函数体，缓存淘汰后仍可访问类定义。Rust 宿主使用 `VerifiedProgram::decode` 加载完整字节码，使用 `VerifiedProgram::decode_directory` 按范围读取。
 - Rust 宿主在可编辑和已验证的字节码中统一使用函数内的 `Vec<Descriptor>`。移除 `SharedDescriptors` 和 `DescriptorSequence` 类型。
 - 播放器通过 128 KiB 页缓存从 `game.rtp` 按需读取对白。请重新导出包含未压缩原文池的游戏包。
 - 使用字面量键的大字典不再为每项预留两个寄存器。常量表保留整数键与字符串键的类型。

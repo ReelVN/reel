@@ -3346,8 +3346,8 @@ dependencies = [
  "blake3",
  "lz4",
  "lz4_flex",
+ "postcard",
  "serde",
- "serde_json",
 ]
 
 [[package]]

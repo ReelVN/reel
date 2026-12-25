@@ -147,7 +147,6 @@ mod build_profiles {
         let r = decode_story(&release.bytes).unwrap();
         assert_eq!(d.program.package(), checked.compilation.program.package());
         let encoded = reel_package::decode(&debug.bytes, Default::default()).unwrap();
-        assert_eq!(encoded.metadata().modules, checked.modules);
         assert_eq!(encoded.metadata().game_entry, debug.game_entry);
         let mut expected = checked.compilation.program.package().clone();
         expected.sources.clear();
@@ -156,11 +155,6 @@ mod build_profiles {
         }
         assert_eq!(r.program.package(), &expected);
         let encoded = reel_package::decode(&release.bytes, Default::default()).unwrap();
-        let mut expected_modules = checked.modules.clone();
-        for module in &mut expected_modules {
-            module.debug = None;
-        }
-        assert_eq!(encoded.metadata().modules, expected_modules);
         assert_eq!(encoded.metadata().game_entry, release.game_entry);
         assert_eq!(d.program.package().sources[0].text, source);
         assert!(r.program.package().sources.is_empty());

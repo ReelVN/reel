@@ -63,7 +63,6 @@ fn error(
 
 pub struct Checked {
     pub compilation: lowering::ProjectCompilation,
-    pub modules: Vec<reel_package::ModuleMetadata>,
     pub effects: Arc<source::EffectProducts>,
 }
 
@@ -131,14 +130,8 @@ fn check_sources_with_module_check(
         }
         failure
     })?;
-    let metadata = compilation
-        .modules
-        .iter()
-        .map(|compiled| artifact::module_metadata(compiled, &compilation.program))
-        .collect();
     Ok(Checked {
         compilation,
-        modules: metadata,
         effects,
     })
 }
@@ -252,7 +245,7 @@ pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failur
     Ok(CompiledStory {
         program: checked.compilation.program,
         initializer: checked.compilation.initializer,
-        entry: bc::FunctionId(entry.function_id),
+        entry: bc::FunctionId(entry),
         effects: checked.effects,
     })
 }

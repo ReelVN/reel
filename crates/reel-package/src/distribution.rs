@@ -123,7 +123,6 @@ pub struct Distribution {
     pub loose: Option<LooseResources>,
     /// Requested Vita startup VM limit in MiB. The host allows space for code
     /// and VM startup and bounds increases by available device memory.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub vita_script_memory_mib: Option<NonZeroU32>,
 }
 

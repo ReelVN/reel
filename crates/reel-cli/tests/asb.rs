@@ -12,7 +12,7 @@ fn artifact(source: &str, entry: Option<&str>) -> reel_cli::Artifact {
 }
 
 #[test]
-fn both_readers_reject_truncation_corruption_and_excessive_work() {
+fn both_readers_reject_truncation_corruption_and_section_limits() {
     let original = artifact("fn main(){1}", Some("main::main")).bytes;
     let reject = |bytes: &[u8], limits| {
         assert!(rp::decode(bytes, limits).is_err());
@@ -31,22 +31,13 @@ fn both_readers_reject_truncation_corruption_and_excessive_work() {
     assert!(rp::decode(&corrupt, Limits::default()).is_err());
     let lazy = rp::decode_reader(std::io::Cursor::new(corrupt.clone()), Limits::default()).unwrap();
     assert!(lazy.program().is_paged());
-    for limits in [
+    reject(
+        &original,
         Limits {
-            max_metadata_bytes: 8,
+            max_metadata_bytes: 1,
             ..Default::default()
         },
-        Limits {
-            max_json_depth: 1,
-            ..Default::default()
-        },
-        Limits {
-            max_work: 1,
-            ..Default::default()
-        },
-    ] {
-        reject(&original, limits);
-    }
+    );
 }
 
 #[test]
