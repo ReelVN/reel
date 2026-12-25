@@ -56,8 +56,6 @@ impl Context<'_> {
         self.expand_instances()?;
         let handle = first.brush.image.resource;
         let image = self.image_resource(handle, commands.at(0).origin.at)?;
-        let source = image.source.as_ref().and_then(|source| source.upgrade());
-        let coverage = source.as_ref().and_then(|source| source.image_coverage());
         let mut batch = mesh::Mesh::new();
         let mut count = 0;
         for command in commands.iter() {
@@ -85,34 +83,23 @@ impl Context<'_> {
                 ));
             if visible.width() > 0. && visible.height() > 0. {
                 let uv = image.uv_transform() * quad.brush_transform;
-                for bounds in crate::common::image_coverage::quads(
+                batch.image_quad(
                     quad.bounds,
-                    quad.brush,
-                    quad.brush_transform,
                     transform,
-                    image.layout,
-                    coverage,
-                )
-                .iter()
-                {
-                    batch.image_quad(
-                        bounds,
-                        transform,
-                        uv,
-                        self.state.size,
-                        mesh::ImagePaint {
-                            color: quad.brush.image.color.map(|channel| channel * quad.alpha),
-                            sampling: image.sampling(
-                                quad.brush.image.source_rect,
-                                [
-                                    quad.brush.sampler.x_extend == Extend::Repeat,
-                                    quad.brush.sampler.y_extend == Extend::Repeat,
-                                ],
-                            ),
-                        },
-                        at,
-                    )?;
-                }
+                    uv,
+                    self.state.size,
+                    mesh::ImagePaint {
+                        color: quad.brush.image.color.map(|channel| channel * quad.alpha),
+                        sampling: image.sampling(
+                            quad.brush.image.source_rect,
+                            [
+                                quad.brush.sampler.x_extend == Extend::Repeat,
+                                quad.brush.sampler.y_extend == Extend::Repeat,
+                            ],
+                        ),
+                    },
+                    at,
+                )?;
             }
             count += 1;
         }

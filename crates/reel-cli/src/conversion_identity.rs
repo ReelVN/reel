@@ -9,12 +9,6 @@
 pub(crate) fn for_kind(kind: &str) -> &'static str {
     match kind {
         "webp" => env!("REEL_CONVERTER_WEBP"),
-        "qoi" => env!("REEL_CONVERTER_QOI"),
-        "raster" => env!("REEL_CONVERTER_RASTER"),
-        "repack" => env!("REEL_CONVERTER_REPACK"),
-        "texture" => env!("REEL_CONVERTER_TEXTURE"),
-        "atlas" => env!("REEL_CONVERTER_ATLAS"),
-        "tiles" => env!("REEL_CONVERTER_TILES"),
         "opus" => env!("REEL_CONVERTER_OPUS"),
         "video" => env!("REEL_CONVERTER_VIDEO"),
         "font" => env!("REEL_CONVERTER_FONT"),

@@ -101,7 +101,7 @@ pub(in crate::aside) enum ImageField {
     /// Out-of-texture coordinates use edge padding. Fit, slice and repeat use this window.
     /// Sampling stays inside the window without shrinking its pixel mapping.
     /// Image and video share this property and support bindings.
-    /// Prepared image tiles retain their sampling gutters at window boundaries.
+    /// Source rectangles remain in the original canvas when exported images are trimmed.
     ///
     /// ```aside
     /// let frames = [(0, 0, 64, 64), (64, 0, 64, 64)];
@@ -114,11 +114,10 @@ pub(in crate::aside) enum ImageField {
     /// and the lower half's encoded red channel as coverage, before transfer decoding.
     /// The visible height is half the encoded height; source_rect, slice and repeat
     /// use visible color pixels. Image and video support bindings.
-    /// Whole images, prepared textures and decoded video frames support top_bottom.
     #[aside(name="alpha_layout",ty=String,default="native",validate=image::validate_alpha_layout)]
     AlphaLayout,
     /// Image filtering: linear blends adjacent texels; nearest preserves pixel edges.
-    /// Scaling, source_rect, tiled images and packed alpha use the same source window.
+    /// Scaling, source_rect and packed alpha use the same source window.
     /// Changing filtering updates paint and shares the existing decoded texture.
     /// A subtree effect receives this rendered image; its own source sampling is linear.
     ///
@@ -149,7 +148,7 @@ pub(in crate::aside) enum ImageField {
     /// offsets clamp to -2..2 before the overall warp_weight is applied.
     /// Replace the grid to edit its shape data. Use motion or keyframes on the
     /// pose to animate several layers without rebuilding arrays in script.
-    /// Use ordinary fit on a whole image or prepared texture, without corners, slice
+    /// Use ordinary fit on an image without corners, slice
     /// or repeat. Layout, pointer input and the content clip keep the original box.
     ///
     /// ```aside

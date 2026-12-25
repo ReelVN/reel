@@ -396,12 +396,7 @@ impl GroupEffects for Context<'_> {
                         at,
                         record: "effect texture is not resident",
                     })?;
-                    let values = effect_plan::texture_metadata(
-                        image.layout,
-                        image.origin,
-                        image.encoding,
-                        image.texture_format,
-                    );
+                    let values = effect_plan::texture_metadata(image.layout, image.encoding);
                     dst.copy_from_slice(bytemuck::cast_slice(&values));
                     entries.push(Entry {
                         binding: 5 + i as u32,

@@ -17,7 +17,7 @@ use reel_ui::{
         record::{Draw, Geometry, Scene},
     },
     kurbo::{Affine, Point, Rect, Size},
-    peniko::{Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType},
     resources::{ColorEncoding, ResourceLease, ResourceRegistry, ResourceSnapshot},
 };
 
@@ -221,7 +221,6 @@ fn image(registry: &mut ResourceRegistry, byte: u8, pool: &BudgetPool) -> Resour
             },
             OwnedBytes::new(vec![byte; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )

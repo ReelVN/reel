@@ -52,12 +52,11 @@ pub enum ConsumerKind {
     Null,
     Device,
 }
-/// Formats, semantic records and surface limits supported by this consumer.
+/// Semantic records and surface limits supported by this consumer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RenderCaps {
     pub consumer: ConsumerKind,
     pub rasterizes: bool,
-    pub formats: &'static [PixelFormat],
     /// Accepted semantic records; rasterizes=false makes no device effect claim.
     pub effects: &'static [RenderEffect],
     pub max_texture_size: u32,
@@ -75,7 +74,6 @@ pub enum RenderEffect {
     Filters,
     External,
 }
-pub use reel_core::texture::TextureFormat as PixelFormat;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
     InvalidSurface,

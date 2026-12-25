@@ -35,7 +35,6 @@ struct VideoState {
 struct PaintState {
     image: wgpu::TextureView,
     brush: Option<wgpu::BindGroup>,
-    texture_format: Option<reel_core::texture::TextureFormat>,
     coverage: bool,
     yuv: Option<VideoState>,
     repeat: [bool; 2],
@@ -49,7 +48,6 @@ struct PaintState {
 impl PaintState {
     fn same_material(&self, other: &Self) -> bool {
         self.image == other.image
-            && self.texture_format == other.texture_format
             && self.yuv == other.yuv
             && self.repeat == other.repeat
             && self.quality == other.quality
@@ -61,7 +59,6 @@ struct SampledImage<'a> {
     view: &'a wgpu::TextureView,
     brush_cache: Option<&'a BrushCache>,
     coverage: bool,
-    format: Option<reel_core::texture::TextureFormat>,
     yuv: Option<&'a super::video::Planes>,
     quality: ImageQuality,
     source: mesh::PaintSource,
@@ -79,7 +76,6 @@ impl<'a> SampledImage<'a> {
             view,
             brush_cache: None,
             coverage: false,
-            format: None,
             yuv: None,
             quality: ImageQuality::Medium,
             source: mesh::PaintSource::Texture,
@@ -187,9 +183,7 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         self.composite_supported(batch.composite, at)?;
         let image = self.image_resource(batch.brush.image.resource, at)?;
-        let source = image.source.as_ref().and_then(|s| s.upgrade());
-        let coverage = source.as_ref().and_then(|s| s.image_coverage());
-        if self.sprite_instances(target, batch, outer, at, &image, coverage)? {
+        if self.sprite_instances(target, batch, outer, at, &image)? {
             return Ok(());
         }
         self.expand_instances()?;
@@ -199,9 +193,7 @@ impl Context<'_> {
             outer,
             image.layout,
             image.uv_transform(),
-            coverage,
             self.state.size,
-            image.backing.is_some(),
             at,
         )?;
         self.paint_resource(
@@ -633,7 +625,6 @@ impl Context<'_> {
                 view: &image.view,
                 brush_cache: Some(image.brush_cache()),
                 coverage: false,
-                format: image.texture_format,
                 yuv: image.yuv.as_ref(),
                 quality,
                 source: mesh::PaintSource::Texture,
@@ -656,7 +647,6 @@ impl Context<'_> {
             view: image,
             brush_cache,
             coverage,
-            format: texture_format,
             yuv,
             quality,
             source,
@@ -680,7 +670,7 @@ impl Context<'_> {
             mesh.direct_coverage(appearance.as_ref())
         } else {
             yuv.is_none()
-                .then(|| mesh.direct_paint(source, repeat, appearance.as_ref(), texture_format))
+                .then(|| mesh.direct_paint(source, repeat, appearance.as_ref()))
                 .flatten()
         };
         let dimensions = image.texture().size();
@@ -701,16 +691,8 @@ impl Context<'_> {
             let mut plain = appearance.unwrap_or_default();
             plain[5][3] = 0.;
             plain[7][3] = 0.;
-            let sampling =
-                direct.or_else(|| mesh.direct_paint(source, repeat, Some(&plain), texture_format));
-            if matches!(
-                sampling,
-                Some(
-                    mesh::DirectPaint::RegionalRgba
-                        | mesh::DirectPaint::RegionalBc1
-                        | mesh::DirectPaint::RegionalBc3
-                )
-            ) {
+            let sampling = direct.or_else(|| mesh.direct_paint(source, repeat, Some(&plain)));
+            if matches!(sampling, Some(mesh::DirectPaint::RegionalRgba)) {
                 let scissor = self
                     .state
                     .scissor
@@ -738,13 +720,12 @@ impl Context<'_> {
             }
         }
         let mut state = PaintState {
-            bounded: mesh.bounded_color.paint(direct, texture_format),
+            bounded: mesh.bounded_color.paint(direct),
             direct,
             opaque: mesh.opaque_paint(direct),
             image: image.clone(),
             brush: None,
             coverage: coverage && direct.is_none(),
-            texture_format,
             yuv: yuv.map(|planes| VideoState {
                 chroma: planes.chroma.clone(),
                 color: planes.color,
@@ -869,7 +850,6 @@ impl PaintState {
         let device = &gpu.device;
         let PaintState {
             image,
-            texture_format,
             repeat,
             quality,
             ..
@@ -879,18 +859,13 @@ impl PaintState {
         } else {
             &pipelines.samplers
         };
-        let sampler = &samplers[usize::from(repeat[0]) + 2 * usize::from(repeat[1])];
-        let appearance = match texture_format {
-            Some(
-                reel_core::texture::TextureFormat::Bc1Rgb
-                | reel_core::texture::TextureFormat::SrgbBc1Rgb,
-            ) => &pipelines.block_appearance[0],
-            Some(
-                reel_core::texture::TextureFormat::Bc3Rgba
-                | reel_core::texture::TextureFormat::SrgbBc3Rgba,
-            ) => &pipelines.block_appearance[1],
-            _ => &pipelines.plain_appearance,
+        let index = if self.appearance.is_some_and(|a| a[9] != [0.; 4]) {
+            0
+        } else {
+            usize::from(repeat[0]) + 2 * usize::from(repeat[1])
         };
+        let sampler = &samplers[index];
+        let appearance = &pipelines.plain_appearance;
         let base = [
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -951,18 +926,13 @@ impl PaintState {
             let index = direct as usize;
             if let Some(bounded) = pipelines.bounded.as_ref().filter(|_| self.bounded) {
                 let index = crate::common::precision::paint_index(direct);
-                if let Some(opaque) = self.opaque {
-                    let index = match opaque {
-                        mesh::OpaquePaint::Bc1 => 0,
-                        mesh::OpaquePaint::Solid => 1,
-                        mesh::OpaquePaint::RegionalBc1 => 2,
-                    };
-                    &pipelines.bounded_opaque.as_ref().unwrap()[index]
+                if self.opaque.is_some() {
+                    pipelines.bounded_opaque.as_ref().unwrap()
                 } else {
                     &bounded[index]
                 }
-            } else if let Some(opaque) = self.opaque {
-                &pipelines.opaque[opaque as usize]
+            } else if self.opaque.is_some() {
+                &pipelines.opaque
             } else {
                 &pipelines.direct[index]
             }
@@ -1061,11 +1031,7 @@ fn image_appearance(
     quality: ImageQuality,
     repeat: [bool; 2],
 ) -> Option<super::gradient::Uniform> {
-    let bounds = if image.backing.is_some() {
-        crate::common::appearance::view_bounds(image.layout, image.origin, repeat)
-    } else {
-        [0.; 4]
-    };
+    let bounds = crate::common::appearance::view_bounds(image.layout, repeat);
     if appearance.is_none() && bounds == [0.; 4] {
         return None;
     }
@@ -1073,19 +1039,9 @@ fn image_appearance(
         let mut uniform = appearance.map(appearance_uniform).unwrap_or([[0.; 4]; 10]);
         uniform[9] = bounds;
         uniform[8] = [
-            image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
-            image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
-            match image.texture_format {
-                Some(
-                    reel_core::texture::TextureFormat::Bc1Rgb
-                    | reel_core::texture::TextureFormat::SrgbBc1Rgb,
-                ) => 1.,
-                Some(
-                    reel_core::texture::TextureFormat::Bc3Rgba
-                    | reel_core::texture::TextureFormat::SrgbBc3Rgba,
-                ) => 2.,
-                _ => 0.,
-            },
+            image.layout.scaled_size[0] as f32 / image.size[0] as f32,
+            image.layout.scaled_size[1] as f32 / image.size[1] as f32,
+            0.,
             f32::from(quality == ImageQuality::Low),
         ];
         if uniform[4][3] == 3.

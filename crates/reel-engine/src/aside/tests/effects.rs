@@ -80,7 +80,7 @@ fn opening() {
     let node = stack(width: 64, height: 64, mask: paint);
     stage.replace(node);
     narrator("first");
-    state.ink = texture("mask-b.reel-texture");
+    state.ink = texture("mask-b.png");
     state.amount = 0.75;
     narrator("second");
     let mut rejected = false;
@@ -116,7 +116,7 @@ fn opening() {
     );
     models::advance_dialogue(&mut vm);
     let second = mask(&vm);
-    assert_eq!(second.textures()[0].as_ref(), "mask-b.reel-texture");
+    assert_eq!(second.textures()[0].as_ref(), "mask-b.png");
     assert_eq!(
         second.values(),
         &[
@@ -131,5 +131,5 @@ fn opening() {
         "retained instance stays immutable"
     );
     models::advance_dialogue(&mut vm);
-    assert_eq!(mask(&vm).textures()[0].as_ref(), "mask-b.reel-texture");
+    assert_eq!(mask(&vm).textures()[0].as_ref(), "mask-b.png");
 }

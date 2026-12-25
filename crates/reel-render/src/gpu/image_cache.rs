@@ -277,11 +277,7 @@ impl ImageCache {
             if images.contains_key(&handle) {
                 continue;
             }
-            let row = if item.raster_format.is_some() {
-                Some(item.minimum_staging)
-            } else {
-                item.texture.map(resources::texture_row_bytes)
-            };
+            let row = item.format.map(|_| item.minimum_staging);
             let staging_limit = if let Some(row) = row {
                 let work_remaining = budget.saturating_sub(converted);
                 if converted != 0 && work_remaining < row {
@@ -308,37 +304,12 @@ impl ImageCache {
             } else {
                 item.resident
             };
-            let raster = item.raster_format.map(|format| {
-                let source = item
-                    .source
-                    .image_descriptor()
-                    .expect("planned raster image");
-                let rows = if let Some(pending) = pending {
-                    pending.next_row..pending.end_row
-                } else if recycled.is_some() {
-                    // Reused storage may hold pixels in otherwise transparent rows.
-                    0..source.height
-                } else {
-                    resources::fresh_raster_rows(item.source, source.height, || {
-                        item.staging > staging_limit
-                            || staging.splits_rows(
-                                &self.staging.lock().unwrap(),
-                                item.minimum_staging,
-                                item.staging,
-                            )
-                    })
-                };
-                (format, source, rows)
-            });
             if resident != 0 {
                 glyphs.make_room(pool, resident);
                 self.make_room(pool, resident);
             }
-            if let Some(base_row_bytes) = row {
-                let texture = item.texture.map(|layout| {
-                    let descriptor = item.source.texture_descriptor().expect("planned texture");
-                    (descriptor, layout)
-                });
+            if let Some(format) = item.format {
+                let source = item.source.image_descriptor().unwrap();
                 let pending = match partial.entry(handle) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
@@ -346,28 +317,11 @@ impl ImageCache {
                             image
                         } else {
                             Image::allocate(pool, resident, || {
-                                if let Some((format, source, _)) = &raster {
-                                    resources::create_image(
-                                        gpu,
-                                        [source.width, source.height],
-                                        *format,
-                                    )
-                                } else {
-                                    let (descriptor, layout) = texture.expect("planned texture");
-                                    resources::create_texture(gpu, descriptor, layout, item.at)
-                                }
+                                resources::create_image(gpu, source.layout.storage_size, format)
                             })?
                         };
-                        let rows = if let Some((_, source, rows)) = raster {
-                            image.layout = reel_core::texture::TextureLayout::identity(image.size);
-                            image.encoding = source.encoding;
-                            rows
-                        } else {
-                            let (descriptor, layout) = texture.expect("planned texture");
-                            image.layout = layout.layout;
-                            image.encoding = descriptor.source_encoding;
-                            0..layout.rows
-                        };
+                        image.layout = source.layout;
+                        image.encoding = source.encoding;
                         image
                             .discard_pending
                             .store(item.source.pixel_discard_pending(), Ordering::Relaxed);
@@ -376,20 +330,13 @@ impl ImageCache {
                             owners: UploadOwners::new(request),
                             image: Arc::new(image),
                             pixels: crate::common::image_plan::required_pixels(item.source)?,
-                            next_row: rows.start,
-                            end_row: rows.end,
+                            next_row: 0,
+                            end_row: source.layout.storage_size[1],
                         })
                     }
                 };
-                // The pending cursor spans all mips, but a copy stays within one level.
-                let (level, rows) = if let Some((descriptor, layout)) = texture {
-                    let (level, first) =
-                        resources::texture_upload_level(descriptor, layout, pending.next_row);
-                    (Some(level), first..level.rows)
-                } else {
-                    (None, pending.next_row..pending.end_row)
-                };
-                let row_bytes = level.map_or(base_row_bytes, resources::texture_row_bytes);
+                let rows = pending.next_row..pending.end_row;
+                let row_bytes = item.minimum_staging;
                 let count =
                     resources::rows_per_upload(rows.end, rows.start, staging_limit, row_bytes);
                 let next_row = pending.next_row + count;
@@ -399,27 +346,15 @@ impl ImageCache {
                     (rows.start..rows.start + count, row_bytes),
                     |rows, span| {
                         let source = (item.source, &pending.pixels);
-                        if let Some(level) = level {
-                            resources::texture_rows(
-                                gpu,
-                                &mut encoder,
-                                source,
-                                &pending.image,
-                                level,
-                                rows,
-                                span,
-                            )
-                        } else {
-                            resources::image_rows(
-                                gpu,
-                                &mut encoder,
-                                source,
-                                item.at,
-                                &pending.image,
-                                rows,
-                                span,
-                            )
-                        }
+                        resources::image_rows(
+                            gpu,
+                            &mut encoder,
+                            source,
+                            item.at,
+                            &pending.image,
+                            rows,
+                            span,
+                        )
                     },
                 )?;
                 converted += row_bytes * u64::from(count);
@@ -540,14 +475,8 @@ impl ImageCache {
                 && image.bytes == item.resident
                 && if let Some(source) = item.source.image_descriptor() {
                     image.yuv.is_none()
-                        && image.texture_format.is_none()
-                        && Some(image.texture.format()) == item.raster_format
-                        && image.size == [source.width, source.height]
-                } else if let Some(descriptor) = item.source.texture_descriptor() {
-                    image.yuv.is_none()
-                        && image.texture_format == Some(descriptor.format)
-                        && image.texture.mip_level_count() == descriptor.mip_count
-                        && image.size == item.texture.expect("planned texture").layout.storage_size
+                        && Some(image.texture.format()) == item.format
+                        && image.size == source.layout.storage_size
                 } else if let ResourceView::Yuv420(source) = item.source.view() {
                     image.size == source.size()
                         && image

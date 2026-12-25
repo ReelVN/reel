@@ -168,8 +168,8 @@ impl Context<'_> {
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
                 image.layout.storage_size[1] as f32,
-                image.origin[0] as f32 / image.layout.storage_size[0] as f32,
-                image.origin[1] as f32 / image.layout.storage_size[1] as f32,
+                image.layout.uv_origin()[0] as f32,
+                image.layout.uv_origin()[1] as f32,
             ];
             images.push(image);
         }
@@ -256,8 +256,8 @@ impl Context<'_> {
                 0.,
             ];
             origins[index] = [
-                image.origin[0] as f32 / image.layout.storage_size[0] as f32,
-                image.origin[1] as f32 / image.layout.storage_size[1] as f32,
+                image.layout.uv_origin()[0] as f32,
+                image.layout.uv_origin()[1] as f32,
                 0.,
                 0.,
             ];
@@ -330,8 +330,8 @@ impl Context<'_> {
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
                 image.layout.storage_size[1] as f32,
-                image.origin[0] as f32 / image.layout.storage_size[0] as f32,
-                image.origin[1] as f32 / image.layout.storage_size[1] as f32,
+                image.layout.uv_origin()[0] as f32,
+                image.layout.uv_origin()[1] as f32,
             ];
             fetches[index] = [
                 f32::from(fetch.repeat),
@@ -433,8 +433,8 @@ impl Context<'_> {
         values.extend(shader.vec2(
             "u_origin",
             [
-                image.origin[0] as f32 / image.layout.storage_size[0] as f32,
-                image.origin[1] as f32 / image.layout.storage_size[1] as f32,
+                image.layout.uv_origin()[0] as f32,
+                image.layout.uv_origin()[1] as f32,
             ],
         ));
         values.extend(shader.vec2("u_output_size", self.state.size.map(|v| v as f32)));

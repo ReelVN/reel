@@ -505,30 +505,23 @@ pub(crate) fn projected_source(
     mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())
 }
 
-/// Common fixed image metadata: content scale/encoding/format plus texel centers.
+/// Convert logical texture coordinates to retained texels, including the trim offset.
 pub(crate) fn texture_metadata(
-    layout: reel_core::texture::TextureLayout,
-    origin: [u32; 2],
+    layout: reel_core::texture::ImageLayout,
     encoding: reel_ui::resources::ColorEncoding,
-    format: Option<reel_core::texture::TextureFormat>,
-) -> [[f32; 4]; 2] {
-    use reel_core::texture::TextureFormat;
+) -> [[f32;4];2] {
+    let origin = layout.uv_origin();
     [
         [
-            layout.content_size[0] as f32 / layout.storage_size[0] as f32,
-            layout.content_size[1] as f32 / layout.storage_size[1] as f32,
+            layout.scaled_size[0] as f32 / layout.storage_size[0] as f32,
+            layout.scaled_size[1] as f32 / layout.storage_size[1] as f32,
             f32::from(encoding == reel_ui::resources::ColorEncoding::Linear),
-            match format {
-                Some(TextureFormat::Bc1Rgb | TextureFormat::SrgbBc1Rgb) => 1.0,
-                Some(TextureFormat::Bc3Rgba | TextureFormat::SrgbBc3Rgba) => 2.0,
-                _ => 0.0,
-            },
+            0.,
         ],
         [
             0.5 / layout.storage_size[0] as f32,
             0.5 / layout.storage_size[1] as f32,
-            origin[0] as f32 / layout.storage_size[0] as f32,
-            origin[1] as f32 / layout.storage_size[1] as f32,
+            origin[0] as f32,origin[1] as f32,
         ],
     ]
 }

@@ -29,7 +29,7 @@ pub(super) fn bindings() -> [super::registry::Binding; 6] {
         super::registry::declare!(
             /// Create an immutable whole-image source for a typed Texture parameter.
             /// The path uses the ordinary project resource namespace and target rules.
-            /// Loading begins when a visible effect needs it; prepared textures are accepted.
+            /// Loading begins when a visible effect needs this image.
             /// A Texture parameter accepts this value and observable bindings to it.
             ///
             /// ```aside
@@ -205,14 +205,6 @@ pub(super) fn create_texture(heap: &mut Heap, path: Value) -> Result<Value, Adap
     if info.kind != ObjectKind::String || info.len == 0 {
         return Err(AdapterError::Input(
             "texture requires a nonempty image asset path",
-        ));
-    }
-    const REGION_SUFFIX: &[u8] = b".reel-image";
-    if let Some(start) = info.len.checked_sub(REGION_SUFFIX.len() as u32)
-        && text::matches_at(heap, path, start, REGION_SUFFIX)?
-    {
-        return Err(AdapterError::Input(
-            "texture requires a whole image or prepared texture",
         ));
     }
     let fields = heap.alloc_dict()?;

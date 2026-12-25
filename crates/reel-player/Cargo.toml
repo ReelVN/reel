@@ -37,11 +37,7 @@ reel-media = { path = "../reel-media", default-features = false }
 reel-ui.workspace = true
 reel-engine = { path = "../reel-engine" }
 blake3 = { version = "=1.8.9" }
-image = { workspace = true, features = ["png", "jpeg", "webp", "qoi"] }
-png = "=0.18.1"
-qoi = "=0.4.1"
-zune-core = "=0.5.4"
-zune-jpeg = "=0.5.15"
+image = { workspace = true, features = ["webp"] }
 reel-core = { path = "../reel-core" }
 reel-render = { path = "../reel-render" }
 winit = { version = "=0.30.13", optional = true }
@@ -52,7 +48,6 @@ pollster = { version = "=1.0.3", optional = true }
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 clap = { version = "=4.6.10", features = ["derive"], optional = true }
 toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
-png = { version = "=0.18.1", features = ["benchmarks"] }
 gilrs = { version = "=0.11.2", optional = true }
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"], optional = true }
 

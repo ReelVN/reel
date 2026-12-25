@@ -89,6 +89,7 @@ impl WebPreview {
 
     #[cfg(feature = "authoring")]
     /// Supply a project-relative asset shared by subsequent runs on this canvas.
+    /// Pass static WebP bytes for images, without the distribution prefix.
     #[wasm_bindgen(js_name = setAsset)]
     pub fn set_asset(&mut self, path: String, bytes: Vec<u8>) -> Result<(), JsValue> {
         reel_package::archive::validate_path(&path).map_err(js_error)?;

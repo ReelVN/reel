@@ -724,7 +724,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
-    const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
+    use crate::assets::tests::PANELS;
     for fixed_width in [false, true] {
         for replace_content in [false, true] {
             let mut host = None;
@@ -742,7 +742,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                             version: ContentVersion([index as u8; 32]),
                         },
                         MemoryAsset {
-                            bytes: OwnedBytes::new(PNG.to_vec(), &storage, Domain::Archive)
+                            bytes: OwnedBytes::new(PANELS.to_vec(), &storage, Domain::Archive)
                                 .unwrap(),
                             media_type: None,
                         },

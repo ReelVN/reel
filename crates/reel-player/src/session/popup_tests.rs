@@ -12,10 +12,7 @@ fn story(code: &str, image: bool) -> Game {
     let assets = if image {
         crate::assets::Assets::directory(
             crate::assets::AssetOptions::default(),
-            reel_package::resource_target::ResourceTarget::default().directory(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/assets"),
-            ),
+            crate::assets::tests::fixture_directory(),
         )
     } else {
         crate::assets::tests::prepared_effect_assets(&compiled.effects)
@@ -127,7 +124,7 @@ fn nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
             .replace(
                 "ANCHOR_CONTENT",
                 if image {
-                    r#"image("panels.png",width:80,height:80,source_rect:(0,0,68,68));"#
+                    r#"image("assets/panels.png",width:80,height:80,source_rect:(0,0,68,68));"#
                 } else {
                     r#"text("AAA",font:"Reel Weight Fixture",font_size:30);"#
                 },

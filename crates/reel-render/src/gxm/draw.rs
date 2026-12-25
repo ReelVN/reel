@@ -31,11 +31,9 @@ struct Paint<'a> {
     kind: f32,
     video: &'a [[f32; 4]; 4],
     dimensions: [u32; 2],
-    transposed: bool,
     appearance: [[f32; 4]; 10],
     repeat: [bool; 2],
     coverage: bool,
-    format: Option<PixelFormat>,
     quality: ImageQuality,
     source: mesh::PaintSource,
 }
@@ -51,16 +49,12 @@ struct PaintState {
     kind: f32,
     video: [[f32; 4]; 4],
     dimensions: [u32; 2],
-    transposed: bool,
     appearance: [[f32; 4]; 10],
     repeat: [bool; 2],
     quality: ImageQuality,
     coverage: bool,
     direct: Option<mesh::DirectPaint>,
-    sampling: Option<mesh::DirectPaint>,
     bounded: bool,
-    alpha_tint: bool,
-    monochrome: Option<crate::common::appearance::Monochrome>,
     opaque: Option<mesh::OpaquePaint>,
     replace_transparent: bool,
     scissor: crate::common::scissor::Scissor,
@@ -324,7 +318,6 @@ impl Context<'_> {
             mesh,
             Paint {
                 texture: &source.view,
-                transposed: false,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
@@ -332,7 +325,6 @@ impl Context<'_> {
                 appearance: [[0.; 4]; 10],
                 repeat: [false; 2],
                 coverage: false,
-                format: None,
                 quality: ImageQuality::Medium,
                 source: mesh::PaintSource::Texture,
             },
@@ -381,7 +373,6 @@ impl Context<'_> {
             mesh,
             Paint {
                 texture: &white.storage.planes[0],
-                transposed: false,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
@@ -389,7 +380,6 @@ impl Context<'_> {
                 appearance: [[0.; 4]; 10],
                 repeat: [false; 2],
                 coverage: false,
-                format: None,
                 quality: ImageQuality::Medium,
                 source: mesh::PaintSource::Solid,
             },
@@ -404,9 +394,7 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         self.composite_supported(batch.composite, at)?;
         let image = self.image_resource(batch.brush.image.resource, at)?;
-        let source = image.source.as_ref().and_then(|s| s.upgrade());
-        let coverage = source.as_ref().and_then(|s| s.image_coverage());
-        if self.sprite_instances(target, batch, outer, &image, coverage, at)? {
+        if self.sprite_instances(target, batch, outer, &image, at)? {
             return Ok(());
         }
         self.expand_instances()?;
@@ -416,9 +404,7 @@ impl Context<'_> {
             outer,
             image.layout,
             image.uv_transform(),
-            coverage,
             self.state.size,
-            image._backing.is_some(),
             at,
         )?;
         self.paint_resource(
@@ -615,7 +601,6 @@ impl Context<'_> {
                     mesh,
                     Paint {
                         texture: &white.storage.planes[0],
-                        transposed: false,
                         planes: &white.storage.planes[1..],
                         kind: white.kind,
                         video: &white.video,
@@ -623,7 +608,6 @@ impl Context<'_> {
                         appearance: paint,
                         repeat: [false; 2],
                         coverage: false,
-                        format: white.format,
                         quality: ImageQuality::Medium,
                         source: mesh::PaintSource::Texture,
                     },
@@ -654,8 +638,6 @@ impl Context<'_> {
         }
         let image = self.image_resource(first_brush.image.resource, first.origin.at)?;
         self.image_instances(&image)?;
-        let source = image.source.as_ref().and_then(|source| source.upgrade());
-        let coverage = source.as_ref().and_then(|source| source.image_coverage());
         let repeat = [
             first_brush.sampler.x_extend == Extend::Repeat,
             first_brush.sampler.y_extend == Extend::Repeat,
@@ -689,31 +671,20 @@ impl Context<'_> {
             {
                 break;
             }
-            for bounds in crate::common::image_coverage::quads(
+            mesh.image_quad(
                 *rect,
-                brush,
-                brush_transform.unwrap_or(Affine::IDENTITY),
                 outer * *transform,
-                image.layout,
-                coverage,
-            )
-            .iter()
-            {
-                mesh.image_quad(
-                    bounds,
-                    outer * *transform,
-                    image.uv_transform() * brush_transform.unwrap_or(Affine::IDENTITY),
-                    self.state.size,
-                    mesh::ImagePaint {
-                        color: brush
-                            .image
-                            .color
-                            .map(|c| c * composite.alpha * brush.sampler.alpha),
-                        sampling: image.sampling(brush.image.source_rect, repeat),
-                    },
-                    command.origin.at,
-                )?;
-            }
+                image.uv_transform() * brush_transform.unwrap_or(Affine::IDENTITY),
+                self.state.size,
+                mesh::ImagePaint {
+                    color: brush
+                        .image
+                        .color
+                        .map(|c| c * composite.alpha * brush.sampler.alpha),
+                    sampling: image.sampling(brush.image.source_rect, repeat),
+                },
+                command.origin.at,
+            )?;
             count += 1;
         }
         if count != 0 {
@@ -881,7 +852,6 @@ impl Context<'_> {
             mesh,
             Paint {
                 texture: &page.storage.planes[0],
-                transposed: false,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
@@ -889,7 +859,6 @@ impl Context<'_> {
                 appearance: paint.unwrap_or([[0.; 4]; 10]),
                 repeat: [false; 2],
                 coverage: true,
-                format: None,
                 quality: ImageQuality::Medium,
                 source: mesh::PaintSource::Texture,
             },
@@ -935,14 +904,7 @@ impl Context<'_> {
             mesh.direct_coverage(Some(&paint.appearance))
         } else {
             (paint.kind == 0. || paint.kind > 1.5)
-                .then(|| {
-                    mesh.direct_paint(
-                        paint.source,
-                        paint.repeat,
-                        Some(&paint.appearance),
-                        paint.format,
-                    )
-                })
+                .then(|| mesh.direct_paint(paint.source, paint.repeat, Some(&paint.appearance)))
                 .flatten()
                 .filter(|direct| paint.kind == 0. || *direct == mesh::DirectPaint::Rgba)
         };
@@ -954,47 +916,15 @@ impl Context<'_> {
             self.state.scissor,
             paint.texture.mip_count(),
         );
-        let bounded = mesh.bounded_color.paint(direct, paint.format);
-        let sampling = if direct.is_none()
-            && paint.kind == 0.
-            && !paint.coverage
-            && paint.source == mesh::PaintSource::Texture
-        {
-            crate::common::sampling_domain::direct_paint(
-                &mesh,
-                mesh.direct_paint(
-                    paint.source,
-                    paint.repeat,
-                    Some(&paint.sampling_appearance()),
-                    paint.format,
-                ),
-                paint.dimensions,
-                self.state.size,
-                self.state.scissor,
-                paint.texture.mip_count(),
-            )
-        } else {
-            None
-        };
-        let opaque = mesh.opaque_paint(paint.opaque_source(direct, sampling));
+        let bounded = mesh.bounded_color.paint(direct);
+        let opaque = mesh.opaque_paint(direct);
         let mut state = paint.state(
             direct,
-            sampling,
             bounded,
             opaque,
             self.state
                 .scissor
                 .for_vertices(&mesh.vertices, self.state.size),
-        );
-        state.alpha_tint = crate::common::appearance::constant_alpha_tint(
-            state.sampling,
-            &state.appearance,
-            mesh.vertices.iter().map(|vertex| vertex.color),
-        );
-        state.monochrome = crate::common::appearance::monochrome_adjustment(
-            state.sampling,
-            &state.appearance,
-            mesh.vertices.iter().map(|vertex| vertex.color),
         );
         if state.shader_kind().unclamped().is_some() {
             state.interior = crate::common::sampling_domain::regional_interior(
@@ -1064,16 +994,12 @@ impl Context<'_> {
                 kind,
                 video,
                 dimensions,
-                transposed,
                 appearance,
                 repeat,
                 quality,
                 coverage,
                 direct: _,
-                sampling: _,
                 bounded: _,
-                alpha_tint: _,
-                monochrome: _,
                 opaque,
                 replace_transparent,
                 scissor,
@@ -1084,8 +1010,8 @@ impl Context<'_> {
             });
             {
                 let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Sampler);
-                let physical_repeat = if transposed {
-                    [repeat[1], repeat[0]]
+                let physical_repeat = if appearance[9] != [0.; 4] {
+                    [false; 2]
                 } else {
                     repeat
                 };
@@ -1112,14 +1038,12 @@ impl Context<'_> {
                     program,
                     !scissor.tile_exact(32, batch.target.view.size()),
                     false,
-                    texture.format() == native::TextureFormat::Yuv422,
                 )?;
                 let mut values = Values::new();
                 for (name, unit) in [("u_image", 0), ("u_chroma_u", 1), ("u_chroma_v", 2)] {
                     values.extend(shader.int(name, unit));
                 }
                 values.extend(shader.vec2("u_dimensions", dimensions.map(|n| n as f32)));
-                values.extend(shader.float("u_yuv_transposed", f32::from(transposed)));
                 values.extend(shader.vec2("u_output_size", self.state.size.map(|n| n as f32)));
                 values.extend(shader.vec2("u_repeat", repeat.map(f32::from)));
                 values.extend(shader.array("u_appearance[0]", &appearance));

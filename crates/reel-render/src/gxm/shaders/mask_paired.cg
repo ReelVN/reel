@@ -38,12 +38,9 @@ float2 coordinates(float2 uv,float4 c,float4 texels,float4 dimensions,float2 ori
  if(dimensions.z>1.5)at.y=frac(at.y);
  float2 half_texel=0.5/dimensions.xy;
  at=clamp(origin+at*texels.xy,origin+half_texel,origin+texels.xy-half_texel);
- return reel_yuv422_uv(at,step(4.0,texels.w));
+return at;
 }
-float alpha(float4 color,float4 texels){return texels.w==1.0?1.0:color.a;}
 float gray(float4 color,float4 texels){
- if(texels.w==1.0)color.a=1.0;
- if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));if(texels.w>=3.0)color=reel_decode_yuv422(color);
  if(!(color.a>0.0))return 0.0;
  float3 rgb=clamp(color.rgb/color.a,0.0,1.0);
  if(texels.z==0.0)rgb=encoded(rgb);
@@ -54,17 +51,19 @@ void main(){
  float3 position=float3(fragment_position.xy,1.0);
  float2 uv=float2(dot(u_uv0.xyz,position),dot(u_uv1.xyz,position));
  if(any((uv<float2(0.0)))||any((uv>float2(1.0)))){reel_output=float4(0.0);return;}
- float4 first=tex2D(u_image0,coordinates(uv,u_coordinates[0],u_texels[0],u_dimensions[0],u_origins[0].xy));
+float2 at0=coordinates(uv,u_coordinates[0],u_texels[0],u_dimensions[0],u_origins[0].xy);
+float4 first=tex2D(u_image0,at0)*trim_weight(at0,u_dimensions[0].xy);
 #ifdef REEL_MASK_FIRST_GRAY
  float a=gray(first,u_texels[0]);
 #else
- float a=alpha(first,u_texels[0]);
+float a=first.a;
 #endif
- float4 second=tex2D(u_image1,coordinates(uv,u_coordinates[1],u_texels[1],u_dimensions[1],u_origins[1].xy));
+float2 at1=coordinates(uv,u_coordinates[1],u_texels[1],u_dimensions[1],u_origins[1].xy);
+float4 second=tex2D(u_image1,at1)*trim_weight(at1,u_dimensions[1].xy);
 #ifdef REEL_MASK_SECOND_GRAY
  float b=gray(second,u_texels[1]);
 #else
- float b=alpha(second,u_texels[1]);
+float b=second.a;
 #endif
  // A contiguous instruction stream visits the two chains and then their join.
  // Each chain has one scalar accumulator; no fragment register addressing.

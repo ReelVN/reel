@@ -18,7 +18,7 @@ pub mod presentation;
 #[cfg(test)]
 mod test_image;
 
-pub mod artwork;
+mod artwork;
 pub mod assets;
 pub mod capture;
 mod images;

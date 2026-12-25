@@ -49,21 +49,14 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
             weight: -0.5,
         },
     };
-    let origin = [8. / 128., 16. / 64.];
-    let layout = reel_core::texture::TextureLayout {
-        logical_size: [48, 32],
-        content_size: [48, 32],
-        storage_size: [128, 64],
+    let layout = reel_core::texture::ImageLayout {
+        logical_size: [160,96],
+        scaled_size: [160,96],
+        storage_size:[128,64],
+        trim:[8,16],
     };
-    let sampling = ImageSampling::for_image(
-        draw.brush.image.source_rect,
-        layout,
-        origin,
-        [false; 2],
-        true,
-    );
-    let texture_uv =
-        Affine::translate((origin[0], origin[1])) * Affine::scale_non_uniform(1. / 128., 1. / 64.);
+    let sampling = ImageSampling::for_image(draw.brush.image.source_rect,layout,[false;2]);
+    let texture_uv = Affine::translate((-8./128.,-16./64.)) * Affine::scale_non_uniform(1./128.,1./64.);
     let mesh = Mesh::warped_image(
         &draw,
         Affine::scale(2.),
@@ -77,13 +70,13 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     assert_eq!(mesh.indices, [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
     // The top middle vertex moved from (50, 20) to (60, 30) before stage transforms.
     assert_eq!(mesh.vertices[1].position, [0., 0.]);
-    assert_eq!(mesh.vertices[1].uv, [32. / 128., 22. / 64.]);
-    assert_eq!(mesh.vertices[5].uv, [52. / 128., 42. / 64.]);
+    assert_eq!(mesh.vertices[1].uv, [16. / 128., -10. / 64.]);
+    assert_eq!(mesh.vertices[5].uv, [36. / 128., 10. / 64.]);
     for vertex in &mesh.vertices {
         assert_eq!(vertex.color, [0.125, 0.0625, 0.03125, 0.25]);
         assert_eq!(
             vertex.source_window,
-            [12. / 128., 22. / 64., 40. / 128., 20. / 64.]
+            [-4. / 128., -10. / 64., 40. / 128., 20. / 64.]
         );
     }
     drop(mesh);
@@ -101,7 +94,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     let mesh = project(&draw).unwrap();
     assert_eq!(mesh.vertices.len(), 15);
     assert_eq!(mesh.indices.len(), 48);
-    assert_eq!(mesh.vertices[6].uv, [12. / 128., 32. / 64.]);
+    assert_eq!(mesh.vertices[6].uv, [-4. / 128., 0.]);
     assert_eq!(mesh.vertices[6].position[1], 0.);
     let clipped = |draw: &FrameMesh| project(draw).unwrap();
     let mut reflected = draw.clone();

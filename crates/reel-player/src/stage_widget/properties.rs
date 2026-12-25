@@ -79,11 +79,6 @@ impl SceneWidget {
             .image_resource
             .as_ref()
             .map(|lease| Image::from_resource(lease.clone()))
-            .or_else(|| {
-                view.images
-                    .tiled_size
-                    .map(|size| Image::tiled(size, view.images.tiles.clone()))
-            })
             .map(|image| {
                 NewWidget::new(
                     image
@@ -130,7 +125,7 @@ impl SceneWidget {
         };
 
         let new_size = view.image_size();
-        let has_image = view.images.image_resource.is_some() || view.images.tiled_size.is_some();
+        let has_image = view.images.image_resource.is_some();
         if has_image && this.widget.image.is_none() {
             this.widget.image = Self::new_image(view);
             this.widget.image_size = new_size;
@@ -142,8 +137,7 @@ impl SceneWidget {
         {
             // Keep the mounted widget while releasing pixels from hidden views.
             // The image service can still evict idle resources under pressure.
-            Image::set_tiles(&mut image, new_size, Vec::new());
-            image.ctx.request_render();
+            Image::clear_resource(&mut image, new_size);
             this.widget.image_size = new_size;
         }
         if this.widget.node.props.color != view.node.props.color
@@ -161,13 +155,6 @@ impl SceneWidget {
             Image::set_resource(&mut image, lease.clone());
             this.widget.image_size = new_size;
         }
-        if let (Some(pod), Some(size)) = (&mut this.widget.image, view.images.tiled_size)
-            && images_changed
-            && let Some(mut image) = this.ctx.get_mut(pod)
-        {
-            Image::set_tiles(&mut image, size, view.images.tiles.clone());
-            this.widget.image_size = size;
-        }
         if this.widget.node.kind != view.node.kind
             && let Some(pod) = &mut this.widget.image
             && let Some(mut image) = this.ctx.get_mut(pod)
@@ -175,7 +162,6 @@ impl SceneWidget {
             if !matches!(&this.widget.node.kind, NodeKind::Image { fit: old, .. } if old == fit) {
                 image.insert_prop(*fit);
             }
-            // This also clears slicing when a whole image switches to tiles.
             Image::set_source_rect(&mut image, *source_rect);
             Image::set_corners(&mut image, corners.clone());
             Image::set_warp(&mut image, warp.clone());

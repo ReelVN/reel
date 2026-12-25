@@ -16,7 +16,7 @@ use reel_ui::{
     core::PaintImageMask,
     imaging::record::{Draw, Geometry, Scene},
     kurbo::{Affine, Rect},
-    peniko::{Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType},
     resources::{ColorEncoding, ResourceRegistry},
     stage::{MaskChannel, MaskOp, MaskProgram},
 };
@@ -46,7 +46,6 @@ fn split_masks_submit_parameter_updates_with_wgpu() {
                     )
                     .unwrap(),
                     [2, 2],
-                    ImageFormat::Rgba8,
                     ImageAlphaType::Alpha,
                     if index.is_multiple_of(2) {
                         ColorEncoding::Linear

@@ -288,20 +288,10 @@ impl Prepared {
             let l = image.layout;
             parameters.copy_from_slice(
                 &[
-                    l.content_size[0] as f32 / l.storage_size[0] as f32,
-                    l.content_size[1] as f32 / l.storage_size[1] as f32,
+                    l.scaled_size[0] as f32 / l.storage_size[0] as f32,
+                    l.scaled_size[1] as f32 / l.storage_size[1] as f32,
                     f32::from(image.encoding == reel_ui::resources::ColorEncoding::Linear),
-                    match image.texture_format {
-                        Some(
-                            reel_core::texture::TextureFormat::Bc1Rgb
-                            | reel_core::texture::TextureFormat::SrgbBc1Rgb,
-                        ) => 1.,
-                        Some(
-                            reel_core::texture::TextureFormat::Bc3Rgba
-                            | reel_core::texture::TextureFormat::SrgbBc3Rgba,
-                        ) => 2.,
-                        _ => 0.,
-                    },
+                    0.,
                 ]
                 .map(f32::to_bits),
             );
@@ -315,8 +305,8 @@ impl Prepared {
         {
             parameters.copy_from_slice(
                 &[
-                    image.origin[0] as f32 / image.size[0] as f32,
-                    image.origin[1] as f32 / image.size[1] as f32,
+                    image.layout.uv_origin()[0] as f32,
+                    image.layout.uv_origin()[1] as f32,
                     0.,
                     0.,
                 ]
@@ -499,7 +489,7 @@ fn shader_with_split(
                 }
                 writeln!(
                     code,
-                    "let texels_{i}=params.mask_texels[{image}];let half_{i}=0.5/vec2<f32>(textureDimensions(image_{image}));let origin_{i}=params.mask_origins[{image}].xy;var sample_{i}=textureSampleLevel(image_{image},linear_sampler,clamp(origin_{i}+coords_{i}*texels_{i}.xy,origin_{i}+half_{i},origin_{i}+texels_{i}.xy-half_{i}),0.0);if texels_{i}.w==1.0{{sample_{i}.a=1.0;}}if texels_{i}.w==2.0{{sample_{i}=vec4<f32>(min(sample_{i}.rgb,vec3<f32>(sample_{i}.a)),sample_{i}.a);}}"
+                    "let texels_{i}=params.mask_texels[{image}];let half_{i}=0.5/vec2<f32>(textureDimensions(image_{image}));let origin_{i}=params.mask_origins[{image}].xy;let uv_{i}=clamp(origin_{i}+coords_{i}*texels_{i}.xy,origin_{i}+half_{i},origin_{i}+texels_{i}.xy-half_{i});let edge_{i}=round(saturate(min(uv_{i},1.0-uv_{i})*0.5/half_{i}+0.5)*256.0)/256.0;let sample_{i}=textureSampleLevel(image_{image},linear_sampler,uv_{i},0.0)*(edge_{i}.x*edge_{i}.y);"
                 )?;
                 match channel {
                     MaskChannel::Alpha => format!("sample_{i}.a"),
@@ -567,13 +557,10 @@ fn paired_expression(
         }
         writeln!(
             code,
-            "let t{index}=params.mask_texels[{image}];let h{index}=0.5/vec2<f32>(textureDimensions(image_{image}));let o{index}=params.mask_origins[{image}].xy;var s{index}=textureSampleLevel(image_{image},linear_sampler,clamp(o{index}+c{index}*t{index}.xy,o{index}+h{index},o{index}+t{index}.xy-h{index}),0.0);if t{index}.w==1.0{{s{index}.a=1.0;}}"
+            "let t{index}=params.mask_texels[{image}];let h{index}=0.5/vec2<f32>(textureDimensions(image_{image}));let o{index}=params.mask_origins[{image}].xy;let uv{index}=clamp(o{index}+c{index}*t{index}.xy,o{index}+h{index},o{index}+t{index}.xy-h{index});let edge{index}=round(saturate(min(uv{index},1.0-uv{index})*0.5/h{index}+0.5)*256.0)/256.0;let s{index}=textureSampleLevel(image_{image},linear_sampler,uv{index},0.0)*(edge{index}.x*edge{index}.y);"
         )?;
         if sample.channel == MaskChannel::Gray {
-            writeln!(
-                code,
-                "if t{index}.w==2.0{{s{index}=vec4(min(s{index}.rgb,vec3(s{index}.a)),s{index}.a);}}var p{index}=mask_gray(s{index},t{index}.z);"
-            )?;
+            writeln!(code, "var p{index}=mask_gray(s{index},t{index}.z);")?;
         } else {
             writeln!(code, "var p{index}=s{index}.a;")?;
         }
@@ -634,7 +621,7 @@ fn split_expression(
         }
         writeln!(
             code,
-            "let t{i}=params.mask_texels[{image}];let h{i}=0.5/vec2<f32>(textureDimensions(image_{image}));let o{i}=params.mask_origins[{image}].xy;var s{i}=textureSampleLevel(image_{image},linear_sampler,clamp(o{i}+at{i}*t{i}.xy,o{i}+h{i},o{i}+t{i}.xy-h{i}),0.0);if t{i}.w==1.0{{s{i}.a=1.0;}}if t{i}.w==2.0{{s{i}=vec4<f32>(min(s{i}.rgb,vec3<f32>(s{i}.a)),s{i}.a);}}"
+            "let t{i}=params.mask_texels[{image}];let h{i}=0.5/vec2<f32>(textureDimensions(image_{image}));let o{i}=params.mask_origins[{image}].xy;let uv{i}=clamp(o{i}+at{i}*t{i}.xy,o{i}+h{i},o{i}+t{i}.xy-h{i});let edge{i}=round(saturate(min(uv{i},1.0-uv{i})*0.5/h{i}+0.5)*256.0)/256.0;let s{i}=textureSampleLevel(image_{image},linear_sampler,uv{i},0.0)*(edge{i}.x*edge{i}.y);"
         )?;
         if let Some(slot) = fetch.alpha {
             writeln!(code, "n{slot}=s{i}.a;")?;

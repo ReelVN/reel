@@ -77,6 +77,7 @@ fn feedback_preserves_unclipped_overflow_in_the_current_subtree() {
                 version: ContentVersion([1; 32]),
             },
             ResourceData::Image {
+                layout: reel_core::texture::ImageLayout::identity([1, 1]),
                 image: fixture::image_data([255, 0, 0, 255]),
                 encoding: ColorEncoding::Srgb,
             },

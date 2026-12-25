@@ -9,7 +9,7 @@ use reel_ui::{
     core::PaintImageMask,
     imaging::record::Scene,
     kurbo::{Affine, Rect},
-    peniko::{ImageAlphaType, ImageFormat},
+    peniko::{ImageAlphaType},
     resources::{ColorEncoding, ResourceRegistry, ResourceSnapshot},
 };
 
@@ -26,7 +26,6 @@ fn image(
             },
             OwnedBytes::new(vec![255; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )

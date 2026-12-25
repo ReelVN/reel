@@ -92,8 +92,6 @@ profile_phases! {
     UiStageView => "ui_stage_view",
     /// Resolve visible image requests, including candidate layout when needed.
     UiImageRequests => "ui_image_requests",
-    /// Plan visible tiles and prepare their resource leases.
-    UiImageTiles => "ui_image_tiles",
     /// Apply a stage view to the retained widget tree.
     UiWidgetSync => "ui_widget_sync",
     /// Incremental VM collection driven by the session scheduler.
@@ -219,16 +217,12 @@ profile_phases! {
     UiTextPaintBounds => "ui_text_paint_bounds",
     /// Advance and route shared asset IO and decode completions.
     AssetPump => "asset_pump",
-    /// Attach atlas views and publish their resolved backing pages.
-    AssetAtlas => "asset_atlas",
     /// Publish audio decoder completions to pending segments.
     MediaDecoded => "media_decoded",
     /// Advance loaded audio activities and submit ready segments.
     MediaActivities => "media_activities",
     /// Reclaim mixer activity state and deliver terminal events.
     MediaAudioService => "media_audio_service",
-    /// Measure alpha support and opacity when registering immutable image pixels.
-    ImageCoverage => "image_coverage",
     /// Resolve a key and version to a file or archive entry, including cache misses.
     ReadOpen => "read_open",
     /// Read the requested bytes, including archive decompression when applicable.

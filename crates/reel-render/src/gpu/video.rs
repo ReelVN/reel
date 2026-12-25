@@ -90,9 +90,7 @@ pub(super) fn upload(
             brush: Default::default(),
             texture: textures.as_slice()[0].clone(),
             size,
-            layout: reel_core::texture::TextureLayout::identity(size),
-            origin: [0; 2],
-            texture_format: None,
+            layout: reel_core::texture::ImageLayout::identity(size),
             encoding: reel_ui::resources::ColorEncoding::Linear,
             yuv: Some(Planes {
                 textures,
@@ -105,7 +103,6 @@ pub(super) fn upload(
             source: None,
             reuse_count: 0,
             discard_pending: std::sync::atomic::AtomicBool::new(false),
-            backing: None,
         }
     };
     let (_, staging_size) = costs(image);

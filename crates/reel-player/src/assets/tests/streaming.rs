@@ -27,7 +27,7 @@ fn decoder_reads_do_not_wake_an_idle_primary_io_consumer() {
             .unwrap_or_else(|_| panic!("reader receiver closed"));
     });
     let (reader, bytes) = receive.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(bytes, PNG);
+    assert_eq!(bytes, *PANELS);
     assert!(control.version().is_some());
     assert_eq!(
         wakes.load(Ordering::Relaxed),

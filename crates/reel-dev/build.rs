@@ -6,11 +6,6 @@ mod masks;
 #[path = "src/device_checks/present_color/effect_fixture.rs"]
 mod effect_fixture;
 
-#[cfg(feature = "device-checks")]
-#[allow(dead_code)]
-#[path = "../reel-render/build_support/shaders.rs"]
-mod paint_shaders;
-
 fn main() {
     #[cfg(feature = "device-checks")]
     prepare_device_checks();
@@ -93,49 +88,6 @@ fn prepare_present_color() {
         .unwrap();
     }
     effect_fixture::prepare(&compiler, &output);
-    for shader in paint_shaders::sources_at(std::path::Path::new("../reel-render")) {
-        if [
-            "vertex",
-            "vertex_bounded",
-            "paint_direct",
-            "paint_regional",
-            "paint_direct_bc3",
-            "paint_regional_bc3",
-            "paint_direct_bounded",
-            "paint_regional_bounded",
-            "paint_direct_bc1_bounded",
-            "paint_regional_bc1_bounded",
-            "paint_direct_bc3_bounded",
-            "paint_regional_bc3_bounded",
-            "paint_alpha_direct",
-            "paint_alpha_region",
-            "paint_adjust_direct",
-            "paint_adjust_region",
-            "paint_monochrome_direct",
-            "paint_monochrome_region",
-        ]
-        .contains(
-            &shader
-                .name
-                .strip_suffix("_unclipped")
-                .unwrap_or(&shader.name),
-        ) {
-            std::fs::write(
-                output.join(format!("paint-region-{}.gxp", shader.name)),
-                compiler
-                    .compile(
-                        if shader.vertex {
-                            Stage::Vertex
-                        } else {
-                            Stage::Fragment
-                        },
-                        &shader.source,
-                    )
-                    .unwrap(),
-            )
-            .unwrap();
-        }
-    }
 }
 
 #[cfg(feature = "device-checks")]

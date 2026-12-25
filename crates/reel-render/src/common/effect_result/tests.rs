@@ -20,7 +20,7 @@ fn early_lookup_requires_complete_ordered_image_sources() {
         frame::{FrameTransition, RetainBuild},
         imaging::record::{Draw, Geometry, Group},
         kurbo::{Point, Size},
-        peniko::{ImageAlphaType, ImageFormat},
+        peniko::{ImageAlphaType},
         resources::{ColorEncoding, ResourceRegistry},
     };
     let pool = r01_fixture::pool();
@@ -33,7 +33,6 @@ fn early_lookup_requires_complete_ordered_image_sources() {
             },
             OwnedBytes::new(vec![255; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Linear,
         )

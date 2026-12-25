@@ -55,8 +55,12 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             },
         );
     }
-    let yuv_color = read("yuv422");
-    let mask_shader = |name| format!("{yuv_color}\n{}", read(name));
+    let mask_shader = |name| {
+        format!(
+            "float trim_weight(float2 at,float2 size){{float2 edge=round(saturate(min(at,1.0-at)*size+0.5)*256.0)/256.0;return edge.x*edge.y;}}\n{}",
+            read(name)
+        )
+    };
     let mask = mask_shader("mask");
     add("mask", false, &mask, "");
     for capacity in [8, 16] {
@@ -167,13 +171,9 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
     let paint = read("paint");
     for (name, alpha, regional) in [
         ("paint_direct", 0, false),
-        ("paint_direct_bc1", 1, false),
-        ("paint_direct_bc3", 2, false),
         ("paint_regional", 0, true),
-        ("paint_regional_bc1", 1, true),
-        ("paint_regional_bc3", 2, true),
-        ("paint_direct_coverage", 3, false),
-        ("paint_solid", 4, false),
+        ("paint_direct_coverage", 1, false),
+        ("paint_solid", 2, false),
     ] {
         let defines = format!(
             "#define REEL_DIRECT {alpha}\n{}",
@@ -183,7 +183,7 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
                 ""
             }
         );
-        if alpha != 3 {
+        if alpha != 1 {
             for clipped in [false, true] {
                 add(
                     &format!("{name}_bounded{}", if clipped { "" } else { "_unclipped" }),
@@ -217,9 +217,6 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         ("paint_packed", 3, 1),
         ("paint_video", 2, 0),
         ("paint_video_appearance", 2, 1),
-        ("paint_appearance_constant", 0, 3),
-        ("paint_packed_constant", 3, 3),
-        ("paint_video_constant", 2, 3),
     ] {
         let defines = format!("#define REEL_SOURCE_KIND {kind}\n#define REEL_STYLE {style}");
         add(name, false, &paint, &defines);
@@ -231,79 +228,6 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         );
     }
     for clipped in [false, true] {
-        for (name, define) in [
-            ("paint_alpha_solid", "#define REEL_OPAQUE_SOURCE"),
-            ("paint_alpha_direct", ""),
-            ("paint_alpha_region", "#define REEL_REGIONAL"),
-        ] {
-            add(
-                &format!("{name}{}", if clipped { "" } else { "_unclipped" }),
-                false,
-                &read("paint_alpha"),
-                &format!(
-                    "{define}\n{}",
-                    if clipped {
-                        ""
-                    } else {
-                        "#define REEL_UNCLIPPED"
-                    }
-                ),
-            );
-        }
-        for (name, sampling, style, plain_adjust) in [
-            ("paint_appearance_direct", 1, 1, false),
-            ("paint_appearance_region", 2, 1, false),
-            ("paint_constant_direct", 1, 3, false),
-            ("paint_constant_region", 2, 3, false),
-            ("paint_adjust_direct", 1, 1, true),
-            ("paint_adjust_region", 2, 1, true),
-            ("paint_constant_plain_direct", 1, 3, true),
-            ("paint_constant_plain_region", 2, 3, true),
-        ] {
-            add(
-                &format!("{name}{}", if clipped { "" } else { "_unclipped" }),
-                false,
-                &paint,
-                &format!(
-                    "#define REEL_SOURCE_KIND 0\n#define REEL_STYLE {style}\n#define REEL_SIMPLE_SAMPLING {sampling}\n{}\n{}",
-                    if plain_adjust {
-                        "#define REEL_PLAIN_ADJUST"
-                    } else {
-                        ""
-                    },
-                    if clipped {
-                        ""
-                    } else {
-                        "#define REEL_UNCLIPPED"
-                    }
-                ),
-            );
-        }
-        for (name, sampling, opaque_white) in [
-            ("paint_monochrome_direct", 1, false),
-            ("paint_monochrome_region", 2, false),
-            ("paint_monochrome_opaque_direct", 1, true),
-            ("paint_monochrome_opaque_region", 2, true),
-        ] {
-            add(
-                &format!("{name}{}", if clipped { "" } else { "_unclipped" }),
-                false,
-                &paint,
-                &format!(
-                    "#define REEL_SOURCE_KIND 0\n#define REEL_STYLE 1\n#define REEL_SIMPLE_SAMPLING {sampling}\n#define REEL_PLAIN_ADJUST\n#define REEL_MONOCHROME\n{}\n{}",
-                    if opaque_white {
-                        "#define REEL_MONOCHROME_OPAQUE_WHITE"
-                    } else {
-                        ""
-                    },
-                    if clipped {
-                        ""
-                    } else {
-                        "#define REEL_UNCLIPPED"
-                    }
-                ),
-            );
-        }
         add(
             &format!(
                 "paint_video_direct_nv12{}",
@@ -324,49 +248,5 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
     add("present", false, &read("present"), "");
     add("clear_vertex", true, &read("clear_vertex"), "");
     add("clear", false, &read("clear"), "");
-    const YUV_PAINT: &[&str] = &[
-        "paint_direct",
-        "paint_regional",
-        "paint_direct_bounded",
-        "paint_regional_bounded",
-        "paint_rgba",
-        "paint_gradient",
-        "paint_appearance",
-        "paint_packed",
-        "paint_appearance_constant",
-        "paint_packed_constant",
-        "paint_appearance_direct",
-        "paint_appearance_region",
-        "paint_constant_direct",
-        "paint_constant_region",
-        "paint_adjust_direct",
-        "paint_adjust_region",
-        "paint_constant_plain_direct",
-        "paint_constant_plain_region",
-        "paint_monochrome_direct",
-        "paint_monochrome_region",
-        "paint_monochrome_opaque_direct",
-        "paint_monochrome_opaque_region",
-    ];
-    let yuv = shaders
-        .iter()
-        .filter(|shader| {
-            matches!(
-                shader.name.as_str(),
-                "vertex" | "vertex_bounded" | "vertex_instances" | "vertex_instances_bounded"
-            ) || YUV_PAINT.contains(
-                &shader
-                    .name
-                    .strip_suffix("_unclipped")
-                    .unwrap_or(&shader.name),
-            )
-        })
-        .map(|shader| Shader {
-            name: format!("{}_yuv", shader.name),
-            vertex: shader.vertex,
-            source: format!("#define REEL_YUV422\n{yuv_color}\n{}", shader.source),
-        })
-        .collect::<Vec<_>>();
-    shaders.extend(yuv);
     shaders
 }

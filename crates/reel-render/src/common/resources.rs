@@ -1,7 +1,6 @@
 use super::GpuError;
 #[cfg(any(feature = "wgpu", test))]
 use reel_core::budget::{BudgetPool, Domain};
-use reel_core::texture::{TextureDescriptor, TextureFormat, TextureLayout};
 #[cfg(any(feature = "wgpu", test))]
 use reel_ui::resources::ResourceHandle;
 #[cfg(any(feature = "wgpu", test))]
@@ -387,107 +386,6 @@ fn reclaim_spends_only_the_deficit_and_keeps_live_and_recent_images() {
     assert!(cached.get(&handle(2)).is_some());
 }
 
-/// Upload a compact prefix of each immutable payload row. Both power-of-two
-/// storage and 32-aligned tiled storage have the same packed allocation extent
-/// on the supported backends; no new edge pixels are synthesized here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TextureUploadLayout {
-    pub(crate) layout: TextureLayout,
-    pub(crate) source_row_bytes: u64,
-    pub(crate) row_bytes: u64,
-    pub(crate) rows: u32,
-    pub(crate) resident_bytes: u64,
-    pub(crate) mip: u32,
-    pub(crate) offset: u64,
-}
-impl TextureUploadLayout {
-    /// Resolve a flat upload-row cursor without retaining per-level allocations.
-    #[cfg(any(feature = "wgpu", test))]
-    pub(crate) fn at_row(self, descriptor: TextureDescriptor, mut row: u32) -> (Self, u32) {
-        for mip in 0..descriptor.mip_count {
-            let size = self.layout.storage_size.map(|v| (v >> mip).max(1));
-            let rows = size[1].div_ceil(descriptor.format.block_size());
-            if row < rows {
-                return (
-                    Self {
-                        layout: TextureLayout {
-                            storage_size: size,
-                            ..self.layout
-                        },
-                        rows,
-                        mip,
-                        offset: descriptor.mip_offset(mip).expect("validated mip"),
-                        row_bytes: descriptor.format.row_bytes(size[0]).unwrap(),
-                        source_row_bytes: descriptor
-                            .format
-                            .row_bytes(descriptor.mip_size(mip)[0])
-                            .unwrap(),
-                        ..self
-                    },
-                    row,
-                );
-            }
-            row -= rows;
-        }
-        unreachable!("upload cursor within validated mip chain")
-    }
-    pub(crate) fn new(descriptor: TextureDescriptor) -> Result<Self, GpuError> {
-        descriptor.byte_len().map_err(|_| GpuError::InvalidSize)?;
-        let mut layout = descriptor.layout;
-        if descriptor.format == TextureFormat::Rgba8 && descriptor.mip_count == 1 {
-            let content = layout.content_size;
-            let candidate = |round: fn(u32) -> Option<u32>| {
-                round(content[0])
-                    .zip(round(content[1]))
-                    .map(|(w, h)| [w, h])
-            };
-            let pixels = |size: [u32; 2]| u64::from(size[0]) * u64::from(size[1]);
-            for size in [
-                candidate(u32::checked_next_power_of_two),
-                candidate(|n| n.checked_add(31).map(|n| n & !31)),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if size
-                    .iter()
-                    .zip(descriptor.layout.storage_size)
-                    .all(|(&n, source)| n <= source)
-                    && pixels(size) < pixels(layout.storage_size)
-                {
-                    layout.storage_size = size;
-                }
-            }
-        }
-        Ok(Self {
-            layout,
-            source_row_bytes: descriptor
-                .format
-                .row_bytes(descriptor.mip_size(0)[0])
-                .ok_or(GpuError::InvalidSize)?,
-            row_bytes: descriptor
-                .format
-                .row_bytes(layout.storage_size[0])
-                .ok_or(GpuError::InvalidSize)?,
-            rows: (0..descriptor.mip_count)
-                .map(|i| {
-                    (layout.storage_size[1] >> i)
-                        .max(1)
-                        .div_ceil(descriptor.format.block_size())
-                })
-                .sum(),
-            mip: 0,
-            offset: 0,
-            resident_bytes: TextureDescriptor {
-                layout,
-                ..descriptor
-            }
-            .byte_len()
-            .map_err(|_| GpuError::InvalidSize)?,
-        })
-    }
-}
-
 use reel_ui::{
     peniko::{
         ImageAlphaType,
@@ -504,155 +402,19 @@ static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
     })
 });
 
-static SRGB_TO_LINEAR_F16: LazyLock<[u16; 256]> =
-    LazyLock::new(|| std::array::from_fn(|i| half::f16::from_f32(SRGB_TO_LINEAR[i]).to_bits()));
-#[cfg(any(feature = "wgpu", test))]
-static NORMALIZED_F16: LazyLock<[u16; 256]> =
-    LazyLock::new(|| std::array::from_fn(|i| half::f16::from_f32(i as f32 / 255.).to_bits()));
-
-#[cfg(any(feature = "gxm", test))]
-static SRGB_TO_LINEAR_U8: LazyLock<[u8; 256]> =
-    LazyLock::new(|| SRGB_TO_LINEAR_F16.map(linear_f16_u8));
-
-#[cfg(any(feature = "gxm", test))]
-fn linear_f16_u8(bits: u16) -> u8 {
-    (half::f16::from_bits(bits).to_f32().clamp(0., 1.) * 255.).round() as u8
-}
-
-/// Convert into the GXM UNORM working texture. Opaque images use a single
-/// lookup per channel; translucent pixels retain the shared color conversion.
-#[cfg(any(feature = "gxm", test))]
-pub(crate) fn rgba8_linear_u8(
-    rgba: &[u8],
+/// Store premultiplied linear light, with optional sRGB hardware decoding.
+pub(crate) fn rgba8(
+    rgba: &[u8; 4],
     encoding: ColorEncoding,
     alpha_type: ImageAlphaType,
+    srgb_storage: bool,
 ) -> [u8; 4] {
     if rgba[3] == 0 {
         return [0; 4];
     }
-    if rgba[3] == 255 {
-        return match encoding {
-            ColorEncoding::Srgb => {
-                let table = &*SRGB_TO_LINEAR_U8;
-                [
-                    table[rgba[0] as usize],
-                    table[rgba[1] as usize],
-                    table[rgba[2] as usize],
-                    255,
-                ]
-            }
-            ColorEncoding::Linear => [rgba[0], rgba[1], rgba[2], 255],
-        };
+    if rgba[3] == 255 && (encoding == ColorEncoding::Srgb) == srgb_storage {
+        return *rgba;
     }
-    translucent_linear_f16(rgba, encoding, alpha_type).map(linear_f16_u8)
-}
-
-#[cfg(any(feature = "wgpu", test))]
-pub(crate) struct Rgba8LinearF16 {
-    colors: Option<&'static [[u16; 256]; 256]>,
-    alpha: &'static [u16; 256],
-}
-
-#[cfg(any(feature = "wgpu", test))]
-impl Rgba8LinearF16 {
-    pub(crate) fn new(encoding: ColorEncoding, alpha_type: ImageAlphaType) -> Self {
-        // Eight-bit channels and alpha have only 65,536 combinations. Each
-        // table occupies 128 KiB of shared desktop storage and preserves the
-        // scalar color contract's exact half-float rounding.
-        fn table(encoding: ColorEncoding, alpha_type: ImageAlphaType) -> [[u16; 256]; 256] {
-            if alpha_type == ImageAlphaType::Alpha {
-                let normalized = std::array::from_fn(|i| i as f32 / 255.);
-                let channels = match encoding {
-                    ColorEncoding::Srgb => &*SRGB_TO_LINEAR,
-                    ColorEncoding::Linear => &normalized,
-                };
-                return std::array::from_fn(|alpha| {
-                    channels
-                        .map(|channel| half::f16::from_f32(channel * normalized[alpha]).to_bits())
-                });
-            }
-            // Encoded premultiplied sRGB has to unpremultiply before the
-            // nonlinear transfer, so retain the scalar conversion here.
-            std::array::from_fn(|alpha| {
-                std::array::from_fn(|channel| {
-                    let channel = channel as u8;
-                    rgba8_linear_f16(
-                        &[channel, channel, channel, alpha as u8],
-                        encoding,
-                        alpha_type,
-                    )[0]
-                })
-            })
-        }
-        static SRGB: LazyLock<[[u16; 256]; 256]> =
-            LazyLock::new(|| table(ColorEncoding::Srgb, ImageAlphaType::Alpha));
-        static SRGB_PREMULTIPLIED: LazyLock<[[u16; 256]; 256]> =
-            LazyLock::new(|| table(ColorEncoding::Srgb, ImageAlphaType::AlphaPremultiplied));
-        static LINEAR: LazyLock<[[u16; 256]; 256]> =
-            LazyLock::new(|| table(ColorEncoding::Linear, ImageAlphaType::Alpha));
-        Self {
-            colors: match (encoding, alpha_type) {
-                (ColorEncoding::Srgb, ImageAlphaType::Alpha) => Some(&SRGB),
-                (ColorEncoding::Srgb, ImageAlphaType::AlphaPremultiplied) => {
-                    Some(&SRGB_PREMULTIPLIED)
-                }
-                (ColorEncoding::Linear, ImageAlphaType::Alpha) => Some(&LINEAR),
-                // Premultiplied linear channels already contain the alpha.
-                (ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied) => None,
-            },
-            alpha: &NORMALIZED_F16,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn convert(&self, rgba: &[u8]) -> [u16; 4] {
-        let alpha = rgba[3] as usize;
-        let colors = match self.colors {
-            Some(colors) => &colors[alpha],
-            None if alpha == 0 => return [0; 4],
-            None => self.alpha,
-        };
-        [
-            colors[rgba[0] as usize],
-            colors[rgba[1] as usize],
-            colors[rgba[2] as usize],
-            self.alpha[alpha],
-        ]
-    }
-}
-
-#[cfg(any(feature = "wgpu", test))]
-pub(crate) fn rgba8_linear_f16(
-    rgba: &[u8],
-    encoding: ColorEncoding,
-    alpha_type: ImageAlphaType,
-) -> [u16; 4] {
-    if rgba[3] == 0 {
-        // Hidden RGB must not become visible in interpolation or masks.
-        return [0; 4];
-    }
-    if rgba[3] == 255 {
-        // Opaque channels have only 256 possible results. Reuse their exact
-        // half encodings rather than converting every channel of every pixel.
-        let table = match encoding {
-            ColorEncoding::Srgb => &*SRGB_TO_LINEAR_F16,
-            ColorEncoding::Linear => &*NORMALIZED_F16,
-        };
-        return [
-            table[rgba[0] as usize],
-            table[rgba[1] as usize],
-            table[rgba[2] as usize],
-            0x3c00,
-        ];
-    }
-    translucent_linear_f16(rgba, encoding, alpha_type)
-}
-
-fn translucent_linear_f16(
-    rgba: &[u8],
-    encoding: ColorEncoding,
-    alpha_type: ImageAlphaType,
-) -> [u16; 4] {
     let components = std::array::from_fn(|i| f32::from(rgba[i]) / 255.);
     let linear = match (encoding, alpha_type) {
         (ColorEncoding::Srgb, ImageAlphaType::Alpha) => {
@@ -676,7 +438,14 @@ fn translucent_linear_f16(
         }
         (ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied) => components,
     };
-    linear.map(|value| half::f16::from_f32(value).to_bits())
+    let color = if srgb_storage {
+        AlphaColor::<LinearSrgb>::new(linear)
+            .convert::<Srgb>()
+            .components
+    } else {
+        linear
+    };
+    color.map(|v| (v * 255.).round() as u8)
 }
 
 #[cfg(test)]
@@ -717,55 +486,5 @@ mod tests {
         drop(flight);
         retired.prune_cold(unique);
         assert_eq!(retired.iter().count(), 0);
-    }
-    #[test]
-    fn unorm_upload_preserves_color_and_hidden_alpha() {
-        for encoding in [ColorEncoding::Srgb, ColorEncoding::Linear] {
-            for alpha_type in [ImageAlphaType::Alpha, ImageAlphaType::AlphaPremultiplied] {
-                let desktop = Rgba8LinearF16::new(encoding, alpha_type);
-                for alpha in 0..=255u8 {
-                    for value in 0..=255u8 {
-                        let mut rgba = [value, 255 - value, value.rotate_left(3), alpha];
-                        if alpha_type == ImageAlphaType::AlphaPremultiplied {
-                            for channel in &mut rgba[..3] {
-                                *channel = (u16::from(*channel) * u16::from(alpha) / 255) as u8;
-                            }
-                        }
-                        let scalar = rgba8_linear_f16(&rgba, encoding, alpha_type);
-                        assert_eq!(desktop.convert(&rgba), scalar);
-                        assert_eq!(
-                            rgba8_linear_u8(&rgba, encoding, alpha_type),
-                            scalar.map(linear_f16_u8),
-                            "encoding={encoding:?} alpha={alpha_type:?} rgba={rgba:?}",
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod mip_tests {
-    use super::*;
-    #[test]
-    fn flat_progress_visits_each_level_and_charges_full_chain() {
-        let d = TextureDescriptor {
-            mip_count: 5,
-            storage_layout: Default::default(),
-            format: TextureFormat::Bc3Rgba,
-            layout: TextureLayout::identity([16, 8]),
-            source_encoding: reel_core::texture::ColorEncoding::Linear,
-        };
-        let upload = TextureUploadLayout::new(d).unwrap();
-        assert_eq!(upload.resident_bytes, 208);
-        assert_eq!(upload.rows, 6);
-        let mut bytes = 0;
-        for row in 0..upload.rows {
-            let (level, local) = upload.at_row(d, row);
-            assert!(local < level.rows);
-            bytes += level.row_bytes;
-        }
-        assert_eq!(bytes, 208);
     }
 }

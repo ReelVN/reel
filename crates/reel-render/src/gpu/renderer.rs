@@ -561,7 +561,7 @@ impl Renderer {
             }
             // Cold image uploads may yield Busy. Complete that admission before
             // preparing glyphs so retries cannot discard and rerasterize their work.
-            let mut images = self.images.prepare(
+            let images = self.images.prepare(
                 &self.gpu,
                 crate::common::resources::FrameRequest::new(frame, capture),
                 &mut plan.images,
@@ -572,17 +572,6 @@ impl Renderer {
             // Image uploads own a separate submission slot. Claim the frame's
             // slot after they submit, before building anything a busy retry drops.
             let owner = admit(&self.owner, self.gpu.limits.max_inflight)?;
-            if !plan.aliases.is_empty() {
-                images.reserve(plan.aliases.len());
-                for alias in &plan.aliases {
-                    let backing = images
-                        .get(&alias.backing.handle())
-                        .ok_or(GpuError::InvalidSize)?
-                        .clone();
-                    let image = super::resources::Image::atlas(backing, alias.source)?;
-                    images.insert(alias.source.handle(), Arc::new(image));
-                }
-            }
             let transform = Affine::scale_non_uniform(
                 f64::from(size[0]) / frame.info().logical_size[0],
                 f64::from(size[1]) / frame.info().logical_size[1],

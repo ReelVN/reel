@@ -72,6 +72,7 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
         .register(
             version(100),
             ResourceData::Image {
+                layout: ImageLayout::identity([1, 1]),
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb,
             },
@@ -81,6 +82,7 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
         .register(
             version(101),
             ResourceData::Image {
+                layout: ImageLayout::identity([1, 1]),
                 image,
                 encoding: ColorEncoding::Linear,
             },
@@ -131,7 +133,6 @@ fn image_pixel_reader_retains_original_storage_after_resource_retirement() {
             version(999),
             OwnedBytes::new(vec![17; 16], &pool, Domain::Image).unwrap(),
             [2, 2],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )
@@ -158,7 +159,6 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
                 version(42),
                 OwnedBytes::new(vec![fill; 16], &p, Domain::Image).unwrap(),
                 [2, 2],
-                ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
                 ColorEncoding::Srgb,
             )
@@ -187,7 +187,6 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
             version(43),
             OwnedBytes::new(vec![7; 16], &p, Domain::Image).unwrap(),
             [2, 2],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )
@@ -219,9 +218,7 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
 
     let pixels = ResourceData::image(
         ImageDescriptor {
-            width: 2,
-            height: 2,
-            format: ImageFormat::Rgba8,
+            layout: ImageLayout::identity([2, 2]),
             alpha_type: ImageAlphaType::Alpha,
             encoding: ColorEncoding::Srgb,
         },
@@ -239,103 +236,4 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     assert!(cached.is_only_owner());
     drop(cached);
     assert!(weak.is_released());
-}
-
-#[test]
-fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
-    use reel_core::texture::{
-        ImageView, TextureDescriptor, TextureFormat, TextureLayout, TexturePayload,
-    };
-    let p = pool();
-    let mut registry = ResourceRegistry::new(32).unwrap();
-    let descriptor = TextureDescriptor {
-        storage_layout: Default::default(),
-        mip_count: 1,
-        format: TextureFormat::Rgba8,
-        layout: TextureLayout::identity([128, 8]),
-        source_encoding: ColorEncoding::Srgb,
-    };
-    let bytes = vec![255; 128 * 8 * 4];
-    let page = registry
-        .register_texture(
-            version(0),
-            TexturePayload::new(
-                descriptor,
-                OwnedBytes::new(bytes, &p, Domain::Image).unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let page = registry.acquire(page).unwrap();
-    let mut views = Vec::new();
-    for i in 0..20 {
-        let image = ImageView {
-            logical_size: [4, 4],
-            content_origin: [i * 4, 0],
-            content_size: [4, 4],
-        };
-        let h = registry
-            .register_atlas_view(
-                version(i as usize + 1),
-                image,
-                ColorEncoding::Srgb,
-                page.clone(),
-            )
-            .unwrap();
-        views.push(registry.acquire(h).unwrap());
-    }
-    let snapshot = capture(&views).unwrap();
-    assert_eq!(snapshot.leases().len(), 20);
-    assert!(
-        snapshot
-            .leases()
-            .iter()
-            .all(|view| view.image_backing().handle() == page.handle())
-    );
-    assert_eq!(snapshot.leases()[0].image_size(), Some([4, 4]));
-    assert_eq!(
-        capture(&[views[0].clone(), views[0].clone()]).unwrap_err(),
-        ResourceError::ConflictingVersion
-    );
-    views.push(views[0].clone());
-    assert_eq!(
-        capture(&views).unwrap_err(),
-        ResourceError::ConflictingVersion
-    );
-}
-
-#[test]
-fn shifted_yuv_atlas_views_fit_after_the_leading_column() {
-    use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
-    let p = pool();
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let descriptor = TextureDescriptor {
-        format: TextureFormat::Yuv422,
-        storage_layout: TextureStorageLayout::Yuv422Shifted,
-        mip_count: 1,
-        layout: TextureLayout {
-            storage_size: [8, 2],
-            ..TextureLayout::identity([7, 2])
-        },
-        source_encoding: ColorEncoding::Srgb,
-    };
-    let len = descriptor.byte_len().unwrap();
-    let bytes = OwnedBytes::new(vec![0; len as usize], &p, Domain::Image).unwrap();
-    let handle = registry
-        .register_texture(version(0), TexturePayload::new(descriptor, bytes).unwrap())
-        .unwrap();
-    let backing = registry.acquire(handle).unwrap();
-    let mut view = ImageView {
-        logical_size: [1, 1],
-        content_origin: [6, 0],
-        content_size: [1, 1],
-    };
-    registry
-        .register_atlas_view(version(1), view, ColorEncoding::Srgb, backing.clone())
-        .unwrap();
-    view.content_origin[0] = 7;
-    assert_eq!(
-        registry.register_atlas_view(version(2), view, ColorEncoding::Srgb, backing),
-        Err(ResourceError::InvalidData)
-    );
 }

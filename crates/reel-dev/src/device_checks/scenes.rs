@@ -9,7 +9,6 @@ pub const TEXT_REVEAL_FRAMES: usize = text::LINE.len();
 use reel_core::{
     budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
-    texture::{TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
 };
 use reel_ui::{
     core::{PaintEffect, PaintImageMask},
@@ -19,7 +18,7 @@ use reel_ui::{
         record::{Draw, Geometry, Group, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType},
     resources::{ColorEncoding, EffectShaderDescriptor, ResourceHandle, ResourceRegistry},
     stage::effect::{EffectInstance, EffectProgram, EffectValue, lower_mask},
 };
@@ -68,68 +67,22 @@ impl Assets {
             version: ContentVersion([index as u8; 32]),
         };
         let size = [256, 256];
-        let handle = if case.starts_with("bc1")
-            || case.starts_with("bc3")
-            || case == "resources" && !index.is_multiple_of(2)
-        {
-            let format = if case.starts_with("bc1") {
-                TextureFormat::Bc1Rgb
-            } else {
-                TextureFormat::Bc3Rgba
-            };
-            let mut bytes = Vec::new();
-            for block in 0..64 * 64 {
-                if format == TextureFormat::Bc3Rgba {
-                    bytes.extend_from_slice(&[255, 64, 0, 0, 0, 0, 0, 0]);
-                }
-                bytes.extend_from_slice(&[0, 248, 224, 7, block as u8, 85, 170, 255]);
+        let mut bytes = Vec::with_capacity(256 * 256 * 4);
+        for y in 0..256 {
+            for x in 0..256 {
+                bytes.extend_from_slice(&[x as u8, y as u8, (x + y + index) as u8, 255]);
             }
-            let length = bytes.len() as u64;
-            let owned =
-                OwnedBytes::new(bytes, &self.pool, Domain::Image).map_err(|e| error(e.reason))?;
-            self.registry
-                .register_texture(
-                    version,
-                    TexturePayload::new(
-                        TextureDescriptor {
-                            storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-                            mip_count: 1,
-                            format,
-                            layout: if case.ends_with("_region") {
-                                TextureLayout {
-                                    logical_size: size,
-                                    content_size: [240, 248],
-                                    storage_size: size,
-                                }
-                            } else {
-                                TextureLayout::identity(size)
-                            },
-                            source_encoding: ColorEncoding::Linear,
-                        },
-                        owned,
-                    )?,
-                )
-                .map_err(error)?
-        } else {
-            let mut bytes = Vec::with_capacity(256 * 256 * 4);
-            for y in 0..256 {
-                for x in 0..256 {
-                    bytes.extend_from_slice(&[x as u8, y as u8, (x + y + index) as u8, 255]);
-                }
-            }
-            let bytes_len = bytes.len() as u64;
-            self.registry
-                .register_image(
-                    version,
-                    OwnedBytes::new(bytes, &self.pool, Domain::Image)
-                        .map_err(|e| error(e.reason))?,
-                    size,
-                    ImageFormat::Rgba8,
-                    ImageAlphaType::Alpha,
-                    ColorEncoding::Srgb,
-                )
-                .map_err(error)?
-        };
+        }
+        let handle = self
+            .registry
+            .register_image(
+                version,
+                OwnedBytes::new(bytes, &self.pool, Domain::Image).map_err(|e| error(e.reason))?,
+                size,
+                ImageAlphaType::Alpha,
+                ColorEncoding::Srgb,
+            )
+            .map_err(error)?;
         self.handles.push(handle);
         Ok(handle)
     }

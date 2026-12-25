@@ -342,7 +342,7 @@ impl RenderBackend for PixelBackend<'_> {
 fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     use reel_core::identity::{AssetKey, ContentVersion};
     use reel_ui::{
-        peniko::{ImageAlphaType, ImageFormat},
+        peniko::{ImageAlphaType},
         resources::ResourceRegistry,
     };
     let mut f = Fixture::new();
@@ -358,7 +358,6 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
             },
             OwnedBytes::new(vec![255; 4], &f.pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )

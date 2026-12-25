@@ -23,8 +23,6 @@ pub(crate) fn direct_paint(
 ) -> Option<DirectPaint> {
     let direct = match paint? {
         DirectPaint::RegionalRgba => DirectPaint::Rgba,
-        DirectPaint::RegionalBc1 => DirectPaint::Bc1,
-        DirectPaint::RegionalBc3 => DirectPaint::Bc3,
         _ => return paint,
     };
     // A shader clamp can change implicit LOD derivatives at full-texture edges.

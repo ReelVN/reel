@@ -54,20 +54,15 @@ impl StageView {
     }
     /// A partial frame can omit only fixed-size images in virtual rows. Every
     /// use of a missing source must be deferrable, even when a source is shared.
-    pub(crate) fn resolve_virtual_images(
-        &self,
-        images: &crate::images::Images,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) fn resolve_virtual_images(&self, images: &crate::images::Images) -> Option<Self> {
         if !self
             .root
             .as_ref()
             .is_some_and(|node| node.virtual_list_branch)
         {
-            return Ok(None);
+            return None;
         }
-        let Some(requests) = &images.stage else {
-            return Ok(None);
-        };
+        let requests = images.stage.as_ref()?;
         let index = &requests.index;
         let mut pending = BTreeSet::new();
         for (source, entry) in &index.entries {
@@ -79,9 +74,7 @@ impl StageView {
                 .iter()
                 .filter(|usage| requests.selection.includes(usage))
             {
-                let Some(mut row) = usage.deferred_row else {
-                    return Ok(None);
-                };
+                let mut row = usage.deferred_row?;
                 while pending.insert(row) {
                     let Some(&parent) = index.row_parents.get(&row) else {
                         break;
@@ -91,11 +84,11 @@ impl StageView {
             }
         }
         let mut view = self.clone();
-        view.resolve_metadata(images)?;
+        view.resolve_metadata(images);
         if !pending.is_empty() {
             view.layout_images = LayoutImages::Partial(Arc::new(pending));
         }
-        Ok(Some(view))
+        Some(view)
     }
 
     #[cfg(test)]

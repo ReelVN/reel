@@ -1,5 +1,4 @@
-//! Visible image and tile resource requests.
-use std::collections::BTreeMap;
+//! Visible stage image requests.
 use super::*;
 use crate::stage_widget::ImageRequests;
 
@@ -13,7 +12,7 @@ pub(super) enum ImagePreparation {
     Inspect,
     /// Intrinsic sizes are needed before we can cull fixed-size images.
     Measuring,
-    /// Waiting for required images or visible tiles.
+    /// Waiting for required images.
     Loading,
     /// Missing images are confined to virtual rows outside the measured viewport.
     VisibleRows,
@@ -48,18 +47,14 @@ impl Game {
         }
 
         self.image_preparation = ImagePreparation::Loading;
-        if self.images.metadata_ready() && !self.images.manifests.is_empty() {
-            if !self.prepare_tiles(bridge, root_id, content_changed)? {
-                return Ok(());
-            }
-        } else if ready {
+        if ready {
             // A new service or shader format needs fresh leases even when the
             // script tree did not change.
             if self.pending_stage.is_none() {
                 self.pending_stage = self.stage.clone();
             }
             if let Some(view) = &mut self.pending_stage {
-                view.resolve_metadata(&self.images)?;
+                view.resolve_metadata(&self.images);
             }
         } else {
             return self.prepare_visible_rows(bridge, root_id);
@@ -99,11 +94,10 @@ impl Game {
         bridge: &mut PresentationBridge,
         root_id: WidgetId,
     ) -> Result<(), Error> {
-        if self.images.manifests.is_empty()
-            && let (Some(candidate), Some(current)) = (&self.pending_stage, &self.stage)
+        if let (Some(candidate), Some(current)) = (&self.pending_stage, &self.stage)
             && candidate.same_stage(current)
             && candidate.input_scope() == current.input_scope()
-            && let Some(view) = candidate.resolve_virtual_images(&self.images)?
+            && let Some(view) = candidate.resolve_virtual_images(&self.images)
         {
             self.measure_view(bridge, root_id, &view);
             if Self::visible_rows_ready(&view, bridge, root_id)? {
@@ -169,7 +163,7 @@ impl Game {
             }
         }
         let mut layout = candidate.clone();
-        layout.resolve_layout_images(&self.images)?;
+        layout.resolve_layout_images(&self.images);
         self.measure_view(bridge, root_id, &layout);
         let outside = StageWidget::offscreen_images(bridge.root(), root_id);
         let requests = candidate.viewport_image_requests(outside, self.images.shader_format);
@@ -186,55 +180,5 @@ impl Game {
         } else {
             ImagePreparation::Loading
         };
-    }
-
-    fn prepare_tiles(
-        &mut self,
-        bridge: &mut PresentationBridge,
-        root_id: WidgetId,
-        content_changed: bool,
-    ) -> Result<bool, Error> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiImageTiles);
-        if self.pending_stage.is_none() && content_changed {
-            self.pending_stage = self.stage.clone();
-        }
-        if let Some(view) = &mut self.pending_stage {
-            view.resolve_metadata(&self.images)?;
-        }
-        if let Some(view) = &self.pending_stage {
-            self.measure_view(bridge, root_id, view);
-        } else {
-            self.sync_popups(bridge, root_id);
-        }
-        let geometry = bridge.layout_geometry();
-        let mut regions = BTreeMap::new();
-        let mut demand = BTreeMap::new();
-        for stage in Self::physical_stages(bridge, root_id) {
-            StageWidget::visit_images(bridge.root(), stage, |id, image| {
-                if let Some(manifest) = self.images.manifests.get(image.source) {
-                    let region =
-                        self.images
-                            .visible_tiles(*manifest, &image, &geometry, &mut demand);
-                    regions.insert(id, region);
-                }
-            });
-        }
-        let changed = self.images.request_tiles(demand);
-        if self.pending_stage.is_none()
-            && changed
-            && let Some(current) = &self.stage
-        {
-            // A viewport-only change can select new tiles from the current
-            // geometry. Rebuild the leases without retaining old tile resources.
-            let view = self.pending_stage.insert(current.clone());
-            view.resolve_metadata(&self.images)?;
-        }
-        if !self.images.sync()? {
-            return Ok(false);
-        }
-        if let Some(view) = &mut self.pending_stage {
-            view.resolve_tiles(&self.images, &regions);
-        }
-        Ok(true)
     }
 }

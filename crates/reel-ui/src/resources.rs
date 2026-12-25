@@ -10,11 +10,9 @@ pub use effect::{
     EffectSourceFootprint,
 };
 use hashbrown::HashTable;
-pub use owned::PreparedResource;
 use reel_core::budget::OwnedBytes;
 pub use reel_core::identity::ResourceVersion;
-use reel_core::prepared_atlas::RepackedImage;
-use reel_core::texture::{ImageView, TextureDescriptor, TextureFormat, TexturePayload};
+pub use reel_core::texture::ImageLayout;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::{
     Arc, Mutex, Weak,
@@ -41,21 +39,11 @@ pub enum ResourceData {
         descriptor: EffectShaderDescriptor,
         bytes: Blob<u8>,
     },
-    /// Validated native sample bytes, in portable row-major layout and linear premultiplied color.
-    Texture {
-        descriptor: TextureDescriptor,
-        bytes: Blob<u8>,
-    },
+    /// RGBA8 artwork with its authored canvas.
     Image {
         image: ImageData,
         encoding: ColorEncoding,
-    },
-    /// A logical image view retaining one separately identified physical texture.
-    AtlasView {
-        image: ImageView,
-        encoding: ColorEncoding,
-        backing: ResourceLease,
-        repacked: Option<RepackedImage>,
+        layout: ImageLayout,
     },
     Yuv420(reel_core::image::Yuv420Image),
     Font(Blob<u8>),
@@ -67,10 +55,9 @@ impl ResourceData {
     fn blob(&self) -> Option<&Blob<u8>> {
         match self {
             Self::EffectShader { bytes, .. } => Some(bytes),
-            Self::Texture { bytes, .. } => Some(bytes),
             Self::Image { image, .. } => Some(&image.data),
             Self::Font(font) => Some(font),
-            Self::External { .. } | Self::Yuv420(_) | Self::AtlasView { .. } => None,
+            Self::External { .. } | Self::Yuv420(_) => None,
         }
     }
     fn same_source(&self, other: &Self) -> bool {
@@ -86,39 +73,17 @@ impl ResourceData {
                 },
             ) => a == b && same_blob(ab, bb),
             (
-                Self::Texture {
-                    descriptor: a,
-                    bytes: ab,
-                },
-                Self::Texture {
-                    descriptor: b,
-                    bytes: bb,
-                },
-            ) => a == b && same_blob(ab, bb),
-            (
                 Self::Image {
                     image: a,
                     encoding: ae,
+                    layout: al,
                 },
                 Self::Image {
                     image: b,
                     encoding: be,
+                    layout: bl,
                 },
-            ) => ae == be && same_image(a, b),
-            (
-                Self::AtlasView {
-                    image: a,
-                    encoding: ae,
-                    backing: ab,
-                    repacked: ar,
-                },
-                Self::AtlasView {
-                    image: b,
-                    encoding: be,
-                    backing: bb,
-                    repacked: br,
-                },
-            ) => ar == br && a == b && ae == be && ab.handle() == bb.handle(),
+            ) => al == bl && ae == be && same_image(a, b),
             (Self::Font(a), Self::Font(b)) => same_blob(a, b),
             (Self::Yuv420(a), Self::Yuv420(b)) => a.same_storage(b),
             (Self::External { token: a }, Self::External { token: b }) => a == b,
@@ -127,17 +92,8 @@ impl ResourceData {
     }
     pub fn image_size(&self) -> Option<[u32; 2]> {
         match self {
-            Self::Texture { descriptor, .. } => Some(descriptor.layout.logical_size),
-            Self::Image { image, .. } => Some([image.width, image.height]),
+            Self::Image { layout, .. } => Some(layout.logical_size),
             Self::Yuv420(image) => Some(image.size()),
-            Self::AtlasView { image, .. } => Some(image.logical_size),
-            _ => None,
-        }
-    }
-    /// Describe prepared texture storage independently of its authored extent.
-    pub fn texture_descriptor(&self) -> Option<TextureDescriptor> {
-        match self {
-            Self::Texture { descriptor, .. } => Some(*descriptor),
             _ => None,
         }
     }
@@ -192,7 +148,6 @@ impl PixelState {
 #[derive(Debug)]
 enum StoredResource {
     Image(ImageDescriptor),
-    Texture(TextureDescriptor),
     Other(ResourceData),
 }
 
@@ -205,7 +160,6 @@ struct Resource {
     // Remains stable when pixel residency changes; Blob IDs are lookup hints.
     source_blob_id: Option<u64>,
     pixel_bytes: Option<usize>,
-    image_coverage: Option<reel_core::image_coverage::ImageCoverage>,
     retired: AtomicBool,
     pixel_discard_pending: AtomicBool,
 }
@@ -230,19 +184,15 @@ impl ResourcePixels {
 /// Immutable decoded image metadata, independent of pixel residency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageDescriptor {
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-    /// Pixel channel format.
-    pub format: ImageFormat,
+    /// Logical extent, scale and location of retained RGBA8 pixels.
+    pub layout: ImageLayout,
     /// Alpha representation of the decoded pixels.
     pub alpha_type: ImageAlphaType,
     /// Color encoding of the decoded pixels.
     pub encoding: ColorEncoding,
 }
 
-/// Immutable resource metadata. Image and texture pixel bytes require an owned reader.
+/// Immutable resource metadata. Image pixel bytes require an owned reader.
 #[derive(Debug)]
 pub enum ResourceView<'a> {
     /// Portable shader descriptor and immutable program bytes.
@@ -252,26 +202,10 @@ pub enum ResourceView<'a> {
         /// Immutable shader program bytes.
         bytes: &'a Blob<u8>,
     },
-    /// Prepared texture metadata.
-    Texture {
-        /// Validated texture storage layout.
-        descriptor: TextureDescriptor,
-    },
     /// Decoded image metadata.
     Image {
         /// Decoded size, channel and color information.
         image: ImageDescriptor,
-    },
-    /// Logical coordinates and encoding of a separately retained physical page.
-    AtlasView {
-        /// The logical image's extent and page-local texel rectangle.
-        image: ImageView,
-        /// Original encoding of the image channels.
-        encoding: ColorEncoding,
-        /// Physical texture, shared with other page views.
-        backing: &'a ResourceLease,
-        /// Optional disjoint mapping for a repacked stage image.
-        repacked: Option<&'a RepackedImage>,
     },
     /// Producer-owned planar video pixels.
     Yuv420(&'a reel_core::image::Yuv420Image),
@@ -301,29 +235,15 @@ impl ResourceLease {
     pub fn view(&self) -> ResourceView<'_> {
         match &self.0.data {
             StoredResource::Image(image) => ResourceView::Image { image: *image },
-            StoredResource::Texture(descriptor) => ResourceView::Texture {
-                descriptor: *descriptor,
-            },
             StoredResource::Other(ResourceData::EffectShader { descriptor, bytes }) => {
                 ResourceView::EffectShader { descriptor, bytes }
             }
             StoredResource::Other(ResourceData::Yuv420(image)) => ResourceView::Yuv420(image),
-            StoredResource::Other(ResourceData::AtlasView {
-                image,
-                encoding,
-                backing,
-                repacked,
-            }) => ResourceView::AtlasView {
-                image: *image,
-                encoding: *encoding,
-                backing,
-                repacked: repacked.as_ref(),
-            },
             StoredResource::Other(ResourceData::Font(font)) => ResourceView::Font(font),
             StoredResource::Other(ResourceData::External { token }) => {
                 ResourceView::External { token: *token }
             }
-            StoredResource::Other(ResourceData::Image { .. } | ResourceData::Texture { .. }) => {
+            StoredResource::Other(ResourceData::Image { .. }) => {
                 unreachable!()
             }
         }
@@ -335,63 +255,19 @@ impl ResourceLease {
             _ => None,
         }
     }
-    /// Return prepared texture metadata without retaining its block allocation.
-    pub fn texture_descriptor(&self) -> Option<TextureDescriptor> {
-        match self.0.data {
-            StoredResource::Texture(descriptor) => Some(descriptor),
-            StoredResource::Other(ResourceData::AtlasView { ref backing, .. }) => {
-                backing.texture_descriptor()
-            }
-            _ => None,
-        }
-    }
-    /// Logical dimensions of an image, texture, or video resource.
+    /// Authored dimensions of an image or video resource.
     pub fn image_size(&self) -> Option<[u32; 2]> {
         match self.view() {
-            ResourceView::Image { image } => Some([image.width, image.height]),
-            ResourceView::Texture { descriptor } => Some(descriptor.layout.logical_size),
+            ResourceView::Image { image } => Some(image.layout.logical_size),
             ResourceView::Yuv420(image) => Some(image.size()),
-            ResourceView::AtlasView { image, .. } => Some(image.logical_size),
             _ => None,
         }
     }
-    /// Physical image whose pixel ownership is shared by this logical view.
-    pub fn image_backing(&self) -> &ResourceLease {
-        match self.view() {
-            ResourceView::AtlasView { backing, .. } => backing,
-            _ => self,
-        }
-    }
-    /// Logical-to-physical texture mapping for a prepared texture or atlas view.
-    pub fn image_view(&self) -> Option<ImageView> {
-        match self.view() {
-            ResourceView::AtlasView {
-                image,
-                repacked: None,
-                ..
-            } => Some(image),
-            ResourceView::Texture { descriptor } => Some(ImageView::from_layout(descriptor.layout)),
-            _ => None,
-        }
-    }
-    /// A compact stage image and the ordinary texture shared by its pieces.
-    pub fn repacked_image(&self) -> Option<(&RepackedImage, &ResourceLease)> {
-        if let ResourceView::AtlasView {
-            repacked: Some(layout),
-            backing,
-            ..
-        } = self.view()
-        {
-            Some((layout, backing))
-        } else {
-            None
-        }
-    }
-    /// Declared image or texture payload length, independent of residency.
+    /// Decoded RGBA8 byte count, independent of residency.
     pub fn pixel_byte_len(&self) -> Option<usize> {
         self.0.pixel_bytes
     }
-    /// Acquire an owning CPU reader for decoded image or texture pixels.
+    /// Acquire an owning CPU reader for decoded image pixels.
     /// Other resource kinds have their own data and return `None`.
     pub fn read_pixels(&self) -> Option<ResourcePixels> {
         let state = self
@@ -406,11 +282,8 @@ impl ResourceLease {
             self.source_blob_id().expect("pixel identity"),
         )))
     }
-    /// Whether a decoded image or texture currently has CPU pixels.
+    /// Whether a decoded image currently has CPU pixels.
     pub fn pixels_resident(&self) -> bool {
-        if let ResourceView::AtlasView { backing, .. } = self.view() {
-            return backing.pixels_resident();
-        }
         self.0.pixels.as_ref().is_some_and(|pixels| {
             pixels
                 .lock()
@@ -429,21 +302,15 @@ impl ResourceLease {
                 (1, (u64::from(width) << 32) | u64::from(height))
             }
             ResourceView::External { token } => (2, token),
-            ResourceView::AtlasView { backing, .. } => (3, backing.source_blob_id().unwrap_or(0)),
             _ => (0, self.source_blob_id().expect("blob-backed resource")),
         }
     }
     fn lookup_same_source(&self, other: &Self) -> bool {
         match (self.view(), other.view()) {
             (ResourceView::Image { image: a }, ResourceView::Image { image: b }) => {
-                a.width == b.width
-                    && a.height == b.height
-                    && a.format == b.format
+                a.layout.storage_size == b.layout.storage_size
                     && a.alpha_type == b.alpha_type
                     && self.same_pixels(other)
-            }
-            (ResourceView::Texture { descriptor: a }, ResourceView::Texture { descriptor: b }) => {
-                a == b && self.same_pixels(other)
             }
             _ => match (&self.0.data, &other.0.data) {
                 (StoredResource::Other(a), StoredResource::Other(b)) => lookup_same_source(a, b),
@@ -476,21 +343,19 @@ impl ResourceLease {
     }
     fn same_input_source(&self, data: &ResourceData) -> bool {
         match (self.view(), data) {
-            (ResourceView::Image { image: a }, ResourceData::Image { image: b, encoding }) => {
-                a.width == b.width
-                    && a.height == b.height
-                    && a.format == b.format
+            (
+                ResourceView::Image { image: a },
+                ResourceData::Image {
+                    image: b,
+                    layout,
+                    encoding,
+                },
+            ) => {
+                a.layout == *layout
                     && a.alpha_type == b.alpha_type
                     && a.encoding == *encoding
                     && self.same_input_pixels(&b.data)
             }
-            (
-                ResourceView::Texture { descriptor: a },
-                ResourceData::Texture {
-                    descriptor: b,
-                    bytes,
-                },
-            ) => a == *b && self.same_input_pixels(bytes),
             _ => match &self.0.data {
                 StoredResource::Other(existing) => existing.same_source(data),
                 _ => false,
@@ -556,7 +421,6 @@ impl ResourceLease {
         }
         match (&self.0.data, data) {
             (StoredResource::Image(a), StoredResource::Image(b)) if a == b => Ok(()),
-            (StoredResource::Texture(a), StoredResource::Texture(b)) if a == b => Ok(()),
             (StoredResource::Other(_), StoredResource::Other(_)) => Err(ResourceError::InvalidData),
             _ => Err(ResourceError::ConflictingVersion),
         }
@@ -604,12 +468,6 @@ impl ResourceLease {
             self.0.pixel_discard_pending.store(true, Ordering::Release);
         }
         Ok(())
-    }
-    /// Cached conservative alpha support in visible texels, including the
-    /// filtering border. Registration computes this once from immutable RGBA
-    /// pixels or BC3 blocks. Unsupported storage retains ordinary geometry.
-    pub fn image_coverage(&self) -> Option<&reel_core::image_coverage::ImageCoverage> {
-        self.0.image_coverage.as_ref()
     }
     pub fn downgrade(&self) -> ResourceWeak {
         ResourceWeak {
@@ -684,14 +542,13 @@ impl ResourceRegistry {
             released: Vec::new(),
         })
     }
-    /// Prepare immutable image bytes. The full vector capacity remains charged through
+    /// Prepare immutable RGBA8 image bytes. The full vector capacity remains charged through
     /// every cloned Blob, including producer caches after registry/frame retirement.
     pub fn register_image(
         &mut self,
         version: ResourceVersion,
         pixels: OwnedBytes,
         size: [u32; 2],
-        format: ImageFormat,
         alpha_type: ImageAlphaType,
         encoding: ColorEncoding,
     ) -> Result<ResourceHandle, ResourceError> {
@@ -699,52 +556,13 @@ impl ResourceRegistry {
             version,
             ResourceData::image(
                 ImageDescriptor {
-                    width: size[0],
-                    height: size[1],
-                    format,
+                    layout: ImageLayout::identity(size),
                     alpha_type,
                     encoding,
                 },
                 pixels,
             ),
         )
-    }
-    /// Share a prepared texture with the registry, retaining its original storage.
-    pub fn register_texture(
-        &mut self,
-        version: ResourceVersion,
-        payload: TexturePayload,
-    ) -> Result<ResourceHandle, ResourceError> {
-        self.register(version, ResourceData::texture(payload))
-    }
-    /// Register a logical atlas view that retains its exact physical texture lease.
-    /// Page and view have independent identities and share the same physical pixels.
-    pub fn register_atlas_view(
-        &mut self,
-        version: ResourceVersion,
-        image: ImageView,
-        encoding: ColorEncoding,
-        backing: ResourceLease,
-    ) -> Result<ResourceHandle, ResourceError> {
-        self.register_prepared_atlas_view(version, image, encoding, backing, None)
-    }
-
-    /// Register a view loaded from an atlas envelope, including compact stage images.
-    pub fn register_prepared_atlas_view(
-        &mut self,
-        version: ResourceVersion,
-        image: ImageView,
-        encoding: ColorEncoding,
-        backing: ResourceLease,
-        repacked: Option<RepackedImage>,
-    ) -> Result<ResourceHandle, ResourceError> {
-        let data = ResourceData::AtlasView {
-            image,
-            encoding,
-            backing,
-            repacked,
-        };
-        self.register(version, data)
     }
     /// Share the original shader bytes between the program and its leases.
     pub fn register_effect_shader(
@@ -836,7 +654,7 @@ impl ResourceRegistry {
             slot: index,
             generation,
         };
-        let lease = ResourceLease::from_validated(handle, version, resource.prepare());
+        let lease = ResourceLease::from_validated(handle, version, resource);
         slot.generation = generation;
         slot.version_hash = hash;
         slot.last = lease.downgrade();
@@ -962,9 +780,8 @@ impl ResourceSnapshot {
     pub(crate) fn image(&self, image: &ImageData) -> Option<ResourceHandle> {
         self.matching(&image.data, |lease| {
             lease.image_descriptor().is_some_and(|other| {
-                image.width == other.width
-                    && image.height == other.height
-                    && image.format == other.format
+                [image.width, image.height] == other.layout.storage_size
+                    && image.format == ImageFormat::Rgba8
                     && image.alpha_type == other.alpha_type
                     && lease
                         .read_pixels()

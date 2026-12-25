@@ -3,7 +3,7 @@ use super::{GpuError};
 use reel_core::budget::Domain;
 use reel_ui::{
     frame::{FrameDraw, FrameImageMask, FrameOp, RecordLocation, RenderFrame},
-    peniko::{Brush, ImageFormat},
+    peniko::Brush,
     resources::{ResourceHandle, ResourceLease, ResourceView},
 };
 use std::collections::HashSet;
@@ -11,14 +11,8 @@ use std::collections::HashSet;
 pub(crate) struct Required<'a> {
     pub(crate) source: &'a ResourceLease,
     pub(crate) at: RecordLocation,
-    pub(crate) texture: Option<super::resources::TextureUploadLayout>,
 }
 
-/// Logical image handle resolved through a separately planned physical page.
-pub(crate) struct Alias<'a> {
-    pub(crate) source: &'a ResourceLease,
-    pub(crate) backing: &'a ResourceLease,
-}
 pub(crate) struct Mask<'a> {
     pub(crate) definition: &'a FrameImageMask,
     /// Transitions replace the destination. Groups use their declared blend.
@@ -29,7 +23,6 @@ pub(crate) struct Mask<'a> {
 
 pub(crate) struct Plan<'a> {
     pub(crate) images: Vec<Required<'a>>,
-    pub(crate) aliases: Vec<Alias<'a>>,
     pub(crate) masks: Vec<Mask<'a>>,
 }
 
@@ -41,11 +34,9 @@ pub(crate) fn collect<'a>(
 ) -> Result<Plan<'a>, GpuError> {
     let mut plan = Plan {
         images: Vec::new(),
-        aliases: Vec::new(),
         masks: Vec::new(),
     };
     let mut seen = HashSet::new();
-    let mut seen_backings = HashSet::new();
     let mut drawings = Vec::new();
     let mut visited_drawings = HashSet::new();
     for frame in frames {
@@ -182,27 +173,8 @@ pub(crate) fn collect<'a>(
                 at,
                 record: "missing image lease",
             })?;
-            let backing = source.image_backing();
-            if backing.handle() != source.handle() {
-                plan.aliases.push(Alias { source, backing });
-            }
-            if !seen_backings.insert(backing.handle()) {
-                continue;
-            }
-            let source = backing;
-            let mut texture = None;
-            let size = if let Some(descriptor) = source.texture_descriptor() {
-                let upload = super::resources::TextureUploadLayout::new(descriptor)?;
-                texture = Some(upload);
-                upload.layout.storage_size
-            } else if let Some(image) = source.image_descriptor() {
-                if image.format != ImageFormat::Rgba8 {
-                    return Err(GpuError::Unsupported {
-                        at,
-                        record: "image format",
-                    });
-                }
-                [image.width, image.height]
+            let size = if let Some(image) = source.image_descriptor() {
+                image.layout.storage_size
             } else if let ResourceView::Yuv420(image) = source.view() {
                 image.size()
             } else {
@@ -214,11 +186,7 @@ pub(crate) fn collect<'a>(
             if size.contains(&0) || size.iter().any(|&n| n > max_dimension) {
                 return Err(GpuError::InvalidSize);
             }
-            plan.images.push(Required {
-                source,
-                at,
-                texture,
-            });
+            plan.images.push(Required {source, at});
         }
     }
     Ok(plan)

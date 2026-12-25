@@ -90,43 +90,16 @@ pub(crate) struct ImageSampling {
     window: [f32; 4],
 }
 impl ImageSampling {
-    /// A zero atlas window denotes whole-image repetition; view metadata keeps
-    /// its physical bounds and repeat axes. Authored regions retain their own
-    /// signed spans and pad filtering. Ordinary padded images keep their window.
-    pub(crate) fn for_image(
-        rect: Option<Rect>,
-        layout: reel_core::texture::TextureLayout,
-        origin: [f64; 2],
-        repeat: [bool; 2],
-        atlas: bool,
-    ) -> Self {
-        if atlas && rect.is_none() && repeat != [false; 2] {
-            Self::default()
-        } else {
-            Self::with_origin(rect, layout, origin, repeat)
-        }
-    }
     pub(crate) fn window(self) -> [f32; 4] {
         self.window
     }
-    /// `origin` is the normalized page origin; source rectangles remain logical.
-    pub(crate) fn with_origin(
+    /// Authored source rectangles remain in the original canvas.
+    pub(crate) fn for_image(
         rect: Option<Rect>,
-        layout: reel_core::texture::TextureLayout,
-        origin: [f64; 2],
-        repeat: [bool; 2],
+        layout: reel_core::texture::ImageLayout,
+        repeat: [bool;2],
     ) -> Self {
-        let rect = rect.or_else(|| {
-            (layout.content_size != layout.storage_size || origin != [0.; 2]).then(|| {
-                Rect::from_origin_size(
-                    (0., 0.),
-                    (
-                        f64::from(layout.logical_size[0]),
-                        f64::from(layout.logical_size[1]),
-                    ),
-                )
-            })
-        });
+        let origin = layout.uv_origin();
         let Some(rect) = rect else {
             return Self::default();
         };
@@ -157,16 +130,12 @@ pub(crate) enum PaintSource {
     Solid,
     Texture,
 }
-/// Fixed paint programs preserve solid color, coverage and block-alpha semantics.
+/// Fixed paint programs preserve solid color, coverage and RGBA8 semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum DirectPaint {
     Rgba,
-    Bc1,
-    Bc3,
     RegionalRgba,
-    RegionalBc1,
-    RegionalBc3,
     Coverage,
     Solid,
 }
@@ -174,8 +143,6 @@ pub(crate) enum DirectPaint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum OpaquePaint {
-    Bc1,
-    RegionalBc1,
     Solid,
 }
 pub struct Mesh {
@@ -203,7 +170,7 @@ impl Mesh {
         &self,
         appearance: Option<&[[f32; 4]; 10]>,
     ) -> Option<DirectPaint> {
-        (self.direct_paint(PaintSource::Texture, [false; 2], appearance, None)
+        (self.direct_paint(PaintSource::Texture, [false; 2], appearance)
             == Some(DirectPaint::Rgba))
         .then_some(DirectPaint::Coverage)
     }
@@ -224,13 +191,11 @@ impl Mesh {
         source: PaintSource,
         repeat: [bool; 2],
         appearance: Option<&[[f32; 4]; 10]>,
-        format: Option<reel_core::texture::TextureFormat>,
     ) -> Option<DirectPaint> {
         direct_paint(
             source,
             repeat,
             appearance,
-            format,
             self.vertices.iter().map(|vertex| vertex.source_window),
         )
     }
@@ -752,8 +717,6 @@ fn transform_mesh(
 }
 pub(crate) fn opaque_paint(direct: Option<DirectPaint>, opaque: bool) -> Option<OpaquePaint> {
     let paint = match direct? {
-        DirectPaint::Bc1 => OpaquePaint::Bc1,
-        DirectPaint::RegionalBc1 => OpaquePaint::RegionalBc1,
         DirectPaint::Solid => OpaquePaint::Solid,
         _ => return None,
     };
@@ -763,7 +726,6 @@ pub(crate) fn direct_paint(
     source: PaintSource,
     repeat: [bool; 2],
     appearance: Option<&[[f32; 4]; 10]>,
-    format: Option<reel_core::texture::TextureFormat>,
     windows: impl Iterator<Item = [f32; 4]>,
 ) -> Option<DirectPaint> {
     if repeat != [false; 2]
@@ -783,22 +745,14 @@ pub(crate) fn direct_paint(
     let regional = windows.peek().is_some_and(|window| *window != [0.; 4]);
     if windows.any(|window| {
         if regional {
-            window[2] <= 0. || window[3] <= 0. || view.is_some_and(|bounds| window != bounds)
+            window[2] <= 0. || window[3] <= 0. || view.is_some()
         } else {
             window != [0.; 4] || view.is_some()
         }
     }) {
         return None;
     }
-    use reel_core::texture::TextureFormat::{Bc1Rgb, Bc3Rgba, SrgbBc1Rgb, SrgbBc3Rgba};
-    Some(match (regional, format) {
-        (false, Some(Bc1Rgb | SrgbBc1Rgb)) => DirectPaint::Bc1,
-        (false, Some(Bc3Rgba | SrgbBc3Rgba)) => DirectPaint::Bc3,
-        (false, _) => DirectPaint::Rgba,
-        (true, Some(Bc1Rgb | SrgbBc1Rgb)) => DirectPaint::RegionalBc1,
-        (true, Some(Bc3Rgba | SrgbBc3Rgba)) => DirectPaint::RegionalBc3,
-        (true, _) => DirectPaint::RegionalRgba,
-    })
+    Some(if regional { DirectPaint::RegionalRgba } else { DirectPaint::Rgba })
 }
 pub(crate) fn quad_local(rect: Rect) -> [[f32; 2]; 4] {
     [

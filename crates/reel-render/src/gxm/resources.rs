@@ -1,10 +1,10 @@
 pub(super) use super::programs::Target;
 use super::*;
 use crate::common::resources::{FrameRequest, ResidentImage, UploadOwners};
-use smallvec::{SmallVec, smallvec};
-use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
+use smallvec::SmallVec;
+use reel_core::texture::ImageLayout;
 use reel_ui::{
-    peniko::{ImageAlphaType, ImageFormat},
+    peniko::ImageAlphaType,
     resources::{ResourcePixels, ResourceWeak},
 };
 
@@ -34,41 +34,24 @@ pub(super) struct Image {
     pub storage: Textures,
     pub video: [[f32; 4]; 4],
     pub kind: f32,
-    pub layout: TextureLayout,
-    pub origin: [u32; 2],
-    pub transposed: bool,
-    pub format: Option<TextureFormat>,
+    pub layout: ImageLayout,
     pub encoding: ColorEncoding,
     pub coverage: bool,
     native_import: bool,
     reuse_count: u8,
     pub discard_pending: std::cell::Cell<bool>,
     pub source: Option<ResourceWeak>,
-    pub(super) _backing: Option<Rc<Image>>,
 }
 impl Image {
     /// Metadata for explicit GXM image sampling in masks and effects.
     pub(super) fn texture_metadata(&self) -> [[f32; 4]; 2] {
-        let mut metadata = crate::common::effect_plan::texture_metadata(
-            self.layout,
-            self.origin,
-            self.encoding,
-            self.format,
-        );
-        if self.format == Some(TextureFormat::Yuv422) {
-            metadata[0][3] = if self.transposed { 4. } else { 3. };
-        }
-        metadata
-    }
-    pub(super) fn normalized_origin(&self) -> [f64; 2] {
-        std::array::from_fn(|i| f64::from(self.origin[i]) / f64::from(self.layout.storage_size[i]))
+        crate::common::effect_plan::texture_metadata(self.layout, self.encoding)
     }
     pub fn uv_transform(&self) -> reel_ui::kurbo::Affine {
         let [x, y] = self.layout.uv_scale();
-        reel_ui::kurbo::Affine::translate((
-            f64::from(self.origin[0]) / f64::from(self.layout.storage_size[0]),
-            f64::from(self.origin[1]) / f64::from(self.layout.storage_size[1]),
-        )) * reel_ui::kurbo::Affine::scale_non_uniform(x, y)
+        let [ox, oy] = self.layout.uv_origin();
+        reel_ui::kurbo::Affine::translate((ox, oy))
+            * reel_ui::kurbo::Affine::scale_non_uniform(x, y)
     }
     pub(super) fn sampling(
         &self,
@@ -76,69 +59,7 @@ impl Image {
         repeat: [bool; 2],
     ) -> crate::common::mesh::ImageSampling {
         use crate::common::mesh::ImageSampling;
-        let full = reel_ui::kurbo::Rect::new(
-            0.,
-            0.,
-            f64::from(self.layout.logical_size[0]),
-            f64::from(self.layout.logical_size[1]),
-        );
-        if self.format == Some(TextureFormat::Yuv422)
-            && (self.transposed || self.origin != [0; 2])
-            && self._backing.is_none()
-            && repeat == [false; 2]
-            && source.is_none_or(|rect| rect == full)
-        {
-            // Encoded padding repeats the edge color, including both texels
-            // of the first shifted pair. Hardware clamp gives the same edge.
-            return ImageSampling::default();
-        }
-        ImageSampling::for_image(
-            source,
-            self.layout,
-            self.normalized_origin(),
-            repeat,
-            self._backing.is_some() || self.origin != [0; 2],
-        )
-    }
-    pub(super) fn atlas(backing: Rc<Image>, source: &ResourceLease) -> Result<Self, GpuError> {
-        let reel_ui::resources::ResourceView::AtlasView {
-            image,
-            encoding,
-            repacked: None,
-            ..
-        } = source.view()
-        else {
-            return Err(GpuError::InvalidSize);
-        };
-        image
-            .validate(std::array::from_fn(|i| {
-                backing.layout.storage_size[i] - backing.origin[i]
-            }))
-            .map_err(|_| GpuError::InvalidSize)?;
-        Ok(Self {
-            storage: Textures {
-                device: backing.storage.device.clone(),
-                bytes: 0,
-                planes: smallvec![backing.storage.planes[0].clone()],
-            },
-            video: backing.video,
-            kind: backing.kind,
-            layout: TextureLayout {
-                logical_size: image.logical_size,
-                content_size: image.content_size,
-                storage_size: backing.layout.storage_size,
-            },
-            origin: std::array::from_fn(|i| image.content_origin[i] + backing.origin[i]),
-            transposed: backing.transposed,
-            format: backing.format,
-            encoding,
-            coverage: false,
-            native_import: false,
-            reuse_count: 0,
-            discard_pending: std::cell::Cell::new(false),
-            source: None,
-            _backing: Some(backing),
-        })
+        ImageSampling::for_image(source, self.layout, repeat)
     }
 }
 
@@ -205,46 +126,12 @@ impl Images {
     pub fn validate(
         &self,
         required: &[crate::common::image_plan::Required<'_>],
-        caps: &native::Capabilities,
         limit: u64,
     ) -> Result<u64, GpuError> {
         let mut resident = 0u64;
         let mut additional = 0u64;
         let mut claimed = [false; 64];
         for item in required {
-            if let Some(descriptor) = item.source.texture_descriptor() {
-                if match descriptor.format {
-                    TextureFormat::Bc1Rgb
-                    | TextureFormat::Bc3Rgba
-                    | TextureFormat::SrgbBc1Rgb
-                    | TextureFormat::SrgbBc3Rgba => !caps.bc,
-                    TextureFormat::Bgra8 => !caps.bgra,
-                    TextureFormat::LinearRgba16Float => !caps.half_float,
-                    TextureFormat::Rgba8
-                    | TextureFormat::Rgb8
-                    | TextureFormat::SrgbRgb8
-                    | TextureFormat::Indexed8Rgba
-                    | TextureFormat::Yuv422
-                    | TextureFormat::SrgbRgba8 => false,
-                } {
-                    return Err(GpuError::Unsupported {
-                        at: item.at,
-                        record: "device texture format",
-                    });
-                }
-                if descriptor.format.is_compressed()
-                    && descriptor
-                        .layout
-                        .storage_size
-                        .iter()
-                        .any(|&n| n < 8 || !n.is_power_of_two())
-                {
-                    return Err(GpuError::Unsupported {
-                        at: item.at,
-                        record: "native BC texture dimensions",
-                    });
-                }
-            }
             let bytes = cost(item)?;
             resident = resident.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
             if !self.entries.contains_key(&item.source.handle()) {
@@ -344,17 +231,13 @@ impl Images {
             storage,
             video: [[0.; 4]; 4],
             kind: 0.,
-            layout: TextureLayout::identity([1, 1]),
-            origin: [0; 2],
-            transposed: false,
-            format: None,
+            layout: ImageLayout::identity([1, 1]),
             encoding: ColorEncoding::Linear,
             coverage: false,
             native_import: false,
             reuse_count: 0,
             discard_pending: std::cell::Cell::new(false),
             source: None,
-            _backing: None,
         });
         self.white = Some(image.clone());
         Ok(image)
@@ -375,31 +258,11 @@ impl Images {
         let at = item.at;
         let native_import = matches!(source.view(), reel_ui::resources::ResourceView::Yuv420(image) if native_frame(image).is_some());
         let bytes = cost(item)?;
-        let (layout, format, encoding, kind) = if let Some(image) = source.image_descriptor() {
-            if image.format != ImageFormat::Rgba8 {
-                return Err(GpuError::Unsupported {
-                    at,
-                    record: "image format",
-                });
-            }
-            (
-                TextureLayout::identity([image.width, image.height]),
-                None,
-                image.encoding,
-                0.,
-            )
-        } else if let Some(descriptor) = source.texture_descriptor() {
-            let upload = item.texture.expect("planned texture");
-            (
-                upload.layout,
-                Some(descriptor.format),
-                descriptor.source_encoding,
-                0.,
-            )
+        let (layout, encoding, kind) = if let Some(image) = source.image_descriptor() {
+            (image.layout, image.encoding, 0.)
         } else if let reel_ui::resources::ResourceView::Yuv420(image) = source.view() {
             (
-                TextureLayout::identity(image.size()),
-                None,
+                ImageLayout::identity(image.size()),
                 ColorEncoding::Linear,
                 if image.layout() == reel_core::image::Yuv420Layout::Nv12 {
                     2.
@@ -413,10 +276,6 @@ impl Images {
                 record: "non-image upload",
             });
         };
-        let descriptor = source.texture_descriptor();
-        let mip_count = descriptor.map_or(1, |descriptor| descriptor.mip_count);
-        let storage_layout = descriptor.map_or(TextureStorageLayout::Linear, |d| d.storage_layout);
-        let physical_size = storage_layout.physical_size(layout.storage_size);
         let recycled = self
             .retired
             .take_if(|image| recyclable(image, item, bytes))
@@ -448,43 +307,25 @@ impl Images {
                     }
                 }
             } else {
-                storage.planes.push(gpu.create_mip_texture(
-                    physical_size,
-                    native_format(format.unwrap_or(TextureFormat::Rgba8)),
-                    mip_count,
+                storage.planes.push(gpu.create_texture(
+                    layout.storage_size,
+                    native::TextureFormat::Rgba8,
                     native::TextureMemory::Main,
                 )?);
             }
             (storage, 0)
         };
-        if format.is_some_and(TextureFormat::is_compressed) {
-            let blocks = pixels.as_ref().expect("texture pixel reader").bytes();
-            let _transfer =
-                reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
-            let texture = &storage.planes[0];
-            match storage_layout {
-                TextureStorageLayout::Linear => gpu.upload_bc_texture(texture, blocks)?,
-                TextureStorageLayout::GxmBcMorton => {
-                    gpu.upload_bc_morton_texture(texture, blocks)?
-                }
-                _ => return Err(GpuError::InvalidSize),
-            }
-        }
         let image = Rc::new(Image {
             storage,
             video,
             kind,
             layout,
-            origin: storage_layout.content_origin(),
-            transposed: storage_layout == TextureStorageLayout::Yuv422Transposed,
-            format,
             encoding,
             coverage: false,
             native_import,
             reuse_count,
             discard_pending: std::cell::Cell::new(source.pixel_discard_pending()),
             source: Some(source.downgrade()),
-            _backing: None,
         });
         Ok(Pending {
             owners: UploadOwners::new(request),
@@ -554,21 +395,6 @@ impl Images {
             }
             if !self.pending.contains_key(&source.handle()) {
                 let pending = self.allocate(request, gpu, item)?;
-                if pending
-                    .image
-                    .format
-                    .is_some_and(TextureFormat::is_compressed)
-                {
-                    *quota = quota.saturating_sub(pending.image.storage.bytes);
-                    touched.push(UploadImage {
-                        image: pending.image.clone(),
-                        complete: true,
-                    });
-                    self.entries
-                        .insert(source.handle(), ResidentImage::new(pending.image.clone()));
-                    output.insert(source.handle(), pending.image);
-                    continue;
-                }
                 self.pending.insert(source.handle(), pending);
             }
             let pending = self.pending.get_mut(&source.handle()).unwrap();
@@ -590,23 +416,6 @@ impl Images {
         Ok(ready)
     }
 }
-fn native_format(format: TextureFormat) -> native::TextureFormat {
-    match format {
-        TextureFormat::Rgba8 => native::TextureFormat::Rgba8,
-        TextureFormat::Bgra8 => native::TextureFormat::Bgra8,
-        TextureFormat::LinearRgba16Float => native::TextureFormat::Rgba16Float,
-        TextureFormat::Bc1Rgb => native::TextureFormat::Bc1Rgb,
-        TextureFormat::Bc3Rgba => native::TextureFormat::Bc3Rgba,
-        TextureFormat::Rgb8 => native::TextureFormat::Rgb8,
-        TextureFormat::Yuv422 => native::TextureFormat::Yuv422,
-        TextureFormat::Indexed8Rgba => native::TextureFormat::Indexed8Rgba,
-        TextureFormat::SrgbBc1Rgb => native::TextureFormat::SrgbBc1Rgb,
-        TextureFormat::SrgbBc3Rgba => native::TextureFormat::SrgbBc3Rgba,
-        TextureFormat::SrgbRgb8 => native::TextureFormat::SrgbRgb8,
-        TextureFormat::SrgbRgba8 => native::TextureFormat::SrgbRgba8,
-    }
-}
-
 fn plane_format(image: &reel_core::image::Yuv420Image, index: usize) -> native::TextureFormat {
     if index == 1 && image.layout() == reel_core::image::Yuv420Layout::Nv12 {
         native::TextureFormat::LumaAlpha8
@@ -619,17 +428,7 @@ fn plane_format(image: &reel_core::image::Yuv420Image, index: usize) -> native::
 /// retain their portable stride, independently of the mapped texture pitch.
 fn cost(item: &crate::common::image_plan::Required<'_>) -> Result<u64, GpuError> {
     if let Some(image) = item.source.image_descriptor() {
-        super::super::texture_bytes([image.width, image.height], native::TextureFormat::Rgba8)
-    } else if let Some(descriptor) = item.source.texture_descriptor() {
-        let upload = item.texture.expect("planned texture");
-        Ok(native::mip_texture_layout(
-            descriptor
-                .storage_layout
-                .physical_size(upload.layout.storage_size),
-            native_format(descriptor.format),
-            descriptor.mip_count,
-        )?
-        .bytes as u64)
+        super::super::texture_bytes(image.layout.storage_size, native::TextureFormat::Rgba8)
     } else if let reel_ui::resources::ResourceView::Yuv420(image) = item.source.view() {
         if native_frame(image).is_some() {
             return Ok(0);
@@ -667,17 +466,7 @@ fn recyclable(
         && !image.native_import
         && !matches!(item.source.view(), reel_ui::resources::ResourceView::Yuv420(source) if native_frame(source).is_some())
         && if let Some(source) = item.source.image_descriptor() {
-            image.kind == 0.
-                && image.format.is_none()
-                && image.layout.storage_size == [source.width, source.height]
-        } else if let Some(descriptor) = item.source.texture_descriptor() {
-            image.kind == 0.
-                && image.format == Some(descriptor.format)
-                && image.storage.planes[0].mip_count() == descriptor.mip_count
-                && image.storage.planes[0].size()
-                    == descriptor
-                        .storage_layout
-                        .physical_size(item.texture.expect("planned texture").layout.storage_size)
+            image.kind == 0. && image.layout.storage_size == source.layout.storage_size
         } else if let reel_ui::resources::ResourceView::Yuv420(source) = item.source.view() {
             image.layout.storage_size == source.size()
                 && image.storage.planes.len() == source.plane_count()
@@ -705,36 +494,11 @@ fn progress(
         let (size, stride, pixels, convert, alpha) =
             if let Some(image) = pending.source.image_descriptor() {
                 (
-                    [image.width, image.height],
-                    image.width as usize * 4,
+                    image.layout.storage_size,
+                    image.layout.storage_size[0] as usize * 4,
                     pending.pixels.as_ref().expect("image pixel reader").bytes(),
                     true,
                     image.alpha_type,
-                )
-            } else if let Some(descriptor) = pending.source.texture_descriptor() {
-                if pending.plane >= descriptor.mip_count as usize {
-                    return Ok(true);
-                }
-                let size = if descriptor.mip_count == 1 {
-                    pending.image.storage.planes[0].size()
-                } else {
-                    descriptor.mip_size(pending.plane as u32)
-                };
-                (
-                    size,
-                    descriptor
-                        .format
-                        .row_bytes(descriptor.mip_size(pending.plane as u32)[0])
-                        .ok_or(GpuError::InvalidSize)? as usize,
-                    &pending
-                        .pixels
-                        .as_ref()
-                        .expect("texture pixel reader")
-                        .bytes()[descriptor
-                        .mip_offset(pending.plane as u32)
-                        .ok_or(GpuError::InvalidSize)? as usize..],
-                    false,
-                    ImageAlphaType::AlphaPremultiplied,
                 )
             } else if let reel_ui::resources::ResourceView::Yuv420(image) = pending.source.view() {
                 if pending.plane >= image.plane_count() {
@@ -751,25 +515,7 @@ fn progress(
                 unreachable!()
             };
         if pending.row == size[1] {
-            if let Some(palette) = pending
-                .source
-                .texture_descriptor()
-                .and_then(|descriptor| descriptor.palette_offset())
-            {
-                if *quota == 0 {
-                    return Ok(false);
-                }
-                let entries = pixels[palette as usize..]
-                    .try_into()
-                    .expect("indexed texture palette");
-                let _transfer =
-                    reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
-                gpu.upload_indexed_palette(&pending.image.storage.planes[0], entries)?;
-                *quota = quota
-                    .saturating_sub(reel_core::texture::TextureDescriptor::PALETTE_BYTES as u64);
-                return Ok(true);
-            }
-            if pending.image.kind != 0. || pending.source.texture_descriptor().is_some() {
+            if pending.image.kind != 0. {
                 pending.plane += 1;
                 pending.row = 0;
                 continue;
@@ -781,19 +527,12 @@ fn progress(
         }
         let row = if let reel_ui::resources::ResourceView::Yuv420(image) = pending.source.view() {
             image.row_bytes(pending.plane) as usize
-        } else if let Some(format) = pending.image.format {
-            format.row_bytes(size[0]).ok_or(GpuError::InvalidSize)? as usize
         } else {
             stride
         };
         let rows = ((*quota / row as u64).max(1).min(u64::from(u32::MAX)) as u32)
             .min(size[1] - pending.row);
-        let texture = &pending.image.storage.planes[if pending.source.texture_descriptor().is_some()
-        {
-            0
-        } else {
-            pending.plane
-        }];
+        let texture = &pending.image.storage.planes[pending.plane];
         if convert {
             let bytes = rows as usize * row;
             scratch.resize(bytes, 0);
@@ -807,12 +546,8 @@ fn progress(
                 .iter()
                 .zip(data.as_chunks_mut::<4>().0.iter_mut())
             {
-                let linear = crate::common::resources::rgba8_linear_u8(
-                    source,
-                    pending.image.encoding,
-                    alpha,
-                );
-                target.copy_from_slice(&linear);
+                *target =
+                    crate::common::resources::rgba8(source, pending.image.encoding, alpha, false);
             }
             drop(conversion);
             let _transfer =
@@ -825,28 +560,13 @@ fn progress(
             let span = (rows as usize - 1) * stride + row;
             let _transfer =
                 reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
-            if pending
-                .source
-                .texture_descriptor()
-                .is_some_and(|descriptor| descriptor.mip_count > 1)
-            {
-                gpu.upload_mip_rows(
-                    texture,
-                    pending.plane as u32,
-                    pending.row,
-                    rows,
-                    &pixels[start..start + span],
-                    stride,
-                )?;
-            } else {
-                gpu.upload(
-                    texture,
-                    [0, pending.row],
-                    [size[0], rows],
-                    &pixels[start..start + span],
-                    stride,
-                )?;
-            }
+            gpu.upload(
+                texture,
+                [0, pending.row],
+                [size[0], rows],
+                &pixels[start..start + span],
+                stride,
+            )?;
             pending.row += rows;
             *quota = quota.saturating_sub(u64::from(rows) * row as u64);
         }

@@ -11,10 +11,6 @@ pub(super) enum Check {
     Empty,
     Solid,
     Rgba,
-    Bc1,
-    Bc3,
-    Bc1Region,
-    Bc3Region,
     RegionalInstances,
     Text,
     TextPlain,
@@ -30,9 +26,7 @@ pub(super) enum Check {
     CompositeColor,
     CompositeReference,
     PresentColor,
-    PaintRegion,
     EffectRegion,
-    TextureCodec,
 }
 
 #[cfg(target_os = "vita")]

@@ -1,4 +1,4 @@
-//! Synthetic padded BC3 instances preserve the former regional-image coverage.
+//! An opaque strip followed by transparency exercises repeated sprite draws.
 use super::*;
 use reel_ui::{
     core::WindowEvent,
@@ -16,41 +16,21 @@ impl RegionalInstances {
         pool: &BudgetPool,
         handles: &mut Vec<ResourceHandle>,
     ) -> Result<Self> {
-        let mut bytes = Vec::with_capacity(128 * 128 * 16);
-        for _ in 0..128 {
-            for x in 0..128 {
-                // Opaque red, transparent content, then opaque green physical padding.
-                let alpha = if x < 32 || x >= 96 { 255 } else { 0 };
-                bytes.extend_from_slice(&[alpha, alpha, 0, 0, 0, 0, 0, 0]);
-                let color = if x < 96 { 0xf800_u16 } else { 0x07e0_u16 };
-                bytes.extend_from_slice(&color.to_le_bytes());
-                bytes.extend_from_slice(&color.to_le_bytes());
-                bytes.extend_from_slice(&[0; 4]);
-            }
-        }
+        let row = (0..384)
+            .flat_map(|x| if x < 128 { [255, 0, 0, 255] } else { [0; 4] })
+            .collect::<Vec<_>>();
+        let bytes = row.repeat(512);
         let version = ResourceVersion {
             key: AssetKey("device-checks-regional-instances".into()),
             version: ContentVersion([213; 32]),
         };
-        let length = bytes.len() as u64;
         let handle = registry
-            .register_texture(
+            .register_image(
                 version,
-                TexturePayload::new(
-                    TextureDescriptor {
-                        storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-                        mip_count: 1,
-                        format: TextureFormat::Bc3Rgba,
-                        layout: TextureLayout {
-                            logical_size: [384, 512],
-                            content_size: [384, 512],
-                            storage_size: [512, 512],
-                        },
-                        source_encoding: ColorEncoding::Srgb,
-                    },
-                    OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image)
-                        .map_err(error)?,
-                )?,
+                OwnedBytes::new(bytes, pool, Domain::Image).map_err(|e| error(e.reason))?,
+                [384, 512],
+                ImageAlphaType::Alpha,
+                ColorEncoding::Srgb,
             )
             .map_err(error)?;
         handles.push(handle);

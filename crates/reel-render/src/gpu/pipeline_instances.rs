@@ -15,55 +15,19 @@ impl Pipelines {
         let bounded = bounded_shader.is_some();
         let direct_entries = [
             "fragment_direct",
-            "fragment_direct_bc1",
-            "fragment_direct_bc3",
             "fragment_regional",
-            "fragment_regional_bc1",
-            "fragment_regional_bc3",
             "fragment_direct_coverage",
             "fragment_solid",
         ];
-        let (key, entry) = if let Some(opaque) = opaque {
-            if bounded {
-                let index = match opaque {
-                    OpaquePaint::Bc1 => 0,
-                    OpaquePaint::Solid => 1,
-                    OpaquePaint::RegionalBc1 => 2,
-                };
-                (
-                    19 + index,
-                    [
-                        "fragment_direct_bc1",
-                        "fragment_solid",
-                        "fragment_regional_bc1",
-                    ][index],
-                )
-            } else {
-                let index = opaque as usize;
-                (
-                    16 + index,
-                    [
-                        "fragment_direct_bc1",
-                        "fragment_regional_bc1",
-                        "fragment_solid",
-                    ][index],
-                )
-            }
+        let (key, entry) = if opaque.is_some() {
+            (8 + usize::from(bounded), "fragment_solid")
         } else if let Some(direct) = direct {
             let index = direct as usize;
             if bounded {
                 let index = crate::common::precision::paint_index(direct);
                 (
-                    9 + index,
-                    [
-                        "fragment_direct",
-                        "fragment_direct_bc1",
-                        "fragment_direct_bc3",
-                        "fragment_solid",
-                        "fragment_regional",
-                        "fragment_regional_bc1",
-                        "fragment_regional_bc3",
-                    ][index],
+                    5 + index,
+                    ["fragment_direct", "fragment_solid", "fragment_regional"][index],
                 )
             } else {
                 (1 + index, direct_entries[index])

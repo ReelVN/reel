@@ -1,8 +1,8 @@
 //! Shared author-resource IO and decoding. Adapters own platform work; consumers own waits.
-mod atlas;
 mod data;
 mod decode;
 mod driver;
+pub use crate::artwork::{VITA_DECODE_BYTES, webp_workspace};
 pub use data::AssetDataLoader;
 use driver::Adapters;
 mod io;
@@ -24,7 +24,7 @@ use reel_core::{
     result::{RejectCode, RejectReason, Terminal},
     wake::WakeSignal,
 };
-use reel_core::{prepared_image::TileEncoding, prepared_raster::RasterHeader, texture::TextureHeader};
+use crate::artwork::Artwork;
 use reel_package::resource_target::ResourceDirectory;
 use reel_ui::{
     frame::{RetainedAsset, RetainedAssetKind},
@@ -115,8 +115,7 @@ pub enum AssetKind {
     EffectShader,
     Bytes,
 }
-/// A submitted image job owns its input. A probe returns the original
-/// allocation alongside the plan for the next admission.
+/// A submitted decoder owns its input until its terminal result.
 #[derive(Default)]
 enum Phase {
     #[default]
@@ -129,16 +128,12 @@ enum Phase {
     WaitingForInput(u32),
     Reading(IoId),
     Input(OwnedBytes),
-    Image(OwnedBytes, ImageStep),
-    Probing(WorkId),
+    Image(Box<Artwork>),
     Decoding(WorkId, [u32; 2]),
     /// The consumer must still confirm that this version is needed.
     Reloaded(ResourceData),
     Done(Result<ResourceLease, String>),
     Bytes(OwnedBytes),
-    ImageManifest(reel_core::prepared_image::PreparedImage),
-    AtlasResolve(reel_core::prepared_atlas::PreparedAtlasView),
-    AtlasWait(reel_core::prepared_atlas::PreparedAtlasView),
 }
 
 impl Phase {
@@ -152,8 +147,6 @@ impl Phase {
                 | Self::WaitingForInput(_)
                 | Self::Input(_)
                 | Self::Image(..)
-                | Self::AtlasResolve(_)
-                | Self::AtlasWait(_)
         )
     }
 
@@ -162,97 +155,7 @@ impl Phase {
     }
 
     fn resource_ready(&self) -> bool {
-        matches!(
-            self,
-            Self::Done(_) | Self::ImageManifest(_) | Self::Reloaded(_)
-        )
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ImageStep {
-    Probe,
-    Decode(DecodePlan),
-    /// The output pool already owns the complete prepared allocation.
-    Transferred(PreparedPixels),
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DecodePlan {
-    size: [u32; 2],
-    output: u64,
-    workspace: Workspace,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Workspace {
-    /// Share the temporary pool with other bounded image jobs.
-    Bounded {
-        temporary: u64,
-        with_png_helper: Option<u64>,
-    },
-    /// Inspect an unknown header with exclusive access to the codec workspace.
-    Probe,
-    /// A prepared payload needs no scratch and may transfer its input allocation.
-    Prepared(PreparedPixels),
-}
-
-/// Stage images can resolve to a tile manifest instead of a resource lease.
-pub(crate) enum LoadedAsset {
-    Lease(ResourceLease),
-    Tiled(reel_core::prepared_image::PreparedImage),
-}
-
-/// Bound to one mounted asset service and retained only by current tile demand.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TilePlan {
-    pub(crate) resident_bytes: u64,
-    indexed: Option<AssetInfo>,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum PreparedPixels {
-    Raster(RasterHeader),
-    Texture(TextureHeader),
-}
-impl PreparedPixels {
-    fn parse(bytes: &[u8]) -> Option<Result<Self, String>> {
-        if bytes.starts_with(RasterHeader::MAGIC) {
-            return Some(
-                RasterHeader::parse(bytes)
-                    .map(|(header, _)| Self::Raster(header))
-                    .ok_or_else(|| "invalid prepared raster dimensions or payload".into()),
-            );
-        }
-        if bytes.starts_with(TextureHeader::MAGIC) {
-            return Some(
-                TextureHeader::parse(bytes)
-                    .map(|(header, _)| Self::Texture(header))
-                    .map_err(|error| error.to_string()),
-            );
-        }
-        None
-    }
-
-    fn size(self) -> [u32; 2] {
-        match self {
-            Self::Raster(header) => header.size(),
-            Self::Texture(header) => header.descriptor().layout.logical_size,
-        }
-    }
-
-    fn header_len(self) -> usize {
-        match self {
-            Self::Raster(_) => RasterHeader::LEN,
-            Self::Texture(_) => TextureHeader::LEN,
-        }
-    }
-
-    fn payload_len(self) -> u64 {
-        match self {
-            Self::Raster(header) => header.byte_len(),
-            Self::Texture(header) => header.payload_len(),
-        }
+        matches!(self, Self::Done(_) | Self::Reloaded(_))
     }
 }
 
@@ -312,6 +215,7 @@ type Notify = Arc<Mutex<Arc<dyn Fn() + Send + Sync>>>;
 /// Budgets and resident resources outlive adapter shutdown. Existing leases
 /// and streams can still return their reservations after the service closes.
 struct AssetStorage {
+    prefixed_images: bool,
     options: AssetOptions,
     input: BudgetPool,
     stream_input: BudgetPool,
@@ -328,7 +232,6 @@ struct Service {
     notify: Notify,
     next: u64,
     loads: Loads,
-    atlas_pages: atlas::Pages,
     streams: stream::Streams,
 }
 
@@ -337,21 +240,23 @@ struct Service {
 #[derive(Clone)]
 pub struct Assets(Rc<RefCell<Service>>);
 impl Assets {
-    /// Mount browser-supplied resource bytes under their ordinary logical paths.
+    /// Mount browser-supplied resources. Images are ordinary static WebP bytes.
     #[cfg(target_arch = "wasm32")]
     pub fn memory(
         options: AssetOptions,
         files: BTreeMap<String, Arc<[u8]>>,
     ) -> Result<Self, IoError> {
         let input_bytes = options.input_bytes;
-        Self::with_io(options, |limits, wake, _, _| {
+        let assets = Self::with_io(options, |limits, wake, _, _| {
             Ok(Box::new(io::MemoryIo::new(
                 files,
                 input_bytes,
                 limits,
                 wake,
             )?))
-        })
+        })?;
+        assets.0.borrow_mut().storage.prefixed_images = false;
+        Ok(assets)
     }
 
     /// Open fixed loose resources for this run. File identities use source paths;
@@ -426,6 +331,7 @@ impl Assets {
         let io = open_io(limits, wake.clone(), &temporary, &metadata)?;
         let decoder = decode::ImageDecoder::new(limits, wake.clone(), threads);
         let storage = AssetStorage {
+            prefixed_images: true,
             input: BudgetPool::new(options.ordinary_input_bytes()),
             stream_input: BudgetPool::new(options.stream_input_bytes()),
             output,
@@ -441,7 +347,6 @@ impl Assets {
             notify,
             next: 0,
             loads: Loads::default(),
-            atlas_pages: atlas::Pages::default(),
             streams: stream::Streams::default(),
         }))))
     }
@@ -508,7 +413,6 @@ impl Assets {
         let mut service = self.0.borrow_mut();
         let has_waiters = !service.loads.is_empty();
         service.loads.clear();
-        service.atlas_pages.clear();
         service.storage.origins.clear();
         service.streams.close();
         service.adapters = None;
@@ -517,7 +421,7 @@ impl Assets {
         }
     }
     /// Release recent CPU images and expired origin records. Keep current
-    /// leases, atlas subscriptions and in-flight requests.
+    /// leases and in-flight requests.
     #[cfg(any(feature = "window", test))]
     pub(crate) fn release_idle(&self) {
         self.0.borrow_mut().storage.origins.release_idle();
@@ -579,62 +483,6 @@ impl Assets {
     ) -> Result<LoadId, RejectReason> {
         self.enqueue(Load::named(source.into(), kind))
     }
-    /// Estimate the allocation for viewport admission without performing IO.
-    /// Indexed textures transfer the full file, including the header, into the
-    /// resident pool. Loose files have no layout until read, so use RGBA as an
-    /// estimate. The actual header and reservations govern final admission.
-    pub(crate) fn plan_tile(
-        &self,
-        source: &str,
-        encoding: TileEncoding,
-        [width, height]: [u32; 2],
-    ) -> TilePlan {
-        let service = self.0.borrow();
-        let indexed = service.adapters.as_ref().and_then(|adapters| {
-            let mut info = adapters.io.indexed_info(&AssetSource {
-                key: AssetKey(source.to_owned()),
-                version: None,
-            })?;
-            // Tile planning and admission only consume the length and version.
-            info.media_type = None;
-            Some(info)
-        });
-        let rgba = u64::from(width) * u64::from(height) * 4;
-        let resident_bytes = match encoding {
-            TileEncoding::Png => rgba,
-            TileEncoding::ReelTexture => indexed
-                .as_ref()
-                .and_then(|info| info.length)
-                .unwrap_or(rgba + TextureHeader::LEN as u64),
-        };
-        TilePlan {
-            resident_bytes,
-            indexed,
-        }
-    }
-    pub(crate) fn request_tile(
-        &self,
-        source: String,
-        plan: &TilePlan,
-    ) -> Result<LoadId, RejectReason> {
-        let mut load = Load::named(source, AssetKind::Image);
-        load.phase = Phase::Describe(plan.indexed.clone());
-        self.enqueue(load)
-    }
-    /// A running decoder already owns its output buffer. Report the remaining demand.
-    pub(crate) fn unreserved_tile_bytes(&self, id: LoadId, plan: &TilePlan) -> u64 {
-        let service = self.0.borrow();
-        let Some(load) = service.loads.get(&id) else {
-            return 0;
-        };
-        match load.phase {
-            Phase::Image(_, ImageStep::Transferred(_))
-            | Phase::Decoding(..)
-            | Phase::Done(Ok(_)) => 0,
-            Phase::Image(_, ImageStep::Decode(decode)) => decode.output,
-            _ => plan.resident_bytes,
-        }
-    }
     /// Stage presentation can share an uploaded raster's identity while the
     /// renderer retains its pixels. A miss uses ordinary exact-version recovery.
     pub(crate) fn request_stage_asset(
@@ -677,7 +525,7 @@ impl Assets {
             kind,
         })
     }
-    /// Encoded immutable author images use the same probe/decode/resident budgets as assets.
+    /// Enqueue one plain WebP image supplied by an author or a capture.
     pub fn request_encoded(&self, key: String, bytes: &[u8]) -> Result<LoadId, RejectReason> {
         let mut service = self.0.borrow_mut();
         if service.adapters.is_none() {
@@ -711,25 +559,13 @@ impl Assets {
         Ok(id)
     }
     /// Take one completed image, font or shader lease after [`Self::maintain`].
-    /// Returns `None` while pending. A tiled image requires the stage image
-    /// service and produces a terminal error here. Use [`Self::take_bytes`] for raw data.
+    /// Returns `None` while pending. Use [`Self::take_bytes`] for raw data.
     pub fn take_ready(&self, id: LoadId) -> Result<Option<ResourceLease>, String> {
-        match self.take_asset(id)? {
-            Some(LoadedAsset::Lease(lease)) => Ok(Some(lease)),
-            Some(LoadedAsset::Tiled(_)) => {
-                Err("a tiled image must be loaded through the stage image service".into())
-            }
-            None => Ok(None),
-        }
-    }
-    /// Take a resource or a content-identified tile manifest after maintain.
-    pub(crate) fn take_asset(&self, id: LoadId) -> Result<Option<LoadedAsset>, String> {
         let Some(load) = self.take_resource(id)? else {
             return Ok(None);
         };
         match load.phase {
-            Phase::Done(result) => result.map(|lease| Some(LoadedAsset::Lease(lease))),
-            Phase::ImageManifest(manifest) => Ok(Some(LoadedAsset::Tiled(manifest))),
+            Phase::Done(result) => result.map(Some),
             Phase::Reloaded(_) => Err("a reload requires an existing image lease".into()),
             _ => unreachable!(),
         }
@@ -756,7 +592,6 @@ impl Assets {
                 };
                 target.restore_owned_pixels(&version, resource)
             }
-            Phase::ImageManifest(_) => return Err("a tiled image has no standalone pixels".into()),
             _ => unreachable!(),
         };
         restored.map_err(|error| format!("restore pixels: {error:?}"))?;
@@ -780,12 +615,11 @@ impl Assets {
     pub(crate) fn pending_image_size(&self, id: LoadId) -> Option<[u32; 2]> {
         let service = self.0.borrow();
         let load = service.loads.get(&id)?;
-        let size = match load.phase {
-            Phase::Image(_, step) => step.size()?,
-            Phase::Decoding(_, size) => size,
-            _ => return None,
-        };
-        (size != [0; 2]).then_some(size)
+        match &load.phase {
+            Phase::Image(image) => Some(image.layout.logical_size),
+            Phase::Decoding(_, size) => Some(*size),
+            _ => None,
+        }
     }
     /// Take one completed raw byte request after [`Self::maintain`].
     /// Returns `None` while pending without advancing any workers.
@@ -826,9 +660,6 @@ impl Assets {
     pub fn output_pool(&self) -> BudgetPool {
         self.0.borrow().storage.output.clone()
     }
-    pub(crate) fn resident_available(&self) -> u64 {
-        self.0.borrow().storage.output.available(Domain::Image)
-    }
     pub fn temporary_pool(&self) -> BudgetPool {
         self.0.borrow().storage.temporary.clone()
     }
@@ -863,9 +694,7 @@ impl Service {
         let Some(load) = self.loads.remove(&id) else {
             return;
         };
-        if let Phase::AtlasWait(view) = &load.phase {
-            self.release_atlas(&view.page);
-        } else if let Some(adapters) = &mut self.adapters {
+        if let Some(adapters) = &mut self.adapters {
             adapters.cancel(&load.phase);
         }
     }
@@ -895,14 +724,9 @@ impl Service {
         };
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AssetPump);
         let mut ready = false;
-        let mut has_atlas = false;
         self.loads.submit(|id, load, admission| {
             ready |= adapters.submit(id, load, &mut self.storage, admission);
-            has_atlas |= matches!(load.phase, Phase::AtlasResolve(_) | Phase::AtlasWait(_));
         });
-        if has_atlas {
-            self.advance_atlases();
-        }
         ready
     }
 }
@@ -937,19 +761,7 @@ impl AssetStorage {
 
     fn prepare(&mut self, load: &Load, mut data: OwnedBytes) -> Result<Phase, String> {
         if load.kind == AssetKind::Image {
-            let bytes = data.as_slice();
-            if reel_core::prepared_atlas::PreparedAtlasView::recognizes(bytes) {
-                return reel_core::prepared_atlas::PreparedAtlasView::decode(bytes)
-                    .map(Phase::AtlasResolve)
-                    .map_err(str::to_owned);
-            }
-            if bytes.starts_with(reel_core::prepared_image::PreparedImage::MAGIC) {
-                return reel_core::prepared_image::PreparedImage::decode(bytes)
-                    .map(Phase::ImageManifest)
-                    .map_err(str::to_owned);
-            }
-            let step = ImageStep::inspect(bytes, self.decode_bytes())?;
-            return Ok(Phase::Image(data, step));
+            return Artwork::open(data, load.reloadable && self.prefixed_images).map(Phase::Image);
         }
         if let Some(lease) = self.origins.shared(load) {
             return Ok(Phase::Done(Ok(lease)));
@@ -971,7 +783,7 @@ impl AssetStorage {
             }
             AssetKind::Bytes | AssetKind::Image => unreachable!("not a descriptor-backed blob"),
         };
-        let lease = self.origins.publish(load, resource.prepare())?;
+        let lease = self.origins.publish(load, resource)?;
         Ok(Phase::Done(Ok(lease)))
     }
 }

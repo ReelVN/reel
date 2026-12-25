@@ -317,6 +317,7 @@ fn resource_volumes(
             manifest.resources.push(volume);
         }
         let entry = if index.is_some()
+            || resource_conversion::webp::matches(path)
             || (resource_conversion::has_mp4_extension(path)
                 && resource_conversion::has_mp4_header(&mut file)?)
         {

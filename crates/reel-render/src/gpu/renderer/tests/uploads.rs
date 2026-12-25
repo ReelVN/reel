@@ -2,184 +2,10 @@
 use super::*;
 
 #[test]
-fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
-    use reel_core::{
-        budget::OwnedBytes,
-        identity::{AssetKey, ContentVersion, ResourceVersion},
-    };
-    use reel_ui::{
-        peniko::{Extend, ImageAlphaType, ImageFormat, ImageQuality, ImageSampler},
-        resources::{ColorEncoding, ResourceRegistry},
-    };
-
-    for (stage_rows, mapped_rows, active_rows) in [
-        (8, None, [8..12, 30..34]),
-        (28, None, [2..28, 20..46]),
-        (48, Some(14), [2..28, 20..46]),
-    ] {
-        let size = [64, 48];
-        let pool = pool();
-        let mut registry = ResourceRegistry::new(2).unwrap();
-        let mut renderer = renderer(crate::gpu::GpuLimits {
-            image_upload_bytes_per_prepare: u64::from(stage_rows) * 64 * 8,
-            ..Default::default()
-        });
-        if let Some(mapped_rows) = mapped_rows {
-            renderer
-                .images
-                .prepare_staging(&renderer.gpu, mapped_rows * 64 * 8)
-                .unwrap();
-        }
-        for (index, active) in (0..).zip(active_rows) {
-            let version = ResourceVersion {
-                key: AssetKey(format!("sparse-raster-{index}")),
-                version: ContentVersion([index; 32]),
-            };
-            let bytes: Vec<u8> = (0..size[1])
-                .flat_map(|y| [255, 0, 0, if active.contains(&y) { 255 } else { 0 }].repeat(64))
-                .collect();
-            let handle = registry
-                .register_image(
-                    version,
-                    OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
-                    size,
-                    ImageFormat::Rgba8,
-                    ImageAlphaType::Alpha,
-                    ColorEncoding::Linear,
-                )
-                .unwrap();
-            let mut widget = RecordWidget::new(Scene::new());
-            widget.resource_draws.push((
-                registry.acquire(handle).unwrap(),
-                Rect::new(0., 0., 64., 48.),
-                Affine::scale(6.25),
-                // Keep the full quad so pixel readback sees every skipped row.
-                ImageSampler {
-                    y_extend: Extend::Repeat,
-                    quality: ImageQuality::Low,
-                    ..Default::default()
-                },
-            ));
-            let frame = frame_from_widget(widget, registry.freeze(&[handle]).unwrap());
-
-            // The effective full upload exceeds the work quota or the warm space.
-            // Existing storage still must overwrite all rows when the band moves.
-            let deferrals = if index == 0 {
-                0
-            } else {
-                (size[1] - 1) / stage_rows
-            };
-            for _ in 0..deferrals {
-                assert!(matches!(renderer.prepare(&frame), Err(GpuError::Preparing)));
-                renderer
-                    .gpu
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                renderer.poll().unwrap();
-            }
-            let prepared = renderer.prepare(&frame).unwrap();
-            let pixels = renderer.readback(prepared).unwrap();
-            for (y, row) in pixels.as_chunks::<64>().0.iter().enumerate() {
-                let red = if active.contains(&(y as u32)) { 1. } else { 0. };
-                assert!(row.iter().all(|pixel| pixel[0] == red), "row {y}");
-            }
-            registry.retire(handle);
-            drop(frame);
-        }
-    }
-}
-
-#[test]
-fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
-    use reel_core::{
-        budget::OwnedBytes,
-        identity::{AssetKey, ContentVersion, ResourceVersion},
-    };
-    use reel_ui::{
-        peniko::{ImageAlphaType, ImageBrush, ImageFormat},
-        resources::{ColorEncoding, ResourceRegistry},
-    };
-
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(6).unwrap();
-    let mut images = Vec::new();
-    let size = [64, 4]; // The opaque rows match WGPU's copy alignment.
-    let bytes = size.into_iter().product::<u32>() as usize * 4;
-    for alpha in [255, 128] {
-        let mut pixels = (0..bytes / 4)
-            .flat_map(|i| {
-                let i = ((i % size[0] as usize + i / size[0] as usize * 8) % 32) as u8;
-                [i * 3, i * 2, i, 255]
-            })
-            .collect::<Vec<_>>();
-        // The translucent texel lies outside the sampled and filtered source window.
-        pixels[bytes - 1] = alpha;
-        let handle = registry
-            .register_image(
-                ResourceVersion {
-                    key: AssetKey(format!("scaled-gradient-{alpha}")),
-                    version: ContentVersion([alpha; 32]),
-                },
-                OwnedBytes::new(pixels, &pool, reel_core::budget::Domain::Image).unwrap(),
-                size,
-                ImageFormat::Rgba8,
-                ImageAlphaType::Alpha,
-                ColorEncoding::Srgb,
-            )
-            .unwrap();
-        let mut scene = Scene::new();
-        scene.draw(Draw::Fill {
-            transform: Affine::scale(20.),
-            fill_rule: Default::default(),
-            brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(
-                &registry.acquire(handle).unwrap(),
-            )))
-            .into(),
-            brush_transform: None,
-            shape: Geometry::Rect(Rect::new(0., 0., 4., 3.)),
-            composite: Composite::default(),
-        });
-        let frame = frame_from_widget(
-            RecordWidget::new(scene),
-            registry.freeze(&[handle]).unwrap(),
-        );
-        let mut renderer = renderer(Default::default());
-        let prepared = renderer.prepare(&frame).unwrap();
-        let image = &prepared.images[&handle];
-        let expected = if alpha == 255 {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        } else {
-            wgpu::TextureFormat::Rgba16Float
-        };
-        assert_eq!(image.texture.format(), expected);
-        assert_eq!(
-            image.bytes,
-            u64::from(size.into_iter().product::<u32>() * expected.block_copy_size(None).unwrap())
-        );
-        images.push(renderer.readback(prepared).unwrap());
-    }
-    let [compact, reference] = images.as_slice() else {
-        unreachable!()
-    };
-    assert!(
-        reference.iter().any(|pixel| pixel[0] > 0.01),
-        "the reference must draw the gradient"
-    );
-    let max_delta = compact
-        .iter()
-        .zip(reference)
-        .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| (a - b).abs()))
-        .fold(0., f32::max);
-    eprintln!("aligned opaque image upload max_linear_delta={max_delta}");
-    assert!(max_delta <= 0.002, "linear color error {max_delta}");
-}
-
-#[test]
 fn cold_restore_batches_survive_cancel_with_exact_texture_capacity() {
     let size = [1920, 1080];
     let (frame, mut registry, handles) = image_restore_fixture(size);
-    let resident = u64::from(size[0]) * u64::from(size[1]) * 8;
+    let resident = u64::from(size[0]) * u64::from(size[1]) * 4;
     let mut renderer = renderer(crate::gpu::GpuLimits {
         resource_bytes: 3 * resident,
         image_upload_bytes_per_prepare: 2 * resident,
@@ -249,7 +75,7 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
     let (window, _, _) = image_restore_fixture([64, 64]);
     let (screenshot, _, _) = image_restore_fixture([64, 64]);
     let mut renderer = renderer(crate::gpu::GpuLimits {
-        image_upload_bytes_per_prepare: 1024, // Two rows per turn.
+        image_upload_bytes_per_prepare: 512, // Two rows per turn.
         ..Default::default()
     });
     let output = pool();
@@ -278,7 +104,7 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
     assert_eq!(renderer.usage().resources, submitted);
     drain(&mut renderer);
     renderer.images.clear_staging_and_retired();
-    assert_eq!(renderer.usage().resources, 64 * 64 * 8);
+    assert_eq!(renderer.usage().resources, 64 * 64 * 4);
 
     // Both consumers now request identical pixels. A stale cancellation
     // and the window giving up cannot revoke the screenshot's lease.
@@ -336,7 +162,7 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
             .unwrap();
         renderer.poll().unwrap();
     }
-    assert_eq!(renderer.usage().cached_images, 3 * 8 * 8 * 8);
+    assert_eq!(renderer.usage().cached_images, 3 * 8 * 8 * 4);
     assert_eq!(renderer.usage().retired_images, 0);
     let mut capture = renderer
         .capture(&source, [64, 48], &pool(), WakeSignal::new(|| {}))
@@ -360,7 +186,7 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
     );
     assert!(weak.is_released());
     assert_eq!(renderer.usage().cached_images, 0);
-    assert_eq!(renderer.usage().retired_images, 3 * 8 * 8 * 8);
+    assert_eq!(renderer.usage().retired_images, 3 * 8 * 8 * 4);
     renderer.release_idle();
     assert_eq!(renderer.usage().retired_images, 0);
     empty(&renderer);
@@ -373,7 +199,7 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::{
-        peniko::{ImageAlphaType, ImageFormat},
+        peniko::ImageAlphaType,
         resources::{ColorEncoding, ResourceData, ResourceLease, ResourceSnapshot},
     };
     fn prepare_full(
@@ -408,9 +234,7 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     let pixels = || {
         ResourceData::image(
             reel_ui::resources::ImageDescriptor {
-                width: 1024,
-                height: 1024,
-                format: ImageFormat::Rgba8,
+                layout: reel_core::texture::ImageLayout::identity([1024, 1024]),
                 alpha_type: ImageAlphaType::Alpha,
                 encoding: ColorEncoding::Srgb,
             },

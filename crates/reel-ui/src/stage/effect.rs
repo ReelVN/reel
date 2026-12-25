@@ -153,14 +153,11 @@ impl EffectInstance {
         storage_bytes: usize,
         textures: Vec<Arc<str>>,
     ) -> Result<Arc<Self>, EffectInstanceError> {
-        if textures.len() != program.textures().len()
-            || textures
-                .iter()
-                .any(|path| path.is_empty() || path.ends_with(".reel-image"))
+        if textures.len() != program.textures().len() || textures.iter().any(|path| path.is_empty())
         {
             return Err(EffectInstanceError::Parameter {
                 index: values.len(),
-                reason: "texture inputs must name whole images or prepared textures",
+                reason: "texture inputs require nonempty image paths",
             });
         }
         if values.len() != program.parameters().len() {

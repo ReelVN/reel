@@ -445,7 +445,7 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
         app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
         core::{DefaultProperties, StyleProperty, Widget},
         dpi::PhysicalSize,
-        peniko::{Blob, ImageAlphaType, ImageBrush, ImageFormat},
+        peniko::{Blob, ImageAlphaType, ImageBrush},
     };
     use std::sync::Arc;
     let mut renderer = device();
@@ -467,7 +467,6 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
             version(1),
             bytes,
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             reel_ui::resources::ColorEncoding::Srgb,
         )
@@ -726,7 +725,7 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::{
-        peniko::{ImageAlphaType, ImageBrush, ImageFormat},
+        peniko::{ImageAlphaType, ImageBrush},
         resources::{ColorEncoding, ResourceRegistry},
     };
     let mut renderer = device();
@@ -783,7 +782,6 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
                     },
                     OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
                     [256, 1],
-                    ImageFormat::Rgba8,
                     alpha_type,
                     encoding,
                 )
@@ -814,7 +812,7 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
                 );
             }
             assert!(!renderer.has_pending());
-            assert_eq!(renderer.usage().cached_images, 256 * 8);
+            assert_eq!(renderer.usage().cached_images, 256 * 4);
             assert!(registry.retire(handle));
             drop(frame);
             drop(bridge);
@@ -1047,9 +1045,9 @@ fn test_image_data(lease: &reel_ui::resources::ResourceLease) -> reel_ui::peniko
     let image = lease.image_descriptor().unwrap();
     reel_ui::peniko::ImageData {
         data: lease.read_pixels().unwrap().blob(),
-        format: image.format,
+        format: reel_ui::peniko::ImageFormat::Rgba8,
         alpha_type: image.alpha_type,
-        width: image.width,
-        height: image.height,
+        width: image.layout.storage_size[0],
+        height: image.layout.storage_size[1],
     }
 }

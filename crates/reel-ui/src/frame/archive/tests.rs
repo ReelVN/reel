@@ -292,7 +292,7 @@ fn capture_exclusions_restore_and_reject_unbalanced_intervals() {
 
 #[test]
 fn image_color_appearance_restores_with_one_shared_resource() {
-    use crate::peniko::{ImageAlphaType, ImageFormat};
+    use crate::peniko::{ImageAlphaType};
     use reel_core::{
         budget::OwnedBytes,
         identity::{AssetKey, ContentVersion},
@@ -307,7 +307,6 @@ fn image_color_appearance_restores_with_one_shared_resource() {
             },
             OwnedBytes::new(vec![255; 4], &pool, Domain::Image).unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )
@@ -403,124 +402,4 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         restore(&saved).unwrap_err().kind,
         BuildErrorKind::InvalidRecord
     );
-}
-
-#[test]
-fn atlas_views_archive_one_page_and_restore_distinct_origins() {
-    use reel_core::{
-        budget::OwnedBytes,
-        identity::{AssetKey, ContentVersion},
-        texture::{ImageView, TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
-    };
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let version = |name: &str| ResourceVersion {
-        key: AssetKey(name.into()),
-        version: ContentVersion([0; 32]),
-    };
-    let descriptor = TextureDescriptor {
-        storage_layout: Default::default(),
-        mip_count: 1,
-        format: TextureFormat::Rgba8,
-        layout: TextureLayout::identity([16, 8]),
-        source_encoding: ColorEncoding::Srgb,
-    };
-    let bytes = vec![255; 16 * 8 * 4];
-    let payload = TexturePayload::new(
-        descriptor,
-        OwnedBytes::new(bytes, &pool, Domain::Image).unwrap(),
-    )
-    .unwrap();
-    let page_name = "p".repeat(8192);
-    let page = registry
-        .register_texture(version(&page_name), payload)
-        .unwrap();
-    let page = registry.acquire(page).unwrap();
-    let view = |x| ImageView {
-        logical_size: [4, 4],
-        content_origin: [x, 2],
-        content_size: [4, 4],
-    };
-    let a = registry
-        .register_atlas_view(version("a"), view(1), ColorEncoding::Srgb, page.clone())
-        .unwrap();
-    let b = registry
-        .register_atlas_view(version("b"), view(9), ColorEncoding::Srgb, page.clone())
-        .unwrap();
-    let scene = retained(
-        vec![registry.acquire(a).unwrap(), registry.acquire(b).unwrap()],
-        vec![],
-    );
-    let assets = scene
-        .snapshot(|lease| {
-            Some(RetainedAsset {
-                version: lease.version().clone(),
-                kind: RetainedAssetKind::Image,
-            })
-        })
-        .unwrap();
-    assert_eq!(assets.0.resources.len(), 2);
-    let mut described_backing = false;
-    let mut asset_backing = scene
-        .snapshot(|lease| {
-            if lease.handle() != page.handle() {
-                return None;
-            }
-            described_backing = true;
-            let mut version = lease.version().clone();
-            version.key.0.reserve(128);
-            Some(RetainedAsset {
-                version,
-                kind: RetainedAssetKind::Image,
-            })
-        })
-        .unwrap();
-    assert!(described_backing);
-    assert_eq!(asset_backing.0.resources.len(), 3);
-    // A supplied future page cannot be used before its own slot is accepted.
-    {
-        let resources = &mut Arc::get_mut(&mut asset_backing.0).unwrap().resources;
-        resources.swap(0, 1);
-        let SavedResourceKind::InlineView { backing, .. } = &mut resources[0].kind else {
-            panic!("expected the first atlas view");
-        };
-        *backing = 1;
-        let mut work = asset_backing.restore_begin().unwrap();
-        work.bind_asset(1, page.clone()).unwrap();
-        let step = StepBudget {
-            max_commands: 1,
-            max_units: 1,
-        };
-        assert_eq!(
-            work.step(step).unwrap_err().kind,
-            BuildErrorKind::InvalidRecord
-        );
-    }
-    let saved = scene.snapshot(|_| None).unwrap();
-    assert_eq!(saved.0.resources.len(), 3);
-    assert_eq!(
-        saved
-            .0
-            .resources
-            .iter()
-            .filter(|r| matches!(
-                r.kind,
-                SavedResourceKind::Inline(InlineResource::Texture { .. })
-            ))
-            .count(),
-        1
-    );
-    let restored = restore(&saved).unwrap();
-    let leases = restored.drawing.resources.leases();
-    assert_eq!(leases.len(), 2);
-    assert_eq!(
-        leases[0].image_backing().handle(),
-        leases[1].image_backing().handle()
-    );
-    let mut origins: Vec<_> = leases
-        .iter()
-        .map(|lease| lease.image_view().unwrap().content_origin)
-        .collect();
-    origins.sort();
-    assert_eq!(origins, [[1, 2], [9, 2]]);
 }

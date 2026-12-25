@@ -22,38 +22,9 @@ impl BoundedColor {
     pub fn paint(
         self,
         direct: Option<super::mesh::DirectPaint>,
-        format: Option<reel_core::texture::TextureFormat>,
     ) -> bool {
         use super::mesh::DirectPaint;
-        use reel_core::texture::TextureFormat;
-        self.0
-            && match direct {
-                Some(DirectPaint::Solid) => true,
-                Some(
-                    DirectPaint::Rgba
-                    | DirectPaint::Bc1
-                    | DirectPaint::Bc3
-                    | DirectPaint::RegionalRgba
-                    | DirectPaint::RegionalBc1
-                    | DirectPaint::RegionalBc3,
-                ) => matches!(
-                    format,
-                    Some(
-                        TextureFormat::Rgba8
-                            | TextureFormat::Bgra8
-                            | TextureFormat::Rgb8
-                            | TextureFormat::Indexed8Rgba
-                            | TextureFormat::Bc1Rgb
-                            | TextureFormat::Bc3Rgba
-                            | TextureFormat::SrgbBc1Rgb
-                            | TextureFormat::SrgbBc3Rgba
-                            | TextureFormat::SrgbRgb8
-                            | TextureFormat::SrgbRgba8
-                            | TextureFormat::Yuv422
-                    )
-                ),
-                _ => false,
-            }
+        self.0 && matches!(direct,Some(DirectPaint::Solid|DirectPaint::Rgba|DirectPaint::RegionalRgba))
     }
 }
 
@@ -63,12 +34,8 @@ pub(crate) fn paint_index(paint: super::mesh::DirectPaint) -> usize {
     use super::mesh::DirectPaint;
     match paint {
         DirectPaint::Rgba => 0,
-        DirectPaint::Bc1 => 1,
-        DirectPaint::Bc3 => 2,
-        DirectPaint::Solid => 3,
-        DirectPaint::RegionalRgba => 4,
-        DirectPaint::RegionalBc1 => 5,
-        DirectPaint::RegionalBc3 => 6,
+        DirectPaint::Solid => 1,
+        DirectPaint::RegionalRgba => 2,
         DirectPaint::Coverage => unreachable!("coverage retains its ordinary precision"),
     }
 }
@@ -94,36 +61,6 @@ pub(crate) fn composite_wgsl(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn paint_proof_rejects_hdr_unknown_and_non_finite_inputs() {
-        use super::BoundedColor;
-        use crate::common::mesh::DirectPaint;
-        use reel_core::texture::TextureFormat;
-        for value in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
-            assert!(!BoundedColor::new([value; 4]).paint(Some(DirectPaint::Solid), None));
-        }
-        let bounded = BoundedColor::new([0., 0.25, 0.5, 1.]);
-        assert!(bounded.paint(Some(DirectPaint::Solid), None));
-        assert!(bounded.paint(Some(DirectPaint::Rgba), Some(TextureFormat::Rgba8)));
-        assert!(!bounded.paint(
-            Some(DirectPaint::Rgba),
-            Some(TextureFormat::LinearRgba16Float)
-        ));
-        assert!(!bounded.paint(Some(DirectPaint::Rgba), None));
-        for paint in [
-            DirectPaint::RegionalRgba,
-            DirectPaint::RegionalBc1,
-            DirectPaint::RegionalBc3,
-        ] {
-            assert!(bounded.paint(Some(paint), Some(TextureFormat::Rgba8)));
-            assert!(!bounded.paint(Some(paint), Some(TextureFormat::LinearRgba16Float)));
-        }
-        assert!(
-            !bounded
-                .intersect(BoundedColor::UNKNOWN)
-                .paint(Some(DirectPaint::Solid), None)
-        );
-    }
     #[cfg(feature = "wgpu")]
     #[test]
     fn bounded_paint_shader_validates_with_float_positions_and_uvs() {

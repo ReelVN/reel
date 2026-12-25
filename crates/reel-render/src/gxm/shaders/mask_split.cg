@@ -49,11 +49,9 @@ float2 coordinates(float2 uv,float4 c,float repeat,float4 texels,float4 dimensio
  if(repeat>1.5)at.y=frac(at.y);
  float2 half_texel=0.5/dimensions.xy;
  at=clamp(dimensions.zw+at*texels.xy,dimensions.zw+half_texel,dimensions.zw+texels.xy-half_texel);
- return reel_yuv422_uv(at,step(4.0,texels.w));
+return at;
 }
 void sampled(float4 color,float4 texels,float4 fetch){
- if(texels.w==1.0)color.a=1.0;
- if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));if(texels.w>=3.0)color=reel_decode_yuv422(color);
  if(fetch.y>=0.0)write_node(fetch.y,color.a);
 #ifndef REEL_MASK_ALPHA_ONLY
  if(fetch.z>=0.0){
@@ -79,9 +77,11 @@ void main(){
  if(any((uv<float2(0.0)))||any((uv>float2(1.0)))){reel_output=float4(0.0);return;}
  bank0=u_seed0;bank1=u_seed1;
  // Fixed sampler and metadata slots remove sampling from opcode dispatch.
- sampled(tex2D(u_image0,coordinates(uv,u_coordinates[0],u_fetches[0].x,u_texels[0],u_dimensions[0])),u_texels[0],u_fetches[0]);
+float2 at0=coordinates(uv,u_coordinates[0],u_fetches[0].x,u_texels[0],u_dimensions[0]);
+sampled(tex2D(u_image0,at0)*trim_weight(at0,u_dimensions[0].xy),u_texels[0],u_fetches[0]);
 #if REEL_MASK_FETCHES > 1
- sampled(tex2D(u_image1,coordinates(uv,u_coordinates[1],u_fetches[1].x,u_texels[1],u_dimensions[1])),u_texels[1],u_fetches[1]);
+float2 at1=coordinates(uv,u_coordinates[1],u_fetches[1].x,u_texels[1],u_dimensions[1]);
+sampled(tex2D(u_image1,at1)*trim_weight(at1,u_dimensions[1].xy),u_texels[1],u_fetches[1]);
 #endif
  for(int i=0;i<REEL_MASK_MATH;i++){
   if(float(i)>=u_flags.x)break;

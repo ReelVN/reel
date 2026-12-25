@@ -1,5 +1,5 @@
-//! Persistent generic VN workload: BC1 scenery, two alpha BC3 portraits and
-//! a real shaped line. Hidden suffixes enter GPU preparation only when revealed.
+//! A VN background, two translucent portraits and a shaped line.
+//! Hidden suffixes enter GPU preparation only when revealed.
 use super::*;
 use crate::device_checks::fixture::StageGroup;
 use reel_ui::{
@@ -182,26 +182,15 @@ fn texture(
     index: u8,
     portrait: bool,
 ) -> Result<ResourceHandle> {
-    let storage_size = if portrait { [512, 512] } else { [1024, 1024] };
-    let content_size = if portrait { [384, 512] } else { SIZE };
-    let format = if portrait {
-        TextureFormat::Bc3Rgba
-    } else {
-        TextureFormat::Bc1Rgb
-    };
-    let length = format
-        .byte_len(storage_size)
-        .ok_or("VN texture dimensions")?;
-    let mut bytes = Vec::with_capacity(length as usize);
-    for by in 0..storage_size[1] / 4 {
-        for bx in 0..storage_size[0] / 4 {
-            let x = f64::from((bx * 4 + 2).min(content_size[0] - 1));
-            let y = f64::from((by * 4 + 2).min(content_size[1] - 1));
+    let size = if portrait { [384, 512] } else { SIZE };
+    let mut bytes = Vec::with_capacity((size[0] * size[1] * 4) as usize);
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let (x, y) = (f64::from(x), f64::from(y));
             let (alpha, rgb) = if portrait {
                 let head = 1. - ((x - 192.) / 76.).powi(2) - ((y - 106.) / 86.).powi(2);
                 let body = (1. - ((x - 192.) / (88. + y * 0.15)).abs()).min((y - 150.) / 24.);
                 let alpha = (head.max(body) * 4.).clamp(0., 1.);
-                let alpha = if bx * 4 >= content_size[0] { 0. } else { alpha };
                 let color = if index.is_multiple_of(2) {
                     [160., 90., 56.]
                 } else {
@@ -221,35 +210,20 @@ fn texture(
                     ],
                 )
             };
-            if portrait {
-                bytes.extend_from_slice(&[alpha, alpha, 0, 0, 0, 0, 0, 0]);
-            }
-            let color = ((u16::from(rgb[0]) >> 3) << 11)
-                | ((u16::from(rgb[1]) >> 2) << 5)
-                | (u16::from(rgb[2]) >> 3);
-            bytes.extend_from_slice(&color.to_le_bytes());
-            bytes.extend_from_slice(&color.saturating_sub(1).to_le_bytes());
-            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend(rgb);
+            bytes.push(alpha);
         }
     }
     let bytes = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image)
         .map_err(|e| error(e.reason))?;
-    let payload = TexturePayload::new(
-        TextureDescriptor {
-            storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-            mip_count: 1,
-            format,
-            layout: TextureLayout {
-                logical_size: content_size,
-                content_size,
-                storage_size,
-            },
-            source_encoding: ColorEncoding::Linear,
-        },
-        bytes,
-    )?;
     let handle = registry
-        .register_texture(version(index), payload)
+        .register_image(
+            version(index),
+            bytes,
+            size,
+            ImageAlphaType::AlphaPremultiplied,
+            ColorEncoding::Linear,
+        )
         .map_err(error)?;
     handles.push(handle);
     Ok(handle)
@@ -304,8 +278,15 @@ mod tests {
             }
         }
         assert!(full_glyphs > first_glyphs);
-        assert_eq!(first.resources().leases().iter().filter(|lease| matches!(lease.view(), reel_ui::resources::ResourceView::Texture { descriptor, .. } if descriptor.format == TextureFormat::Bc1Rgb)).count(), 1);
-        assert_eq!(first.resources().leases().iter().filter(|lease| matches!(lease.view(), reel_ui::resources::ResourceView::Texture { descriptor, .. } if descriptor.format == TextureFormat::Bc3Rgba)).count(), 2);
+        assert_eq!(
+            first
+                .resources()
+                .leases()
+                .iter()
+                .filter(|lease| lease.image_descriptor().is_some())
+                .count(),
+            3
+        );
         println!(
             "vn_text reveal_frames={} warm_frames=8 first_glyphs={first_glyphs} full_glyphs={full_glyphs} cpu_pool={:?}",
             LINE.len(),

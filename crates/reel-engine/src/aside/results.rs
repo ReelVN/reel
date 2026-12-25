@@ -54,7 +54,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ),
         (
             Kind::Capture,
-            "A frame capture request from stage.capture. Await it to receive PNG bytes.",
+            "A frame capture request from stage.capture. Await it to receive WebP bytes.",
             &["cancel"][..],
         ),
         (

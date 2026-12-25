@@ -99,7 +99,7 @@ impl SaveCodec {
         Ok((slot, thumbnail))
     }
     // An optional indexed attachment follows the gzip stream. Listing only reads
-    // metadata and this fixed-size footer; loading the record never reads PNG data.
+    // metadata and this fixed-size footer; loading the record never reads WebP data.
     fn thumbnail_range(
         &self,
         file: &mut (impl Read + Seek),
@@ -233,7 +233,7 @@ impl SaveCodec {
         Ok(data)
     }
 
-    /// Encode the slot header, record and optional PNG attachment.
+    /// Encode the slot header, record and optional WebP attachment.
     pub fn write(
         &self,
         file: &mut dyn Write,
@@ -241,8 +241,10 @@ impl SaveCodec {
         record: &StorySave,
         thumbnail: Option<&[u8]>,
     ) -> io::Result<()> {
-        if thumbnail.is_some_and(|bytes| !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) {
-            return Err(io::Error::other("save thumbnail requires PNG data"));
+        if thumbnail.is_some_and(|bytes| {
+            bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WEBP")
+        }) {
+            return Err(io::Error::other("save thumbnail requires WebP data"));
         }
         let thumbnail = thumbnail.unwrap_or_default();
         if thumbnail.len() as u64 > self.max_slot_bytes {
@@ -273,7 +275,7 @@ impl SaveCodec {
         Ok(())
     }
 
-    /// Return only the optional PNG attachment of the selected slot.
+    /// Return only the optional WebP attachment of the selected slot.
     pub fn thumbnail(
         &self,
         file: &mut (impl Read + Seek),
@@ -722,14 +724,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let storage = DirectorySaves::new(root.path(), 16 << 20);
         let record = record();
-        let png = include_bytes!("../../../tests/fixtures/assets/panels.png");
+        let webp = crate::assets::tests::webp([2, 2], &[255; 16]);
         let source = SaveSlot {
             id: "chapter/一".into(),
             title: "Original chapter".into(),
             saved_at: 42,
             has_thumbnail: true,
         };
-        storage.write(source.clone(), &record, Some(png)).unwrap();
+        storage.write(source.clone(), &record, Some(&webp)).unwrap();
         storage
             .write(
                 SaveSlot {
@@ -748,7 +750,7 @@ mod tests {
         assert_eq!(encoded(&storage.read("backup").unwrap()), encoded(&record));
         assert_eq!(
             storage.thumbnail("backup").unwrap().as_deref(),
-            Some(png.as_slice())
+            Some(webp.as_slice())
         );
         let mut expected = source.clone();
         expected.id = "backup".into();
@@ -777,7 +779,7 @@ mod tests {
         // A readable slot header alone cannot establish that the record
         // survived a truncated write. Neither copy path may report success.
         let mut damaged = original;
-        damaged.truncate(damaged.len() - png.len() - 16 - 1);
+        damaged.truncate(damaged.len() - webp.len() - 16 - 1);
         fs::write(storage.path(&source.id), &damaged).unwrap();
         assert!(storage.copy(&source.id, "backup").is_err());
         assert!(storage.copy(&source.id, &source.id).is_err());

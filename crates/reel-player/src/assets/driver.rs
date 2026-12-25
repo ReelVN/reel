@@ -1,6 +1,6 @@
 //! Route worker results and schedule loads against physical storage limits.
 use super::*;
-use decode::{ImageDecoder, ImageEvent, ImageResult, ImageTask, PixelSource};
+use decode::{ImageDecoder, ImageEvent};
 use reel_core::{identity::Priority, result::RejectCode};
 
 const DELIVERY_BATCH: usize = 32;
@@ -8,13 +8,6 @@ const DELIVERY_BATCH: usize = 32;
 pub(super) struct ActiveDecode {
     load: LoadId,
     source: AssetSource,
-    pub(super) png_helper: bool,
-    probing: bool,
-}
-
-struct DecodePlanCost {
-    temporary: u64,
-    png_helper: bool,
 }
 
 /// Retry only when a worker wakes us or a blocked allocation can now fit.
@@ -22,7 +15,6 @@ struct DecodePlanCost {
 pub(super) struct Admission {
     input: Option<u64>,
     temporary: Option<u64>,
-    exclusive_waiting: bool,
 }
 
 impl Admission {
@@ -68,7 +60,7 @@ impl Adapters {
     pub(super) fn cancel(&mut self, phase: &Phase) {
         match *phase {
             Phase::Describing(id) | Phase::Reading(id) => self.io.cancel(id),
-            Phase::Probing(id) | Phase::Decoding(id, _) => self.decoder.cancel(id),
+            Phase::Decoding(id, _) => self.decoder.cancel(id),
             _ => {}
         }
     }
@@ -130,9 +122,7 @@ impl Adapters {
             _ => return false,
         };
         load.phase = match next {
-            Ok(Phase::Image(input, step)) => {
-                self.submit_image(id, load, input, step, storage, admission)
-            }
+            Ok(Phase::Image(image)) => self.submit_image(id, load, image, storage, admission),
             result => result,
         }
         .unwrap_or_else(Phase::failed);
@@ -200,76 +190,11 @@ impl Adapters {
         }
     }
 
-    /// A helper shares the normal CPU ceiling. Keep a lane and enough scratch
-    /// for a second ordinary image so the helper cannot monopolize a small pool.
-    fn plan_decode(
-        &self,
-        load: &Load,
-        workspace: Workspace,
-        storage: &AssetStorage,
-        admission: &mut Admission,
-    ) -> Result<Option<DecodePlanCost>, String> {
-        let limit = storage.decode_bytes();
-        let (temporary, with_png_helper) = match workspace {
-            Workspace::Bounded {
-                temporary,
-                with_png_helper,
-            } => (temporary, with_png_helper),
-            Workspace::Probe | Workspace::Prepared(_) => (0, None),
-        };
-        if temporary > limit {
-            return Err("image decode limit exceeded".into());
-        }
-        // Loads arrive in request order. Once a visible exclusive job needs
-        // the pool to drain, later jobs cannot keep refilling it this turn.
-        // Reads, direct texture transfers and zero-scratch jobs still proceed.
-        let probing = matches!(workspace, Workspace::Probe);
-        let needed = if probing { limit } else { temporary };
-        if admission.exclusive_waiting && needed != 0 {
-            return Ok(None);
-        }
-        admission.exclusive_waiting |= probing;
-        let available = storage.temporary.available(Domain::Decode).min(limit);
-        if needed > available {
-            Admission::wait_for(&mut admission.temporary, needed);
-            return Ok(None);
-        }
-        if self.image_jobs.len() >= self.decoder.parallelism {
-            return Ok(None);
-        }
-        let mut helper_busy = false;
-        for job in self.image_jobs.values() {
-            if job.source == load.source || (job.probing && needed != 0) {
-                return Ok(None);
-            }
-            helper_busy |= job.png_helper;
-        }
-        let free = self.decoder.parallelism - self.image_jobs.len();
-        if helper_busy && free == 1 {
-            return Ok(None);
-        }
-        if let Some(bytes) = with_png_helper
-            && !helper_busy
-            && free >= 3
-            && bytes <= available - temporary
-        {
-            return Ok(Some(DecodePlanCost {
-                temporary: bytes,
-                png_helper: true,
-            }));
-        }
-        Ok(Some(DecodePlanCost {
-            temporary,
-            png_helper: false,
-        }))
-    }
-
     fn submit_image(
         &mut self,
         id: LoadId,
         load: &Load,
-        mut input: OwnedBytes,
-        mut step: ImageStep,
+        image: Box<Artwork>,
         storage: &mut AssetStorage,
         admission: &mut Admission,
     ) -> Result<Phase, String> {
@@ -277,89 +202,52 @@ impl Adapters {
         if let Some(lease) = storage.origins.shared(load) {
             return Ok(Phase::Done(Ok(lease)));
         }
-        let workspace = match step {
-            ImageStep::Probe => Workspace::Probe,
-            ImageStep::Decode(plan) => plan.workspace,
-            ImageStep::Transferred(header) => Workspace::Prepared(header),
-        };
-        let Some(reservation) = self.plan_decode(load, workspace, storage, admission)? else {
-            return Ok(Phase::Image(input, step));
-        };
-
-        // A waiting job still owns input bytes. Transfer only when there is
-        // a lane for the scan, keeping the original header capacity charged.
-        if let ImageStep::Decode(DecodePlan {
-            workspace: Workspace::Prepared(header),
-            ..
-        }) = step
-        {
-            storage
-                .origins
-                .make_output_room(&storage.output, input.capacity() as u64);
-            if input.transfer_to(&storage.output, Domain::Image).is_ok() {
-                let end = input.as_slice().len();
-                input = input
-                    .into_slice(header.header_len()..end)
-                    .map_err(|e| e.reason.message)?;
-                step = ImageStep::Transferred(header);
-            }
+        let plan = &image;
+        if plan.temporary > storage.decode_bytes() {
+            return Err(format!(
+                "WebP decode requires {} temporary bytes, limit {}",
+                plan.temporary,
+                storage.decode_bytes()
+            ));
         }
-        let reload = load.image_use == ImageUse::Reload;
-        let task = match step {
-            ImageStep::Probe => ImageTask::Probe {
-                limit: storage.decode_bytes(),
-            },
-            ImageStep::Transferred(header) => ImageTask::Pixels {
-                source: PixelSource::Transferred(header),
-                reload,
-            },
-            ImageStep::Decode(plan) => {
-                storage
-                    .origins
-                    .make_output_room(&storage.output, plan.output);
-                let len = usize::try_from(plan.output).map_err(|_| "image size overflow")?;
-                let output = match OwnedBytes::with_capacity(len, &storage.output, Domain::Image) {
-                    Ok(output) => output,
-                    Err(err) if err.code == RejectCode::Busy && !self.image_jobs.is_empty() => {
-                        return Ok(Phase::Image(input, step));
-                    }
-                    Err(error) => {
-                        return Err(storage.resident_error("image", plan.output, &error.message));
-                    }
-                };
-                let source = match plan.workspace {
-                    Workspace::Prepared(header) => PixelSource::Copy(header, output),
-                    _ => PixelSource::Decode {
-                        size: plan.size,
-                        output,
-                        png_helper: reservation.png_helper,
-                    },
-                };
-                ImageTask::Pixels { source, reload }
+        if plan.temporary > storage.temporary.available(Domain::Decode) {
+            Admission::wait_for(&mut admission.temporary, plan.temporary);
+            return Ok(Phase::Image(image));
+        }
+        if self.image_jobs.len() >= self.decoder.parallelism
+            || self
+                .image_jobs
+                .values()
+                .any(|job| job.source == load.source)
+        {
+            return Ok(Phase::Image(image));
+        }
+        storage
+            .origins
+            .make_output_room(&storage.output, plan.output);
+        let len = usize::try_from(plan.output).map_err(|_| "image size overflow")?;
+        let output = match OwnedBytes::with_capacity(len, &storage.output, Domain::Image) {
+            Ok(output) => output,
+            Err(err) if err.code == RejectCode::Busy && !self.image_jobs.is_empty() => {
+                return Ok(Phase::Image(image));
+            }
+            Err(error) => {
+                return Err(storage.resident_error("image", plan.output, &error.message));
             }
         };
-        match self
-            .decoder
-            .submit(input, task, &storage.temporary, reservation.temporary)
-        {
+        let size = image.layout.logical_size;
+        match self.decoder.submit(image, output, &storage.temporary) {
             Ok(ticket) => {
                 self.image_jobs.insert(
                     ticket,
                     ActiveDecode {
                         load: id,
                         source: load.source.clone(),
-                        probing: matches!(step, ImageStep::Probe),
-                        png_helper: reservation.png_helper,
                     },
                 );
-                Ok(match step.size() {
-                    None => Phase::Probing(ticket),
-                    Some(size) => Phase::Decoding(ticket, size),
-                })
+                Ok(Phase::Decoding(ticket, size))
             }
-            Err(error) if error.reason.code == RejectCode::Busy => {
-                Ok(Phase::Image(error.request, step))
-            }
+            Err(error) if error.reason.code == RejectCode::Busy => Ok(Phase::Image(error.request)),
             Err(error) => Err(error.reason.message),
         }
     }
@@ -423,21 +311,12 @@ impl Load {
 
     fn accept_work(&self, event: ImageEvent, storage: &mut AssetStorage) -> Result<Phase, String> {
         match (&self.phase, event.result) {
-            (Phase::Probing(id), Terminal::Completed(ImageResult::Probed(input, plan)))
-                if *id == event.id =>
-            {
-                Ok(Phase::Image(input, ImageStep::Decode(plan)))
-            }
-            (Phase::Decoding(id, _), Terminal::Completed(ImageResult::Prepared(resource)))
-                if *id == event.id =>
-            {
-                let lease = storage.origins.publish(self, resource)?;
-                Ok(Phase::Done(Ok(lease)))
-            }
-            (Phase::Decoding(id, _), Terminal::Completed(ImageResult::Reloaded(resource)))
-                if *id == event.id =>
-            {
-                Ok(Phase::Reloaded(resource))
+            (Phase::Decoding(id, _), Terminal::Completed(resource)) if *id == event.id => {
+                if self.image_use == ImageUse::Reload {
+                    Ok(Phase::Reloaded(resource))
+                } else {
+                    Ok(Phase::Done(Ok(storage.origins.publish(self, resource)?)))
+                }
             }
             (_, Terminal::Failed(error)) => Err(error),
             (_, Terminal::Cancelled) => Err("asset decode cancelled".into()),

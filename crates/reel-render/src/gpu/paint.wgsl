@@ -25,9 +25,9 @@ struct ImageAppearance {
     y: vec4<f32>,
     gain_saturation: vec4<f32>,
     offset_enabled: vec4<f32>,
-    // Visible/storage extent; z selects BC1 (1) or BC3 (2); w selects nearest (1).
+    // Logical extent in texture space. w selects nearest sampling.
     texel_layout: vec4<f32>,
-    // Page origin and signed extent; negative extent marks a repeating axis.
+    // Original canvas origin and signed extent. Negative marks a repeating axis.
     // Zero means the complete physical texture uses its ordinary sampler.
     view_bounds: vec4<f32>,
 }
@@ -127,9 +127,18 @@ fn source_uv(v: VertexOut, dimensions: vec2<u32>) -> vec2<f32> {
     // must pad the physical texture when the authored region crosses its edge.
     return clamp(clamp(uv, low + inset, high - inset), texture_low, texture_high);
 }
-// The clamped base sample is already correct inside the view. At a whole-image
-// repeat seam, add only the opposite edge samples needed by the bilinear footprint.
-// Atlas pages contain base level zero; explicit regions retain their pad behavior.
+// Restore transparent pixels removed at export, including the bilinear footprint.
+fn artwork(uv: vec2<f32>) -> vec4<f32> {
+    let sample = textureSampleLevel(image, image_sampler, uv, 0.0);
+    if appearance.view_bounds.z == 0.0 { return sample; }
+    if appearance.texel_layout.w == 1.0 {
+        return select(vec4<f32>(0.0), sample, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
+    }
+    // Match the sampler’s eight fractional bits at a transparent boundary.
+    let edge = round(saturate(min(uv, 1.0 - uv) * vec2<f32>(textureDimensions(image)) + 0.5)*256.0)/256.0;
+    return sample * (edge.x * edge.y);
+}
+// Whole-image repetition wraps the original canvas, including transparent margins.
 fn repeat_color(v: VertexOut, uv: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
     let bounds = appearance.view_bounds;
     if any(v.source_window != vec4<f32>(0.0)) || !all(abs(bounds.zw) > vec2<f32>(0.0))
@@ -146,13 +155,13 @@ fn repeat_color(v: VertexOut, uv: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
     let opposite = select(bounds.xy + half_texel, bounds.xy + extent - half_texel, at < period * 0.5);
     var color = base;
     if weights.x > 0.0 {
-        let edge = textureSampleLevel(image, image_sampler, vec2<f32>(opposite.x, uv.y), 0.0);
+        let edge = artwork(vec2<f32>(opposite.x, uv.y));
         color = mix(color, edge, weights.x);
     }
     if weights.y > 0.0 {
-        var edge = textureSampleLevel(image, image_sampler, vec2<f32>(uv.x, opposite.y), 0.0);
+        var edge = artwork(vec2<f32>(uv.x, opposite.y));
         if weights.x > 0.0 {
-            edge = mix(edge, textureSampleLevel(image, image_sampler, opposite, 0.0), weights.x);
+            edge = mix(edge, artwork(opposite), weights.x);
         }
         color = mix(color, edge, weights.y);
     }
@@ -160,7 +169,9 @@ fn repeat_color(v: VertexOut, uv: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
 }
 // RGBA textures store linear premultiplied pixels. Recover each mask texel's
 // encoded red before interpolation so coverage keeps its original linear scale.
-fn encoded_red(pixel: vec4<f32>) -> f32 {
+fn encoded_red(at: vec2<i32>) -> f32 {
+    if any(at < vec2<i32>(0)) || any(at >= vec2<i32>(textureDimensions(image))) { return 0.0; }
+    let pixel = textureLoad(image, at, 0);
     if pixel.a == 0.0 { return 0.0; }
     let red = max(pixel.r / pixel.a, 0.0);
     if appearance.x.w == 4.0 { return clamp(red, 0.0, 1.0); }
@@ -173,23 +184,21 @@ fn image_alpha(uv: vec2<f32>) -> f32 {
     let view_high = select(size - 1, vec2<i32>(round((appearance.view_bounds.xy + abs(appearance.view_bounds.zw)) * vec2<f32>(size))) - 1, has_view);
     if appearance.texel_layout.w == 1.0 {
         let at = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), view_low, view_high);
-        return encoded_red(textureLoad(image, at, 0));
+        return encoded_red(at);
     }
     let pixel = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(pixel));
     let low = clamp(base, view_low, view_high);
     let high = clamp(base + 1, view_low, view_high);
     let t = fract(pixel);
-    return mix(mix(encoded_red(textureLoad(image, low, 0)),
-                   encoded_red(textureLoad(image, vec2<i32>(high.x, low.y), 0)), t.x),
-               mix(encoded_red(textureLoad(image, vec2<i32>(low.x, high.y), 0)),
-                   encoded_red(textureLoad(image, high, 0)), t.x), t.y);
+    return mix(mix(encoded_red(low),
+                   encoded_red(vec2<i32>(high.x, low.y)), t.x),
+               mix(encoded_red(vec2<i32>(low.x, high.y)),
+                   encoded_red(high), t.x), t.y);
 }
 @fragment fn fragment(v: VertexOut) -> @location(0) vec4<f32> {
     let uv = source_uv(v, textureDimensions(image));
-    var pixel = repeat_color(v, uv, textureSample(image, image_sampler, uv));
-    if appearance.texel_layout.z == 1.0 { pixel.a = 1.0; }
-    if appearance.texel_layout.z == 2.0 { pixel = vec4<f32>(min(pixel.rgb, vec3<f32>(pixel.a)), pixel.a); }
+    var pixel = repeat_color(v, uv, artwork(uv));
     if appearance.x.w >= 3.0 {
         let alpha = image_alpha(uv + vec2<f32>(0.0, appearance.texel_layout.y * 0.5));
         var color = vec3<f32>(0.0);
@@ -214,14 +223,6 @@ fn image_alpha(uv: vec2<f32>) -> f32 {
 @fragment fn fragment_direct_coverage(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(image, image_sampler, v.uv).r) * v.color;
 }
-@fragment fn fragment_direct_bc1(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = textureSample(image, image_sampler, v.uv);
-    return vec4<f32>(pixel.rgb, 1.0) * v.color;
-}
-@fragment fn fragment_direct_bc3(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = textureSample(image, image_sampler, v.uv);
-    return vec4<f32>(min(pixel.rgb, vec3<f32>(pixel.a)), pixel.a) * v.color;
-}
 fn regional_uv(v: VertexOut) -> vec2<f32> {
     let half_texel = 0.5 / vec2<f32>(textureDimensions(image));
     let inset = min(half_texel, v.source_window.zw * 0.5);
@@ -231,14 +232,6 @@ fn regional_uv(v: VertexOut) -> vec2<f32> {
 }
 @fragment fn fragment_regional(v: VertexOut) -> @location(0) vec4<f32> {
     return textureSample(image, image_sampler, regional_uv(v)) * v.color;
-}
-@fragment fn fragment_regional_bc1(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = textureSample(image, image_sampler, regional_uv(v));
-    return vec4<f32>(pixel.rgb, 1.0) * v.color;
-}
-@fragment fn fragment_regional_bc3(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = textureSample(image, image_sampler, regional_uv(v));
-    return vec4<f32>(min(pixel.rgb, vec3<f32>(pixel.a)), pixel.a) * v.color;
 }
 @group(0) @binding(3) var chroma_u: texture_2d<f32>;
 @group(0) @binding(4) var chroma_v: texture_2d<f32>;

@@ -42,8 +42,7 @@ const IMAGE_SCALE: f64 = 1.0;
 pub struct Image {
     image_data: Option<ImageBrush>,
     resource: Option<ResourceLease>,
-    tiles: Vec<ImageTile>,
-    tiled_size: Size,
+    resource_size: Size,
     source_rect: Option<Rect>,
     sampling: crate::peniko::ImageQuality,
     alpha_layout: crate::frame::ImageAlphaLayout,
@@ -61,18 +60,6 @@ pub struct Image {
     adjustment: crate::frame::ImageColorAdjustment,
     content_size: Size,
     paint_visible: bool,
-}
-
-/// One resident tile, including its sampling gutter. `clip` is its interior in
-/// original-image coordinates; `transform` maps logical tile pixels into that image.
-#[derive(Clone, Debug)]
-pub struct ImageTile {
-    /// Actual raster or prepared-texture storage retained by this tile draw.
-    pub resource: ResourceLease,
-    /// Forward mapping from logical tile pixels into original-image coordinates.
-    pub transform: Affine,
-    /// Tile interior in original-image coordinates, excluding its gutter.
-    pub clip: Rect,
 }
 
 // --- MARK: BUILDERS
@@ -172,17 +159,15 @@ impl Image {
         Self {
             sampling: image_data.sampler.quality,
             image_data: Some(image_data),
-            ..Self::tiled(Size::ZERO, Vec::new())
+            ..Self::placeholder(Size::ZERO)
         }
     }
 
-    /// Metadata-only images have no tiles until their visible resources arrive.
-    pub fn tiled(size: Size, tiles: Vec<ImageTile>) -> Self {
+    fn placeholder(size: Size) -> Self {
         Self {
             image_data: None,
             resource: None,
-            tiles,
-            tiled_size: size,
+            resource_size: size,
             source_rect: None,
             sampling: Default::default(),
             alpha_layout: Default::default(),
@@ -203,25 +188,25 @@ impl Image {
         }
     }
 
-    pub fn set_tiles(this: &mut WidgetMut<'_, Self>, size: Size, tiles: Vec<ImageTile>) {
-        let layout_changed = this.widget.image_data.is_some() || this.widget.tiled_size != size;
-        this.widget.image_data = None;
-        this.widget.resource = None;
-        this.widget.tiles = tiles;
-        this.widget.tiled_size = size;
-        if layout_changed {
-            this.ctx.request_layout();
-        } else {
-            this.ctx.request_render();
-        }
-    }
-
     /// Draw a decoded host resource without manufacturing an RGBA image.
     pub fn from_resource(lease: ResourceLease) -> Self {
         let [w, h] = lease.image_size().expect("image resource");
         Self {
             resource: Some(lease),
-            ..Self::tiled(Size::new(w.into(), h.into()), Vec::new())
+            ..Self::placeholder(Size::new(w.into(), h.into()))
+        }
+    }
+
+    /// Release a hidden image while preserving its space in the layout.
+    pub fn clear_resource(this: &mut WidgetMut<'_, Self>, size: Size) {
+        let old_size = this.widget.preferred_size();
+        this.widget.image_data = None;
+        this.widget.resource = None;
+        this.widget.resource_size = size;
+        if old_size != this.widget.preferred_size() {
+            this.ctx.request_layout();
+        } else {
+            this.ctx.request_render();
         }
     }
 
@@ -231,8 +216,7 @@ impl Image {
         let size = Size::new(w.into(), h.into());
         let old_size = this.widget.preferred_size();
         this.widget.image_data = None;
-        this.widget.tiles.clear();
-        this.widget.tiled_size = size;
+        this.widget.resource_size = size;
         this.widget.resource = Some(lease);
         if this.widget.preferred_size() != old_size {
             this.ctx.request_layout();
@@ -279,7 +263,7 @@ impl Image {
     }
 
     /// Apply a normalized grid to a single fitted image or atlas view.
-    /// This excludes corner mapping, tiled resources, nine-slice and repetition.
+    /// This excludes corner mapping, nine-slice and repetition.
     pub fn with_warp(mut self, warp: Option<ImageWarp>) -> Self {
         self.warp = warp;
         self
@@ -461,7 +445,6 @@ impl Image {
         this.widget.sampling = image_data.sampler.quality;
         this.widget.image_data = Some(image_data);
         this.widget.resource = None;
-        this.widget.tiles.clear();
         if this.widget.preferred_size() != old_size {
             this.ctx.request_layout();
         } else {
@@ -488,70 +471,15 @@ impl Image {
 }
 
 impl Image {
-    fn paint_repacked(
-        &self,
-        ctx: &mut PaintCtx<'_>,
-        painter: &mut Painter<'_>,
-        bounds: Rect,
-        transform: Affine,
-        source_rect: Option<Rect>,
-    ) -> bool {
-        let Some(resource) = &self.resource else {
-            return false;
-        };
-        let Some((layout, page)) = resource.repacked_image() else {
-            return false;
-        };
-        let [width, height] = resource.image_size().expect("repacked image dimensions");
-        let [sx, sy] = [
-            f64::from(layout.content_size[0]) / f64::from(width),
-            f64::from(layout.content_size[1]) / f64::from(height),
-        ];
-        let author_to_texels = Affine::scale_non_uniform(sx, sy);
-        let to_working = if layout.transposed {
-            Affine::new([0., 1., 1., 0., 0., 0.]) * author_to_texels
-        } else {
-            author_to_texels
-        };
-        let to_author = to_working.inverse();
-        let start = source_rect
-            .map_or(Point::ORIGIN, |rect| rect.origin())
-            .to_vec2();
-        ctx.set_image_sampling_transform(true);
-        for piece in &layout.pieces {
-            let [x, y] = piece.source.map(f64::from);
-            let [w, h] = piece.size.map(f64::from);
-            let logical = to_author.transform_rect_bbox(Rect::new(x, y, x + w, y + h));
-            let visible = (logical - start).intersect(bounds);
-            if visible.width() <= 0. || visible.height() <= 0. {
-                continue;
-            }
-            let [u, v] = piece.page.map(f64::from);
-            let author_to_page = Affine::translate((u - x, v - y)) * to_working;
-            let gutter = Rect::new(u - 1., v - 1., u + w + 1., v + h + 1.);
-            let window = source_rect.map_or(gutter, |r| {
-                gutter.intersect(author_to_page.transform_rect_bbox(r))
-            });
-            ctx.set_image_source_rect(Some(window));
-            ctx.draw_resource_image(
-                painter,
-                page,
-                visible,
-                transform,
-                author_to_page * Affine::translate(start),
-                self.sampler(),
-            );
-        }
-        ctx.set_image_source_rect(source_rect);
-        true
-    }
-
     fn color_rect(&self) -> Option<Rect> {
         self.source_rect.or_else(|| {
             (self.alpha_layout == crate::frame::ImageAlphaLayout::TopBottom).then(|| {
-                let size = self.image_data.as_ref().map_or(self.tiled_size, |image| {
-                    Size::new(image.image.width.into(), image.image.height.into())
-                });
+                let size = self
+                    .image_data
+                    .as_ref()
+                    .map_or(self.resource_size, |image| {
+                        Size::new(image.image.width.into(), image.image.height.into())
+                    });
                 self.alpha_layout.size(size).to_rect()
             })
         })
@@ -568,7 +496,7 @@ impl Image {
             return rect.size() / IMAGE_SCALE;
         }
         let Some(image_data) = &self.image_data else {
-            return self.tiled_size;
+            return self.resource_size;
         };
         Size::new(
             image_data.image.width as f64 / IMAGE_SCALE,
@@ -781,7 +709,7 @@ impl Widget for Image {
         props: &PropertiesRef<'_>,
         painter: &mut Painter<'_>,
     ) {
-        if !self.paint_visible {
+        if !self.paint_visible || (self.image_data.is_none() && self.resource.is_none()) {
             return;
         }
         ctx.set_image_color(self.color);
@@ -832,57 +760,6 @@ impl Widget for Image {
         let image_size = self.preferred_size();
         let transform = object_fit.affine(content_box, image_size.to_rect());
 
-        if self.image_data.is_none() && self.resource.is_none() {
-            let source = source_rect.unwrap_or(self.tiled_size.to_rect());
-            let transform = transform * Affine::translate(-source.origin().to_vec2());
-            if transform.determinant() == 0. {
-                return;
-            }
-            let visible = transform
-                .inverse()
-                .transform_rect_bbox(content_box)
-                .intersect(source);
-            painter.with_fill_clip(content_box, |painter| {
-                for tile in &self.tiles {
-                    // Edge tiles also cover source windows extending beyond the
-                    // image. Their clamped gutters preserve ordinary edge padding.
-                    let mut interior = tile.clip;
-                    if interior.x0 == 0. {
-                        interior.x0 = interior.x0.min(source.x0);
-                    }
-                    if interior.y0 == 0. {
-                        interior.y0 = interior.y0.min(source.y0);
-                    }
-                    if interior.x1.round() == self.tiled_size.width {
-                        interior.x1 = interior.x1.max(source.x1);
-                    }
-                    if interior.y1.round() == self.tiled_size.height {
-                        interior.y1 = interior.y1.max(source.y1);
-                    }
-                    let bounds = interior.intersect(visible);
-                    if bounds.width() <= 0. || bounds.height() <= 0. {
-                        continue;
-                    }
-                    let sampling = tile.transform.inverse();
-                    ctx.set_image_source_rect(
-                        source_rect.map(|rect| sampling.transform_rect_bbox(rect)),
-                    );
-                    // Crop adjacent tile interiors directly. Separate antialiased
-                    // clip layers would double-blend their shared raster edges.
-                    ctx.draw_resource_image(
-                        painter,
-                        &tile.resource,
-                        bounds,
-                        transform,
-                        sampling,
-                        self.sampler(),
-                    );
-                }
-            });
-            ctx.set_image_source_rect(source_rect);
-            return;
-        }
-
         // Object-fit is axis-aligned before the widget's transform. Crop the
         // quad in that local space so rotation and opacity need no clip target.
         if transform.determinant() == 0. {
@@ -925,11 +802,6 @@ impl Widget for Image {
             if needs_clip {
                 painter.pop_clip();
             }
-            return;
-        }
-        if self.alpha_layout == crate::frame::ImageAlphaLayout::Native
-            && self.paint_repacked(ctx, painter, bounds, transform, source_rect)
-        {
             return;
         }
         if let Some(image) = &self.image_data {
@@ -1005,124 +877,6 @@ mod tests {
                 matches!(command, Command::Draw(id) if matches!(scene.draw_op(*id), Draw::Fill { brush: Brush::Image(_), .. }))
             }).count()
         }).sum()
-    }
-
-    #[test]
-    fn repacked_crop_records_both_pieces_against_one_page() {
-        use crate::{imaging::record::Geometry, resources::ResourceRegistry};
-        use reel_core::{
-            budget::{Domain, BudgetPool, OwnedBytes},
-            identity::{AssetKey, ContentVersion, ResourceVersion},
-            prepared_atlas::{RepackedImage, RepackedPiece},
-            texture::{
-                ColorEncoding, ImageView, TextureDescriptor, TextureFormat, TextureLayout,
-                TexturePayload, TextureStorageLayout,
-            },
-        };
-        let pool = BudgetPool::new(4096);
-        let mut registry = ResourceRegistry::new(2).unwrap();
-        let version = |key: &str| ResourceVersion {
-            key: AssetKey(key.into()),
-            version: ContentVersion([0; 32]),
-        };
-        let size: [u32; 2] = [16, 24];
-        let len = u64::from(size[0] * size[1] * 4);
-        let page = registry
-            .register_texture(
-                version("page"),
-                TexturePayload::new(
-                    TextureDescriptor {
-                        format: TextureFormat::SrgbRgba8,
-                        layout: TextureLayout::identity(size),
-                        storage_layout: TextureStorageLayout::Linear,
-                        mip_count: 1,
-                        source_encoding: ColorEncoding::Srgb,
-                    },
-                    OwnedBytes::new(vec![0; len as usize], &pool, Domain::Image).unwrap(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        let source = registry
-            .register_prepared_atlas_view(
-                version("portrait"),
-                ImageView {
-                    logical_size: [40, 20],
-                    content_origin: [0; 2],
-                    content_size: size,
-                },
-                ColorEncoding::Srgb,
-                registry.acquire(page).unwrap(),
-                Some(RepackedImage {
-                    content_size: [20, 10],
-                    transposed: true,
-                    pieces: vec![
-                        RepackedPiece {
-                            source: [0, 0],
-                            size: [6, 8],
-                            page: [1, 1],
-                        },
-                        RepackedPiece {
-                            source: [2, 8],
-                            size: [7, 12],
-                            page: [1, 11],
-                        },
-                    ],
-                }),
-            )
-            .unwrap();
-        let widget = NewWidget::new(
-            Image::from_resource(registry.acquire(source).unwrap())
-                .with_source_rect(Some(Rect::new(4., 2., 28., 16.))),
-        )
-        .with_props(ObjectFit::Stretch);
-        let mut root = RenderRoot::new(
-            widget,
-            |_| {},
-            RenderRootOptions {
-                default_properties: Arc::new(DefaultProperties::new()),
-                use_system_fonts: false,
-                size_policy: WindowSizePolicy::User,
-                size: PhysicalSize::new(24, 14),
-                scale_factor: 1.,
-                default_font: None,
-            },
-        );
-        let (plan, _) = root.redraw();
-        let mut actual = Vec::new();
-        for layer in &plan.layers {
-            let VisualLayerKind::Scene(scene) = &layer.kind else {
-                continue;
-            };
-            for range in layer
-                .command_owners()
-                .iter()
-                .filter(|v| v.image_resource.is_some())
-            {
-                assert_eq!(range.image_resource.unwrap().resource, page);
-                assert!(range.image_sampling_transform);
-                for command in &scene.commands()[range.commands.clone()] {
-                    let Command::Draw(id) = command else {
-                        continue;
-                    };
-                    if let Draw::Fill {
-                        shape: Geometry::Rect(rect),
-                        brush_transform: Some(sampling),
-                        ..
-                    } = scene.draw_op(*id)
-                    {
-                        actual.push((*rect, *sampling * rect.origin()));
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            actual,
-            vec![
-                (Rect::new(0., 0., 12., 10.), Point::new(2., 3.)),
-                (Rect::new(12., 2., 24., 14.), Point::new(1., 11.))
-            ]
-        );
     }
 
     #[test]

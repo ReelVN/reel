@@ -302,7 +302,7 @@ fn advice(phase: &str) -> Option<&'static str> {
         "session_gc" | "vm_slice" | "ui_layout" | "ui_widget_sync" => {
             Some("Inspect repeated object allocation and full UI rebuilds in this scene.")
         }
-        "asset_pump" | "image_coverage" | "image_convert" | "image_transfer" => {
+        "asset_pump" | "image_convert" | "image_transfer" => {
             Some("Inspect first-use image sizes and repeated requests for the same art.")
         }
         "surface_acquire" | "present" | "render_fence" => {

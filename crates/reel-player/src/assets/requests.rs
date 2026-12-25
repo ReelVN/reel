@@ -126,15 +126,6 @@ impl Loads {
             load.phase.needs_submission()
         });
     }
-
-    pub(super) fn next_atlas(&self, after: LoadId, limit: LoadId) -> Option<LoadId> {
-        let start = self.order.partition_point(|id| *id <= after);
-        self.order[start..]
-            .iter()
-            .copied()
-            .take_while(|id| *id <= limit)
-            .find(|id| matches!(self[id].phase, Phase::AtlasResolve(_) | Phase::AtlasWait(_)))
-    }
 }
 
 impl std::ops::Index<&LoadId> for Loads {

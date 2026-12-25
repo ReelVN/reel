@@ -63,7 +63,6 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
             old.clone(),
             pixels,
             [1, 1],
-            reel_ui::peniko::ImageFormat::Rgba8,
             reel_ui::peniko::ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )
@@ -90,6 +89,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
         registry.register(
             old,
             ResourceData::Image {
+                layout: reel_core::texture::ImageLayout::identity([image.width, image.height]),
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb
             }
@@ -131,6 +131,10 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
         .register(
             version(2),
             ResourceData::Image {
+                layout: reel_core::texture::ImageLayout::identity([
+                    new_image.width,
+                    new_image.height,
+                ]),
                 image: new_image,
                 encoding: ColorEncoding::Srgb,
             },
@@ -313,9 +317,9 @@ fn test_image_data(lease: &reel_ui::resources::ResourceLease) -> reel_ui::peniko
     let image = lease.image_descriptor().unwrap();
     reel_ui::peniko::ImageData {
         data: lease.read_pixels().unwrap().blob(),
-        format: image.format,
+        format: reel_ui::peniko::ImageFormat::Rgba8,
         alpha_type: image.alpha_type,
-        width: image.width,
-        height: image.height,
+        width: image.layout.storage_size[0],
+        height: image.layout.storage_size[1],
     }
 }

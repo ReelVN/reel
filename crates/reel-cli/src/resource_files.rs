@@ -149,33 +149,6 @@ pub(crate) fn selected(
     root: &Path,
     target: &ResourceTarget,
 ) -> io::Result<BTreeMap<String, PathBuf>> {
-    select(root, target, |_, _| true)
-}
-
-/// Visit only ancestors of the requested literal paths. Walking directory
-/// entries keeps their actual spelling even on case-insensitive file systems.
-pub(crate) fn selected_exact(
-    root: &Path,
-    target: &ResourceTarget,
-    names: &BTreeSet<&str>,
-) -> io::Result<BTreeMap<String, PathBuf>> {
-    let directories: BTreeSet<_> = names
-        .iter()
-        .flat_map(|name| name.match_indices('/').map(|(end, _)| &name[..end]))
-        .collect();
-    select(root, target, |base, entry| {
-        entry.depth() == 0
-            || logical_name(base, entry.path()).is_some_and(|key| {
-                names.contains(key.as_str()) || directories.contains(key.as_str())
-            })
-    })
-}
-
-fn select(
-    root: &Path,
-    target: &ResourceTarget,
-    include: impl Fn(&Path, &walkdir::DirEntry) -> bool,
-) -> io::Result<BTreeMap<String, PathBuf>> {
     let mut files = BTreeMap::new();
     let mut select = |key: String, file| {
         validate_logical_path(&key).map_err(|error| match error.kind() {
@@ -185,14 +158,9 @@ fn select(
         files.insert(key, file);
         Ok(())
     };
-    visit_files(root, true, |entry| include(root, entry), &mut select)?;
+    visit_files(root, true, |_| true, &mut select)?;
     for overlay in target.overlay_directories(root)?.into_iter().rev() {
-        visit_files(
-            &overlay,
-            false,
-            |entry| include(&overlay, entry),
-            &mut select,
-        )?;
+        visit_files(&overlay, false, |_| true, &mut select)?;
     }
     Ok(files)
 }

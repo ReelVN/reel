@@ -361,11 +361,7 @@ impl Backend {
                 return Err(retry.cause);
             }
         }
-        let image_growth = self.images.validate(
-            &plan.images,
-            self.context.capabilities(),
-            limits.resource_bytes,
-        )?;
+        let image_growth = self.images.validate(&plan.images, limits.resource_bytes)?;
         // Captures need independent outputs; release the ordinary scratch cache
         // before reserving them. New images also take priority under pressure.
         // Flights keep any targets that the device still owns alive.
@@ -423,21 +419,6 @@ impl Backend {
                 &mut touched,
             )
         };
-        let upload = upload.and_then(|ready| {
-            if !ready || plan.aliases.is_empty() {
-                return Ok(ready);
-            }
-            images.reserve(plan.aliases.len());
-            for alias in &plan.aliases {
-                let backing = images
-                    .get(&alias.backing.handle())
-                    .ok_or(GpuError::InvalidSize)?
-                    .clone();
-                let image = resources::Image::atlas(backing, alias.source)?;
-                images.insert(alias.source.handle(), Rc::new(image));
-            }
-            Ok(ready)
-        });
         drop(plan);
         let ready = match upload {
             Ok(ready) => ready,
@@ -661,83 +642,6 @@ impl RenderBackend for Backend {
         RenderCaps {
             consumer: ConsumerKind::Device,
             rasterizes: true,
-            formats: match (
-                self.context.capabilities().bc,
-                self.context.capabilities().bgra,
-                self.context.capabilities().half_float,
-            ) {
-                (true, true, true) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::Bgra8,
-                    PixelFormat::LinearRgba16Float,
-                    PixelFormat::Bc1Rgb,
-                    PixelFormat::Bc3Rgba,
-                    PixelFormat::SrgbBc1Rgb,
-                    PixelFormat::SrgbBc3Rgba,
-                ],
-                (true, true, false) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::Bgra8,
-                    PixelFormat::Bc1Rgb,
-                    PixelFormat::Bc3Rgba,
-                    PixelFormat::SrgbBc1Rgb,
-                    PixelFormat::SrgbBc3Rgba,
-                ],
-                (true, false, true) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::LinearRgba16Float,
-                    PixelFormat::Bc1Rgb,
-                    PixelFormat::Bc3Rgba,
-                    PixelFormat::SrgbBc1Rgb,
-                    PixelFormat::SrgbBc3Rgba,
-                ],
-                (true, false, false) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::Bc1Rgb,
-                    PixelFormat::Bc3Rgba,
-                    PixelFormat::SrgbBc1Rgb,
-                    PixelFormat::SrgbBc3Rgba,
-                ],
-                (false, true, true) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::Bgra8,
-                    PixelFormat::LinearRgba16Float,
-                ],
-                (false, true, false) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::Bgra8,
-                ],
-                (false, false, true) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                    PixelFormat::SrgbRgba8,
-                    PixelFormat::LinearRgba16Float,
-                ],
-                (false, false, false) => &[
-                    PixelFormat::Rgba8,
-                    PixelFormat::SrgbRgb8,
-                    PixelFormat::Yuv422,
-                ],
-            },
             effects: &[
                 RenderEffect::Groups,
                 RenderEffect::Clips,

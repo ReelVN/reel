@@ -186,7 +186,7 @@ pub(super) struct CompositeInputs<'a> {
     pub backdrop: &'a wgpu::TextureView,
 }
 pub struct Pipelines {
-    instances: Mutex<[Option<Arc<wgpu::RenderPipeline>>; 22]>,
+    instances: Mutex<[Option<Arc<wgpu::RenderPipeline>>; 10]>,
     paint_shader: wgpu::ShaderModule,
     bounded_shader: Option<wgpu::ShaderModule>,
     resample_shader: wgpu::ShaderModule,
@@ -194,10 +194,10 @@ pub struct Pipelines {
     resample_construction: Mutex<()>,
     pub paint: wgpu::RenderPipeline,
     pub coverage: wgpu::RenderPipeline,
-    pub direct: [wgpu::RenderPipeline; 8],
-    pub bounded: Option<[wgpu::RenderPipeline; 7]>,
-    pub bounded_opaque: Option<[wgpu::RenderPipeline; 3]>,
-    pub opaque: [wgpu::RenderPipeline; 3],
+    pub direct: [wgpu::RenderPipeline; 4],
+    pub bounded: Option<[wgpu::RenderPipeline; 3]>,
+    pub bounded_opaque: Option<wgpu::RenderPipeline>,
+    pub opaque: wgpu::RenderPipeline,
     pub yuv: wgpu::RenderPipeline,
     pub yuv_layout: wgpu::BindGroupLayout,
     pub composite: wgpu::RenderPipeline,
@@ -211,7 +211,6 @@ pub struct Pipelines {
     pub samplers: [wgpu::Sampler; 4],
     pub nearest_samplers: [wgpu::Sampler; 4],
     pub plain_appearance: wgpu::Buffer,
-    pub block_appearance: [wgpu::Buffer; 2],
     pub masks: super::mask::Cache,
     pub effects: super::effect::Cache,
 }
@@ -250,7 +249,6 @@ impl Pipelines {
             samplers,
             nearest_samplers,
             plain_appearance,
-            block_appearance,
         ) = validation_scope(gpu, || {
             let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("paint"),
@@ -344,15 +342,6 @@ impl Pipelines {
                 contents: &[0u8; 160],
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-            let block_appearance = std::array::from_fn(|index| {
-                let mut values = [[0f32; 4]; 10];
-                values[8][2] = (index + 1) as f32;
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("fixed block texture appearance"),
-                    contents: bytemuck::cast_slice(&values),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                })
-            });
             (
                 paint_layout,
                 composite_layout,
@@ -364,7 +353,6 @@ impl Pipelines {
                 samplers,
                 nearest_samplers,
                 plain_appearance,
-                block_appearance,
             )
         })?;
 
@@ -433,41 +421,19 @@ impl Pipelines {
             validation_scope(gpu, || {
                 let direct = [
                     "fragment_direct",
-                    "fragment_direct_bc1",
-                    "fragment_direct_bc3",
                     "fragment_regional",
-                    "fragment_regional_bc1",
-                    "fragment_regional_bc3",
                     "fragment_direct_coverage",
                     "fragment_solid",
                 ]
                 .map(|entry| paint_pipeline(&paint_shader, entry, over));
                 let bounded = bounded_shader.as_ref().map(|shader| {
-                    [
-                        "fragment_direct",
-                        "fragment_direct_bc1",
-                        "fragment_direct_bc3",
-                        "fragment_solid",
-                        "fragment_regional",
-                        "fragment_regional_bc1",
-                        "fragment_regional_bc3",
-                    ]
-                    .map(|entry| paint_pipeline(shader, entry, over))
+                    ["fragment_direct", "fragment_solid", "fragment_regional"]
+                        .map(|entry| paint_pipeline(shader, entry, over))
                 });
-                let bounded_opaque = bounded_shader.as_ref().map(|shader| {
-                    [
-                        "fragment_direct_bc1",
-                        "fragment_solid",
-                        "fragment_regional_bc1",
-                    ]
-                    .map(|entry| paint_pipeline(shader, entry, None))
-                });
-                let opaque = [
-                    "fragment_direct_bc1",
-                    "fragment_regional_bc1",
-                    "fragment_solid",
-                ]
-                .map(|entry| paint_pipeline(&paint_shader, entry, None));
+                let bounded_opaque = bounded_shader
+                    .as_ref()
+                    .map(|shader| paint_pipeline(shader, "fragment_solid", None));
+                let opaque = paint_pipeline(&paint_shader, "fragment_solid", None);
                 (direct, bounded, bounded_opaque, opaque)
             })
         };
@@ -521,7 +487,6 @@ impl Pipelines {
             samplers,
             nearest_samplers,
             plain_appearance,
-            block_appearance,
             masks: super::mask::Cache::default(),
             effects: super::effect::Cache::default(),
         })

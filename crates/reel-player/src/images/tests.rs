@@ -59,14 +59,6 @@ fn fixed_images(sources: impl IntoIterator<Item = ImageSource>) -> (StageView, V
     (StageView::capture(&stage), nodes)
 }
 
-fn request_manifest(images: &mut Images, manifest: PreparedImage) -> String {
-    let source = ImageSource::encoded(Arc::<[u8]>::from(manifest.encode()));
-    let owner = source.key().to_owned();
-    let (view, _) = fixed_images([source]);
-    images.request_stage(&view);
-    owner
-}
-
 #[test]
 fn offscreen_images_wait_for_visibility_and_reuse_recent_pixels_on_return() {
     let (mut images, wake) = loader();
@@ -167,12 +159,7 @@ fn memory_warning_releases_recent_images_but_protects_current_and_pending_frames
 fn worker_errors_keep_constructor_location_and_cancelled_completions_cannot_resurrect() {
     for (source, resident, decode, expected) in [
         ("assets/missing.png", 1 << 20, 1 << 20, "image"),
-        (
-            "assets/chime.wav",
-            1 << 20,
-            1 << 20,
-            "expected PNG, JPEG, static WebP or QOI artwork",
-        ),
+        ("assets/chime.wav", 1 << 20, 1 << 20, "WebP"),
         ("assets/panels.png", 1, 1 << 20, "resident budget"),
         ("assets/panels.png", 1 << 20, 1, "limit"),
     ] {
@@ -261,12 +248,12 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use std::{cell::RefCell, rc::Rc, time::Instant};
-    const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
+    use crate::assets::tests::PANELS;
     for supersede in [false, true] {
         let mut host = None;
         let assets = crate::assets::tests::with_reader(
             AssetOptions {
-                input_bytes: PNG.len() as u64 * 2,
+                input_bytes: PANELS.len() as u64 * 2,
                 ..Default::default()
             },
             |wake| {
@@ -283,7 +270,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
                             version: ContentVersion([index; 32]),
                         },
                         MemoryAsset {
-                            bytes: OwnedBytes::new(PNG.to_vec(), &storage, Domain::Archive)
+                            bytes: OwnedBytes::new(PANELS.to_vec(), &storage, Domain::Archive)
                                 .unwrap(),
                             media_type: None,
                         },
@@ -346,83 +333,4 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
         assert_eq!(images.pool.usage().bytes, 0);
         assert_eq!(images.work.usage().bytes, 0);
     }
-}
-
-#[test]
-fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() {
-    const PANEL_BYTES: u64 = 160 * 90 * 4;
-    let (mut images, wake) = configured(PANEL_BYTES, 1 << 20);
-    images.request(wanted(&["assets/panels.png"]));
-    assert!(!images.metadata_ready());
-    ready(&mut images, &wake).unwrap();
-    images.commit();
-    let old_frame = images.loaded["assets/panels.png"].clone();
-    let manifest =
-        PreparedImage::new(1024, 512, 128, reel_core::prepared_image::TileEncoding::Png).unwrap();
-    let owner = request_manifest(&mut images, manifest);
-    assert!(!images.metadata_ready());
-    assert!(!images.poll().unwrap());
-    // An encoded manifest completes synchronously in Assets::maintain; no
-    // decoder thread wake is needed before taking its metadata next poll.
-    assert!(images.poll().unwrap());
-    assert!(images.metadata_ready());
-    images.commit();
-    assert!(images.loaded.is_empty());
-    assert_eq!(images.pool.usage().bytes, PANEL_BYTES);
-    let optional = TileDemand {
-        owner,
-        required: false,
-        dimensions: [96, 96],
-        plan: images
-            .assets
-            .plan_tile("assets/sun.jpg", manifest.tile_encoding, [96, 96]),
-        transform: Affine::IDENTITY,
-        clip: Rect::new(0., 0., 96., 96.),
-    };
-    assert!(images.request_tiles(BTreeMap::from([("assets/sun.jpg".into(), optional)])));
-    for _ in 0..2 {
-        assert!(images.metadata_ready());
-        assert!(images.poll().unwrap());
-        assert!(!images.settled, "optional pixels still need a retry");
-    }
-    assert!(images.pending.is_empty());
-    assert!(!old_frame.is_retired());
-    drop(old_frame);
-    let revision = images.content_revision;
-    assert!(images.poll().unwrap());
-    assert_eq!(
-        images.pending.len(),
-        1,
-        "released resident capacity reopens optional IO"
-    );
-    while !images.loaded.contains_key("assets/sun.jpg") {
-        wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(images.poll().unwrap());
-    }
-    assert!(images.settled);
-    assert_eq!(
-        images.content_revision, revision,
-        "neighboring tiles do not change the visible frame"
-    );
-    let mut visible = images.tiles.clone();
-    visible.get_mut("assets/sun.jpg").unwrap().required = true;
-    assert!(images.request_tiles(visible));
-    assert!(images.poll().unwrap());
-    let mut nearby = images.tiles.clone();
-    nearby.get_mut("assets/sun.jpg").unwrap().required = false;
-    assert!(images.request_tiles(nearby));
-    images.release_idle();
-    assert!(images.loaded.is_empty());
-    let mut moved = images.tiles.clone();
-    moved.get_mut("assets/sun.jpg").unwrap().clip.x0 += 1.;
-    assert!(images.request_tiles(moved));
-    assert!(images.poll().unwrap());
-    assert!(images.settled && images.pending.is_empty());
-    assert!(images.request_tiles(BTreeMap::new()));
-    assert!(images.metadata_ready());
-    assert!(images.poll().unwrap());
-    images.close();
-    assert!(images.metadata_ready(), "closed demand is empty");
-    assert!(!images.poll().unwrap());
-    assert_eq!(images.pool.usage().bytes, 0);
 }

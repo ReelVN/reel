@@ -1,20 +1,12 @@
 use super::*;
-use crate::{
-    common::{image_plan, retained},
-    test_support::r01_fixture as f,
-};
-use reel_core::{
-    budget::OwnedBytes,
-    identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
-};
+use crate::{common::retained, test_support::r01_fixture as f};
+use reel_core::identity::FrameId;
 use reel_ui::{
-    core::Widget,
     imaging::{
         Composite,
         record::{Clip, Draw, Group, Scene},
     },
-    peniko::{Color, ImageAlphaType, ImageFormat},
-    resources::{ColorEncoding, ResourceRegistry},
+    peniko::Color,
 };
 
 fn fill(scene: &mut Scene, rect: Rect, transform: Affine, composite: Composite) {
@@ -306,103 +298,16 @@ fn mixed_parent_keeps_independent_segments_on_both_sides_of_a_backdrop_reader() 
     );
 }
 
-fn image_frame(alpha: u8, clipped: bool) -> RenderFrame {
-    image_frame_in_group(alpha, clipped, 1.)
-}
-fn image_frame_in_group(alpha: u8, clipped: bool, opacity: f32) -> RenderFrame {
-    let pool = f::pool();
-    let mut registry = ResourceRegistry::new(3).unwrap();
-    let mut widget = f::RecordWidget::new(Scene::new());
-    widget.clip = false;
-    widget.opacity = opacity;
-    let mut handles = Vec::new();
-    for key in [1, 2] {
-        let mut bytes = vec![255; 4 * 4 * 4];
-        if key == 2 {
-            bytes[(2 * 4 + 2) * 4 + 3] = alpha;
-        }
-        let handle = registry
-            .register_image(
-                ResourceVersion {
-                    key: AssetKey(format!("occlusion-{key}")),
-                    version: ContentVersion([key; 32]),
-                },
-                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
-                [4, 4],
-                ImageFormat::Rgba8,
-                ImageAlphaType::Alpha,
-                ColorEncoding::Srgb,
-            )
-            .unwrap();
-        handles.push(handle);
-        let mut child = f::RecordWidget::new(Scene::new());
-        child.clip = clipped;
-        child.resource_draws.push((
-            registry.acquire(handle).unwrap(),
-            Rect::new(0., 0., 100., 100.),
-            Affine::IDENTITY,
-            Default::default(),
-        ));
-        widget.inner.add(
-            child.prepare(),
-            reel_ui::kurbo::Point::ZERO,
-            reel_ui::kurbo::Size::new(100., 100.),
-        );
-    }
-    let mut bridge = f::widget_bridge(widget, Affine::IDENTITY);
-    f::build(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&handles).unwrap(),
-    )
-}
-
-#[test]
-fn recorded_rgba_widgets_remove_upload_demand_and_eager_batches_stop_before_hidden_images() {
-    for clipped in [false, true] {
-        let frame = image_frame(255, clipped);
-        let selected = selection(&frame);
-        assert_eq!(draws(&frame, &selected), [false, true], "clipped={clipped}");
-        let complete = retained::Plan::default();
-        let required = |plan| {
-            image_plan::collect(std::iter::once(&frame), 4096, false, plan)
-                .unwrap()
-                .images
-                .len()
-        };
-        assert_eq!((required(&complete), required(&selected)), (2, 1));
-        let hidden = frame
-            .commands()
-            .iter()
-            .enumerate()
-            .find(|(_, c)| matches!(c.op, FrameOp::Draw(_)))
-            .unwrap()
-            .0;
-        assert_eq!(
-            selected.draw_batch_end(frame.drawing(), Some(0), 0, frame.commands().len()),
-            hidden
-        );
-        assert_eq!(
-            selected.draw_batch_end(frame.drawing(), Some(0), hidden + 1, frame.commands().len()),
-            frame.commands().len()
-        );
-    }
-    let transparent = image_frame(254, false);
-    assert_eq!(draws(&transparent, &selection(&transparent)), [true, true]);
-    let isolated = image_frame_in_group(255, true, 0.37);
-    let selected = selection(&isolated);
-    assert_eq!(draws(&isolated, &selected), [false, true]);
-    assert_eq!(
-        image_plan::collect(std::iter::once(&isolated), 4096, false, &selected)
-            .unwrap()
-            .images
-            .len(),
-        1
-    );
-}
-
 #[test]
 fn capture_preserves_all_draws() {
-    let frame = image_frame(255, false);
+    let mut scene = Scene::new();
+    fill(
+        &mut scene,
+        Rect::new(0., 0., 100., 100.),
+        Affine::IDENTITY,
+        Composite::default(),
+    );
+    let frame = frame(scene);
     assert!(
         Plan::collect(std::iter::once(&frame), [400, 300], true)
             .rows

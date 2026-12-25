@@ -2,7 +2,7 @@
 use super::{AssetKind, ImageUse, Load, RetainedAssetKind};
 use hashbrown::HashTable;
 use reel_core::budget::BudgetPool;
-use reel_ui::resources::{PreparedResource, ResourceHandle, ResourceLease, ResourceWeak};
+use reel_ui::resources::{ResourceData, ResourceHandle, ResourceLease, ResourceWeak};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 struct Entry {
@@ -128,11 +128,10 @@ impl Origins {
     pub(super) fn publish(
         &mut self,
         load: &Load,
-        resource: PreparedResource,
+        resource: ResourceData,
     ) -> Result<ResourceLease, String> {
         let version = load.version();
-        let lease = resource
-            .publish(version)
+        let lease = ResourceLease::from_owned(version, resource)
             .map_err(|e| format!("asset resource: {e:?}"))?;
         if load.reloadable {
             self.remember(load.kind, &lease);

@@ -25,14 +25,6 @@ struct VertexOut {
 @fragment fn fragment_direct(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(vec4<f16>(textureSample(image, image_sampler, v.uv)) * v.color);
 }
-@fragment fn fragment_direct_bc1(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = vec4<f16>(textureSample(image, image_sampler, v.uv));
-    return vec4<f32>(vec4<f16>(pixel.rgb, 1.0h) * v.color);
-}
-@fragment fn fragment_direct_bc3(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = vec4<f16>(textureSample(image, image_sampler, v.uv));
-    return vec4<f32>(vec4<f16>(min(pixel.rgb, vec3<f16>(pixel.a)), pixel.a) * v.color);
-}
 fn regional_uv(v: VertexOut) -> vec2<f32> {
     let half_texel = 0.5 / vec2<f32>(textureDimensions(image));
     let inset = min(half_texel, v.source_window.zw * 0.5);
@@ -42,12 +34,4 @@ fn regional_uv(v: VertexOut) -> vec2<f32> {
 }
 @fragment fn fragment_regional(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(vec4<f16>(textureSample(image, image_sampler, regional_uv(v))) * v.color);
-}
-@fragment fn fragment_regional_bc1(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = vec4<f16>(textureSample(image, image_sampler, regional_uv(v)));
-    return vec4<f32>(vec4<f16>(pixel.rgb, 1.0h) * v.color);
-}
-@fragment fn fragment_regional_bc3(v: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = vec4<f16>(textureSample(image, image_sampler, regional_uv(v)));
-    return vec4<f32>(vec4<f16>(min(pixel.rgb, vec3<f16>(pixel.a)), pixel.a) * v.color);
 }

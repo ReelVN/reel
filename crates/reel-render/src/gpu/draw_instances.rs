@@ -17,7 +17,6 @@ impl Context<'_> {
         outer: Affine,
         at: RecordLocation,
         image: &resources::Image,
-        coverage: Option<&reel_core::image_coverage::ImageCoverage>,
     ) -> Result<bool, GpuError> {
         if self.state.mesh_clip.is_some()
             || image.yuv.is_some()
@@ -35,9 +34,7 @@ impl Context<'_> {
             outer,
             image.layout,
             image.uv_transform(),
-            coverage,
             self.state.size,
-            image.backing.is_some(),
             at,
         )?
         else {
@@ -64,23 +61,17 @@ impl Context<'_> {
             batch.brush.sampler.y_extend == Extend::Repeat,
         ];
         let appearance = image_appearance(image, appearance, batch.brush.sampler.quality, repeat);
-        let direct = geometry.direct_paint(
-            mesh::PaintSource::Texture,
-            repeat,
-            appearance.as_ref(),
-            image.texture_format,
-        );
+        let direct = geometry.direct_paint(mesh::PaintSource::Texture, repeat, appearance.as_ref());
         let mut state = PaintState {
             image: image.view.clone(),
             brush: None,
-            texture_format: image.texture_format,
             yuv: None,
             coverage: false,
             repeat,
             quality: batch.brush.sampler.quality,
             appearance: if direct.is_some() { None } else { appearance },
             direct,
-            bounded: geometry.bounded_color.paint(direct, image.texture_format),
+            bounded: geometry.bounded_color.paint(direct),
             opaque: geometry.opaque_paint(direct),
             scissor: geometry.scissor(self.state.scissor, self.state.size),
         };

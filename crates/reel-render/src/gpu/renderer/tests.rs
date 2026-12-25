@@ -15,8 +15,6 @@ use reel_ui::{
 };
 
 #[cfg(feature = "gpu-tests")]
-mod atlas;
-#[cfg(feature = "gpu-tests")]
 mod captures;
 mod nine_slice;
 #[cfg(feature = "gpu-tests")]
@@ -289,7 +287,7 @@ fn image_restore_fixture(
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::{
-        peniko::{ImageAlphaType, ImageFormat},
+        peniko::{ImageAlphaType},
         resources::ResourceRegistry,
     };
     let pool = pool();
@@ -311,7 +309,6 @@ fn image_restore_fixture(
                 version,
                 bytes,
                 size,
-                ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
                 reel_ui::resources::ColorEncoding::Linear,
             )
@@ -483,7 +480,7 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     drop(frame);
     renderer.poll().unwrap();
     renderer.images.clear_staging_and_retired();
-    assert_eq!(renderer.usage().resources, 8);
+    assert_eq!(renderer.usage().resources, 4);
     // Retained preparation keeps reusable targets and queue capacity until teardown.
     let pool = renderer.budgets.clone();
     drop(renderer);

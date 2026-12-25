@@ -3,7 +3,6 @@ use super::{DeviceBackend, Error, Result, color_capture::capture, log};
 use reel_core::{
     budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion, SurfaceEpoch},
-    texture::{TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
 };
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
@@ -97,83 +96,22 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
         255, 128, 128, 128, 255, 255, 255, 255, 255,
     ];
     let handle = registry
-        .register_texture(
+        .register_image(
             ResourceVersion {
                 key: AssetKey("image-color-oracle".into()),
                 version: ContentVersion([7; 32]),
             },
-            TexturePayload::new(
-                TextureDescriptor {
-                    storage_layout: Default::default(),
-                    mip_count: 1,
-                    format: TextureFormat::Rgba8,
-                    source_encoding: ColorEncoding::Linear,
-                    layout: TextureLayout::identity([4, 2]),
-                },
-                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).map_err(error)?,
-            )
-            .map_err(error)?,
-        )
-        .map_err(error)?;
-    // Native BC textures use power-of-two dimensions of at least eight pixels.
-    let bc1 = [0, 248, 224, 7, 228, 228, 228, 228].repeat(4);
-    let bc1 = registry
-        .register_texture(
-            ResourceVersion {
-                key: AssetKey("image-color-bc1".into()),
-                version: ContentVersion([8; 32]),
-            },
-            TexturePayload::new(
-                TextureDescriptor {
-                    storage_layout: Default::default(),
-                    mip_count: 1,
-                    format: TextureFormat::Bc1Rgb,
-                    source_encoding: ColorEncoding::Linear,
-                    layout: TextureLayout::identity([8, 8]),
-                },
-                OwnedBytes::new(bc1, &pool, reel_core::budget::Domain::Image).map_err(error)?,
-            )
-            .map_err(error)?,
-        )
-        .map_err(error)?;
-    let bc3 = [
-        255, 0, 136, 198, 250, 136, 198, 250, 0, 248, 224, 7, 228, 228, 228, 228,
-    ]
-    .repeat(4);
-    let bc3 = registry
-        .register_texture(
-            ResourceVersion {
-                key: AssetKey("image-color-bc3".into()),
-                version: ContentVersion([9; 32]),
-            },
-            TexturePayload::new(
-                TextureDescriptor {
-                    storage_layout: Default::default(),
-                    mip_count: 1,
-                    format: TextureFormat::Bc3Rgba,
-                    source_encoding: ColorEncoding::Linear,
-                    layout: TextureLayout::identity([8, 8]),
-                },
-                OwnedBytes::new(bc3, &pool, reel_core::budget::Domain::Image).map_err(error)?,
-            )
-            .map_err(error)?,
+            OwnedBytes::new(bytes, &pool, Domain::Image).map_err(|e| error(e.reason))?,
+            [4, 2],
+            reel_ui::peniko::ImageAlphaType::AlphaPremultiplied,
+            ColorEncoding::Linear,
         )
         .map_err(error)?;
     let mut cases = 0;
     let mut max_error = 0_u8;
-    for (handle, opaque, block, white_alpha) in [
-        (handle, false, false, None),
-        (bc1, true, true, None),
-        (bc3, false, true, None),
-        (bc1, true, true, Some(255)),
-        (bc1, true, true, Some(128)),
-        (bc3, false, true, Some(128)),
-    ] {
+    for (opaque, white_alpha) in [(false, None), (true, Some(255)), (false, Some(128))] {
         for packed in [false, true] {
-            if block && packed {
-                continue;
-            }
-            for corner_case in 0..if block { 3 } else { 1 } {
+            for corner_case in 0..3 {
                 let corners = (corner_case != 0).then(|| {
                     [
                         Color::from_rgba8(255, 255, 255, 255),

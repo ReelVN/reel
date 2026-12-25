@@ -3,17 +3,14 @@ use super::{
     scissor::Scissor,
     scopes::{GroupPlan, ordinary_draw},
 };
-use reel_core::texture::TextureFormat;
 use reel_ui::{
     frame::{FrameDraw, FrameDrawing, FrameGroup, FrameOp, RenderFrame},
     imaging::record::Geometry,
     kurbo::{Affine, Rect},
-    peniko::{Brush, Extend},
-    resources::ResourceHandle,
+    peniko::Brush,
 };
 
 const RECT_LIMIT: usize = 32;
-type OpaqueImage = (ResourceHandle, [u32; 2]);
 const EMPTY: Scissor = Scissor {
     x: 0,
     y: 0,
@@ -89,30 +86,6 @@ fn plan_drawing(frame: &RenderFrame, outer: Affine, size: [u32; 2]) -> Option<Ro
     if commands.is_empty() {
         return None;
     }
-    let leases = drawing.resources().leases();
-    let mut opaque_images = Vec::with_capacity(leases.len());
-    for lease in leases {
-        if lease
-            .image_coverage()
-            .is_some_and(|coverage| coverage.is_opaque())
-            || lease.texture_descriptor().is_some_and(|desc| {
-                matches!(
-                    desc.format,
-                    TextureFormat::Bc1Rgb
-                        | TextureFormat::SrgbBc1Rgb
-                        | TextureFormat::Rgb8
-                        | TextureFormat::SrgbRgb8
-                        | TextureFormat::Yuv422
-                )
-            })
-        {
-            opaque_images.push((
-                lease.handle(),
-                lease.image_size().expect("opaque image size"),
-            ));
-        }
-    }
-    opaque_images.sort_unstable_by_key(|&(handle, _)| handle);
     let groups = GroupPlan::new(commands, Some(0), std::iter::empty(), std::iter::empty());
     let mut events = Vec::with_capacity(commands.len());
     let mut clips = Vec::new();
@@ -187,7 +160,7 @@ fn plan_drawing(frame: &RenderFrame, outer: Affine, size: [u32; 2]) -> Option<Ro
         if coverage.covers(bounds) {
             hidden.push(index);
         } else if let Some((rect, true)) = rect
-            && opaque(draw, &opaque_images)
+            && opaque(draw)
             && let Some(rect) = pixels(rect, size, true, true)
         {
             coverage.insert(rect.intersect(clip));
@@ -214,58 +187,8 @@ fn parent_pixel_grid(group: &FrameGroup) -> bool {
         && group.filters.is_empty()
         && group.invert == 0.
 }
-fn opaque(draw: &FrameDraw, images: &[OpaqueImage]) -> bool {
-    let FrameDraw::Fill {
-        composite,
-        brush,
-        brush_transform,
-        shape: Geometry::Rect(rect),
-        ..
-    } = draw
-    else {
-        return false;
-    };
-    if composite.alpha != 1. {
-        return false;
-    }
-    match brush {
-        Brush::Solid(color) => color.components[3] == 1.,
-        Brush::Image(brush) => {
-            if brush.image.color[3] != 1.
-                || brush.sampler.alpha != 1.
-                || brush.image.appearance.is_some()
-                || brush.sampler.x_extend != Extend::Pad
-                || brush.sampler.y_extend != Extend::Pad
-            {
-                return false;
-            }
-            // Keep author sampling arithmetic finite after conversion to GPU f32.
-            let source = brush_transform
-                .unwrap_or(Affine::IDENTITY)
-                .transform_rect_bbox(*rect);
-            if ![source.x0, source.y0, source.x1, source.y1]
-                .into_iter()
-                .all(|x| (x as f32).is_finite())
-            {
-                return false;
-            }
-            let Ok(index) =
-                images.binary_search_by_key(&brush.image.resource, |&(handle, _)| handle)
-            else {
-                return false;
-            };
-            let [width, height] = images[index].1.map(f64::from);
-            brush.image.source_rect.is_none_or(|region| {
-                region.x0 >= 0.
-                    && region.y0 >= 0.
-                    && region.x1 <= width
-                    && region.y1 <= height
-                    && region.width() > 0.
-                    && region.height() > 0.
-            })
-        }
-        _ => false,
-    }
+fn opaque(draw:&FrameDraw)->bool {
+    matches!(draw,FrameDraw::Fill {composite,brush:Brush::Solid(color),shape:Geometry::Rect(_),..} if composite.alpha == 1. && color.components[3] == 1.)
 }
 fn draw_rect(draw: &FrameDraw, outer: Affine) -> Option<(Rect, bool)> {
     let FrameDraw::Fill {

@@ -12,11 +12,12 @@ impl StageWidget {
             if widget.ctx().is_stashed() || widget.is_cursor() {
                 return;
             }
-            let viewport = crate::images::tiles::clipped_viewport(
-                viewport,
-                widget.ctx().window_transform(),
-                widget.ctx().clip_path(),
-            );
+            let viewport = widget
+                .ctx()
+                .clip_path()
+                .map(|clip| widget.ctx().window_transform().transform_rect_bbox(clip))
+                .filter(|clip| clip.is_finite())
+                .map_or(viewport, |clip| viewport.intersect(clip));
             if let Some(scene) = widget.downcast::<SceneWidget>() {
                 // Virtual lists own their mounted window and partial presentation.
                 // Effects may sample source content at a different position.

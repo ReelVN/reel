@@ -8,13 +8,12 @@ use reel_core::{
 use reel_ui::{
     frame::{FrameTransition, RetainBuild, SavedRetainedScene},
     kurbo::Insets,
-    widgets::ImageTile,
 };
 use reel_ui::{
     core::NewWidget,
     frame::{FrameDraw, FrameOp},
     kurbo::{Point, Size},
-    peniko::{ImageAlphaType, ImageBrush, ImageFormat},
+    peniko::{ImageAlphaType, ImageBrush},
     properties::ObjectFit,
     resources::{ColorEncoding, ResourceRegistry},
     widgets::Image,
@@ -75,7 +74,6 @@ fn packed_alpha_frame(
                 version,
                 OwnedBytes::new(pixels, &pool, reel_core::budget::Domain::Image).unwrap(),
                 [8, 8],
-                ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
                 if transfer == reel_core::image::YuvTransfer::Srgb {
                     ColorEncoding::Srgb
@@ -217,7 +215,6 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
             },
             OwnedBytes::new(rgba, &pool, reel_core::budget::Domain::Image).unwrap(),
             [20, 73],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )
@@ -256,19 +253,6 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
             Size::from(size),
         );
     }
-    widget.inner.add(
-        NewWidget::new(Image::tiled(
-            Size::new(20., 73.),
-            vec![ImageTile {
-                resource: lease.clone(),
-                transform: Affine::IDENTITY,
-                clip: Rect::new(0., 0., 20., 73.),
-            }],
-        ))
-        .with_props(ObjectFit::Stretch),
-        Point::new(200., 210.),
-        Size::new(150., 80.),
-    );
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     build(
         bridge.record(FrameId(1)).unwrap(),
@@ -305,9 +289,6 @@ fn assert_samples(pixels: &[[f32; 4]]) {
     // Ordinary images keep the original mapping direction after the frame compiler conversion.
     check(30, 230, [1., 0., 0., 1.]);
     check(140, 270, [0., 1., 1., 1.]);
-    // Tile transforms and the generic image path share the same source mapping.
-    check(220, 230, [1., 0., 0., 1.]);
-    check(330, 270, [0., 1., 1., 1.]);
     check(355, 230, [0.5, 0., 0., 1.]);
     check(385, 270, [0., 0.5, 0.5, 1.]);
 }
@@ -324,7 +305,6 @@ fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
             },
             OwnedBytes::new(vec![255; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )

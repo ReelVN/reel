@@ -9,7 +9,7 @@ use reel_ui::{
     frame::{FrameInfo, RenderFrame},
     imaging::record::{Clip, Draw, Geometry, Group, Scene},
     kurbo::{Affine, Rect},
-    peniko::{Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType},
     resources::{ColorEncoding, ResourceRegistry},
     stage::{MaskChannel, MaskOp, MaskProgram},
 };
@@ -86,7 +86,6 @@ fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFram
                 },
                 owned,
                 [8, 8],
-                ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
                 ColorEncoding::Srgb,
             )

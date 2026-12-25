@@ -1,6 +1,6 @@
 //! Bounded semantic consumers used to test the renderer contract without a GPU.
 use crate::{
-    ConsumerKind, PixelFormat, PresentOutcome, RenderBackend, RenderCaps, RenderEffect,
+    ConsumerKind, PresentOutcome, RenderBackend, RenderCaps, RenderEffect,
     RenderError, RenderEvent, SkipReason, SubmissionId, SurfaceInfo,
 };
 use reel_ui::frame::RenderFrame;
@@ -78,18 +78,6 @@ fn semantic_capabilities(consumer: ConsumerKind) -> RenderCaps {
     RenderCaps {
         consumer,
         rasterizes: false,
-        formats: &[
-            PixelFormat::Rgba8,
-            PixelFormat::SrgbRgb8,
-            PixelFormat::Yuv422,
-            PixelFormat::SrgbRgba8,
-            PixelFormat::Bgra8,
-            PixelFormat::LinearRgba16Float,
-            PixelFormat::Bc1Rgb,
-            PixelFormat::Bc3Rgba,
-            PixelFormat::SrgbBc1Rgb,
-            PixelFormat::SrgbBc3Rgba,
-        ],
         effects: &[
             RenderEffect::Groups,
             RenderEffect::Clips,

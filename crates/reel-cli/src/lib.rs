@@ -22,8 +22,6 @@ pub mod localization;
 pub mod playback;
 pub mod prepare_effects;
 pub mod prepare_font;
-pub mod prepare_image;
-pub mod prepare_texture;
 pub mod prepare_video;
 pub mod project;
 pub mod resource_conversion;

@@ -158,7 +158,6 @@ fn frames_with_chain(
                 )
                 .unwrap(),
                 [2, 2],
-                reel_ui::peniko::ImageFormat::Rgba8,
                 reel_ui::peniko::ImageAlphaType::Alpha,
                 reel_ui::resources::ColorEncoding::Srgb,
             )

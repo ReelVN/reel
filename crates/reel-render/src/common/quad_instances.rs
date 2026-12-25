@@ -4,7 +4,7 @@ use super::{
     mesh::{self, ImageSampling, Mesh, Vertex},
     precision::BoundedColor,
 };
-use reel_core::{image_coverage::ImageCoverage, texture::TextureLayout};
+use reel_core::texture::ImageLayout;
 use reel_ui::{
     frame::{FrameSprites, RecordLocation},
     kurbo::{Affine, Rect},
@@ -97,15 +97,12 @@ pub(crate) struct Input<'a> {
     at: RecordLocation,
 }
 impl<'a> Input<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub fn sprites(
         batch: &'a FrameSprites,
         outer: Affine,
-        layout: TextureLayout,
+        layout: ImageLayout,
         uv: Affine,
-        coverage: Option<&ImageCoverage>,
         size: [u32; 2],
-        atlas: bool,
         at: RecordLocation,
     ) -> Result<Option<Self>, GpuError> {
         if batch.brush.sampler.quality == ImageQuality::High
@@ -118,21 +115,17 @@ impl<'a> Input<'a> {
             });
         }
         if batch.composite.blend != Default::default()
-            || coverage.is_some_and(|coverage| !coverage.is_full())
         {
             return Ok(None);
         }
         let local = mesh::quad_local(batch.bounds);
-        let [_, _, _, _, x, y] = uv.as_coeffs();
         let window = ImageSampling::for_image(
             batch.brush.image.source_rect,
             layout,
-            [x, y],
             [
                 batch.brush.sampler.x_extend == Extend::Repeat,
                 batch.brush.sampler.y_extend == Extend::Repeat,
             ],
-            atlas,
         )
         .window();
         let vertices = std::array::from_fn(|corner| QuadVertex {
@@ -247,13 +240,11 @@ impl Batch {
         source: mesh::PaintSource,
         repeat: [bool; 2],
         appearance: Option<&[[f32; 4]; 10]>,
-        format: Option<reel_core::texture::TextureFormat>,
     ) -> Option<mesh::DirectPaint> {
         mesh::direct_paint(
             source,
             repeat,
             appearance,
-            format,
             std::iter::once(self.template.vertices[0].window),
         )
     }
@@ -262,7 +253,7 @@ impl Batch {
         &self,
         appearance: Option<&[[f32; 4]; 10]>,
     ) -> Option<mesh::DirectPaint> {
-        (self.direct_paint(mesh::PaintSource::Texture, [false; 2], appearance, None)
+        (self.direct_paint(mesh::PaintSource::Texture, [false; 2], appearance)
             == Some(mesh::DirectPaint::Rgba))
         .then_some(mesh::DirectPaint::Coverage)
     }

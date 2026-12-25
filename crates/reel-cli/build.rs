@@ -15,29 +15,6 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=HOST");
     println!("cargo:rerun-if-env-changed=TARGET");
 
-    let artwork = "crates/reel-player/src/artwork.rs";
-    let texture = [
-        "crates/reel-cli/src/prepare_texture.rs",
-        "crates/reel-cli/src/prepare_texture",
-        "crates/reel-core/src/texture.rs",
-        "crates/reel-core/src/texture/yuv422.rs",
-        artwork,
-    ];
-    let repack = [
-        "crates/reel-cli/src/resource_conversion/repack.rs",
-        "crates/reel-core/src/prepared_atlas.rs",
-        "crates/reel-core/src/prepared_atlas",
-    ];
-    let mut atlas = texture.to_vec();
-    atlas.extend([
-        "crates/reel-cli/src/resource_conversion/atlas.rs",
-        "crates/reel-core/src/prepared_atlas.rs",
-    ]);
-    let mut tiles = texture.to_vec();
-    tiles.extend([
-        "crates/reel-cli/src/prepare_image.rs",
-        "crates/reel-core/src/prepared_image.rs",
-    ]);
     let opus = [
         "crates/reel-cli/src/prepare_audio.rs",
         "crates/reel-cli/src/prepare_media.rs",
@@ -54,12 +31,9 @@ fn main() -> io::Result<()> {
         "crates/reel-cli/src/prepare_media.rs",
     ];
     let font = ["crates/reel-cli/src/prepare_font.rs"];
-    let webp = ["crates/reel-cli/src/resource_conversion/webp.rs", artwork];
-    let qoi = ["crates/reel-cli/src/resource_conversion/qoi.rs", artwork];
-    let raster = [
-        "crates/reel-cli/src/resource_conversion/raster.rs",
-        "crates/reel-core/src/prepared_raster.rs",
-        artwork,
+    let webp = [
+        "crates/reel-cli/src/resource_conversion/webp.rs",
+        "crates/reel-core/src/texture.rs",
     ];
     let effects = [
         "crates/reel-cli/src/prepare_effects.rs",
@@ -67,7 +41,6 @@ fn main() -> io::Result<()> {
         "crates/reel-render/src/common/effect",
         "crates/reel-render/src/gxm/shaders/effect_vertex.cg",
         "crates/reel-render/src/gxm/shaders/effect_padded_vertex.cg",
-        "crates/reel-render/src/gxm/shaders/yuv422.cg",
         "crates/reel-ui/src/resources/effect.rs",
         "crates/reel-ui/src/stage/effect.rs",
     ];
@@ -78,24 +51,6 @@ fn main() -> io::Result<()> {
     let dependencies = locked_dependencies::LockedDependencies::parse(&lock)?;
     for (kind, sources, dependency_roots) in [
         ("WEBP", webp.as_slice(), ["image"].as_slice()),
-        ("QOI", qoi.as_slice(), ["image"].as_slice()),
-        ("RASTER", raster.as_slice(), ["image"].as_slice()),
-        ("REPACK", repack.as_slice(), [].as_slice()),
-        (
-            "TEXTURE",
-            texture.as_slice(),
-            ["image", "rgbcx", "libimgquant", "half"].as_slice(),
-        ),
-        (
-            "ATLAS",
-            atlas.as_slice(),
-            ["image", "rgbcx", "libimgquant", "half"].as_slice(),
-        ),
-        (
-            "TILES",
-            tiles.as_slice(),
-            ["image", "rgbcx", "libimgquant", "half"].as_slice(),
-        ),
         (
             "OPUS",
             opus.as_slice(),

@@ -26,9 +26,10 @@ pub fn prepare_story_assets(
     effects: &reel_engine::aside::source::EffectProducts,
 ) -> io::Result<FileAssets> {
     let root = explicit.unwrap_or_else(|| project_root.join("resources"));
-    let mut files = crate::resource_conversion::prepare_preview(project_root, &root, target)?
-        .map(|prepared| prepared.files)
-        .unwrap_or_default();
+    let mut files = crate::resource_conversion::prepare_preview(project_root, &root, target)?.files;
+    if let Ok(source) = root.canonicalize() {
+        files.retain(|_, file| !file.starts_with(&source));
+    }
     let directory = target.clone().directory(root);
     if !effects.is_empty() {
         crate::prepare_effects::merge(
@@ -75,14 +76,16 @@ pub fn load(
     let mut loaded = reel_player::distribution::load(path, project_resources.as_deref())
         .map_err(|error| error.to_string())?;
     loaded.loose = assets.or(loaded.loose);
-    let resource_files = if let (Some(project), Some(resources)) = (&project, &loaded.loose) {
-        crate::resource_conversion::prepare_directory_if_configured(
-            project,
-            resources,
-            &resource_target,
-        )
-        .map_err(|error| error.to_string())?
-        .map(|prepared| prepared.files)
+    let resource_files = if let Some(resources) = &loaded.loose {
+        let root = project.as_deref().unwrap_or_else(|| {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+        });
+        let selection =
+            crate::resource_conversion::prepare_preview(root, resources, &resource_target)
+                .map_err(|e| e.to_string())?;
+        (selection.report.converted + selection.report.reused > 0).then_some(selection.files)
     } else {
         None
     };

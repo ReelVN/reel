@@ -166,8 +166,6 @@ struct SceneImages {
     image_resource: Option<ResourceLease>,
     mask_images: Arc<[ResourceLease]>,
     layout_size: Option<Size>,
-    tiled_size: Option<Size>,
-    tiles: Vec<reel_ui::widgets::ImageTile>,
 }
 impl SceneImages {
     fn same_effects(&self, other: &Self) -> bool {
@@ -198,13 +196,6 @@ impl PartialEq for SceneImages {
         self.same_resource(other)
             && self.same_effects(other)
             && self.layout_size == other.layout_size
-            && self.tiled_size == other.tiled_size
-            && self.tiles.len() == other.tiles.len()
-            && self.tiles.iter().zip(&other.tiles).all(|(a, b)| {
-                a.resource.handle() == b.resource.handle()
-                    && a.transform == b.transform
-                    && a.clip == b.clip
-            })
     }
 }
 impl SceneNode {
@@ -246,7 +237,6 @@ impl SceneNode {
             .images
             .resource_size()
             .map(|[w, h]| Size::new(w.into(), h.into()))
-            .or(self.images.tiled_size)
             .or(self.images.layout_size)
             .unwrap_or(Size::ZERO);
         match &self.node.kind {
@@ -413,9 +403,7 @@ impl StageView {
                 {
                     let resolved = Arc::make_mut(&mut images);
                     resolved.image_resource = None;
-                    resolved.tiled_size = None;
                     resolved.layout_size = None;
-                    resolved.tiles.clear();
                 }
                 if node.props.mask.is_none() && !images.mask_images.is_empty() {
                     Arc::make_mut(&mut images).mask_images = Arc::default();
@@ -495,29 +483,18 @@ impl StageView {
     pub fn has_root(&self) -> bool {
         self.root.is_some()
     }
-    pub fn resolve_metadata(&mut self, images: &crate::images::Images) -> Result<(), String> {
+    pub fn resolve_metadata(&mut self, images: &crate::images::Images) {
         self.resolve_metadata_for(images, true)
     }
-    pub(crate) fn resolve_layout_images(
-        &mut self,
-        images: &crate::images::Images,
-    ) -> Result<(), String> {
-        // Geometry edits preserve resolved whole-image sizes and leases. Viewport
-        // demand is still recomputed below the layout pass; tiled images retain
-        // their per-node compatibility checks and visible-region resolution.
-        if images.manifests.is_empty()
-            && matches!(self.layout_images, LayoutImages::Resolved(revision, format)
+    pub(crate) fn resolve_layout_images(&mut self, images: &crate::images::Images) {
+        if matches!(self.layout_images, LayoutImages::Resolved(revision, format)
                 if revision == images.content_revision && format == images.shader_format)
         {
-            return Ok(());
+            return;
         }
         self.resolve_metadata_for(images, false)
     }
-    fn resolve_metadata_for(
-        &mut self,
-        images: &crate::images::Images,
-        required_only: bool,
-    ) -> Result<(), String> {
+    fn resolve_metadata_for(&mut self, images: &crate::images::Images, required_only: bool) {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiImageResolve);
         let mut leases = Vec::new();
         let mut resources = std::collections::BTreeSet::new();
@@ -526,17 +503,9 @@ impl StageView {
                 leases.push(lease.clone());
             }
         };
-        let tiled_or_repacked = |source: &str| {
-            images.manifests.contains_key(source)
-                || images
-                    .loaded
-                    .get(source)
-                    .is_some_and(|lease| lease.repacked_image().is_some())
-        };
-        let mut failure = None;
         resolve_image_nodes(&mut self.root, |node, visible| {
             let mut resolved = SceneImages::default();
-            if !visible || failure.is_some() {
+            if !visible {
                 return resolved;
             }
             for (effect, destination) in [
@@ -544,75 +513,18 @@ impl StageView {
                 (&node.node.props.mask_effect, &mut resolved.mask_effect),
             ] {
                 let Some(effect) = effect else { continue };
-                if let Some(source) = effect
-                    .textures()
-                    .iter()
-                    .find(|source| tiled_or_repacked(source))
-                {
-                    failure = Some(format!(
-                        "{}: effect texture {source:?}: effects require a whole PNG, JPEG or .reel-texture image",
-                        node.node
-                            .props
-                            .appearance_origin
-                            .as_deref()
-                            .unwrap_or("stage")
-                    ));
-                    break;
-                }
                 *destination =
                     ResolvedEffect::resolve(effect, &images.loaded, images.shader_format);
                 for lease in destination.iter().flat_map(ResolvedEffect::leases) {
                     retain(lease);
                 }
             }
-            if failure.is_some() {
-                return resolved;
-            }
             let mut image = image_resource(&node.node.kind);
-            if let Some((source, origin)) = image_source(&node.node.kind)
+            if let Some((source, _)) = image_source(&node.node.kind)
                 && (!required_only || images.is_required(source))
             {
-                let manifest = images.manifests.get(source);
                 image = images.loaded.get(source);
-                let repacked = image.is_some_and(|lease| lease.repacked_image().is_some());
-                if manifest.is_some() || repacked {
-                    let restriction = match &node.node.kind {
-                        NodeKind::Particles(_) => {
-                            Some("particles require a whole PNG, JPEG or .reel-texture sprite")
-                        }
-                        NodeKind::Image {
-                            alpha_layout: reel_ui::frame::ImageAlphaLayout::TopBottom,
-                            ..
-                        } => Some(
-                            "alpha_layout top_bottom requires a whole PNG, JPEG or .reel-texture image",
-                        ),
-                        NodeKind::Image { slice: Some(_), .. } => Some(
-                            "nine-slice images require a whole PNG, JPEG or .reel-texture image",
-                        ),
-                        NodeKind::Image { repeat, .. } if *repeat != [false; 2] => {
-                            Some("repetition requires a whole PNG, JPEG or .reel-texture image")
-                        }
-                        NodeKind::Image {
-                            corners: Some(_), ..
-                        } => Some("image corners require a whole image or prepared texture"),
-                        NodeKind::Image { warp: Some(_), .. } => {
-                            Some("image warp requires a whole image or prepared texture")
-                        }
-                        _ => None,
-                    };
-                    if let Some(restriction) = restriction {
-                        failure = Some(format!(
-                            "{}: image {source:?}: {restriction}; tiled and repacked images support ordinary image nodes and source_rect",
-                            origin.unwrap_or("stage")
-                        ));
-                        return resolved;
-                    }
-                }
-                if let Some(manifest) = manifest {
-                    image = None;
-                    resolved.tiled_size =
-                        Some(Size::new(manifest.width.into(), manifest.height.into()));
-                } else if image.is_none()
+                if image.is_none()
                     && !required_only
                     && node.needs_intrinsic_image_size()
                     && let Some([width, height]) = images.pending_image_size(source)
@@ -622,24 +534,9 @@ impl StageView {
             }
             if let Some(lease) = image {
                 resolved.image_resource = Some(lease.clone());
-                retain(lease.repacked_image().map_or(lease, |(_, page)| page));
+                retain(lease);
             }
             if let Some(mask) = &node.node.props.mask {
-                if let Some(source) = mask
-                    .sources()
-                    .iter()
-                    .find(|source| tiled_or_repacked(source))
-                {
-                    failure = Some(format!(
-                        "{}: mask image {source:?}: masks require a whole PNG, JPEG or .reel-texture image",
-                        node.node
-                            .props
-                            .appearance_origin
-                            .as_deref()
-                            .unwrap_or("stage")
-                    ));
-                    return resolved;
-                }
                 resolved.mask_images = mask
                     .sources()
                     .iter()
@@ -652,46 +549,9 @@ impl StageView {
             }
             resolved
         });
-        if let Some(error) = failure {
-            return Err(error);
-        }
         self.resources = leases.into();
         self.refresh_popups();
         self.layout_images = LayoutImages::Resolved(images.content_revision, images.shader_format);
-        Ok(())
-    }
-    pub fn resolve_tiles(
-        &mut self,
-        images: &crate::images::Images,
-        regions: &BTreeMap<NodeId, crate::images::ImageRegion>,
-    ) {
-        let mut resources = std::collections::BTreeSet::new();
-        resolve_image_nodes(&mut self.root, |node, visible| {
-            if !visible {
-                return SceneImages::default();
-            }
-            let mut resolved = (*node.images).clone();
-            if let Some(region) = regions.get(&node.node.id) {
-                resolved.tiles = images.tile_paint(region);
-                resources.extend(region.tiles.iter().cloned());
-            }
-            resolved
-        });
-        self.refresh_popups();
-        let mut handles: std::collections::BTreeSet<_> =
-            self.resources.iter().map(ResourceLease::handle).collect();
-        self.resources = self
-            .resources
-            .iter()
-            .cloned()
-            .chain(
-                resources
-                    .iter()
-                    .filter_map(|key| images.loaded.get(key))
-                    .filter(|lease| handles.insert(lease.handle()))
-                    .cloned(),
-            )
-            .collect();
     }
 }
 
@@ -783,66 +643,6 @@ pub(crate) struct StageWidget {
     portal: bool,
 }
 impl StageWidget {
-    /// Read tile placement from the measured, live tree. The accepted geometry
-    /// remains the input target while this candidate is still loading.
-    pub(crate) fn visit_images<'w>(
-        root: &'w reel_ui::app::RenderRoot,
-        stage: WidgetId,
-        mut image: impl FnMut(NodeId, crate::images::tiles::ImageGeometry<'w>),
-    ) {
-        fn visit<'w>(
-            widget: WidgetRef<'w, dyn Widget>,
-            mut effect_domain: Option<(WidgetId, Rect)>,
-            image: &mut impl FnMut(NodeId, crate::images::tiles::ImageGeometry<'w>),
-        ) {
-            let scene = widget.downcast::<SceneWidget>().unwrap().inner();
-            if !scene.node.props.visible || !scene.projection.image_branch {
-                return;
-            }
-            if scene.node.props.effect.is_some() || scene.node.props.mask_effect.is_some() {
-                effect_domain = Some((
-                    widget.id(),
-                    widget
-                        .ctx()
-                        .window_transform()
-                        .transform_rect_bbox(scene.size.to_rect()),
-                ));
-            }
-            if let (
-                Some(picture),
-                NodeKind::Image {
-                    source,
-                    fit,
-                    source_rect,
-                    ..
-                },
-            ) = (&scene.image, &scene.node.kind)
-            {
-                image(
-                    scene.node.id,
-                    crate::images::tiles::ImageGeometry {
-                        source: source.key(),
-                        widget: picture.id(),
-                        fit: *fit,
-                        source_rect: *source_rect,
-                        effect_domain,
-                    },
-                );
-            }
-            for (_, pod) in &scene.children {
-                if let Some(child) = widget.ctx().get(pod.id()) {
-                    visit(child, effect_domain, image);
-                }
-            }
-        }
-
-        let stage = root.get_widget(stage).unwrap().downcast::<Self>().unwrap();
-        if let Some(root) = &stage.root
-            && let Some(widget) = stage.ctx().get(root.id())
-        {
-            visit(widget, None, &mut image);
-        }
-    }
     pub fn new(view: Option<&StageView>) -> Self {
         Self::project(view, false)
     }

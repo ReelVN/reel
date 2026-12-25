@@ -1,6 +1,4 @@
 //! Actual-device submission, allocation and authored-coordinate contracts.
-//! The separate atlas sampling module adds finite numeric readback checks.
-mod adjustment;
 use super::super::*;
 use crate::gpu::{DeviceGeneration, GpuLimits};
 use crate::test_support::r01_fixture;
@@ -112,312 +110,61 @@ fn frame(lease: ResourceLease, variant: u32, pool: &BudgetPool) -> RenderFrame {
 }
 
 #[test]
-fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
+fn cropped_rgba_matches_full_canvas_for_sampling_masks_and_effects() {
     use reel_ui::{
-        frame::{FrameDraw, FrameOp},
-        kurbo::{Affine, Size},
-        peniko::{Brush, ImageAlphaType, ImageFormat},
-        widgets::ImageTile,
+        resources::{ResourceData, ImageDescriptor},
+        peniko::ImageAlphaType,
     };
     let pool = BudgetPool::new(8 << 20);
-    let mut registry = ResourceRegistry::new(3).unwrap();
-    let mut leases = Vec::new();
-    for (index, format) in [
-        TextureFormat::Rgba8,
-        TextureFormat::Bc1Rgb,
-        TextureFormat::Bc3Rgba,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let version = ResourceVersion {
-            key: AssetKey(format!("tile-{index}")),
-            version: ContentVersion([index as u8; 32]),
-        };
-        let handle = if index == 0 {
-            registry
-                .register_image(
-                    version,
-                    OwnedBytes::new(vec![0; 18 * 10 * 4], &pool, Domain::Image).unwrap(),
-                    [18, 10],
-                    ImageFormat::Rgba8,
-                    ImageAlphaType::Alpha,
-                    ColorEncoding::Srgb,
-                )
-                .unwrap()
-        } else {
-            let descriptor = TextureDescriptor {
-                storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-                mip_count: 1,
-                format,
-                source_encoding: ColorEncoding::Srgb,
-                layout: TextureLayout {
-                    logical_size: [18, 10],
-                    content_size: [9, 5],
-                    storage_size: [12, 8],
+    let make = |layout: ImageLayout, pixels: Vec<u8>, id: u8| {
+        ResourceLease::from_owned(
+            ResourceVersion {
+                key: AssetKey(format!("canvas-{id}")),
+                version: ContentVersion([id; 32]),
+            },
+            ResourceData::image(
+                ImageDescriptor {
+                    layout,
+                    alpha_type: ImageAlphaType::Alpha,
+                    encoding: ColorEncoding::Srgb,
                 },
-            };
-            let length = descriptor.byte_len().unwrap();
-            registry
-                .register_texture(
-                    version,
-                    TexturePayload::new(
-                        descriptor,
-                        OwnedBytes::new(vec![0; length as usize], &pool, Domain::Image).unwrap(),
-                    )
-                    .unwrap(),
-                )
-                .unwrap()
-        };
-        leases.push(registry.acquire(handle).unwrap());
-    }
-    let tiles = leases
-        .iter()
-        .enumerate()
-        .map(|(i, resource)| ImageTile {
-            resource: resource.clone(),
-            transform: Affine::translate((i as f64 * 16. - 1., -1.)),
-            clip: Rect::new(i as f64 * 16., 0., (i + 1) as f64 * 16., 8.),
-        })
-        .collect();
-    let root = RenderRoot::new(
-        Image::tiled(Size::new(48., 8.), tiles).prepare(),
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(96, 48),
-            scale_factor: 1.,
-            default_font: None,
-        },
-    );
-    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 2);
-    let frame = bridge
-        .record(FrameId(1))
+                OwnedBytes::new(pixels, &pool, Domain::Image).unwrap(),
+            ),
+        )
         .unwrap()
-        .compile(
-            ResourceSnapshot::capture(leases.iter().cloned().map(Ok)).unwrap(),
-            FrameInfo {
-                logical_size: [96., 48.],
-                physical_size: [96, 48],
-            },
-            &[],
-        )
-        .unwrap();
-    let images: Vec<_> = frame
-        .commands()
-        .iter()
-        .filter_map(|c| match &c.op {
-            FrameOp::Draw(FrameDraw::Fill {
-                brush: Brush::Image(image),
-                brush_transform,
-                ..
-            }) => Some((image.image.resource, *brush_transform)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(images.len(), 3);
-    for (i, (handle, sampling)) in images.into_iter().enumerate() {
-        assert_eq!(handle, leases[i].handle());
-        assert_eq!(sampling, Some(Affine::translate((1. - i as f64 * 16., 1.))));
+    };
+    let mut rgba = vec![0; 16 * 12 * 4];
+    let mut trimmed = Vec::new();
+    for y in 2..10 {
+        for x in 3..12 {
+            let p = [
+                (x * 20) as u8,
+                (y * 24) as u8,
+                80,
+                if x > 6 { 255 } else { 128 },
+            ];
+            let offset = (y * 16 + x) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&p);
+            trimmed.extend(p);
+        }
     }
-    let gpu = pollster::block_on(Gpu::request(
-        &wgpu::Instance::default(),
-        None,
-        DeviceGeneration(1),
-        GpuLimits::default(),
-    ))
-    .unwrap();
-    eprintln!("typed tile submission adapter={:?}", gpu.adapter.get_info());
-    let mut renderer = Renderer::new(gpu);
-    let prepared = renderer.prepare(&frame).unwrap();
-    for (index, lease) in leases.iter().enumerate() {
-        let image = &prepared.images[&lease.handle()];
-        assert_eq!(
-            image.texture.format(),
-            match index {
-                0 => wgpu::TextureFormat::Rgba16Float,
-                1 => wgpu::TextureFormat::Bc1RgbaUnorm,
-                _ => wgpu::TextureFormat::Bc3RgbaUnorm,
-            }
-        );
-        assert_eq!(image.layout.logical_size, [18, 10]);
-    }
-    let id = renderer.submit(prepared).unwrap();
-    drop(frame);
-    drop(bridge);
-    for lease in &leases {
-        registry.retire(lease.handle());
-    }
-    drop(leases);
-    drop(registry);
-    renderer
-        .gpu
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    assert!(renderer.poll().unwrap().contains(&id));
-    assert_eq!(
-        pool.usage().bytes,
-        0,
-        "submitted tiles retain their real storage through completion"
+    let layout = ImageLayout {
+        logical_size: [32, 24],
+        scaled_size: [16, 12],
+        trim: [0; 2],
+        storage_size: [16, 12],
+    };
+    let full = make(layout, rgba, 1);
+    let crop = make(
+        ImageLayout {
+            trim: [3, 2],
+            storage_size: [9, 8],
+            ..layout
+        },
+        trimmed,
+        2,
     );
-}
-#[test]
-fn mip_chains_submit_every_level_with_exact_residency() {
-    let pool = BudgetPool::new(8 << 20);
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let gpu = pollster::block_on(Gpu::request(
-        &wgpu::Instance::default(),
-        None,
-        DeviceGeneration(1),
-        GpuLimits::default(),
-    ))
-    .unwrap();
-    let mut renderer = Renderer::new(gpu);
-    for (i, (size, format)) in [
-        ([13u32, 7], TextureFormat::Rgba8),
-        ([16, 8], TextureFormat::Bc3Rgba),
-        ([8, 16], TextureFormat::Bc1Rgb),
-        ([32, 8], TextureFormat::Bc3Rgba),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let descriptor = TextureDescriptor {
-            storage_layout: if i == 3 {
-                TextureStorageLayout::GxmBcMorton
-            } else {
-                TextureStorageLayout::Linear
-            },
-            mip_count: 32 - size.into_iter().max().unwrap().leading_zeros(),
-            format,
-            layout: TextureLayout::identity(size),
-            source_encoding: ColorEncoding::Linear,
-        };
-        let bytes = descriptor.byte_len().unwrap();
-        let handle = registry
-            .register_texture(
-                ResourceVersion {
-                    key: AssetKey(format!("mips-{i}")),
-                    version: ContentVersion([i as u8; 32]),
-                },
-                TexturePayload::new(
-                    descriptor,
-                    OwnedBytes::new(vec![128; bytes as usize], &pool, Domain::Image).unwrap(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        let frame = frame(registry.acquire(handle).unwrap(), 0, &pool);
-        let mut attempts = 0;
-        let prepared = loop {
-            attempts += 1;
-            assert!(attempts <= descriptor.mip_count + 3);
-            match renderer.prepare(&frame) {
-                Ok(p) => break p,
-                Err(e) if e.is_retryable() => {
-                    renderer
-                        .gpu
-                        .device
-                        .poll(wgpu::PollType::wait_indefinitely())
-                        .unwrap();
-                    renderer.poll().unwrap();
-                }
-                Err(e) => panic!("{e:?}"),
-            }
-        };
-        let image = &prepared.images[&handle];
-        assert_eq!(image.texture.mip_level_count(), descriptor.mip_count);
-        assert_eq!(image.bytes, bytes);
-        assert_eq!(image.layout, descriptor.layout);
-        eprintln!(
-            "mip-submit {format:?} {size:?}: levels={} resident={bytes} prepare_attempts={attempts}",
-            descriptor.mip_count
-        );
-        renderer.submit(prepared).unwrap();
-        renderer
-            .gpu
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        renderer.poll().unwrap();
-    }
-}
-
-#[test]
-fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
-    use reel_core::texture::ImageView;
-    let pool = BudgetPool::new(8 << 20);
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let version = |name: &str| ResourceVersion {
-        key: AssetKey(name.into()),
-        version: ContentVersion([1; 32]),
-    };
-    let desc = |size| TextureDescriptor {
-        storage_layout: TextureStorageLayout::Linear,
-        mip_count: 1,
-        format: TextureFormat::Rgba8,
-        source_encoding: ColorEncoding::Linear,
-        layout: TextureLayout::identity(size),
-    };
-    let mut single = Vec::new();
-    for y in 0..4 {
-        for x in 0..4 {
-            single.extend([x * 60, y * 60, 255 - x * 50, 255]);
-        }
-    }
-    let mut page = vec![0; 12 * 12 * 4];
-    for pixel in page.as_chunks_mut::<4>().0 {
-        pixel.copy_from_slice(&[0, 255, 0, 255]);
-    }
-    for y in 0..4 {
-        for x in 0..4 {
-            let from = (y * 4 + x) * 4;
-            let to = ((y + 4) * 12 + x + 4) * 4;
-            page[to..to + 4].copy_from_slice(&single[from..from + 4]);
-        }
-    }
-    let make = |registry: &mut ResourceRegistry, name: &str, size, bytes: Vec<u8>| {
-        registry
-            .register_texture(
-                version(name),
-                TexturePayload::new(
-                    desc(size),
-                    OwnedBytes::new(bytes, &pool, Domain::Image).unwrap(),
-                )
-                .unwrap(),
-            )
-            .unwrap()
-    };
-    let single_handle = make(&mut registry, "single", [4, 4], single);
-    let page_handle = make(&mut registry, "page", [12, 12], page);
-    let backing = registry.acquire(page_handle).unwrap();
-    let alias_handle = registry
-        .register_atlas_view(
-            version("alias"),
-            ImageView {
-                logical_size: [4, 4],
-                content_origin: [4, 4],
-                content_size: [4, 4],
-            },
-            ColorEncoding::Linear,
-            backing.clone(),
-        )
-        .unwrap();
-    let green_handle = registry
-        .register_atlas_view(
-            version("green"),
-            ImageView {
-                logical_size: [4, 4],
-                content_origin: [0, 0],
-                content_size: [4, 4],
-            },
-            ColorEncoding::Linear,
-            backing,
-        )
-        .unwrap();
+    assert_eq!(full.image_size(), crop.image_size());
     let mut renderer = Renderer::new(
         pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
@@ -427,11 +174,92 @@ fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
         ))
         .unwrap(),
     );
-    for variant in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
-        let a = frame(registry.acquire(single_handle).unwrap(), variant, &pool);
-        let b = frame(registry.acquire(alias_handle).unwrap(), variant, &pool);
+    let portrait = make(
+        ImageLayout {
+            logical_size: [2048, 2048],
+            scaled_size: [2048, 2048],
+            trim: [704, 256],
+            storage_size: [640, 1536],
+        },
+        vec![255; 640 * 1536 * 4],
+        3,
+    );
+    let portrait_frame = frame(portrait, 0, &pool);
+    let prepared = loop {
+        match renderer.prepare(&portrait_frame) {
+            Ok(frame) => break frame,
+            Err(GpuError::Preparing) => {
+                renderer
+                    .gpu
+                    .device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                renderer.poll().unwrap();
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    let bytes = renderer.usage().cached_images;
+    assert_eq!(bytes, 640 * 1536 * 4);
+    let _ = renderer.readback(prepared).unwrap();
+    println!(
+        "2048x2048 -> 640x1536 portrait: peak live image storage = {bytes} bytes, full canvas = {} bytes",
+        2048 * 2048 * 4
+    );
+    drop(portrait_frame);
+    // A one-to-one portrait must land on precisely the same pixels.
+    let mut canvas = vec![0; 64 * 48 * 4];
+    let mut sprite = Vec::new();
+    for y in 5..29 {
+        for x in 11..43 {
+            let pixel = [
+                (x * 5) as u8,
+                (y * 8) as u8,
+                165,
+                if x <= 22 { 120 } else { 255 },
+            ];
+            canvas[(64 * y + x) * 4..(64 * y + x + 1) * 4].copy_from_slice(&pixel);
+            sprite.extend(pixel);
+        }
+    }
+    let identity = ImageLayout::identity([64, 48]);
+    let original = frame(make(identity, canvas, 4), 0, &pool);
+    let cropped = frame(
+        make(
+            ImageLayout {
+                trim: [11, 5],
+                storage_size: [32, 24],
+                ..identity
+            },
+            sprite,
+            5,
+        ),
+        0,
+        &pool,
+    );
+    let read = |renderer: &mut Renderer, frame: &RenderFrame| {
+        let prepared = renderer.prepare(frame).unwrap();
+        renderer.readback(prepared).unwrap()
+    };
+    let a = read(&mut renderer, &original);
+    let b = read(&mut renderer, &cropped);
+    let diffs = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+    if let Some((index, (p, q))) = a.iter().zip(&b).enumerate().find(|(_, (a, b))| a != b) {
+        println!(
+            "first mismatch x={} y={} full={p:?} crop={q:?}",
+            index % 64,
+            index / 64
+        );
+    }
+    println!("unaltered canvas mismatches {diffs}");
+    assert_eq!(diffs, 0);
+    for variant in 0..=10 {
+        let a = frame(full.clone(), variant, &pool);
+        let b = frame(crop.clone(), variant, &pool);
         let ra = renderer.readback(renderer.prepare(&a).unwrap()).unwrap();
-        let rb = renderer.readback(renderer.prepare(&b).unwrap()).unwrap();
+        let prepared = renderer.prepare(&b).unwrap();
+        assert_eq!(prepared.images[&crop.handle()].bytes, 9 * 8 * 4);
+        let rb = renderer.readback(prepared).unwrap();
         if matches!(variant, 5 | 10) {
             assert!(
                 ra.iter().any(|pixel| pixel[0..3].iter().any(|v| *v > 0.05)),
@@ -443,143 +271,8 @@ fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
             .zip(&rb)
             .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()))
             .fold(0f32, f32::max);
-        assert!(max < 0.012, "variant {variant}: max difference {max}");
-    }
-    let effects = [alias_handle, green_handle]
-        .map(|handle| frame(registry.acquire(handle).unwrap(), 10, &pool));
-    for (iteration, effect) in effects.iter().enumerate() {
-        renderer.effect_results.clear();
-        let prepared = renderer.prepare(effect).unwrap();
-        let pixels = renderer.readback(prepared).unwrap();
-        if iteration == 1 {
-            let pixel = pixels[24 * 64 + 32];
-            assert!(
-                pixel[1] > 0.9 && pixel[0] < 0.1 && pixel[2] < 0.1,
-                "{pixel:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn packed_color_matches_rgba_after_row_bounded_uploads() {
-    let pool = BudgetPool::new(8 << 20);
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let mut renderer = Renderer::new(
-        pollster::block_on(Gpu::request(
-            &wgpu::Instance::default(),
-            None,
-            DeviceGeneration(1),
-            GpuLimits {
-                image_upload_bytes_per_prepare: 512,
-                ..Default::default()
-            },
-        ))
-        .unwrap(),
-    );
-    let register = |registry: &mut ResourceRegistry, descriptor, name: String, bytes: Vec<u8>| {
-        let owned = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap();
-        let handle = registry
-            .register_texture(
-                ResourceVersion {
-                    key: AssetKey(name),
-                    version: ContentVersion([0; 32]),
-                },
-                TexturePayload::new(descriptor, owned).unwrap(),
-            )
-            .unwrap();
-        registry.acquire(handle).unwrap()
-    };
-
-    for format in [TextureFormat::Rgb8, TextureFormat::Indexed8Rgba] {
-        let descriptor = TextureDescriptor {
-            storage_layout: TextureStorageLayout::Linear,
-            mip_count: 1,
-            format,
-            layout: TextureLayout {
-                logical_size: [64, 48],
-                content_size: [68, 3],
-                storage_size: [72, 3],
-            },
-            source_encoding: ColorEncoding::Srgb,
-        };
-        let mut colors = [[0, 0, 0, 64], [22, 56, 23, 128], [230, 210, 190, 255]];
-        if format == TextureFormat::Rgb8 {
-            for color in &mut colors {
-                color[3] = 255;
-            }
-        }
-        let [w, h] = descriptor.layout.storage_size;
-        let mut rgba = Vec::new();
-        let mut packed = Vec::new();
-        for y in 0..h {
-            for x in 0..w {
-                let color = ((x / 6 + y) % 3) as usize;
-                rgba.extend(colors[color]);
-                if format == TextureFormat::Rgb8 {
-                    packed.extend_from_slice(&colors[color][..3]);
-                } else {
-                    packed.push([1, 127, 255][color]);
-                }
-            }
-        }
-        if let Some(offset) = descriptor.palette_offset() {
-            packed.resize(descriptor.byte_len().unwrap() as usize, 0);
-            for (index, color) in [1, 127, 255].into_iter().zip(colors) {
-                let entry = offset as usize + index * 4;
-                packed[entry..entry + 4].copy_from_slice(&color);
-            }
-        }
-        let compact = register(&mut registry, descriptor, format!("{format:?}"), packed);
-        let control = register(
-            &mut registry,
-            TextureDescriptor {
-                format: TextureFormat::Rgba8,
-                ..descriptor
-            },
-            format!("{format:?}-control"),
-            rgba,
-        );
-        for variant in [0, 5, 10] {
-            let render = |renderer: &mut Renderer, lease: &ResourceLease| {
-                let frame = frame(lease.clone(), variant, &pool);
-                let mut prepared = None;
-                for _ in 0..8 {
-                    match renderer.prepare(&frame) {
-                        Ok(p) => {
-                            prepared = Some(p);
-                            break;
-                        }
-                        Err(error) if error.is_retryable() => {
-                            renderer
-                                .gpu
-                                .device
-                                .poll(wgpu::PollType::wait_indefinitely())
-                                .unwrap();
-                            renderer.poll().unwrap();
-                        }
-                        Err(error) => panic!("prepare failed: {error:?}"),
-                    }
-                }
-                let prepared = prepared.expect("three upload rows become ready");
-                let image = &prepared.images[&lease.handle()];
-                assert_eq!(image.texture.format(), wgpu::TextureFormat::Rgba8Unorm);
-                assert_eq!(image.bytes, u64::from(w * h) * 4);
-                renderer.readback(prepared).unwrap()
-            };
-            let expected = render(&mut renderer, &control);
-            assert!(
-                expected
-                    .iter()
-                    .any(|pixel| pixel[0..3].iter().any(|&v| v > 0.05)),
-                "{format:?} control variant {variant} did not sample visible color"
-            );
-            assert_eq!(
-                render(&mut renderer, &compact),
-                expected,
-                "{format:?} variant {variant}"
-            );
-        }
+        println!("sample {variant} max linear delta {max}");
+        assert!(max < 1. / 255., "variant {variant}: max difference {max}");
     }
 }
 

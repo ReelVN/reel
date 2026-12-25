@@ -8,8 +8,6 @@ mod effect_output;
 mod effect_region;
 #[path = "present_color/macrotile.rs"]
 mod macrotile;
-#[path = "present_color/paint_region.rs"]
-mod paint_region;
 
 const SOURCE: [u32; 2] = [256, 16];
 const SIZE: [u32; 2] = [1024, 16];
@@ -257,12 +255,7 @@ pub(super) fn run() -> Result {
             .and_then(|()| compare(context))
             .and_then(|()| macrotile::run(context))
             .and_then(|()| effect_output::run(context))
-            .and_then(|()| paint_region::run(context))
     })
-}
-
-pub(super) fn paint_regions() -> Result {
-    with_context(paint_region::run)
 }
 
 pub(super) fn effect_regions() -> Result {

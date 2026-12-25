@@ -44,7 +44,7 @@ pub(in crate::aside) struct StoryEvent {
     edits: Option<data::Edit>,
 }
 
-/// Portable chapter data. The slot codec stores the optional PNG alongside this log.
+/// Portable chapter data. The slot codec stores the optional WebP thumbnail alongside this log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorySave {
     /// Author identity of the game.

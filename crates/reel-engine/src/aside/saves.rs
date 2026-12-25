@@ -428,7 +428,7 @@ impl Session {
                         None
                     } else {
                         if self.vm.heap().info(args[2])?.kind != aside_vm::ObjectKind::Bytes {
-                            return Err(AdapterError::Input("save thumbnail requires PNG bytes"));
+                            return Err(AdapterError::Input("save thumbnail requires WebP bytes"));
                         }
                         let (captured, spent) =
                             capture_argument(self.scheduler.reader(), &self.vm, args[2], work)?;

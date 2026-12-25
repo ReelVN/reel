@@ -41,6 +41,7 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
         .register(
             version(92),
             ResourceData::Image {
+                layout: reel_core::texture::ImageLayout::identity([image.width, image.height]),
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb,
             },

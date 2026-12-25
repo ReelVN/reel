@@ -465,7 +465,7 @@ fn subtree_invert_and_image_threshold_share_composite() {
     };
     use reel_ui::{
         core::PaintImageMask,
-        peniko::{ImageAlphaType, ImageFormat},
+        peniko::{ImageAlphaType},
         resources::{ColorEncoding, ResourceRegistry},
     };
     let pool = pool();
@@ -483,7 +483,6 @@ fn subtree_invert_and_image_threshold_share_composite() {
             )
             .unwrap(),
             [1, 1],
-            ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,
         )
@@ -550,7 +549,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
     };
     use reel_ui::{
         core::PaintImageMask,
-        peniko::{ImageAlphaType, ImageFormat},
+        peniko::{ImageAlphaType},
         resources::{ColorEncoding, ResourceRegistry},
         stage::{MaskChannel, MaskOp, MaskProgram},
     };
@@ -574,7 +573,6 @@ fn composed_masks_transform_sample_animate_and_retire() {
                 version,
                 OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
                 [2, 2],
-                ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
                 ColorEncoding::Srgb,
             )

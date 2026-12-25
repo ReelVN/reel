@@ -39,8 +39,6 @@ mod hal_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]
-mod prepared_image_tests;
-#[cfg(test)]
 mod text_editing_tests;
 use reel_engine::{InputAction, InteractionId, InteractionView, OwnerHandle, Reading, Session};
 #[cfg(test)]

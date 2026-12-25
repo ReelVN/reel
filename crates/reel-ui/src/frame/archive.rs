@@ -29,13 +29,10 @@ enum InlineResource {
         descriptor: crate::resources::EffectShaderDescriptor,
         bytes: peniko::Blob<u8>,
     },
-    Texture {
-        descriptor: reel_core::texture::TextureDescriptor,
-        bytes: peniko::Blob<u8>,
-    },
     Image {
         image: peniko::ImageData,
         encoding: ColorEncoding,
+        layout: reel_core::texture::ImageLayout,
     },
     Font(peniko::Blob<u8>),
     Yuv(reel_core::image::Yuv420Image),
@@ -47,11 +44,12 @@ impl InlineResource {
                 descriptor: descriptor.clone(),
                 bytes: bytes.clone(),
             },
-            Self::Texture { descriptor, bytes } => ResourceData::Texture {
-                descriptor: *descriptor,
-                bytes: bytes.clone(),
-            },
-            Self::Image { image, encoding } => ResourceData::Image {
+            Self::Image {
+                image,
+                encoding,
+                layout,
+            } => ResourceData::Image {
+                layout: *layout,
                 image: image.clone(),
                 encoding: *encoding,
             },
@@ -64,11 +62,6 @@ impl InlineResource {
 enum SavedResourceKind {
     Asset(RetainedAsset),
     Inline(InlineResource),
-    InlineView {
-        image: reel_core::texture::ImageView,
-        encoding: ColorEncoding,
-        backing: u32,
-    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 struct SavedResource {
@@ -184,104 +177,35 @@ impl RetainedScene {
                         }
                         SavedResourceKind::Asset(asset)
                     } else {
-                        if let ResourceView::AtlasView {
-                            image,
-                            encoding,
-                            backing,
-                            repacked: None,
-                        } = lease.view()
-                        {
-                            let backing_slot = if let Some(slot) =
-                                resource_ids.get(&backing.handle())
-                            {
-                                *slot
-                            } else {
-                                let backing_kind = if let Some(asset) = describe(backing) {
-                                    if asset.version != *backing.version()
-                                        || !asset_matches(&asset, backing)
-                                    {
-                                        return Err(retained::error(BuildErrorKind::InvalidRecord));
-                                    }
-                                    SavedResourceKind::Asset(asset)
-                                } else {
-                                    let descriptor =
-                                        backing.texture_descriptor().ok_or_else(|| {
-                                            retained::error(BuildErrorKind::InvalidRecord)
-                                        })?;
-                                    let pixels = backing.read_pixels().ok_or_else(|| {
-                                        retained::error(BuildErrorKind::InvalidRecord)
-                                    })?;
-                                    SavedResourceKind::Inline(InlineResource::Texture {
-                                        descriptor,
-                                        bytes: pixels.blob(),
-                                    })
-                                };
-                                let slot = u32::try_from(resources.len())
-                                    .map_err(|_| retained::error(BuildErrorKind::Capacity))?;
-                                resources.push(SavedResource {
-                                    handle: backing.handle(),
-                                    kind: backing_kind,
-                                });
-                                resource_ids.insert(backing.handle(), slot);
-                                slot
-                            };
-                            SavedResourceKind::InlineView {
-                                image,
-                                encoding,
-                                backing: backing_slot,
+                        SavedResourceKind::Inline(match lease.view() {
+                            ResourceView::Image { image } => {
+                                let pixels = lease.read_pixels().ok_or_else(|| {
+                                    retained::error(BuildErrorKind::InvalidRecord)
+                                })?;
+                                InlineResource::Image {
+                                    image: peniko::ImageData {
+                                        data: pixels.blob(),
+                                        format: peniko::ImageFormat::Rgba8,
+                                        alpha_type: image.alpha_type,
+                                        width: image.layout.storage_size[0],
+                                        height: image.layout.storage_size[1],
+                                    },
+                                    encoding: image.encoding,
+                                    layout: image.layout,
+                                }
                             }
-                        } else {
-                            SavedResourceKind::Inline(
-                                if let Some(image) = lease.image_descriptor() {
-                                    let pixels = lease.read_pixels().ok_or_else(|| {
-                                        retained::error(BuildErrorKind::InvalidRecord)
-                                    })?;
-                                    InlineResource::Image {
-                                        image: peniko::ImageData {
-                                            data: pixels.blob(),
-                                            format: image.format,
-                                            alpha_type: image.alpha_type,
-                                            width: image.width,
-                                            height: image.height,
-                                        },
-                                        encoding: image.encoding,
-                                    }
-                                } else if let Some(descriptor) = lease.texture_descriptor() {
-                                    let pixels = lease.read_pixels().ok_or_else(|| {
-                                        retained::error(BuildErrorKind::InvalidRecord)
-                                    })?;
-                                    InlineResource::Texture {
-                                        descriptor,
-                                        bytes: pixels.blob(),
-                                    }
-                                } else {
-                                    match lease.view() {
-                                        ResourceView::EffectShader { descriptor, bytes } => {
-                                            InlineResource::EffectShader {
-                                                descriptor: descriptor.clone(),
-                                                bytes: bytes.clone(),
-                                            }
-                                        }
-                                        ResourceView::Texture { .. }
-                                        | ResourceView::Image { .. }
-                                        | ResourceView::AtlasView { .. } => {
-                                            unreachable!()
-                                        }
-                                        ResourceView::Font(font) => {
-                                            InlineResource::Font(font.clone())
-                                        }
-                                        ResourceView::Yuv420(image) => {
-                                            InlineResource::Yuv(image.clone())
-                                        }
-                                        ResourceView::External { .. } => {
-                                            return Err(retained::error(
-                                                BuildErrorKind::UnsupportedRecord,
-                                            ));
-                                        }
-                                    }
-                                },
-                            )
-                        }
+                            ResourceView::EffectShader { descriptor, bytes } => {
+                                InlineResource::EffectShader {
+                                    descriptor: descriptor.clone(),
+                                    bytes: bytes.clone(),
+                                }
+                            }
+                            ResourceView::Font(font) => InlineResource::Font(font.clone()),
+                            ResourceView::Yuv420(image) => InlineResource::Yuv(image.clone()),
+                            ResourceView::External { .. } => {
+                                return Err(retained::error(BuildErrorKind::UnsupportedRecord));
+                            }
+                        })
                     };
                     let slot = u32::try_from(resources.len())
                         .map_err(|_| retained::error(BuildErrorKind::Capacity))?;
@@ -323,10 +247,7 @@ impl RetainedScene {
 }
 
 fn still_image(view: &ResourceView<'_>) -> bool {
-    matches!(
-        view,
-        ResourceView::Image { .. } | ResourceView::Texture { .. } | ResourceView::AtlasView { .. }
-    )
+    matches!(view, ResourceView::Image { .. })
 }
 
 fn drawable_image(view: &ResourceView<'_>) -> bool {
@@ -603,17 +524,6 @@ impl ArchiveResources {
                 SavedResourceKind::Asset(_) => None,
                 SavedResourceKind::Inline(data) => {
                     Some(self.registry.register(version(), data.data()))
-                }
-                SavedResourceKind::InlineView {
-                    image,
-                    encoding,
-                    backing,
-                } => {
-                    let backing = self.lease(*backing as usize)?.clone();
-                    Some(
-                        self.registry
-                            .register_atlas_view(version(), *image, *encoding, backing),
-                    )
                 }
             };
             if let Some(registration) = registration {

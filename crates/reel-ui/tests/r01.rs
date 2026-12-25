@@ -93,36 +93,25 @@ fn repaint_preserves_old_image_bindings_until_the_last_recording_is_dropped() {
     use reel_core::{budget::OwnedBytes, texture::*};
     let pool = pool();
     let mut registry = ResourceRegistry::new(2).unwrap();
-    let handles = [TextureFormat::Bc1Rgb, TextureFormat::Bc3Rgba].map(|format| {
-        let descriptor = TextureDescriptor {
-            storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-            mip_count: 1,
-            format,
-            source_encoding: ColorEncoding::Srgb,
-            layout: TextureLayout {
-                logical_size: [16, 8],
-                content_size: [6, 3],
-                storage_size: [8, 4],
-            },
+    let handles = [80, 81].map(|id| {
+        let layout = ImageLayout {
+            logical_size: [16, 8],
+            scaled_size: [8, 4],
+            trim: [1, 1],
+            storage_size: [6, 3],
         };
-        let length = descriptor.byte_len().unwrap();
         registry
-            .register_texture(
-                version(if format == TextureFormat::Bc1Rgb {
-                    80
-                } else {
-                    81
-                }),
-                TexturePayload::new(
-                    descriptor,
-                    OwnedBytes::new(
-                        vec![0; length as usize],
-                        &pool,
-                        reel_core::budget::Domain::Image,
-                    )
-                    .unwrap(),
-                )
-                .unwrap(),
+            .register(
+                version(id),
+                ResourceData::image(
+                    ImageDescriptor {
+                        layout,
+                        alpha_type: peniko::ImageAlphaType::Alpha,
+                        encoding: ColorEncoding::Srgb,
+                    },
+                    OwnedBytes::new(vec![0; 6 * 3 * 4], &pool, reel_core::budget::Domain::Image)
+                        .unwrap(),
+                ),
             )
             .unwrap()
     });
@@ -973,6 +962,10 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
                 .register(
                     version(index as u8),
                     ResourceData::Image {
+                        layout: reel_core::texture::ImageLayout::identity([
+                            image.width,
+                            image.height,
+                        ]),
                         image,
                         encoding: ColorEncoding::Srgb,
                     },

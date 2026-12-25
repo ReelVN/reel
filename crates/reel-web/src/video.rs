@@ -11,7 +11,7 @@ use reel_engine::{
     video::VideoPlaybackState,
 };
 use reel_ui::{
-    peniko::{ImageAlphaType, ImageFormat},
+    peniko::ImageAlphaType,
     resources::{ColorEncoding, ResourceData, ResourceLease},
 };
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
@@ -116,9 +116,7 @@ impl Reader {
         let key = AssetKey(format!("{source}#video-frame"));
         let frame = ResourceData::image(
             reel_ui::resources::ImageDescriptor {
-                width,
-                height,
-                format: ImageFormat::Rgba8,
+                layout: reel_core::texture::ImageLayout::identity([width, height]),
                 alpha_type: ImageAlphaType::Alpha,
                 encoding: ColorEncoding::Srgb,
             },

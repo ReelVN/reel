@@ -37,7 +37,6 @@ gxm_uniforms! {
     ChromaU => "u_chroma_u",
     ChromaV => "u_chroma_v",
     Dimensions => "u_dimensions",
-    YuvTransposed => "u_yuv_transposed",
     OutputSize => "u_output_size",
     Repeat => "u_repeat",
     Appearance => "u_appearance[0]",

@@ -9,27 +9,6 @@ pub(in crate::gxm) struct InstanceBatch {
     clip: crate::common::scissor::Scissor,
 }
 impl<'a> Paint<'a> {
-    // Classify only sampling with the existing whole/region proof. Tint and
-    // adjustment remain in their own shader stage, after the same sample.
-    pub(super) fn sampling_appearance(&self) -> [[f32; 4]; 10] {
-        let mut appearance = self.appearance;
-        appearance[5][3] = 0.;
-        appearance[7][3] = 0.;
-        appearance
-    }
-    // RGB adjustment preserves alpha. A bilinear corner multiplier also
-    // preserves opaque alpha exactly when every corner alpha is one.
-    pub(super) fn opaque_source(
-        &self,
-        direct: Option<mesh::DirectPaint>,
-        sampling: Option<mesh::DirectPaint>,
-    ) -> Option<mesh::DirectPaint> {
-        direct.or_else(|| {
-            (self.appearance[5][3] == 0. || self.appearance[..4].iter().all(|color| color[3] == 1.))
-                .then_some(sampling)
-                .flatten()
-        })
-    }
     pub(super) fn image(
         image: &'a Image,
         repeat: [bool; 2],
@@ -43,19 +22,11 @@ impl<'a> Paint<'a> {
             return None;
         }
         let mut values = appearance.map(appearance_uniform).unwrap_or([[0.; 4]; 10]);
-        if image._backing.is_some()
-            || (image.origin != [0; 2] && repeat.into_iter().any(|axis| axis))
-        {
-            values[9] = crate::common::appearance::view_bounds(image.layout, image.origin, repeat);
-        }
+        values[9] = crate::common::appearance::view_bounds(image.layout, repeat);
         values[8] = [
-            image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
-            image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
-            match image.format {
-                Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
-                Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
-                _ => 0.,
-            },
+            image.layout.scaled_size[0] as f32 / image.layout.storage_size[0] as f32,
+            image.layout.scaled_size[1] as f32 / image.layout.storage_size[1] as f32,
+            0.,
             f32::from(quality == ImageQuality::Low),
         ];
         if values[4][3] == 3. && image.kind == 0. && image.encoding == ColorEncoding::Linear {
@@ -67,11 +38,9 @@ impl<'a> Paint<'a> {
             kind: image.kind,
             video: &image.video,
             dimensions: image.layout.storage_size,
-            transposed: image.transposed,
             appearance: values,
             repeat,
             coverage: image.coverage,
-            format: image.format,
             quality,
             source: mesh::PaintSource::Texture,
         })
@@ -79,7 +48,6 @@ impl<'a> Paint<'a> {
     pub(super) fn state(
         self,
         direct: Option<mesh::DirectPaint>,
-        sampling: Option<mesh::DirectPaint>,
         bounded: bool,
         opaque: Option<mesh::OpaquePaint>,
         scissor: crate::common::scissor::Scissor,
@@ -90,7 +58,6 @@ impl<'a> Paint<'a> {
             kind: self.kind,
             video: *self.video,
             dimensions: self.dimensions,
-            transposed: self.transposed,
             appearance: if direct.is_some() {
                 [[0.; 4]; 10]
             } else {
@@ -100,10 +67,7 @@ impl<'a> Paint<'a> {
             quality: self.quality,
             coverage: self.coverage,
             direct,
-            sampling,
             bounded,
-            alpha_tint: false,
-            monochrome: None,
             opaque,
             replace_transparent: false,
             scissor,
@@ -118,51 +82,26 @@ impl PaintState {
             && self.kind == other.kind
             && self.video == other.video
             && self.dimensions == other.dimensions
-            && self.transposed == other.transposed
             && self.appearance == other.appearance
             && self.repeat == other.repeat
             && self.quality == other.quality
             && self.coverage == other.coverage
             && self.direct == other.direct
-            && self.sampling == other.sampling
             && self.bounded == other.bounded
-            && self.alpha_tint == other.alpha_tint
-            && self.monochrome == other.monochrome
             && self.opaque == other.opaque
             && self.replace_transparent == other.replace_transparent
     }
     pub(super) fn shader_kind(&self) -> super::super::programs::PaintKind {
         use super::super::programs::PaintKind;
         let styled = self.appearance[5][3] != 0. || self.appearance[7][3] != 0.;
-        let constant_rgb = self.appearance[7][3] != 0. && self.appearance[6][..3] == [0.; 3];
-        if self.alpha_tint {
-            PaintKind::AlphaTint {
-                opaque: matches!(
-                    self.sampling,
-                    Some(mesh::DirectPaint::Bc1 | mesh::DirectPaint::RegionalBc1)
-                ),
-                regional: self.sampling == Some(mesh::DirectPaint::RegionalBc3),
-            }
-        } else if let Some(monochrome) = self.monochrome {
-            PaintKind::Monochrome {
-                opaque_white: monochrome == crate::common::appearance::Monochrome::OpaqueWhite,
-                regional: matches!(
-                    self.sampling,
-                    Some(mesh::DirectPaint::RegionalBc1 | mesh::DirectPaint::RegionalBc3)
-                ),
-            }
-        } else if let Some(direct) = self.direct {
+        if let Some(direct) = self.direct {
             if self.kind > 1.5 {
                 PaintKind::VideoDirectNv12
-            } else if self.bounded {
-                PaintKind::Bounded(direct)
             } else {
-                PaintKind::Direct(direct)
+                PaintKind::direct(direct, self.bounded)
             }
         } else if self.kind > 0. {
-            if constant_rgb {
-                PaintKind::VideoConstant
-            } else if styled {
+            if styled {
                 PaintKind::VideoAppearance
             } else {
                 PaintKind::Video
@@ -174,26 +113,9 @@ impl PaintState {
                 PaintKind::Coverage
             }
         } else if self.appearance[4][3] >= 3. {
-            if constant_rgb {
-                PaintKind::PackedConstant
-            } else {
-                PaintKind::Packed
-            }
+            PaintKind::Packed
         } else if self.appearance[4][3] == 2. {
             PaintKind::Gradient
-        } else if let Some(sampling) = self.sampling {
-            PaintKind::AppearanceSimple {
-                regional: matches!(
-                    sampling,
-                    mesh::DirectPaint::RegionalRgba
-                        | mesh::DirectPaint::RegionalBc1
-                        | mesh::DirectPaint::RegionalBc3
-                ),
-                constant: constant_rgb,
-                plain_adjust: self.appearance[5][3] == 0. && self.appearance[7][3] != 0.,
-            }
-        } else if constant_rgb {
-            PaintKind::AppearanceConstant
         } else if styled {
             PaintKind::Appearance
         } else {
@@ -202,14 +124,12 @@ impl PaintState {
     }
 }
 impl Context<'_> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn sprite_instances(
         &mut self,
         target: &Target,
         batch: &reel_ui::frame::FrameSprites,
         outer: Affine,
         image: &Image,
-        coverage: Option<&reel_core::image_coverage::ImageCoverage>,
         at: RecordLocation,
     ) -> Result<bool, GpuError> {
         if self.state.mesh_clip.is_some()
@@ -225,9 +145,7 @@ impl Context<'_> {
             outer,
             image.layout,
             image.uv_transform(),
-            coverage,
             self.state.size,
-            image._backing.is_some(),
             at,
         )?
         else {
@@ -258,31 +176,15 @@ impl Context<'_> {
         let direct = if paint.coverage {
             geometry.direct_coverage(Some(&paint.appearance))
         } else {
-            geometry.direct_paint(paint.source, repeat, Some(&paint.appearance), paint.format)
+            geometry.direct_paint(paint.source, repeat, Some(&paint.appearance))
         };
-        let bounded = geometry.bounded_color.paint(direct, paint.format);
-        let sampling = if direct.is_none() && !paint.coverage {
-            geometry.direct_paint(
-                paint.source,
-                repeat,
-                Some(&paint.sampling_appearance()),
-                paint.format,
-            )
-        } else {
-            None
-        };
-        let opaque = geometry.opaque_paint(paint.opaque_source(direct, sampling));
-        let mut state = paint.state(
+        let bounded = geometry.bounded_color.paint(direct);
+        let opaque = geometry.opaque_paint(direct);
+        let state = paint.state(
             direct,
-            sampling,
             bounded,
             opaque,
             geometry.scissor(self.state.scissor, self.state.size),
-        );
-        state.monochrome = crate::common::appearance::monochrome_adjustment(
-            state.sampling,
-            &state.appearance,
-            geometry.instances.iter().map(|instance| instance.color),
         );
         if let Some(mut pending) = self.instance_batch.take() {
             if pending.state.same_instance_paint(&state)
@@ -368,14 +270,12 @@ impl Context<'_> {
             state.shader_kind(),
             !state.scissor.tile_exact(32, pending.target.view.size()),
             true,
-            state.texture.format() == native::TextureFormat::Yuv422,
         )?;
         let mut values = Values::new();
         for (name, unit) in [("u_image", 0), ("u_chroma_u", 1), ("u_chroma_v", 2)] {
             values.extend(shader.int(name, unit));
         }
         values.extend(shader.vec2("u_dimensions", state.dimensions.map(|n| n as f32)));
-        values.extend(shader.float("u_yuv_transposed", f32::from(state.transposed)));
         values.extend(shader.vec2("u_output_size", pending.size.map(|n| n as f32)));
         values.extend(shader.vec2("u_repeat", state.repeat.map(f32::from)));
         values.extend(shader.array("u_appearance[0]", &state.appearance));
@@ -383,8 +283,8 @@ impl Context<'_> {
         values.extend(shader.float("u_video_kind", state.kind));
         values.extend(shader.float("u_image_flip", 0.));
         values.extend(shader.float("u_coverage", f32::from(state.coverage)));
-        let repeat = if state.transposed {
-            [state.repeat[1], state.repeat[0]]
+        let repeat = if state.appearance[9] != [0.; 4] {
+            [false; 2]
         } else {
             state.repeat
         };

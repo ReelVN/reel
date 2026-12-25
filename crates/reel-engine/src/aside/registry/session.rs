@@ -477,9 +477,9 @@ pub(super) fn register_bindings(contracts: &mut Vec<Binding>) {
         }
     ));
     contracts.push(declare!(
-        /// Request a PNG image of an accepted stage frame and return an awaitable result.
+        /// Request a WebP image of an accepted stage frame and return an awaitable result.
         /// Optional width/height are positive pixel integers; omitted dimensions follow the
-        /// accepted frame's aspect ratio and physical size. Awaiting yields PNG bytes suitable
+        /// accepted frame's aspect ratio and physical size. Awaiting yields WebP bytes suitable
         /// for an image source or a save thumbnail. The host waits for the requested stage
         /// presentation and resource readiness before selecting the frame.
         /// Nodes with `capture_included: false` omit their complete subtree, including
@@ -520,7 +520,7 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
         /// Save the pending chapter interaction to a nonempty slot identifier.
         /// Omit `title` to use up to 96 characters from the first line of the most recent
         /// transcript entry. An explicit title, including an empty string, takes precedence.
-        /// `thumbnail` is null or PNG bytes, commonly obtained from `stage.capture`.
+        /// `thumbnail` is null or WebP bytes, commonly obtained from `stage.capture`.
         /// Returns an awaitable operation with reactive
         /// `status` and `error` fields. Awaiting yields null on success and throws on
         /// storage failure. A host-claimed write survives removal of the requesting UI.
@@ -576,7 +576,7 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
     ));
     contracts.push(declare!(
         /// Read a nonempty save slot's thumbnail through a session-owned operation.
-        /// Awaiting yields the PNG bytes or null when no thumbnail is available.
+        /// Awaiting yields the WebP bytes or null when no thumbnail is available.
         /// The bytes can be used as an image source; storage failures throw.
         Kind::Save,
         Forbidden,

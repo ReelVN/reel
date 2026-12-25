@@ -75,17 +75,6 @@ impl Batch {
             buffers: Vec::with_capacity(slots),
         }
     }
-    pub fn splits_rows(&self, cache: &Cache, stride: u64, bytes: u64) -> bool {
-        let largest = self
-            .buffers
-            .iter()
-            .map(Buffer::remaining)
-            .max()
-            .unwrap_or(0)
-            .max(cache.capacity());
-        (stride..bytes).contains(&largest)
-    }
-
     pub fn copy_rows(
         &mut self,
         gpu: &Gpu,

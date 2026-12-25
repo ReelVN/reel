@@ -704,10 +704,10 @@ fn make_op(
                     || !(value.resolution_scale > 0. && value.resolution_scale <= 1.)
                     || value.images.len() != value.instance.textures().len()
                     || value.images.iter().any(|image| {
-                        !resources.lease(image.handle()).is_some_and(|lease| {
-                            lease.image_descriptor().is_some()
-                                || lease.texture_descriptor().is_some()
-                        })
+                        resources
+                            .lease(image.handle())
+                            .and_then(|lease| lease.image_descriptor())
+                            .is_none()
                     })
                 {
                     return Err(BuildErrorKind::InvalidRecord);

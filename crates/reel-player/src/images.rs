@@ -1,17 +1,9 @@
 //! Stage image subscriptions over the host's shared resource service.
 #[cfg(test)]
 pub(crate) mod tests;
-use crate::assets::{AssetKind, Assets, LoadId, LoadedAsset};
+use crate::assets::{AssetKind, Assets, LoadId};
 use crate::stage_widget::{ImageRequests, ResourceIndex};
-use reel_core::{
-    prepared_image::PreparedImage,
-    result::{RejectCode, RejectReason},
-};
-use reel_ui::{
-    kurbo::{Affine, Rect, Size},
-    widgets::ImageTile,
-};
-pub(crate) mod tiles;
+use reel_core::result::{RejectCode, RejectReason};
 #[cfg(test)]
 use reel_core::budget::BudgetPool;
 use reel_ui::resources::{EffectShaderFormat, ResourceLease};
@@ -19,7 +11,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-pub(crate) use tiles::{ImageRegion, TileDemand};
 
 struct Pending {
     source: String,
@@ -33,9 +24,6 @@ pub(crate) struct Images {
     #[cfg(test)]
     pub(crate) work: BudgetPool,
     pub(crate) loaded: BTreeMap<String, ResourceLease>,
-    pub(crate) manifests: BTreeMap<String, PreparedImage>,
-    pub(crate) tiles: BTreeMap<String, TileDemand>,
-    skipped: BTreeSet<String>,
     wanted: BTreeMap<String, Option<String>>,
     /// Current stage selection owns its viewport and the shared resource index.
     /// Transition masks use direct path requests and have no stage selection.
@@ -51,9 +39,6 @@ pub(crate) struct Images {
     /// After a memory warning, wait for new foreground demand before spending
     /// spare capacity again. Repeated layout of the current view is not demand.
     optional_paused: bool,
-    /// Wanted metadata survives tile demand, displayed-lease retirement and
-    /// commits. Only demand changes and completed source loads update readiness.
-    metadata_ready: bool,
 }
 impl Images {
     pub fn new(assets: Assets) -> Self {
@@ -64,9 +49,6 @@ impl Images {
             work: assets.temporary_pool(),
             assets,
             loaded: BTreeMap::new(),
-            manifests: BTreeMap::new(),
-            tiles: BTreeMap::new(),
-            skipped: BTreeSet::new(),
             wanted: BTreeMap::new(),
             stage: None,
             shader_format: if cfg!(target_os = "vita") {
@@ -81,7 +63,6 @@ impl Images {
             closed: false,
             settled: false,
             optional_paused: false,
-            metadata_ready: true,
         }
     }
     pub fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -96,25 +77,22 @@ impl Images {
     #[cfg(any(feature = "window", test))]
     pub(crate) fn release_idle(&mut self) {
         self.optional_paused = true;
-        self.cancel_unused(false);
+        self.cancel_unused();
         let in_use = |source: &str| {
             self.wanted.contains_key(source)
                 || self.displayed.contains(source)
-                || self.tiles.get(source).is_some_and(|tile| tile.required)
                 || self
                     .stage
                     .as_ref()
                     .is_some_and(|stage| stage.awaits_viewport(source))
         };
         self.loaded.retain(|source, _| in_use(source));
-        self.manifests.retain(|source, _| in_use(source));
     }
     #[cfg(test)]
     pub fn request_stage(&mut self, view: &crate::stage_widget::StageView) {
         self.request_stage_images(view.image_requests(self.shader_format));
     }
     /// Return true when settled whole-image demand and diagnostics are unchanged.
-    /// The caller may retain its resolved leases; tiled viewport work stays live.
     pub(crate) fn request_stage_images(&mut self, requests: ImageRequests) -> bool {
         if self.closed {
             return false;
@@ -126,7 +104,6 @@ impl Images {
         });
         if same_stage
             && self.failure.is_none()
-            && self.manifests.is_empty()
             && requests.required().eq(self
                 .wanted
                 .iter()
@@ -158,9 +135,7 @@ impl Images {
     }
     pub(crate) fn layout_ready(&self, requests: &ImageRequests) -> bool {
         requests.intrinsic_sources().all(|source| {
-            self.loaded.contains_key(source)
-                || self.manifests.contains_key(source)
-                || self.pending_image_size(source).is_some()
+            self.loaded.contains_key(source) || self.pending_image_size(source).is_some()
         })
     }
     pub(crate) fn pending_image_size(&self, source: &str) -> Option<[u32; 2]> {
@@ -191,14 +166,10 @@ impl Images {
         self.stage.as_ref().map(|stage| stage.index.as_ref())
     }
 
-    fn cancel_unused(&mut self, keep_nearby: bool) {
+    fn cancel_unused(&mut self) {
         self.pending.retain(|pending| {
             let source = &pending.source;
             if self.wanted.contains_key(source)
-                || self
-                    .tiles
-                    .get(source)
-                    .is_some_and(|tile| tile.required || keep_nearby)
                 || self
                     .stage
                     .as_ref()
@@ -223,12 +194,7 @@ impl Images {
                 self.content_revision = self.content_revision.wrapping_add(1);
             }
         }
-        self.update_metadata_ready();
-        self.tiles
-            .retain(|_, tile| self.wanted.contains_key(&tile.owner));
-        self.cancel_unused(self.metadata_ready && !self.optional_paused);
-        self.skipped
-            .retain(|source| self.tiles.contains_key(source));
+        self.cancel_unused();
 
         // Intrinsic measurement omits fixed images until viewport layout.
         // Preserve their in-flight work across that handoff without starting any.
@@ -237,13 +203,10 @@ impl Images {
                 .as_ref()
                 .is_some_and(|stage| stage.awaits_viewport(source))
         };
-        self.manifests
-            .retain(|source, _| self.wanted.contains_key(source) || awaits_viewport(source));
         self.failure = None;
         for (source, lease) in self.loaded.extract_if(.., |source, _| {
             !(self.wanted.contains_key(source)
                 || self.displayed.contains(source)
-                || self.tiles.contains_key(source)
                 || awaits_viewport(source))
         }) {
             if !self.optional_paused {
@@ -263,55 +226,35 @@ impl Images {
             return Ok(true);
         }
         let mut index = 0;
-        let mut metadata_completed = false;
         while index < self.pending.len() {
-            let Some(result) = self.assets.take_asset(self.pending[index].id).transpose() else {
+            let Some(result) = self.assets.take_ready(self.pending[index].id).transpose() else {
                 index += 1;
                 continue;
             };
             let source = self.pending.remove(index).source;
             let wanted = self.wanted.contains_key(&source);
-            let tile = self.tiles.get(&source);
-            let required = wanted || tile.is_some_and(|tile| tile.required);
-            let is_tile = tile.is_some();
-            match result.and_then(|asset| self.install(&source, asset)) {
-                Ok(()) => {
-                    metadata_completed |= !self.metadata_ready && wanted;
-                    if required {
+            match result {
+                Ok(lease) => {
+                    self.loaded.insert(source, lease);
+                    if wanted {
                         self.content_revision = self.content_revision.wrapping_add(1);
                     }
                 }
-                Err(error) if required => {
-                    if metadata_completed {
-                        self.update_metadata_ready();
-                    }
-                    return Err(self.fail(&source, &error));
-                }
-                Err(_) if is_tile => {
-                    self.skipped.insert(source);
-                }
+                Err(error) if wanted => return Err(self.fail(&source, &error)),
                 // Work from a previous viewport finished during measurement.
                 // Retry only if the new viewport needs this source.
                 Err(_) => {}
             }
         }
-        if metadata_completed {
-            self.update_metadata_ready();
-        }
-        let sources = if self.metadata_ready {
-            Vec::new()
-        } else {
-            self.wanted
-                .keys()
-                .filter(|source| {
-                    !self.loaded.contains_key(*source)
-                        && !self.manifests.contains_key(*source)
-                        && self.pending_id(source).is_none()
-                })
-                .take(self.free_slots())
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let sources = self
+            .wanted
+            .keys()
+            .filter(|source| {
+                !self.loaded.contains_key(*source) && self.pending_id(source).is_none()
+            })
+            .take(self.free_slots())
+            .cloned()
+            .collect::<Vec<_>>();
         for source in sources {
             let entry = self.stage_index().and_then(|index| index.entry(&source));
             let request = if let Some(bytes) = entry.and_then(|entry| entry.encoded.as_ref()) {
@@ -326,54 +269,14 @@ impl Images {
                     },
                 )
             };
-            self.admit(source, request, true)?;
+            self.admit(source, request)?;
         }
-        let measuring = self
-            .stage
-            .as_ref()
-            .is_some_and(ImageRequests::is_provisional_layout);
-        let ready = if !self.metadata_ready() {
-            false
-        } else if measuring {
-            true
-        } else {
-            self.poll_tiles()?
-        };
-        // Loaded leases stay owned until demand changes. Optional tiles denied
-        // by the resident budget remain unsettled so released capacity is retried.
-        self.settled = ready
-            && self.pending.is_empty()
-            && (self.optional_paused
-                || self.tiles.keys().all(|source| {
-                    self.loaded.contains_key(source) || self.skipped.contains(source)
-                }));
+        let ready = self
+            .wanted
+            .keys()
+            .all(|source| self.loaded.contains_key(source));
+        self.settled = ready && self.pending.is_empty();
         Ok(ready)
-    }
-    fn install(&mut self, source: &str, asset: LoadedAsset) -> Result<(), String> {
-        match asset {
-            LoadedAsset::Tiled(manifest) => {
-                if self
-                    .stage_index()
-                    .and_then(|index| index.entry(source))
-                    .is_some_and(|entry| entry.shader)
-                {
-                    return Err("effect shaders require prepared shader data".into());
-                }
-                if self.tiles.contains_key(source) {
-                    return Err("image tiles must contain raster data".into());
-                }
-                self.manifests.insert(source.to_owned(), manifest);
-            }
-            LoadedAsset::Lease(lease) => {
-                if let Some(tile) = self.tiles.get(source)
-                    && lease.image_size() != Some(tile.dimensions)
-                {
-                    return Err("tile dimensions differ from manifest".into());
-                }
-                self.loaded.insert(source.to_owned(), lease);
-            }
-        }
-        Ok(())
     }
     fn pending_id(&self, source: &str) -> Option<LoadId> {
         self.pending
@@ -388,17 +291,13 @@ impl Images {
         &mut self,
         source: String,
         request: Result<LoadId, RejectReason>,
-        required: bool,
     ) -> Result<(), String> {
         match request {
             Ok(id) => {
                 self.pending.push(Pending { source, id });
             }
             Err(error) if error.code == RejectCode::Busy => {}
-            Err(error) if required => return Err(self.fail(&source, &error.message)),
-            Err(_) => {
-                self.skipped.insert(source);
-            }
+            Err(error) => return Err(self.fail(&source, &error.message)),
         }
         Ok(())
     }
@@ -415,15 +314,6 @@ impl Images {
         self.failure = Some(diagnostic.clone());
         diagnostic
     }
-    pub(crate) fn metadata_ready(&self) -> bool {
-        self.metadata_ready
-    }
-    fn update_metadata_ready(&mut self) {
-        self.metadata_ready = self
-            .wanted
-            .keys()
-            .all(|source| self.loaded.contains_key(source) || self.manifests.contains_key(source));
-    }
     pub(crate) fn restore_diagnostic(&self, lease: &ResourceLease, error: &str) -> String {
         if let Some((source, _)) = self
             .loaded
@@ -436,13 +326,9 @@ impl Images {
         }
     }
     fn diagnostic(&self, source: &str, error: &str) -> String {
-        let owner = self
-            .tiles
-            .get(source)
-            .map_or(source, |tile| tile.owner.as_str());
         let origin = self
             .wanted
-            .get(owner)
+            .get(source)
             .and_then(|origin| origin.as_deref())
             .unwrap_or("stage");
         let kind = if self
@@ -456,135 +342,9 @@ impl Images {
         };
         format!("{origin}: {kind} {source:?}: {error}")
     }
-    pub(crate) fn request_tiles(&mut self, tiles: BTreeMap<String, TileDemand>) -> bool {
-        let changed = self.tiles != tiles;
-        if changed {
-            self.settled = false;
-            if self.optional_paused
-                && tiles.iter().any(|(source, tile)| {
-                    tile.required
-                        && !self.tiles.get(source).is_some_and(|old| old.required)
-                        && !self.displayed.contains(source)
-                })
-            {
-                self.optional_paused = false;
-            }
-        }
-        self.tiles = tiles;
-        let mut waiting_for_tiles = false;
-        let mut missing_bytes = 0_u64;
-        for (source, tile) in &self.tiles {
-            if !tile.required || self.loaded.contains_key(source) {
-                continue;
-            }
-            waiting_for_tiles = true;
-            let bytes = match self.pending_id(source) {
-                Some(id) => self.assets.unreserved_tile_bytes(id, &tile.plan),
-                None => tile.plan.resident_bytes,
-            };
-            missing_bytes = missing_bytes.saturating_add(bytes);
-        }
-        // Leave all capacity to visible tiles until they are ready.
-        self.cancel_unused(!waiting_for_tiles && !self.optional_paused);
-        if missing_bytes != 0 && missing_bytes > self.assets.resident_available() {
-            self.loaded.retain(|source, lease| {
-                let retain = self.wanted.contains_key(source)
-                    || self.displayed.contains(source)
-                    || self.tiles.get(source).is_some_and(|tile| tile.required);
-                if !retain {
-                    lease.prohibit_new_leases();
-                }
-                retain
-            });
-        }
-        self.skipped
-            .retain(|source| self.tiles.contains_key(source));
-        self.retain_loaded();
-        changed
-    }
-    fn retain_loaded(&mut self) {
-        self.loaded.retain(|source, _| {
-            self.wanted.contains_key(source)
-                || self.displayed.contains(source)
-                || self.tiles.contains_key(source)
-        });
-    }
-    fn poll_tiles(&mut self) -> Result<bool, String> {
-        let required = self
-            .tiles
-            .iter()
-            .any(|(source, tile)| tile.required && !self.loaded.contains_key(source));
-        if !required && self.optional_paused {
-            return Ok(true);
-        }
-        let sources = self
-            .tiles
-            .iter()
-            .filter(|(source, tile)| {
-                !self.loaded.contains_key(*source)
-                    && self.pending_id(source).is_none()
-                    && if required {
-                        tile.required
-                    } else {
-                        !self.skipped.contains(*source)
-                    }
-            })
-            .take(self.free_slots())
-            .map(|(source, _)| source.clone())
-            .collect::<Vec<_>>();
-        if sources.is_empty() {
-            return Ok(!required);
-        }
-        // Only pending reads without an output buffer still need headroom.
-        let unreserved = self
-            .pending
-            .iter()
-            .filter_map(|pending| {
-                let tile = self.tiles.get(&pending.source)?;
-                Some(self.assets.unreserved_tile_bytes(pending.id, &tile.plan))
-            })
-            .fold(0, u64::saturating_add);
-        let mut available = self.assets.resident_available().saturating_sub(unreserved);
-        for source in sources {
-            let tile = &self.tiles[&source];
-            if !tile.required {
-                let bytes = tile.plan.resident_bytes;
-                if bytes > available {
-                    continue;
-                }
-                available -= bytes;
-            }
-            let request = self.assets.request_tile(source.clone(), &tile.plan);
-            self.admit(source, request, tile.required)?;
-        }
-        Ok(!required)
-    }
-    pub(crate) fn tile_paint(&self, region: &ImageRegion) -> Vec<ImageTile> {
-        region
-            .tiles
-            .iter()
-            .filter_map(|key| {
-                let tile = self.tiles.get(key)?;
-                let lease = self.loaded.get(key)?;
-                Some(ImageTile {
-                    resource: lease.clone(),
-                    transform: tile.transform,
-                    clip: tile.clip,
-                })
-            })
-            .collect()
-    }
     pub fn commit(&mut self) {
-        self.displayed.retain(|source| {
-            self.wanted.contains_key(source)
-                || self.tiles.get(source).is_some_and(|tile| tile.required)
-        });
-        for source in self.wanted.keys().chain(
-            self.tiles
-                .iter()
-                .filter(|(_, tile)| tile.required)
-                .map(|(source, _)| source),
-        ) {
+        self.displayed.retain(|key| self.wanted.contains_key(key));
+        for source in self.wanted.keys() {
             if !self.displayed.contains(source) {
                 self.displayed.insert(source.clone());
             }
@@ -594,9 +354,10 @@ impl Images {
                 .retain(|source, _| self.displayed.contains(source));
             return;
         }
-        for (source, lease) in self.loaded.extract_if(.., |source, _| {
-            !self.displayed.contains(source) && !self.tiles.contains_key(source)
-        }) {
+        for (source, lease) in self
+            .loaded
+            .extract_if(.., |source, _| !self.displayed.contains(source))
+        {
             self.assets.remember_stage_image(source, lease);
         }
     }
@@ -604,11 +365,7 @@ impl Images {
         self.closed = true;
         self.cancel_pending();
         self.wanted.clear();
-        self.metadata_ready = true;
-        self.tiles.clear();
-        self.manifests.clear();
         self.stage = None;
-        self.skipped.clear();
         self.failure = None;
         self.displayed.clear();
         self.loaded.clear();

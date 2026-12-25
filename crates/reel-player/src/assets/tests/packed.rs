@@ -27,7 +27,7 @@ pub(super) fn packaged_assets(input_bytes: u64) -> (Assets, Fixture) {
     let path = fixture.pack(
         "assets.rpk",
         ArchiveKind::Resources,
-        &[("assets/panels.png", PNG), ("assets/sun.jpg", JPEG)],
+        &[("assets/panels.png", &PANELS), ("assets/sun.jpg", &SUN)],
     );
     let assets = Assets::packaged(
         AssetOptions {
@@ -425,28 +425,16 @@ fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
 
 #[test]
 fn compressed_image_decoding_stays_within_the_shared_temporary_allowance() {
-    use image::ImageEncoder;
     use reel_package::archive::SCRATCH_BYTES;
     let fixture = Fixture::new();
     let pixels = vec![128; 19 * 5 * 4];
-    let mut encoded = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut encoded)
-        .write_image(&pixels, 19, 5, image::ExtendedColorType::Rgba8)
-        .unwrap();
-    let mut comment = b"tEXtComment\0".to_vec();
-    comment.resize(16 << 10, b'x');
-    let mut crc = flate2::Crc::new();
-    crc.update(&comment);
-    let mut chunk = ((comment.len() - 4) as u32).to_be_bytes().to_vec();
-    chunk.extend(comment);
-    chunk.extend(crc.sum().to_be_bytes());
-    encoded.splice(33..33, chunk);
+    let encoded = packaged_image([19, 5], &pixels);
     let path = fixture.pack(
         "assets.rpk",
         ArchiveKind::Resources,
         &[("image.png", &encoded)],
     );
-    for (decoder_bytes, succeeds) in [(64 << 10, true), (1024, false)] {
+    for (decoder_bytes, succeeds) in [(256 << 10, true), (1024, false)] {
         let limit = SCRATCH_BYTES as u64 + decoder_bytes;
         let assets = Assets::packaged(
             AssetOptions {

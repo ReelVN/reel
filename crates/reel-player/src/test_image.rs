@@ -4,9 +4,9 @@ pub(crate) fn data(lease: &reel_ui::resources::ResourceLease) -> reel_ui::peniko
     let pixels = lease.read_pixels().expect("test image pixels");
     reel_ui::peniko::ImageData {
         data: pixels.blob(),
-        format: image.format,
+        format: reel_ui::peniko::ImageFormat::Rgba8,
         alpha_type: image.alpha_type,
-        width: image.width,
-        height: image.height,
+        width: image.layout.storage_size[0],
+        height: image.layout.storage_size[1],
     }
 }

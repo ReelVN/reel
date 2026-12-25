@@ -44,7 +44,7 @@ macro_rules! constructors {
 constructors! {
     /// Create an immutable mask expression sampling image alpha. x/y and scale_x/y
     /// transform sampling; repeat accepts none, x, y or both. Source is a whole
-    /// PNG, JPEG or prepared texture.
+    /// WebP image. Use trim = false for numeric masks.
     Alpha => ("alpha", 0),
     /// Create an immutable mask expression sampling image grayscale. Sampling
     /// transform and repetition follow mask.alpha.
@@ -153,9 +153,9 @@ const TAG: i64 = super::host_tag::HostTag::Mask as i64;
 const SAMPLE_ARGUMENTS: usize = 6;
 
 pub(super) fn validate_source(path: &str) -> Result<(), AdapterError> {
-    if path.is_empty() || path.ends_with(".reel-image") {
+    if path.is_empty() {
         return Err(AdapterError::Input(
-            "mask source must be a whole image or prepared texture",
+            "mask source requires a nonempty image path",
         ));
     }
     Ok(())

@@ -1,4 +1,4 @@
-//! Host-independent frame capture and background PNG encoding.
+//! Host-independent frame capture and background WebP encoding.
 use crate::{session::Game, worker::Worker};
 use image::ImageEncoder;
 use reel_core::{
@@ -18,12 +18,12 @@ use reel_ui::frame::RenderFrame;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-struct PngOutput<'a> {
+struct CaptureOutput<'a> {
     bytes: OwnedBytes,
     pool: &'a BudgetPool,
     cancelled: &'a AtomicBool,
 }
-impl Write for PngOutput<'_> {
+impl Write for CaptureOutput<'_> {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(io::Error::other("capture cancelled"));
@@ -49,7 +49,7 @@ impl Write for PngOutput<'_> {
     }
 }
 
-fn encode_png(
+fn encode_webp(
     pixels: CapturedPixels,
     pool: &BudgetPool,
     cancelled: &AtomicBool,
@@ -57,12 +57,12 @@ fn encode_png(
     let pixels = pixels
         .into_srgb(|| cancelled.load(Ordering::Acquire))
         .map_err(|_| "capture cancelled".to_owned())?;
-    let mut output = PngOutput {
+    let mut output = CaptureOutput {
         bytes: OwnedBytes::with_capacity(0, pool, Domain::Image).map_err(|e| e.message)?,
         pool,
         cancelled,
     };
-    image::codecs::png::PngEncoder::new(&mut output)
+    image::codecs::webp::WebPEncoder::new_lossless(&mut output)
         .write_image(
             pixels.rgba.as_slice(),
             pixels.size[0],
@@ -110,7 +110,7 @@ impl<C> CaptureService<C> {
             },
             wake.clone(),
             move |(id, pixels): (CaptureId, CapturedPixels), cancelled| {
-                let result = encode_png(pixels, &encoding_pool, cancelled);
+                let result = encode_webp(pixels, &encoding_pool, cancelled);
                 EncodeResult { id, result }
             },
             |event| event.result = Err("capture cancelled".into()),
@@ -338,7 +338,7 @@ mod tests {
     use reel_render::capture::CaptureEncoding;
 
     #[test]
-    fn worker_png_preserves_linear_conversion_and_budget_on_cancel() {
+    fn worker_webp_preserves_linear_conversion_and_budget_on_cancel() {
         let pool = BudgetPool::new(1 << 20);
         let make = || {
             let bytes: Vec<u8> = (0..=255).flat_map(|v| [v, 255 - v, v ^ 0x55, v]).collect();
@@ -349,8 +349,8 @@ mod tests {
             }
         };
         let cancel = AtomicBool::new(false);
-        let png = encode_png(make(), &pool, &cancel).unwrap();
-        let rgba = image::load_from_memory(png.as_slice()).unwrap().to_rgba8();
+        let webp = encode_webp(make(), &pool, &cancel).unwrap();
+        let rgba = image::load_from_memory(webp.as_slice()).unwrap().to_rgba8();
         for (i, pixel) in rgba.pixels().enumerate() {
             for (channel, input) in [i as u8, 255 - i as u8, (i as u8) ^ 0x55]
                 .into_iter()
@@ -366,10 +366,10 @@ mod tests {
             }
             assert_eq!(pixel[3], 255);
         }
-        drop(png);
+        drop(webp);
         assert_eq!(pool.usage().bytes, 0);
         cancel.store(true, Ordering::Release);
-        assert!(encode_png(make(), &pool, &cancel).is_err());
+        assert!(encode_webp(make(), &pool, &cancel).is_err());
         assert_eq!(pool.usage().bytes, 0);
     }
 }

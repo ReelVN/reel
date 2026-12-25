@@ -8,7 +8,6 @@ use r01_fixture::*;
 use reel_core::{
     budget::{BudgetPool, OwnedBytes},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
-    texture::*,
 };
 use reel_ui::{
     frame::*,
@@ -19,30 +18,21 @@ use reel_ui::{
 
 fn resource(pool: &BudgetPool) -> (ResourceRegistry, ResourceLease) {
     let mut registry = ResourceRegistry::new(1).unwrap();
-    let descriptor = TextureDescriptor {
-        storage_layout: TextureStorageLayout::Linear,
-        mip_count: 1,
-        format: TextureFormat::Rgba8,
-        source_encoding: ColorEncoding::Srgb,
-        layout: TextureLayout::identity([16, 8]),
-    };
-    let bytes = descriptor.byte_len().unwrap();
     let handle = registry
-        .register_texture(
+        .register_image(
             ResourceVersion {
                 key: AssetKey("sprites".into()),
                 version: ContentVersion([1; 32]),
             },
-            TexturePayload::new(
-                descriptor,
-                OwnedBytes::new(
-                    vec![255; bytes as usize],
-                    &pool,
-                    reel_core::budget::Domain::Image,
-                )
-                .unwrap(),
+            OwnedBytes::new(
+                vec![255; 16 * 8 * 4],
+                &pool,
+                reel_core::budget::Domain::Image,
             )
             .unwrap(),
+            [16, 8],
+            reel_ui::peniko::ImageAlphaType::Alpha,
+            ColorEncoding::Srgb,
         )
         .unwrap();
     let lease = registry.acquire(handle).unwrap();
