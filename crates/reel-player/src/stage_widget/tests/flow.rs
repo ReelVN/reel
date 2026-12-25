@@ -42,12 +42,12 @@ fn flow_remaining_width_wraps_real_text_and_reuses_shaping() {
     assert_eq!(wide.width, 436.);
     assert!(wide.height > 24.);
     assert_eq!(bounds(&f, &frame, root).0.height, wide.height);
-    let stable = f.layouts();
+    let stable = f.widgets();
     for _ in 0..16 {
         let frame = f.record();
         f.accept(&frame);
     }
-    assert_eq!(f.layouts(), stable);
+    assert_eq!(f.widgets(), stable);
     f.edit(root, |p| p.width = Some(300.));
     let frame = f.record();
     f.accept(&frame);
@@ -78,7 +78,7 @@ fn cell(f: &mut Fixture, width: Option<f64>, height: f64, flex: f64) -> NodeId {
         .unwrap()
 }
 fn bounds(f: &Fixture, frame: &TestFrame, id: NodeId) -> (Size, Point) {
-    let widget = f.layouts()[&id].0;
+    let widget = f.widgets()[&id];
     let geometry = frame.geometry().get(widget).unwrap();
     (geometry.size, geometry.window_transform * Point::ORIGIN)
 }
@@ -211,16 +211,16 @@ fn flow_weights_share_remaining_space_and_idle_paint_reuses_layout() {
         bounds(&f, &frame, second),
         (Size::new(110., 40.), Point::new(210., 0.))
     );
-    let stable = f.layouts();
+    let stable = f.widgets();
     for _ in 0..8 {
         let frame = f.record();
         f.accept(&frame);
     }
-    assert_eq!(f.layouts(), stable);
+    assert_eq!(f.widgets(), stable);
     f.edit(first, |p| p.opacity = 0.4);
     let frame = f.record();
     f.accept(&frame);
-    assert_eq!(f.layouts(), stable, "appearance does not run flex layout");
+    assert_eq!(f.widgets(), stable, "appearance preserves widget identity");
     f.edit(root, |p| p.width = Some(420.));
     let frame = f.record();
     f.accept(&frame);
@@ -288,18 +288,12 @@ fn flow_grid_tracks_resize_hide_and_reorder_existing_nodes() {
         bounds(&f, &frame, children[5]),
         (Size::new(80., 20.), Point::new(185., 35.))
     );
-    let ids = f.layouts();
+    let ids = f.widgets();
     f.edit(children[1], |p| p.visible = false);
     let frame = f.record();
     f.accept(&frame);
     assert_eq!(bounds(&f, &frame, children[2]).1, Point::new(95., 5.));
-    assert!(
-        frame
-            .geometry()
-            .get(ids[&children[1]].0)
-            .unwrap()
-            .is_stashed
-    );
+    assert!(frame.geometry().get(ids[&children[1]]).unwrap().is_stashed);
     let mut order = children.clone();
     let moved = order.pop().unwrap();
     order.insert(0, moved);
@@ -307,7 +301,7 @@ fn flow_grid_tracks_resize_hide_and_reorder_existing_nodes() {
     let frame = f.record();
     f.accept(&frame);
     assert_eq!(bounds(&f, &frame, children[5]).1, Point::new(5., 5.));
-    assert_eq!(f.layouts()[&children[5]].0, ids[&children[5]].0);
+    assert_eq!(f.widgets()[&children[5]], ids[&children[5]]);
     f.edit(root, |p| p.width = Some(330.));
     let frame = f.record();
     f.accept(&frame);

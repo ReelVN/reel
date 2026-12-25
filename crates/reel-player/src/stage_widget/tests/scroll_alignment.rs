@@ -112,8 +112,8 @@ fn scroll_cross_axis_keeps_explicit_caps_alignment_and_hit_geometry() {
                 .iter()
                 .any(|event| matches!(event, NodeEvent::Scroll(scroll) if scroll.node == f.root))
         );
-        let ids = f.layouts();
-        let geometry = first.geometry().get(ids[&child].0).unwrap();
+        let ids = f.widgets();
+        let geometry = first.geometry().get(ids[&child]).unwrap();
         assert_eq!(
             geometry.size,
             if vertical {
@@ -164,7 +164,7 @@ fn scroll_cross_axis_keeps_explicit_caps_alignment_and_hit_geometry() {
                 .any(|event| matches!(event, NodeEvent::Scroll(scroll) if scroll.node == f.root))
         );
         assert_eq!(
-            f.layouts(),
+            f.widgets(),
             ids,
             "ordinary scroll motion retains layout caches"
         );
@@ -174,7 +174,7 @@ fn scroll_cross_axis_keeps_explicit_caps_alignment_and_hit_geometry() {
         });
         let filled = f.record();
         f.accept(&filled);
-        let geometry = filled.geometry().get(ids[&child].0).unwrap();
+        let geometry = filled.geometry().get(ids[&child]).unwrap();
         assert_eq!(
             geometry.size,
             if vertical {
@@ -204,9 +204,9 @@ fn scroll_cross_axis_virtual_list_uses_its_own_width_for_rows_and_feedback() {
     });
     let frame = f.record();
     f.accept(&frame);
-    let ids = f.layouts();
+    let ids = f.widgets();
     for node in [list, row] {
-        let geometry = frame.geometry().get(ids[&node].0).unwrap();
+        let geometry = frame.geometry().get(ids[&node]).unwrap();
         assert_eq!(geometry.size.width, 80.);
         assert_eq!(geometry.window_transform.translation().x, 60.);
     }

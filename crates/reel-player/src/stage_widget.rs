@@ -54,7 +54,6 @@ use virtual_list::VirtualListState;
 #[derive(Clone, Default)]
 pub(crate) struct StageView {
     pub revision: u64,
-    pub button_revision: u64,
     pub presentation_request: u64,
     pub feedback: bool,
     pub(crate) identity: Option<StageIdentity>,
@@ -97,7 +96,6 @@ impl SceneProperties {
 #[derive(Clone, Copy, Default)]
 struct SceneSummary {
     image: bool,
-    button: bool,
     input: bool,
     virtual_list: bool,
     popup: bool,
@@ -110,7 +108,6 @@ struct SceneNode {
     children: Arc<[Arc<SceneNode>]>,
     children_summary: SceneSummary,
     image_branch: bool,
-    button_branch: bool,
     input_branch: bool,
     virtual_list_branch: bool,
     modal: Option<NodeId>,
@@ -380,7 +377,6 @@ impl StageView {
                     .iter()
                     .fold(SceneSummary::default(), |mut summary, child| {
                         summary.image |= child.image_branch;
-                        summary.button |= child.button_branch;
                         summary.input |= child.input_branch;
                         summary.virtual_list |= child.virtual_list_branch;
                         summary.popup |= child.popup_branch();
@@ -396,8 +392,6 @@ impl StageView {
                 || node.props.effect.is_some()
                 || node.props.mask_effect.is_some();
             let image_branch = has_resources || children_summary.image;
-            let button_branch =
-                matches!(node.kind, NodeKind::Button { .. }) || children_summary.button;
             let input_branch =
                 matches!(node.kind, NodeKind::Input { .. }) || children_summary.input;
             let virtual_list_branch =
@@ -444,7 +438,6 @@ impl StageView {
                 children,
                 children_summary,
                 image_branch,
-                button_branch,
                 input_branch,
                 virtual_list_branch,
                 modal,
@@ -474,7 +467,6 @@ impl StageView {
         Self {
             revision: stage.revision(),
             identity: Some(stage.identity().clone()),
-            button_revision: 0,
             presentation_request: 0,
             feedback: false,
             root,
@@ -504,109 +496,6 @@ impl StageView {
     }
     pub fn has_root(&self) -> bool {
         self.root.is_some()
-    }
-    /// Compare button content only. Animated geometry uses accepted hit testing;
-    /// changes outside a control cannot invalidate its activation.
-    /// `None` preserves the existing bindings when every button is unchanged.
-    pub fn button_changes(
-        &self,
-        previous: Option<&Self>,
-        feedback: bool,
-    ) -> Option<Vec<(NodeId, bool)>> {
-        fn buttons(view: &StageView) -> BTreeMap<NodeId, &Arc<SceneNode>> {
-            let mut found = BTreeMap::new();
-            let mut pending: Vec<_> = view.root.iter().collect();
-            while let Some(node) = pending.pop() {
-                if !node.button_branch {
-                    continue;
-                }
-                if matches!(node.node.kind, NodeKind::Button { .. }) {
-                    found.insert(node.node.id, node);
-                }
-                pending.extend(node.children.iter());
-            }
-            found
-        }
-        fn same_content(a: &Arc<SceneNode>, b: &Arc<SceneNode>) -> bool {
-            let mut pending = smallvec::SmallVec::<[(_, _); 8]>::new();
-            pending.push((a, b));
-            while let Some((a, b)) = pending.pop() {
-                if Arc::ptr_eq(a, b) {
-                    continue;
-                }
-                if a.node.id != b.node.id || changes::content_changed(&a.node, &b.node) {
-                    return false;
-                }
-                if !Arc::ptr_eq(&a.children, &b.children) {
-                    // Portals keep logical ownership but render outside this control.
-                    let mut a = a.physical_children();
-                    let mut b = b.physical_children();
-                    loop {
-                        match (a.next(), b.next()) {
-                            (Some(a), Some(b)) => pending.push((a, b)),
-                            (None, None) => break,
-                            _ => return false,
-                        }
-                    }
-                }
-            }
-            true
-        }
-        fn same_buttons(a: &Arc<SceneNode>, b: &Arc<SceneNode>, feedback: bool) -> bool {
-            let mut pending = smallvec::SmallVec::<[(_, _); 8]>::new();
-            pending.push((a, b));
-            while let Some((a, b)) = pending.pop() {
-                if Arc::ptr_eq(a, b) || (!a.button_branch && !b.button_branch) {
-                    continue;
-                }
-                if a.node.id != b.node.id {
-                    return false;
-                }
-                match (
-                    matches!(a.node.kind, NodeKind::Button { .. }),
-                    matches!(b.node.kind, NodeKind::Button { .. }),
-                ) {
-                    (true, true) if !feedback => {
-                        if !same_content(a, b) {
-                            return false;
-                        }
-                        // Buttons inside owned portals still need their own bindings.
-                        if !a.popup_branch() && !b.popup_branch() {
-                            continue;
-                        }
-                    }
-                    (true, false) | (false, true) => return false,
-                    _ => {}
-                }
-                if !Arc::ptr_eq(&a.children, &b.children) {
-                    if a.children.len() != b.children.len() {
-                        return false;
-                    }
-                    pending.extend(a.children.iter().zip(b.children.iter()));
-                }
-            }
-            true
-        }
-        let previous = previous.filter(|old| old.identity == self.identity);
-        if previous.is_some_and(|old| match (&old.root, &self.root) {
-            (Some(a), Some(b)) => same_buttons(a, b, feedback),
-            (None, None) => true,
-            _ => false,
-        }) {
-            return None;
-        }
-        let previous = previous.map(buttons).unwrap_or_default();
-        Some(
-            buttons(self)
-                .into_iter()
-                .map(|(id, node)| {
-                    let changed = previous
-                        .get(&id)
-                        .is_none_or(|old| !feedback && !same_content(old, node));
-                    (id, changed)
-                })
-                .collect(),
-        )
     }
     pub fn resolve_metadata(&mut self, images: &crate::images::Images) -> Result<(), String> {
         self.resolve_metadata_for(images, true)
@@ -855,7 +744,6 @@ fn resolve_image_nodes(
             children: children.unwrap_or_else(|| node.children.clone()),
             children_summary: node.children_summary,
             image_branch: node.image_branch,
-            button_branch: node.button_branch,
             input_branch: node.input_branch,
             virtual_list_branch: node.virtual_list_branch,
             modal: node.modal,
@@ -1166,12 +1054,6 @@ struct SceneWidget {
     scroll: Option<Box<scroll::MountedScroll>>,
     virtual_list: Option<Box<VirtualListState>>,
     virtual_viewport: Option<virtual_list::VirtualViewport>,
-    #[cfg(test)]
-    layouts: usize,
-    #[cfg(test)]
-    syncs: usize,
-    #[cfg(test)]
-    paint_work: [usize; 3],
 }
 fn color(value: [u8; 4]) -> Color {
     Color::from_rgba8(value[0], value[1], value[2], value[3])

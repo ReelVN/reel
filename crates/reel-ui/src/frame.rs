@@ -661,7 +661,7 @@ impl FrameBuild {
             command: 0,
             mask_depth: 0,
             owner: source.plan.layers.first().map_or_else(
-                || source.geometry.records()[0].id,
+                || source.geometry[0].id,
                 |l| l.command_owners().first().map_or(l.widget_id, |r| r.owner),
             ),
         };

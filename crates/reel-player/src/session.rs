@@ -57,7 +57,7 @@ use reel_ui::{
     layout::{LenReq, Length},
     peniko::Color,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -70,7 +70,6 @@ pub struct ProjectionStamp {
     dialogue_revision: u64,
     revision: u64,
     advance_revision: u64,
-    button_revision: u64,
     interaction: Option<InteractionId>,
 }
 impl ProjectionStamp {
@@ -86,11 +85,7 @@ struct InputBinding {
     accepted: Option<ProjectionStamp>,
     control_accepted: Option<ProjectionStamp>,
     down: Option<ProjectionStamp>,
-    contacts: Vec<(PointerInfo, ProjectionStamp, Option<u64>)>,
-    button_revision: u64,
-    accepted_buttons: Option<u64>,
-    buttons: BTreeMap<reel_ui::stage::NodeId, u64>,
-    button_down: Option<u64>,
+    contacts: Vec<(PointerInfo, ProjectionStamp)>,
     non_pointer: bool,
     navigation_down: Option<ProjectionStamp>,
 }
@@ -109,13 +104,6 @@ impl InputBinding {
                 reel_ui::widgets::TextInputEvent::ReplayCompleted(_)
                     | reel_ui::widgets::TextInputEvent::CompositionCancelled
             )
-    }
-    fn permits_button(&self, node: reel_ui::stage::NodeId) -> bool {
-        self.buttons.get(&node).is_some_and(|revision| {
-            self.accepted_buttons
-                .is_some_and(|accepted| accepted >= *revision)
-                && (self.non_pointer || self.button_down.is_some_and(|down| down >= *revision))
-        })
     }
     fn permits(&self, current: ProjectionStamp) -> bool {
         self.accepted
@@ -223,6 +211,7 @@ impl Widget for SessionWidget {
         match event {
             PointerEvent::Down(e)
                 if e.button.is_none_or(|b| b == PointerButton::Primary)
+                    && ctx.over_press_target()
                     && self
                         .viewport
                         .to_rect()
@@ -234,11 +223,9 @@ impl Widget for SessionWidget {
             PointerEvent::Up(e)
                 if ctx.is_active() && e.button.is_none_or(|b| b == PointerButton::Primary) =>
             {
-                if self.binding.borrow().permits(self.stamp)
-                    && self
-                        .viewport
-                        .to_rect()
-                        .contains(ctx.local_position(e.state.position))
+                if ctx.is_hovered()
+                    && ctx.over_press_target()
+                    && self.binding.borrow().permits(self.stamp)
                 {
                     self.inputs
                         .borrow_mut()
@@ -532,7 +519,6 @@ impl Game {
             dialogue_revision: dialogue_revision(session.reader()),
             revision: 1,
             advance_revision: 1,
-            button_revision: 0,
             interaction: session.reader().view().interaction.map(|i| i.id()),
         };
         let mut game = Self {
@@ -680,7 +666,6 @@ impl Game {
         if previous.is_none_or(|previous| !view.same_image_demand(previous)) {
             self.image_preparation = ImagePreparation::Inspect;
         }
-        let buttons = view.button_changes(previous, view.feedback);
 
         let modal = scope.1.is_some();
         if modal {
@@ -697,24 +682,6 @@ impl Game {
             self.stamp.advance_revision = self.stamp.advance_revision.wrapping_add(1);
             binding.accepted = None;
         }
-        if let Some(buttons) = buttons {
-            if buttons.iter().any(|(_, changed)| *changed) {
-                binding.button_revision = binding.button_revision.wrapping_add(1);
-            }
-            let revision = binding.button_revision;
-            binding.buttons = buttons
-                .into_iter()
-                .map(|(id, changed)| {
-                    let version = if changed {
-                        revision
-                    } else {
-                        binding.buttons.get(&id).copied().unwrap_or(revision)
-                    };
-                    (id, version)
-                })
-                .collect();
-        }
-        view.button_revision = binding.button_revision;
         self.pending_stage = Some(view);
     }
     // Fixtures can swap an image source while keeping the accepted frame.
@@ -810,12 +777,7 @@ impl Game {
     fn clear_input(&mut self) {
         self.pause_dialogue();
         self.invalidate_image_demand();
-        let mut binding = self.binding.borrow_mut();
-        *binding = InputBinding {
-            button_revision: binding.button_revision,
-            buttons: std::mem::take(&mut binding.buttons),
-            ..Default::default()
-        };
+        *self.binding.borrow_mut() = InputBinding::default();
     }
     fn project(&mut self, bridge: &mut PresentationBridge, root_id: WidgetId) -> Result<(), Error> {
         bridge.set_focus_fallback(Some(self.input_fallback.unwrap_or(root_id)));
@@ -823,6 +785,11 @@ impl Game {
         if self.images_pending() {
             self.wait_for_image_presentation();
             if self.images_block_presentation() {
+                // A pending image must not leave the old button's capture
+                // armed against a new handler. Use the same widget sync as layout.
+                if let Some(view) = &self.pending_stage {
+                    self.measure_view(bridge, root_id, view);
+                }
                 return Ok(());
             }
         }
@@ -847,7 +814,6 @@ impl Game {
                 .checked_add(1)
                 .ok_or("UI projection revision exhausted")?;
             self.stamp.interaction = interaction;
-            self.stamp.button_revision = self.stage.as_ref().map_or(0, |view| view.button_revision);
             self.stamp.presentation_request = self
                 .stage
                 .as_ref()

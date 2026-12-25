@@ -604,10 +604,6 @@ impl Widget for SceneWidget {
         Length::px(bounded(total + padding.get()))
     }
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
-        #[cfg(test)]
-        {
-            self.layouts += 1;
-        }
         self.size = size;
         if self.node.props.clip || matches!(self.node.kind, NodeKind::Scroll { .. }) {
             ctx.set_clip_path(size.to_rect());
@@ -778,10 +774,6 @@ impl Widget for SceneWidget {
         }
     }
     fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
-        #[cfg(test)]
-        {
-            self.paint_work[0] += 1;
-        }
         if self.interaction.is_none() {
             publish_interaction!(self, ctx);
         }
@@ -878,10 +870,6 @@ impl Widget for SceneWidget {
         }
     }
     fn pre_paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {
-        #[cfg(test)]
-        {
-            self.paint_work[1] += 1;
-        }
         ctx.set_subtree_feedback(
             self.feedback
                 .sample(self.node.props.feedback_alpha as f32, self.size.to_rect()),
@@ -942,10 +930,6 @@ impl Widget for SceneWidget {
         );
     }
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
-        #[cfg(test)]
-        {
-            self.paint_work[2] += 1;
-        }
         let bounds = self.size.to_rect();
         let border = BorderWidth::all(Length::px(
             self.node

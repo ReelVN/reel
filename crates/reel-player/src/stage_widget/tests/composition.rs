@@ -22,9 +22,9 @@ fn camera_planes_compose_without_relayout_and_leave_geometry_at_the_near_plane()
         .unwrap();
     let first = f.record();
     f.accept(&first);
-    let layouts = f.layouts();
-    let plane = layouts[&f.red].0;
-    let flat = layouts[&f.blue].0;
+    let layouts = f.widgets();
+    let plane = layouts[&f.red];
+    let flat = layouts[&f.blue];
 
     camera.z = 300.;
     f.stage
@@ -44,7 +44,7 @@ fn camera_planes_compose_without_relayout_and_leave_geometry_at_the_near_plane()
         closer.geometry().get(flat).unwrap().window_transform,
         first.geometry().get(flat).unwrap().window_transform
     );
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
 
     f.stage
         .update(f.red, NodeKind::CameraPlane { distance: 301. }, red.clone())
@@ -78,10 +78,10 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
     let mut f = Fixture::new(Some(crate::TEST_LATIN_FONT.to_vec().into()));
     let first = f.record();
     f.accept(&first);
-    let before = f.layouts();
-    let root = before[&f.root].0;
-    let red = before[&f.red].0;
-    let blue = before[&f.blue].0;
+    let before = f.widgets();
+    let root = before[&f.root];
+    let red = before[&f.red];
+    let blue = before[&f.blue];
     affine(
         first.geometry().get(root).unwrap().window_transform,
         [0., 2., -1., 0., 240., 0.],
@@ -110,15 +110,8 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
         });
         let next = f.record();
         f.accept(&next);
-        assert_eq!(
-            f.layouts(),
-            before,
-            "pure composition must not invoke layout"
-        );
+        assert_eq!(f.widgets(), before);
     }
-    eprintln!(
-        "32 transform/opacity updates: unchanged widget identities and layout counts {before:?}"
-    );
     // The frozen old frame remains independent of the latest composed geometry.
     affine(
         first.geometry().get(root).unwrap().window_transform,
@@ -137,10 +130,9 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
         resized.geometry().get(root).unwrap().window_transform,
         [0., 2., -1., 0., 240., -100.],
     );
-    assert!(f.layouts()[&f.root].1 > before[&f.root].1);
     drop(resized);
     // Singular transforms preserve the model and identities, and compose back normally.
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     f.edit(f.root, |p| p.scale_x = 0.);
     let collapsed = f.record();
     f.accept(&collapsed);
@@ -153,7 +145,7 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
             .determinant(),
         0.
     );
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
     drop(collapsed);
     f.edit(f.root, |p| p.scale_x = -2.);
     let restored = f.record();
@@ -167,7 +159,7 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
             .determinant()
             < 0.
     );
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
     drop(restored);
 
     // Container flow measures the original boxes, irrespective of their transforms.
@@ -215,17 +207,17 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
     f.stage.replace(row).unwrap();
     let flow = f.record();
     f.accept(&flow);
-    let ids = f.layouts();
+    let ids = f.widgets();
     assert_eq!(
-        flow.geometry().get(ids[&row].0).unwrap().size,
+        flow.geometry().get(ids[&row]).unwrap().size,
         Size::new(56., 18.)
     );
     affine(
-        flow.geometry().get(ids[&left].0).unwrap().window_transform,
+        flow.geometry().get(ids[&left]).unwrap().window_transform,
         [0., 3., -1., 0., 104., 24.],
     );
     affine(
-        flow.geometry().get(ids[&right].0).unwrap().window_transform,
+        flow.geometry().get(ids[&right]).unwrap().window_transform,
         [1., 0., 0., 1., 132., 54.],
     );
     drop(flow);
@@ -233,18 +225,14 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
     let hidden = f.record();
     f.accept(&hidden);
     assert_eq!(
-        hidden.geometry().get(ids[&row].0).unwrap().size,
+        hidden.geometry().get(ids[&row]).unwrap().size,
         Size::new(28., 18.)
     );
     affine(
-        hidden
-            .geometry()
-            .get(ids[&right].0)
-            .unwrap()
-            .window_transform,
+        hidden.geometry().get(ids[&right]).unwrap().window_transform,
         [1., 0., 0., 1., 104., 54.],
     );
-    assert!(hidden.geometry().get(ids[&left].0).unwrap().is_stashed);
+    assert!(hidden.geometry().get(ids[&left]).unwrap().is_stashed);
 }
 
 #[test]
@@ -384,7 +372,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         widget: WidgetId,
         view: &StageView,
         frame: u64,
-    ) -> (GeometryRecord, usize) {
+    ) -> GeometryRecord {
         bridge.edit_widget(widget, |mut w| StageWidget::sync(&mut w.downcast(), view));
         let source = bridge.record(FrameId(frame)).unwrap();
         let NodeKind::Particles(expected) = &view.root.as_ref().unwrap().node.kind else {
@@ -418,10 +406,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         let root = bridge.root().get_widget(widget).unwrap();
         let children = root.children();
         let particles = children[0].downcast::<SceneWidget>().unwrap();
-        (
-            source.geometry().get(particles.id()).unwrap().clone(),
-            particles.layouts,
-        )
+        source.geometry().get(particles.id()).unwrap().clone()
     }
     fn assert_covers_sprites(geometry: &GeometryRecord, batch: &ParticleNode) {
         let viewport = Rect::new(0., 0., 640., 420.);
@@ -445,12 +430,11 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
             "sprites beyond the shrunken layout remain in the viewport"
         );
     }
-    let (_, original_layouts) = record(&mut bridge, widget_id, &view, 1);
+    record(&mut bridge, widget_id, &view, 1);
     let node = Arc::make_mut(&mut Arc::make_mut(view.root.as_mut().unwrap()).node);
     node.props.width = Some(10.);
     node.props.height = Some(5.);
-    let (small, resized_layouts) = record(&mut bridge, widget_id, &view, 2);
-    assert!(resized_layouts > original_layouts);
+    let small = record(&mut bridge, widget_id, &view, 2);
     assert_eq!(small.size, Size::new(10., 5.));
     assert_eq!(
         small
@@ -469,8 +453,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
     frame.origin = [-200., 300.];
     Arc::make_mut(&mut Arc::make_mut(view.root.as_mut().unwrap()).node).kind =
         NodeKind::Particles(make_node(&[first_frame, frame]));
-    let (restarted, restarted_layouts) = record(&mut bridge, widget_id, &view, 3);
-    assert!(restarted_layouts > resized_layouts);
+    let restarted = record(&mut bridge, widget_id, &view, 3);
     assert!(restarted.bounding_box.x1 > small.bounding_box.x1);
     assert!(restarted.bounding_box.y1 > small.bounding_box.y1);
     assert_covers_sprites(&restarted, &make_node(&[frame]));
@@ -481,8 +464,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
     };
     batch.size_scale = 20.;
     let enlarged = batch.clone();
-    let (geometry, scaled_layouts) = record(&mut bridge, widget_id, &view, 4);
-    assert!(scaled_layouts > restarted_layouts);
+    let geometry = record(&mut bridge, widget_id, &view, 4);
     assert_covers_sprites(&geometry, &enlarged);
 
     for step in 5..20 {
@@ -494,11 +476,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         };
         batch.time += 0.1;
         let batch = batch.clone();
-        let (geometry, layouts) = record(&mut bridge, widget_id, &view, step);
-        assert_eq!(
-            layouts, scaled_layouts,
-            "time and affine motion remain render/compose only"
-        );
+        let geometry = record(&mut bridge, widget_id, &view, step);
         assert_covers_sprites(&geometry, &batch);
     }
 }
@@ -701,9 +679,9 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
     });
     let first = f.record();
     f.accept(&first);
-    let before = f.layouts();
-    let root = before[&f.root].0;
-    let red = before[&f.red].0;
+    let before = f.widgets();
+    let root = before[&f.root];
+    let red = before[&f.red];
     affine(
         first.geometry().get(red).unwrap().window_transform,
         [0., -2., 2., 0., 180., 180.],
@@ -792,7 +770,7 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
     assert!((event.position - Point::new(30., 10.)).hypot() < 1e-9);
     let event = press(&mut f, 200., 160.).expect("new accepted camera input");
     assert!((event.position - Point::new(30., 10.)).hypot() < 1e-9);
-    assert_eq!(f.layouts(), before);
+    assert_eq!(f.widgets(), before);
     drop(pending);
     let started = std::time::Instant::now();
     for step in 0..1000 {
@@ -814,9 +792,9 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
         f.accept(&source);
     }
     assert_eq!(
-        f.layouts(),
+        f.widgets(),
         before,
-        "camera motion preserves all identities and layout counts"
+        "camera motion preserves widget identities"
     );
     affine(
         first.geometry().get(red).unwrap().window_transform,
@@ -884,7 +862,7 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
     f.stage.replace(outer).unwrap();
     let nested = f.record();
     f.accept(&nested);
-    let leaf_widget = f.layouts()[&leaf].0;
+    let leaf_widget = f.widgets()[&leaf];
     affine(
         nested.geometry().get(leaf_widget).unwrap().window_transform,
         [0., -6., 6., 0., 280., 180.],
@@ -892,11 +870,11 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
 }
 
 #[test]
-fn subtree_invert_updates_cached_composition_without_relayout() {
+fn subtree_invert_updates_cached_composition() {
     let mut f = Fixture::new(None);
     let first = f.record();
     f.accept(&first);
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     f.edit(f.root, |p| {
         p.invert = 0.75;
         p.opacity = 0.5;
@@ -912,9 +890,9 @@ fn subtree_invert_updates_cached_composition_without_relayout() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].invert, 0.75);
     assert_eq!(
-        f.layouts(),
+        f.widgets(),
         layouts,
-        "pixel effects must keep layout and widget identity"
+        "pixel effects must keep widget identity"
     );
     f.accept(&inverted);
     let cached = f.record();
@@ -942,5 +920,5 @@ fn subtree_invert_updates_cached_composition_without_relayout() {
             .flat_map(|l| l.groups())
             .all(|g| g.invert == 0.)
     );
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
 }

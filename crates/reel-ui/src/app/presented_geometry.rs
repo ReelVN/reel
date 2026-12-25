@@ -38,7 +38,7 @@ pub enum GeometryError {
     Path,
 }
 /// All geometry for one registered node, in border-box coordinates unless named otherwise.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GeometryRecord {
     /// Runtime widget identity.
     pub id: WidgetId,
@@ -82,7 +82,12 @@ pub struct GeometryRecord {
     pub selection_group: Option<crate::core::SelectionGroupId>,
 }
 impl GeometryRecord {
-    fn project(s: &WidgetState, parent: Option<usize>, children: std::ops::Range<usize>) -> Self {
+    fn project(
+        node: &WidgetArenaNode,
+        parent: Option<usize>,
+        children: std::ops::Range<usize>,
+    ) -> Self {
+        let s = &node.state;
         Self {
             id: s.id,
             parent,
@@ -101,9 +106,9 @@ impl GeometryRecord {
             is_stashed: s.is_stashed,
             is_modal: s.is_modal,
             input_revision: s.input_revision,
-            virtual_revision: None,
-            is_cursor: false,
-            selection_group: None,
+            virtual_revision: node.widget.virtual_children().map(|list| list.revision),
+            is_cursor: node.widget.is_cursor(),
+            selection_group: node.widget.selection_group().map(|group| group.id),
         }
     }
 }
@@ -113,19 +118,53 @@ pub struct PresentedGeometryView {
     storage: Arc<GeometryStorage>,
     retention_guard: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
 }
+// A transform replaces the touched pages only. The accepted frame owns its
+// old pages until its last reader retires. The live tree holds no strong view.
+const PAGE: usize = 16;
+type Page = Arc<Vec<GeometryRecord>>;
+
+#[derive(Default)]
+pub(crate) struct GeometryCache {
+    latest: std::sync::Weak<GeometryStorage>,
+    changed: hashbrown::HashSet<WidgetId>,
+}
+
+impl GeometryCache {
+    pub(crate) fn clear(&mut self) {
+        self.latest = Default::default();
+        self.changed.clear();
+    }
+    pub(crate) fn mark(&mut self, id: WidgetId) {
+        if self.latest.strong_count() != 0 {
+            self.changed.insert(id);
+        }
+    }
+}
+
 #[derive(Debug)]
-pub(crate) struct GeometryStorage {
-    records: Vec<GeometryRecord>,
+struct GeometryStorage {
+    pages: Vec<Page>,
+    tree: Arc<Topology>,
+    accounting: OnceLock<Arc<dyn std::fmt::Debug + Send + Sync>>,
+}
+
+#[derive(Debug)]
+struct Topology {
     children: Vec<usize>,
     ids: Vec<(WidgetId, usize)>,
     input_layers: Vec<WidgetId>,
     scale_factor: f64,
-    root: usize,
     modal_scope: Option<WidgetId>,
     max_depth: usize,
-    accounting: OnceLock<Arc<dyn std::fmt::Debug + Send + Sync>>,
     scratch_peak_bytes: usize,
 }
+impl std::ops::Index<usize> for PresentedGeometryView {
+    type Output = GeometryRecord;
+    fn index(&self, index: usize) -> &GeometryRecord {
+        &self.storage.pages[index / PAGE][index % PAGE]
+    }
+}
+
 impl PresentedGeometryView {
     pub(crate) fn storage_is_accounted(&self) -> bool {
         self.storage.accounting.get().is_some()
@@ -146,48 +185,43 @@ impl PresentedGeometryView {
     }
     /// Registered node count.
     pub fn len(&self) -> usize {
-        self.storage.records.len()
+        self.storage.tree.ids.len()
     }
     /// Whether this frame has no records.
     pub fn is_empty(&self) -> bool {
-        self.storage.records.is_empty()
+        self.len() == 0
     }
-    /// Retained allocation capacities plus view header (Arc allocation overhead is host-owned).
+    /// Upper bound for this entire snapshot, including shared pages.
     pub fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-            + size_of::<GeometryStorage>()
-            + 2 * size_of::<usize>()
-            + self.storage.records.capacity() * size_of::<GeometryRecord>()
-            + self.storage.children.capacity() * size_of::<usize>()
-            + self.storage.ids.capacity() * size_of::<(WidgetId, usize)>()
-            + self.storage.input_layers.capacity() * size_of::<WidgetId>()
+        Self::bytes_for_nodes(self.len()).unwrap()
+            + self.storage.tree.input_layers.len() * size_of::<WidgetId>()
     }
     /// Peak explicit traversal stack and temporary child-ID heap storage during export.
     pub fn scratch_peak_bytes(&self) -> usize {
-        self.storage.scratch_peak_bytes
+        self.storage.tree.scratch_peak_bytes
     }
     /// DPI used by this record.
     pub fn scale_factor(&self) -> f64 {
-        self.storage.scale_factor
+        self.storage.tree.scale_factor
     }
-    /// Root identity.
     pub(crate) fn navigation_ids(&self) -> impl Iterator<Item = WidgetId> + '_ {
-        self.storage.records.iter().map(|record| record.id)
+        self.records().map(|record| record.id)
     }
     pub(crate) fn input_layers(&self) -> &[WidgetId] {
-        &self.storage.input_layers
+        &self.storage.tree.input_layers
     }
+    /// Root identity.
     pub fn root_id(&self) -> WidgetId {
-        self.storage.records[self.storage.root].id
+        self[0].id
     }
     /// Highest visible modal subtree captured by this frame.
     pub fn modal_scope(&self) -> Option<WidgetId> {
-        self.storage.modal_scope
+        self.storage.tree.modal_scope
     }
     pub(crate) fn contains_in_scope(&self, id: WidgetId, scope: WidgetId) -> bool {
         let mut index = self.index(id);
         while let Some(i) = index {
-            let record = &self.storage.records[i];
+            let record = &self[i];
             if record.id == scope {
                 return true;
             }
@@ -197,36 +231,37 @@ impl PresentedGeometryView {
     }
     /// Maximum retained path depth.
     pub fn max_depth(&self) -> usize {
-        self.storage.max_depth
+        self.storage.tree.max_depth
     }
-    /// Complete contiguous records, including stashed nodes.
-    pub fn records(&self) -> &[GeometryRecord] {
-        &self.storage.records
+    /// Frozen records in tree order, including stashed nodes.
+    pub fn records(&self) -> impl DoubleEndedIterator<Item = &GeometryRecord> {
+        self.storage.pages.iter().flat_map(|page| page.iter())
     }
     /// Resolve an identity without falling back to live geometry.
     pub fn get(&self, id: WidgetId) -> Option<&GeometryRecord> {
-        self.index(id).map(|i| &self.storage.records[i])
+        self.index(id).map(|i| &self[i])
     }
     pub(crate) fn children_of(
         &self,
         id: WidgetId,
     ) -> impl DoubleEndedIterator<Item = WidgetId> + '_ {
         let range = self.get(id).map_or(0..0, |record| record.children.clone());
-        self.storage.children[range]
+        self.storage.tree.children[range]
             .iter()
-            .map(|&index| self.storage.records[index].id)
+            .map(|&index| self[index].id)
     }
     pub(crate) fn index(&self, id: WidgetId) -> Option<usize> {
         self.storage
+            .tree
             .ids
             .binary_search_by_key(&id.to_raw(), |e| e.0.to_raw())
             .ok()
-            .map(|i| self.storage.ids[i].1)
+            .map(|i| self.storage.tree.ids[i].1)
     }
     pub(crate) fn child_ids(&self, index: usize) -> impl Iterator<Item = WidgetId> + '_ {
-        self.storage.children[self.storage.records[index].children.clone()]
+        self.storage.tree.children[self[index].children.clone()]
             .iter()
-            .map(|i| self.storage.records[*i].id)
+            .map(|i| self[*i].id)
     }
     /// Fill one caller-owned route in target-to-root order. Never allocate or partially route.
     pub fn path_into(
@@ -242,27 +277,15 @@ impl PresentedGeometryView {
                 path.clear();
                 return Err(GeometryError::Path);
             }
-            path.push(self.storage.records[i].id);
-            index = self.storage.records[i].parent;
+            path.push(self[i].id);
+            index = self[i].parent;
         }
         Ok(())
     }
     /// Rectangular/affine frozen hit policy. No current geometry is consulted.
     pub fn hit_test(&self, pos: Point) -> Option<WidgetId> {
-        self.hit_test_filtered(pos, |_| true)
-    }
-    pub(crate) fn hit_test_filtered(
-        &self,
-        pos: Point,
-        eligible: impl Fn(WidgetId) -> bool,
-    ) -> Option<WidgetId> {
-        fn hit(
-            v: &PresentedGeometryView,
-            i: usize,
-            p: Point,
-            eligible: &impl Fn(WidgetId) -> bool,
-        ) -> Option<WidgetId> {
-            let s = &v.storage.records[i];
+        fn hit(v: &PresentedGeometryView, i: usize, p: Point) -> Option<WidgetId> {
+            let s = &v[i];
             let t = s.window_transform;
             if s.is_stashed
                 || !s.bounding_box.contains(p)
@@ -279,20 +302,16 @@ impl PresentedGeometryView {
             {
                 return None;
             }
-            // Frozen bounds/clip reject misses before any current-state query.
-            if !eligible(s.id) {
-                return None;
-            }
             if s.propagates_pointer_interaction {
-                for child in v.storage.children[s.children.clone()].iter().rev() {
-                    if let Some(id) = hit(v, *child, p, eligible) {
+                for child in v.storage.tree.children[s.children.clone()].iter().rev() {
+                    if let Some(id) = hit(v, *child, p) {
                         return Some(id);
                     }
                 }
             }
             (s.accepts_pointer_interaction && s.size.to_rect().contains(local)).then_some(s.id)
         }
-        hit(self, self.storage.root, pos, &eligible)
+        hit(self, 0, pos)
     }
 }
 /// Fixed borrowed selection for a dispatch (never stored in `RenderRootState`).
@@ -331,7 +350,7 @@ impl<'a> GeometryView<'a> {
         if let ContextGeometry::Presented { view, index } = geometry {
             let mut ancestor = Some(index);
             while let Some(index) = ancestor {
-                let record = &view.storage.records[index];
+                let record = &view[index];
                 if record.is_stashed {
                     return None;
                 }
@@ -342,7 +361,7 @@ impl<'a> GeometryView<'a> {
     }
     pub(crate) fn scale(self, live: f64) -> f64 {
         match self {
-            Self::Presented(Some(v)) => v.storage.scale_factor,
+            Self::Presented(Some(v)) => v.storage.tree.scale_factor,
             _ => live,
         }
     }
@@ -353,7 +372,7 @@ impl<'a> ContextGeometry<'a> {
             Self::Live => Some(Self::Live),
             Self::Presented { view, index } => {
                 let child = view.index(id)?;
-                view.storage.children[view.storage.records[index].children.clone()]
+                view.storage.tree.children[view[index].children.clone()]
                     .contains(&child)
                     .then_some(Self::Presented { view, index: child })
             }
@@ -365,13 +384,13 @@ impl<'a> ContextGeometry<'a> {
     {
         match self {
             Self::Live => GeometryRef::Live(live),
-            Self::Presented { view, index } => GeometryRef::Presented(&view.storage.records[index]),
+            Self::Presented { view, index } => GeometryRef::Presented(&view[index]),
         }
     }
     pub(crate) fn scale(self, live: f64) -> f64 {
         match self {
             Self::Live => live,
-            Self::Presented { view, .. } => view.storage.scale_factor,
+            Self::Presented { view, .. } => view.storage.tree.scale_factor,
         }
     }
 }
@@ -443,11 +462,11 @@ impl RenderRoot {
         &self,
         limits: GeometryLimits,
     ) -> Result<Option<PresentedGeometryView>, GeometryError> {
-        let cache = self.geometry_cache.borrow();
-        if cache.0 != self.global_state.geometry_revision {
+        let cache = self.global_state.geometry.borrow();
+        if !cache.changed.is_empty() {
             return Ok(None);
         }
-        let Some(storage) = cache.1.upgrade() else {
+        let Some(storage) = cache.latest.upgrade() else {
             return Ok(None);
         };
         let view = PresentedGeometryView {
@@ -469,9 +488,46 @@ impl RenderRoot {
         limits: GeometryLimits,
     ) -> Result<PresentedGeometryView, GeometryError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiGeometry);
-        if let Some(view) = self.cached_presented_geometry(limits)? {
-            return Ok(view);
-        }
+        let mut cache = self.global_state.geometry.borrow_mut();
+        let storage = if let Some(storage) = cache.latest.upgrade() {
+            let view = PresentedGeometryView {
+                storage,
+                retention_guard: None,
+            };
+            if view.retained_bytes() > limits.max_bytes {
+                return Err(GeometryError::Bytes);
+            }
+            if cache.changed.is_empty() {
+                return Ok(view);
+            }
+            let mut pages = view.storage.pages.clone();
+            for &id in &cache.changed {
+                let index = view.index(id).expect("registered widget in unchanged tree");
+                let old = &view[index];
+                let node = self.widget_arena.get_node(id);
+                let record = GeometryRecord::project(node.item, old.parent, old.children.clone());
+                if *old != record {
+                    Arc::make_mut(&mut pages[index / PAGE])[index % PAGE] = record;
+                }
+            }
+            GeometryStorage {
+                pages,
+                tree: view.storage.tree.clone(),
+                accounting: OnceLock::new(),
+            }
+        } else {
+            self.build_geometry(limits)?
+        };
+        let storage = Arc::new(storage);
+        cache.latest = Arc::downgrade(&storage);
+        cache.changed.clear();
+        Ok(PresentedGeometryView {
+            storage,
+            retention_guard: None,
+        })
+    }
+
+    fn build_geometry(&self, limits: GeometryLimits) -> Result<GeometryStorage, GeometryError> {
         struct Visit<'a> {
             node: crate::tree_arena::ArenaRef<'a, WidgetArenaNode>,
             parent: Option<(usize, usize)>,
@@ -497,16 +553,14 @@ impl RenderRoot {
         {
             return Err(GeometryError::Bytes);
         }
-        let mut storage = GeometryStorage {
-            records: Vec::with_capacity(registered),
+        let mut pages: Vec<Page> = Vec::with_capacity(registered.div_ceil(PAGE));
+        let mut tree = Topology {
             children: Vec::with_capacity(registered - 1),
             ids: Vec::with_capacity(registered),
             input_layers: self.global_state.input_layers.clone(),
             scale_factor: self.global_state.scale_factor,
-            root: 0,
             modal_scope: None,
             max_depth: 0,
-            accounting: OnceLock::new(),
             scratch_peak_bytes: stack_bytes,
         };
         let root = self
@@ -542,29 +596,29 @@ impl RenderRoot {
             {
                 return Err(GeometryError::Bytes);
             }
-            storage.scratch_peak_bytes = storage.scratch_peak_bytes.max(scratch_bytes);
-            storage.max_depth = storage.max_depth.max(depth);
-            let index = storage.records.len();
+            tree.scratch_peak_bytes = tree.scratch_peak_bytes.max(scratch_bytes);
+            tree.max_depth = tree.max_depth.max(depth);
+            let index = tree.ids.len();
             if let Some((_, slot)) = parent {
-                storage.children[slot] = index;
+                tree.children[slot] = index;
             }
-            let start = storage.children.len();
+            let start = tree.children.len();
             let end = start + children.len();
-            storage.children.resize(end, 0);
-            storage.records.push(GeometryRecord::project(
-                &node.item.state,
-                parent.map(|(index, _)| index),
-                start..end,
-            ));
-            storage.records[index].virtual_revision =
-                node.item.widget.virtual_children().map(|v| v.revision);
-            storage.records[index].is_cursor = node.item.widget.is_cursor();
-            storage.records[index].selection_group =
-                node.item.widget.selection_group().map(|group| group.id);
-            storage.ids.push((node.item.state.id, index));
+            tree.children.resize(end, 0);
+            if index.is_multiple_of(PAGE) {
+                pages.push(Arc::new(Vec::with_capacity(PAGE.min(registered - index))));
+            }
+            Arc::get_mut(pages.last_mut().unwrap())
+                .unwrap()
+                .push(GeometryRecord::project(
+                    node.item,
+                    parent.map(|(index, _)| index),
+                    start..end,
+                ));
+            tree.ids.push((node.item.state.id, index));
             if node.item.state.is_modal && !node.item.state.is_stashed && !node.item.state.in_cursor
             {
-                storage.modal_scope = Some(node.item.state.id);
+                tree.modal_scope = Some(node.item.state.id);
             }
             for (slot, child) in (start..end).zip(children).rev() {
                 pending.push(Visit {
@@ -574,15 +628,11 @@ impl RenderRoot {
                 });
             }
         }
-        storage.ids.sort_unstable_by_key(|e| e.0.to_raw());
-        let storage = Arc::new(storage);
-        *self.geometry_cache.borrow_mut() = (
-            self.global_state.geometry_revision,
-            Arc::downgrade(&storage),
-        );
-        Ok(PresentedGeometryView {
-            storage,
-            retention_guard: None,
+        tree.ids.sort_unstable_by_key(|e| e.0.to_raw());
+        Ok(GeometryStorage {
+            pages,
+            tree: Arc::new(tree),
+            accounting: OnceLock::new(),
         })
     }
     /// Actual rewrite/layout/compose/paint and matching geometry in a single operation.
@@ -685,11 +735,13 @@ impl RenderRoot {
     }
     pub(crate) fn pointer_hit_test(&self, pos: Point, view: GeometryView<'_>) -> Option<WidgetId> {
         let hit = match view {
-            GeometryView::Presented(Some(v)) => v.hit_test_filtered(pos, |id| {
+            // An unavailable accepted target blocks the hit. It must never
+            // expose an unrelated button underneath the last displayed image.
+            GeometryView::Presented(Some(v)) => v.hit_test(pos).filter(|&id| {
                 self.widget_arena
                     .nodes
                     .find(id)
-                    .is_some_and(|n| !n.item.state.is_stashed)
+                    .is_some_and(|node| !node.item.state.is_stashed)
             }),
             GeometryView::Presented(None) => None,
             GeometryView::Live => self
@@ -736,6 +788,14 @@ impl PresentedGeometryView {
     pub fn bytes_for_nodes(n: usize) -> Option<usize> {
         n.checked_mul(size_of::<GeometryRecord>() + size_of::<(WidgetId, usize)>())?
             .checked_add(n.saturating_sub(1).checked_mul(size_of::<usize>())?)?
-            .checked_add(size_of::<Self>() + size_of::<GeometryStorage>() + 2 * size_of::<usize>())
+            .checked_add(n.div_ceil(PAGE).checked_mul(
+                size_of::<Page>() + size_of::<Vec<GeometryRecord>>() + 2 * size_of::<usize>(),
+            )?)?
+            .checked_add(
+                size_of::<Self>()
+                    + size_of::<GeometryStorage>()
+                    + size_of::<Topology>()
+                    + 4 * size_of::<usize>(),
+            )
     }
 }

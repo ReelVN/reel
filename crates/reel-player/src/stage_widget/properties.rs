@@ -569,12 +569,6 @@ impl SceneWidget {
             scroll: scroll::MountedScroll::mount(&view.node.kind),
             virtual_list: matches!(view.node.kind, NodeKind::VirtualList(_)).then(Default::default),
             virtual_viewport: None,
-            #[cfg(test)]
-            layouts: 0,
-            #[cfg(test)]
-            syncs: 0,
-            #[cfg(test)]
-            paint_work: [0; 3],
         }
     }
 
@@ -703,10 +697,6 @@ impl SceneWidget {
     ) -> bool {
         if !this.widget.sync_dirty && Arc::ptr_eq(&this.widget.projection, view) {
             return false;
-        }
-        #[cfg(test)]
-        {
-            this.widget.syncs += 1;
         }
         let children_changed = this.widget.sync_dirty
             || !Arc::ptr_eq(&this.widget.projection.children, &view.children);

@@ -64,7 +64,7 @@ fn source_window(
             break;
         }
         visible = clipped_viewport(visible, node.window_transform, node.clip_path);
-        ancestor = node.parent.map(|index| &geometry.records()[index]);
+        ancestor = node.parent.map(|index| &geometry[index]);
     }
     let image_size = Size::new(f64::from(manifest.width), f64::from(manifest.height));
     let source_rect = image.source_rect.unwrap_or(image_size.to_rect());

@@ -10,7 +10,7 @@ fn topmost_cursor(frame: &TestFrame) -> Option<WidgetId> {
         if painter.is_cursor {
             return Some(painter.id);
         }
-        painter = &geometry.records()[painter.parent?];
+        painter = &geometry[painter.parent?];
     }
 }
 
@@ -180,12 +180,12 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
     .unwrap();
     let frame = f.record();
     f.accept(&frame);
-    let ids = f.layouts();
-    assert_eq!(topmost_cursor(&frame), Some(ids[&cursor].0));
+    let ids = f.widgets();
+    assert_eq!(topmost_cursor(&frame), Some(ids[&cursor]));
     affine(
         frame
             .geometry()
-            .get(ids[&picture].0)
+            .get(ids[&picture])
             .unwrap()
             .window_transform,
         [1., 0., 0., 1., 78., 59.],
@@ -201,7 +201,7 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
     .unwrap();
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&owner].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&owner]));
     f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
@@ -209,10 +209,10 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
     .unwrap();
     assert_eq!(
         f.bridge.root().focused_widget(),
-        Some(ids[&owner].0),
+        Some(ids[&owner]),
         "cursor children are excluded from Tab traversal"
     );
-    let before = f.layouts();
+    let before = f.widgets();
     for i in 0..100 {
         f.ui.route_pointer(
             &mut f.bridge,
@@ -223,7 +223,7 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
         f.accept(&next);
     }
     assert_eq!(
-        f.layouts(),
+        f.widgets(),
         before,
         "mouse motion does not relayout the scene or cursor"
     );
@@ -241,7 +241,7 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
     f.accept(&captured);
     assert_eq!(
         topmost_cursor(&captured),
-        Some(ids[&cursor].0),
+        Some(ids[&cursor]),
         "captured owner keeps its cursor outside its bounds"
     );
     f.ui.route_pointer(
@@ -291,7 +291,7 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
     .unwrap();
     let no_mouse = f.record();
     f.accept(&no_mouse);
-    assert_ne!(topmost_cursor(&no_mouse), Some(f.layouts()[&cursor].0));
+    assert_ne!(topmost_cursor(&no_mouse), Some(f.widgets()[&cursor]));
     drop(no_mouse);
     f.ui.route_pointer(
         &mut f.bridge,
@@ -308,7 +308,7 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
     drop(added);
     let hidden = f.record();
     f.accept(&hidden);
-    assert_eq!(topmost_cursor(&hidden), Some(f.layouts()[&empty].0));
+    assert_eq!(topmost_cursor(&hidden), Some(f.widgets()[&empty]));
     drop(hidden);
     f.edit(empty, |props| props.visible = false);
     let configured = f.record();
@@ -316,7 +316,7 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
     drop(configured);
     let fallback = f.record();
     f.accept(&fallback);
-    assert_eq!(topmost_cursor(&fallback), Some(f.layouts()[&cursor].0));
+    assert_eq!(topmost_cursor(&fallback), Some(f.widgets()[&cursor]));
     drop(fallback);
     f.edit(owner, |props| props.visible = false);
     let hidden_owner = f.record();
@@ -443,7 +443,7 @@ fn cursor_modal_focus_loss_and_cleared_presentation_withdraw_without_stale_reviv
     assert_eq!(visibility.borrow().last(), Some(&true));
     let next = f.record();
     f.accept(&next);
-    assert_ne!(topmost_cursor(&next), Some(f.layouts()[&cursor].0));
+    assert_ne!(topmost_cursor(&next), Some(f.widgets()[&cursor]));
     assert_eq!(
         visibility.borrow().last(),
         Some(&true),
@@ -561,7 +561,7 @@ fn cursor_does_not_contribute_to_natural_flow_size() {
     let frame = f.record();
     f.accept(&frame);
     assert_eq!(
-        frame.geometry().get(f.layouts()[&column].0).unwrap().size,
+        frame.geometry().get(f.widgets()[&column]).unwrap().size,
         Size::new(40., 20.)
     );
 }
@@ -584,7 +584,7 @@ fn cursor_deepest_owner_wins_and_disabled_owner_yields_to_ancestor() {
     .unwrap();
     let active = f.record();
     f.accept(&active);
-    assert_eq!(topmost_cursor(&active), Some(f.layouts()[&cursor].0));
+    assert_eq!(topmost_cursor(&active), Some(f.widgets()[&cursor]));
     drop(active);
     f.edit(owner, |props| props.enabled = false);
     let disabled = f.record();
@@ -592,7 +592,7 @@ fn cursor_deepest_owner_wins_and_disabled_owner_yields_to_ancestor() {
     drop(disabled);
     let fallback = f.record();
     f.accept(&fallback);
-    assert_eq!(topmost_cursor(&fallback), Some(f.layouts()[&ancestor].0));
+    assert_eq!(topmost_cursor(&fallback), Some(f.widgets()[&ancestor]));
     drop(fallback);
     assert_eq!(
         visibility.borrow().last(),

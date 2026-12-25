@@ -416,7 +416,7 @@ fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
     );
     assert!(ordinary.drawing().capture_exclusions().is_empty());
     assert_eq!(excluded.drawing().capture_exclusions().len(), 1);
-    let red = f.layouts()[&f.red].0;
+    let red = f.widgets()[&f.red];
     let retained = retain_frame(&excluded, Some(red), &pool);
     assert_eq!(retained.drawing().capture_exclusions().len(), 1);
     assert_eq!(
@@ -450,7 +450,7 @@ fn excluded_parent_covers_descendants_and_empty_transition_target() {
     let pool = pool();
     let mut f = Fixture::new(None);
     let old_frame = capture_frame(&mut f, vec![], &pool);
-    let red = f.layouts()[&f.red].0;
+    let red = f.widgets()[&f.red];
     let previous = retain_frame(&old_frame, Some(red), &pool);
     f.edit(f.root, |p| {
         p.capture_included = false;

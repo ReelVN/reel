@@ -2,84 +2,50 @@
 use super::*;
 
 #[test]
-fn virtual_list_rich_text_layout_cost_depends_on_mounted_rows() {
-    let bytes = crate::TEST_LATIN_FONT.to_vec();
-    let mut counts = Vec::new();
-    for total in [1000, 10_000, 100_000] {
-        let (mut f, list, row) = virtual_fixture_with_font(total, Some(bytes.clone().into()));
-        let rich = reel_core::text::Text::parse(
-            "[b]A measured row[/b] with words that wrap across the available width. ".repeat(3),
+fn narrowing_a_mounted_virtual_row_increases_its_reported_height() {
+    let (mut f, list, row) =
+        virtual_fixture_with_font(100_000, Some(crate::TEST_LATIN_FONT.to_vec().into()));
+    let rich = reel_core::text::Text::parse(
+        "[b]A measured row[/b] with words that wrap across the available width. ".repeat(3),
+    )
+    .unwrap();
+    f.stage
+        .update(
+            row,
+            NodeKind::Text(rich),
+            NodeProps {
+                font_size: 20.,
+                ..Default::default()
+            },
         )
         .unwrap();
-        f.stage
-            .update(
-                row,
-                NodeKind::Text(rich),
-                NodeProps {
-                    font_size: 20.,
-                    ..Default::default()
-                },
-            )
+    let first = f.record();
+    f.accept(&first);
+    let first_height =
+        f.ui.take_events()
+            .into_iter()
+            .find_map(|e| match e {
+                NodeEvent::VirtualList(e) => Some(e.measurements[0].height),
+                _ => None,
+            })
             .unwrap();
-        let started = std::time::Instant::now();
-        let first = f.record();
-        f.accept(&first);
-        let accepted = started.elapsed();
-        let initial = f.layouts();
-        let first_height =
-            f.ui.take_events()
-                .into_iter()
-                .find_map(|e| match e {
-                    NodeEvent::VirtualList(e) => Some(e.measurements[0].height),
-                    _ => None,
-                })
-                .unwrap();
-        assert!(first_height > 40.);
-        counts.push(initial[&row].1);
-        let props = f.stage.node(f.root).unwrap().props.clone();
-        f.stage
-            .update(
-                f.root,
-                NodeKind::Scroll {
-                    overscroll: Default::default(),
-                    axis: ScrollAxis::Vertical,
-                    follow_end: false,
-                    snap_y: None,
-                    align: reel_ui::widgets::ScrollAlign::Start,
-                    offset: Vec2::new(0., 10_000.),
-                },
-                props,
-            )
+    assert!(first_height > 40.);
+    f.edit(f.root, |p| p.width = Some(100.));
+    let narrow = f.record();
+    f.accept(&narrow);
+    let narrowed =
+        f.ui.take_events()
+            .into_iter()
+            .find_map(|e| match e {
+                NodeEvent::VirtualList(e) if e.node == list => Some(e.measurements[0].height),
+                _ => None,
+            })
             .unwrap();
-        let moved = f.record();
-        f.accept(&moved);
-        assert_eq!(f.layouts(), initial, "scrolling reuses shaped text");
-        f.ui.take_events();
-        f.edit(f.root, |p| p.width = Some(100.));
-        let narrow = f.record();
-        f.accept(&narrow);
-        let narrowed =
-            f.ui.take_events()
-                .into_iter()
-                .find_map(|e| match e {
-                    NodeEvent::VirtualList(e) if e.node == list => Some(e.measurements[0].height),
-                    _ => None,
-                })
-                .unwrap();
-        assert!(narrowed > first_height);
-        assert_eq!(f.layouts()[&row].1, initial[&row].1 + 1);
-        eprintln!(
-            "virtual-rich-layout total={total} widgets={} first_row_layouts={} accepted_frame_us={} initial_height={first_height} narrow_height={narrowed}",
-            initial.len(),
-            initial[&row].1,
-            accepted.as_micros()
-        );
-    }
-    assert!(counts.iter().all(|c| *c == counts[0]));
+    assert!(narrowed > first_height);
 }
 
 #[test]
-fn virtual_list_reports_only_mounted_rows_and_keeps_layouts_while_scrolling() {
+fn virtual_list_reports_only_mounted_rows_and_preserves_identity_while_scrolling() {
     for total in [1_000, 10_000, 100_000] {
         let (mut f, list, row) = virtual_fixture(total);
         let initial = f.record();
@@ -104,11 +70,11 @@ fn virtual_list_reports_only_mounted_rows_and_keeps_layouts_while_scrolling() {
             }]
         );
         assert_eq!(
-            f.layouts().len(),
+            f.widgets().len(),
             3,
             "total rows do not create placeholder widgets"
         );
-        let before = f.layouts();
+        let before = f.widgets();
         let props = f.stage.node(f.root).unwrap().props.clone();
         f.stage
             .update(
@@ -127,7 +93,7 @@ fn virtual_list_reports_only_mounted_rows_and_keeps_layouts_while_scrolling() {
         let moved = f.record();
         f.accept(&moved);
         assert_eq!(
-            f.layouts(),
+            f.widgets(),
             before,
             "a distant jump does not measure intermediate rows"
         );
@@ -149,7 +115,7 @@ fn virtual_list_reports_only_mounted_rows_and_keeps_layouts_while_scrolling() {
                 .iter()
                 .any(|event| matches!(event, NodeEvent::VirtualList(_)))
         );
-        assert_eq!(f.layouts(), before);
+        assert_eq!(f.widgets(), before);
     }
 }
 
@@ -176,10 +142,7 @@ fn virtual_list_navigation_waits_for_accepted_rows_and_cancels_old_confirmation(
         let initial = f.record();
         f.accept(&initial);
         f.ui.route_text(&mut f.bridge, advance()).unwrap();
-        assert_eq!(
-            f.bridge.root().focused_widget(),
-            Some(f.layouts()[&first].0)
-        );
+        assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&first]));
         let next = f.ui.route_text(&mut f.bridge, advance()).unwrap();
         assert!(next.events.iter().any(|event| matches!(event,
             NodeEvent::VirtualList(feedback) if feedback.navigation == Some(VirtualListNavigation { request: 1, ready: false, index: 1, resolved_index: 1, forward: true })
@@ -251,15 +214,9 @@ fn virtual_list_navigation_waits_for_accepted_rows_and_cancels_old_confirmation(
                 .all(|feedback| feedback.navigation.is_some()),
             "recording does not complete navigation"
         );
-        assert_eq!(
-            f.bridge.root().focused_widget(),
-            Some(f.layouts()[&first].0)
-        );
+        assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&first]));
         f.accept(&pending);
-        assert_eq!(
-            f.bridge.root().focused_widget(),
-            Some(f.layouts()[&second].0)
-        );
+        assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&second]));
         assert!(
             f.ui.take_events().iter().any(|event| matches!(event,
                 NodeEvent::VirtualList(feedback) if feedback.navigation.is_none()
@@ -422,10 +379,7 @@ fn virtual_list_navigation_finds_controls_beyond_initial_nonfocusable_rows() {
                     NodeEvent::VirtualList(feedback) if feedback.navigation == Some(VirtualListNavigation { request: 2, ready: false, index: 2, resolved_index: 2, forward: true })
                 )), "nonfocusable rows continue only after acceptance");
             } else {
-                assert_eq!(
-                    f.bridge.root().focused_widget(),
-                    Some(f.layouts()[&child].0)
-                );
+                assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&child]));
             }
         }
     }

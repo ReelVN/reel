@@ -5,7 +5,7 @@ use reel_ui::stage::{VirtualListView, VirtualRow};
 fn y(f: &Fixture, frame: &TestFrame, node: NodeId) -> f64 {
     frame
         .geometry()
-        .get(f.layouts()[&node].0)
+        .get(f.widgets()[&node])
         .unwrap()
         .window_transform
         .translation()
@@ -144,13 +144,13 @@ fn virtual_list_natural_first_frame_packs_measured_neighbors_and_keeps_actual_hi
     assert_eq!(click(&mut f, 160.), [neighbor]);
     // Moving back and forth before the measured index arrives must retain the
     // same placement; choosing a different anchor on each compose would jump.
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     for offset in [6800., 6500., 6645.] {
         scroll(&mut f, offset);
         let frame = f.record();
         f.accept(&frame);
         assert_eq!(y(&f, &frame, neighbor), 142. + 6645. - offset);
-        assert_eq!(f.layouts(), layouts);
+        assert_eq!(f.widgets(), layouts);
     }
     // Simulate the engine's measured prefix and mean update with its matching
     // key-anchor scroll correction. First and accepted follow-up geometry agree.

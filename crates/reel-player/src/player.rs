@@ -297,13 +297,16 @@ where
     }
 
     fn frame_inputs_ready(&self) -> bool {
-        if self.presentation.is_preparing() {
+        if self.presentation.is_preparing()
+            || self.presentation.demand.draw() == Some(crate::demand::Draw::Accepted)
+        {
             return true;
         }
         self.content.as_deref().is_none_or(|game| {
             (self.resources.len() > self.fonts.len() || !self.active_fonts.is_empty())
                 && game.can_present()
-                && !game.images_block_presentation()
+                && (!game.images_block_presentation()
+                    || self.presentation.demand.model == crate::demand::Model::Retry)
                 && !self.settings_pending()
                 && game.initial_frame_ready()
         })
@@ -430,7 +433,7 @@ where
             FrameProduction::CandidateRetained
         } else if matches!(
             self.presentation.demand.model,
-            Model::Pending | Model::Preparing | Model::Waiting
+            Model::Pending | Model::Preparing | Model::Retry
         ) {
             FrameProduction::ProjectionQueued
         } else {
@@ -501,7 +504,9 @@ where
             if game.can_present()
                 && let Err(error) = game.sync_for_frame(&mut self.presentation.bridge, self.root_id)
             {
-                if !self.reject_jump(host, error.to_string())? {
+                if !self.reject_jump(host, error.to_string())?
+                    && !self.presentation.defer_budget(&error)
+                {
                     return Err(error);
                 }
                 return Ok(());
@@ -801,6 +806,18 @@ where
             return Ok(());
         }
         self.poll_completions()?;
+        if self.presentation.demand.model == crate::demand::Model::Retry
+            && !self.presentation.is_preparing()
+            && let Some(game) = self.content.as_deref_mut()
+        {
+            game.invalidate_projection();
+            if let Err(error) = game.sync(&mut self.presentation.bridge, self.root_id) {
+                if self.presentation.defer_budget(&error) {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+        }
         if self.presentation.needs_redraw() && !self.presentation.is_preparing() {
             self.animate_ui(host);
         }
@@ -873,9 +890,7 @@ where
             }
         }
         if let Some(error) = result.refused {
-            if self.presentation.demand.model == crate::demand::Model::Blocked
-                && self.reject_jump(host, error.to_string())?
-            {
+            if self.reject_jump(host, error.to_string())? {
                 return Ok(());
             }
             if self.first_frame_pending
@@ -904,8 +919,10 @@ where
     /// recording. Hosts that tick before requesting redraw must not advance the
     /// VM again and invalidate that projection before it can be submitted.
     pub(crate) fn prepare_redraw(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        let settled_projection = self.presentation.demand.model == crate::demand::Model::Pending
-            && self.content.as_deref().is_none_or(Game::frame_ready);
+        let settled_projection = matches!(
+            self.presentation.demand.model,
+            crate::demand::Model::Pending | crate::demand::Model::Retry
+        ) && self.content.as_deref().is_none_or(Game::frame_ready);
         if !self.presentation.is_preparing() && !settled_projection {
             self.tick(host)?;
         }
@@ -921,6 +938,39 @@ where
             self.render(host)?;
         }
         Ok(())
+    }
+
+    /// Enable or disable accepted AccessKit updates on the host UI signal handler.
+    pub fn set_accessibility_active(&mut self, active: bool) {
+        use reel_ui::core::WindowEvent;
+        self.presentation.bridge.handle_window_event(if active {
+            WindowEvent::EnableAccessTree
+        } else {
+            WindowEvent::DisableAccessTree
+        });
+        if active {
+            self.invalidate();
+        }
+    }
+
+    /// Route a request from the host accessibility tree to the accepted view.
+    pub fn access_event(
+        &mut self,
+        event: reel_ui::accesskit::ActionRequest,
+    ) -> Result<Handled, Error> {
+        if self.settings_pending() {
+            return Ok(Handled::Yes);
+        }
+        let Some(game) = &mut self.content else {
+            return Ok(self.presentation.bridge.handle_access_event(event));
+        };
+        if game.session.jumping() {
+            return Ok(Handled::Yes);
+        }
+        let before = game.projection_stamp();
+        let handled = game.handle_access(&mut self.presentation.bridge, event)?;
+        self.finish_dispatch(before, true)?;
+        Ok(handled)
     }
 
     /// Dispatch translated text, keyboard or action input to the accepted view.
@@ -947,18 +997,30 @@ where
         }
         let before = game.projection_stamp();
         let handled = game.handle_text(&mut self.presentation.bridge, event)?;
-        game.sync_input(&mut self.presentation.bridge, self.root_id)?;
-        game.wake_input();
-        self.invalidate_input_changes(Some(before));
+        self.finish_dispatch(before, true)?;
         Ok(handled)
     }
 
-    fn invalidate_input_changes(&mut self, before: Option<crate::session::ProjectionStamp>) {
-        if before != self.content.as_deref().map(Game::projection_stamp)
+    fn finish_dispatch(
+        &mut self,
+        before: crate::session::ProjectionStamp,
+        sync: bool,
+    ) -> Result<(), Error> {
+        let game = self.content.as_deref_mut().unwrap();
+        if sync && let Err(error) = game.sync_input(&mut self.presentation.bridge, self.root_id) {
+            if self.presentation.defer_budget(&error) {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        game.wake_input();
+        if before != game.projection_stamp()
             || self.presentation.bridge.root().needs_paint()
+            || self.presentation.bridge.root().needs_accessibility()
         {
             self.invalidate();
         }
+        Ok(())
     }
 
     /// Convert a mouse action in physical canvas coordinates into a pointer event.
@@ -1031,12 +1093,7 @@ where
         }
         let before = game.projection_stamp();
         game.handle_pointer(&mut self.presentation.bridge, event)?;
-        if released {
-            game.sync_input(&mut self.presentation.bridge, self.root_id)?;
-        }
-        game.wake_input();
-        self.invalidate_input_changes(Some(before));
-        Ok(())
+        self.finish_dispatch(before, released)
     }
 }
 /// Mouse action after the platform has updated the physical pointer position.
@@ -1073,6 +1130,23 @@ pub(crate) const DRAWING_STEP: StepBudget = StepBudget {
     max_bytes: 64 << 10,
 };
 
+pub(crate) fn record_failure(error: reel_ui::bridge::RecordError) -> Error {
+    match error {
+        reel_ui::bridge::RecordError::FrameOrder => "out-of-order frame".into(),
+        _ => Box::new(reel_render::RenderError::ResourcesUnavailable),
+    }
+}
+
+fn build_failure(error: reel_ui::frame::BuildError) -> Error {
+    use reel_ui::frame::BuildErrorKind;
+    match error.kind {
+        BuildErrorKind::Capacity | BuildErrorKind::Bytes => {
+            Box::new(reel_render::RenderError::ResourcesUnavailable)
+        }
+        _ => format!("frame: {error:?}").into(),
+    }
+}
+
 pub(crate) fn build_frame(
     bridge: &mut PresentationBridge,
     root: WidgetId,
@@ -1096,7 +1170,7 @@ pub(crate) fn build_frame(
             )
         } else {
             (
-                bridge.record(id).map_err(|e| format!("record: {e:?}"))?,
+                bridge.record(id).map_err(record_failure)?,
                 None,
                 &[][..],
                 &[][..],
@@ -1116,7 +1190,15 @@ pub(crate) fn build_frame(
         }),
         pool,
     )
-    .map_err(|e| format!("snapshot: {e:?}"))?;
+    .map_err(|error| -> Error {
+        use reel_ui::resources::ResourceError;
+        match error {
+            ResourceError::Capacity | ResourceError::Bytes => {
+                Box::new(reel_render::RenderError::ResourcesUnavailable)
+            }
+            _ => format!("snapshot: {error:?}").into(),
+        }
+    })?;
     let mut build = FrameBuild::new(
         source,
         snapshot,
@@ -1129,21 +1211,21 @@ pub(crate) fn build_frame(
         DRAWING_LIMITS,
         pool,
     )
-    .map_err(|e| format!("build: {e:?}"))?;
+    .map_err(build_failure)?;
     if let Some(receipt) = &mut projection {
         build
             .set_transitions(std::mem::take(&mut receipt.frame_transitions))
-            .map_err(|error| format!("transition frame: {error:?}"))?;
+            .map_err(build_failure)?;
     }
     let mut budget = DRAWING_STEP;
     loop {
-        let progress = build.step(budget).map_err(|e| format!("compile: {e:?}"))?;
+        let progress = build.step(budget).map_err(build_failure)?;
         if progress.complete {
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
         budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
-    let frame = build.finish().map_err(|e| format!("finish: {e:?}"))?;
+    let frame = build.finish().map_err(build_failure)?;
     Ok(Some((frame, projection)))
 }

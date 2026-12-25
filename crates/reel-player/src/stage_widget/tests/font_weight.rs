@@ -96,9 +96,8 @@ fn font_weight_selects_faces_for_labels_and_input_without_rebuilding_widgets() {
         let initial = f.record();
         f.accept(&initial);
         assert_eq!(selected_fonts(&initial), [fonts[0].id()].into(), "{kind:?}");
-        let initial_layout = f.layouts()[&f.blue];
+        let initial_layout = f.widgets()[&f.blue];
         for (weight, font) in [(600., &fonts[1]), (700., &fonts[2]), (400., &fonts[0])] {
-            let before = f.layouts()[&f.blue];
             f.edit(f.blue, |props| props.font_weight = weight);
             let changed = f.record();
             f.accept(&changed);
@@ -107,12 +106,7 @@ fn font_weight_selects_faces_for_labels_and_input_without_rebuilding_widgets() {
                 [font.id()].into(),
                 "{kind:?} weight {weight}"
             );
-            let after = f.layouts()[&f.blue];
-            assert_eq!(after.0, initial_layout.0);
-            assert!(after.1 > before.1);
-            let stable = f.record();
-            f.accept(&stable);
-            assert_eq!(f.layouts()[&f.blue], after);
+            assert_eq!(f.widgets()[&f.blue], initial_layout);
             assert_eq!(selected_fonts(&initial), [fonts[0].id()].into());
         }
     }

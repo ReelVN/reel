@@ -142,18 +142,11 @@ pub(super) fn defer_group_gap(
             [end + 1..start, 0..0]
         };
         ranges.into_iter().find_map(|range| {
-            let records = &view.records()[range];
+            let mut ids = range.map(|index| view[index].id);
             if forward {
-                records
-                    .iter()
-                    .find(|record| inspect(root, record.id))
-                    .map(|record| record.id)
+                ids.find(|&id| inspect(root, id))
             } else {
-                records
-                    .iter()
-                    .rev()
-                    .find(|record| inspect(root, record.id))
-                    .map(|record| record.id)
+                ids.rfind(|&id| inspect(root, id))
             }
         })
     } else {
@@ -345,12 +338,9 @@ fn entry_gap(
         &root.global_state.input_geometry_source
     {
         return if forward {
-            view.records()
-                .iter()
-                .find_map(|record| inspect(root, record.id))
+            view.records().find_map(|record| inspect(root, record.id))
         } else {
             view.records()
-                .iter()
                 .rev()
                 .find_map(|record| inspect(root, record.id))
         };

@@ -65,7 +65,7 @@ fn fixture(vertical: bool, manual: bool) -> (Fixture, [NodeId; 3]) {
     f.root = root;
     let frame = f.record();
     f.accept(&frame);
-    let first = f.layouts()[&ids[0]].0;
+    let first = f.widgets()[&ids[0]];
     assert!(f.bridge.focus_on(Some(first)));
     (f, ids)
 }
@@ -81,7 +81,7 @@ fn native_tabs_use_accepted_focus_geometry_and_manual_or_automatic_activation() 
                 NavigationAction::Right
             };
             let events = navigation(&mut f, forward);
-            let second = f.layouts()[&ids[1]].0;
+            let second = f.widgets()[&ids[1]];
             assert_eq!(f.bridge.root().focused_widget(), Some(second));
             assert_eq!(
                 events
@@ -101,10 +101,7 @@ fn native_tabs_use_accepted_focus_geometry_and_manual_or_automatic_activation() 
             navigation(&mut f, forward);
             f.ui.take_events();
             navigation(&mut f, forward);
-            assert_eq!(
-                f.bridge.root().focused_widget(),
-                Some(f.layouts()[&ids[0]].0)
-            );
+            assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&ids[0]]));
         }
     }
 }
@@ -112,10 +109,10 @@ fn native_tabs_use_accepted_focus_geometry_and_manual_or_automatic_activation() 
 #[test]
 fn native_tab_accessibility_exposes_selected_tabs_and_tab_list() {
     let (f, ids) = fixture(false, true);
-    let properties = f.layouts();
-    let tab = f.bridge.root().get_widget(properties[&ids[0]].0).unwrap();
+    let properties = f.widgets();
+    let tab = f.bridge.root().get_widget(properties[&ids[0]]).unwrap();
     assert_eq!(tab.accessibility_role(), Role::Tab);
-    let list = f.bridge.root().get_widget(properties[&f.root].0).unwrap();
+    let list = f.bridge.root().get_widget(properties[&f.root]).unwrap();
     assert_eq!(list.accessibility_role(), Role::TabList);
 }
 
@@ -150,10 +147,7 @@ fn custom_manual_tabs_keep_native_focus_feedback_before_activation() {
             .iter()
             .any(|event| matches!(event, NodeEvent::Change(_)))
     );
-    assert_eq!(
-        f.bridge.root().focused_widget(),
-        Some(f.layouts()[&ids[1]].0)
-    );
+    assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&ids[1]]));
     let frame = f.record();
     let scene = frame.scene().unwrap();
     let rings=scene.commands().iter().filter(|command|match command {

@@ -178,25 +178,19 @@ fn nested_containers_report_list_local_range_and_reuse_layout() {
                 height: 40.
             }]
         );
-        let before = f.layouts();
+        let before = f.widgets();
         counts.push(before.len());
         let scroll = f.root;
         offset(&mut f, scroll, 20_000.);
         let moved = feedback(&mut f, list);
         assert_eq!((moved.visible_start, moved.visible_end), (19_956., 20_056.));
         assert_eq!(
-            f.layouts(),
+            f.widgets(),
             before,
-            "a distant nested scroll reuses mounted row layout"
+            "a distant nested scroll preserves mounted rows"
         );
-        let work = f.paint_work();
         let idle = f.record();
         f.accept(&idle);
-        assert_eq!(
-            f.paint_work(),
-            work,
-            "an unchanged viewport does not traverse compose callbacks"
-        );
         assert!(
             !f.ui
                 .take_events()

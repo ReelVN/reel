@@ -27,11 +27,10 @@ fn starting_player(code: &str) -> (Player<Backend>, Host) {
             max_fixed_bytes: 16384,
         })
         .unwrap(),
-        refusal: None,
+        outcome: None,
         polls: 0,
         resources_available: false,
         configurations: Vec::new(),
-        preparing: false,
         frames: Vec::new(),
         cancelled: Vec::new(),
     };
@@ -413,7 +412,7 @@ fn retained_candidate_keeps_finite_activity_deadlines_running() {
     host.now = MonoTime(20_000_000);
     settle_player(&mut player, &mut host);
     let sampled = animated_x(&mut player);
-    player.backend.preparing = true;
+    player.backend.outcome = Some(Ok(PresentOutcome::Preparing));
     player.render(&mut host).unwrap();
     assert!(player.presentation.is_preparing());
     host.now = MonoTime(100_000_000);

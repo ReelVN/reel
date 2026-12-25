@@ -9,29 +9,16 @@ use crate::core::{
     AccessEvent, EventCtx, Handled, Ime, PointerButtonEvent, PointerEvent, PointerGestureEvent,
     PointerScrollEvent, PointerType, PointerUpdate, PropertiesMut, TextEvent, Widget, WidgetId,
 };
-use crate::dpi::{LogicalPosition, PhysicalPosition};
+use crate::dpi::PhysicalPosition;
 use crate::passes::update::find_next_focusable;
 use crate::passes::{enter_span, merge_state_up};
 
 // --- MARK: HELPERS
-fn get_pointer_target(
-    root: &RenderRoot,
-    pointer_pos: Option<LogicalPosition<f64>>,
-    view: GeometryView<'_>,
-) -> Option<WidgetId> {
-    // See crate::doc::concepts for pointer capture ownership.
-    if let Some(capture_target) = root.global_state.pointer.pointer_capture_target
-        && root.widget_arena.has(capture_target)
-    {
-        return Some(capture_target);
-    }
-
-    if let Some(pointer_pos) = pointer_pos {
-        let pointer_pos = (pointer_pos.x, pointer_pos.y).into();
-        return root.pointer_hit_test(pointer_pos, view);
-    }
-
-    None
+fn get_pointer_target(root: &RenderRoot, positioned: bool) -> Option<WidgetId> {
+    let pointer = &root.global_state.pointer;
+    pointer
+        .pointer_capture_target
+        .or(if positioned { pointer.hit_target } else { None })
 }
 
 /// `true` if this [`PointerEvent`] type is likely to occur every frame.
@@ -233,7 +220,7 @@ pub(crate) fn run_on_pointer_event_with_view(
     if root.global_state.inspector_state.is_picking_widget
         && matches!(event, PointerEvent::Down { .. })
     {
-        let target_widget_id = get_pointer_target(root, event_pos, view);
+        let target_widget_id = get_pointer_target(root, event_pos.is_some());
         if let Some(target_widget_id) = target_widget_id {
             root.global_state
                 .emit_signal(RenderRootSignal::WidgetSelectedInInspector(
@@ -288,7 +275,7 @@ pub(crate) fn run_on_pointer_event_with_view(
         }
     }
 
-    let mut target_widget_id = get_pointer_target(root, event_pos, view);
+    let mut target_widget_id = get_pointer_target(root, event_pos.is_some());
 
     let mut route = std::mem::take(&mut root.global_state.pointer_route);
     route.clear();
@@ -314,7 +301,8 @@ pub(crate) fn run_on_pointer_event_with_view(
     // Pan recognition uses the same accepted ancestor path and storage as bubbling.
     // Exclusive drag captures (e.g. sliders) do not participate in takeover.
     if matches!(event, PointerEvent::Down(_)) {
-        root.global_state.pointer.pan_target = target_widget_id;
+        root.global_state.pointer.press_target =
+            target_widget_id.filter(|&id| root.permits_input(id));
     }
     let old_capture = root.global_state.pointer.pointer_capture_target;
     if root.global_state.pointer.info.pointer_type == PointerType::Touch
@@ -322,12 +310,7 @@ pub(crate) fn run_on_pointer_event_with_view(
             || old_capture.is_none()
             || root.global_state.pointer.pointer_capture_allows_pan)
     {
-        let preview_target = root
-            .global_state
-            .pointer
-            .pan_target
-            .filter(|id| root.has_widget(*id))
-            .or(target_widget_id);
+        let preview_target = root.global_state.pointer.press_target.or(target_widget_id);
         if preview_target != target_widget_id {
             route.clear();
             if let Some(id) = preview_target {
@@ -444,7 +427,7 @@ pub(crate) fn run_on_pointer_event_with_view(
         // it is notified of the pointer event before the capture is released, so it knows it is
         // about to lose the pointer.
         root.global_state.pointer.pointer_capture_target = None;
-        root.global_state.pointer.pan_target = None;
+        root.global_state.pointer.press_target = None;
         root.global_state.pointer.pointer_capture_terminal_delivered = None;
         if root.global_state.pointer.info.pointer_type == PointerType::Touch {
             root.global_state.pointer.last_pointer_physical = None;
@@ -687,7 +670,7 @@ pub(crate) fn run_on_access_event_pass(
 
     let source = root.global_state.input_geometry_source.clone();
     let view = source.borrow();
-    if !root.input_in_scope(target, view) {
+    if !root.permits_input(target) {
         return Handled::Yes;
     }
 

@@ -46,7 +46,7 @@ fn inside(frame: &RecordedSource, child: WidgetId, ancestor: WidgetId) -> bool {
             return true;
         }
         match record.parent {
-            Some(index) => record = &frame.geometry().records()[index],
+            Some(index) => record = &frame.geometry()[index],
             None => return false,
         }
     }
@@ -355,8 +355,6 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
         }
         let point = original.center();
         let revision = first.geometry().get(widget).unwrap().input_revision;
-        let binding = driver.binding.borrow().buttons[&anchor];
-        let mut hint_button = None;
         for (index, kind) in ["move", "down", "up"].into_iter().enumerate() {
             driver
                 .handle_pointer(&mut bridge, mouse(kind, (point.x, point.y)))
@@ -364,13 +362,6 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
             drive(&mut driver);
             let frame = present(&mut driver, &mut bridge, root, index as u64 + 2);
             drive(&mut driver);
-            eprintln!(
-                "fixed={fixed} encoded={encoded} {kind}: bounds={:?}, hit={:?}, input_revision={}, binding={}",
-                bounds(&frame, widget),
-                frame.geometry().hit_test(point),
-                frame.geometry().get(widget).unwrap().input_revision,
-                driver.binding.borrow().buttons[&anchor]
-            );
             assert_eq!(
                 bounds(&frame, widget),
                 original,
@@ -381,18 +372,9 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 frame.geometry().get(widget).unwrap().input_revision,
                 revision
             );
-            assert_eq!(driver.binding.borrow().buttons[&anchor], binding);
             let popup = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
             let popup = Game::projected_node(&bridge, root, popup).unwrap();
             assert_eq!(bounds(&frame, popup).y1, original.y0 - 12.);
-            if !fixed {
-                let hint = node(
-                    &driver,
-                    |kind| matches!(kind, NodeKind::Button { label: Some(label), .. } if label == "Hint"),
-                );
-                assert!(driver.binding.borrow().buttons.contains_key(&hint));
-                hint_button = Some(hint);
-            }
             assert_eq!(
                 counter(&driver),
                 if kind == "up" {
@@ -416,7 +398,6 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 frame.geometry().get(widget).unwrap().input_revision,
                 revision
             );
-            assert_eq!(driver.binding.borrow().buttons[&anchor], binding);
             assert_eq!(
                 counter(&driver),
                 "counts:1:0:1:true",
@@ -430,12 +411,6 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
         present(&mut driver, &mut bridge, root, 9);
         assert_eq!(counter(&driver), "counts:1:1:1:false");
         assert_eq!(Game::physical_stages(&bridge, root).count(), 1);
-        if let Some(hint) = hint_button {
-            assert!(
-                !driver.binding.borrow().buttons.contains_key(&hint),
-                "retired popup buttons release their bindings"
-            );
-        }
     }
 }
 

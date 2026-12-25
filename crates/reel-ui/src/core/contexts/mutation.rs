@@ -12,7 +12,10 @@ impl_context_method!(
         /// Invalidate interactions recorded with an earlier control configuration.
         /// Value and layout updates must not call this.
         pub fn invalidate_input_configuration(&mut self) {
-            self.global_state.invalidate_geometry();
+            self.global_state
+                .geometry
+                .get_mut()
+                .mark(self.widget_state.id);
             self.widget_state.input_revision = self.widget_state.input_revision.wrapping_add(1);
             self.global_state.needs_pointer_pass = true;
             self.request_render();
@@ -146,7 +149,7 @@ impl_context_method!(
 
         /// Indicates that your children have changed.
         ///
-        /// Widgets must call this method after adding a new child.
+        /// Call after adding or reordering children so painter and input order stay in sync.
         ///
         /// This method will also call [`request_layout`](Self::request_layout).
         pub fn children_changed(&mut self) {
@@ -217,9 +220,17 @@ impl_context_method!(
                             ctx.global_state.dispatching_pointer = dispatching;
                         }
                     }
-                    if global_state.pointer.pointer_capture_target == Some(state.id) {
-                        global_state.pointer.pointer_capture_target = None;
-                        global_state.pointer.pointer_capture_terminal_delivered = None;
+                    let pointer = &mut global_state.pointer;
+                    if pointer.hit_target == Some(state.id) {
+                        pointer.hit_target = None;
+                        global_state.needs_pointer_pass = true;
+                    }
+                    if pointer.press_target == Some(state.id) {
+                        pointer.press_target = None;
+                    }
+                    if pointer.pointer_capture_target == Some(state.id) {
+                        pointer.pointer_capture_target = None;
+                        pointer.pointer_capture_terminal_delivered = None;
                         global_state.needs_pointer_pass = true;
                     }
 

@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Geometry/input bridge and bounded candidate presentation acceptance.
-//!
-//! R01 compiles this record directly; U02 input ownership remains unchanged. A coordinator turns
-//! the renderer's result into a notice containing the candidate's unforgeable key.
+//! An accepted candidate publishes its geometry and accessibility update together.
 use crate::app::{
     GeometryError, GeometryLimits, InputGeometrySource, PresentedGeometryView, RenderRoot,
     VisualLayerPlan,
@@ -222,6 +220,7 @@ struct Pending {
     epoch: SurfaceEpoch,
     identity: Weak<CandidateIdentity>,
     geometry: Weak<PresentedGeometryView>,
+    accessibility: Option<Box<crate::accesskit::TreeUpdate>>,
 }
 impl Pending {
     fn eligible(&self) -> bool {
@@ -240,6 +239,7 @@ pub struct PresentationBridge {
     root: RenderRoot,
     epoch: SurfaceEpoch,
     last_issued: Option<FrameId>,
+    unpublished_tree: Option<FrameId>,
     accepted: Option<(CandidateKey, Arc<PresentedGeometryView>)>,
     pending: Vec<Pending>,
     limits: BridgeLimits,
@@ -293,6 +293,7 @@ impl PresentationBridge {
             root,
             epoch,
             last_issued: None,
+            unpublished_tree: None,
             accepted: None,
             pending: Vec::with_capacity(limits.max_candidates as usize),
             limits,
@@ -400,6 +401,12 @@ impl PresentationBridge {
     }
     /// Platform lifecycle/resize commands also work before the first accepted frame.
     pub fn handle_window_event(&mut self, event: WindowEvent) -> Handled {
+        if matches!(event, WindowEvent::DisableAccessTree) {
+            self.unpublished_tree = None;
+            for candidate in &mut self.pending {
+                candidate.accessibility = None;
+            }
+        }
         self.root.handle_window_event(event)
     }
     /// Charged route/registry storage, separate from snapshot leases.
@@ -440,7 +447,13 @@ impl PresentationBridge {
         if self.pending.len() >= self.limits.max_candidates as usize {
             return Err(RecordError::CandidateCapacity);
         }
-        let (plan, _accessibility) = self.root.redraw();
+        // Redraw consumes dirty access nodes. A second candidate must stand
+        // alone if its predecessor is dropped, refused or still in flight.
+        if self.unpublished_tree.is_some() {
+            self.root.request_access_all();
+        }
+        let (plan, accessibility) = self.root.redraw();
+        self.unpublished_tree = accessibility.as_ref().map(|_| frame);
         let cached = self
             .root
             .cached_presented_geometry(self.limits.geometry)
@@ -516,6 +529,7 @@ impl PresentationBridge {
             epoch: self.epoch,
             identity: Arc::downgrade(&key.identity),
             geometry: Arc::downgrade(&geometry),
+            accessibility: accessibility.map(Box::new),
         });
         self.last_issued = Some(frame);
         Ok(RecordedSource {
@@ -559,6 +573,13 @@ impl PresentationBridge {
         self.root
             .set_input_geometry_source(InputGeometrySource::Presented(Some(geometry.clone())));
         self.accepted = Some((notice.key, geometry));
+        if let Some(update) = candidate.accessibility {
+            if self.unpublished_tree == Some(candidate.frame) {
+                self.unpublished_tree = None;
+            }
+            self.root
+                .emit_signal(crate::app::RenderRootSignal::Accessibility(update));
+        }
         NoticeResult::Accepted
     }
     /// Clear accepted input and pending identities; outstanding renderer leases stay charged.
@@ -573,6 +594,8 @@ impl PresentationBridge {
             }
         }
         self.pending.clear();
+        self.unpublished_tree = None;
+        self.root.request_access_all();
     }
     /// A new surface must use a strictly newer epoch. Old exits finish before releasing the view.
     pub fn replace_surface(&mut self, epoch: SurfaceEpoch) -> bool {

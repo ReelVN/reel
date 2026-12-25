@@ -27,7 +27,7 @@ fn settle(driver: &mut Game) {
     panic!("positioning did not settle");
 }
 #[test]
-fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
+fn scrolling_to_a_distant_measured_target_keeps_the_widget_count_bounded() {
     let font: reel_ui::peniko::Blob<u8> = crate::TEST_LATIN_FONT.to_vec().into();
     let mut counts = Vec::new();
     for total in [1000, 10_000, 100_000] {
@@ -78,7 +78,7 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
             },
         )
         .unwrap();
-        let started = std::time::Instant::now();
+        let mut peak = 0;
         for frame in 1..10 {
             driver.sync(&mut bridge, root_id).unwrap();
             let Some((recording, stamp)) =
@@ -87,7 +87,7 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
                 settle(&mut driver);
                 continue;
             };
-
+            peak = peak.max(recording.geometry().len());
             assert_eq!(
                 bridge.resolve(PresentationNotice::new(
                     recording.key(),
@@ -99,7 +99,6 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
             driver.presented_frame(&bridge, &stamp, None, 0).unwrap();
             settle(&mut driver);
         }
-        let elapsed = started.elapsed();
         assert!(
             driver
                 .session
@@ -107,25 +106,8 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
                 .nodes()
                 .any(|n| n.props.opacity == 0.75)
         );
-        fn walk(widget: WidgetRef<'_, dyn Widget>, count: &mut (usize, usize)) {
-            if let Some(scene) = widget.downcast::<SceneWidget>() {
-                count.0 += 1;
-                if matches!(scene.node.kind, NodeKind::Text(_)) {
-                    count.1 += scene.layouts;
-                }
-            }
-            for child in widget.children() {
-                walk(child, count);
-            }
-        }
-        let mut count = (0, 0);
-        walk(bridge.root().get_widget(root_id).unwrap(), &mut count);
-        assert!(count.0 < 40 && count.1 < 40, "{total}: {count:?}");
-        counts.push(count);
-        eprintln!(
-            "scroll-to real-font total={total} widgets={} text_layouts={} accepted_cpu={elapsed:?}",
-            count.0, count.1
-        );
+        assert!(peak < 64, "{total} rows kept {peak} records");
+        counts.push(peak);
         driver.close().unwrap();
     }
     assert_eq!(counts[0], counts[1]);

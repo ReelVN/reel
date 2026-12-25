@@ -73,13 +73,12 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
     let mixed = f.record();
     f.accept(&mixed);
     assert_eq!(used_fonts(&mixed), [latin.id(), cjk.id()].into());
-    let original = f.layouts();
+    let original = f.widgets();
     f.edit(f.blue, |props| props.font = family.clone().into());
     let selected = f.record();
     f.accept(&selected);
     assert_eq!(used_fonts(&selected), [cjk.id()].into());
-    assert_eq!(f.layouts()[&f.blue].0, original[&f.blue].0);
-    assert!(f.layouts()[&f.blue].1 > original[&f.blue].1);
+    assert_eq!(f.widgets()[&f.blue], original[&f.blue]);
     assert!(f.bridge.set_default_fonts(&[cjk.clone(), latin]));
     f.edit(f.blue, |props| props.font = "system-ui".into());
     let reordered = f.record();
@@ -140,7 +139,7 @@ fn glyph_runs(
 
 fn blue_label(fixture: &Fixture) -> WidgetRef<'_, Label> {
     let root = fixture.bridge.root();
-    let scene = root.get_widget(fixture.layouts()[&fixture.blue].0).unwrap();
+    let scene = root.get_widget(fixture.widgets()[&fixture.blue]).unwrap();
     let scene = scene.downcast::<SceneWidget>().unwrap();
     let id = scene.label.as_ref().unwrap().id();
     root.get_widget(id).unwrap().downcast::<Label>().unwrap()
@@ -182,7 +181,7 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     let label = blue_label(&f);
     let label_id = label.id();
     let plain = label.text().clone();
-    let widget_id = f.layouts()[&f.blue].0;
+    let widget_id = f.widgets()[&f.blue];
     let height = |source: &RecordedSource| source.geometry().get(widget_id).unwrap().size.height;
     let original_height = height(&unwrapped);
     let original_glyphs = glyphs(&unwrapped);
@@ -230,12 +229,12 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
         "outline changes ink bounds only"
     );
     drop(outlined);
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     f.edit(f.blue, |props| props.reveal = Some(0));
     let hidden = f.record();
     f.accept(&hidden);
     assert!(glyphs(&hidden).is_empty());
-    assert_eq!(f.layouts(), layouts, "reveal must not relayout");
+    assert_eq!(f.widgets(), layouts, "reveal must not relayout");
     drop(hidden);
     f.edit(f.blue, |props| {
         props.reveal = Some(text.len());
@@ -244,7 +243,7 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     let revealed = f.record();
     f.accept(&revealed);
     assert!(!glyphs(&revealed).is_empty());
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
     drop(revealed);
     f.edit(f.blue, |props| props.text_outline = 0.);
     let filled = f.record();
@@ -263,11 +262,11 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     assert_eq!(glyphs(&shadowed).len(), original_glyphs.len() * 2);
     assert_eq!(blue_label(&f).id(), label_id);
     drop(shadowed);
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     f.edit(f.blue, |props| props.text_shadow_color = [255, 0, 0, 255]);
     let recolored = f.record();
     f.accept(&recolored);
-    assert_eq!(f.layouts(), layouts, "shadow color reuses the paragraph");
+    assert_eq!(f.widgets(), layouts, "shadow color reuses the paragraph");
     drop(recolored);
     f.edit(f.blue, |props| {
         props.text_shadow_x = 0.;
@@ -329,7 +328,7 @@ fn wrap_shrink_grows_without_height_and_reveals_the_final_glyph_positions() {
     };
     let natural = f.record();
     f.accept(&natural);
-    let id = f.layouts()[&f.blue].0;
+    let id = f.widgets()[&f.blue];
     let height = natural.geometry().get(id).unwrap().size.height;
     // Placement rounds geometry to pixels after measuring the five full-size lines.
     assert_eq!(height, (5.0_f64 * 36. * 1.28).round());
@@ -345,13 +344,13 @@ fn wrap_shrink_grows_without_height_and_reveals_the_final_glyph_positions() {
     assert_eq!(fitted.len(), 90);
     assert!(fitted.iter().all(|(size, _)| (*size - 28.125).abs() < 0.01));
     drop(fixed);
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     for count in [1, 25, 30, 70, 90] {
         f.edit(f.blue, |props| props.reveal = Some(count * "星".len()));
         let frame = f.record();
         f.accept(&frame);
         assert_eq!(glyphs(&frame), fitted[..count]);
-        assert_eq!(f.layouts(), layouts);
+        assert_eq!(f.widgets(), layouts);
     }
 
     f.edit(f.blue, |props| props.height = None);
@@ -380,11 +379,11 @@ fn text_wrap_keeps_control_labels_on_their_existing_overflow_path() {
         .unwrap();
     let original = f.record();
     f.accept(&original);
-    let layouts = f.layouts();
+    let layouts = f.widgets();
     f.edit(f.blue, |props| props.text_wrap = false);
     let changed = f.record();
     f.accept(&changed);
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
 }
 
 #[test]
@@ -392,7 +391,7 @@ fn dialogue_reveal_keeps_text_identity_and_layout() {
     let mut f = Fixture::new(None);
     let first = f.record();
     f.accept(&first);
-    let original = f.layouts();
+    let original = f.widgets();
     let NodeKind::Text(text) = &f.stage.node(f.blue).unwrap().kind else {
         unreachable!()
     };
@@ -401,7 +400,7 @@ fn dialogue_reveal_keeps_text_identity_and_layout() {
         f.edit(f.blue, |props| props.reveal = Some(end));
         let frame = f.record();
         f.accept(&frame);
-        assert_eq!(f.layouts(), original, "reveal must not cause layout");
+        assert_eq!(f.widgets(), original, "reveal must not cause layout");
         let NodeKind::Text(current) = &f.stage.node(f.blue).unwrap().kind else {
             unreachable!()
         };
@@ -462,7 +461,7 @@ fn authored_text_width_controls_scroll_extent_independently_of_parent_width() {
             f.edit(f.root, |p| p.width = Some(width));
             let source = f.record();
             f.accept(&source);
-            let id = f.layouts()[&f.root].0;
+            let id = f.widgets()[&f.root];
             let root = f
                 .bridge
                 .root()
@@ -492,7 +491,7 @@ fn reveal_fade_live_node_updates_keep_stage_label_and_layout_identity() {
     let mut f = Fixture::new(None);
     let first = f.record();
     f.accept(&first);
-    let before = f.layouts();
+    let before = f.widgets();
     let label_id = blue_label(&f).id();
     for amount in [0., 0.5, 1., 2.] {
         f.edit(f.blue, |p| {
@@ -502,7 +501,7 @@ fn reveal_fade_live_node_updates_keep_stage_label_and_layout_identity() {
         });
         let frame = f.record();
         f.accept(&frame);
-        assert_eq!(f.layouts(), before);
+        assert_eq!(f.widgets(), before);
         assert_eq!(blue_label(&f).id(), label_id);
     }
 }

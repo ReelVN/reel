@@ -50,10 +50,6 @@ const INVALID_IME_AREA: Rect = Rect::new(f64::NAN, f64::NAN, f64::NAN, f64::NAN)
 ///
 /// This is also the type that owns the widget tree.
 pub struct RenderRoot {
-    pub(crate) geometry_cache: std::cell::RefCell<(
-        u64,
-        std::sync::Weak<super::presented_geometry::GeometryStorage>,
-    )>,
     /// `WidgetPod` handle for the layer stack, which holds the root widget of each layer.
     pub(crate) layer_stack: WidgetPod<LayerStack>,
 
@@ -70,7 +66,7 @@ pub struct RenderRoot {
 /// State shared between passes.
 pub(crate) struct RenderRootState {
     pub(crate) registered_widgets: usize,
-    pub(crate) geometry_revision: u64,
+    pub(crate) geometry: std::cell::RefCell<super::presented_geometry::GeometryCache>,
     /// Sink for signals to be processed by the event loop.
     pub(crate) signal_sink: Box<dyn FnMut(RenderRootSignal)>,
 
@@ -239,6 +235,8 @@ pub struct RenderRootOptions {
 pub enum RenderRootSignal {
     /// A widget has emitted an action.
     Action(ErasedAction, WidgetId),
+    /// AccessKit update for the frame just accepted by the presentation bridge.
+    Accessibility(Box<TreeUpdate>),
     /// An IME session has been started.
     StartIme,
     /// The IME session has ended.
@@ -345,10 +343,9 @@ impl RenderRoot {
             .to_pod();
 
         let mut root = Self {
-            geometry_cache: Default::default(),
             layer_stack,
             global_state: RenderRootState {
-                geometry_revision: 0,
+                geometry: Default::default(),
                 signal_sink: Box::new(signal_sink),
                 window_node_id: AccessCtx::next_node_id(),
                 size_policy,
@@ -559,8 +556,7 @@ impl RenderRoot {
             }
             WindowEvent::EnableAccessTree => {
                 self.global_state.access_tree_active = true;
-                // AccessKit expects the next update to have include
-                // a description of every single node.
+                // A new consumer needs a complete tree.
                 self.request_access_all();
                 self.global_state
                     .emit_signal(RenderRootSignal::RequestRedraw);
@@ -945,6 +941,9 @@ impl RenderRoot {
     // TODO - Factor out into "visit_all" method?
 
     pub(crate) fn request_access_all(&mut self) {
+        if !self.global_state.access_tree_active {
+            return;
+        }
         fn request_access_all_in(node: ArenaMut<'_, WidgetArenaNode>) {
             let children = node.children;
             let widget = &mut *node.item.widget;
@@ -961,8 +960,6 @@ impl RenderRoot {
 
         let root_node = self.widget_arena.get_node_mut(self.root_id());
         request_access_all_in(root_node);
-        self.global_state
-            .emit_signal(RenderRootSignal::RequestRedraw);
     }
 
     pub(crate) fn request_render_all(&mut self) {
@@ -1094,7 +1091,7 @@ impl std::fmt::Debug for RenderRootState {
 
 impl RenderRootState {
     pub(crate) fn invalidate_geometry(&mut self) {
-        self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        self.geometry.get_mut().clear();
     }
     /// Sends a signal to the runner of this app, which allows global actions to be triggered by a widget.
     pub(crate) fn emit_signal(&mut self, signal: RenderRootSignal) {

@@ -1,4 +1,5 @@
 //! Visible image and tile resource requests.
+use std::collections::BTreeMap;
 use super::*;
 use crate::stage_widget::ImageRequests;
 
@@ -81,7 +82,12 @@ impl Game {
 
     /// Only the bridge's layout tree is updated here. Recording and input
     /// acceptance remain gated until the candidate has usable image coverage.
-    fn measure_view(&self, bridge: &mut PresentationBridge, root_id: WidgetId, view: &StageView) {
+    pub(super) fn measure_view(
+        &self,
+        bridge: &mut PresentationBridge,
+        root_id: WidgetId,
+        view: &StageView,
+    ) {
         bridge.edit_widget(Self::stage_widget(bridge, root_id).unwrap(), |mut stage| {
             StageWidget::sync(&mut stage.downcast::<StageWidget>(), view);
         });
@@ -118,7 +124,7 @@ impl Game {
     ) -> Result<bool, Error> {
         let geometry = bridge
             .layout_geometry()
-            .map_err(|error| format!("scroll layout geometry: {error:?}"))?;
+            .map_err(crate::player::record_failure)?;
         Ok(view.virtual_images_visible_ready(
             bridge.root(),
             Self::physical_stages(bridge, root),
@@ -204,7 +210,7 @@ impl Game {
         }
         let geometry = bridge
             .layout_geometry()
-            .map_err(|error| format!("image layout geometry: {error:?}"))?;
+            .map_err(crate::player::record_failure)?;
         let mut regions = BTreeMap::new();
         let mut demand = BTreeMap::new();
         for stage in Self::physical_stages(bridge, root_id) {

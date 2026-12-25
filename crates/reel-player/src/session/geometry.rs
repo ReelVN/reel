@@ -39,7 +39,7 @@ fn visible(view: &PresentedGeometryView, id: WidgetId) -> Option<&reel_ui::app::
             return None;
         }
         match current.parent {
-            Some(parent) => current = &view.records()[parent],
+            Some(parent) => current = &view[parent],
             None => return Some(record),
         }
     }
@@ -185,9 +185,7 @@ impl Game {
         root: WidgetId,
         id: reel_core::identity::FrameId,
     ) -> Result<(RecordedSource, RecordedProjection), Error> {
-        let source = bridge
-            .record(id)
-            .map_err(|error| format!("record: {error:?}"))?;
+        let source = bridge.record(id).map_err(crate::player::record_failure)?;
         let widget = bridge
             .root()
             .get_widget(root)
@@ -273,7 +271,6 @@ impl Game {
         let current_stamp = self.projection_stamp();
         let mut binding = self.binding.borrow_mut();
         binding.control_accepted = Some(stamp);
-        binding.accepted_buttons = Some(stamp.button_revision);
         binding.accepted =
             (frame.current && !self.images_pending() && stamp.same_advance(current_stamp))
                 .then_some(stamp);

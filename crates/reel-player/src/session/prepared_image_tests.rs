@@ -178,7 +178,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         .visible_tiles(manifest, &image, &geometry, &mut tiles);
     let mut effect_source = image;
     effect_source.effect_domain = Some((
-        geometry.records()[record.parent.unwrap()].id,
+        geometry[record.parent.unwrap()].id,
         record
             .window_transform
             .transform_rect_bbox(record.size.to_rect()),

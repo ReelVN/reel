@@ -97,9 +97,32 @@ fn composed_anchor_transform_uses_accepted_geometry_for_hits_and_capture() {
 }
 
 #[test]
-fn production_input_measurements() {
-    support::presentation::measure();
-    support::presentation::scaled_measure();
+fn scale_and_pointer_coordinates_change_together_on_acceptance() {
+    let f = SliderFixture::new();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let first = bridge.record(FrameId(1)).unwrap();
+    bridge.resolve(accept(&first));
+    bridge.handle_window_event(WindowEvent::Rescale(2.));
+    let second = bridge.record(FrameId(2)).unwrap();
+    for (scale, frame) in [(1., &first), (2., &second)] {
+        if scale == 2. {
+            bridge.resolve(accept(frame));
+        }
+        let point = Point::new(35. * scale, 20. * scale);
+        bridge.handle_pointer_event(mouse("down", point)).unwrap();
+        assert_eq!(bridge.root().pointer_capture_target(), Some(f.slider));
+        assert_eq!(
+            f.trace
+                .borrow()
+                .iter()
+                .rev()
+                .find(|o| o.widget == f.slider && o.kind == "down")
+                .unwrap()
+                .local,
+            Some(Point::new(25., 10.))
+        );
+        bridge.handle_pointer_event(mouse("up", point)).unwrap();
+    }
 }
 
 #[test]
@@ -206,7 +229,7 @@ fn snapshot_storage_is_shared_while_candidate_guards_remain_independent() {
     bridge.clear();
     assert_eq!(bridge.snapshot_usage(), charge);
     let c = bridge.record(FrameId(2)).unwrap();
-    assert!(std::ptr::eq(lease.records(), c.geometry().records()));
+    assert!(std::ptr::eq(&lease[0], &c.geometry()[0]));
     assert_eq!(bridge.snapshot_usage().tickets, 3);
     drop(lease);
     bridge.resolve(notice(&c, PresentationOutcome::Skipped));
@@ -348,6 +371,38 @@ fn accept(c: &RecordedSource) -> PresentationNotice {
 }
 fn notice(c: &RecordedSource, outcome: PresentationOutcome) -> PresentationNotice {
     PresentationNotice::new(c.key(), c.key().surface_epoch(), outcome)
+}
+
+#[test]
+fn accessibility_publishes_only_the_accepted_frame_and_recovers_lost_nodes() {
+    use reel_ui::app::RenderRootSignal;
+    let f = SliderFixture::new();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let published = || {
+        f.signals
+            .borrow()
+            .iter()
+            .filter_map(|signal| match signal {
+                RenderRootSignal::Accessibility(update) => {
+                    Some(update.nodes.iter().any(|(id, _)| id.0 == f.slider.to_raw()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    bridge.handle_window_event(WindowEvent::EnableAccessTree);
+    let first = bridge.record(FrameId(1)).unwrap();
+    bridge.resolve(notice(&first, PresentationOutcome::Error));
+    let slow = bridge.record(FrameId(2)).unwrap();
+    let latest = bridge.record(FrameId(3)).unwrap();
+    assert!(published().is_empty());
+    bridge.resolve(accept(&latest));
+    bridge.resolve(accept(&slow));
+    assert_eq!(published(), [true]);
+    let last = bridge.record(FrameId(4)).unwrap();
+    bridge.handle_window_event(WindowEvent::DisableAccessTree);
+    bridge.resolve(accept(&last));
+    assert_eq!(published(), [true]);
 }
 
 #[test]
@@ -970,100 +1025,6 @@ fn accepting_frozen_hidden_target_or_ancestor_cancels_old_visible_capture_once()
                 .filter(|s| s.widget == slider && s.kind == "cancel")
                 .count(),
             1
-        );
-    }
-}
-
-#[test]
-fn actual_bridge_record_and_input_measurements() {
-    use std::time::Instant;
-    for count in [32, 256, 1024] {
-        let trace = Rc::new(RefCell::new(vec![]));
-        let mut group = StageGroup::new(trace.clone(), 1., Rect::new(0., 0., 1920., 1080.));
-        for i in 0..count {
-            group.add(
-                Observed {
-                    inner: reel_ui::widgets::Slider::new(0., 1., 0.),
-                    trace: trace.clone(),
-                    isolated: false,
-                    queries: None,
-                }
-                .prepare(),
-                Point::new((i % 32) as f64 * 60., (i / 32) as f64 * 30.),
-                Size::new(60., 30.),
-            );
-        }
-        let (mut root, signals) = root(group.prepare());
-        root.handle_window_event(WindowEvent::Resize(reel_ui::dpi::PhysicalSize::new(
-            1920, 1080,
-        )));
-        let nodes = count + 2;
-        let max_bytes = reel_ui::app::PresentedGeometryView::bytes_for_nodes(nodes).unwrap();
-        let limits = BridgeLimits {
-            geometry: GeometryLimits {
-                max_bytes: 2 * max_bytes,
-            },
-            max_candidates: 2,
-            max_bridge_bytes: 64 * 1024,
-            max_snapshot_bytes: (max_bytes * 6 + 1024) as u64,
-        };
-        let scratch = root
-            .capture_presented_geometry(limits.geometry)
-            .unwrap()
-            .scratch_peak_bytes();
-        let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), limits).unwrap();
-        let mut records = vec![];
-        let mut exports = vec![];
-        let mut inputs = vec![];
-        for frame in 1..=110 {
-            let start = Instant::now();
-            let candidate = bridge.record(FrameId(frame)).unwrap();
-            let elapsed = start.elapsed().as_nanos();
-            if frame > 10 {
-                records.push(elapsed);
-            }
-            assert_eq!(candidate.geometry().len(), nodes);
-            bridge.resolve(accept(&candidate));
-            let start = Instant::now();
-            std::hint::black_box(
-                bridge
-                    .root()
-                    .capture_presented_geometry(limits.geometry)
-                    .unwrap(),
-            );
-            if frame > 10 {
-                exports.push(start.elapsed().as_nanos());
-            }
-        }
-        let p = Point::new(
-            ((count - 1) % 32) as f64 * 60. + 15.,
-            ((count - 1) / 32) as f64 * 30. + 10.,
-        );
-        bridge.handle_pointer_event(mouse("down", p)).unwrap();
-        for i in 0..1100 {
-            trace.borrow_mut().clear();
-            signals.borrow_mut().clear();
-            let start = Instant::now();
-            bridge
-                .handle_pointer_event(mouse("move", p + ((i % 20) as f64, 0.)))
-                .unwrap();
-            if i >= 100 {
-                inputs.push(start.elapsed().as_nanos());
-            }
-        }
-        records.sort_unstable();
-        exports.sort_unstable();
-        inputs.sort_unstable();
-        println!(
-            "production bridge 1080p controls={count} actual_nodes={nodes} geometry_bytes={max_bytes} export_scratch_peak_bytes={scratch} fixed_route_registry_bytes={} snapshot_usage={:?}; record+replay p95={}ns max={}ns export p95={}ns max={}ns pointer p95={}ns max={}ns",
-            bridge.routing_storage_bytes(),
-            bridge.snapshot_usage(),
-            records[94],
-            records.last().unwrap(),
-            exports[94],
-            exports.last().unwrap(),
-            inputs[949],
-            inputs.last().unwrap()
         );
     }
 }

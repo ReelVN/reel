@@ -93,7 +93,7 @@ impl RenderRoot {
                 // Follow only this accepted target's ancestry, with no hit-test or allocation.
                 owner = match view {
                     GeometryView::Presented(Some(view)) => {
-                        view.get(id)?.parent.map(|index| view.records()[index].id)
+                        view.get(id)?.parent.map(|index| view[index].id)
                     }
                     GeometryView::Presented(None) => None,
                     GeometryView::Live => self.widget_arena.parent_of(id),

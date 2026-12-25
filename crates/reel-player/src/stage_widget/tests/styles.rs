@@ -27,8 +27,8 @@ fn progress_updates_fill_width_without_changing_layout() {
             .unwrap();
         let frame = fixture.record();
         fixture.accept(&frame);
-        let baseline = layouts.get_or_insert_with(|| fixture.layouts());
-        assert_eq!(&fixture.layouts(), baseline);
+        let baseline = layouts.get_or_insert_with(|| fixture.widgets());
+        assert_eq!(&fixture.widgets(), baseline);
         let width = draws(&frame).find_map(|draw| match draw {
             Draw::Fill {
                 shape: Geometry::Rect(rect),
@@ -46,8 +46,8 @@ fn box_styles_reuse_geometry_and_keep_inside_borders_bounded() {
     let mut fixture = Fixture::new(None);
     let first = fixture.record();
     fixture.accept(&first);
-    let layouts = fixture.layouts();
-    let widget = layouts[&fixture.red].0;
+    let layouts = fixture.widgets();
+    let widget = layouts[&fixture.red];
     let geometry = first.geometry().get(widget).unwrap().clone();
     drop(first);
 
@@ -59,7 +59,11 @@ fn box_styles_reuse_geometry_and_keep_inside_borders_bounded() {
         });
         let frame = fixture.record();
         fixture.accept(&frame);
-        assert_eq!(fixture.layouts(), layouts, "decoration must not relayout");
+        assert_eq!(
+            fixture.widgets(),
+            layouts,
+            "decoration preserves widget identity"
+        );
         let current = frame.geometry().get(widget).unwrap();
         assert_eq!(current.size, geometry.size);
         assert_eq!(current.window_transform, geometry.window_transform);
@@ -96,7 +100,7 @@ fn box_styles_reuse_geometry_and_keep_inside_borders_bounded() {
     }
     let idle = fixture.record();
     fixture.accept(&idle);
-    assert_eq!(fixture.layouts(), layouts);
+    assert_eq!(fixture.widgets(), layouts);
 }
 
 #[test]
@@ -131,7 +135,7 @@ fn editor_styles_reach_initial_and_retained_widgets() {
         .unwrap();
     let first = fixture.record();
     fixture.accept(&first);
-    let widget = fixture.layouts()[&fixture.blue].0;
+    let widget = fixture.widgets()[&fixture.blue];
     let editor_id = || {
         fixture
             .bridge
@@ -190,8 +194,8 @@ fn editor_styles_reach_initial_and_retained_widgets() {
         editor
     );
     drop(changed);
-    let layouts = fixture.layouts();
+    let layouts = fixture.widgets();
     let idle = fixture.record();
     fixture.accept(&idle);
-    assert_eq!(fixture.layouts(), layouts);
+    assert_eq!(fixture.widgets(), layouts);
 }

@@ -156,11 +156,11 @@ fn gamepad(f: &mut Fixture, buttons: &[GamepadButton]) -> Vec<NodeEvent> {
 #[test]
 fn input_focus_gamepad_enters_buttons_above_container_center_and_confirms_child() {
     let (mut f, blocker) = setup();
-    let ids = f.layouts();
+    let ids = f.widgets();
     assert!(
         !f.bridge
             .root()
-            .get_widget(ids[&blocker].0)
+            .get_widget(ids[&blocker])
             .unwrap()
             .accepts_focus()
     );
@@ -169,7 +169,7 @@ fn input_focus_gamepad_enters_buttons_above_container_center_and_confirms_child(
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
     .unwrap();
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.root].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.root]));
     let events = gamepad(
         &mut f,
         &[
@@ -178,7 +178,7 @@ fn input_focus_gamepad_enters_buttons_above_container_center_and_confirms_child(
             GamepadButton::South,
         ],
     );
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue]));
     assert_eq!(
         events
             .iter()
@@ -204,10 +204,10 @@ fn input_focus_first_direction_enters_controls_without_stopping_at_container() {
         vec![GamepadButton::DpadDown, GamepadButton::DpadDown],
     ] {
         let (mut f, _) = setup();
-        let ids = f.layouts();
+        let ids = f.widgets();
         assert_eq!(f.bridge.root().focused_widget(), None);
         gamepad(&mut f, &directions);
-        assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue].0));
+        assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue]));
         let events = gamepad(&mut f, &[GamepadButton::South]);
         assert_eq!(
             events
@@ -225,7 +225,7 @@ fn input_focus_first_direction_enters_controls_without_stopping_at_container() {
 #[test]
 fn input_focus_pointer_only_preserves_focus_and_keyboard_fallback() {
     let (mut f, blocker) = setup();
-    let ids = f.layouts();
+    let ids = f.widgets();
     let event = InputEvent::Value {
         device: InputDeviceId::Keyboard,
         control: Control::Key(keyboard::Code::Space),
@@ -242,9 +242,9 @@ fn input_focus_pointer_only_preserves_focus_and_keyboard_fallback() {
     let events = press_pointer(&mut f, true, 640., 600.);
     assert!(events.iter().any(|event| matches!(event,
         NodeEvent::Pointer(event) if event.node == blocker && event.phase == PointerPhase::Pressed)));
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue]));
     press_pointer(&mut f, false, 640., 600.);
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue]));
 
     let props = f.stage.node(blocker).unwrap().props.clone();
     f.stage
@@ -259,14 +259,14 @@ fn input_focus_pointer_only_preserves_focus_and_keyboard_fallback() {
     let events = press_pointer(&mut f, true, 640., 600.);
     assert!(events.iter().any(|event| matches!(event,
         NodeEvent::Action(event) if event.node == blocker && event.phase == ActionPhase::Pressed)));
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&f.blue]));
     press_pointer(&mut f, false, 640., 600.);
 }
 
 #[test]
 fn input_focus_dynamic_keyboard_capability_updates_tab_and_fallback() {
     let (mut f, blocker) = setup();
-    let ids = f.layouts();
+    let ids = f.widgets();
     f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
@@ -281,7 +281,7 @@ fn input_focus_dynamic_keyboard_capability_updates_tab_and_fallback() {
     assert!(
         f.bridge
             .root()
-            .get_widget(ids[&blocker].0)
+            .get_widget(ids[&blocker])
             .unwrap()
             .accepts_focus()
     );
@@ -290,7 +290,7 @@ fn input_focus_dynamic_keyboard_capability_updates_tab_and_fallback() {
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
     .unwrap();
-    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&blocker].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(ids[&blocker]));
     let keys =
         f.ui.route_text(
             &mut f.bridge,
@@ -309,7 +309,7 @@ fn input_focus_dynamic_keyboard_capability_updates_tab_and_fallback() {
     assert!(
         !f.bridge
             .root()
-            .get_widget(ids[&blocker].0)
+            .get_widget(ids[&blocker])
             .unwrap()
             .accepts_focus()
     );

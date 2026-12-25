@@ -67,7 +67,7 @@ fn transforms(
     })?;
     let parent = record
         .parent
-        .map_or(Affine::IDENTITY, |i| geometry.records()[i].window_transform);
+        .map_or(Affine::IDENTITY, |i| geometry[i].window_transform);
     Ok((parent, record.window_transform))
 }
 pub(super) fn compile_transitions(

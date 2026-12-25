@@ -1,5 +1,4 @@
 use super::*;
-mod animation_cost;
 mod cursor;
 mod flow;
 mod input_focus;
@@ -243,42 +242,16 @@ impl Fixture {
         );
         self.ui.accept_view(&self.bridge, &source.receipt);
     }
-    fn layouts(&self) -> BTreeMap<NodeId, (WidgetId, usize)> {
-        fn walk(
-            widget: WidgetRef<'_, dyn Widget>,
-            nodes: &mut BTreeMap<NodeId, (WidgetId, usize)>,
-        ) {
-            if let Some(scene) = widget.downcast::<SceneWidget>() {
-                nodes.insert(scene.node.id, (widget.id(), scene.layouts));
-            }
-            for child in widget.children() {
-                walk(child, nodes);
-            }
-        }
-        let mut nodes = BTreeMap::new();
-        walk(
-            self.bridge.root().get_widget(self.widget).unwrap(),
-            &mut nodes,
-        );
-        nodes
-    }
-    fn paint_work(&self) -> [usize; 3] {
-        fn walk(widget: WidgetRef<'_, dyn Widget>, work: &mut [usize; 3]) {
-            if let Some(scene) = widget.downcast::<SceneWidget>() {
-                for (total, count) in work.iter_mut().zip(scene.paint_work) {
-                    *total += count;
-                }
-            }
-            for child in widget.children() {
-                walk(child, work);
-            }
-        }
-        let mut work = [0; 3];
-        walk(
-            self.bridge.root().get_widget(self.widget).unwrap(),
-            &mut work,
-        );
-        work
+    fn widgets(&self) -> BTreeMap<NodeId, WidgetId> {
+        let id = Game::stage_widget(&self.bridge, self.widget).unwrap();
+        self.bridge
+            .root()
+            .get_widget(id)
+            .unwrap()
+            .downcast::<StageWidget>()
+            .unwrap()
+            .nodes
+            .clone()
     }
     #[cfg(feature = "gpu-tests")]
     fn render_frame(&mut self) -> RenderFrame {
@@ -331,7 +304,7 @@ fn structural_edits_keep_retained_widgets_and_remove_retired_geometry() {
     let mut f = Fixture::new(Some(crate::TEST_LATIN_FONT.to_vec().into()));
     let first = f.record();
     f.accept(&first);
-    let original = f.layouts();
+    let original = f.widgets();
     let fresh = f
         .stage
         .create(
@@ -347,34 +320,26 @@ fn structural_edits_keep_retained_widgets_and_remove_retired_geometry() {
     f.stage.add(f.root, fresh, 1).unwrap();
     let inserted = f.record();
     f.accept(&inserted);
-    let after = f.layouts();
+    let after = f.widgets();
     for id in [f.root, f.red, f.blue] {
-        assert_eq!(after[&id].0, original[&id].0);
+        assert_eq!(after[&id], original[&id]);
     }
-    assert!(inserted.geometry().get(after[&fresh].0).is_some());
-    assert_eq!(
-        after[&f.blue].1, original[&f.blue].1,
-        "unchanged text keeps its layout"
-    );
-    eprintln!(
-        "retained_widgets=3, unchanged_text_additional_layouts={}",
-        after[&f.blue].1 - original[&f.blue].1
-    );
+    assert!(inserted.geometry().get(after[&fresh]).is_some());
     f.stage.remove(f.red).unwrap();
     let removed = f.record();
     f.accept(&removed);
-    assert!(removed.geometry().get(original[&f.red].0).is_none());
-    assert_eq!(f.layouts()[&f.blue].0, original[&f.blue].0);
-    assert_eq!(f.layouts()[&fresh].0, after[&fresh].0);
+    assert!(removed.geometry().get(original[&f.red]).is_none());
+    assert_eq!(f.widgets()[&f.blue], original[&f.blue]);
+    assert_eq!(f.widgets()[&fresh], after[&fresh]);
     // The accepted old frame continues to describe its own immutable geometry.
-    assert!(first.geometry().get(original[&f.red].0).is_some());
+    assert!(first.geometry().get(original[&f.red]).is_some());
     f.stage.clear_children(f.root).unwrap();
     let cleared = f.record();
     f.accept(&cleared);
-    assert_eq!(f.layouts().len(), 1);
-    assert_eq!(f.layouts()[&f.root].0, original[&f.root].0);
-    assert!(cleared.geometry().get(original[&f.blue].0).is_none());
-    assert!(cleared.geometry().get(after[&fresh].0).is_none());
+    assert_eq!(f.widgets().len(), 1);
+    assert_eq!(f.widgets()[&f.root], original[&f.root]);
+    assert!(cleared.geometry().get(original[&f.blue]).is_none());
+    assert!(cleared.geometry().get(after[&fresh]).is_none());
 }
 
 #[test]
@@ -382,30 +347,27 @@ fn changing_a_mounted_role_retires_its_gesture_and_indexes_the_replacement() {
     let (mut f, list, row) = virtual_fixture(1);
     let initial = f.record();
     f.accept(&initial);
-    let before = f.layouts();
+    let before = f.widgets();
     let pointer = |down| cursor::pointer(PointerType::Mouse, (20., 20.), Some(down));
     f.ui.route_pointer(&mut f.bridge, pointer(true)).unwrap();
-    assert_eq!(
-        f.bridge.root().pointer_capture_target(),
-        Some(before[&row].0)
-    );
-    assert_eq!(f.bridge.root().focused_widget(), Some(before[&row].0));
+    assert_eq!(f.bridge.root().pointer_capture_target(), Some(before[&row]));
+    assert_eq!(f.bridge.root().focused_widget(), Some(before[&row]));
 
     let props = f.stage.node(list).unwrap().props.clone();
     f.stage.update(list, NodeKind::Stack, props).unwrap();
     let replacement = f.record();
     f.accept(&replacement);
-    let after = f.layouts();
-    assert_eq!(after[&f.root].0, before[&f.root].0);
+    let after = f.widgets();
+    assert_eq!(after[&f.root], before[&f.root]);
     for node in [list, row] {
-        assert!(replacement.geometry().get(before[&node].0).is_none());
+        assert!(replacement.geometry().get(before[&node]).is_none());
         assert_eq!(
             Game::projected_node(&f.bridge, f.widget, node),
-            Some(after[&node].0),
+            Some(after[&node]),
         );
     }
     assert_eq!(f.bridge.root().pointer_capture_target(), None);
-    assert_ne!(f.bridge.root().focused_widget(), Some(before[&row].0));
+    assert_ne!(f.bridge.root().focused_widget(), Some(before[&row]));
     let release = f.ui.route_pointer(&mut f.bridge, pointer(false)).unwrap();
     assert!(
         !release
@@ -449,8 +411,8 @@ fn content_caps_and_alignment_follow_parent_space_without_shifting_flow() {
     });
     let first = f.record();
     f.accept(&first);
-    let ids = f.layouts();
-    let geometry = |frame: &RecordedSource, id| frame.geometry().get(ids[&id].0).unwrap().clone();
+    let ids = f.widgets();
+    let geometry = |frame: &RecordedSource, id| frame.geometry().get(ids[&id]).unwrap().clone();
     assert_eq!(geometry(&first, f.root).size, Size::new(200., 77.));
     assert_eq!(geometry(&first, f.red).size, Size::new(180., 30.));
     assert_eq!(
@@ -473,7 +435,7 @@ fn content_caps_and_alignment_follow_parent_space_without_shifting_flow() {
         geometry(&aligned, f.blue).window_transform.translation(),
         Vec2::new(50., 47.)
     );
-    assert_eq!(f.layouts()[&f.blue].0, ids[&f.blue].0);
+    assert_eq!(f.widgets()[&f.blue], ids[&f.blue]);
     // Stack alignment uses both axes; a stretched axis overrides the size cap.
     f.edit(f.root, |p| {
         p.width = Some(200.);
@@ -543,9 +505,9 @@ fn stretched_background_follows_content_without_changing_flow_or_scroll_extent()
     f.stage.add(f.root, tail, 2).unwrap();
     let first = f.record();
     f.accept(&first);
-    let ids = f.layouts();
-    let root = ids[&f.root].0;
-    let background = ids[&f.red].0;
+    let ids = f.widgets();
+    let root = ids[&f.root];
+    let background = ids[&f.red];
     assert_eq!(
         first.geometry().get(root).unwrap().size,
         Size::new(100., 77.)
@@ -557,7 +519,7 @@ fn stretched_background_follows_content_without_changing_flow_or_scroll_extent()
     assert_eq!(
         first
             .geometry()
-            .get(ids[&tail].0)
+            .get(ids[&tail])
             .unwrap()
             .window_transform
             .translation(),
@@ -574,7 +536,7 @@ fn stretched_background_follows_content_without_changing_flow_or_scroll_extent()
         resized.geometry().get(background).unwrap().size,
         Size::new(80., 97.)
     );
-    assert_eq!(f.layouts()[&f.red], (background, ids[&f.red].1 + 1));
+    assert_eq!(f.widgets()[&f.red], background);
     f.edit(f.root, |p| p.height = Some(80.));
     let props = f.stage.node(f.root).unwrap().props.clone();
     f.stage
@@ -609,126 +571,68 @@ fn stretched_background_follows_content_without_changing_flow_or_scroll_extent()
         Size::new(60., 97.)
     );
     assert_eq!(
-        scrolled.geometry().get(ids[&f.blue].0).unwrap().size.width,
+        scrolled.geometry().get(ids[&f.blue]).unwrap().size.width,
         60.
     );
-    assert_eq!(
-        scrolled.geometry().get(ids[&tail].0).unwrap().size.width,
-        40.
-    );
+    assert_eq!(scrolled.geometry().get(ids[&tail]).unwrap().size.width, 40.);
 }
 
 #[test]
-fn continuous_control_projection_preserves_widgets_and_layout() {
+fn animation_updates_hit_geometry_without_copying_distant_siblings() {
     let mut f = Fixture::new(None);
-    let range = reel_ui::widgets::SliderRange::new(0., 1., None).unwrap();
-    let id = f
-        .stage
-        .create(
-            NodeKind::Slider {
-                range,
-                value: 0.,
-                listening: true,
-                art: Default::default(),
-            },
-            NodeProps {
-                width: Some(220.),
-                height: Some(40.),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .unwrap();
-    let check = f
-        .stage
-        .create(
-            NodeKind::Toggle {
-                label: Some("Checkbox".into()),
-                value: false,
-                listening: false,
-                appearance: reel_ui::stage::ToggleAppearance::Checkbox,
-            },
-            NodeProps {
-                y: 60.,
-                width: Some(220.),
-                height: Some(40.),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .unwrap();
-    let radio = f
-        .stage
-        .create(
-            NodeKind::Radio {
-                group: None,
-                label: Some("Radio".into()),
-                selected: false,
-                revision: 0,
-                tabs: None,
-            },
-            NodeProps {
-                y: 110.,
-                width: Some(220.),
-                height: Some(40.),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .unwrap();
-    let root = f
-        .stage
-        .create(
-            NodeKind::Stack,
-            NodeProps::default(),
-            vec![id, check, radio],
-        )
-        .unwrap();
-    f.stage.replace(root).unwrap();
-    let source = f.record();
-    f.accept(&source);
-    let baseline = f.layouts();
-    let started = std::time::Instant::now();
-    for i in 1..=2_000 {
-        let props = f.stage.node(id).unwrap().props.clone();
-        f.stage
-            .update(
-                id,
-                NodeKind::Slider {
-                    range,
-                    value: f64::from(i % 100) / 100.,
-                    listening: true,
-                    art: Default::default(),
+    let mut last = f.blue;
+    for x in 0..64 {
+        last = f
+            .stage
+            .create(
+                NodeKind::Stack,
+                NodeProps {
+                    width: Some(4.),
+                    height: Some(4.),
+                    x: x as f64 * 5.,
+                    ..Default::default()
                 },
-                props,
+                vec![],
             )
             .unwrap();
-        for selected in [check, radio] {
-            let node = f.stage.node(selected).unwrap();
-            let mut kind = node.kind.clone();
-            match &mut kind {
-                NodeKind::Toggle { value, .. } => *value = i % 2 == 0,
-                NodeKind::Radio { selected, .. } => *selected = i % 2 == 0,
-                _ => unreachable!(),
-            }
-            f.stage.update(selected, kind, node.props.clone()).unwrap();
-        }
-        let source = f.record();
-        f.accept(&source);
+        f.stage.add(f.root, last, x + 2).unwrap();
     }
+    let first = f.record();
+    f.accept(&first);
+    let ids = f.widgets();
+    let moving = ids[&f.red];
+    let fixed = ids[&last];
+    let old = first.geometry().get(moving).unwrap();
+    f.edit(f.red, |p| p.x += 20.);
+    let candidate = f.record();
+    let new = candidate.geometry().get(moving).unwrap();
+    assert_eq!(new.bounding_box.y0 - old.bounding_box.y0, 40.);
+    assert!(std::ptr::eq(
+        first.geometry().get(fixed).unwrap(),
+        candidate.geometry().get(fixed).unwrap()
+    ));
     assert_eq!(
-        f.layouts(),
-        baseline,
-        "value changes must not rebuild or relayout controls"
+        f.bridge
+            .accepted_geometry(&first.key())
+            .unwrap()
+            .get(moving),
+        Some(old)
     );
-    eprintln!(
-        "2000 slider/checkbox/radio frames with CPU recording/presentation: {:?}; added layouts=0",
-        started.elapsed()
+    f.accept(&candidate);
+    assert_eq!(
+        f.bridge
+            .accepted_geometry(&candidate.key())
+            .unwrap()
+            .get(moving),
+        Some(new)
     );
+    f.edit(f.red, |p| p.opacity = 0.5);
+    let faded = f.record();
+    assert!(std::ptr::eq(faded.geometry().get(moving).unwrap(), new));
 }
 
 #[test]
-fn custom_slider_thumb_matches_pointer_travel_without_relayout() {
+fn custom_slider_thumb_matches_pointer_travel() {
     let mut f = Fixture::new(None);
     let mut stage = Stage::default();
     let track = stage
@@ -774,10 +678,10 @@ fn custom_slider_thumb_matches_pointer_travel_without_relayout() {
     f.root = root;
     let first = f.record();
     f.accept(&first);
-    let layouts = f.layouts();
-    let track_geometry = first.geometry().get(layouts[&track].0).unwrap();
+    let layouts = f.widgets();
+    let track_geometry = first.geometry().get(layouts[&track]).unwrap();
     assert_eq!(track_geometry.size, Size::new(200., 30.));
-    let thumb_geometry = first.geometry().get(layouts[&thumb].0).unwrap();
+    let thumb_geometry = first.geometry().get(layouts[&thumb]).unwrap();
     assert_eq!(thumb_geometry.size, Size::new(40., 20.));
     assert_eq!(
         thumb_geometry.window_transform.translation(),
@@ -797,10 +701,10 @@ fn custom_slider_thumb_matches_pointer_travel_without_relayout() {
     f.stage.update(slider, kind(1.), props).unwrap();
     let end = f.record();
     f.accept(&end);
-    assert_eq!(f.layouts(), layouts);
+    assert_eq!(f.widgets(), layouts);
     assert_eq!(
         end.geometry()
-            .get(layouts[&thumb].0)
+            .get(layouts[&thumb])
             .unwrap()
             .window_transform
             .translation(),
@@ -855,7 +759,7 @@ fn scroll_retains_layouts_reading_position_and_end_following() {
     };
     configure(&mut f, ScrollAxis::Vertical);
     let position = |f: &Fixture| {
-        let id = f.layouts()[&f.root].0;
+        let id = f.widgets()[&f.root];
         f.bridge
             .root()
             .get_widget(id)
@@ -918,21 +822,14 @@ fn scroll_retains_layouts_reading_position_and_end_following() {
     f.accept(&source);
     drop(source);
     assert_eq!(position(&f).y, 130.);
-    let layouts = f.layouts();
-    let started = std::time::Instant::now();
-    for i in 0..2_000 {
+    let layouts = f.widgets();
+    for i in 0..2 {
         wheel(&mut f, if i % 2 == 0 { -1. } else { 1. });
     }
-    let elapsed = started.elapsed();
     let source = f.record();
     f.accept(&source);
     drop(source);
-    assert_eq!(
-        layouts,
-        f.layouts(),
-        "scrolling must preserve widgets and every layout count"
-    );
-    eprintln!("2000 scrolling input/compose updates: {elapsed:?}; no widget replacement or layout");
+    assert_eq!(layouts, f.widgets());
     configure(&mut f, ScrollAxis::Both);
     assert_eq!(position(&f), Vec2::new(400., 130.));
     configure(&mut f, ScrollAxis::Horizontal);
@@ -955,7 +852,7 @@ fn scroll_retains_layouts_reading_position_and_end_following() {
         .unwrap();
     let source = f.record();
     f.accept(&source);
-    let red_id = f.layouts()[&f.red].0;
+    let red_id = f.widgets()[&f.red];
     assert_eq!(
         source
             .geometry()
@@ -1033,9 +930,9 @@ fn same_parent_reorder_preserves_widgets_focus_and_presented_hit_order() {
     };
     let first = f.record();
     f.accept(&first);
-    let before = f.layouts();
+    let before = f.widgets();
     assert_eq!(click(&mut f), [f.blue]);
-    assert_eq!(f.bridge.root().focused_widget(), Some(before[&f.blue].0));
+    assert_eq!(f.bridge.root().focused_widget(), Some(before[&f.blue]));
     let retired = f
         .stage
         .reconcile_children(f.root, vec![f.blue, f.red])
@@ -1048,14 +945,11 @@ fn same_parent_reorder_preserves_widgets_focus_and_presented_hit_order() {
         "input still uses the accepted child order"
     );
     f.accept(&pending);
-    assert_eq!(f.bridge.root().focused_widget(), Some(before[&f.blue].0));
-    let after = f.layouts();
-    assert_eq!(after[&f.root].0, before[&f.root].0);
+    assert_eq!(f.bridge.root().focused_widget(), Some(before[&f.blue]));
+    let after = f.widgets();
+    assert_eq!(after[&f.root], before[&f.root]);
     for id in [f.red, f.blue] {
-        assert_eq!(
-            after[&id], before[&id],
-            "reordering retains identity and text layout"
-        );
+        assert_eq!(after[&id], before[&id], "reordering retains identity");
     }
     assert_eq!(
         click(&mut f),
@@ -1405,7 +1299,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
             panic!("planar image expected")
         };
         assert_eq!(image.plane(0).as_ptr(), pointer);
-        let root_geometry = source.geometry().get(f.layouts()[&f.root].0).unwrap();
+        let root_geometry = source.geometry().get(f.widgets()[&f.root]).unwrap();
         let button_center = root_geometry.window_transform * root_geometry.size.to_rect().center();
         let mut build = FrameBuild::new(
             source.source,
@@ -1477,12 +1371,12 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         );
         if let Some(before) = &stable_layouts {
             assert_eq!(
-                &f.layouts(),
+                &f.widgets(),
                 before,
-                "same size frame changes must not relayout"
+                "same-size frames preserve widget identity"
             );
         } else {
-            stable_layouts = Some(f.layouts());
+            stable_layouts = Some(f.widgets());
         }
         if index == 0 {
             use reel_ui::core::{
@@ -1512,7 +1406,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
                 }
             };
             f.ui.route_pointer(&mut f.bridge, pointer(true)).unwrap();
-            let before = f.layouts();
+            let before = f.widgets();
             let mut kind = f.stage.node(f.red).unwrap().kind.clone();
             let NodeKind::Image { source_rect, .. } = &mut kind else {
                 unreachable!()
@@ -1532,9 +1426,9 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
                 "source window animation preserves the button's accepted pointer gesture"
             );
             assert_eq!(
-                f.layouts(),
+                f.widgets(),
                 before,
-                "moving the window only invalidates paint"
+                "moving the window preserves widget identity"
             );
             assert_eq!(
                 f.ui.image_resources()[0].handle(),

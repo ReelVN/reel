@@ -37,7 +37,7 @@ The v2 host boundary has one owner per layer. A live game uses the same path as 
 3. **Session** owns one VM, tasks, scopes, the authoritative stage, reading, animation tracks, optional chapter replay and logical playback. `Session::step` consumes time, admitted events, results or a frame receipt and reports work, stage changes, asynchronous requests and termination. Synchronous host calls return within the session. Scope cleanup owns the VM root cursor and waits only for work that still belongs to its generation.
 
 - **Main loop**: Driven by input, active animations/clocks, background I/O completions, and GC. Idle scenes reuse the last accepted frame; `game.configure(frame_rate: ...)` sets continuous animation cadence.
-- **Presented-frame input**: Hit testing, focus, pointer capture, and modal scopes always match the latest accepted frame. `GamepadConfirm` / `GamepadBack` map to Circle/Cross on Vita and South/East elsewhere.
+- **Presented-frame input**: Only the matching candidate and surface receipt updates hit geometry and publishes the candidate's accessibility update to the host. A refusal keeps the accepted view while the player rebuilds from the authoritative stage. A press belongs to its target, permissions and input scope. A release uses the latest accepted geometry. Animation preserves drag ownership, and a control activation cannot advance the dialogue. `GamepadConfirm` / `GamepadBack` map to Circle/Cross on Vita and South/East elsewhere.
 
 ## 4. Memory budgets and ownership
 

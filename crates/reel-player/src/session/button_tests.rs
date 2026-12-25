@@ -805,6 +805,31 @@ fn control_click_does_not_advance_dialogue_and_callback_fault_keeps_source() {
     let interaction = runtime.session.reader().view().interaction.unwrap().id();
     let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
+    // A background press does not turn into a click or an advance when
+    // the release lands over a control.
+    runtime
+        .handle_pointer(&mut bridge, mouse("down", (300., 200.)))
+        .unwrap();
+    runtime
+        .handle_pointer(&mut bridge, mouse("up", (50., 30.)))
+        .unwrap();
+    let button =
+        Game::projected_node(&bridge, root, runtime.session.stage().root().unwrap()).unwrap();
+    assert!(bridge.request_focus(button, reel_ui::input::FocusVisibility::Show));
+    bridge.edit_widget(button, |mut w| w.ctx.invalidate_input_configuration());
+    for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
+        runtime
+            .handle_text(
+                &mut bridge,
+                key(state, keyboard::Key::Named(keyboard::NamedKey::Enter)),
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        runtime.session.reader().view().interaction.unwrap().id(),
+        interaction
+    );
+    present(&mut runtime, &mut bridge, root, 2);
     for kind in ["move", "down", "up"] {
         runtime
             .handle_pointer(&mut bridge, mouse(kind, (50., 30.)))
@@ -1131,11 +1156,19 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 };
                 control.add(image(source:derive(||if control.pressed {"down.png"}
                     else if control.hover {"over.png"} else {"off.png"}),
-                    width:180,height:40));
+                IMAGE_SIZE));
                 control.add(caption);
                 stage.replace(stack{control;text(derive(||f"calls:{state.calls}"),y:100);});
                 await completion();
             }"#
+            .replace(
+                "IMAGE_SIZE",
+                if encoded {
+                    "width:180,height:40"
+                } else {
+                    "height:40"
+                },
+            )
             .replace("REPLACE", if replace_content { "true" } else { "false" });
             let mut compiled =
                 reel_engine::aside::source::compile_story(&source, "state_images", 1, "main")
@@ -1211,6 +1244,9 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                         .unwrap()
                         .is_none()
                 );
+                if kind == "down" && !encoded {
+                    break; // Release while the naturally sized image is still pending.
+                }
                 runtime.sync(&mut bridge, root).unwrap();
                 finish_images(&mut runtime, &mut bridge);
                 present(&mut runtime, &mut bridge, root, index as u64 + 2);

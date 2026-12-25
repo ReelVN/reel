@@ -135,7 +135,6 @@ fn contact_cancellation_preserves_identity_across_lifecycle_and_retirement() {
                 _ => unreachable!(),
             }
             for (id, pointer) in [(f.a, 2), (f.b, 3)] {
-                let expected = usize::from(cause != "modal" || id == f.a);
                 let trace = f.trace.borrow();
                 let cancels: Vec<_> = trace
                     .iter()
@@ -143,16 +142,14 @@ fn contact_cancellation_preserves_identity_across_lifecycle_and_retirement() {
                     .collect();
                 assert_eq!(
                     cancels.len(),
-                    expected,
+                    1,
                     "{cause}, presented={presented}, widget={id:?}"
                 );
-                if expected == 1 {
-                    assert_eq!(cancels[0].pointer.pointer_id, PointerId::new(pointer));
-                    assert!(
-                        cancels[0].active,
-                        "terminal retains capture during callback"
-                    );
-                }
+                assert_eq!(cancels[0].pointer.pointer_id, PointerId::new(pointer));
+                assert!(
+                    cancels[0].active,
+                    "terminal retains capture during callback"
+                );
             }
             f.root.cancel_pointer_inputs();
             assert_eq!(presses(&f, f.a) + presses(&f, f.b), 0);

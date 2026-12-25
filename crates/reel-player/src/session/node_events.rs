@@ -27,7 +27,7 @@ pub(super) fn admit(
         NodeEvent::Link(link) if binding.borrow().permits_control() => {
             events.borrow_mut().push(NodeEvent::Link(link.clone()));
         }
-        NodeEvent::Click(click) if binding.borrow().permits_button(click.node) => {
+        NodeEvent::Click(click) if binding.borrow().permits_control() => {
             events.borrow_mut().push(NodeEvent::Click(*click));
         }
         NodeEvent::PopupDismiss(event) if binding.borrow().permits_control() => {

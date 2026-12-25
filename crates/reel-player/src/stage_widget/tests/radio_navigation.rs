@@ -136,10 +136,7 @@ fn radio_group_deferred_selection_requires_current_anchor_and_accepted_frame() {
                 [second],
                 "accepted navigation updates the value with its focus"
             );
-            assert_eq!(
-                f.bridge.root().focused_widget(),
-                Some(f.layouts()[&second].0)
-            );
+            assert_eq!(f.bridge.root().focused_widget(), Some(f.widgets()[&second]));
         } else {
             assert!(
                 changes.is_empty(),

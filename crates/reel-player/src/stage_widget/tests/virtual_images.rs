@@ -28,7 +28,7 @@ fn bounce_checks_actual_visible_overflow_without_moving_logical_demand() {
     let widget = f
         .bridge
         .root()
-        .get_widget(f.layouts()[&list].0)
+        .get_widget(f.widgets()[&list])
         .unwrap()
         .downcast::<SceneWidget>()
         .unwrap();
@@ -273,7 +273,7 @@ fn current_candidate_checks_old_new_transformed_and_overflowing_rows() {
                 let widget = f
                     .bridge
                     .root()
-                    .get_widget(f.layouts()[&changed].0)
+                    .get_widget(f.widgets()[&changed])
                     .unwrap()
                     .downcast::<SceneWidget>()
                     .unwrap();
@@ -345,10 +345,10 @@ fn a_shared_image_outside_the_list_blocks_only_inside_the_scroll_clip() {
         f.ui.set_stage(&f.stage);
         f.ui.sync_view(&mut f.bridge, f.widget).unwrap();
 
-        let ids = f.layouts();
+        let ids = f.widgets();
         let geometry = f.bridge.layout_geometry().unwrap();
-        let scroll = geometry.get(ids[&f.root].0).unwrap();
-        let picture = geometry.get(ids[&sibling].0).unwrap();
+        let scroll = geometry.get(ids[&f.root]).unwrap();
+        let picture = geometry.get(ids[&sibling]).unwrap();
         let bounds = (scroll.window_transform.inverse() * picture.window_transform)
             .transform_rect_bbox(picture.size.to_rect());
         let visible = bounds.intersect(scroll.size.to_rect()).area() > 0.;
@@ -432,10 +432,7 @@ fn virtual_resources_use_current_content_and_wait_on_scope_unknown_size_and_unco
         );
         if case == "width" {
             let geometry = f.bridge.layout_geometry().unwrap();
-            assert_eq!(
-                geometry.get(f.layouts()[&first].0).unwrap().size.width,
-                112.
-            );
+            assert_eq!(geometry.get(f.widgets()[&first]).unwrap().size.width, 112.);
         }
     }
 }
@@ -459,7 +456,7 @@ fn hidden_candidate_retires_cache_demand_and_accepts_its_hidden_tree() {
     assert!(
         hidden
             .geometry()
-            .get(f.layouts()[&f.root].0)
+            .get(f.widgets()[&f.root])
             .unwrap()
             .is_stashed
     );

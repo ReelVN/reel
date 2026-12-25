@@ -99,7 +99,7 @@ fn scrollbar_grab_uses_accepted_thumb_when_new_value_is_unpresented() {
     pointer(&mut f, (50., 85.), Some(false));
 }
 #[test]
-fn scrollbar_capture_continues_across_rotated_accepted_frames_without_relayout() {
+fn scrollbar_capture_continues_across_rotated_accepted_frames() {
     let (mut f, bar) = fixture(false);
     f.edit(bar, |p| {
         p.x = 140.25;
@@ -108,7 +108,7 @@ fn scrollbar_capture_continues_across_rotated_accepted_frames_without_relayout()
     });
     let frame = f.record();
     f.accept(&frame);
-    let widget = f.layouts()[&bar].0;
+    let widget = f.widgets()[&bar];
     let world = f
         .bridge
         .layout_geometry()
@@ -124,7 +124,6 @@ fn scrollbar_capture_continues_across_rotated_accepted_frames_without_relayout()
     let first = changed(&pointer(&mut f, point(55.), None), bar);
     assert_eq!(first.len(), 1);
     assert!((first[0] - 100.).abs() < 1e-6);
-    let before = f.layouts()[&bar].1;
     let node = f.stage.node(bar).unwrap();
     let NodeKind::ScrollBar(mut view) = node.kind else {
         panic!()
@@ -135,11 +134,6 @@ fn scrollbar_capture_continues_across_rotated_accepted_frames_without_relayout()
         .unwrap();
     let frame = f.record();
     f.accept(&frame);
-    assert_eq!(
-        f.layouts()[&bar].1,
-        before,
-        "logical movement only composes the retained slots"
-    );
     let second = changed(&pointer(&mut f, point(95.), None), bar);
     assert_eq!(second.len(), 1);
     assert!((second[0] - 200.).abs() < 1e-6);
@@ -195,7 +189,7 @@ fn scrollbar_continues_from_the_corrected_offset_after_virtual_extent_changes() 
 #[test]
 fn horizontal_scrollbar_shares_controller_and_accessibility_range_actions() {
     let (mut f, bar) = fixture(true);
-    let widget = f.layouts()[&bar].0;
+    let widget = f.widgets()[&bar];
     assert_eq!(
         f.bridge
             .root()

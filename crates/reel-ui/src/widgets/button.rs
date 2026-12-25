@@ -97,23 +97,22 @@ pub struct ButtonPress {
 /// Capture, focus and disabled state stay in the ordinary widget/input system.
 #[derive(Default)]
 pub struct ButtonBehavior {
-    pressed_key: Option<ActivationKey>,
-    pressed_navigation: bool,
+    pressed: Option<ActivationKey>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivationKey {
     Enter,
     Space,
+    Confirm,
 }
 impl ButtonBehavior {
     /// Retire an in-flight keyboard/controller activation when its content changes.
     pub fn cancel(&mut self) {
-        self.pressed_key = None;
-        self.pressed_navigation = false;
+        self.pressed = None;
     }
     /// Keyboard/controller activation remains held until release or cancellation.
     pub fn is_pressed(&self) -> bool {
-        self.pressed_key.is_some() || self.pressed_navigation
+        self.pressed.is_some()
     }
     /// Handle pointer activation, optionally moving keyboard focus to this button.
     /// Keeping focus leaves ordinary Tab/controller focus navigation unchanged.
@@ -151,50 +150,51 @@ impl ButtonBehavior {
         None
     }
     pub fn text(&mut self, ctx: &mut EventCtx<'_>, event: &TextEvent) -> Option<ButtonPress> {
+        use crate::input::{ActionPhase, InputEvent, NavigationAction};
+        let (key, phase) = match event {
+            TextEvent::Input(InputEvent::Value { control, .. })
+                if *control == crate::input::DEFAULT_CONFIRM_CONTROL =>
+            {
+                // The host converts this control to paired navigation events.
+                ctx.stop_propagation();
+                return None;
+            }
+            TextEvent::Navigation(event) if event.action == NavigationAction::Confirm => {
+                (ActivationKey::Confirm, event.phase)
+            }
+            TextEvent::Keyboard(event) => {
+                let key = match &event.key {
+                    Key::Named(NamedKey::Enter) => ActivationKey::Enter,
+                    Key::Character(c) if c == " " => ActivationKey::Space,
+                    _ => return None,
+                };
+                let phase = if event.state.is_up() {
+                    ActionPhase::Released
+                } else if event.repeat {
+                    ActionPhase::Repeated
+                } else {
+                    ActionPhase::Pressed
+                };
+                (key, phase)
+            }
+            TextEvent::WindowFocusChange(false) | TextEvent::Input(InputEvent::Cancel) => {
+                self.cancel();
+                return None;
+            }
+            _ => return None,
+        };
+        // Even a stale focused button owns its activation keys. They must
+        // never reach the dialogue fallback while awaiting a replacement frame.
+        ctx.set_handled();
         if !ctx.input_configuration_is_current() {
             self.cancel();
-            return None;
-        }
-        if matches!(event, TextEvent::Input(crate::input::InputEvent::Value { control, .. })
-            if *control == crate::input::DEFAULT_CONFIRM_CONTROL)
+        } else if phase == ActionPhase::Pressed {
+            self.pressed.get_or_insert(key);
+        } else if self.pressed == Some(key)
+            && matches!(phase, ActionPhase::Released | ActionPhase::Cancelled)
         {
-            // The host converts this physical control to paired navigation
-            // events; an ancestor action map must not claim it first.
-            ctx.stop_propagation();
-            return None;
-        }
-        if let TextEvent::Navigation(event) = event
-            && event.action == crate::input::NavigationAction::Confirm
-        {
-            use crate::input::ActionPhase;
-            ctx.set_handled();
-            match event.phase {
-                ActionPhase::Pressed => self.pressed_navigation = true,
-                ActionPhase::Released => {
-                    return std::mem::take(&mut self.pressed_navigation)
-                        .then_some(ButtonPress { button: None });
-                }
-                ActionPhase::Cancelled => self.pressed_navigation = false,
-                _ => {}
-            }
-        }
-        if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.cancel();
-        }
-        if let TextEvent::Keyboard(event) = event {
-            let key = match &event.key {
-                Key::Named(NamedKey::Enter) => ActivationKey::Enter,
-                Key::Character(c) if c == " " => ActivationKey::Space,
-                _ => return None,
-            };
-            ctx.set_handled();
-            if event.state.is_up() {
-                return (self.pressed_key.take() == Some(key))
-                    .then_some(ButtonPress { button: None });
-            }
-            if !event.repeat {
-                self.pressed_key = Some(key);
-            }
+            return (phase == ActionPhase::Released).then_some(ButtonPress { button: None });
         }
         None
     }

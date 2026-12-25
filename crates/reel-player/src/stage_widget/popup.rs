@@ -28,7 +28,6 @@ impl PopupSource {
     pub fn view(&self, parent: &StageView) -> StageView {
         StageView {
             revision: parent.revision,
-            button_revision: parent.button_revision,
             presentation_request: parent.presentation_request,
             feedback: parent.feedback,
             identity: parent.identity.clone(),

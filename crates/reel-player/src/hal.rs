@@ -40,6 +40,6 @@ pub trait Host: PlatformHost + WindowControl + Clock {
     fn set_visible(&mut self, visible: bool);
     /// Create a native event-loop wake callback for background services.
     fn wake_callback(&self) -> std::sync::Arc<dyn Fn() + Send + Sync>;
-    /// Consume portable cursor, clipboard and text-input requests.
+    /// Consume portable UI signals, including accepted AccessKit updates when enabled.
     fn ui_signal_handler(&self) -> impl FnMut(reel_ui::app::RenderRootSignal) + 'static;
 }

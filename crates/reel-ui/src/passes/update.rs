@@ -354,6 +354,7 @@ fn update_disabled_for_widget(
             class_set,
         };
         widget.update(&mut ctx, &mut props, &Update::DisabledChanged(disabled));
+        ctx.invalidate_input_configuration();
         state.is_disabled = disabled;
         state.class_diff.is_disabled = Some(disabled);
         state.request_update_props = true;
@@ -944,6 +945,7 @@ fn transition_contact_geometry(
     if let Some(id) = root.global_state.pointer.pointer_capture_target
         && (!root.is_still_interactive(id)
             || new.bind_visible(id).is_none()
+            || root.input_scope(new) != root.global_state.pointer.pointer_capture_scope
             || !root.input_in_scope(id, new)
             || root.widget_arena.get_state(id).input_revision
                 != root.global_state.pointer.pointer_capture_revision)
@@ -965,9 +967,10 @@ fn transition_contact_geometry(
     let position = physical.map(|p| p.to_logical(new.scale(root.global_state.scale_factor)));
     root.global_state.pointer.last_mouse_pos = position;
     let pointer_pos = position.map(|p| (p.x, p.y).into());
+    let hit = pointer_pos.and_then(|p| root.pointer_hit_test(p, new));
+    root.global_state.pointer.hit_target = hit;
     if root.global_state.inspector_state.is_picking_widget {
-        root.global_state.inspector_state.hovered_widget =
-            pointer_pos.and_then(|p| root.pointer_hit_test(p, new));
+        root.global_state.inspector_state.hovered_widget = hit;
         root.root_state_mut().needs_paint = true;
         return;
     }
@@ -979,7 +982,7 @@ fn transition_contact_geometry(
     next_active.retain(|id| root.has_widget(*id));
     let mut next_hover = std::mem::take(&mut root.global_state.pointer_hover_spare);
     next_hover.clear();
-    if let Some(id) = pointer_pos.and_then(|p| root.pointer_hit_test(p, new)) {
+    if let Some(id) = hit {
         let _ = root.input_path_into(id, new, &mut next_hover);
     }
     next_hover.retain(|id| root.has_widget(*id));

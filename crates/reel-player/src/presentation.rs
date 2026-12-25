@@ -1,6 +1,6 @@
 //! Shared presentation and input acceptance for every host/backend combination.
 use crate::{
-    demand::{Demand, Draw},
+    demand::{Demand, Draw, Model},
     hal::PlatformHost,
 };
 use reel_core::identity::FrameId;
@@ -74,17 +74,6 @@ impl<R> PreparingFrame<R> {
             Draw::Current
         } else {
             Draw::Accepted
-        }
-    }
-
-    fn settle(&self, demand: &mut Demand, result: Result<(), FailureKind>) {
-        match result {
-            Ok(()) => demand.presented(self.draw()),
-            Err(kind) => demand.refused(self.draw(), kind),
-        }
-        // The old frame can finish or fail after the model has moved on.
-        if self.invalidated {
-            demand.invalidate();
         }
     }
 }
@@ -161,6 +150,21 @@ impl<R> Presentation<R> {
             self.demand = Demand::default();
         }
     }
+    pub(crate) fn defer_budget(&mut self, error: &Error) -> bool {
+        if self.accepted_frame.is_none()
+            || !matches!(
+                error.downcast_ref::<reel_render::RenderError>(),
+                Some(reel_render::RenderError::ResourcesUnavailable)
+            )
+        {
+            return false;
+        }
+        if self.demand.model != Model::Blocked {
+            self.demand.refused(Draw::Current, true);
+        }
+        true
+    }
+
     fn cancel_frame(
         &mut self,
         backend: &mut impl RenderBackend,
@@ -196,9 +200,7 @@ impl<R> Presentation<R> {
     }
     fn retain_preparation(&mut self, mut pending: PreparingFrame<R>, wait: Preparation) {
         pending.progress = wait;
-        let draw = pending.draw();
         self.preparing = Some(pending);
-        self.demand.waiting(draw);
     }
     /// Continue only the candidate whose missing pixels have been restored.
     pub(crate) fn pixels_ready(&mut self, key: &CandidateKey) -> bool {
@@ -207,7 +209,6 @@ impl<R> Presentation<R> {
             && &preparing.frame.key() == key
         {
             preparing.progress = Preparation::Ready;
-            self.demand.completed(true);
             return true;
         }
         false
@@ -217,7 +218,10 @@ impl<R> Presentation<R> {
             pending.progress == Preparation::Pixels && &pending.frame.key() == key
         }) {
             self.cancel_frame(backend, &pending, PresentationOutcome::Error);
-            pending.settle(&mut self.demand, Err(FailureKind::Refused));
+            self.demand.refused(pending.draw(), false);
+            if pending.invalidated {
+                self.demand.invalidate();
+            }
         }
     }
     pub(crate) fn preparing_key(&self) -> Option<CandidateKey> {
@@ -246,7 +250,6 @@ impl<R> Presentation<R> {
             && preparing.progress == Preparation::Device
         {
             preparing.progress = Preparation::Ready;
-            self.demand.completed(true);
         }
         Ok(())
     }
@@ -277,12 +280,21 @@ impl<R> Presentation<R> {
                         .frame
                         .checked_add(1)
                         .ok_or("frame identity exhausted")?;
-                    let Some((frame, receipt)) =
-                        build(&mut self.bridge, FrameId(self.frame), self.info)?
-                    else {
-                        self.demand.preparing();
-                        return Ok(PresentationResult::default());
-                    };
+                    let (frame, receipt) =
+                        match build(&mut self.bridge, FrameId(self.frame), self.info) {
+                            Ok(Some(pair)) => pair,
+                            Ok(None) => {
+                                self.demand.model = Model::Preparing;
+                                return Ok(PresentationResult::default());
+                            }
+                            Err(error) if self.defer_budget(&error) => {
+                                return Ok(PresentationResult {
+                                    refused: Some(error),
+                                    ..Default::default()
+                                });
+                            }
+                            Err(error) => return Err(error),
+                        };
                     (frame, Some(receipt))
                 }
                 Draw::Accepted => {
@@ -347,44 +359,36 @@ impl<R> Presentation<R> {
                 result.as_ref().copied(),
             )
             .is_some_and(|notice| self.bridge.resolve(notice) == NoticeResult::Accepted);
+        let mut outcome = PresentationResult::default();
         match result {
-            Ok(PresentOutcome::PresentAccepted(_) | PresentOutcome::Skipped(_)) => {
-                candidate.settle(&mut self.demand, Ok(()));
-                let receipt = if accepted {
+            Ok(PresentOutcome::PresentAccepted(id))
+                if accepted || (draw == Draw::Accepted && id == candidate.frame.frame_id()) =>
+            {
+                self.demand.presented(draw);
+                if accepted {
                     self.accepted_frame = Some(candidate.frame);
-                    candidate.receipt
-                } else {
-                    None
-                };
-                Ok(PresentationResult {
-                    accepted: receipt,
-                    ..Default::default()
-                })
+                    outcome.accepted = candidate.receipt;
+                }
             }
-            Ok(PresentOutcome::SurfaceUnavailable) => Ok(PresentationResult::default()),
             Ok(PresentOutcome::Preparing) => unreachable!("continuation retained above"),
+            // Timeouts, occlusion and suspended surfaces do not consume
+            // model work. The next available surface must draw the latest stage.
+            Ok(PresentOutcome::SurfaceUnavailable | PresentOutcome::Skipped(_)) => {}
+            Ok(PresentOutcome::PresentAccepted(_)) => {
+                self.demand.refused(draw, self.accepted_frame.is_some());
+                outcome.refused = Some("presentation receipt did not match its frame".into());
+            }
             Err(error) => {
-                let kind = match error.kind() {
-                    // Without an outstanding completion, waiting cannot make
-                    // this pressure retryable. Retire the candidate and report it.
-                    FailureKind::Pressure if !backend.has_pending() => FailureKind::Refused,
-                    kind => kind,
-                };
-                if !matches!(kind, FailureKind::Pressure | FailureKind::Refused) {
+                if !matches!(error.kind(), FailureKind::Pressure | FailureKind::Refused) {
                     return Err(Box::new(error));
                 }
-                candidate.settle(&mut self.demand, Err(kind));
-                if kind == FailureKind::Refused
-                    && draw == Draw::Current
-                    && self.accepted_frame.is_some()
-                {
-                    self.demand.exposed();
-                }
-                Ok(PresentationResult {
-                    refused: Some(Box::new(error)),
-                    ..Default::default()
-                })
+                self.demand.refused(draw, self.accepted_frame.is_some());
+                outcome.refused = Some(Box::new(error));
             }
         }
+        if candidate.invalidated {
+            self.demand.invalidate();
+        }
+        Ok(outcome)
     }
 }

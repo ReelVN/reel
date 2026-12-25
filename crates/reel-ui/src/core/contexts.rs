@@ -456,6 +456,13 @@ impl EventCtx<'_> {
         self.geometry_state().input_revision() == self.widget_state.input_revision
     }
 
+    /// Whether the pointer is still over its original enabled press target,
+    /// before applying capture or bubbling an event to ancestors.
+    pub fn over_press_target(&self) -> bool {
+        let pointer = &self.global_state.pointer;
+        pointer.press_target.is_some() && pointer.press_target == pointer.hit_target
+    }
+
     /// Captures the pointer in the current widget.
     ///
     /// [Pointer capture] is only allowed during a [`Down`] event. It is a logic error to
@@ -497,6 +504,7 @@ impl EventCtx<'_> {
         self.global_state.pointer.pointer_capture_target = Some(id);
         self.global_state.pointer.pointer_capture_allows_pan = false;
         self.global_state.pointer.pointer_capture_revision = self.widget_state.input_revision;
+        self.global_state.pointer.pointer_capture_scope = self.global_state.modal_scope;
         self.global_state.needs_pointer_pass = true;
     }
 

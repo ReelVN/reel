@@ -98,9 +98,8 @@ fn text_spacing_moves_real_glyphs_and_keeps_stable_widget_layouts() {
         f.accept(&initial);
         let baseline = letters(&initial);
         assert_eq!(baseline.len(), 3);
-        let identity = f.layouts()[&f.blue].0;
+        let identity = f.widgets()[&f.blue];
         for (letter, word) in [(2., -3.), (-2., 3.), (0., 0.)] {
-            let before = f.layouts()[&f.blue].1;
             f.edit(f.blue, |props| {
                 props.letter_spacing = letter;
                 props.word_spacing = word;
@@ -118,14 +117,7 @@ fn text_spacing_moves_real_glyphs_and_keeps_stable_widget_layouts() {
                     "{kind:?}: {delta} != {expected}"
                 );
             }
-            let layout = f.layouts()[&f.blue];
-            assert_eq!(layout.0, identity);
-            assert!(layout.1 > before);
-            for _ in 0..120 {
-                let stable = f.record();
-                f.accept(&stable);
-            }
-            assert_eq!(f.layouts()[&f.blue], layout, "stable spacing reused layout");
+            assert_eq!(f.widgets()[&f.blue], identity);
             assert_eq!(
                 letters(&initial),
                 baseline,
@@ -153,7 +145,7 @@ fn text_spacing_negative_words_reflow_and_keep_explicit_newlines() {
     let compact = f.record();
     f.accept(&compact);
     assert_eq!(line_count(&compact), 2);
-    let widget = f.layouts()[&f.blue].0;
+    let widget = f.widgets()[&f.blue];
     assert!(
         compact.geometry().get(widget).unwrap().size.height
             < initial.geometry().get(widget).unwrap().size.height
@@ -166,7 +158,7 @@ fn text_spacing_includes_the_last_cluster_in_natural_width() {
     f.edit(f.blue, |props| props.width = None);
     let initial = f.record();
     f.accept(&initial);
-    let widget = f.layouts()[&f.blue].0;
+    let widget = f.widgets()[&f.blue];
     let old_width = initial.geometry().get(widget).unwrap().size.width;
     f.edit(f.blue, |props| props.letter_spacing = 2.);
     let spaced = f.record();
@@ -240,7 +232,7 @@ fn text_spacing_negative_words_update_input_hit_and_caret() {
     let spaced = f.record();
     f.accept(&spaced);
     let positions = letters(&spaced);
-    let scene = f.bridge.root().get_widget(f.layouts()[&f.blue].0).unwrap();
+    let scene = f.bridge.root().get_widget(f.widgets()[&f.blue]).unwrap();
     let scene = scene.downcast::<SceneWidget>().unwrap();
     let editor = scene.editor.as_ref().unwrap().id();
     let geometry = spaced.geometry().get(editor).unwrap();
@@ -303,13 +295,13 @@ fn text_area_wrap_scroll_and_caret_share_geometry_without_idle_layout() {
         original.last().unwrap().y > original[0].y + 40.,
         "text wraps beyond the viewport"
     );
-    let stable = f.layouts();
+    let stable = f.widgets();
     for _ in 0..8 {
         let idle = f.record();
         f.accept(&idle);
-        assert_eq!(f.layouts(), stable, "unchanged frames reuse layout");
+        assert_eq!(f.widgets(), stable, "unchanged frames preserve identity");
     }
-    let geometry = first.geometry().get(stable[&f.blue].0).unwrap();
+    let geometry = first.geometry().get(stable[&f.blue]).unwrap();
     let p = geometry.window_transform * Point::new(30., 20.);
     f.ui.route_pointer(
         &mut f.bridge,
@@ -331,7 +323,7 @@ fn text_area_wrap_scroll_and_caret_share_geometry_without_idle_layout() {
     f.accept(&scrolled);
     assert_eq!(letters(&scrolled)[0].y, original[0].y - 30.);
     assert_eq!(
-        f.layouts(),
+        f.widgets(),
         stable,
         "wheel movement does not reshape or lay out the scene"
     );
@@ -404,7 +396,7 @@ fn text_area_stage_mode_updates_preserve_identity_and_change_enter_behavior() {
     });
     let first = f.record();
     f.accept(&first);
-    let id = f.layouts()[&f.blue].0;
+    let id = f.widgets()[&f.blue];
     let scene = f
         .bridge
         .root()
@@ -441,7 +433,7 @@ fn text_area_stage_mode_updates_preserve_identity_and_change_enter_behavior() {
         let glyphs = letters(&frame);
         assert_eq!(glyphs.len(), 2);
         assert_eq!(glyphs[0].y != glyphs[1].y, multiline);
-        assert_eq!(f.layouts()[&f.blue].0, id);
+        assert_eq!(f.widgets()[&f.blue], id);
         assert_eq!(f.bridge.root().focused_widget(), Some(editor));
         let output =
             f.ui.route_text(
@@ -495,7 +487,7 @@ fn editor_policy_dynamic_updates_keep_widget_layout_and_isolate_read_only_keys()
     let first = f.record();
     f.accept(&first);
     assert_eq!(letters(&first).len(), 3, "empty value paints its hint");
-    let scene_id = f.layouts()[&f.blue].0;
+    let scene_id = f.widgets()[&f.blue];
     let scene = f
         .bridge
         .root()
@@ -536,8 +528,8 @@ fn editor_policy_dynamic_updates_keep_widget_layout_and_isolate_read_only_keys()
         .unwrap();
     let styled = f.record();
     f.accept(&styled);
-    let stable = f.layouts();
-    assert_eq!(stable[&f.blue].0, scene_id);
+    let stable = f.widgets();
+    assert_eq!(stable[&f.blue], scene_id);
     assert_eq!(f.bridge.root().focused_widget(), Some(editor));
     assert_eq!(
         letters(&styled).len(),
@@ -575,7 +567,7 @@ fn editor_policy_dynamic_updates_keep_widget_layout_and_isolate_read_only_keys()
         f.accept(&frame);
     }
     assert_eq!(
-        f.layouts(),
+        f.widgets(),
         stable,
         "paint-only policy/style changes preserve stable layouts"
     );

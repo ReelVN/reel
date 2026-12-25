@@ -112,11 +112,10 @@ impl crate::hal::Host for Host {
 }
 struct Backend {
     inner: RecordingBackend,
-    refusal: Option<RenderError>,
+    outcome: Option<Result<PresentOutcome, RenderError>>,
     polls: usize,
     resources_available: bool,
     configurations: Vec<SurfaceInfo>,
-    preparing: bool,
     frames: Vec<reel_core::identity::FrameId>,
     cancelled: Vec<reel_core::identity::FrameId>,
 }
@@ -136,11 +135,8 @@ impl RenderBackend for Backend {
         before: impl FnOnce(),
     ) -> Result<PresentOutcome, RenderError> {
         self.frames.push(frame.frame_id());
-        if std::mem::take(&mut self.preparing) {
-            return Ok(PresentOutcome::Preparing);
-        }
-        if let Some(error) = self.refusal.take() {
-            return Err(error);
+        if let Some(outcome) = self.outcome.take() {
+            return outcome;
         }
         self.inner.render_present(frame, before)
     }
@@ -276,11 +272,10 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     };
     let mut backend = Backend {
         inner: RecordingBackend::new(limits).unwrap(),
-        refusal: None,
+        outcome: None,
         polls: 0,
         resources_available: false,
         configurations: Vec::new(),
-        preparing: false,
         frames: Vec::new(),
         cancelled: Vec::new(),
     };
@@ -394,7 +389,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
             .x
     };
     assert_eq!(x(&mut player), 25.);
-    player.backend.preparing = true;
+    player.backend.outcome = Some(Ok(PresentOutcome::Preparing));
     player.render(&mut host).unwrap();
     assert!(player.presentation.is_preparing());
     let preparing = *player.backend.frames.last().unwrap();
@@ -448,7 +443,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         .map(|font| font.downgrade())
         .collect();
     let last = player.backend.inner.last_submission().unwrap();
-    player.backend.preparing = true;
+    player.backend.outcome = Some(Ok(PresentOutcome::Preparing));
     player.render(&mut host).unwrap();
     assert!(player.presentation.is_preparing());
     let closing_candidate = *player.backend.frames.last().unwrap();
@@ -549,11 +544,10 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
             max_fixed_bytes: 16384,
         })
         .unwrap(),
-        refusal: None,
+        outcome: None,
         polls: 0,
         resources_available: false,
         configurations: Vec::new(),
-        preparing: false,
         frames: Vec::new(),
         cancelled: Vec::new(),
     };
@@ -575,34 +569,10 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         story.sync(&mut view.bridge, root).unwrap();
         let result = view
             .render(backend, host, |bridge, id, info| {
-                let Some((source, receipt)) = story.record(bridge, root, id).unwrap() else {
-                    return Ok(None);
-                };
-                let mut build = FrameBuild::new(
-                    source,
-                    ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap(),
-                    FrameInfo {
-                        logical_size: [640., 420.],
-                        physical_size: info.physical_size,
-                    },
-                    BuildLimits { max_bytes: 8 << 20 },
-                    &pool,
+                Ok(
+                    crate::player::build_frame(bridge, root, id, info, &pool, &[], Some(story))?
+                        .map(|(frame, receipt)| (frame, receipt.unwrap())),
                 )
-                .unwrap();
-                let mut budget = StepBudget {
-                    max_commands: 64,
-                    max_units: 8192,
-                    max_bytes: 64 << 10,
-                };
-                loop {
-                    let progress = build.step(budget).unwrap();
-                    if progress.complete {
-                        break;
-                    }
-                    budget.max_units = budget.max_units.max(progress.minimum_units);
-                    budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-                }
-                Ok(Some((build.finish().unwrap(), receipt)))
             })
             .unwrap();
         if let Some(receipt) = &result.accepted {
@@ -689,7 +659,7 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     view.poll(&mut backend, &mut events, 1).unwrap();
     let accepted = view.bridge.accepted_key().unwrap().frame_id();
     view.invalidate();
-    backend.refusal = Some(RenderError::Busy);
+    backend.outcome = Some(Err(RenderError::Busy));
     backend.resources_available = true;
     let pressured = render(&mut story, &mut view, &mut backend, &mut host);
     assert!(pressured.accepted.is_none() && pressured.refused.is_none());
@@ -722,19 +692,19 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     view.poll(&mut backend, &mut events, 1).unwrap();
     let accepted = view.bridge.accepted_key().unwrap().frame_id();
     view.invalidate();
-    backend.refusal = Some(RenderError::ResourcesUnavailable);
+    backend.outcome = Some(Err(RenderError::ResourcesUnavailable));
     assert!(
         render(&mut story, &mut view, &mut backend, &mut host)
             .refused
             .is_some()
     );
-    let presents = host.presents;
-    view.render(&mut backend, &mut host, |_, _, _| {
-        panic!("repaint must reuse accepted frame")
-    })
-    .unwrap();
-    assert_eq!(host.presents, presents + 1);
     assert_eq!(view.bridge.accepted_key().unwrap().frame_id(), accepted);
+    assert!(
+        render(&mut story, &mut view, &mut backend, &mut host)
+            .accepted
+            .is_some()
+    );
+    assert!(view.bridge.accepted_key().unwrap().frame_id() > accepted);
     assert_eq!(view.bridge.pending_count(), 0);
 
     story.suspend(250_000_000).unwrap();

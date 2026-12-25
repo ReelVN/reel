@@ -643,7 +643,6 @@ fn debug_bounds_are_drawn_once_in_window_space_even_when_singular() {
         let expected: Vec<_> = frame
             .geometry()
             .records()
-            .iter()
             .rev()
             .map(|r| r.bounding_box.inset(-0.5))
             .collect();

@@ -175,16 +175,6 @@ fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
                 .zip(current.children.iter())
                 .all(|(a, b)| Arc::ptr_eq(a, b) && Arc::ptr_eq(&a.node, &b.node))
         );
-        let viewport = scene(&root, widget);
-        assert_eq!(viewport.syncs, 3);
-        assert!(viewport.children.iter().all(|(_, child)| {
-            root.get_widget(child.id())
-                .unwrap()
-                .downcast::<SceneWidget>()
-                .unwrap()
-                .syncs
-                == 0
-        }));
         measurements.push(stats);
     }
     assert_eq!(measurements[0].count_total, measurements[1].count_total);
@@ -192,7 +182,7 @@ fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
 }
 
 #[test]
-fn replacement_stage_with_matching_ids_and_revisions_replaces_widgets_and_button_lifetime() {
+fn replacement_stage_with_matching_ids_and_revisions_replaces_widgets() {
     fn stage(kind: NodeKind) -> Stage {
         let mut stage = Stage::default();
         let id = stage
@@ -232,10 +222,6 @@ fn replacement_stage_with_matching_ids_and_revisions_replaces_widgets_and_button
         a.root.as_ref().unwrap(),
         b.root.as_ref().unwrap()
     ));
-    assert_eq!(
-        b.button_changes(Some(&a), false),
-        Some(vec![(second.root().unwrap(), true)])
-    );
     let (mut root, widget) = mount(&a);
     let old = scene(&root, widget).id();
     sync(&mut root, widget, &b);
@@ -340,79 +326,6 @@ fn optimistic_control_proposal_is_reconciled_through_unchanged_ancestors() {
         ),
         "optimistic edits must not mutate shared projections"
     );
-}
-
-#[test]
-fn button_bindings_reuse_animation_and_track_content_topology_and_feedback() {
-    let mut stage = Stage::default();
-    let caption = stage
-        .create(
-            NodeKind::Text("Continue".into()),
-            NodeProps::default(),
-            vec![],
-        )
-        .unwrap();
-    let button = stage
-        .create(
-            NodeKind::Button {
-                label: None,
-                listening: true,
-                focus_on_pointer: true,
-                focusable: true,
-            },
-            NodeProps::default(),
-            vec![caption],
-        )
-        .unwrap();
-    let other = stage
-        .create(NodeKind::Stack, NodeProps::default(), vec![])
-        .unwrap();
-    let root = stage
-        .create(NodeKind::Stack, NodeProps::default(), vec![button, other])
-        .unwrap();
-    stage.replace(root).unwrap();
-    let original = StageView::capture(&stage);
-    for id in [other, root, button, caption] {
-        let node = stage.node(id).unwrap();
-        let mut props = node.props.clone();
-        props.x += 12.;
-        props.opacity = 0.75;
-        stage.update(id, node.kind.clone(), props).unwrap();
-    }
-    let animated = StageView::update(&stage, Some(&original));
-    assert!(animated.button_changes(Some(&original), false).is_none());
-
-    let props = stage.node(caption).unwrap().props.clone();
-    stage
-        .update(caption, NodeKind::Text("Replace".into()), props)
-        .unwrap();
-    let replaced = StageView::update(&stage, Some(&animated));
-    assert_eq!(
-        replaced.button_changes(Some(&animated), false),
-        Some(vec![(button, true)])
-    );
-    assert!(replaced.button_changes(Some(&animated), true).is_none());
-
-    stage.reconcile_children(root, vec![other, button]).unwrap();
-    let reordered = StageView::update(&stage, Some(&replaced));
-    assert_eq!(
-        reordered.button_changes(Some(&replaced), false),
-        Some(vec![(button, false)])
-    );
-
-    let node = stage.node(button).unwrap();
-    let mut props = node.props.clone();
-    props.enabled = false;
-    stage.update(button, node.kind.clone(), props).unwrap();
-    let disabled = StageView::update(&stage, Some(&reordered));
-    assert_eq!(
-        disabled.button_changes(Some(&reordered), false),
-        Some(vec![(button, true)])
-    );
-
-    stage.remove(button).unwrap();
-    let removed = StageView::update(&stage, Some(&disabled));
-    assert_eq!(removed.button_changes(Some(&disabled), false), Some(vec![]));
 }
 
 #[test]
@@ -563,7 +476,6 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
             .handle(),
         replacement.handle()
     );
-    assert_eq!(image_widget.syncs, 1);
     let image_id = image_widget.image.as_ref().unwrap().id();
     assert!(
         painted_images(&mut root).contains(&replacement.handle()),

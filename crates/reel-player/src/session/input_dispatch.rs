@@ -19,39 +19,26 @@ impl Game {
             || matches!(&event, PointerEvent::Up(e) if e.state.buttons.is_empty());
         {
             let mut binding = self.binding.borrow_mut();
-            if matches!(event, PointerEvent::Down(_))
-                && let Some(stamp) = binding.control_accepted
-            {
-                let buttons = binding.accepted_buttons;
-                if let Some((_, down, button_down)) = binding
-                    .contacts
-                    .iter_mut()
-                    .find(|(info, _, _)| *info == pointer)
-                {
-                    *down = stamp;
-                    *button_down = buttons;
-                } else {
-                    binding.contacts.push((pointer, stamp, buttons));
+            let held = binding
+                .contacts
+                .iter()
+                .find(|(info, _)| *info == pointer)
+                .map(|&(_, stamp)| stamp);
+            binding.down = if matches!(event, PointerEvent::Down(_)) && held.is_none() {
+                if let Some(stamp) = binding.control_accepted {
+                    binding.contacts.push((pointer, stamp));
                 }
-            }
-            binding.down = binding
-                .contacts
-                .iter()
-                .find(|(info, _, _)| *info == pointer)
-                .map(|(_, stamp, _)| *stamp);
-            binding.button_down = binding
-                .contacts
-                .iter()
-                .find(|(info, _, _)| *info == pointer)
-                .and_then(|(_, _, buttons)| *buttons);
+                binding.control_accepted
+            } else {
+                held
+            };
         }
         let result = bridge.handle_pointer_event(event);
         {
             let mut binding = self.binding.borrow_mut();
             binding.down = None;
-            binding.button_down = None;
             if terminal || result.is_err() {
-                binding.contacts.retain(|(info, _, _)| *info != pointer);
+                binding.contacts.retain(|(info, _)| *info != pointer);
             }
         }
         let handled = result?;
@@ -82,6 +69,7 @@ impl Game {
         let pause_dialogue = focused.is_some() || was_held || self.gesture_active();
         if focused == Some(false) {
             let mut binding = self.binding.borrow_mut();
+            binding.navigation_down = None;
             binding.down = None;
             binding.contacts.clear();
         }

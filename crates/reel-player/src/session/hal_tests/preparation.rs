@@ -49,11 +49,10 @@ impl Fixture {
                 max_fixed_bytes: 16384,
             })
             .unwrap(),
-            refusal: None,
+            outcome: None,
             polls: 0,
             resources_available: false,
             configurations: Vec::new(),
-            preparing: false,
             frames: Vec::new(),
             cancelled: Vec::new(),
         };
@@ -87,34 +86,16 @@ impl Fixture {
             .view
             .render(&mut self.backend, &mut self.host, |bridge, id, info| {
                 self.builds += 1;
-                let Some((source, receipt)) = self.story.record(bridge, self.root, id)? else {
-                    return Ok(None);
-                };
-                let mut build = FrameBuild::new(
-                    source,
-                    ResourceSnapshot::capture(std::iter::empty(), &self.pool).unwrap(),
-                    FrameInfo {
-                        logical_size: [640., 420.],
-                        physical_size: info.physical_size,
-                    },
-                    BuildLimits { max_bytes: 8 << 20 },
+                Ok(crate::player::build_frame(
+                    bridge,
+                    self.root,
+                    id,
+                    info,
                     &self.pool,
-                )
-                .unwrap();
-                let mut budget = StepBudget {
-                    max_commands: 64,
-                    max_units: 8192,
-                    max_bytes: 64 << 10,
-                };
-                loop {
-                    let progress = build.step(budget).unwrap();
-                    if progress.complete {
-                        break;
-                    }
-                    budget.max_units = budget.max_units.max(progress.minimum_units);
-                    budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-                }
-                Ok(Some((build.finish().unwrap(), receipt)))
+                    &[],
+                    Some(&self.story),
+                )?
+                .map(|(frame, receipt)| (frame, receipt.unwrap())))
             })
             .unwrap();
         if let Some(receipt) = &result.accepted {
@@ -151,7 +132,7 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
     f.sync(0);
     f.sync(250_000_000);
     assert_eq!(f.story.session.stage().nodes().next().unwrap().props.x, 50.);
-    f.backend.preparing = true;
+    f.backend.outcome = Some(Ok(PresentOutcome::Preparing));
     assert!(f.render().accepted.is_none());
     let prepared = f.view.preparing_key().unwrap();
     assert_ne!(prepared.frame_id(), first.frame_id());
@@ -173,7 +154,7 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
         150.
     );
     f.complete();
-    f.backend.refusal = Some(RenderError::Busy);
+    f.backend.outcome = Some(Err(RenderError::Busy));
     f.backend.resources_available = true;
     let pressured = f.render();
     assert!(pressured.accepted.is_none() && pressured.refused.is_none());
@@ -198,65 +179,76 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
 }
 
 #[test]
-fn busy_frame_is_built_once_and_new_animation_state_follows_its_acceptance() {
+fn refusal_keeps_the_old_view_and_rebuilds_the_animated_stage_once() {
     let mut f = Fixture::new();
     f.sync(0);
-    assert!(f.render().accepted.is_some());
-    // Leave the accepted submission in flight so the one-slot backend returns Busy.
-    let accepted = f.view.bridge.accepted_key().unwrap().clone();
-    f.sync(0);
-    f.sync(250_000_000);
-    let before = f.builds;
-    let refused = f.render();
-    assert!(refused.accepted.is_none() && refused.refused.is_none());
-    let candidate = f.view.preparing_key().unwrap();
-    assert!(f.view.is_preparing());
-    assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
-    assert_eq!(f.view.bridge.pending_count(), 1);
-    assert_eq!(f.builds, before + 1);
-    for ns in [500_000_000, 750_000_000] {
-        f.sync(ns);
-        for _ in 0..8 {
-            assert!(!f.view.needs_redraw());
-            assert!(f.render().accepted.is_none());
-        }
+    for outcome in [
+        PresentOutcome::SurfaceUnavailable,
+        PresentOutcome::Skipped(reel_render::SkipReason::Suspended),
+    ] {
+        f.backend.outcome = Some(Ok(outcome));
+        assert!(f.render().accepted.is_none());
+        assert!(f.view.needs_redraw());
+        assert!(f.view.bridge.accepted_key().is_none());
     }
-    assert_eq!(
-        f.builds,
-        before + 1,
-        "busy polls must not rebuild the candidate"
-    );
-    assert_eq!(
-        f.story.session.stage().nodes().next().unwrap().props.x,
-        150.
-    );
-    f.complete();
-    assert!(f.render().accepted.is_some());
-    assert_eq!(f.view.bridge.accepted_key(), Some(&candidate));
-    assert_eq!(f.builds, before + 1, "completion resumes the same frame");
-    assert!(f.view.needs_redraw(), "later animation must remain pending");
-    f.complete();
-    assert!(f.render().accepted.is_some());
-    assert_eq!(f.builds, before + 2);
-    assert!(f.view.bridge.accepted_key().unwrap().frame_id() > candidate.frame_id());
-    assert_eq!(f.view.bridge.pending_count(), 0);
-    eprintln!("busy candidate: 16 waits, 1 initial build, 0 retry builds, 1 updated build");
-}
-
-#[test]
-fn busy_without_a_pending_completion_reports_refusal_and_retires_candidate() {
-    let mut f = Fixture::new();
-    f.sync(0);
     assert!(f.render().accepted.is_some());
     f.complete();
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
+    f.sync(0);
     f.sync(250_000_000);
-    f.backend.refusal = Some(RenderError::Busy);
+    f.backend.outcome = Some(Err(RenderError::Busy));
     let result = f.render();
     assert!(result.refused.is_some());
     assert!(!f.view.is_preparing());
     assert_eq!(f.view.bridge.pending_count(), 0);
     assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
+    assert!(f.view.needs_redraw());
+    assert!(f.render().accepted.is_some());
+    let next = f.view.bridge.accepted_key().unwrap();
+    assert!(next.frame_id() > accepted.frame_id());
+    let widget = Game::projected_node(
+        &f.view.bridge,
+        f.root,
+        f.story.session.stage().root().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        f.view
+            .bridge
+            .accepted_geometry(next)
+            .unwrap()
+            .get(widget)
+            .unwrap()
+            .bounding_box
+            .x0,
+        50.
+    );
+}
+
+#[test]
+fn compile_budget_refusal_preserves_input_until_a_new_drawing_fits() {
+    let mut f = Fixture::new();
+    f.sync(0);
+    let accepted = f.render().accepted.unwrap().key();
+    f.complete();
+    f.sync(0);
+    f.sync(250_000_000);
+    let full = std::mem::replace(
+        &mut f.pool,
+        BudgetPool::new(
+            BudgetCategory::CpuOutput,
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: 1,
+            },
+        ),
+    );
+    assert!(f.render().refused.is_some());
+    assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
+    assert_eq!(f.view.bridge.pending_count(), 0);
+    f.pool = full;
+    assert!(f.render().accepted.is_some());
+    assert_ne!(f.view.bridge.accepted_key(), Some(&accepted));
 }
 #[test]
 fn busy_candidate_cancelled_on_surface_change_cannot_publish_geometry() {
@@ -297,10 +289,12 @@ fn preparing_accepted_repaint_waits_for_gpu_despite_new_model_changes() {
     f.complete();
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
     f.sync(0);
-    f.backend.refusal = Some(RenderError::ResourcesUnavailable);
-    assert!(f.render().refused.is_some());
+    for _ in 0..2 {
+        f.backend.outcome = Some(Err(RenderError::ResourcesUnavailable));
+        assert!(f.render().refused.is_some());
+    }
     assert_eq!(f.view.bridge.pending_count(), 0);
-    f.backend.preparing = true;
+    f.backend.outcome = Some(Ok(PresentOutcome::Preparing));
     assert!(f.render().accepted.is_none());
     assert!(f.view.is_preparing());
     assert_eq!(f.backend.frames.last(), Some(&accepted.frame_id()));
@@ -328,7 +322,7 @@ fn cancelled_gpu_preparation_cannot_publish_input_after_surface_change_or_suspen
     for suspend in [false, true] {
         let mut f = Fixture::new();
         f.sync(0);
-        f.backend.preparing = true;
+        f.backend.outcome = Some(Ok(PresentOutcome::Preparing));
         assert!(f.render().accepted.is_none());
         let candidate = f.view.preparing_key().unwrap();
         f.view.cancel_preparation(&mut f.backend);

@@ -295,7 +295,7 @@ fn accepted_notice_survives_frame_drop_and_render_completion() {
             empty_snapshot(&pool),
             &pool,
         );
-        let expected_transform = frame.geometry().records()[0].window_transform;
+        let expected_transform = frame.geometry()[0].window_transform;
         assert!(
             presentation_notice::<RenderError>(
                 &frame,
@@ -335,7 +335,7 @@ fn accepted_notice_survives_frame_drop_and_render_completion() {
             else {
                 panic!("accepted view missing")
             };
-            assert_eq!(view.records()[0].window_transform, expected_transform);
+            assert_eq!(view[0].window_transform, expected_transform);
         } else if id == 2 {
             drop(duplicate);
             assert_eq!(
