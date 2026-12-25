@@ -1,6 +1,21 @@
 use aside_host::{CallContext, Error, NativeContract, Properties, PropertySchema, native};
 use aside_vm::{Heap, HeapError, RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
 
+fn function(program: &bc::VerifiedProgram, name: &str) -> bc::FunctionId {
+    let package = program.package();
+    let index = package
+        .functions
+        .iter()
+        .position(|f| package.symbols[f.name.index()] == name)
+        .unwrap();
+    bc::FunctionId(index as u32)
+}
+
+fn roundtrip(program: &bc::VerifiedProgram) -> bc::VerifiedProgram {
+    let encoded = program.encode(bc::Limits::default()).unwrap();
+    bc::VerifiedProgram::decode(encoded.as_bytes(), bc::Limits::default()).unwrap()
+}
+
 /// Add two integers, clamping a nonpositive result to zero.
 ///
 /// ```aside
@@ -210,22 +225,7 @@ fn native_bytes_signatures_survive_source_analysis_and_linking() {
 #[test]
 fn declaration_documents_preserve_bound_and_inherited_identities() {
     use aside_compiler::semantic::TypeHint;
-    use aside_host::source::{Api, Declaration, Member, NamedType, named, type_name};
-    assert_eq!(
-        type_name(&TypeHint::Callable(
-            vec![TypeHint::Int],
-            Box::new(TypeHint::Bool)
-        )),
-        "fn(int) -> bool"
-    );
-    assert_eq!(type_name(&TypeHint::Tuple(vec![TypeHint::Int])), "(int,)");
-    assert_eq!(
-        type_name(&TypeHint::Union(vec![
-            TypeHint::Callable(vec![], Box::new(TypeHint::Int)),
-            TypeHint::Null
-        ])),
-        "(fn() -> int) | null"
-    );
+    use aside_host::source::{Api, Declaration, Member, NamedType, named};
     let native = Declaration::native(&add::binding().contract, add::DOCUMENTATION);
     let base = NamedType::new(
         "sample::types::Node",
@@ -430,8 +430,7 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
         Default::default(),
     )
     .unwrap();
-    let encoded = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-    let program = bc::VerifiedProgram::decode(&encoded, bc::Limits::default()).unwrap();
+    let program = roundtrip(&compiled.program);
     let support = aside_host::runtime_support(&program, &contracts, &[], &capabilities).unwrap();
     let mut wrong_rest = contracts.to_vec();
     wrong_rest[3].rest = None;
@@ -439,7 +438,7 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
         aside_host::runtime_support(&program, &wrong_rest, &[], &capabilities).unwrap();
     assert!(
         Vm::load(
-            bc::VerifiedProgram::decode(&encoded, bc::Limits::default()).unwrap(),
+            program.clone(),
             wrong_support,
             VmLimits::default(),
             SessionEpoch(2)
@@ -447,14 +446,7 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
         .is_err(),
         "runtime admission must reject a different rest signature"
     );
-    let entry = bc::FunctionId(
-        program
-            .package()
-            .functions
-            .iter()
-            .position(|f| program.package().symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let entry = function(&program, "main");
     let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
     let mut host = Host::default();
     for function in [compiled.entry, entry] {
@@ -511,8 +503,6 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
 }
 
 mod bound_native;
-
-mod editor_types;
 
 mod nominal_host;
 

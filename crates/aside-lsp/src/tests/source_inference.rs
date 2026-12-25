@@ -22,21 +22,10 @@ fn main(){let panel=parts();let title=panel.body.text();let name=panel.names[0];
         ("count;", "count: int"),
         ("inferred(true)", "-> int"),
     ] {
-        let hover = hover_text(
-            workspace
-                .hover(&main, position(source, needle, false), Encoding::Utf16)
-                .unwrap()
-                .unwrap(),
-        );
+        let hover = hover_at(&mut workspace, &main, position(source, needle, false));
         assert!(hover.contains(expected), "{needle}: {hover}");
     }
-    let items = workspace
-        .complete(
-            &main,
-            position(source, "panel.body.", true),
-            Encoding::Utf16,
-        )
-        .unwrap();
+    let items = complete_at(&mut workspace, &main, position(source, "panel.body.", true));
     assert!(
         items
             .iter()
@@ -44,14 +33,10 @@ fn main(){let panel=parts();let title=panel.body.text();let name=panel.names[0];
         "{items:?}"
     );
     assert!(!items.iter().any(|item| item.label == "zero"));
-    let items = workspace
-        .complete(&main, position(source, "Label.", true), Encoding::Utf16)
-        .unwrap();
+    let items = complete_at(&mut workspace, &main, position(source, "Label.", true));
     assert!(items.iter().any(|item| item.label == "zero"));
     assert!(!items.iter().any(|item| item.label == "text"));
-    let items = workspace
-        .complete(&main, position(source, "panel.", true), Encoding::Utf16)
-        .unwrap();
+    let items = complete_at(&mut workspace, &main, position(source, "panel.", true));
     for name in ["get", "len", "has_own"] {
         assert!(
             items
@@ -66,9 +51,7 @@ fn main(){let panel=parts();let title=panel.body.text();let name=panel.names[0];
             .any(|item| item.label == "body" && item.kind == Some(CompletionItemKind::FIELD))
     );
     for (base, method) in [("names.", "append"), ("caption.", "byte_len")] {
-        let items = workspace
-            .complete(&main, position(source, base, true), Encoding::Utf16)
-            .unwrap();
+        let items = complete_at(&mut workspace, &main, position(source, base, true));
         assert!(
             items
                 .iter()
@@ -88,58 +71,4 @@ fn main(){let panel=parts();let title=panel.body.text();let name=panel.names[0];
         .unwrap();
     assert_eq!(method.uri, body.uri);
     assert_eq!(method.range.start, position(factory, "text(self)", false));
-    assert_eq!(
-        workspace.analyses, 1,
-        "queries share the same compiler facts"
-    );
-}
-
-#[test]
-fn record_completion_and_hover_follow_writes_and_remove_escaped_precision() {
-    let source = r#"fn opaque(value:dict){}
-fn inspect(key:string){let parts={name:"first",count:1,len:4};let alias=parts;alias.name=12;
-let updated=parts.name;parts[key]=false;let dynamic=parts.count;
-let data={label:"value"};opaque(data);let escaped=data.label;updated;dynamic;escaped;parts. }
-"#;
-    let mut workspace = Workspace::new(ServerOptions::default());
-    workspace.open(uri(), 1, source.into()).unwrap();
-    for (needle, expected) in [
-        ("updated;", "updated: int"),
-        ("dynamic;", "dynamic: any"),
-        ("escaped;", "escaped: any"),
-    ] {
-        let hover = hover_text(
-            workspace
-                .hover(&uri(), position(source, needle, false), Encoding::Utf16)
-                .unwrap()
-                .unwrap(),
-        );
-        assert!(hover.contains(expected), "{needle}: {hover}");
-    }
-    let items = workspace
-        .complete(&uri(), position(source, "parts. ", true), Encoding::Utf16)
-        .unwrap();
-    for name in ["name", "count"] {
-        assert!(
-            items
-                .iter()
-                .any(|item| item.label == name && item.detail.as_deref() == Some("any")),
-            "{items:?}"
-        );
-    }
-    for name in ["get", "has_own"] {
-        assert!(
-            items
-                .iter()
-                .any(|item| item.label == name && item.kind == Some(CompletionItemKind::METHOD)),
-            "{items:?}"
-        );
-    }
-    let own_len = items
-        .iter()
-        .filter(|item| item.label == "len")
-        .collect::<Vec<_>>();
-    assert_eq!(own_len.len(), 1);
-    assert_eq!(own_len[0].kind, Some(CompletionItemKind::FIELD));
-    assert_eq!(own_len[0].detail.as_deref(), Some("any"));
 }

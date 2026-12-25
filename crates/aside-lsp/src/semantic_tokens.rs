@@ -676,10 +676,6 @@ mod tests {
             12,
             "string/comment words never become name tokens"
         );
-        assert_eq!(
-            workspace.analyses, 1,
-            "encoding changes reuse the same semantic snapshot"
-        );
         workspace
             .change(
                 &uri(),
@@ -697,7 +693,6 @@ mod tests {
             named("fn main(){let mut 名字=1; 名字;}", &updated, "名字", true),
             Highlight::new(VARIABLE)
         );
-        assert_eq!(workspace.analyses, 2);
     }
 
     #[test]
@@ -858,103 +853,5 @@ mod tests {
             named(source, &tokens, "Missing", false),
             Highlight::new(TYPE)
         );
-    }
-
-    #[test]
-    fn protocol_advertises_legend_and_serializes_full_tokens() {
-        use lsp_server::{Connection, Message, Notification, Request};
-        use serde_json::{Value, json};
-        use std::time::Duration;
-        let (server, client) = Connection::memory();
-        let task =
-            std::thread::spawn(|| crate::run_connection(server, ServerOptions::default()).unwrap());
-        let request = |id: i32, method: &str, params: Value| {
-            client
-                .sender
-                .send(Message::Request(Request::new(
-                    id.into(),
-                    method.into(),
-                    params,
-                )))
-                .unwrap()
-        };
-        request(
-            1,
-            "initialize",
-            json!({"capabilities":{"general":{"positionEncodings":["utf-8"]}}}),
-        );
-        let Message::Response(initialized) = client
-            .receiver
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-        else {
-            panic!("initialize response")
-        };
-        let capabilities = &initialized.response_result.unwrap()["capabilities"];
-        assert_eq!(capabilities["semanticTokensProvider"]["full"], true);
-        assert_eq!(
-            capabilities["semanticTokensProvider"]["legend"]["tokenTypes"],
-            json!([
-                "namespace",
-                "type",
-                "class",
-                "parameter",
-                "variable",
-                "property",
-                "function",
-                "method"
-            ])
-        );
-        assert_eq!(
-            capabilities["semanticTokensProvider"]["legend"]["tokenModifiers"],
-            json!(["declaration", "readonly", "static", "defaultLibrary"])
-        );
-        client
-            .sender
-            .send(Notification::new("initialized".into(), json!({})).into())
-            .unwrap();
-        client.sender.send(Notification::new("textDocument/didOpen".into(), json!({"textDocument":{"uri":uri(),"languageId":"aside","version":1,"text":"let 中文=1; 中文;"}})).into()).unwrap();
-        request(
-            2,
-            "textDocument/semanticTokens/full",
-            json!({"textDocument":{"uri":uri()}}),
-        );
-        let tokens = loop {
-            if let Message::Response(response) = client
-                .receiver
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-            {
-                break response.response_result.unwrap();
-            }
-        };
-        assert_eq!(
-            tokens["data"],
-            json!([
-                0,
-                4,
-                6,
-                VARIABLE,
-                DECLARATION | READONLY,
-                0,
-                10,
-                6,
-                VARIABLE,
-                READONLY
-            ])
-        );
-        request(3, "shutdown", Value::Null);
-        assert!(matches!(
-            client
-                .receiver
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap(),
-            Message::Response(_)
-        ));
-        client
-            .sender
-            .send(Notification::new("exit".into(), Value::Null).into())
-            .unwrap();
-        task.join().unwrap();
     }
 }

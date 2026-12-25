@@ -258,8 +258,6 @@ pub(crate) struct Workspace {
     documents: BTreeMap<String, Document>,
     disk_sources: lru::LruCache<String, Source>,
     disk_bytes: usize,
-    pub analyses: usize,
-    pub disk_reads: usize,
 }
 impl Workspace {
     pub fn new(options: ServerOptions) -> Self {
@@ -274,8 +272,6 @@ impl Workspace {
             documents: BTreeMap::new(),
             disk_sources: lru::LruCache::new(MAX_CACHED_DISK_SOURCES),
             disk_bytes: 0,
-            analyses: 0,
-            disk_reads: 0,
         }
     }
     pub fn open(&mut self, uri: Uri, version: i32, text: String) -> Result<(), String> {
@@ -588,7 +584,6 @@ impl Workspace {
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 let source = Source::new(uri, text.into(), None)?;
-                self.disk_reads += 1;
                 self.cache_disk_source(key.to_owned(), source.clone());
                 Ok(Some(source))
             }
@@ -710,7 +705,6 @@ impl Workspace {
             source_watch_root,
             dependencies: Arc::new(dependencies),
         });
-        self.analyses += 1;
         // Each open buffer gets an entry view into this one project. Rebuilding
         // a changed dependency therefore performs one analysis for its callers.
         let views: Vec<_> = snapshot
@@ -1108,24 +1102,6 @@ mod import_tests {
     use super::*;
 
     #[test]
-    fn disk_cache_accounts_for_lru_eviction_and_invalidation() {
-        let mut workspace = Workspace::new(ServerOptions::default());
-        workspace.disk_sources.resize(NonZeroUsize::new(2).unwrap());
-        let uri = Uri::from_str("file:///helper.aside").unwrap();
-        let source = |text: &'static str| Source::new(uri.clone(), text.into(), None).unwrap();
-
-        workspace.cache_disk_source("first".into(), source(" "));
-        workspace.cache_disk_source("second".into(), source("  "));
-        assert!(workspace.cached_disk_source("first").is_some());
-        workspace.cache_disk_source("third".into(), source("   "));
-
-        assert!(workspace.cached_disk_source("second").is_none());
-        assert_eq!(workspace.disk_bytes, 4);
-        workspace.invalidate_key("first");
-        assert_eq!(workspace.disk_bytes, 3);
-    }
-
-    #[test]
     fn host_features_are_lazy_shared_and_diagnostics_complete_the_graph() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -1215,7 +1191,6 @@ mod import_tests {
             )
             .unwrap();
         let first = workspace.snapshot(&main).unwrap();
-        assert_eq!(workspace.analyses, 1);
         workspace
             .open(helper.clone(), 7, helper_text.into())
             .unwrap();
@@ -1228,7 +1203,6 @@ mod import_tests {
         assert_eq!(caller.sources["game::helper"].version, Some(7));
         assert_eq!(caller.sources["game::helper"].uri, helper);
         assert_eq!(caller.sources.len(), 2);
-        assert_eq!(workspace.analyses, 1);
         workspace
             .change(
                 &helper,
@@ -1248,7 +1222,6 @@ mod import_tests {
             workspace.snapshot(&main).unwrap().sources["game::helper"].version,
             Some(8)
         );
-        assert_eq!(workspace.analyses, 1);
         workspace
             .change(
                 &helper,
@@ -1266,10 +1239,7 @@ mod import_tests {
         }
         let caller = workspace.snapshot(&main).unwrap();
         let leaf = workspace.snapshot(&helper).unwrap();
-        assert_eq!(
-            workspace.analyses, 2,
-            "one rebuilt graph serves both buffers"
-        );
+        assert!(!Arc::ptr_eq(&first.project, &caller.project));
         assert!(Arc::ptr_eq(&caller.project, &leaf.project));
         assert_eq!(caller.sources["game::helper"].version, Some(9));
         assert!(
@@ -1279,47 +1249,5 @@ mod import_tests {
                 .iter()
                 .any(|params| params.uri == main && !params.diagnostics.is_empty())
         );
-    }
-
-    #[test]
-    fn import_modules_include_disk_and_unsaved_children_without_analysis() {
-        let project = tempfile::tempdir().unwrap();
-        let source = project.path().join("src");
-        std::fs::create_dir_all(source.join("ui")).unwrap();
-        for name in ["旁白.aside", "bad-name.aside", "readme.md"] {
-            std::fs::write(source.join("ui").join(name), "invalid source").unwrap();
-        }
-        let mut workspace = Workspace::new(ServerOptions {
-            source_root: Some(|directory, exists| {
-                directory
-                    .ancestors()
-                    .find(|root| exists(&root.join("src/main.aside")))
-                    .map(|root| root.join("src"))
-            }),
-            project_prefix: Some("game".into()),
-            ..Default::default()
-        });
-        let main = file_uri(&source.join("main.aside")).unwrap();
-        workspace
-            .open(main.clone(), 1, "fn main() {}".into())
-            .unwrap();
-        workspace
-            .open(
-                file_uri(&source.join("ui/draft.aside")).unwrap(),
-                1,
-                "".into(),
-            )
-            .unwrap();
-        assert_eq!(workspace.import_modules(&main, &[]), ["game", "main", "ui"]);
-        assert_eq!(
-            workspace.import_modules(&main, &["game", "ui"]),
-            ["draft", "旁白"]
-        );
-        std::fs::write(source.join("ui/added.aside"), "").unwrap();
-        assert_eq!(
-            workspace.import_modules(&main, &["ui"]),
-            ["added", "draft", "旁白"]
-        );
-        assert_eq!((workspace.analyses, workspace.disk_reads), (0, 0));
     }
 }

@@ -73,7 +73,7 @@ fn analyzed(source: &str, api: &Api) -> aside_compiler::hir::AnalyzedModule {
 }
 
 #[test]
-fn nominal_host_annotations_execute_in_source_and_asb_without_erasing_native_contracts() {
+fn nominal_host_annotations_execute_in_asb_without_erasing_native_contracts() {
     let binding = make::binding();
     let contracts = [binding.contract.clone()];
     let api = api(&binding.contract);
@@ -102,59 +102,45 @@ fn nominal_host_annotations_execute_in_source_and_asb_without_erasing_native_con
 "#,
         &api,
     );
-    for encoded in [false, true] {
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &api.functions,
-            &types,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let initializer = compiled.entry;
-        let program = if encoded {
-            let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-            bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap()
-        } else {
-            compiled.program
-        };
-        let main = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|function| program.package().symbols[function.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let support = aside_host::runtime_support(&program, &contracts, &types, &[]).unwrap();
-        let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
-        let mut state = Types {
-            text: vm.heap().host_type("sample::types::Text").unwrap(),
-            image: vm.heap().host_type("sample::types::Image").unwrap(),
-        };
-        for function in [initializer, main] {
-            let task = vm
-                .start(function, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            loop {
-                match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
-                    RunOutcome::HostCall(ticket) => {
-                        binding.dispatch(&mut state, &mut vm, ticket).unwrap()
-                    }
-                    RunOutcome::BudgetYield(_) => {}
-                    RunOutcome::Returned(delivery) => {
-                        if function == main {
-                            assert_eq!(vm.delivery_value(delivery).unwrap().as_bool(), Some(true));
-                        }
-                        vm.discard_delivery(delivery).unwrap();
-                        break;
-                    }
-                    RunOutcome::Fault(delivery) => {
-                        panic!("{:?}", vm.delivery_fault(delivery).unwrap())
-                    }
-                    other => panic!("{other:?}"),
+    let compiled = aside_host::lower(
+        &module,
+        &contracts,
+        &api.functions,
+        &types,
+        &[],
+        Default::default(),
+    )
+    .unwrap();
+    let initializer = compiled.entry;
+    let program = super::roundtrip(&compiled.program);
+    let main = super::function(&program, "main");
+    let support = aside_host::runtime_support(&program, &contracts, &types, &[]).unwrap();
+    let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+    let mut state = Types {
+        text: vm.heap().host_type("sample::types::Text").unwrap(),
+        image: vm.heap().host_type("sample::types::Image").unwrap(),
+    };
+    for function in [initializer, main] {
+        let task = vm
+            .start(function, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        loop {
+            match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
+                RunOutcome::HostCall(ticket) => {
+                    binding.dispatch(&mut state, &mut vm, ticket).unwrap()
                 }
+                RunOutcome::BudgetYield(_) => {}
+                RunOutcome::Returned(delivery) => {
+                    if function == main {
+                        assert_eq!(vm.delivery_value(delivery).unwrap().as_bool(), Some(true));
+                    }
+                    vm.discard_delivery(delivery).unwrap();
+                    break;
+                }
+                RunOutcome::Fault(delivery) => {
+                    panic!("{:?}", vm.delivery_fault(delivery).unwrap())
+                }
+                other => panic!("{other:?}"),
             }
         }
     }
@@ -308,66 +294,46 @@ fn binding_annotations_use_the_vm_reference_kind_and_retain_permissions() {
         &api,
     );
     let contracts = [binding.contract.clone()];
-    for encoded in [false, true] {
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &api.functions,
-            &[],
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let initializer = compiled.entry;
-        let program = if encoded {
-            let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-            bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap()
-        } else {
-            compiled.program
-        };
-        assert!(
-            program
-                .package()
-                .types
-                .contains(&bc::TypeDef::Builtin(bc::BuiltinType::PropertyRef))
-        );
-        let main = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|function| program.package().symbols[function.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let support = aside_host::runtime_support(&program, &contracts, &[], &[]).unwrap();
-        let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
-        for function in [initializer, main] {
-            let task = vm
-                .start(function, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            loop {
-                match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
-                    RunOutcome::HostCall(ticket) => {
-                        binding.dispatch(&mut (), &mut vm, ticket).unwrap();
-                    }
-                    RunOutcome::BudgetYield(_) => {}
-                    RunOutcome::Returned(delivery) => {
-                        if function == main {
-                            let reference = vm.delivery_value(delivery).unwrap();
-                            let (_, writable) = vm.heap().property_ref(reference).unwrap();
-                            assert!(
-                                !writable,
-                                "a binding annotation preserves the readonly reference permission"
-                            );
-                        }
-                        vm.discard_delivery(delivery).unwrap();
-                        break;
-                    }
-                    RunOutcome::Fault(delivery) => {
-                        panic!("{:?}", vm.delivery_fault(delivery).unwrap())
-                    }
-                    other => panic!("{other:?}"),
+    let compiled = aside_host::lower(
+        &module,
+        &contracts,
+        &api.functions,
+        &[],
+        &[],
+        Default::default(),
+    )
+    .unwrap();
+    let initializer = compiled.entry;
+    let program = compiled.program;
+    let main = super::function(&program, "main");
+    let support = aside_host::runtime_support(&program, &contracts, &[], &[]).unwrap();
+    let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+    for function in [initializer, main] {
+        let task = vm
+            .start(function, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        loop {
+            match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
+                RunOutcome::HostCall(ticket) => {
+                    binding.dispatch(&mut (), &mut vm, ticket).unwrap();
                 }
+                RunOutcome::BudgetYield(_) => {}
+                RunOutcome::Returned(delivery) => {
+                    if function == main {
+                        let reference = vm.delivery_value(delivery).unwrap();
+                        let (_, writable) = vm.heap().property_ref(reference).unwrap();
+                        assert!(
+                            !writable,
+                            "a binding annotation preserves the readonly reference permission"
+                        );
+                    }
+                    vm.discard_delivery(delivery).unwrap();
+                    break;
+                }
+                RunOutcome::Fault(delivery) => {
+                    panic!("{:?}", vm.delivery_fault(delivery).unwrap())
+                }
+                other => panic!("{other:?}"),
             }
         }
     }

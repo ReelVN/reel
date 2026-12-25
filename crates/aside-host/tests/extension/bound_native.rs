@@ -127,22 +127,11 @@ fn invalid() { let method = bind("captured"); method(receiver: "replacement"); }
     .unwrap();
     let compiled =
         aside_host::lower(&module, &contracts, &[], &[], &[], Default::default()).unwrap();
-    let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-    let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-    let function = |name: &str| {
-        bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|f| program.package().symbols[f.name.index()] == name)
-                .unwrap() as u32,
-        )
-    };
-    let main = function("main");
-    let invalid = function("invalid");
+    let program = compiled.program;
+    let main = super::function(&program, "main");
+    let invalid = super::function(&program, "invalid");
     let mut host = Host {
-        decorate: function("sample::decorate"),
+        decorate: super::function(&program, "sample::decorate"),
         callable,
     };
     let support = aside_host::runtime_support(&program, &contracts, &[], &[]).unwrap();

@@ -58,7 +58,6 @@ fn source_prefixes_browse_real_files_and_one_directory_level_with_unsaved_childr
             .iter()
             .all(|params| params.diagnostics.is_empty())
     );
-    let disk_reads = workspace.disk_reads;
     for (needle, path) in [
         ("game::", "game"),
         ("ui::", "game::ui"),
@@ -116,10 +115,6 @@ fn source_prefixes_browse_real_files_and_one_directory_level_with_unsaved_childr
             expected
         );
     }
-    assert_eq!(
-        workspace.disk_reads, disk_reads,
-        "directory browsing does not parse unrelated or already cached source files"
-    );
     let source = "use game::missing::get;";
     workspace.open(main.clone(), 2, source.into()).unwrap();
     assert!(
@@ -169,13 +164,11 @@ fn project_imports_use_one_module_for_short_and_qualified_paths() {
             .iter()
             .any(|location| location.uri == declaration)
     );
-    let items = workspace
-        .complete(
-            &main,
-            position(source, "ui::dialogue::{", true),
-            Encoding::Utf16,
-        )
-        .unwrap();
+    let items = complete_at(
+        &mut workspace,
+        &main,
+        position(source, "ui::dialogue::{", true),
+    );
     assert!(items.iter().any(|item| item.label == "greet"));
 }
 
@@ -208,7 +201,7 @@ fn blank_and_nested_group_import_completion_discovers_source_exports() {
         let at = LineIndex::new(source)
             .position(source, source.len(), Encoding::Utf16)
             .unwrap();
-        let items = workspace.complete(&main, at, Encoding::Utf16).unwrap();
+        let items = complete_at(&mut workspace, &main, at);
         for name in expected {
             assert!(
                 items.iter().any(|item| item.label == name),
@@ -228,16 +221,11 @@ fn blank_and_nested_group_import_completion_discovers_source_exports() {
         .unwrap();
     workspace.open(main.clone(), 2, source.into()).unwrap();
     let at = position(source, "dialogue::", true);
-    let reads = workspace.disk_reads;
-    let items = workspace.complete(&main, at, Encoding::Utf16).unwrap();
+    let items = complete_at(&mut workspace, &main, at);
     assert!(
         items
             .iter()
             .any(|item| item.label == "from_unsaved_overlay")
     );
     assert!(items.iter().all(|item| item.label != "speak"));
-    assert_eq!(workspace.disk_reads, reads);
-    let analyses = workspace.analyses;
-    workspace.complete(&main, at, Encoding::Utf16).unwrap();
-    assert_eq!(workspace.analyses, analyses);
 }

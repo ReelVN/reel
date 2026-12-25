@@ -13,19 +13,8 @@ fn load(source: &str) -> (Vm, bc::FunctionId) {
         lowering::Options::default(),
     )
     .unwrap();
-    let main = bc::FunctionId(
-        compiled
-            .program
-            .package()
-            .functions
-            .iter()
-            .position(|function| {
-                compiled.program.package().symbols[function.name.index()] == "main"
-            })
-            .unwrap() as u32,
-    );
-    let encoded = compiled.program.encode(bc::Limits::default()).unwrap();
-    let program = bc::VerifiedProgram::decode(encoded.as_bytes(), bc::Limits::default()).unwrap();
+    let program = compiled.program;
+    let main = super::function(&program, "main");
     let mut vm = Vm::load(
         program,
         bc::RuntimeSupport::default(),
@@ -57,18 +46,8 @@ fn finish(vm: &mut Vm, task: TaskId) -> Value {
     }
 }
 
-fn function(vm: &Vm, name: &str) -> bc::FunctionId {
-    bc::FunctionId(
-        vm.program()
-            .package()
-            .functions
-            .iter()
-            .position(|function| vm.program().package().symbols[function.name.index()] == name)
-            .unwrap() as u32,
-    )
-}
 fn invoke(vm: &mut Vm, name: &str, args: &[Value]) -> Value {
-    let function = function(vm, name);
+    let function = super::function(vm.program(), name);
     let task = vm
         .start(function, args, RootOwner(1), bc::Context::Ordinary)
         .unwrap();

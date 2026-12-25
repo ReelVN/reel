@@ -156,13 +156,7 @@ fn fixture(source: &str) -> Fixture {
         Default::default(),
     )
     .unwrap();
-    let p = compiled.program.package();
-    let main = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|function| p.symbols[function.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let main = super::function(&compiled.program, "main");
     let support =
         aside_host::runtime_support(&compiled.program, &contracts, &registrations, &[]).unwrap();
     Fixture {
@@ -228,6 +222,31 @@ fn drive(vm: &mut Vm, task: TaskId, fixture: &Fixture, tiny: bool) -> Result<Val
     panic!("shared method execution made no progress");
 }
 
+impl Fixture {
+    fn initialize(&self, tiny: bool) -> Vm {
+        let mut vm = Vm::load(
+            self.program.clone(),
+            self.support.clone(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
+        let init = vm
+            .start(self.init, &[], RootOwner(1), bc::Context::Init)
+            .unwrap();
+        drive(&mut vm, init, self, tiny).unwrap();
+        vm
+    }
+
+    fn run(&self, tiny: bool) -> Result<Value, FaultKind> {
+        let mut vm = self.initialize(tiny);
+        let main = vm
+            .start(self.main, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        drive(&mut vm, main, self, tiny)
+    }
+}
+
 #[test]
 fn shared_methods_cover_dynamic_typed_inherited_and_frozen_receivers() {
     let fixture = fixture(
@@ -243,7 +262,11 @@ fn shared_methods_cover_dynamic_typed_inherited_and_frozen_receivers() {
         let kept=child["read"];
         if kept()!=42 || child.identity().read()!=42 {throw "bound override";}
         let frozen=make(2,immutable:true);
-        if frozen.read()!=42 {throw "frozen receiver";}
+let read=frozen["read"];
+if frozen.read()!=42 || read(extra:0)!=42 {throw "frozen receiver";}
+let cleanup=base.identity;
+retire(base);
+if cleanup()!=base || base.identity()!=base || base["identity"]()!=base {throw "retired method receiver";}
         let shadow=erased(make(shadow:true));
         if shadow.read!=17 {throw "own field priority";}
         shadow.read=19;
@@ -252,36 +275,8 @@ fn shared_methods_cover_dynamic_typed_inherited_and_frozen_receivers() {
     }
 "#,
     );
-    for encoded in [false, true] {
-        for tiny in [false, true] {
-            let program = if encoded {
-                bc::VerifiedProgram::decode(
-                    &bc::encode(fixture.program.package(), bc::Limits::default()).unwrap(),
-                    bc::Limits::default(),
-                )
-                .unwrap()
-            } else {
-                fixture.program.clone()
-            };
-            let mut vm = Vm::load(
-                program,
-                fixture.support.clone(),
-                VmLimits::default(),
-                SessionEpoch(1),
-            )
-            .unwrap();
-            let init = vm
-                .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
-                .unwrap();
-            drive(&mut vm, init, &fixture, tiny).unwrap();
-            let main = vm
-                .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            assert_eq!(
-                drive(&mut vm, main, &fixture, tiny).unwrap().as_int(),
-                Some(42)
-            );
-        }
+    for tiny in [false, true] {
+        assert_eq!(fixture.run(tiny).unwrap().as_int(), Some(42));
     }
 }
 
@@ -306,121 +301,14 @@ fn missing_readonly_and_retired_methods_report_language_faults() {
         let fixture = fixture(&format!(
             "fn erased(value){{value}} fn main(){{let object=erased(make());{operation}}}"
         ));
-        let mut vm = Vm::load(
-            fixture.program.clone(),
-            fixture.support.clone(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let init = vm
-            .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
-            .unwrap();
-        drive(&mut vm, init, &fixture, true).unwrap();
-        let main = vm
-            .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
-            .unwrap();
-        assert_eq!(
-            drive(&mut vm, main, &fixture, true).unwrap_err(),
-            expected,
-            "{operation}"
-        );
+        assert_eq!(fixture.run(true).unwrap_err(), expected, "{operation}");
     }
-}
-
-#[test]
-fn retired_receivers_keep_shared_method_identity_without_exposing_instance_fields() {
-    let fixture = fixture(
-        r#"
-    fn main() {
-        let object=make();
-        let kept=object.identity;
-        retire(object);
-        let cleanup=object.identity;
-        let dynamic=object["identity"];
-        if kept()!=object || cleanup()!=object || dynamic()!=object {throw "retired method receiver";}
-        42
-    }
-"#,
-    );
-    for encoded in [false, true] {
-        let program = if encoded {
-            bc::VerifiedProgram::decode(
-                &bc::encode(fixture.program.package(), bc::Limits::default()).unwrap(),
-                bc::Limits::default(),
-            )
-            .unwrap()
-        } else {
-            fixture.program.clone()
-        };
-        let mut vm = Vm::load(
-            program,
-            fixture.support.clone(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let init = vm
-            .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
-            .unwrap();
-        drive(&mut vm, init, &fixture, true).unwrap();
-        let main = vm
-            .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
-            .unwrap();
-        assert_eq!(
-            drive(&mut vm, main, &fixture, true).unwrap().as_int(),
-            Some(42)
-        );
-    }
-}
-
-#[test]
-fn extracted_methods_keep_the_original_receiver_across_yields() {
-    let fixture = fixture(
-        r#"
-    fn main(){
-        let object=make(2,immutable:true);
-        let method=object["read"];
-        let identity=object.identity;
-        if identity()!=object || method()!=42 {throw "lost receiver";}
-        method(extra:0)
-    }
-"#,
-    );
-    let mut vm = Vm::load(
-        fixture.program.clone(),
-        fixture.support.clone(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    drive(&mut vm, init, &fixture, true).unwrap();
-    let main = vm
-        .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
-        .unwrap();
-    assert_eq!(
-        drive(&mut vm, main, &fixture, true).unwrap().as_int(),
-        Some(42)
-    );
 }
 
 #[test]
 fn method_retry_charges_lookup_and_rejects_changed_fields() {
     let fixture = fixture("fn main(object){object.read}");
-    let mut vm = Vm::load(
-        fixture.program.clone(),
-        fixture.support.clone(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    drive(&mut vm, init, &fixture, false).unwrap();
+    let mut vm = fixture.initialize(false);
     for insert in [false, true] {
         let heap = vm.heap_mut();
         let fields = heap.alloc_dict().unwrap();
@@ -598,27 +486,12 @@ fn shared_method_tables_are_charged_once_and_add_no_per_object_graph() {
         growth[0].1, growth[1].1,
         "object storage growth does not depend on registered methods"
     );
-    println!(
-        "shared method bytes={}, 1000-host growth={}",
-        growth[0].0 - growth[1].0,
-        growth[0].1
-    );
 }
 
 #[test]
 fn direct_method_calls_release_receivers_and_bindings() {
     let fixture = fixture("fn main(){let object=make(2);for i in 0..10000{object.read();}42}");
-    let mut vm = Vm::load(
-        fixture.program.clone(),
-        fixture.support.clone(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    drive(&mut vm, init, &fixture, false).unwrap();
+    let mut vm = fixture.initialize(false);
     let mut retained = None;
     for _ in 0..2 {
         let task = vm

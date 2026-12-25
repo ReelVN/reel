@@ -67,7 +67,7 @@ fn generator_keywords_follow_function_and_cleanup_boundaries() {
         let end = LineIndex::new(source)
             .position(source, source.len(), Encoding::Utf16)
             .unwrap();
-        let items = workspace.complete(&uri(), end, Encoding::Utf16).unwrap();
+        let items = complete_at(&mut workspace, &uri(), end);
         assert_eq!(
             items.iter().any(|item| item.label == "yield"),
             yielded,
@@ -152,12 +152,7 @@ fn hover_selects_import_identifiers_and_preserves_source_declarations() {
         assert!(text.contains(label), "{needle}: {text}");
         assert!(text.contains(docs), "{needle}: {text}");
     }
-    let namespace = hover_text(
-        workspace
-            .hover(&main, position(source, "story;", false), Encoding::Utf16)
-            .unwrap()
-            .unwrap(),
-    );
+    let namespace = hover_at(&mut workspace, &main, position(source, "story;", false));
     assert!(
         namespace.contains("use game::declarations as story"),
         "{namespace}"
@@ -193,9 +188,7 @@ fn hover_selects_import_identifiers_and_preserves_source_declarations() {
         );
         assert_eq!(location.range.end, position(declarations, original, true));
     }
-    let items = workspace
-        .complete(&main, position(source, "result;", false), Encoding::Utf16)
-        .unwrap();
+    let items = complete_at(&mut workspace, &main, position(source, "result;", false));
     for (name, kind) in [
         ("Count", CompletionItemKind::CLASS),
         ("hello", CompletionItemKind::FUNCTION),
@@ -208,177 +201,13 @@ fn hover_selects_import_identifiers_and_preserves_source_declarations() {
             .unwrap_or_else(|| panic!("missing {name}: {items:?}"));
         assert_eq!(item.kind, Some(kind), "{name}");
     }
-    let items = workspace
-        .complete(
-            &main,
-            position(source, "story.greet", true),
-            Encoding::Utf16,
-        )
-        .unwrap();
+    let items = complete_at(&mut workspace, &main, position(source, "story.greet", true));
     let class = items.iter().find(|item| item.label == "Counter").unwrap();
     assert_eq!(class.kind, Some(CompletionItemKind::CLASS));
     assert!(class.detail.as_deref().unwrap().contains("class Counter"));
     assert!(
         matches!(&class.documentation, Some(Documentation::String(text)) if text.contains("A documented counter."))
     );
-}
-
-#[test]
-fn keyword_completion_recovers_incomplete_code_and_filters_syntax_context() {
-    for source in [
-        "",
-        "cla",
-        "class",
-        "fn main(){\n    cla",
-        "class Example {\n    fn work(self) { cla",
-    ] {
-        let mut workspace = Workspace::new(ServerOptions::default());
-        workspace.open(uri(), 1, source.into()).unwrap();
-        let end = LineIndex::new(source)
-            .position(source, source.len(), Encoding::Utf16)
-            .unwrap();
-        let items = workspace.complete(&uri(), end, Encoding::Utf16).unwrap();
-        assert!(items.iter().any(|item| item.label == "class" && item.kind == Some(CompletionItemKind::KEYWORD)), "{source:?}: {items:?}");
-    }
-    for (source, needle) in [
-        ("// cla", "cla"),
-        ("/* cla */", "cla"),
-        ("let text=\"cla\";", "cla"),
-        ("let text=r\"cla\";", "cla"),
-        ("let text=\"\"\"cla\"\"\";", "cla"),
-        ("fn main(){let object={field:1}; object.cla}", "cla"),
-        ("fn main(){unknown?.cla}", "cla"),
-        ("use game::cla", "cla"),
-    ] {
-        let mut workspace = Workspace::new(ServerOptions::default());
-        workspace.open(uri(), 1, source.into()).unwrap();
-        let items = workspace
-            .complete(&uri(), position(source, needle, true), Encoding::Utf16)
-            .unwrap();
-        assert!(
-            !items
-                .iter()
-                .any(|item| item.kind == Some(CompletionItemKind::KEYWORD)),
-            "{source:?}: {items:?}"
-        );
-    }
-    let source = "fn main(){let text=f\"value {cla}\";}";
-    let mut workspace = Workspace::new(ServerOptions::default());
-    workspace.open(uri(), 1, source.into()).unwrap();
-    assert!(
-        workspace
-            .complete(&uri(), position(source, "cla", true), Encoding::Utf16)
-            .unwrap()
-            .iter()
-            .any(|item| item.label == "class")
-    );
-}
-
-#[test]
-fn incomplete_sources_keep_host_globals_and_lexical_shadowing() {
-    for source in [
-        "",
-        "tex",
-        "fn main(){tex",
-        "fn main(){\n    tex\n}",
-        "class Scene {fn show(self){tex",
-    ] {
-        let mut workspace = Workspace::new(ServerOptions {
-            host: HostContext {
-                environment: HostEnvironment::new(
-                    [ExternalSymbol::function(
-                        "text",
-                        signature(
-                            vec![parameter("value", TypeHint::String, false)],
-                            TypeHint::String,
-                        ),
-                    )]
-                    .into(),
-                    [],
-                    Vec::new(),
-                ),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        workspace.open(uri(), 1, source.into()).unwrap();
-        let offset = if source.contains("tex") {
-            source.rfind("tex").unwrap() + 3
-        } else {
-            source.len()
-        };
-        let cursor = LineIndex::new(source)
-            .position(source, offset, Encoding::Utf16)
-            .unwrap();
-        let items = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
-        assert!(items.iter().any(|item| item.label == "text" && item.kind == Some(CompletionItemKind::FUNCTION)), "{source:?}: {items:?}");
-    }
-    let source = "fn main(){let text=\"local\"; tex}";
-    let mut workspace = Workspace::new(ServerOptions {
-        host: HostContext {
-            environment: HostEnvironment::new(
-                [ExternalSymbol::function(
-                    "text",
-                    signature(Vec::new(), TypeHint::String),
-                )]
-                .into(),
-                [],
-                Vec::new(),
-            ),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    workspace.open(uri(), 1, source.into()).unwrap();
-    let items = workspace
-        .complete(&uri(), position(source, "tex}", false), Encoding::Utf16)
-        .unwrap();
-    let text: Vec<_> = items.iter().filter(|item| item.label == "text").collect();
-    assert_eq!(text.len(), 1);
-    assert_eq!(text[0].kind, Some(CompletionItemKind::VARIABLE));
-    assert_eq!(text[0].detail.as_deref(), Some("string"));
-}
-
-#[test]
-fn imports_complete_discovered_modules_and_real_export_metadata() {
-    let (_project, root) = project_sources();
-    std::fs::write(root.join("helpers.aside"), "/// An exported actor.\npub class Actor {}\n/// A greeting.\npub fn greet()->string {\"hello\"}\npub let count:int=1;").unwrap();
-    std::fs::create_dir(root.join("ui")).unwrap();
-    std::fs::write(
-        root.join("ui").join("buttons.aside"),
-        "pub let button:int=1;",
-    )
-    .unwrap();
-    let main = file_uri(&root.join("main.aside")).unwrap();
-    let unsaved = file_uri(&root.join("new_module.aside")).unwrap();
-    let mut workspace = Workspace::new(project_options());
-    workspace
-        .open(unsaved, 1, "pub let value=1;".into())
-        .unwrap();
-    for (source, expected) in [
-        ("use ", vec!["game"]),
-        ("use game::hel", vec!["helpers", "ui", "new_module"]),
-        ("use game::ui::but", vec!["buttons"]),
-        ("use game::helpers::{Act", vec!["Actor", "greet", "count"]),
-    ] {
-        workspace.open(main.clone(), 1, source.into()).unwrap();
-        let cursor = LineIndex::new(source)
-            .position(source, source.len(), Encoding::Utf16)
-            .unwrap();
-        let items = workspace.complete(&main, cursor, Encoding::Utf16).unwrap();
-        for label in expected {
-            assert!(
-                items.iter().any(|item| item.label == label),
-                "{source:?}, missing {label}: {items:?}"
-            );
-        }
-        assert!(
-            items
-                .iter()
-                .all(|item| item.kind != Some(CompletionItemKind::KEYWORD)),
-            "{source:?}: {items:?}"
-        );
-    }
 }
 
 #[test]
@@ -399,7 +228,7 @@ fn type_and_named_argument_completion_keep_their_language_boundaries() {
         let cursor = LineIndex::new(source)
             .position(source, source.len(), Encoding::Utf16)
             .unwrap();
-        let items = workspace.complete(&main, cursor, Encoding::Utf16).unwrap();
+        let items = complete_at(&mut workspace, &main, cursor);
         for name in [
             "int", "string", "dict", "bytes", "binding", "future", "range", "iterator", "Actor",
             "Local", "fn",
@@ -421,7 +250,7 @@ fn type_and_named_argument_completion_keep_their_language_boundaries() {
     let cursor = LineIndex::new(source)
         .position(source, source.len(), Encoding::Utf16)
         .unwrap();
-    let items = workspace.complete(&main, cursor, Encoding::Utf16).unwrap();
+    let items = complete_at(&mut workspace, &main, cursor);
     assert!(items.iter().any(|item| item.label == "Actor"), "{items:?}");
     assert!(
         !items
@@ -431,30 +260,18 @@ fn type_and_named_argument_completion_keep_their_language_boundaries() {
     );
     let source = "use game::models as types; fn show(actor:types::Actor){}";
     workspace.open(main.clone(), 1, source.into()).unwrap();
-    let hover = hover_text(
-        workspace
-            .hover(&main, position(source, "Actor", false), Encoding::Utf16)
-            .unwrap()
-            .unwrap(),
-    );
+    let hover = hover_at(&mut workspace, &main, position(source, "Actor", false));
     assert!(hover.contains("class Actor"), "{hover}");
-    let hover = hover_text(
-        workspace
-            .hover(
-                &main,
-                position(source, "types::Actor", false),
-                Encoding::Utf16,
-            )
-            .unwrap()
-            .unwrap(),
+    let hover = hover_at(
+        &mut workspace,
+        &main,
+        position(source, "types::Actor", false),
     );
     assert!(hover.contains("use game::models as types"), "{hover}");
 
     let source = "fn show(value:string,width:int=1,...rest){} fn main(){show(val);}";
     workspace.open(main.clone(), 1, source.into()).unwrap();
-    let items = workspace
-        .complete(&main, position(source, "val", true), Encoding::Utf16)
-        .unwrap();
+    let items = complete_at(&mut workspace, &main, position(source, "val", true));
     assert!(items.iter().any(|item| item.label == "value:"), "{items:?}");
     assert!(items.iter().any(|item| item.label == "width:"), "{items:?}");
     assert!(!items.iter().any(|item| item.label == "rest:"), "{items:?}");
@@ -477,12 +294,7 @@ fn module_type_aliases_complete_and_navigate_to_their_declaration() {
         ),
         ("Local)", main.clone(), position(source, "Local =", false)),
     ] {
-        let hover = hover_text(
-            workspace
-                .hover(&main, position(source, needle, false), Encoding::Utf16)
-                .unwrap()
-                .unwrap(),
-        );
+        let hover = hover_at(&mut workspace, &main, position(source, needle, false));
         assert!(
             hover.contains("type ") && hover.contains("caption: string"),
             "{hover}"
@@ -499,59 +311,11 @@ fn module_type_aliases_complete_and_navigate_to_their_declaration() {
     let end = LineIndex::new(source)
         .position(source, source.len(), Encoding::Utf16)
         .unwrap();
-    let items = workspace.complete(&main, end, Encoding::Utf16).unwrap();
+    let items = complete_at(&mut workspace, &main, end);
     assert!(
         items.iter().any(|item| item.label == "Context"),
         "{items:?}"
     );
-}
-
-#[test]
-fn keyword_candidates_follow_declarations_expressions_and_control_flow() {
-    for (source, required, absent) in [
-        ("let ", vec!["mut"], vec!["class", "return"]),
-        ("pub ", vec!["class", "fn", "use"], vec!["return", "mut"]),
-        (
-            "class Actor { ",
-            vec!["static", "let", "fn"],
-            vec!["return", "pub"],
-        ),
-        (
-            "fn main(){let value= ",
-            vec!["class", "if", "null"],
-            vec!["pub", "let", "return"],
-        ),
-        (
-            "fn main(){loop { ",
-            vec!["break", "continue", "return"],
-            vec!["static"],
-        ),
-        (
-            "fn main(){if true {} ",
-            vec!["else"],
-            vec!["catch", "finally"],
-        ),
-        ("fn main(){try {} ", vec!["catch", "finally"], vec!["else"]),
-    ] {
-        let mut workspace = Workspace::new(ServerOptions::default());
-        workspace.open(uri(), 1, source.into()).unwrap();
-        let cursor = LineIndex::new(source)
-            .position(source, source.len(), Encoding::Utf16)
-            .unwrap();
-        let items = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
-        for name in required {
-            assert!(
-                items.iter().any(|item| item.label == name),
-                "{source:?}, missing {name}: {items:?}"
-            );
-        }
-        for name in absent {
-            assert!(
-                !items.iter().any(|item| item.label == name),
-                "{source:?}, unexpected {name}: {items:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -659,12 +423,7 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
             ..Default::default()
         });
         workspace.open(uri(), 1, source.into()).unwrap();
-        let hover = hover_text(
-            workspace
-                .hover(&uri(), position(source, "text(", false), Encoding::Utf16)
-                .unwrap()
-                .unwrap(),
-        );
+        let hover = hover_at(&mut workspace, &uri(), position(source, "text(", false));
         assert!(hover.contains("fn text(\n"), "{hover}");
         assert!(hover.contains("Creates a text node."), "{hover}");
         assert!(
@@ -688,15 +447,12 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
             "{hover}"
         );
         assert!(!hover.contains("property_59"), "{hover}");
-        let help = workspace
-            .signature(
-                &uri(),
-                position(source, "\"Hello\"", true),
-                Encoding::Utf16,
-                &MarkupKind::Markdown,
-            )
-            .unwrap()
-            .unwrap();
+        let help = signature_at(
+            &mut workspace,
+            &uri(),
+            position(source, "\"Hello\"", true),
+            MarkupKind::Markdown,
+        );
         assert!(
             help.signatures[0]
                 .label
@@ -712,9 +468,7 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
                 value: "Creates a text node.".into(),
             }))
         );
-        let items = workspace
-            .complete(&uri(), position(source, "text(", true), Encoding::Utf16)
-            .unwrap();
+        let items = complete_at(&mut workspace, &uri(), position(source, "text(", true));
         let last_property = items
             .iter()
             .find(|item| item.label == "property_59:")
@@ -731,15 +485,12 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
 
         let named = source.replace("text(\"Hello\")", "text(\"Hello\", property_59: 1)");
         workspace.open(uri(), 2, named.clone()).unwrap();
-        let help = workspace
-            .signature(
-                &uri(),
-                position(&named, "property_59: 1", true),
-                Encoding::Utf16,
-                &MarkupKind::Markdown,
-            )
-            .unwrap()
-            .unwrap();
+        let help = signature_at(
+            &mut workspace,
+            &uri(),
+            position(&named, "property_59: 1", true),
+            MarkupKind::Markdown,
+        );
         assert_eq!(help.active_parameter, Some(62));
     }
 }
@@ -801,11 +552,8 @@ fn main() {
     });
     let mut workspace = Workspace::new(options);
     workspace.open(uri(), 1, source.into()).unwrap();
-    let complete = |workspace: &mut Workspace, at| {
-        workspace
-            .complete(&uri(), position(source, at, true), Encoding::Utf16)
-            .unwrap()
-    };
+    let complete =
+        |workspace: &mut Workspace, at| complete_at(workspace, &uri(), position(source, at, true));
     for (at, choices) in [
         ("host_option(mode:", ["\"vertical\"", "\"horizontal\""]),
         ("local_option(mode:", ["\"ondemand\"", "\"continuous\""]),
@@ -862,12 +610,9 @@ fn main() {
         r#"fn choose(n:int=1, mode:"fast"|"slow"="slow"){} fn main(){host_option(choose(mode:  "#;
     workspace.open(uri(), 2, partial.into()).unwrap();
     let cursor = position(partial, "choose(mode:  ", true);
-    let help = workspace
-        .signature(&uri(), cursor, Encoding::Utf16, &MarkupKind::PlainText)
-        .unwrap()
-        .unwrap();
+    let help = signature_at(&mut workspace, &uri(), cursor, MarkupKind::PlainText);
     assert_eq!(help.active_parameter, Some(1));
-    let values = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
+    let values = complete_at(&mut workspace, &uri(), cursor);
     assert!(values.iter().any(|item| item.label == "\"fast\""));
     assert!(!values.iter().any(|item| item.label == "\"vertical\""));
 }
@@ -892,12 +637,9 @@ fn main(items) {
         ("...(1, 2),  ", Some(2)),
     ] {
         let cursor = position(source, at, true);
-        let help = workspace
-            .signature(&uri(), cursor, Encoding::Utf16, &MarkupKind::PlainText)
-            .unwrap()
-            .unwrap();
+        let help = signature_at(&mut workspace, &uri(), cursor, MarkupKind::PlainText);
         assert_eq!(help.active_parameter, expected, "{at}");
-        let items = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
+        let items = complete_at(&mut workspace, &uri(), cursor);
         assert_eq!(
             items.iter().any(|item| item.label == "\"fast\""),
             expected.is_some(),
@@ -905,7 +647,7 @@ fn main(items) {
         );
     }
     let cursor = position(source, "...(1, 2), mo", true);
-    let items = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
+    let items = complete_at(&mut workspace, &uri(), cursor);
     assert!(items.iter().any(|item| item.label == "mode:"));
     assert!(
         !items

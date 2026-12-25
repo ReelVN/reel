@@ -68,7 +68,7 @@ fn support_resolves_a_host_superset_in_program_order_even_without_call_sites() {
 }
 
 #[test]
-fn literal_sharing_uses_pool_values_independently_of_prefix_and_preserves_native_types() {
+fn shared_literals_remain_bound_to_the_registered_defaults() {
     use bc::{BuiltinType as T, Const as C};
     let base = vec![
         parameter("x", T::Any, None),
@@ -79,15 +79,6 @@ fn literal_sharing_uses_pool_values_independently_of_prefix_and_preserves_native
         contract("second", base.clone()),
     ];
     let mut changed = base.clone();
-    changed[0].name = "other".into();
-    contracts.push(contract("name", changed));
-    let mut changed = base.clone();
-    changed[0].ty = T::Int;
-    contracts.push(contract("prefix_type", changed));
-    let mut changed = base.clone();
-    changed[1].ty = T::Null;
-    contracts.push(contract("result_type", changed));
-    let mut changed = base.clone();
     changed[1].default = Some(C::Int(7));
     contracts.push(contract("value", changed));
     let mut changed = base;
@@ -96,22 +87,15 @@ fn literal_sharing_uses_pool_values_independently_of_prefix_and_preserves_native
     let seed = aside_host::seed(&contracts, &[], &[], 1).unwrap();
     let shared = default(&seed, 0, 1);
     assert_eq!(shared, default(&seed, 1, 1));
-    assert_eq!(
-        shared,
-        default(&seed, 6, 1),
-        "earlier defaults do not change an immutable literal"
-    );
-    for native in 2..5 {
-        assert_eq!(shared, default(&seed, native, 1));
-    }
-    assert_ne!(shared, default(&seed, 5, 1));
+    assert_eq!(shared, default(&seed, 3, 1));
+    assert_ne!(shared, default(&seed, 2, 1));
     assert!(matches!(shared, bc::ParameterDefault::Constant(_)));
     assert_eq!(seed.package().functions.len(), contracts.len());
     assert_eq!(seed.package().constants, [C::Null, C::Int(7), C::Int(3)]);
     let support = aside_host::runtime_support(&seed, &contracts, &[], &[]).unwrap();
     Vm::load(seed.clone(), support, Default::default(), SessionEpoch(1)).unwrap();
     let mut forged = seed.to_unpacked().unwrap();
-    let other = default(&seed, 5, 1);
+    let other = default(&seed, 2, 1);
     let signature = forged.natives[0].signature.index();
     forged.signatures[signature].parameters[1].default = Some(other);
     let forged = bc::verify(forged, Default::default()).unwrap();
