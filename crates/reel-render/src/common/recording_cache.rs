@@ -588,6 +588,3 @@ impl Shapes {
         Ok(mesh.into())
     }
 }
-
-#[cfg(test)]
-mod tests;

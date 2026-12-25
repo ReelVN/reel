@@ -18,48 +18,8 @@ pub(super) struct PipelineSlots {
     coverage: [Mutex<Option<Arc<wgpu::RenderPipeline>>>; 3],
     // Publish the first failed constructor before another quality tier starts.
     construction: Mutex<()>,
-    #[cfg(test)]
-    pub(super) creations: Arc<Creations>,
 }
 impl PipelineSlots {
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn initialized_count(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| slot.lock().unwrap().is_some())
-            .count()
-    }
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn coverage_count(&self) -> usize {
-        self.coverage
-            .iter()
-            .filter(|slot| slot.lock().unwrap().is_some())
-            .count()
-    }
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn bounded_count(&self) -> usize {
-        self.slots
-            .iter()
-            .map(|slot| {
-                slot.lock().unwrap().as_ref().map_or(0, |pipelines| {
-                    pipelines.bounded.as_ref().map_or(0, |p| p.len())
-                        + pipelines.bounded_opaque.as_ref().map_or(0, |p| p.len())
-                })
-            })
-            .sum()
-    }
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn resample_pipeline_count(&self) -> usize {
-        self.slots
-            .iter()
-            .map(|slot| {
-                slot.lock()
-                    .unwrap()
-                    .as_ref()
-                    .map_or(0, |pipelines| pipelines.resample_pipeline_count())
-            })
-            .sum()
-    }
     pub(super) fn get_coverage(
         &self,
         gpu: &Gpu,
@@ -97,8 +57,6 @@ impl PipelineSlots {
                     entry: "fragment",
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 },
-                #[cfg(test)]
-                Some(&self.creations),
             ))
         })?;
         *slot = Some(result.clone());
@@ -131,43 +89,12 @@ impl PipelineSlots {
             .lock()
             .expect("pipeline construction poisoned");
         gpu.check()?;
-        let pipelines = Arc::new(Pipelines::new(
-            gpu,
-            quality,
-            #[cfg(test)]
-            &self.creations,
-        )?);
+        let pipelines = Arc::new(Pipelines::new(gpu, quality)?);
         *slot = Some(pipelines.clone());
         Ok(pipelines)
     }
 }
 
-/// Test-only counts at the actual device creation calls, never lookup counts.
-#[cfg(test)]
-#[derive(Default)]
-pub(super) struct Creations {
-    pub(super) bind_layouts: std::sync::atomic::AtomicUsize,
-    pub(super) shaders: std::sync::atomic::AtomicUsize,
-    pub(super) pipeline_layouts: std::sync::atomic::AtomicUsize,
-    pub(super) render_pipelines: std::sync::atomic::AtomicUsize,
-    pub(super) samplers: std::sync::atomic::AtomicUsize,
-    pub(super) invalid_shader: std::sync::atomic::AtomicBool,
-    pub(super) invalid_worker_pipeline: std::sync::atomic::AtomicBool,
-}
-#[cfg(all(test, feature = "gpu-tests"))]
-impl Creations {
-    pub(super) fn snapshot(&self) -> [usize; 5] {
-        use std::sync::atomic::Ordering;
-        [
-            &self.bind_layouts,
-            &self.shaders,
-            &self.pipeline_layouts,
-            &self.render_pipelines,
-            &self.samplers,
-        ]
-        .map(|count| count.load(Ordering::Relaxed))
-    }
-}
 #[derive(Clone, Copy)]
 pub(super) enum CompositeOperation {
     SourceOver,
@@ -266,20 +193,12 @@ pub struct Pipelines {
     resample_shader: wgpu::ShaderModule,
     quality: Quality,
     resample_construction: Mutex<()>,
-    #[cfg(test)]
-    creations: Arc<Creations>,
     pub paint: wgpu::RenderPipeline,
     pub coverage: wgpu::RenderPipeline,
-    #[cfg(test)]
-    pub coverage_draws: std::sync::atomic::AtomicUsize,
     pub direct: [wgpu::RenderPipeline; 8],
     pub bounded: Option<[wgpu::RenderPipeline; 7]>,
     pub bounded_opaque: Option<[wgpu::RenderPipeline; 3]>,
-    #[cfg(test)]
-    pub direct_draws: [std::sync::atomic::AtomicUsize; 8],
     pub opaque: [wgpu::RenderPipeline; 3],
-    #[cfg(test)]
-    pub opaque_draws: [std::sync::atomic::AtomicUsize; 3],
     pub yuv: wgpu::RenderPipeline,
     pub yuv_layout: wgpu::BindGroupLayout,
     pub composite: wgpu::RenderPipeline,
@@ -318,11 +237,7 @@ pub(super) fn sampler(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 impl Pipelines {
-    fn new(
-        gpu: &Gpu,
-        quality: Quality,
-        #[cfg(test)] counts: &Arc<Creations>,
-    ) -> Result<Self, GpuError> {
+    fn new(gpu: &Gpu, quality: Quality) -> Result<Self, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::PipelineCreate);
         let device = &gpu.device;
         let (
@@ -338,10 +253,6 @@ impl Pipelines {
             plain_appearance,
             block_appearance,
         ) = validation_scope(gpu, || {
-            #[cfg(test)]
-            counts
-                .bind_layouts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("paint"),
                 entries: &[
@@ -359,10 +270,6 @@ impl Pipelines {
                     },
                 ],
             });
-            #[cfg(test)]
-            counts
-                .bind_layouts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let composite_layout =
                 device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("composite"),
@@ -390,8 +297,6 @@ impl Pipelines {
                     "\n",
                     include_str!("instance_vertex.wgsl")
                 ),
-                #[cfg(test)]
-                Some(counts),
             );
             let bounded_supported = quality.format == wgpu::TextureFormat::Rgba8Unorm
                 && device.features().contains(wgpu::Features::SHADER_F16);
@@ -403,14 +308,8 @@ impl Pipelines {
                         "\n",
                         include_str!("instance_vertex.wgsl")
                     ),
-                    #[cfg(test)]
-                    Some(counts),
                 )
             });
-            #[cfg(test)]
-            counts
-                .bind_layouts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let uniform = |binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -433,12 +332,7 @@ impl Pipelines {
                 ],
             });
             let composite_code = include_str!("composite.wgsl");
-            let composite_shader = shader_module(
-                device,
-                composite_code,
-                #[cfg(test)]
-                Some(counts),
-            );
+            let composite_shader = shader_module(device, composite_code);
             let bounded_composite = crate::common::precision::composite_wgsl(
                 composite_code,
                 quality.format == wgpu::TextureFormat::Rgba8Unorm,
@@ -446,17 +340,8 @@ impl Pipelines {
             );
             let bounded_composite_shader = match bounded_composite {
                 std::borrow::Cow::Borrowed(_) => None,
-                std::borrow::Cow::Owned(code) => Some(shader_module(
-                    device,
-                    &code,
-                    #[cfg(test)]
-                    Some(counts),
-                )),
+                std::borrow::Cow::Owned(code) => Some(shader_module(device, &code)),
             };
-            #[cfg(test)]
-            counts
-                .samplers
-                .fetch_add(8, std::sync::atomic::Ordering::Relaxed);
             let create_samplers = |filter| {
                 std::array::from_fn(|index| {
                     device.create_sampler(&wgpu::SamplerDescriptor {
@@ -522,8 +407,6 @@ impl Pipelines {
                 shader,
                 (VertexInput::Mesh, "vertex"),
                 FragmentOutput { entry, blend },
-                #[cfg(test)]
-                Some(counts),
             )
         };
         let compile_paint = || {
@@ -544,8 +427,6 @@ impl Pipelines {
                         entry: "fragment_yuv",
                         blend: over,
                     },
-                    #[cfg(test)]
-                    Some(counts),
                 )
             })
         };
@@ -559,8 +440,6 @@ impl Pipelines {
                         shader,
                         (VertexInput::None, "vertex"),
                         FragmentOutput { entry, blend },
-                        #[cfg(test)]
-                        Some(counts),
                     )
                 };
                 let resample_shader = bounded_composite_shader
@@ -653,20 +532,12 @@ impl Pipelines {
             resample_shader: bounded_composite_shader.unwrap_or(composite_shader),
             quality,
             resample_construction: Mutex::default(),
-            #[cfg(test)]
-            creations: counts.clone(),
             paint,
             coverage,
-            #[cfg(test)]
-            coverage_draws: Default::default(),
             direct,
             bounded,
             bounded_opaque,
-            #[cfg(test)]
-            direct_draws: Default::default(),
             opaque,
-            #[cfg(test)]
-            opaque_draws: Default::default(),
             yuv: yuv?,
             yuv_layout,
             composite,
@@ -775,19 +646,9 @@ impl Pipelines {
                     entry: "effect_resample",
                     blend: composite.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 },
-                #[cfg(test)]
-                Some(&self.creations),
             )
         })?;
         Ok(slot.get_or_init(|| pipeline))
-    }
-
-    #[cfg(all(test, feature = "gpu-tests"))]
-    fn resample_pipeline_count(&self) -> usize {
-        self.effect_resample
-            .iter()
-            .filter(|slot| slot.get().is_some())
-            .count()
     }
 
     fn composite_pipeline(&self, params: &CompositeParams) -> &wgpu::RenderPipeline {
@@ -885,7 +746,6 @@ pub(super) fn pipeline_entry(
     code: &str,
     mesh: bool,
     fragment: FragmentOutput<'_>,
-    #[cfg(test)] counts: Option<&Creations>,
 ) -> wgpu::RenderPipeline {
     pipeline_vertex(
         device,
@@ -901,8 +761,6 @@ pub(super) fn pipeline_entry(
             "vertex",
         ),
         fragment,
-        #[cfg(test)]
-        counts,
     )
 }
 
@@ -919,44 +777,12 @@ pub(super) fn pipeline_vertex(
     code: &str,
     vertex: (VertexInput, &str),
     fragment: FragmentOutput<'_>,
-    #[cfg(test)] counts: Option<&Creations>,
 ) -> wgpu::RenderPipeline {
-    let shader = shader_module(
-        device,
-        code,
-        #[cfg(test)]
-        counts,
-    );
-    pipeline_module(
-        device,
-        quality,
-        layout,
-        &shader,
-        vertex,
-        fragment,
-        #[cfg(test)]
-        counts,
-    )
+    let shader = shader_module(device, code);
+    pipeline_module(device, quality, layout, &shader, vertex, fragment)
 }
 
-pub(super) fn shader_module(
-    device: &wgpu::Device,
-    code: &str,
-    #[cfg(test)] counts: Option<&Creations>,
-) -> wgpu::ShaderModule {
-    #[cfg(test)]
-    let code =
-        if counts.is_some_and(|c| c.invalid_shader.load(std::sync::atomic::Ordering::Relaxed)) {
-            "invalid WGSL for the construction failure regression"
-        } else {
-            code
-        };
-    #[cfg(test)]
-    if let Some(counts) = counts {
-        counts
-            .shaders
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
+pub(super) fn shader_module(device: &wgpu::Device, code: &str) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("reel linear shader"),
         source: wgpu::ShaderSource::Wgsl(code.into()),
@@ -970,29 +796,13 @@ pub(super) fn pipeline_module(
     shader: &wgpu::ShaderModule,
     vertex: (VertexInput, &str),
     fragment: FragmentOutput<'_>,
-    #[cfg(test)] counts: Option<&Creations>,
 ) -> wgpu::RenderPipeline {
-    #[cfg(test)]
-    if let Some(counts) = counts {
-        counts
-            .pipeline_layouts
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("reel"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    pipeline_with_layout(
-        device,
-        quality,
-        &pipeline_layout,
-        shader,
-        vertex,
-        fragment,
-        #[cfg(test)]
-        counts,
-    )
+    pipeline_with_layout(device, quality, &pipeline_layout, shader, vertex, fragment)
 }
 
 pub(super) fn pipeline_with_layout(
@@ -1002,7 +812,6 @@ pub(super) fn pipeline_with_layout(
     shader: &wgpu::ShaderModule,
     vertex: (VertexInput, &str),
     fragment: FragmentOutput<'_>,
-    #[cfg(test)] counts: Option<&Creations>,
 ) -> wgpu::RenderPipeline {
     let attributes =
         wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4];
@@ -1025,23 +834,7 @@ pub(super) fn pipeline_with_layout(
             attributes: &per_instance,
         }),
     ];
-    #[cfg(test)]
-    if let Some(counts) = counts {
-        counts
-            .render_pipelines
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
     let entry = fragment.entry;
-    #[cfg(test)]
-    let entry = if entry == "fragment_yuv"
-        && counts.is_some_and(|c| {
-            c.invalid_worker_pipeline
-                .load(std::sync::atomic::Ordering::Relaxed)
-        }) {
-        "missing_worker_fragment"
-    } else {
-        entry
-    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("reel source over"),
         layout: Some(pipeline_layout),

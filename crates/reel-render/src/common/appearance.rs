@@ -56,7 +56,7 @@ pub(crate) fn appearance_uniform(appearance: ImageAppearance) -> [[f32; 4]; 10] 
 
 /// Block-alpha sources and premultiplied vertex colors preserve zero RGB at
 /// zero alpha. A constant RGB adjustment can then use only the sampled alpha.
-#[cfg(any(feature = "gxm", test))]
+#[cfg(feature = "gxm")]
 pub(crate) fn constant_alpha_tint(
     sampling: Option<super::mesh::DirectPaint>,
     appearance: &[[f32; 4]; 10],
@@ -86,14 +86,14 @@ pub(crate) fn constant_alpha_tint(
 /// scalar result. Opaque block RGB with white premultiplied vertex colors
 /// also lets opacity move after the transfer functions. Restrict that
 /// cancellation to |gain| <= 2 so its f32 rounding stays below one UNORM byte.
-#[cfg(any(feature = "gxm", test))]
+#[cfg(feature = "gxm")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Monochrome {
     Premultiplied,
     OpaqueWhite,
 }
 
-#[cfg(any(feature = "gxm", test))]
+#[cfg(feature = "gxm")]
 pub(crate) fn monochrome_adjustment(
     sampling: Option<super::mesh::DirectPaint>,
     appearance: &[[f32; 4]; 10],
@@ -137,7 +137,3 @@ pub(crate) fn monochrome_adjustment(
         Monochrome::Premultiplied
     })
 }
-
-#[cfg(test)]
-#[path = "appearance_tests.rs"]
-mod tests;

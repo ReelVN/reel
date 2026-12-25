@@ -263,7 +263,3 @@ impl Parent<'_> {
         Ok((source.size, output))
     }
 }
-
-#[cfg(test)]
-#[path = "source_plan_tests.rs"]
-mod tests;

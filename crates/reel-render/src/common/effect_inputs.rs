@@ -98,7 +98,7 @@ pub(crate) struct Plan {
     pub(super) pinned_bytes: u64,
     pub(super) fixed_bytes: u64,
     pub(super) events: Vec<Event>,
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     pub(super) macrotiles: Vec<super::target_plan::macrotile::Candidate>,
     #[cfg_attr(
         not(feature = "profiling"),
@@ -111,8 +111,6 @@ pub(crate) struct Plan {
 }
 impl Plan {
     pub(super) fn diagnosed(self) -> Self {
-        #[cfg(all(test, feature = "gpu-tests"))]
-        testing::observe(&self);
         #[cfg(feature = "profiling")]
         crate::profiling::record_effect_input_plan(
             self.stats,
@@ -254,41 +252,4 @@ pub(super) fn exclusions(candidates: &[Candidate], chosen: &[usize], out: &mut V
         }
     }
     out.truncate(written);
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(all(test, feature = "gpu-tests"))]
-pub(crate) mod testing {
-    use super::*;
-    pub(crate) struct Sample {
-        pub inputs: usize,
-        pub bytes: u64,
-        pub pins: u64,
-        pub stats: Stats,
-    }
-    std::thread_local! {
-        static TRACE: std::cell::RefCell<Option<Vec<Sample>>> = const { std::cell::RefCell::new(None) };
-    }
-    pub(super) fn observe(plan: &Plan) {
-        TRACE.with_borrow_mut(|trace| {
-            if let Some(trace) = trace {
-                trace.push(Sample {
-                    inputs: plan.entries.len(),
-                    bytes: plan.bytes,
-                    pins: plan.pinned_bytes,
-                    stats: plan.stats,
-                });
-            }
-        });
-    }
-    pub(crate) fn collect<T>(run: impl FnOnce() -> T) -> (T, Vec<Sample>) {
-        TRACE.with_borrow_mut(|trace| {
-            assert!(trace.is_none());
-            *trace = Some(Vec::new());
-        });
-        let result = run();
-        (result, TRACE.with_borrow_mut(|trace| trace.take().unwrap()))
-    }
 }

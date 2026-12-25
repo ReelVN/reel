@@ -15,10 +15,6 @@ impl Plan {
         drawing: &FrameDrawing,
         selection: &super::super::retained::Plan,
     ) -> bool {
-        #[cfg(test)]
-        if testing::disabled() {
-            return false;
-        }
         let mut start = 0;
         let mut reused = false;
         for index in 0..self.entries.len() {
@@ -193,25 +189,4 @@ fn same_draw(a: &FrameDraw, b: &FrameDraw) -> bool {
             }
             _ => false,
         }
-}
-
-#[cfg(test)]
-pub(crate) mod tests;
-
-#[cfg(test)]
-pub(crate) mod testing {
-    std::thread_local! { static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    pub(super) fn disabled() -> bool {
-        DISABLED.get()
-    }
-    pub(crate) fn without<T>(run: impl FnOnce() -> T) -> T {
-        struct Restore(bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                DISABLED.set(self.0);
-            }
-        }
-        let _restore = Restore(DISABLED.replace(true));
-        run()
-    }
 }

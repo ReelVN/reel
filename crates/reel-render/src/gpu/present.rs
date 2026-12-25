@@ -58,8 +58,6 @@ struct Varying { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
                 entry: "fragment",
                 blend: None,
             },
-            #[cfg(test)]
-            None,
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,

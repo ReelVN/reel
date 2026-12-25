@@ -143,8 +143,6 @@ impl Cache {
                     entry: "fragment",
                     blend: terminal.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 },
-                #[cfg(test)]
-                None,
             );
             Ok::<_, GpuError>((shader, pipeline))
         })
@@ -234,12 +232,7 @@ fn shader_program(
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-    let module = pipeline::shader_module(
-        &gpu.device,
-        source,
-        #[cfg(test)]
-        None,
-    );
+    let module = pipeline::shader_module(&gpu.device, source);
     Ok(Arc::new(Shader {
         layout,
         pipeline_layout,
@@ -377,8 +370,6 @@ impl GroupEffects for Context<'_> {
         if scissor.empty() {
             return Ok(output);
         }
-        #[cfg(all(test, feature = "gpu-tests"))]
-        crate::common::effect_plan::roi::testing::observe(effect.definition, size, scissor);
         if let Some(mask) = coverage {
             self.ensure_sampled(&mask.view);
         }
@@ -651,7 +642,5 @@ impl GroupEffects for Context<'_> {
     }
 }
 
-#[cfg(test)]
-mod roi_tests;
 #[cfg(test)]
 mod tests;

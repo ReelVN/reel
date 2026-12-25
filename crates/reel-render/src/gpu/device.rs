@@ -41,8 +41,6 @@ pub struct Gpu {
     pub(super) limits: GpuLimits,
     lost: Arc<Mutex<Option<Arc<DeviceLoss>>>>,
     fault: Arc<Mutex<Option<Arc<DriverFault>>>>,
-    #[cfg(test)]
-    pub(super) upload_creations: super::resources::UploadCreations,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -56,8 +54,6 @@ impl Clone for Gpu {
             limits: self.limits,
             lost: self.lost.clone(),
             fault: self.fault.clone(),
-            #[cfg(test)]
-            upload_creations: Default::default(),
         }
     }
 }
@@ -154,8 +150,6 @@ impl Gpu {
             limits,
             lost,
             fault,
-            #[cfg(test)]
-            upload_creations: Default::default(),
         })
     }
     pub fn check(&self) -> Result<(), GpuError> {

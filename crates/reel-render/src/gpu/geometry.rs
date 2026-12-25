@@ -84,8 +84,6 @@ pub(super) struct Cache {
     pool: Mutex<Pool<Buffers>>,
     pub shapes: Mutex<crate::common::recording_cache::Shapes>,
     pub glyphs: Mutex<GlyphGeometry>,
-    #[cfg(test)]
-    pub uploaded_bytes: std::sync::atomic::AtomicU64,
 }
 fn reserve_storage(
     pool: &mut Pool<Buffers>,
@@ -131,8 +129,6 @@ impl Cache {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryUpload);
         let (mut storage, local_ticket) = self.acquire(gpu, budgets, local, batch, policy)?;
         let _uploaded = storage.storage.upload(encoder, storage.capacity, batch)?;
-        #[cfg(test)]
-        self.uploaded_bytes.fetch_add(_uploaded, Ordering::Relaxed);
         let metadata = if storage.storage.has_staging() {
             crate::common::draw_batch::Layout::record(
                 &mut storage.storage.layout,
@@ -309,15 +305,6 @@ impl Cache {
             (vertices, indices, None)
         };
         gpu.check()?;
-        #[cfg(test)]
-        {
-            gpu.upload_creations
-                .mesh_buffers
-                .fetch_add(2, Ordering::Relaxed);
-            gpu.upload_creations
-                .geometry_staging
-                .fetch_add(usize::from(reusable), Ordering::Relaxed);
-        }
         Ok((
             Box::new(Allocation {
                 capacity,

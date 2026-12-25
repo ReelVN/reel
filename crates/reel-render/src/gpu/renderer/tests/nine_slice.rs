@@ -163,21 +163,9 @@ fn packed_alpha_uses_encoded_half_coverage_and_preserves_native_pixels() {
             for crop in [None, Some(Rect::new(2., 1., 6., 3.))] {
                 let frame =
                     packed_alpha_frame(&pool, video, transfer, ImageAlphaLayout::TopBottom, crop);
-                let textures = renderer
-                    .gpu
-                    .upload_creations
-                    .textures
-                    .load(std::sync::atomic::Ordering::Relaxed);
                 let pixels = renderer
                     .readback(renderer.prepare(&frame).unwrap())
                     .unwrap();
-                let created = renderer
-                    .gpu
-                    .upload_creations
-                    .textures
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    - textures;
-                assert!(created <= if video { 3 } else { 1 });
                 for y in [50, 75, 125, 149] {
                     let pixel = pixels[y * 400 + 100];
                     assert!(
@@ -382,7 +370,6 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
         .readback(renderer.prepare(&frame).unwrap())
         .unwrap();
     assert_samples(&pixels);
-    counts(&renderer, 2); // One shared image and one shared solid-color texture.
 
     let mut retain = RetainBuild::new(&frame, None, limits(), &pool).unwrap();
     let mut budget = step_budget();

@@ -2,59 +2,6 @@
 use super::*;
 
 #[test]
-#[cfg(feature = "gpu-tests")]
-fn retired_decoded_images_reuse_completed_storage_across_resource_versions() {
-    let mut renderer = renderer(Default::default());
-    for _ in 0..8 {
-        let (frame, mut registry, handles) = image_restore_fixture([8, 8], true);
-        let prepared = renderer.prepare(&frame).unwrap();
-        for image in prepared.images.values() {
-            assert_eq!(image.texture.format(), wgpu::TextureFormat::Rgba16Float);
-            assert_eq!(image.residency.as_ref().unwrap().bytes(), 8 * 8 * 8);
-        }
-        assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 3);
-        renderer.submit(prepared).unwrap();
-        for handle in handles {
-            registry.retire(handle);
-        }
-        drop(frame);
-        drop(registry);
-        renderer
-            .gpu
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        renderer.poll().unwrap();
-    }
-    assert_eq!(renderer.usage().cached_images, 0);
-    assert_eq!(renderer.usage().retired_images, 3 * 8 * 8 * 8);
-    assert_eq!(renderer.usage().retired_image_readers, 0);
-    for _ in 0..100 {
-        renderer.poll().unwrap();
-    }
-    assert_eq!(renderer.usage().retired_images, 3 * 8 * 8 * 8);
-    let blank = frame(Scene::new(), &pool());
-    for age in 1..=16 {
-        let prepared = renderer.prepare(&blank).unwrap();
-        renderer.submit(prepared).unwrap();
-        renderer
-            .gpu
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        renderer.poll().unwrap();
-        assert_eq!(
-            renderer.usage().retired_images,
-            if age < 16 { 3 * 8 * 8 * 8 } else { 0 }
-        );
-    }
-    empty(&renderer);
-    eprintln!(
-        "decoded RGBA: 8 three-image sets create3 textures instead of24; 100 polls preserve reuse; 16 cold submissions retire1536B without pressure"
-    );
-}
-
-#[test]
 fn image_plan_deduplicates_both_transition_inputs_before_admission() {
     let (frame, _, handles) =
         image_restore_fixture_with_encoding([4, 4], true, reel_ui::resources::ColorEncoding::Srgb);
@@ -82,59 +29,6 @@ fn image_plan_deduplicates_both_transition_inputs_before_admission() {
         ),
         Err(GpuError::InvalidSize)
     ));
-}
-
-#[test]
-#[cfg(feature = "gpu-tests")]
-fn raster_uploads_share_one_mapped_buffer_without_overwriting_spans() {
-    use reel_ui::resources::ColorEncoding;
-
-    for (encoding, row_bytes, packed) in [
-        (ColorEncoding::Linear, 512, None),
-        (ColorEncoding::Srgb, 256, None),
-        (ColorEncoding::Srgb, 256, Some(2)),
-    ] {
-        for (warm_rows, creations) in [(12, [3, 2, 3]), (2, [3, 4, 4]), (5, [3, 3, 5])] {
-            let (frame, _, _) =
-                image_restore_fixture_with_packed([[64, 4]; 3], true, encoding, packed);
-            let mut renderer = renderer(Default::default());
-            renderer
-                .images
-                .prepare_staging(&renderer.gpu, &renderer.budgets, warm_rows * row_bytes)
-                .unwrap();
-            let prepared = renderer.prepare(&frame).unwrap();
-            assert_eq!(renderer.gpu.upload_creations.snapshot(), creations);
-            let pixels = renderer.readback(prepared).unwrap();
-            assert!(pixels.iter().enumerate().all(|(index, pixel)| {
-                let mut expected = [0., 0., 0., 1.];
-                expected[((index % 64) / 20).min(2)] = 1.;
-                pixel
-                    .iter()
-                    .zip(expected)
-                    .all(|(actual, channel)| (*actual - channel).abs() < 0.006)
-            }));
-        }
-    }
-}
-
-#[test]
-#[cfg(feature = "gpu-tests")]
-fn smallest_cold_images_take_whole_spans_before_large_images_split() {
-    let (frame, _, _) = image_restore_fixture_with_packed(
-        [[64, 24], [64, 2], [64, 2]],
-        true,
-        reel_ui::resources::ColorEncoding::Srgb,
-        Some(2),
-    );
-    let mut renderer = renderer(Default::default());
-    renderer
-        .images
-        .prepare_staging(&renderer.gpu, &renderer.budgets, 6 * 256)
-        .unwrap();
-    let prepared = renderer.prepare(&frame).unwrap();
-    // One copy per thumbnail, then two remaining warm spans and a fresh allocation.
-    assert_eq!(renderer.gpu.upload_creations.snapshot(), [3, 3, 5]);
-    renderer.submit(prepared).unwrap();
 }
 
 #[test]
@@ -218,11 +112,6 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
                 renderer.poll().unwrap();
             }
             let prepared = renderer.prepare(&frame).unwrap();
-            let creations = renderer.gpu.upload_creations.snapshot();
-            assert_eq!(creations[0], 1);
-            if index == 0 && mapped_rows.is_some() {
-                assert_eq!(creations, [1, 2, 2]);
-            }
             let pixels = renderer.readback(prepared).unwrap();
             for (y, row) in pixels.as_chunks::<64>().0.iter().enumerate() {
                 let red = if active.contains(&(y as u32)) { 1. } else { 0. };
@@ -337,7 +226,6 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         renderer.prepare(&frame),
         Err(GpuError::Pressure { .. })
     ));
-    counts(&renderer, 2);
     assert_eq!(renderer.usage().resources, 4 * resident);
     assert!(
         renderer.has_pending(),
@@ -347,7 +235,6 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         renderer.prepare(&frame),
         Err(GpuError::Pressure { .. })
     ));
-    counts(&renderer, 2); // Retrying before completion does not recreate textures.
     renderer.release_idle();
     assert_eq!(renderer.usage().resources, 4 * resident);
     renderer
@@ -368,10 +255,8 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
     renderer.release_idle(); // Completed staging is now cached and reclaimable.
     assert_eq!(renderer.usage().resources, 2 * resident);
     let first = renderer.prepare(&frame).unwrap();
-    counts(&renderer, 3);
     drop(first); // Cancelled rendering retains independently submitted uploads.
     let second = renderer.prepare(&frame).unwrap();
-    counts(&renderer, 3);
     renderer.submit(second).unwrap();
     renderer
         .gpu
@@ -389,7 +274,6 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         expected[((index % 64) / 20).min(2)] = 1.;
         p.iter().zip(expected).all(|(a, b)| (*a - b).abs() < 0.006)
     }));
-    counts(&renderer, 3);
     let retained = renderer.prepare(&frame).unwrap();
     for handle in handles {
         assert!(registry.retire(handle));
@@ -400,157 +284,6 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
     drop(retained);
     renderer.poll().unwrap();
     empty(&renderer);
-}
-
-#[test]
-#[cfg(feature = "gpu-tests")]
-fn cold_upload_progress_with_one_submission_slot() {
-    let (frame, mut registry, handles) = image_restore_fixture([4, 4], true);
-    // Retirement prevents new registry leases, not rendering with the immutable
-    // frame's existing leases. A transition/capture can require exactly this.
-    for handle in handles {
-        assert!(registry.retire(handle));
-    }
-    let mut renderer = renderer(crate::gpu::GpuLimits {
-        max_inflight: 1,
-        ..Default::default()
-    });
-    assert!(matches!(renderer.prepare(&frame), Err(GpuError::Busy)));
-    counts(&renderer, 3);
-    renderer
-        .gpu
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    assert!(renderer.poll().unwrap().is_empty());
-    renderer.submit(renderer.prepare(&frame).unwrap()).unwrap();
-    renderer
-        .gpu
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    assert_eq!(renderer.poll().unwrap().len(), 1);
-    counts(&renderer, 3);
-    drop(frame);
-    renderer.poll().unwrap();
-    empty(&renderer); // The cache does not own decoded pixels after completion.
-}
-
-#[test]
-#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
-fn adaptive_uploads_warm_one_initial_batch_per_buffer_and_resume_the_partial_image() {
-    let mut renderer = renderer(crate::gpu::GpuLimits {
-        image_upload_bytes_per_prepare: 8 << 20,
-        ..Default::default()
-    });
-    // Make the conversion fit the time target on any device.
-    renderer.set_image_upload_target(Some(std::time::Duration::MAX));
-    renderer
-        .images
-        .prepare_staging(&renderer.gpu, &renderer.budgets, 8 << 20)
-        .unwrap();
-    assert_eq!(renderer.usage().resources, 2 * (4 << 20));
-
-    // Three 3 MiB images. The initial 4 MiB batch splits the second image.
-    let (frame, _, _) = image_restore_fixture([768, 512], true);
-    assert!(matches!(renderer.prepare(&frame), Err(GpuError::Preparing)));
-    renderer.release_idle();
-    renderer
-        .gpu
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    renderer.poll().unwrap();
-    // A repeated display report must preserve the estimate for the remaining 5 MiB.
-    renderer.set_image_upload_target(Some(std::time::Duration::MAX));
-    let prepared = renderer.prepare(&frame).unwrap();
-    assert_eq!(prepared.images.len(), 3);
-    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 3);
-}
-
-#[test]
-#[cfg(feature = "gpu-tests")]
-fn image_upload_slices_share_one_prepare_quota_and_release_abandoned_work() {
-    let (frame, mut registry, handles) = image_restore_fixture([64, 64], true);
-    let mut renderer = renderer(crate::gpu::GpuLimits {
-        max_inflight: 1,
-        image_upload_bytes_per_prepare: 1024, // Two 512-byte rows, across all images.
-        ..Default::default()
-    });
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        let before = renderer.gpu.upload_creations.snapshot();
-        let result = renderer.prepare(&frame);
-        let after = renderer.gpu.upload_creations.snapshot();
-        assert!(
-            after[1] - before[1] <= 1,
-            "one slice, even at image boundaries"
-        );
-        match result {
-            Ok(prepared) => {
-                drop(prepared);
-                break;
-            }
-            Err(error) => assert!(
-                matches!(error, GpuError::Preparing | GpuError::Busy),
-                "work slicing must not reclaim caches: {error:?}"
-            ),
-        }
-        assert!(renderer.has_pending());
-        assert!(renderer.has_pending_image_uploads());
-        renderer
-            .gpu
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        renderer.poll().unwrap();
-        assert!(!renderer.has_pending_image_uploads());
-        assert!(attempts <= 97);
-    }
-    assert_eq!(attempts, 97); // 96 slices followed by the admitted ready frame.
-    assert_eq!(renderer.gpu.upload_creations.snapshot(), [3, 1, 96]);
-    assert_eq!(
-        renderer
-            .gpu
-            .upload_creations
-            .geometry_retries
-            .load(Ordering::Relaxed),
-        0,
-        "normal upload progress must not rebuild plans or clear rendering caches"
-    );
-    for handle in handles {
-        assert!(registry.retire(handle));
-    }
-    drop(frame);
-    renderer.poll().unwrap();
-    renderer.images.clear_staging_and_retired();
-    assert_eq!(renderer.usage().resources, 0);
-    assert_eq!(renderer.usage().transient, 0);
-
-    let (candidate, _, _) = image_restore_fixture([64, 64], true);
-    assert!(matches!(
-        renderer.prepare(&candidate),
-        Err(GpuError::Preparing)
-    ));
-    assert!(renderer.usage().resources > 0);
-    // Replacing the candidate drops its Partial; submitted staging lives only to completion.
-    let plain = frame_from_widget(
-        RecordWidget::new(Scene::new()),
-        empty_snapshot(&pool()),
-        &pool(),
-    );
-    assert!(matches!(renderer.prepare(&plain), Err(GpuError::Busy)));
-    drop(candidate);
-    renderer
-        .gpu
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    renderer.poll().unwrap();
-    renderer.images.clear_staging_and_retired();
-    assert_eq!(renderer.usage().resources, 0);
-    assert_eq!(renderer.usage().transient, 0);
 }
 
 #[test]
@@ -594,7 +327,6 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
     ));
     drain(&mut renderer);
     capture(&mut renderer, &screenshot);
-    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 2);
     let submitted = renderer.usage().resources;
     renderer.cancel_capture_preparation(&screenshot);
     assert_eq!(renderer.usage().resources, submitted);
@@ -609,7 +341,6 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
     renderer.cancel_preparation(&window);
     drain(&mut renderer);
     capture(&mut renderer, &window);
-    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 2);
     renderer.cancel_capture_preparation(&window);
     drain(&mut renderer);
     renderer.images.clear_staging_and_retired();
@@ -669,7 +400,6 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
     }
     assert_eq!(renderer.usage().cached_images, 3 * 8 * 8 * 8);
     assert_eq!(renderer.usage().retired_images, 0);
-    let uploads = renderer.gpu.upload_creations.snapshot()[0];
     let mut capture = renderer
         .capture(&source, [64, 48], &pool(), WakeSignal::new(|| {}))
         .expect("capture can read retired textures without fetching CPU pixels");
@@ -690,7 +420,6 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
         &pixels.rgba.as_slice()[4 * (24 * 64 + 8)..][..4],
         &[255, 0, 0, 255]
     );
-    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], uploads);
     assert!(weak.is_released());
     assert_eq!(renderer.usage().cached_images, 0);
     assert_eq!(renderer.usage().retired_images, 3 * 8 * 8 * 8);

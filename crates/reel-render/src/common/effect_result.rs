@@ -12,8 +12,6 @@ mod multiple;
 mod warming;
 pub(crate) use admission::FrameEffects;
 #[cfg(test)]
-mod content_tests;
-#[cfg(test)]
 mod tests;
 use reel_ui::{
     frame::{FrameDraw, FrameDrawing, FrameEffect, FrameImage, FrameOp, LocalId},

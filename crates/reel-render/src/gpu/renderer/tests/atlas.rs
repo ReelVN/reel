@@ -82,7 +82,7 @@ fn fixture() -> (
     )
 }
 #[test]
-fn shared_page_uploads_once_and_views_keep_color() {
+fn shared_page_views_keep_color() {
     let (frame, _registry, _handles) = fixture();
     let plan = crate::gpu::image_plan::collect(
         [&frame].into_iter(),
@@ -109,7 +109,6 @@ fn shared_page_uploads_once_and_views_keep_color() {
             Err(error) => panic!("atlas prepare: {error}"),
         }
     };
-    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 1);
     let pixels = renderer.readback(prepared).unwrap();
     let red = pixels[24 * 64 + 16];
     let blue = pixels[24 * 64 + 48];

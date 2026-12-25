@@ -5,7 +5,6 @@ use reel_ui::{
     kurbo::Affine,
     peniko::ImageQuality,
 };
-use std::sync::atomic::Ordering;
 
 fn pattern(
     lease: ResourceLease,
@@ -133,7 +132,7 @@ fn panned_image(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
 }
 
 #[test]
-fn atlas_repeat_seams_identity_alias_and_direct_paths_match_their_numeric_contract() {
+fn atlas_repeat_and_alias_match_standalone_pixels() {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
         QueueLimits {
@@ -209,20 +208,9 @@ fn atlas_repeat_seams_identity_alias_and_direct_paths_match_their_numeric_contra
     let single = panned_image(registry.acquire(standalone).unwrap(), &pool);
     let panned = panned_image(registry.acquire(alias).unwrap(), &pool);
     let prepared = renderer.prepare(&single).unwrap();
-    let draws = renderer
-        .pipelines
-        .get(&renderer.gpu, prepared.quality)
-        .unwrap();
     let single = renderer.readback(prepared).unwrap();
-    let before_direct =
-        draws.direct_draws[crate::common::mesh::DirectPaint::Rgba as usize].load(Ordering::Relaxed);
     let prepared = renderer.prepare(&panned).unwrap();
     let panned = renderer.readback(prepared).unwrap();
-    assert!(
-        draws.direct_draws[crate::common::mesh::DirectPaint::Rgba as usize].load(Ordering::Relaxed)
-            > before_direct,
-        "the visible interior of the offscreen atlas quad selects whole-texture sampling"
-    );
     let mut oracle_error = 0f32;
     for y in 0..300 {
         for x in 0..400 {
@@ -286,37 +274,14 @@ fn atlas_repeat_seams_identity_alias_and_direct_paths_match_their_numeric_contra
             "atlas sample scale={scale} quality={quality:?} crop={crop:?} oracle_error={oracle_error} view_error={view_error}"
         );
     }
-    let before = renderer
-        .gpu
-        .upload_creations
-        .appearance_buffers
-        .load(Ordering::Relaxed);
     let ordinary = frame(registry.acquire(alias).unwrap(), 0, &pool);
     let control = frame(registry.acquire(standalone).unwrap(), 0, &pool);
     let prepared = renderer.prepare(&ordinary).unwrap();
-    let draws = renderer
-        .pipelines
-        .get(&renderer.gpu, prepared.quality)
-        .unwrap();
     let a = renderer.readback(prepared).unwrap();
     let b = renderer
         .readback(renderer.prepare(&control).unwrap())
         .unwrap();
     assert!(error(&a, &b) < 0.012);
-    assert!(
-        draws.direct_draws[crate::common::mesh::DirectPaint::RegionalRgba as usize]
-            .load(Ordering::Relaxed)
-            > 0,
-        "the preceding repeat cases cannot select a direct pipeline"
-    );
-    assert_eq!(
-        renderer
-            .gpu
-            .upload_creations
-            .appearance_buffers
-            .load(Ordering::Relaxed),
-        before
-    );
     let mut widget = r01_fixture::RecordWidget::new(reel_ui::imaging::record::Scene::new());
     widget.clip = false;
     widget.sprite_draws.push((

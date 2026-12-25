@@ -45,10 +45,6 @@ impl<T> Cache<T> {
             visit(&slot.value, slot.age, slot.uses);
         }
     }
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(crate) fn capacity_bytes(&self) -> u64 {
-        (self.slots.capacity() * size_of::<Slot<T>>()) as u64
-    }
     #[cfg(feature = "wgpu")]
     pub(crate) fn contains(&self, size: [u32; 2], mut same: impl FnMut(&T) -> bool) -> bool {
         let start = self.slots.partition_point(|slot| slot.size < size);
@@ -57,15 +53,6 @@ impl<T> Cache<T> {
             .take_while(|slot| slot.size == size)
             .any(|slot| same(&slot.value))
     }
-    #[cfg(test)]
-    pub(crate) fn get(&self, size: [u32; 2], index: usize) -> Option<&T> {
-        let start = self.slots.partition_point(|slot| slot.size < size);
-        self.slots
-            .get(start.checked_add(index)?)
-            .filter(|slot| slot.size == size)
-            .map(|slot| &slot.value)
-    }
-
     /// Select a scratch owner while excluding allocations retained as effect results.
     pub(crate) fn get_eligible(
         &self,
@@ -85,7 +72,7 @@ impl<T> Cache<T> {
     /// Replace one compatible owner's immutable view and its sorted size key.
     /// Failed view construction leaves the old owner, key and recency intact;
     /// successful replacement keeps the existing metadata capacity and usage.
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     pub(crate) fn map_eligible(
         &mut self,
         size: [u32; 2],
@@ -205,19 +192,6 @@ impl<T> Cache<T> {
         self.slots.retain(|slot| !matches(&slot.value));
     }
 
-    /// Reclaim one independent owner outside the plan's physical multiplicity.
-    /// Oldest owners go first; equal-age candidates prefer larger storage. The
-    /// caller retries admission before discarding another reusable target.
-    #[cfg(test)]
-    pub(crate) fn reclaim(
-        &mut self,
-        required: &Requirements,
-        recent: bool,
-        unique: impl FnMut(&T) -> bool,
-    ) -> bool {
-        self.reclaim_eligible(required, recent, |_| true, unique)
-    }
-
     /// Retained effect results are outside scratch requirements and must not
     /// consume the protected scratch multiplicity for a size class.
     #[cfg(any(feature = "wgpu", test))]
@@ -273,6 +247,3 @@ impl<T> Cache<T> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

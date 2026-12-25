@@ -19,10 +19,6 @@ impl Context<'_> {
         image: &resources::Image,
         coverage: Option<&reel_core::image_coverage::ImageCoverage>,
     ) -> Result<bool, GpuError> {
-        #[cfg(test)]
-        if !self.sprite_instances_enabled {
-            return Ok(false);
-        }
         if self.mesh_clip.is_some()
             || image.yuv.is_some()
             || matches!(
@@ -211,11 +207,6 @@ impl Context<'_> {
         for start in (0..pending.geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
             let end = (start + quad_instances::MAX_INSTANCES).min(pending.geometry.instances.len());
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
-            #[cfg(test)]
-            self.gpu
-                .upload_creations
-                .draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             pass.draw_indexed(0..6, 0, start as u32..end as u32);
         }
         Ok(())

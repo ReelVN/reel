@@ -177,8 +177,6 @@ impl Target {
         }
     }
     pub fn attachment(&self, clear: bool) -> wgpu::RenderPassColorAttachment<'_> {
-        #[cfg(all(test, feature = "gpu-tests"))]
-        pass_trace::record(&self.texture, clear);
         wgpu::RenderPassColorAttachment {
             view: self.multisample.as_ref().unwrap_or(&self.view),
             resolve_target: self.multisample.as_ref().map(|_| &self.view),
@@ -192,44 +190,6 @@ impl Target {
                 store: wgpu::StoreOp::Store,
             },
         }
-    }
-}
-
-#[cfg(all(test, feature = "gpu-tests"))]
-pub(super) mod pass_trace {
-    use std::cell::{Cell, RefCell};
-    thread_local! { static TRACE: RefCell<Option<Vec<wgpu::Texture>>> = const { RefCell::new(None) }; static CLEARS: Cell<usize> = const { Cell::new(0) }; }
-    pub fn record(texture: &wgpu::Texture, clear: bool) {
-        TRACE.with_borrow_mut(|trace| {
-            if let Some(trace) = trace {
-                if clear {
-                    CLEARS.with(|count| count.set(count.get() + 1));
-                }
-                trace.push(texture.clone());
-            }
-        });
-    }
-    pub fn collect_counts<T>(work: impl FnOnce() -> T) -> (T, usize, usize) {
-        let (value, passes) = collect(work);
-        (value, passes.len(), CLEARS.with(Cell::get))
-    }
-    pub fn collect<T>(work: impl FnOnce() -> T) -> (T, Vec<wgpu::Texture>) {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                TRACE.with_borrow_mut(|trace| *trace = None);
-            }
-        }
-        CLEARS.with(|count| count.set(0));
-        TRACE.with_borrow_mut(|trace| {
-            assert!(trace.is_none());
-            *trace = Some(Vec::new());
-        });
-        let reset = Reset;
-        let value = work();
-        let trace = TRACE.with_borrow_mut(Option::take).unwrap();
-        drop(reset);
-        (value, trace)
     }
 }
 

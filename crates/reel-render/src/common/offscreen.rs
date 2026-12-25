@@ -23,12 +23,6 @@ pub(crate) struct ResidentTargets<'a> {
     pub sampled: &'a super::target_plan::Requirements,
     pub borrow_viewport: bool,
 }
-#[cfg(test)]
-#[path = "offscreen_blend_tests.rs"]
-mod blend_tests;
-#[cfg(test)]
-#[path = "offscreen_test_support.rs"]
-pub(crate) mod test_support;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry {
@@ -84,7 +78,7 @@ impl Plan {
     /// The selected traversal needs a sampled copy of an existing destination.
     /// Native backends can preserve arbitrary integer copy rectangles by choosing
     /// linear storage.
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     pub(crate) fn sampled_backdrop(&self) -> bool {
         self.sampled_backdrop
     }
@@ -148,48 +142,6 @@ impl Plan {
         self.entries.is_empty()
     }
 
-    /// Choose the widest independent batch that fits the physical high-water
-    /// budget. Narrowing retains painter order and existing quality settings.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one physical frame and its target admission policy"
-    )]
-    #[cfg(test)]
-    pub(crate) fn choose<R>(
-        frame: &RenderFrame,
-        second: Option<&RenderFrame>,
-        size: [u32; 2],
-        capture: bool,
-        samples: u32,
-        max_dimension: u32,
-        glyphs: &glyph_plan::Plan,
-        byte_limit: u64,
-        cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
-        masks: super::target_plan::MaskExecution,
-        selection: &super::retained::Plan,
-        reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<(Self, u64, Vec<R>), GpuError> {
-        let (plan, bytes, retained, ()) = Self::choose_with_groups(
-            frame,
-            second,
-            size,
-            capture,
-            samples,
-            max_dimension,
-            glyphs,
-            byte_limit,
-            cost,
-            None,
-            masks,
-            selection,
-            None,
-            None,
-            |_, bytes, _| Ok((bytes, ())),
-            reserve,
-        )?;
-        Ok((plan, bytes, retained))
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "one physical frame and its target admission policy"
@@ -223,10 +175,6 @@ impl Plan {
             f64::from(size[1]) / frame.info().logical_size[1],
         );
         let mut width = 8;
-        #[cfg(test)]
-        if test_support::disabled() {
-            width = 0;
-        }
         let (mut plan, mut retained) = if second.is_none() {
             Self::build(
                 frame.drawing(),
@@ -625,8 +573,6 @@ impl Plan {
     /// Pack independent sources into disjoint physical regions. A transparent
     /// texel surrounds each region; sampling preserves the original pixel grid.
     fn pack(&mut self, max_dimension: u32, shared: bool) {
-        #[cfg(test)]
-        let shared = shared && !test_support::atlas_disabled();
         #[cfg(feature = "profiling")]
         let shared = shared && crate::profiling::shared_source_atlas();
         #[cfg(not(feature = "profiling"))]

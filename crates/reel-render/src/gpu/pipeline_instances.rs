@@ -92,8 +92,6 @@ impl Pipelines {
                         .is_none()
                         .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 },
-                #[cfg(test)]
-                None,
             ))
         })?;
         slots[key] = Some(pipeline.clone());

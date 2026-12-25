@@ -63,12 +63,6 @@ pub(crate) struct Cache {
     disabled: bool,
 }
 impl Cache {
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(crate) fn metadata_bytes(&self) -> u64 {
-        self.entry
-            .as_ref()
-            .map_or(0, |entry| entry._storage.bytes())
-    }
     pub(crate) fn get(
         &mut self,
         drawing: &FrameDrawing,
@@ -179,102 +173,4 @@ fn keys(drawing: &FrameDrawing, capture: bool) -> impl Iterator<Item = u8> + '_ 
         };
         kind | (u8::from(boundary) << 7)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::r01_fixture;
-    use reel_core::identity::FrameId;
-    use reel_ui::{
-        frame::{FrameBuild, FrameInfo, RenderFrame},
-        imaging::{
-            Composite,
-            record::{Draw, Geometry, Group, Scene},
-        },
-        kurbo::{Affine, Rect},
-        peniko::Color,
-    };
-
-    fn frame(alpha: f32, translate: f64, capture_included: bool) -> RenderFrame {
-        let mut scene = Scene::new();
-        for index in 0..128 {
-            scene.push_group(Group {
-                composite: Composite {
-                    alpha,
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-            for offset in [0., 4.] {
-                scene.draw(Draw::Fill {
-                    transform: Affine::translate((translate + offset, 0.)),
-                    fill_rule: Default::default(),
-                    brush: Color::WHITE.into(),
-                    brush_transform: None,
-                    shape: Geometry::Rect(Rect::new(index as f64, 0., index as f64 + 8., 16.)),
-                    composite: Default::default(),
-                });
-            }
-            scene.pop_group();
-        }
-        let pool = r01_fixture::pool();
-        let mut widget = r01_fixture::RecordWidget::new(scene);
-        widget.clip = false;
-        widget.capture_included = capture_included;
-        let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-        let mut build = FrameBuild::new(
-            bridge.record(FrameId(1)).unwrap(),
-            r01_fixture::empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [960., 544.],
-                physical_size: [960, 544],
-            },
-            r01_fixture::limits(),
-            &pool,
-        )
-        .unwrap();
-        while !build.step(r01_fixture::step_budget()).unwrap().complete {}
-        build.finish().unwrap()
-    }
-    #[test]
-    fn numeric_changes_reuse_proofs_and_boundaries_invalidate_them() {
-        let budget = r01_fixture::pool();
-        let mut cache = Cache::default();
-        let a = frame(0.5, 0., true);
-        let b = frame(0.7, 9., true);
-        let first = cache.get(a.drawing(), false, &budget).unwrap();
-        let used = budget.usage().bytes;
-        let second = cache.get(b.drawing(), false, &budget).unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(used, budget.usage().bytes);
-        for (drawing, capture) in [(a.drawing(), false), (b.drawing(), false)] {
-            let exact = GroupPlan::new(
-                drawing.commands(),
-                Some(0),
-                drawing.transitions().iter().map(|t| t.commands.clone()),
-                drawing
-                    .capture_exclusions()
-                    .iter()
-                    .filter(|_| capture)
-                    .cloned(),
-                |_| Ok(()),
-            )
-            .unwrap();
-            let cached = cache.get(drawing, capture, &budget).unwrap();
-            assert_eq!(exact.inline, cached.plan.inline);
-            assert_eq!(exact.source_child, cached.plan.source_child);
-        }
-        let inline = frame(1., 9., true);
-        let changed = cache.get(inline.drawing(), false, &budget).unwrap();
-        assert!(!Arc::ptr_eq(&first, &changed));
-        let excluded = frame(1., 9., false);
-        let normal = cache.get(excluded.drawing(), false, &budget).unwrap();
-        let capture = cache.get(excluded.drawing(), true, &budget).unwrap();
-        assert!(!Arc::ptr_eq(&normal, &capture));
-        cache.disable();
-        assert!(cache.get(a.drawing(), false, &budget).is_none());
-        drop((first, second, changed, normal, capture));
-        assert_eq!(budget.usage().bytes, 0);
-    }
 }

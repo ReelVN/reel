@@ -4,29 +4,6 @@ use crate::common::scissor::Scissor;
 use reel_ui::{frame::FrameGroup, resources::EffectSourceFootprint};
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, feature = "gpu-tests"))]
-pub(crate) mod testing {
-    use super::*;
-    pub type Invocation = ([u8; 32], [u32; 2], Scissor);
-    std::thread_local! {
-        static TRACE: std::cell::RefCell<Option<Vec<Invocation>>> = const { std::cell::RefCell::new(None) };
-    }
-    pub fn observe(id: [u8; 32], size: [u32; 2], scissor: Scissor) {
-        TRACE.with_borrow_mut(|trace| {
-            if let Some(trace) = trace {
-                trace.push((id, size, scissor));
-            }
-        });
-    }
-    pub fn collect<T>(run: impl FnOnce() -> T) -> (T, Vec<Invocation>) {
-        TRACE.with_borrow_mut(|trace| {
-            assert!(trace.is_none());
-            *trace = Some(Vec::new());
-        });
-        let result = run();
-        (result, TRACE.with_borrow_mut(|trace| trace.take().unwrap()))
-    }
-}
 
 /// Reduce source fragment work without changing viewport, storage or sampling.
 /// The ordinary color effect is this isolated source's only consumer. Other

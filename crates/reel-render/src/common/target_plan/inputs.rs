@@ -126,7 +126,7 @@ impl Input<'_> {
             )?;
             scratch.events = Some(inputs.events.clone());
         }
-        #[cfg(any(feature = "gxm", test))]
+        #[cfg(feature = "gxm")]
         if select_macrotiles {
             reserve((inputs.macrotiles.len() * size_of::<macrotile::Candidate>()) as u64)?;
             scratch.macrotiles = inputs.macrotiles.clone();
@@ -280,7 +280,7 @@ impl Input<'_> {
                 plan.events.push(*event);
             }
         }
-        #[cfg(any(feature = "gxm", test))]
+        #[cfg(feature = "gxm")]
         for mut candidate in scratch.macrotiles {
             if chosen.iter().any(|&index| {
                 let source = &candidates[index];

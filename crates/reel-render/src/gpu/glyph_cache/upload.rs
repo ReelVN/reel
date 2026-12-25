@@ -79,15 +79,6 @@ pub(super) fn flush(
                     depth_or_array_layers: 1,
                 },
             );
-            #[cfg(test)]
-            {
-                gpu.upload_creations
-                    .staging
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                gpu.upload_creations
-                    .copies
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
             Ok(())
         },
         |_| (),

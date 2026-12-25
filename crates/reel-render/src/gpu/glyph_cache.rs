@@ -384,10 +384,6 @@ impl GlyphCache {
                 texture_binding_view_dimension: None,
                 view_formats: &[],
             });
-            #[cfg(test)]
-            gpu.upload_creations
-                .textures
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut allocator = AtlasAllocator::new(size2(size[0] as i32, size[1] as i32));
             let allocation = allocator.allocate(requested).unwrap();
             let page = Arc::new(Page {

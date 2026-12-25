@@ -239,12 +239,7 @@ impl Cache {
                     label: Some("mask expression"),
                     entries: &bindings,
                 });
-            let shader = pipeline::shader_module(
-                &gpu.device,
-                &code,
-                #[cfg(test)]
-                None,
-            );
+            let shader = pipeline::shader_module(&gpu.device, &code);
             let entry = match pass {
                 Pass::Transition => "transition",
                 Pass::SourceOver => "fragment",
@@ -261,8 +256,6 @@ impl Cache {
                     blend: (pass == Pass::SourceOver)
                         .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 },
-                #[cfg(test)]
-                None,
             );
             (layout, render)
         })?;

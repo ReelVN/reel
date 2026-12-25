@@ -914,17 +914,7 @@ impl PaintState {
             appearance,
             ..
         } = self;
-        #[cfg(test)]
-        {
-            gpu.upload_creations
-                .brush_groups
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         let appearance_buffer = appearance.as_ref().map(|values| {
-            #[cfg(test)]
-            gpu.upload_creations
-                .appearance_buffers
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("brush appearance"),
                 contents: bytemuck::cast_slice(values),
@@ -1003,22 +993,11 @@ impl PaintState {
         if let Some(pipeline) = coverage_target {
             pipeline
         } else if self.coverage {
-            #[cfg(test)]
-            pipelines
-                .coverage_draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             &pipelines.coverage
         } else if self.yuv.is_some() {
             &pipelines.yuv
         } else if let Some(direct) = self.direct {
             let index = direct as usize;
-            #[cfg(test)]
-            pipelines.direct_draws[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            #[cfg(test)]
-            if let Some(opaque) = self.opaque {
-                pipelines.opaque_draws[opaque as usize]
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
             if let Some(bounded) = pipelines.bounded.as_ref().filter(|_| self.bounded) {
                 let index = crate::common::precision::paint_index(direct);
                 if let Some(opaque) = self.opaque {
@@ -1127,11 +1106,6 @@ impl Context<'_> {
             pass.set_bind_group(0, brush.as_ref(), &[]);
             for entry in run {
                 let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
-                #[cfg(test)]
-                self.gpu
-                    .upload_creations
-                    .draws
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let pipeline = entry.state.pipeline(&self.pipelines, coverage_target);
                 if previous_pipeline != Some(pipeline) {
                     pass.set_pipeline(pipeline);

@@ -1,7 +1,5 @@
 //! Exclusive, budgeted effect-uniform slots recycled after GPU completion.
-use super::{
-    Gpu, GpuError, effect::Compiled, renderer::Budgets, resources::Image, targets::Target,
-};
+use super::{Gpu, GpuError, effect::Compiled, renderer::Budgets, resources::Image, targets::Target};
 use reel_core::budget::BudgetCategory;
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use std::{
@@ -117,10 +115,6 @@ impl Slot {
                 gpu.queue
                     .write_buffer(&self.buffer, offset, &self.pending[range.clone()]);
                 self.previous[range.clone()].copy_from_slice(&self.pending[range]);
-                #[cfg(test)]
-                gpu.upload_creations
-                    .effect_uniform_bytes
-                    .fetch_add(len, std::sync::atomic::Ordering::Relaxed);
             }
         }
         self.initialized = true;
@@ -144,13 +138,8 @@ impl State {
     }
 }
 #[derive(Default)]
-pub(super) struct Cache(Mutex<State>, #[cfg(test)] std::sync::atomic::AtomicBool);
+pub(super) struct Cache(Mutex<State>);
 impl Cache {
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn disable_for_test(&self, value: bool) {
-        self.1.store(value, std::sync::atomic::Ordering::Relaxed);
-        self.clear();
-    }
     pub(super) fn clear(&self) {
         let mut state = self.0.lock().unwrap();
         state.clear();
@@ -177,10 +166,6 @@ impl Cache {
             released as u64,
         );
         released
-    }
-    #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn test_len(&self) -> usize {
-        self.0.lock().unwrap().slots.len()
     }
     pub(super) fn submitted(&self) {
         let mut state = self.0.lock().unwrap();
@@ -266,15 +251,6 @@ impl Cache {
         reuse: bool,
         sampler: &wgpu::Sampler,
     ) -> Result<(Storage, BudgetTicket), GpuError> {
-        #[cfg(test)]
-        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(GpuError::Budget {
-                domain: "transient",
-                category: Some(BudgetCategory::Temporary),
-                requested: 0,
-                available: 0,
-            });
-        }
         let layout = Layout::new(gpu, parameters.len(), images.len())?;
         let mut state = self.0.lock().unwrap();
         let position = reuse
@@ -326,10 +302,6 @@ impl Cache {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            #[cfg(test)]
-            gpu.upload_creations
-                .effect_uniform_buffers
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Box::new(Slot {
                 layout,
                 buffer,
@@ -421,10 +393,6 @@ impl Cache {
                 layout: compiled.layout(),
                 entries: &entries,
             }));
-            #[cfg(test)]
-            gpu.upload_creations
-                .effect_bind_groups
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             slot.compiled = Some(compiled);
             slot.source = source_owner;
             slot.coverage = coverage_owner;
@@ -466,20 +434,6 @@ pub(super) fn fallback(
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     use wgpu::util::DeviceExt;
-    #[cfg(test)]
-    {
-        use std::sync::atomic::Ordering;
-        gpu.upload_creations
-            .effect_uniform_buffers
-            .fetch_add(2 + usize::from(!images.is_empty()), Ordering::Relaxed);
-        gpu.upload_creations
-            .effect_bind_groups
-            .fetch_add(1, Ordering::Relaxed);
-        gpu.upload_creations.effect_uniform_bytes.fetch_add(
-            (160 + parameters.len().max(1) * 16 + images.len() * 32) as u64,
-            Ordering::Relaxed,
-        );
-    }
     let parameter_slots: Vec<_> = if parameters.is_empty() {
         vec![[0.; 4]]
     } else {

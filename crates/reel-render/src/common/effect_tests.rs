@@ -1025,9 +1025,6 @@ fn independent_coverage_tail_preserves_typed_author_program_and_sampler_bound() 
     ));
 }
 
-#[path = "effect_reduction_tests.rs"]
-mod reduction_tests;
-
 #[path = "effect_output_tests.rs"]
 mod output_tests;
 

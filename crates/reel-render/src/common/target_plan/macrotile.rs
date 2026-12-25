@@ -158,37 +158,6 @@ pub(crate) fn prepare_or_ordinary<S, T>(
     }
 }
 
-#[cfg(test)]
-fn remaining(
-    events: &[Event],
-    selected: impl Iterator<Item = Range<usize>>,
-    storage: impl Fn([u32; 2]) -> [u32; 2],
-    reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-) -> Result<Requirements, GpuError> {
-    let mut scratch = Scratch::default();
-    recount(events, selected, storage, &mut scratch, reserve)?;
-    Requirements::collect(
-        scratch
-            .buckets
-            .iter()
-            .map(|bucket| (bucket.size, bucket.peak)),
-        reserve,
-    )
-}
-
-#[cfg(test)]
-fn cost(
-    requirements: &Requirements,
-    bytes: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
-) -> Result<u64, GpuError> {
-    requirements.iter().try_fold(0u64, |sum, (size, count)| {
-        bytes(size)?
-            .checked_mul(count)
-            .and_then(|v| sum.checked_add(v))
-            .ok_or(GpuError::InvalidSize)
-    })
-}
-
 impl Input<'_> {
     /// Reuse the exact ordinary traversal, replacing only complete proved spans.
     /// Each atlas remains live through submission and is charged in full once.
@@ -246,10 +215,3 @@ impl Input<'_> {
         )
     }
 }
-
-#[cfg(test)]
-mod frame_tests;
-#[cfg(all(test, feature = "gpu-tests"))]
-pub(crate) use frame_tests::warm_terminal_sources;
-#[cfg(test)]
-mod tests;

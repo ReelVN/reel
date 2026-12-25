@@ -19,32 +19,6 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-#[cfg(test)]
-#[derive(Default)]
-pub(super) struct UploadCreations {
-    pub(super) textures: std::sync::atomic::AtomicUsize,
-    pub(super) staging: std::sync::atomic::AtomicUsize,
-    pub(super) copies: std::sync::atomic::AtomicUsize,
-    pub(super) draws: std::sync::atomic::AtomicUsize,
-    pub(super) mesh_buffers: std::sync::atomic::AtomicUsize,
-    pub(super) geometry_retries: std::sync::atomic::AtomicUsize,
-    pub(super) geometry_staging: std::sync::atomic::AtomicUsize,
-    pub(super) brush_groups: std::sync::atomic::AtomicUsize,
-    pub(super) appearance_buffers: std::sync::atomic::AtomicUsize,
-    pub(super) effect_uniform_buffers: std::sync::atomic::AtomicUsize,
-    pub(super) effect_bind_groups: std::sync::atomic::AtomicUsize,
-    pub(super) effect_uniform_bytes: std::sync::atomic::AtomicU64,
-    pub(super) backdrop_copies: std::sync::atomic::AtomicUsize,
-    pub(super) disable_backdrop_copy: std::sync::atomic::AtomicBool,
-}
-#[cfg(all(test, feature = "gpu-tests"))]
-impl UploadCreations {
-    pub(super) fn snapshot(&self) -> [usize; 3] {
-        use std::sync::atomic::Ordering;
-        [&self.textures, &self.staging, &self.copies].map(|n| n.load(Ordering::Relaxed))
-    }
-}
-
 pub struct Image {
     pub view: wgpu::TextureView,
     pub(super) brush: super::draw::BrushCache,
@@ -298,10 +272,6 @@ impl WhiteTexture {
                 view_formats: &[],
             },
         )?;
-        #[cfg(test)]
-        gpu.upload_creations
-            .textures
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -363,10 +333,6 @@ pub(super) fn create_image(
 ) -> Result<Image, GpuError> {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTextureCreate);
     gpu.check()?;
-    #[cfg(test)]
-    gpu.upload_creations
-        .textures
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (texture, view) = create_sampled_storage(
         gpu,
         &wgpu::TextureDescriptor {
@@ -497,10 +463,6 @@ pub(super) fn create_texture(
         return Err(GpuError::InvalidSize);
     }
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTextureCreate);
-    #[cfg(test)]
-    gpu.upload_creations
-        .textures
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (texture, view) = create_sampled_storage(
         gpu,
         &wgpu::TextureDescriptor {
@@ -574,12 +536,6 @@ pub(super) fn texture_rows(
         let (entries, _) = pixels.bytes()[offset as usize..].as_chunks::<4>();
         entries
     });
-    #[cfg(test)]
-    if reusable.is_none() {
-        gpu.upload_creations
-            .staging
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
     let owned;
     let staging = if let Some(span) = reusable {
         span
@@ -670,10 +626,6 @@ pub(super) fn texture_rows(
     if reusable.is_none() {
         staging.buffer.unmap();
     }
-    #[cfg(test)]
-    gpu.upload_creations
-        .copies
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let edge = descriptor.format.block_size();
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
@@ -715,12 +667,6 @@ fn upload_rows_with(
     let size = image.size;
     let row = raster_row_bytes(size[0], image.texture.format()) as u32;
     let height = rows.end - rows.start;
-    #[cfg(test)]
-    if reusable.is_none() {
-        gpu.upload_creations
-            .staging
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
     let owned;
     let staging = if let Some(span) = reusable {
         span
@@ -743,10 +689,6 @@ fn upload_rows_with(
     if reusable.is_none() {
         staging.buffer.unmap();
     }
-    #[cfg(test)]
-    gpu.upload_creations
-        .copies
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
             buffer: staging.buffer,

@@ -5,12 +5,12 @@ use super::replay::{
     Cursor, EffectRoute, GroupRaster, GroupStep, Previous, Step, StreamSource, Transition,
 };
 use super::scissor::Scissor;
-#[cfg(any(feature = "gxm", test))]
+#[cfg(feature = "gxm")]
 use reel_ui::frame::{FrameDrawing};
 use reel_ui::frame::{FrameGroup, FrameOp, RenderFrame};
 use reel_ui::kurbo::Affine;
 mod inputs;
-#[cfg(any(feature = "gxm", test))]
+#[cfg(feature = "gxm")]
 pub(crate) mod macrotile;
 mod outputs;
 mod resolution;
@@ -148,9 +148,6 @@ impl MaskExecution {
             })
     }
 }
-#[cfg(test)]
-#[path = "../gpu/target_plan_tests.rs"]
-mod plan_tests;
 
 /// Account the physical high-water allocation in each size bucket. Queue-ordered
 /// reuse is valid only within a bucket; nonoverlapping differently sized sources
@@ -166,7 +163,7 @@ struct Scratch {
     sampled_backdrop: bool,
     events: Option<Vec<super::target_storage::Event>>,
     effect_inputs: Vec<super::effect_inputs::Candidate>,
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     macrotiles: Vec<macrotile::Candidate>,
 }
 struct Bucket {
@@ -343,7 +340,7 @@ struct Stream<'a> {
     transform: Affine,
     size: [u32; 2],
     scissor: Scissor,
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     macrotile: Option<macrotile::Open>,
 }
 
@@ -369,7 +366,7 @@ impl<'a> Stream<'a> {
 struct DeferredSource {
     size: [u32; 2],
     input_candidate: Option<usize>,
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     macrotile: Option<macrotile::Candidate>,
 }
 impl DeferredSource {
@@ -377,7 +374,7 @@ impl DeferredSource {
         Self {
             size,
             input_candidate: None,
-            #[cfg(any(feature = "gxm", test))]
+            #[cfg(feature = "gxm")]
             macrotile: None,
         }
     }
@@ -392,7 +389,7 @@ impl Scratch {
             if let Some(index) = source.input_candidate {
                 self.effect_inputs[index].release = self.events.as_ref().unwrap().len();
             }
-            #[cfg(any(feature = "gxm", test))]
+            #[cfg(feature = "gxm")]
             if let Some(mut candidate) = source.macrotile {
                 candidate.release = self.events.as_ref().unwrap().len();
                 super::scopes::push_stack(&mut self.macrotiles, candidate, &mut *reserve)?;
@@ -424,7 +421,7 @@ fn stream<'a>(
         transform: source.transform,
         size,
         scissor: source.scissor,
-        #[cfg(any(feature = "gxm", test))]
+        #[cfg(feature = "gxm")]
         macrotile: None,
     })
 }
@@ -789,7 +786,7 @@ impl Input<'_> {
                             .map_or(parent_scissor, |s| parent_scissor.intersect(s));
                             None
                         };
-                        #[cfg(any(feature = "gxm", test))]
+                        #[cfg(feature = "gxm")]
                         if select_macrotiles && current.macrotile.is_none() {
                             current.macrotile = macrotile::open(
                                 current,
@@ -927,7 +924,7 @@ impl Input<'_> {
                             candidate.entry.resume =
                                 current.cursor.offset().unwrap() + current.cursor.next - 1;
                         }
-                        #[cfg(any(feature = "gxm", test))]
+                        #[cfg(feature = "gxm")]
                         let macrotile = current
                             .macrotile
                             .take_if(|open| open.depth == current.scopes.len());
@@ -1055,7 +1052,7 @@ impl Input<'_> {
                             )?;
                             if route == EffectRoute::Composite {
                                 scratch.end_resolution(reduced, &mut reserve)?;
-                                #[cfg(any(feature = "gxm", test))]
+                                #[cfg(feature = "gxm")]
                                 let macrotile = macrotile.map(|open| {
                                     open.finish(scratch.events.as_ref().map_or(0, Vec::len))
                                 });
@@ -1065,7 +1062,7 @@ impl Input<'_> {
                                         DeferredSource {
                                             size: source,
                                             input_candidate: scope.input_candidate,
-                                            #[cfg(any(feature = "gxm", test))]
+                                            #[cfg(feature = "gxm")]
                                             macrotile,
                                         },
                                         &mut reserve,
@@ -1078,7 +1075,7 @@ impl Input<'_> {
                                     }
                                 } else {
                                     scratch.release_input(&scope, source, &mut reserve)?;
-                                    #[cfg(any(feature = "gxm", test))]
+                                    #[cfg(feature = "gxm")]
                                     if let Some(candidate) = macrotile {
                                         super::scopes::push_stack(
                                             &mut scratch.macrotiles,

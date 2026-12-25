@@ -26,9 +26,6 @@ impl Cache {
         {
             storage.storage.upload_instances(encoder, batch)?;
             policy.optional.set(true);
-            #[cfg(test)]
-            self.uploaded_bytes
-                .fetch_add(requested.vertices, Ordering::Relaxed);
             return Ok((storage, ticket));
         }
         let stage_bytes = requested.vertices.next_multiple_of(wgpu::MAP_ALIGNMENT);
@@ -77,17 +74,6 @@ impl Cache {
         let staging = reusable.then(|| Staging::new(gpu, stage_bytes, "reel instance upload"));
         gpu.check()?;
         reel_core::profile::geometry_upload(requested.bytes());
-        #[cfg(test)]
-        {
-            self.uploaded_bytes
-                .fetch_add(requested.bytes(), Ordering::Relaxed);
-            gpu.upload_creations
-                .mesh_buffers
-                .fetch_add(3, Ordering::Relaxed);
-            gpu.upload_creations
-                .geometry_staging
-                .fetch_add(usize::from(reusable), Ordering::Relaxed);
-        }
         if reusable {
             policy.optional.set(true);
         }

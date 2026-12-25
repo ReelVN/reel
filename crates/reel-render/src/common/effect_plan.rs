@@ -1,28 +1,8 @@
 //! Shared parameter, coordinate and resource admission for prepared effects.
 pub(crate) mod implicit_mesh;
-#[cfg(test)]
-mod raster_tests;
 pub(crate) mod roi;
 #[cfg(test)]
 mod terminal_tests;
-#[cfg(all(test, feature = "gpu-tests"))]
-pub(crate) mod testing {
-    std::thread_local! {
-        static LEGACY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    pub(super) fn legacy() -> bool {
-        LEGACY.get()
-    }
-    /// Compare the new local calculation with the former frame-space product.
-    pub(crate) fn with_legacy<T>(run: impl FnOnce() -> T) -> T {
-        LEGACY.with(|legacy| {
-            assert!(!legacy.replace(true));
-            let result = run();
-            legacy.set(false);
-            result
-        })
-    }
-}
 use super::GpuError;
 use reel_ui::{
     frame::{FrameDrawing, FrameEffect, RecordLocation},
@@ -121,10 +101,6 @@ pub(crate) fn output_transform(
     parent: Option<(&reel_ui::frame::FrameGroup, Affine)>,
     outer: Affine,
 ) -> Affine {
-    #[cfg(all(test, feature = "gpu-tests"))]
-    if testing::legacy() {
-        return outer * group.effect_to_target;
-    }
     parent
         .filter(|(parent, _)| same_source_domain(group, Some(parent)))
         .map_or_else(|| outer * group.effect_to_target, |(_, local)| local)

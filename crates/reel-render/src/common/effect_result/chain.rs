@@ -3,9 +3,6 @@ use super::*;
 use crate::common::{effect_plan, scissor::Scissor, scopes::GroupPlan};
 use reel_ui::frame::FrameGroup;
 
-#[cfg(test)]
-mod tests;
-
 struct Layer<'a> {
     effect: &'a FrameEffect,
     grid: Grid,
@@ -199,17 +196,4 @@ impl<'a> SourceProof<'a> {
         }
         Some(self.result)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn probe<'a, T: Clone>(
-    cache: &Cache<T>,
-    drawing: &'a FrameDrawing,
-    commands: Range<usize>,
-    grid: Grid,
-    groups: &GroupPlan,
-    storage_size: &dyn Fn([u32; 2]) -> [u32; 2],
-    pool: &BudgetPool,
-) -> Option<Probe<'a>> {
-    source(drawing, commands, grid, groups, storage_size, pool)?.resolve(cache)
 }

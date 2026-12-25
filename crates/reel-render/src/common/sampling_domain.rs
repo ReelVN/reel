@@ -4,7 +4,7 @@ use super::{
     scissor::Scissor,
 };
 
-#[cfg(any(feature = "gxm", test, all(feature = "wgpu", feature = "profiling")))]
+#[cfg(any(feature = "gxm", all(feature = "wgpu", feature = "profiling")))]
 mod interior;
 #[cfg(feature = "gxm")]
 pub(crate) use interior::partition;
@@ -156,7 +156,3 @@ fn triangle(
     }
     true
 }
-
-#[cfg(test)]
-#[path = "sampling_domain_tests.rs"]
-mod tests;

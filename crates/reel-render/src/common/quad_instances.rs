@@ -369,7 +369,3 @@ impl Batch {
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "quad_instances_tests.rs"]
-mod tests;

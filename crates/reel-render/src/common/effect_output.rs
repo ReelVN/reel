@@ -4,8 +4,6 @@ use reel_ui::{
     frame::{FrameDrawing, FrameOp},
     stage::effect::EffectType,
 };
-#[cfg(test)]
-mod tests;
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
@@ -21,10 +19,6 @@ pub(super) struct Plan {
 impl Plan {
     pub fn begin(&mut self) {
         self.collecting = true;
-        #[cfg(test)]
-        {
-            self.collecting = !testing::disabled();
-        }
     }
     pub fn crop(&self, push: usize) -> Option<Crop> {
         self.entries
@@ -65,22 +59,4 @@ pub(super) fn macro_source(
                         && shader.descriptor.textures == 0
                 })
         })
-}
-
-#[cfg(test)]
-pub(crate) mod testing {
-    std::thread_local! { static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    pub(super) fn disabled() -> bool {
-        DISABLED.get()
-    }
-    pub(crate) fn without<T>(run: impl FnOnce() -> T) -> T {
-        struct Restore(bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                DISABLED.set(self.0);
-            }
-        }
-        let _restore = Restore(DISABLED.replace(true));
-        run()
-    }
 }

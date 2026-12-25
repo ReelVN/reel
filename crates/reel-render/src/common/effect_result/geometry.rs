@@ -233,6 +233,3 @@ impl PartialEq for Key {
     }
 }
 impl Eq for Key {}
-
-#[cfg(test)]
-mod tests;

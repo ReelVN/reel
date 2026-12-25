@@ -15,7 +15,7 @@ pub(crate) struct ParentCursor {
 }
 impl Plan {
     /// The first producer identifies an independent window in this drawing.
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(feature = "gxm")]
     pub(crate) fn window(&self, command: usize) -> Option<(usize, usize)> {
         let index = self
             .entries

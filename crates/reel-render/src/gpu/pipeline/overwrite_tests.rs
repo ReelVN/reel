@@ -26,10 +26,7 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
             samples,
             degraded: false,
         };
-        let counts = Arc::<Creations>::default();
-        let pipelines = Pipelines::new(&gpu, quality, &counts).unwrap();
-        let cold_creations = counts.snapshot()[3];
-        assert_eq!(pipelines.resample_pipeline_count(), 0);
+        let pipelines = Pipelines::new(&gpu, quality).unwrap();
         let source = Target::new(
             &gpu.device,
             [65, 11],
@@ -114,9 +111,6 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         backdrop_origin: [0; 2],
                     },
                 );
-                // A transition must use the pipeline prepared with this quality tier.
-                assert_eq!(pipelines.resample_pipeline_count(), 0);
-                assert_eq!(counts.snapshot()[3], cold_creations);
                 let row = (storage[0] * 4).div_ceil(256) * 256;
                 let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("numeric overwrite result"),

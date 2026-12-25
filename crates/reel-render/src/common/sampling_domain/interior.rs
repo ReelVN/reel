@@ -114,7 +114,7 @@ pub(crate) fn regional_interior(
 
 /// A disjoint cover of the original clip. The first rectangle is the proved
 /// direct interior; the following four keep the original regional program.
-#[cfg(any(feature = "gxm", test))]
+#[cfg(feature = "gxm")]
 pub(crate) fn partition(outer: Scissor, inner: Scissor) -> [Scissor; 5] {
     [
         inner,
@@ -141,6 +141,3 @@ pub(crate) fn partition(outer: Scissor, inner: Scissor) -> [Scissor; 5] {
         },
     ]
 }
-
-#[cfg(test)]
-mod tests;

@@ -54,10 +54,6 @@ pub(super) fn upload(
     } else {
         let create = |i| {
             let [width, height] = image.plane_size(i);
-            #[cfg(test)]
-            gpu.upload_creations
-                .textures
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("video plane"),
                 size: wgpu::Extent3d {
@@ -126,10 +122,6 @@ pub(super) fn upload(
         &buffer.buffer
     } else {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageStagingCreate);
-        #[cfg(test)]
-        gpu.upload_creations
-            .staging
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         one_off = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("YUV video upload"),
             size: staging_size,
@@ -209,10 +201,6 @@ pub(super) fn upload(
     if let Some(buffer) = reusable {
         buffer.remap(encoder);
     }
-    #[cfg(test)]
-    gpu.upload_creations
-        .copies
-        .fetch_add(image.plane_count(), std::sync::atomic::Ordering::Relaxed);
     Ok(output)
 }
 

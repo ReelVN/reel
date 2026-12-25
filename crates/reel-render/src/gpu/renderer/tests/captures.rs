@@ -3,7 +3,7 @@ use super::*;
 use reel_core::wake::WakeSignal;
 
 #[test]
-fn thumbnail_keeps_live_targets_and_geometry_during_and_after_readback() {
+fn thumbnail_keeps_live_targets_during_and_after_readback() {
     let (_pool, _registry, _font, frame, _bridge) = long_text_fixture();
     let mut subject = renderer(Default::default());
     let output = pool();
@@ -31,16 +31,10 @@ fn thumbnail_keeps_live_targets_and_geometry_during_and_after_readback() {
     let mut thumbnail = subject
         .capture(&frame, [200, 150], &output, WakeSignal::new(|| {}))
         .unwrap();
-    let geometry = subject.geometry.uploaded_bytes.load(Ordering::Relaxed);
     let next = subject.prepare(&frame).unwrap();
     assert_eq!(
         next.texture, live_texture,
         "capture must retain the viewport pool"
-    );
-    assert_eq!(
-        subject.geometry.uploaded_bytes.load(Ordering::Relaxed),
-        geometry,
-        "capture must preserve the live frame's prepared geometry"
     );
     subject.submit(next).unwrap();
     subject

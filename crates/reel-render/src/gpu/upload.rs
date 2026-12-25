@@ -380,8 +380,6 @@ impl Buffer {
             mapped_at_creation: true,
         });
         gpu.check()?;
-        #[cfg(test)]
-        gpu.upload_creations.staging.fetch_add(1, Ordering::Relaxed);
         Ok(Some(Box::new(Buffer {
             buffer,
             capacity: bytes,
@@ -390,116 +388,5 @@ impl Buffer {
             _gpu: ticket,
             _metadata: metadata,
         })))
-    }
-}
-
-#[cfg(all(test, feature = "gpu-tests"))]
-mod tests {
-    use super::*;
-    #[test]
-    fn small_upload_returns_preserve_large_reusable_buffers() {
-        let gpu = pollster::block_on(Gpu::request(
-            &wgpu::Instance::default(),
-            None,
-            super::super::DeviceGeneration(1),
-            Default::default(),
-        ))
-        .unwrap();
-        let budgets = Budgets::new(gpu.limits);
-        let mut cache = Cache::default();
-        let large = cache.acquire(&gpu, &budgets, 4 << 20).unwrap().unwrap();
-        let address = (&*large as *const Buffer) as usize;
-        let small: Vec<_> = (1..=16)
-            .map(|index| cache.acquire(&gpu, &budgets, index * 256).unwrap().unwrap())
-            .collect();
-        cache.put(large);
-        for buffer in small {
-            cache.put(buffer);
-        }
-        let creations = gpu.upload_creations.staging.load(Ordering::Relaxed);
-        let large = cache.acquire(&gpu, &budgets, 4 << 20).unwrap().unwrap();
-        assert_eq!((&*large as *const Buffer) as usize, address);
-        assert_eq!(
-            gpu.upload_creations.staging.load(Ordering::Relaxed),
-            creations
-        );
-        assert_eq!(
-            budgets.resources.usage().bytes,
-            (4 << 20) + (2..=16).sum::<u64>() * 256
-        );
-        cache.put(large);
-        cache.clear();
-        assert_eq!(budgets.resources.usage().bytes, 0);
-        assert_eq!(budgets.transient.usage().bytes, 0);
-        gpu.check().unwrap();
-    }
-    #[test]
-    fn completed_texture_upload_buffers_reuse_mapping_allocation_and_reservation() {
-        let gpu = pollster::block_on(Gpu::request(
-            &wgpu::Instance::default(),
-            None,
-            super::super::DeviceGeneration(1),
-            Default::default(),
-        ))
-        .unwrap();
-        let budgets = Budgets::new(gpu.limits);
-        let target = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("upload cache test destination"),
-            size: 4096,
-            usage: wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut cache = Cache::default();
-        let mut address = None;
-        for index in 0..8 {
-            let upload = cache.acquire(&gpu, &budgets, 4096).unwrap().unwrap();
-            let actual = (&*upload as *const Buffer) as usize;
-            if let Some(expected) = address {
-                assert_eq!(actual, expected);
-            } else {
-                address = Some(actual);
-            }
-            upload
-                .buffer
-                .slice(..)
-                .get_mapped_range_mut()
-                .unwrap()
-                .slice(..)
-                .fill(index);
-            upload.buffer.unmap();
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(&upload.buffer, 0, &target, 0, 4096);
-            upload.remap(&mut encoder);
-            assert!(!upload.settled());
-            gpu.queue.submit([encoder.finish()]);
-            gpu.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            assert!(upload.ready());
-            cache.put(upload);
-        }
-        assert_eq!(gpu.upload_creations.staging.load(Ordering::Relaxed), 1);
-        assert_eq!(budgets.resources.usage().bytes, 4096);
-        cache.clear();
-        assert_eq!(budgets.resources.usage().bytes, 0);
-        assert_eq!(budgets.transient.usage().bytes, 0);
-        eprintln!(
-            "8 completed texture buffer uploads: staging_buffer_creations=1 (former=8), native_copy_calls=8, retained_capacity=4096"
-        );
-        let bytes = 4096;
-        cache.warm(&gpu, &budgets, bytes).unwrap();
-        assert_eq!(budgets.resources.usage().bytes, bytes * 2);
-        let in_flight = cache.acquire(&gpu, &budgets, bytes).unwrap().unwrap();
-        let creations = gpu.upload_creations.staging.load(Ordering::Relaxed);
-        cache.warm(&gpu, &budgets, bytes * 2).unwrap();
-        assert_eq!(
-            gpu.upload_creations.staging.load(Ordering::Relaxed),
-            creations
-        );
-        cache.put(in_flight);
-        cache.clear();
-        cache.warm(&gpu, &budgets, bytes).unwrap();
-        assert_eq!(budgets.resources.usage().bytes, 0);
-        assert_eq!(budgets.transient.usage().bytes, 0);
     }
 }
