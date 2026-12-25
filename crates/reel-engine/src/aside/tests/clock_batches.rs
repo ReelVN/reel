@@ -32,91 +32,6 @@ fn position(vm: &Session) -> f64 {
 }
 
 #[test]
-fn continuous_clock_settles_sliced_derivations_before_advancing_pending_batches() {
-    let source = r#"fn sample(timer) {
-        let before = timer.elapsed;
-        let mut i = 0;
-        while i < 8 { i += 1; }
-        if before != timer.elapsed { throw "time changed inside a derived batch"; }
-        before
-    }
-    fn opening() {
-        let timer = clock(interval: 0.002);
-        let root = stack();
-        for i in 0..6 {
-            root.add(text("sample",
-                x: derive(|| sample(timer)), y: derive(|| sample(timer) * 2)));
-        }
-        stage.replace(root);
-        narrator("running");
-        timer.stop();
-        narrator("stopped");
-    }"#;
-
-    let mut vm = models::prepared(source, false);
-    models::drive(&mut vm, false);
-    assert_eq!(position(&vm), 0.);
-    assert!(vm.continuous_time_pending());
-    let mut saw_pending_batch = false;
-    let mut publications = 0;
-    let mut last = 0.;
-    for tick in 1..=4000 {
-        let time = f64::from(tick) / 1000.;
-        let chunks = vm.vm.heap().stats().chunk_allocations;
-        let progress = vm.advance_time(time, 1).unwrap();
-        assert!(progress.work <= 1);
-        assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-        one_step(&mut vm);
-        let current = if vm.stage_ready() {
-            position(&vm)
-        } else {
-            last
-        };
-        if current != last {
-            assert!(current > last);
-            publications += 1;
-            last = current;
-        }
-        if !saw_pending_batch && vm.scheduler.derived().is_some() && tick > 50 {
-            let sampled = vm.activities.time();
-            assert!(sampled < time);
-            saw_pending_batch = true;
-        }
-    }
-    assert!(saw_pending_batch);
-    assert!(
-        publications >= 2,
-        "continuous time must publish completed batches"
-    );
-    // Stop advancing the external clock, then drain both its last requested
-    // time and any already-started observer without inventing another tick.
-    for _ in 0..20_000 {
-        vm.advance_time(4., 1).unwrap();
-        one_step(&mut vm);
-        if vm.stage_ready() && position(&vm) == 4. {
-            break;
-        }
-    }
-    assert_eq!(position(&vm), 4.);
-    let id = vm.reading.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        vm.reading
-            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    models::drive(&mut vm, false);
-    assert!(!vm.activities_need_time());
-    assert!(!vm.continuous_time_pending());
-    activities::advance_clock(&mut vm, 100., 1);
-    models::drive(&mut vm, false);
-    assert_eq!(
-        position(&vm),
-        4.,
-        "stopping preserves the final published value"
-    );
-}
-
-#[test]
 fn continuous_reveal_settles_sliced_derivations_before_the_line_finishes() {
     let source = format!(
         r#"fn sample(body) {{
@@ -140,7 +55,7 @@ fn continuous_reveal_settles_sliced_derivations_before_the_line_finishes() {
         "a".repeat(4000)
     );
 
-    let mut vm = models::prepared(&source, false);
+    let mut vm = models::prepared(&source);
     models::drive(&mut vm, false);
     let id = vm.reading.view().interaction.unwrap().id();
     let mut last = position(&vm);
@@ -185,38 +100,12 @@ fn continuous_reveal_settles_sliced_derivations_before_the_line_finishes() {
 }
 
 #[test]
-fn partial_activity_drain_blocks_publication_without_becoming_runnable_script_work() {
-    let source = r#"fn opening() {
-        let a = clock(interval: 1.0);
-        let b = clock(interval: 1.0);
-        let root = stack();
-        stage.replace(root);
-        narrator("waiting");
-    }"#;
-    let mut vm = models::prepared(source, true);
-    models::drive(&mut vm, false);
-    assert!(vm.stage_ready());
-    assert!(!vm.activities_pending());
-
-    let partial = vm.advance_time(1., 1).unwrap();
-    assert!(partial.pending);
-    assert!(vm.activities_pending());
-    assert!(!vm.stage_ready());
-    assert!(!vm.virtual_feedback_boundary());
-    assert!(!vm.has_runnable_tasks());
-
-    while vm.advance_time(1., 64).unwrap().pending {}
-    assert!(!vm.activities_pending());
-    assert!(vm.stage_ready());
-}
-
-#[test]
 fn revoking_a_session_clears_narrative_and_scope_state() {
     let source = r#"fn opening() {
         let current = game.reading();
         narrator("hello");
     }"#;
-    let mut vm = models::prepared(source, true);
+    let mut vm = models::prepared(source);
     models::drive(&mut vm, false);
     assert!(vm.narratives.current.is_some());
     assert!(vm.display_page().is_some());

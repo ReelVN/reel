@@ -37,7 +37,6 @@ fn chapter_rejects_a_write_through_a_captured_global_before_the_first_effect() {
  }
  fn unsafe_write(state){let add=||{score+=1;};add();}
  "#,
-        false,
     );
     drive(&mut vm, false);
     assert!(
@@ -60,7 +59,7 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
             narrator("home");
             return state.score;
         }"#;
-    let mut vm = prepared(source, false);
+    let mut vm = prepared(source);
     let parent = vm.task();
     drive(&mut vm, false);
     assert_ne!(vm.task(), parent);
@@ -88,7 +87,7 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
         (current.replace("story_ver: 7", "story_ver: 8"), false),
         (current.replace("crossroads", "changed"), false),
     ] {
-        let mut vm = prepared(&script, true);
+        let mut vm = prepared(&script);
         drive(&mut vm, false);
         let previous = vm.reading.view().interaction.unwrap().id();
         let task = vm.task();
@@ -118,7 +117,7 @@ fn replay_consumes_external_success_and_failure_once() {
             catch error { if error!="missing" {throw error;} }
             narrator("saved");
         }"#;
-    let mut vm = prepared(source, true);
+    let mut vm = prepared(source);
     let mut last = None;
     for reply in [SaveResult::Done, SaveResult::Failed("missing".into())] {
         drive(&mut vm, false);
@@ -152,7 +151,7 @@ let won=story.record("game",||{
             state.score+=won;
             narrator("score");
         }"#;
-    let mut vm = prepared(source, false);
+    let mut vm = prepared(source);
     drive(&mut vm, false);
     assert!(vm.story_save(&None).is_err());
     let locked = vm.reading.view().history[0].interaction_id().generation();
@@ -182,7 +181,6 @@ fn speech_handle_reaches_each_author_wait_once() {
     let mut vm = prepared(
         r#"fn opening(){story.play("chapter",{});}
  fn chapter(data){let line=narrator("A",wait:false);line.wait();line.append("B");narrator("C");}"#,
-        false,
     );
     drive(&mut vm, false);
     for count in 0..=2 {
@@ -209,7 +207,6 @@ fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
             let path=choose([{key:"a",label:"First"},{key:"b",label:"Second"}]);
             if path=="a" {narrator("A");} else {narrator("B");}
         }"#,
-        false,
     );
     drive(&mut vm, false);
     models::advance_dialogue(&mut vm);

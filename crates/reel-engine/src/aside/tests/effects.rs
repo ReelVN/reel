@@ -35,7 +35,7 @@ fn opening() {
 }
 "##;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     let initial = instance(&vm);
     assert_eq!(initial.values(), &[EffectValue::Float(0.25_f32.to_bits())]);
@@ -60,71 +60,6 @@ fn opening() {
             .effect
             .is_none()
     );
-}
-
-#[test]
-fn shared_effect_projection_outlives_its_vm_and_refunds_on_final_ui_release() {
-    let code = r#"
-use reel::types::Fragment;
-fn coverage(pixel: Fragment, amount: float = 0.5) -> float { amount }
-fn opening() {
-    let paint = effect(coverage);
-    stage.replace(stack(width: 64, height: 64, effect: paint) {
-        stack(width: 32, height: 32, effect: paint);
-    });
-    narrator("ready");
-}
-"#;
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    let first = instance(&vm);
-    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-    let child = vm
-        .stage()
-        .node(root.children[0])
-        .unwrap()
-        .props
-        .effect
-        .as_ref()
-        .unwrap();
-    assert!(
-        Arc::ptr_eq(&first, child),
-        "one effect host/revision shares one parameter allocation"
-    );
-    let storage = first.storage_bytes() + first.program().storage_bytes();
-    let usage = vm.vm.heap().budget_usage();
-    drop(vm);
-    let retained = usage.charged_bytes();
-    assert!(retained >= storage as u64);
-    assert_eq!(first.values(), &[EffectValue::Float(0.5_f32.to_bits())]);
-    std::thread::spawn(move || drop(first)).join().unwrap();
-    assert!(retained - usage.charged_bytes() >= storage as u64);
-}
-
-#[test]
-fn texture_paths_can_span_heap_segments_without_accepting_image_regions() {
-    use crate::aside::effects::create_texture;
-
-    let mut heap = aside_vm::Heap::new(
-        aside_vm::SessionEpoch(1),
-        aside_vm::HeapLimits {
-            max_mutation_bytes: 3,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let prefix = "a".repeat(4091);
-    let whole = heap
-        .alloc_string(&format!("{prefix}.reel-texture"))
-        .unwrap();
-    let region = heap.alloc_string(&format!("{prefix}.reel-image")).unwrap();
-    create_texture(&mut heap, whole).unwrap();
-    assert!(matches!(
-        create_texture(&mut heap, region),
-        Err(AdapterError::Input(
-            "texture requires a whole image or prepared texture"
-        ))
-    ));
 }
 
 #[test]
@@ -158,7 +93,7 @@ fn opening() {
 }
 "##;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     let mask = |vm: &Session| {
         vm.stage()

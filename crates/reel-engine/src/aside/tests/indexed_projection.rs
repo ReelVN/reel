@@ -22,7 +22,6 @@ fn clamping_a_selection_updates_its_bound_sibling_in_the_same_sync() {
         editor.value = "x";
         narrator("clamped");
     }"#,
-        true,
     );
     models::drive(&mut vm, false);
     let marker = vm
@@ -43,7 +42,7 @@ fn mounted() -> Session {
         stage.replace(root);
         narrator("ready");
     }"#;
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     vm
 }
@@ -141,7 +140,7 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
         narrator("settled");
         if retained[1].x != 1 { throw "detached root lost"; }
     }"#;
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     let first = vm.stage().detached_roots().next().unwrap();
     assert_eq!(vm.stage().detached_roots().len(), 128);
@@ -195,7 +194,7 @@ fn opening() {
     stage.replace(stack(effect: paint) { stack(effect: paint); stack(); });
     narrator("ready");
 }"#;
-    let mut vm = models::prepared(code, true);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let child = vm.stage().node(root).unwrap().children[0];

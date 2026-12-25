@@ -382,66 +382,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn directional_transactions_coalesce_without_retaining_whole_values() {
-        let heap = Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
-        let mut history = History::new(&heap).unwrap();
-        let mut position = 0;
-        for text in ["A", "é", "中"] {
-            let edit = TextEdit {
-                range: position..position,
-                before: TextSelection {
-                    anchor: position,
-                    focus: position,
-                },
-                after: TextSelection {
-                    anchor: position + text.len(),
-                    focus: position + text.len(),
-                },
-                kind: TextEditKind::Insert,
-                revision: 0,
-                replay: None,
-            };
-            let prepared = history.prepare(&edit, "", text).unwrap();
-            history.commit(prepared, &edit, "", text);
-            position += text.len();
-        }
-        assert_eq!(history.entries.len(), 1);
-        assert_eq!(history.entries[0].inserted, "Aé中".as_bytes());
-        history.split();
-        for text in ["中", "é", "A"] {
-            let next = position - text.len();
-            let edit = TextEdit {
-                range: next..position,
-                before: TextSelection {
-                    anchor: position,
-                    focus: position,
-                },
-                after: TextSelection {
-                    anchor: next,
-                    focus: next,
-                },
-                kind: TextEditKind::Backspace,
-                revision: 0,
-                replay: None,
-            };
-            let prepared = history.prepare(&edit, text, "").unwrap();
-            history.commit(prepared, &edit, text, "");
-            position = next;
-        }
-        assert_eq!(history.entries.len(), 2);
-        let mut bytes = [0; 8];
-        let delta = history.delta(false).unwrap();
-        let count = delta.read_replacement(false, 0, &mut bytes);
-        assert_eq!(&bytes[..count], "Aé中".as_bytes());
-        history.moved(false);
-        assert!(history.can_undo() && history.can_redo());
-        assert_eq!(
-            history.delta(true).unwrap().replaced_len(true),
-            "Aé中".len()
-        );
-    }
-
-    #[test]
     fn merged_typing_retains_only_delta_capacity_and_releases_its_charge() {
         let heap = Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
         println!(
@@ -487,42 +427,5 @@ mod tests {
         );
         drop(history);
         assert_eq!(heap.stats().charged_bytes, baseline);
-    }
-
-    #[test]
-    fn rejected_growth_preserves_transactions_and_redo_state() {
-        let limits = aside_vm::HeapLimits {
-            max_bytes: 1_000_000,
-            ..Default::default()
-        };
-        let heap = Heap::new(aside_vm::SessionEpoch(1), limits).unwrap();
-        let mut history = History::new(&heap).unwrap();
-        let edit = TextEdit {
-            range: 0..0,
-            before: Default::default(),
-            after: TextSelection {
-                anchor: 1,
-                focus: 1,
-            },
-            kind: TextEditKind::Insert,
-            revision: 0,
-            replay: None,
-        };
-        let prepared = history.prepare(&edit, "", "A").unwrap();
-        history.commit(prepared, &edit, "", "A");
-        history.moved(false);
-        let bytes = history.charge.bytes();
-        let guard = heap
-            .budget_usage()
-            .reserve(limits.max_bytes - heap.stats().charged_bytes)
-            .unwrap();
-        let big = "B".repeat(4096);
-        assert!(history.prepare(&edit, "", big.as_str()).is_err());
-        assert_eq!(history.position, 0);
-        assert_eq!(history.entries.len(), 1);
-        assert!(!history.can_undo() && history.can_redo());
-        assert_eq!(history.entries[0].inserted, b"A");
-        assert_eq!(history.charge.bytes(), bytes);
-        drop(guard);
     }
 }

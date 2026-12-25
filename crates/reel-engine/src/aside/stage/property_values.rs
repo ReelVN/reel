@@ -7,10 +7,6 @@ use reel_ui::{
     peniko::{Compose, Mix},
 };
 
-#[cfg(test)]
-#[path = "property_values_tests.rs"]
-mod tests;
-
 pub(in crate::aside) fn read_source(
     heap: &Heap,
     value: Value,

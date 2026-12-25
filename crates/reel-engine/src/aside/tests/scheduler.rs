@@ -14,7 +14,7 @@ fn waiting_tasks(count: usize) -> Session {
         await completion();
     }}"#
     );
-    let mut vm = prepared(&code, false);
+    let mut vm = prepared(&code);
     drive(&mut vm, false);
     assert_eq!(vm.scheduler.callbacks().len(), count);
     assert_eq!(vm.scopes.live.len(), count);
@@ -38,7 +38,6 @@ fn restart_halts_ordinary_and_derived_execution_until_host_replacement() {
     let mut vm = prepared(
         r#"fn opening() { game.start(next); throw "ran old story"; }
            fn next() { 42 }"#,
-        false,
     );
     drive(&mut vm, false);
     assert!(vm.start_requested().is_some());
@@ -88,7 +87,7 @@ fn scope_host_retirement_invalidates_cached_callbacks_at_the_same_time() {
         narrator("after");
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     settle_once(&mut vm);
     let time = vm.activities.time();

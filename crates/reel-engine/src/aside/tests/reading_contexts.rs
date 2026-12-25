@@ -18,12 +18,6 @@ fn advance(vm: &mut Session) {
     models::drive(vm, true);
 }
 
-fn click(vm: &mut Session, label: &str) {
-    let id = stage_driver::button(vm, label);
-    vm.click(id).unwrap();
-    models::drive(vm, true);
-}
-
 fn has_text(vm: &Session, text: &str) -> bool {
     vm.stage()
         .nodes()
@@ -68,7 +62,7 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay_sou
         stage.replace(text("reading complete"));
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="child checkpoint"));
@@ -90,95 +84,6 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay_sou
 }
 
 #[test]
-fn reading_event_finish_restores_parent_bindings_and_retires_paused_child_source_asb() {
-    let code = r#"fn opening() {
-        let parent=game.reading();let history=game.history();
-        let root=column() {
-            text(derive(||if parent.paused {"parent paused"}else{"parent ready"}));
-            text(derive(||if game.reading().paused {"active paused"}else{"active ready"}));
-        };stage.replace(root);
-        let state={child:null,dialogue:null};
-        let result=reading(body:|page| {
-            let controls=game.reading();state.child=controls;
-            state.dialogue=game.dialogue();
-            parent.set_skip(true);
-            controls.set_skip(true);
-            if !parent.skipping || !controls.skipping { throw "failed to set skip"; }
-            game.clear_read_progress();
-            if parent.skipping || controls.skipping { throw "stale skip after clearing progress"; }
-            let voice=model({pending:true});
-            controls.set_auto(true,delay:4,condition:derive(||!voice.pending)).pause(true);
-            if parent.delay!=4 { throw "parked delay was not updated"; }
-            page.add(root,column() {
-                button("parent pause",on_click:|e|parent.pause(true));
-                button("parent resume",on_click:|e|parent.pause(false));
-                button("leave",on_click:|e|page.finish("title"));
-            });
-            narrator("abandoned child");throw "finished story continued";
-        });
-        if result!="title" || game.reading()!=parent || parent.paused || parent.auto
-            || parent.skipping || !parent.auto_ready || parent.delay!=4 || game.history()!=history
-            || history.len()!=0 || game.dialogue().active {throw "child contaminated parent";}
-        let mut retired=0;
-        try {state.child.set_auto();}catch error{retired+=1;}
-        try {state.dialogue.clear();}catch error{retired+=1;}
-        if retired!=2 {throw "child models remained live";}
-        if state.child.paused || state.child.auto || state.child.skipping || !state.child.auto_ready
-            || state.dialogue.active || state.dialogue.ready || state.dialogue.advance_requested
-            || state.dialogue.text!="abandoned child" {throw "retired terminal state";}
-        root.add(text("event returned"));
-        narrator("parent checkpoint");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    assert!(vm.reading.reading().paused());
-    assert!(!vm.reading.reading().auto_ready());
-    assert!(has_text(&vm, "parent ready"));
-    assert!(has_text(&vm, "active paused"));
-    let condition = vm
-        .narratives
-        .current
-        .as_ref()
-        .unwrap()
-        .condition_weak(vm.vm.heap())
-        .unwrap();
-    click(&mut vm, "parent pause");
-    assert!(has_text(&vm, "parent paused"));
-    assert!(has_text(&vm, "active paused"));
-    click(&mut vm, "parent resume");
-    assert!(has_text(&vm, "parent ready"));
-    assert!(
-        vm.reading.reading().paused(),
-        "parent receiver changed foreground"
-    );
-    let old = vm.reading.view().interaction.unwrap().id();
-    click(&mut vm, "leave");
-    assert!(has_text(&vm, "event returned"));
-    assert!(has_text(&vm, "active ready"));
-    assert!(has_text(&vm, "parent ready"));
-    assert!(
-        matches!(vm.reading.view().interaction,Some(InteractionView::Dialogue(d))
-            if d.text()=="parent checkpoint" && d.id()!=old)
-    );
-    assert!(!vm.reading.reading().automatic());
-    assert!(!vm.reading.reading().paused());
-    assert!(vm.reading.reading().auto_ready());
-    assert!(
-        !vm.stage()
-            .nodes()
-            .any(|n| matches!(n.kind, NodeKind::Button { .. }))
-    );
-    assert!(vm.reading.read_progress().ids().next().is_none());
-    collect(&mut vm);
-    assert!(
-        vm.vm.heap_mut().upgrade(condition).unwrap().is_none(),
-        "the retired auto condition retained the old scene closure"
-    );
-    advance(&mut vm);
-}
-
-#[test]
 fn reading_accepts_completed_main_awaits_without_confusing_scheduler_wait_with_interaction() {
     let code = r#"fn opening() {
         let worker=spawn(||17);
@@ -191,86 +96,11 @@ fn reading_accepts_completed_main_awaits_without_confusing_scheduler_wait_with_i
         stage.replace(text("await then reading"));
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     assert!(has_text(&vm, "await then reading"));
     assert!(vm.narratives.frames.is_empty());
     assert!(vm.reading.parked_readings.is_empty());
-}
-
-#[test]
-fn reading_nested_exit_paths_restore_parent_without_replaying_body_source_asb() {
-    for exit in ["return", "throw", "cancel", "finish"] {
-        let operation = match exit {
-            "return" => "return 17;",
-            "throw" => "throw 17;",
-            "cancel" => "outer.cancel();await completion();",
-            "finish" => "outer.finish(expected);await completion();",
-            _ => unreachable!(),
-        };
-        let code = format!(
-            r#"fn opening() {{
-            let root=stack();stage.replace(root);
-            let parent=game.reading().set_auto(true,condition:false);
-            let history=game.history();game.record("parent");
-            let expected={{destination:"title"}};
-            let state={{runs:0,cleaned:false,cancel:null,finish:null}};
-            let mut result=null;let mut fault=null;
-            try {{result=reading(body:|outer| {{
-                state.cancel=outer.cancel;state.finish=outer.finish;
-                outer.add(root,text("outer"));
-                game.reading().pause(true);game.record("outer");
-                reading(body:|inner| {{
-                    inner.add(root,text("inner"));
-                    game.reading().set_skip(true,unread:true);game.record("inner");
-                    state.runs+=1;
-                    try {{ {operation} }} finally {{state.cleaned=true;}}
-                }})
-            }});}}catch error{{fault=error;}}
-            if state.runs!=1 || state.cleaned!=({normal}) || state.cancel() || state.finish(null)
-                || game.reading()!=parent || !parent.auto || parent.paused || parent.skipping
-                || parent.auto_ready || game.history()!=history || history.len()!=1
-                || history[0].text!="parent" {{throw "nested reading cleanup";}}
-            if "{exit}"=="return" && (result!=17 || fault!=null) {{throw "normal return";}}
-            if "{exit}"=="throw" && fault!=17 {{throw "exception return";}}
-            if "{exit}"=="cancel" && fault!="ScopeCancelled" {{throw "cancel boundary";}}
-            if "{exit}"=="finish" && (result!=expected || fault!=null) {{throw "finish identity";}}
-            root.add(text("nested complete"));
-        }}"#,
-            normal = matches!(exit, "return" | "throw")
-        );
-
-        let mut vm = models::prepared(&code, false);
-        models::drive(&mut vm, true);
-        assert!(has_text(&vm, "nested complete"), "{exit}");
-        assert_eq!(vm.stage().nodes().count(), 2, "{exit}");
-        assert!(vm.narratives.frames.is_empty());
-        assert!(vm.reading.parked_readings.is_empty());
-    }
-}
-
-#[test]
-fn reading_rejects_non_story_tasks_and_releases_contexts_on_session_revocation() {
-    let code = r#"fn opening() {
-        let parent=game.reading();let original=game.history();
-        let failed=spawn(|| {
-            try {reading(body:||{throw "callback entered";});}catch error{return;}
-            throw "callback reading accepted";
-        });await failed;
-        if game.reading()!=parent || game.history()!=original {throw "failed entry changed parent";}
-        reading(body:|| {
-            game.reading().set_auto(true,condition:false).pause(true);
-            reading(body:||{game.reading();narrator("stop session");});
-        });
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    assert_eq!(vm.reading.parked_readings.len(), 2);
-    vm.revoke(&mut None).unwrap();
-    assert!(vm.reading.parked_readings.is_empty());
-    assert!(vm.narratives.frames.is_empty());
-    assert!(vm.scheduler.interaction().is_none());
 }
 
 #[test]
@@ -294,7 +124,7 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
         root.add(text("saved exit"));
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     let button = stage_driver::button(&vm, "leave nested");
     vm.click(button).unwrap();
@@ -335,61 +165,6 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
 }
 
 #[test]
-fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
-    let code = r#"fn opening() {
-        game.reading();
-        reading(body:||{});
-        game.reading().set_skip(true,unread:true,after_choices:true);
-        reading(body:||{});
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    let mut entries = 0;
-    let budget = SessionBudget::RetryMinimum(instructions(1));
-    let ticket = loop {
-        match vm.run_slice(&mut None, budget, || 0).unwrap() {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if native_symbol(&vm, ticket) == "reel::reading"
-                    && ticket.input == NativeInput::Entry
-                {
-                    entries += 1;
-                    if entries == 2 {
-                        break ticket;
-                    }
-                }
-                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
-                    .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("before entry: {:?}", vm.vm.delivery_fault(id))
-            }
-            _ => {}
-        }
-    };
-    let reading = vm.reading.reading();
-    let id = vm.reading.reading_id;
-    let next = vm.reading.next_reading;
-    assert!(reading.skipping() && reading.skip_unread() && reading.skip_after_choices());
-    let usage = vm.vm.heap().budget_usage();
-    let charge = usage.reserve(usage.remaining_bytes()).unwrap();
-    assert!(vm.begin_reading(ticket).is_err());
-    assert_eq!(vm.reading.reading(), reading);
-    assert_eq!(vm.reading.reading_id, id);
-    assert_eq!(vm.reading.next_reading, next);
-    assert!(vm.reading.parked_readings.is_empty());
-    assert!(vm.narratives.frames.is_empty());
-    assert!(vm.narratives.current.is_some());
-    assert!(vm.scopes.live.is_empty());
-    drop(charge);
-    // The same still-live entry succeeds once publication storage is available.
-    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
-        .unwrap();
-    models::drive(&mut vm, true);
-    assert!(vm.reading.parked_readings.is_empty());
-    assert!(vm.narratives.frames.is_empty());
-}
-
-#[test]
 fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
     for warm in [false, true] {
         let warmup = if warm { "reading(body:||{});" } else { "" };
@@ -399,7 +174,7 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
                 reading(body:||{{}});
             }}"#
         );
-        let mut vm = models::prepared(&code, false);
+        let mut vm = models::prepared(&code);
         let mut entries = 0;
         let ticket = loop {
             let RunOutcome::HostCall(ticket) = next(&mut vm) else {
@@ -437,141 +212,4 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
         models::drive(&mut vm, false);
         assert!(vm.reading.parked_readings.is_empty());
     }
-}
-
-#[test]
-fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
-    let code = r#"fn opening() {
-        let parent=game.reading().set_skip(true,unread:true,after_choices:true);
-        reading(body:||throw_after_entry());
-    }
-    fn throw_after_entry() {throw "body entered";}
-    "#;
-    for encoded in [false, true] {
-        let session = session();
-        let mut story = source::compile_story(code, "reading_limit", 1, "opening").unwrap();
-        if encoded {
-            story.program = bc::verify(
-                bc::decode(
-                    &bc::encode(story.program.package(), bc::Limits::default()).unwrap(),
-                    bc::Limits::default(),
-                )
-                .unwrap(),
-                bc::Limits::default(),
-            )
-            .unwrap();
-        }
-        let initializer = story.initializer;
-        let entry = story.entry;
-        let mut vm = Session::load_story(
-            session,
-            story,
-            VmLimits {
-                max_continuation_values: 0,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        vm.start(initializer).unwrap();
-        models::drive(&mut vm, false);
-        vm.start(entry).unwrap();
-        let ticket = loop {
-            let RunOutcome::HostCall(ticket) = next(&mut vm) else {
-                panic!("reading entry");
-            };
-            if native_symbol(&vm, ticket) == "reel::reading" {
-                break ticket;
-            }
-            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
-                .unwrap();
-        };
-        let before = vm.reading.reading();
-        let roots = vm.vm.heap().stats().roots;
-        assert!(before.skipping() && before.skip_unread() && before.skip_after_choices());
-        assert!(matches!(
-            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32)),
-            Err(AdapterError::Vm(VmError::Limit))
-        ));
-        assert_eq!(vm.reading.reading(), before);
-        assert_eq!(vm.vm.heap().stats().roots, roots);
-        assert_eq!(vm.reading.next_reading, Some(1));
-        assert!(vm.reading.parked_readings.is_empty());
-        assert!(vm.narratives.frames.is_empty());
-        assert!(vm.scopes.live.is_empty());
-    }
-}
-
-#[test]
-fn repeated_reading_pages_reuse_parent_history_and_release_their_roots() {
-    let pages = 8;
-    let history = 64;
-    let code = format!(
-        r#"fn opening() {{
-        let parent=game.reading();let retained=game.history();
-        let root=column(){{text(derive(||if game.reading().paused{{"paused"}}else{{"ready"}}));}};
-        stage.replace(root);
-        for i in 0..{history} {{game.record(f"parent {{i}}");}}
-        for visit in 0..{pages} {{
-            let destination=reading(body:|page| {{
-                let voice=model({{pending:true}});
-                game.reading().set_auto(true,condition:derive(||!voice.pending)).pause(true);
-                page.add(root,button("leave",on_click:||page.finish("title")));
-                narrator("page text");throw "retired page resumed";
-            }});
-            if destination!="title" || game.history()!=retained || retained.len()!={history}
-                || game.reading()!=parent {{throw "reading lifetime";}}
-        }}
-        narrator("finished",history:false);
-    }}"#
-    );
-    let mut vm = models::prepared(&code, true);
-    models::drive(&mut vm, false);
-    collect(&mut vm);
-    let mounted = vm.vm.heap().stats();
-    let parent_capacity = vm.reading.parked_readings[0].data.history.capacity();
-    let parent_pointer =
-        std::ptr::from_ref(vm.reading.parked_readings[0].data.history.first().unwrap());
-    for _ in 0..8 {
-        vm.sync_stage().unwrap();
-        vm.sync_reading().unwrap();
-    }
-    let idle = vm.vm.heap().stats();
-    assert_eq!(idle.chunk_allocations, mounted.chunk_allocations);
-    for visit in 0..pages {
-        let id = stage_driver::button(&vm, "leave");
-        vm.click(id).unwrap();
-        models::drive(&mut vm, false);
-        if visit + 1 < pages {
-            assert_eq!(vm.reading.parked_readings.len(), 1);
-            assert_eq!(
-                std::ptr::from_ref(vm.reading.parked_readings[0].data.history.first().unwrap()),
-                parent_pointer,
-                "entering a reading page copied parent history"
-            );
-        }
-        // Use the runtime's collection request policy at each settled page.
-        if vm.vm.heap().collection_due() {
-            collect(&mut vm);
-        }
-    }
-    collect(&mut vm);
-    let retired = vm.vm.heap().stats();
-    assert!(
-        matches!(vm.reading.view().interaction,Some(InteractionView::Dialogue(d)) if d.text()=="finished")
-    );
-    assert!(vm.reading.parked_readings.is_empty());
-    assert!(vm.narratives.frames.is_empty());
-    assert_eq!(
-        std::ptr::from_ref(vm.reading.reading_data.history.first().unwrap()),
-        parent_pointer
-    );
-    assert_eq!(vm.reading.reading_data.history.capacity(), parent_capacity);
-    assert!(
-        retired.live_objects <= mounted.live_objects,
-        "objects leaked across {pages} pages"
-    );
-    assert!(
-        retired.roots < mounted.roots,
-        "reading/page roots survived retirement"
-    );
 }

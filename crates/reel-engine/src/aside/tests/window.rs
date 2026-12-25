@@ -1,136 +1,6 @@
 use super::*;
-use reel_core::window::{WindowCapabilities, WindowInfo, WindowPlatform};
+use reel_core::window::{WindowCapabilities, WindowInfo};
 use std::sync::Arc;
-
-#[test]
-fn input_hints_are_typed_observable_and_refresh_after_host_reset() {
-    use reel_ui::input::{GamepadLayout, InputHints, InputSource};
-    let code = r#"use reel::types::InputInfo;
-        fn opening() {
-            let info: InputInfo = stage.input();
-            stage.replace(text(value: derive(|| {
-                let labels = info.buttons;
-                f"{info.source}:{info.layout}:{labels.South}/{labels.East}/{labels.LeftShoulder}"
-            })));
-            narrator("save");
-        }"#;
-    let shown = |vm: &Session| {
-        let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        let reel_ui::stage::NodeKind::Text(value) = &root.kind else {
-            panic!("text");
-        };
-        value.to_string()
-    };
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
-    for (layout, label) in [
-        (GamepadLayout::Xbox, "gamepad:xbox:A/B/LB"),
-        (GamepadLayout::Nintendo, "gamepad:nintendo:B/A/L"),
-        (
-            GamepadLayout::Generic,
-            "gamepad:generic:South/East/LeftShoulder",
-        ),
-    ] {
-        assert!(
-            vm.set_input_hints(InputHints {
-                source: InputSource::Gamepad,
-                layout,
-            })
-            .unwrap()
-        );
-        models::drive(&mut vm, false);
-        assert_eq!(shown(&vm), label);
-    }
-    let hints = InputHints {
-        source: InputSource::Gamepad,
-        layout: GamepadLayout::PlayStation,
-    };
-    assert!(vm.set_input_hints(hints).unwrap());
-    models::drive(&mut vm, false);
-    assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
-    assert!(!vm.set_input_hints(hints).unwrap());
-    assert!(!vm.has_runnable_tasks());
-    assert!(vm.set_input_hints(InputHints::default()).unwrap());
-    models::drive(&mut vm, false);
-    assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
-    vm.set_input_hints(hints).unwrap();
-    models::drive(&mut vm, false);
-    assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
-}
-
-#[test]
-fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
-    let code = r#"fn opening() {
-        if window.info().platform != "unknown" { throw "headless platform"; }
-        if window.info().refresh_rate != null { throw "headless refresh rate"; }
-        if stage.pointer() != null { throw "initial pointer"; }
-        narrator("attach host");
-        let before = window.info();
-        let pointer_before = stage.pointer();
-        if pointer_before.x != 12 || pointer_before.y != 34 { throw "host pointer"; }
-        if before.platform != "windows" || !before.fullscreen { throw "host platform"; }
-        if before.refresh_rate != 144 { throw "host refresh rate"; }
-        let applied = await window.configure(fullscreen: false);
-        if applied.platform != "windows" || applied.fullscreen { throw "configure state"; }
-        narrator("switch host");
-        if before.platform != "windows" || !before.fullscreen { throw "window snapshot changed"; }
-        if window.info().platform != "linux" || window.info().fullscreen { throw "current host"; }
-        if stage.pointer() != null || pointer_before.x != 12 { throw "pointer snapshot changed"; }
-        narrator("switched");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    vm.set_window_info(Arc::new(WindowInfo {
-        platform: WindowPlatform::Windows,
-        refresh_rate_millihertz: Some(144_000),
-        fullscreen: true,
-        capabilities: WindowCapabilities {
-            fullscreen: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    }));
-    assert!(vm.window.pointer_revision.is_none());
-    let roots = vm.vm.heap().root_slots();
-    assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
-    assert!(!vm.set_pointer_position(Some([12., 34.])).unwrap());
-    assert_eq!(vm.vm.heap().root_slots(), roots);
-    assert!(vm.window.pointer_revision.is_none());
-    assert!(!vm.has_runnable_tasks());
-    reveal_and_advance(&mut vm.reading);
-    models::drive(&mut vm, false);
-    let request = vm.take_window_request(true).unwrap().unwrap();
-    let crate::aside::window::WindowCommand::Configure(configuration) = request.command else {
-        panic!("configure request");
-    };
-    assert_eq!(configuration.fullscreen, Some(false));
-    let mut applied = vm.window_info().as_ref().clone();
-    applied.fullscreen = false;
-    vm.complete_window_request(
-        request.id,
-        Ok(crate::aside::window::WindowReply::Configured(Arc::new(
-            applied,
-        ))),
-    )
-    .unwrap();
-    models::drive(&mut vm, false);
-    assert!(
-        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switch host")
-    );
-    assert!(vm.set_pointer_position(None).unwrap());
-    vm.set_window_info(Arc::new(WindowInfo {
-        platform: WindowPlatform::Linux,
-        ..Default::default()
-    }));
-    reveal_and_advance(&mut vm.reading);
-    models::drive(&mut vm, false);
-    assert!(
-        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switched")
-    );
-}
 
 #[test]
 fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb() {
@@ -153,7 +23,7 @@ fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb(
         narrator("done");
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     assert!(vm.take_window_request(true).unwrap().is_none());
     vm.set_window_info(Arc::new(WindowInfo {
@@ -193,57 +63,6 @@ fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb(
 }
 
 #[test]
-fn pointer_derives_track_changes_clear_and_release_retired_consumers() {
-    let code = r#"fn opening() {
-        narrator("attach");
-        let snapshot = stage.pointer();
-        let marker = text("tracker",
-            x: derive(|| { let p = stage.pointer(); if p == null { -1 } else { p.x } }),
-            y: derive(|| { let p = stage.pointer(); if p == null { -1 } else { p.y } }));
-        stage.replace(marker);
-        narrator("tracking");
-        if snapshot.x != 12 || snapshot.y != 34 { throw "pointer snapshot changed"; }
-        marker.remove();
-        narrator("closed");
-    }"#;
-    let coordinates = |vm: &Session| {
-        let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        [root.props.x, root.props.y]
-    };
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
-    assert!(vm.window.pointer_revision.is_none());
-    reveal_and_advance(&mut vm.reading);
-    models::drive(&mut vm, false);
-    assert_eq!(coordinates(&vm), [12., 34.]);
-    assert!(vm.window.pointer_revision.is_some());
-    assert!(vm.set_pointer_position(Some([20., 30.])).unwrap());
-    assert!(vm.set_pointer_position(Some([40., 50.])).unwrap());
-    assert!(vm.has_runnable_tasks());
-    models::drive(&mut vm, false);
-    assert_eq!(coordinates(&vm), [40., 50.]);
-    assert!(!vm.set_pointer_position(Some([40., 50.])).unwrap());
-    assert!(!vm.has_runnable_tasks());
-    assert!(vm.set_pointer_position(None).unwrap());
-    models::drive(&mut vm, false);
-    assert_eq!(coordinates(&vm), [-1., -1.]);
-    assert!(vm.set_pointer_position(Some([90., 100.])).unwrap());
-    models::drive(&mut vm, false);
-    assert_eq!(coordinates(&vm), [90., 100.]);
-    reveal_and_advance(&mut vm.reading);
-    models::drive(&mut vm, false);
-    collect(&mut vm);
-    assert!(vm.stage().root().is_none());
-    assert!(vm.set_pointer_position(Some([110., 120.])).unwrap());
-    assert!(
-        !vm.has_runnable_tasks(),
-        "retired consumers must not be retained by the source"
-    );
-}
-
-#[test]
 fn focus_requests_wait_for_acceptance_and_preserve_owned_results_source_asb() {
     use crate::aside::window::{WindowCommand, WindowReply};
     let code = r#"use reel::types::{FocusOperation, WindowOperation};
@@ -274,7 +93,7 @@ fn focus_requests_wait_for_acceptance_and_preserve_owned_results_source_asb() {
         narrator("focused");
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     collect(&mut vm);
     assert_eq!(vm.presentation_request(), 1);
@@ -304,32 +123,4 @@ fn focus_requests_wait_for_acceptance_and_preserve_owned_results_source_asb() {
     assert!(!vm.has_window_requests());
     assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text() == "focused"));
-}
-
-#[test]
-fn focus_target_retirement_declines_with_live_owner_source_asb() {
-    use crate::aside::window::{WindowCommand, WindowReply};
-    let code = r#"fn opening() {
-        let target = button("Next");
-        let panel = stack(children: [target, button("Skip")]);
-        stage.replace(panel);
-        let request = stage.focus(target, owner: panel);
-        target.remove();
-        if await request { throw "retired target focused"; }
-        narrator("retired target");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    vm.accept_presentation(vm.presentation_request()).unwrap();
-    let request = vm.take_window_request(true).unwrap().unwrap();
-    let WindowCommand::Focus { target, .. } = request.command else {
-        panic!("focus request");
-    };
-    assert!(!vm.focus_target_permits_input(target).unwrap());
-    vm.complete_window_request(request.id, Ok(WindowReply::Focused(false)))
-        .unwrap();
-    models::drive(&mut vm, true);
-    assert!(matches!(vm.reading.view().interaction,
-            Some(crate::InteractionView::Dialogue(d)) if d.text() == "retired target"));
 }

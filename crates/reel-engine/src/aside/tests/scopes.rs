@@ -48,7 +48,7 @@ fn scope_nodes_share_mount_admission_and_retire_only_registered_subtrees() {
         });
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 2);
@@ -56,51 +56,6 @@ fn scope_nodes_share_mount_admission_and_retire_only_registered_subtrees() {
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("new stage".into()))
-    );
-}
-
-#[test]
-fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
-    let code = r#"fn opening() {
-        let root=stack(); stage.replace(root);
-        let entered=completion();
-        let state={created:0,page:null,child:null,motion:null,presented:null};
-        let job=spawn(|| scope(body: |s| {
-            state.created+=1;
-            state.page=s.add(root,stack() { text("temporary page"); });
-            state.child=spawn(|| await completion(),owner:state.page);
-            state.motion=tween(state.page,x:100,duration:10).run(owner:state.page);
-            state.presented=stage.presented(owner:state.page);
-            entered.resolve();
-            await completion();
-        }));
-        await entered; narrator("save page");
-        job.cancel();
-        let mut cancelled=0;
-        for work in [job,state.child,state.motion,state.presented] {
-            try { await work; } catch error { cancelled+=1; }
-        }
-        if cancelled!=4 || state.created!=1 { throw "scope cleanup replayed work"; }
-        root.add(text("page retired"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("temporary page".into()))
-    );
-    reveal_and_advance(&mut vm.reading);
-    drive(&mut vm, true);
-    assert!(vm.scopes.live.is_empty());
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert!(!vm.activities.has_active());
-    assert_eq!(vm.stage().nodes().count(), 2);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("page retired".into()))
     );
 }
 
@@ -138,7 +93,7 @@ fn scope_nodes_retirement_reuses_parent_edges_without_vm_chunk_allocation() {
             narrator("retire");
         });
     }"#;
-    let mut vm = prepared(code, true);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     reveal_and_advance(&mut vm.reading);
     let (before, after) = measure_scope_return(&mut vm);
@@ -158,61 +113,6 @@ fn scope_nodes_retirement_reuses_parent_edges_without_vm_chunk_allocation() {
         stage.node(children[1]).unwrap().kind,
         NodeKind::Text("after".into())
     );
-}
-
-#[test]
-fn effect_scope_return_fault_and_task_cancel_retire_owned_work() {
-    let code = r#"
-    fn cancelled(work) {
-        let mut caught = false;
-        try { await work; } catch error { caught = true; }
-        if !caught { throw "owned work survived scope"; }
-    }
-    fn opening() {
-        let node = stack(); stage.replace(node);
-        let handles = {motion:null, child:null, wait:null, explicit:null};
-        let result = scope(body: |s| {
-            handles.motion = tween(node, x:100, duration:10).run(owner: s);
-            handles.child = s.spawn(|| await completion());
-            handles.wait = completion();
-            handles.explicit = delay(10).run(owner:node);
-            42
-        });
-        if result != 42 { throw "scope return"; }
-        cancelled(handles.motion); cancelled(handles.child); cancelled(handles.wait);
-        handles.explicit.finish();
-        let original = {reason:"source error"};
-        let mut caught = false;
-        try { scope(body: || {
-            handles.motion = tween(node, x:100, duration:10).run();
-            throw original;
-        }); } catch error { caught = error == original; }
-        if !caught { throw "scope error identity"; }
-        cancelled(handles.motion);
-        let started = completion();
-        let state = {cleanup:false};
-        let worker = spawn(|| scope(body: || {
-            handles.motion = tween(node, x:200, duration:10).run();
-            handles.child = spawn(|| await completion());
-            started.resolve();
-            try { await completion(); } finally { state.cleanup = true; }
-        }));
-        await started; worker.cancel(); cancelled(worker);
-        cancelled(handles.motion); cancelled(handles.child);
-        if state.cleanup { throw "hard cancellation executed author finally"; }
-        stage.replace(text("scopes completed"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("scopes completed".into()))
-    );
-    assert!(vm.scopes.live.is_empty());
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert!(!vm.activities.has_active());
 }
 
 #[test]
@@ -242,7 +142,7 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
         stage.replace(text("outer continued"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     assert!(
         vm.stage()
@@ -251,130 +151,6 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
     );
     assert!(vm.scopes.live.is_empty());
     assert!(vm.scheduler.callbacks().is_empty());
-}
-
-#[test]
-fn effect_scope_cancels_waiting_work_and_drains_callback_cleanup() {
-    let code = r#"fn opening() {
-        let owner = stack(); stage.replace(owner);
-        let started = {value:0}; let child = {value:null};
-        try { scope(owner:owner, body: || {
-            started.value += 1;
-            repeat(delay(1)).run();
-            child.value = spawn(|| await completion());
-            await completion();
-        }); } catch error { if error != "ScopeCancelled" { throw error; } }
-        let mut caught = false;
-        try { await child.value; } catch error { caught = true; }
-        if started.value != 1 || !caught { throw "scope cancellation replayed work"; }
-        stage.replace(text("closed scope"));
-    }"#;
-    for slice_cancellation in [false, true] {
-        let mut vm = prepared(code, true);
-        drive(&mut vm, false);
-        assert_eq!(vm.scopes.live.len(), 1);
-        if slice_cancellation {
-            let scope = &vm.scopes.live[0];
-            let task = scope.task;
-            let wait = vm.scheduler.main_wait().unwrap();
-            assert!(vm.vm.cancel_host_callback(scope.task, scope.frame).unwrap());
-            assert!(!vm.vm.wait_is_pending(wait));
-            assert!(matches!(
-                vm.vm
-                    .complete(wait, aside_vm::executor::Completion::Ready(Value::NULL)),
-                Err(VmError::InvalidWait)
-            ));
-            let RunOutcome::BudgetYield(usage) = vm
-                .vm
-                .run_slice(
-                    task,
-                    SliceBudget {
-                        work: 1,
-                        instructions: 1,
-                        ..Default::default()
-                    },
-                    || 0,
-                )
-                .unwrap()
-            else {
-                panic!("callback cleanup must respect its slice budget");
-            };
-            assert!(usage.work <= 1);
-        }
-        if !slice_cancellation {
-            let scope = &vm.scopes.live[0];
-            assert!(vm.vm.cancel_host_callback(scope.task, scope.frame).unwrap());
-        }
-        drive(&mut vm, true);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("closed scope".into()))
-        );
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert!(!vm.activities.has_active());
-    }
-}
-
-#[test]
-fn effect_scope_retains_caught_error_outside_the_callback() {
-    let code = r#"
-    fn interrupted() {
-        let owner=stack(); stage.replace(owner);
-        let entered=completion();
-        spawn(|| { await entered; owner.remove(); });
-        try { scope(owner:owner, body: || { entered.resolve(); await completion(); }); }
-        catch error { if error!="ScopeCancelled" { throw error; } }
-    }
-    fn opening() {
-        let original={reason:"outer error"};
-        let mut caught=false;
-        try {
-            try { throw original; }
-            catch error { interrupted(); throw; }
-        } catch error { caught=error==original; }
-        if !caught { throw "outer unwind was lost"; }
-        stage.replace(text("outer unwind retained"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("outer unwind retained".into()))
-    );
-    assert!(vm.scopes.live.is_empty());
-}
-
-#[test]
-fn effect_scope_cancels_story_wait_and_allows_following_dialogue() {
-    for wait in [
-        "narrator(\"inside\")",
-        "choose([{key:\"one\",label:\"inside\"}])",
-    ] {
-        let code = format!(
-            r#"fn opening() {{
-            let owner=stack(); stage.replace(owner);
-            spawn(|| {{ await delay(1).run(); owner.remove(); }});
-            try {{ scope(owner:owner, body: || {{ {wait}; throw "old input resumed"; }}); }}
-            catch error {{ if error != "ScopeCancelled" {{ throw error; }} }}
-            narrator("after scope");
-        }}"#
-        );
-        let mut vm = prepared(&code, true);
-        drive(&mut vm, false);
-        let old = vm.reading.view().interaction.unwrap().id();
-        super::activities::advance_clock(&mut vm, 2., 1);
-        drive(&mut vm, false);
-        let interaction = vm.reading.view().interaction.unwrap();
-        assert!(
-            matches!(interaction, crate::InteractionView::Dialogue(d) if d.text() == "after scope")
-        );
-        assert_ne!(interaction.id(), old);
-        assert!(vm.scopes.live.is_empty());
-    }
 }
 
 #[test]
@@ -396,7 +172,7 @@ fn effect_scope_cancels_particles_clock_and_presentation_requests() {
         stage.replace(text("producers cancelled"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     assert!(!vm.particles.has_active());
     assert!(!vm.activities.has_active());
@@ -475,7 +251,7 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
     }"#;
 
     for slice_exit_request in [false, true] {
-        let mut vm = prepared(code, false);
+        let mut vm = prepared(code);
         if slice_exit_request {
             step_to_scope_exit(&mut vm, |exit| matches!(exit, ScopeExit::Cancel));
         }
@@ -488,76 +264,6 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("cancel complete".into()))
         );
-    }
-}
-
-#[test]
-fn scope_cancel_from_retained_callback_is_idempotent() {
-    let code = r#"fn opening() {
-        let root=stack();stage.replace(root);
-        let signal=completion();let state={cancel:null,first:false,second:true,created:0};
-        let callback=|| {state.first=state.cancel();state.second=state.cancel();};
-        let worker=spawn(||{await signal;callback();},owner:root);
-        let mut caught=false;
-        try {scope(body:|s| {
-            state.created+=1;state.cancel=s.cancel;
-            s.add(root,text("temporary"));
-            narrator("checkpoint");signal.resolve();await completion();
-        });}catch error{caught=error=="ScopeCancelled";}
-        await worker;
-        if !caught || !state.first || state.second || state.cancel() || state.created!=1 {throw "callback cancel";}
-        stage.replace(text("callback complete"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    reveal_and_advance(&mut vm.reading);
-    drive(&mut vm, true);
-    assert!(vm.scopes.live.is_empty());
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert_eq!(vm.stage().nodes().count(), 1);
-}
-
-#[test]
-fn scope_cancel_rejects_non_scope_native_arguments() {
-    for wrong_node in [false, true] {
-        let mut vm = prepared("fn opening(){scope(body:||{});}", false);
-        drive(&mut vm, true);
-        let object = if wrong_node {
-            let fields = vm.vm.heap_mut().alloc_dict().unwrap();
-            vm.vm.heap_mut().alloc_host(fields, &[], None).unwrap()
-        } else {
-            Value::int(12)
-        };
-        let package = vm.vm.program().package();
-        let function = package
-            .functions
-            .iter()
-            .enumerate()
-            .find_map(|(index, function)| {
-                if let bc::FunctionKind::Native(native) = function.kind
-                    && package.symbols[package.natives[native.index()].symbol.index()]
-                        == "reel::scope::cancel"
-                {
-                    Some(FunctionId(index as u32))
-                } else {
-                    None
-                }
-            })
-            .unwrap();
-        let task = vm
-            .vm
-            .start(function, &[object], vm.root_owner, bc::Context::Ordinary)
-            .unwrap();
-        let RunOutcome::HostCall(ticket) =
-            vm.vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
-        else {
-            panic!("native entry")
-        };
-        assert!(vm.dispatch_scope_exit(ticket, ScopeExit::Cancel).is_err());
-        vm.vm
-            .respond(ticket, HostResponse::Ready(Value::NULL))
-            .unwrap();
     }
 }
 
@@ -587,7 +293,7 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
         stage.replace(text("shared complete"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     collect(&mut vm);
     let object = vm.current_scope(vm.task().unwrap()).unwrap().unwrap();

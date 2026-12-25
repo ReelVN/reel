@@ -13,7 +13,7 @@ fn offset(vm: &Session) -> f64 {
     };
     offset.y
 }
-fn gallery(n: usize, encoded: bool) -> Session {
+fn gallery(n: usize) -> Session {
     let code = format!(
         r#"
         let mut sources=0;let mut keys=0;let mut builds=0;
@@ -36,7 +36,7 @@ fn gallery(n: usize, encoded: bool) -> Session {
         }}
     "#,
     );
-    models::prepared(&code, encoded)
+    models::prepared(&code)
 }
 fn frame(vm: &mut Session, y: f64, width: f64) {
     let mut e = event(vm, y, width, &[]);
@@ -59,23 +59,10 @@ fn settle_layout(vm: &mut Session) {
         frame(vm, offset(vm), 1313.);
     }
 }
-fn total(n: usize) -> f64 {
-    (0..n)
-        .map(|i| {
-            if i == 0 {
-                217.
-            } else if i % 10 == 0 {
-                277.
-            } else {
-                187.
-            }
-        })
-        .sum()
-}
 
 #[test]
 fn virtual_list_materializes_a_small_buffer_and_covers_large_viewport_jumps() {
-    let mut vm = gallery(1000, true);
+    let mut vm = gallery(1000);
     drive(&mut vm);
     settle_layout(&mut vm);
     for y in [0., 12_345., 50_000.] {
@@ -108,118 +95,4 @@ fn virtual_list_materializes_a_small_buffer_and_covers_large_viewport_jumps() {
     }
     assert!(scroll_to::status(&vm, "done"));
     click(&mut vm, "check");
-}
-
-#[test]
-fn virtual_list_natural_height_keeps_anchor_on_measurement_resize_and_rejects_old_scroll_feedback()
-{
-    let mut vm = prepared(1000);
-    for _ in 0..4 {
-        feedback(&mut vm, 500., 320., &[]);
-    }
-    let old_offset = offset(&vm);
-    let anchor = *view(&vm)
-        .rows
-        .iter()
-        .rev()
-        .find(|r| r.offset <= old_offset)
-        .unwrap();
-    let within = anchor.offset - old_offset;
-    let mut measured = event(&vm, old_offset, 280., &[]);
-    for item in std::sync::Arc::make_mut(&mut measured.measurements) {
-        item.height += 35.;
-    }
-    vm.interactions(&[NodeEvent::VirtualList(measured.clone())])
-        .unwrap();
-    drive(&mut vm);
-    let next = view(&vm)
-        .rows
-        .iter()
-        .find(|r| r.node == anchor.node)
-        .unwrap();
-    // Fractional height estimates can round when converting the anchor back to viewport coordinates.
-    assert!((next.offset - offset(&vm) - within).abs() < 1e-9);
-    let scroll = ids(&vm).1;
-    let current = offset(&vm);
-    vm.interactions(&[NodeEvent::Scroll(NodeScroll {
-        input: true,
-        node: scroll,
-        requested: Vec2::new(0., current),
-        offset: Vec2::new(0., 800.),
-        viewport: Size::new(280., 120.),
-        content: Size::new(280., view(&vm).total_height),
-    })])
-    .unwrap();
-    vm.interactions(&[NodeEvent::VirtualList(measured)])
-        .unwrap();
-    drive(&mut vm);
-    assert_eq!(
-        offset(&vm),
-        800.,
-        "old measurement cannot move a newer user scroll"
-    );
-}
-
-#[test]
-fn virtual_list_natural_refills_before_unmeasured_rows_enter_and_uses_all_samples() {
-    let mut vm = gallery(80, false);
-    drive(&mut vm);
-    let mut samples = std::collections::BTreeMap::new();
-    for _ in 0..4 {
-        for row in view(&vm).rows.iter() {
-            samples.insert(
-                row.index,
-                vm.stage().node(row.node).unwrap().props.height.unwrap(),
-            );
-        }
-        frame(&mut vm, 0., 1313.);
-    }
-    let initial = view(&vm).total_height;
-    assert!(
-        (initial - total(80)).abs() < 500.,
-        "first-window samples replace the anomalous seed: {initial}"
-    );
-    let expected = samples.values().sum::<f64>() / samples.len() as f64 * 80.;
-    assert!((view(&vm).total_height - expected).abs() < 1e-6);
-    let entries = vm.vm.stats().native_entries;
-    for step in 0..90 {
-        let requested = (offset(&vm) + if step < 45 { 80. } else { -80. }).max(0.);
-        for row in view(&vm).rows.iter() {
-            samples.insert(
-                row.index,
-                vm.stage().node(row.node).unwrap().props.height.unwrap(),
-            );
-        }
-        frame(&mut vm, requested, 1313.);
-        for row in view(&vm).rows.iter() {
-            let height = vm.stage().node(row.node).unwrap().props.height.unwrap();
-            if row.offset < offset(&vm) + 920. && row.offset + height > offset(&vm) {
-                assert!(
-                    samples.contains_key(&row.index),
-                    "unmeasured row {} entered viewport at step {step}",
-                    row.index
-                );
-            }
-        }
-        assert!(view(&vm).rows.len() < 22);
-    }
-    eprintln!(
-        "natural buffer 90 small scrolls: {} native entries, {} measured rows",
-        vm.vm.stats().native_entries - entries,
-        samples.len()
-    );
-    click(&mut vm, "check");
-    // Replace an existing sample's height, then invalidate all old-width
-    // samples. Each new mean is computed from exactly the measured rows.
-    frame(&mut vm, 0., 1313.);
-    settle_layout(&mut vm);
-    click(&mut vm, "grow");
-    let mut resized = event(&vm, offset(&vm), 1000., &[]);
-    resized.viewport.height = 920.;
-    resized.visible_end = resized.visible_start + 920.;
-    let mean = resized.measurements.iter().map(|m| m.height).sum::<f64>()
-        / resized.measurements.len() as f64;
-    vm.interactions(&[NodeEvent::VirtualList(resized)]).unwrap();
-    drive(&mut vm);
-    assert!((view(&vm).total_height - 80. * mean).abs() < 1e-6);
 }

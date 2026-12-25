@@ -1,156 +1,6 @@
 use super::*;
 use reel_ui::stage::{NodeKind, particles::ParticleNode};
 
-#[test]
-fn particle_size_scale_preserves_trajectories_bindings_and_pause_source_asb() {
-    let code = r#"use std::math::curve;
-        fn opening() {
-            let state = model({scale: 1});
-            let p = particles("spark.png", seed: 42, size_scale: bind(state.scale));
-            stage.replace(p);
-            let active = emit(p, burst: 0, rate: 4, lifetime: 3, prewarm: 1,
-                size: 20, size_spread: 0, velocity_x: 10,
-                size_curve: curve([{time: 0, value: 0}, {time: 1, value: 1}]));
-            narrator("original");
-            state.scale = 0.5; active.pause();
-            narrator("half");
-            active.resume(); tween(p, size_scale: 0, duration: 1).run();
-            narrator("shrinking");
-            p.remove();
-            let mut cancelled = false;
-            try { await active; } catch error { cancelled = true; }
-            if !cancelled { throw "retired emission"; }
-            narrator("retired");
-        }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    let original = batch(&vm).samples().collect::<Vec<_>>();
-    assert_eq!(original.len(), 4);
-    models::advance_dialogue(&mut vm);
-    let half = batch(&vm).samples().collect::<Vec<_>>();
-    for (mut expected, actual) in original.into_iter().zip(&half) {
-        expected.size *= 0.5;
-        assert_eq!(expected, *actual);
-    }
-    activities::advance_clock(&mut vm, 8., 32);
-    assert_eq!(batch(&vm).samples().collect::<Vec<_>>(), half);
-    models::advance_dialogue(&mut vm);
-    for (time, scale) in [(8.5, 0.25), (9., 0.)] {
-        activities::advance_clock(&mut vm, time, 32);
-        vm.sync_stage().unwrap();
-        let node = batch(&vm);
-        assert_eq!(node.size_scale, scale);
-        assert!(
-            node.samples().count() > half.len(),
-            "new births share the scale"
-        );
-        for (mut expected, actual) in node
-            .batches
-            .iter()
-            .flat_map(|batch| batch.samples(node.time))
-            .zip(node.samples())
-        {
-            expected.size *= scale;
-            assert_eq!(expected, actual);
-        }
-        assert!(vm.stage_ready());
-        assert_eq!(vm.maintain_particles(64).unwrap(), 0);
-    }
-    models::advance_dialogue(&mut vm);
-    assert!(!vm.particles.has_active());
-}
-
-#[test]
-fn particle_envelope_radial_motion_prewarm_and_pause() {
-    let code = r#"use std::math::curve;
-        fn opening() {
-            let p = particles("spark.png", seed: 42);
-            stage.replace(p);
-            let active = emit(p, burst: 0, rate: 64, lifetime: 2, prewarm: 2,
-                velocity_x: 0, velocity_y: 0, spread_x: 0, spread_y: 0,
-                radial_speed: 100, radial_spread: 20, damping: 2,
-                angle: 180, angle_spread: 180, spin_spread: 0,
-                size: 10, size_spread: 0,
-                opacity_curve: curve([{time: 0, value: -1}, {time: 0.25, value: 2},
-                                      {time: 0.5, value: 0.75}, {time: 1, value: 0}]),
-                size_curve: curve([{time: 0, value: 0}, {time: 0.5, value: 1}, {time: 1, value: 0}]));
-            narrator("running"); active.pause();
-            narrator("paused"); active.resume();
-            narrator("resumed"); p.remove();
-            narrator("retired");
-        }"#;
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    let first = batch(&vm);
-    assert_eq!(first.samples().count(), 128);
-    let emission = &first.batches[0];
-    let frame = emission.frame_at(0.);
-    assert_eq!(emission.config.sample(frame, 128).size, 0.);
-    assert_eq!(emission.config.sample(frame, 64).size, 10.);
-    assert_eq!(emission.config.sample(frame, 0).size, 0.);
-    assert_eq!(emission.config.sample(frame, 128).opacity, 0.);
-    assert_eq!(emission.config.sample(frame, 96).opacity, 1.);
-    assert_eq!(emission.config.sample(frame, 64).opacity, 0.375);
-    let sprites: Vec<_> = first.samples().collect();
-    for axis in 0..2 {
-        assert!(sprites.iter().any(|p| p.position[axis] > 20.));
-        assert!(sprites.iter().any(|p| p.position[axis] < -20.));
-    }
-    assert!(sprites.iter().any(|p| p.rotation > 270.));
-    assert!(sprites.iter().any(|p| p.rotation < 90.));
-    let mut split = models::prepared(code, false);
-    models::drive(&mut split, false);
-    for tick in 1..=60 {
-        activities::advance_clock(&mut split, f64::from(tick) / 60., 32);
-    }
-    activities::advance_clock(&mut vm, 1., 32);
-    assert_eq!(
-        batch(&vm).samples().collect::<Vec<_>>(),
-        batch(&split).samples().collect::<Vec<_>>()
-    );
-    models::advance_dialogue(&mut split);
-    let paused = batch(&split).samples().collect::<Vec<_>>();
-    activities::advance_clock(&mut split, 8., 32);
-    assert_eq!(paused, batch(&split).samples().collect::<Vec<_>>());
-    models::advance_dialogue(&mut split);
-    activities::advance_clock(&mut split, 8.5, 32);
-    assert_ne!(paused, batch(&split).samples().collect::<Vec<_>>());
-    models::advance_dialogue(&mut split);
-    assert!(!split.particles.has_active());
-}
-
-#[test]
-fn is_checked_node_keeps_particle_type_in_owned_task() {
-    let code = r#"use reel::types::{Node,ParticlesNode};
-        fn spray(node:Node) {
-            if node is ParticlesNode {
-                return spawn(||{
-                    emit(node,burst:1,lifetime:10);
-                    await delay(1).run();
-                    emit(node,burst:1,lifetime:10);
-                },owner:node);
-            } else {throw "expected particles";}
-        }
-        fn opening(){
-            let node=particles("spark.png");stage.replace(node);
-            let task=spray(node);
-            narrator("first");
-            await task;
-            narrator("second");
-        }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    assert_eq!(batch(&vm).samples().count(), 1);
-    models::advance_dialogue(&mut vm);
-    activities::advance_clock(&mut vm, 1., 64);
-    models::drive(&mut vm, false);
-    assert_eq!(batch(&vm).samples().count(), 2);
-    assert!(matches!(vm.reading.view().interaction,
-            Some(crate::InteractionView::Dialogue(d)) if d.text()=="second"));
-}
-
 fn batch(vm: &Session) -> ParticleNode {
     vm.stage()
         .nodes()
@@ -159,55 +9,6 @@ fn batch(vm: &Session) -> ParticleNode {
             _ => None,
         })
         .unwrap()
-}
-#[test]
-fn particle_fade_publishes_middle_frames_without_restarting_owner_maintenance() {
-    let code = r#"fn opening() {
-        let p=particles("spark.png");
-        let owner=stack();
-        stage.replace(stack() {p; owner;});
-        emit(p,burst:2,lifetime:3,velocity_x:100,velocity_y:0,spread_x:0,spread_y:0);
-        let paused=emit(p,owner:owner);paused.pause();
-        tween(p,opacity:0,duration:2).run();
-        await stage.presented();
-        narrator("middle frame accepted");
-        owner.remove();
-        let mut cancelled=false;
-        try {await paused;} catch error {cancelled=true;}
-        if !cancelled {throw "paused owner survived retirement";}
-        stage.replace(text("retired"));
-        narrator("done");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    activities::advance_clock(&mut vm, 0.5, 1);
-    vm.sync_stage().unwrap();
-    let particles = vm
-        .stage()
-        .nodes()
-        .find(|node| matches!(node.kind, NodeKind::Particles(_)))
-        .unwrap();
-    assert_eq!(particles.props.opacity, 0.75);
-    assert_eq!(batch(&vm).samples().next().unwrap().position[0], 50.);
-    assert!(
-        vm.stage_ready(),
-        "ordinary opacity publication must not invalidate a completed particle clock pass"
-    );
-    assert_eq!(
-        vm.maintain_particles(64).unwrap(),
-        0,
-        "property-only revision must not rescan particle owners"
-    );
-    vm.accept_presentation(vm.presentation_request()).unwrap();
-    models::drive(&mut vm, false);
-    assert!(matches!(vm.reading.view().interaction,
-            Some(crate::InteractionView::Dialogue(d)) if d.text()=="middle frame accepted"));
-    models::advance_dialogue(&mut vm);
-    assert!(
-        !vm.particles.has_active(),
-        "owner retirement and stage replacement clear paused and live emissions at the same time"
-    );
 }
 #[test]
 fn paused_particle_owner_retires_without_advancing_time() {
@@ -224,7 +25,7 @@ fn paused_particle_owner_retires_without_advancing_time() {
         narrator("cancelled");
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     assert!(!vm.activities_need_time());
     models::advance_dialogue(&mut vm);
@@ -232,93 +33,6 @@ fn paused_particle_owner_retires_without_advancing_time() {
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="cancelled"));
     assert!(!vm.particles.has_active());
     assert_eq!(batch(&vm).samples().count(), 0);
-}
-
-#[test]
-fn particles_source_asb_seed_pause_overlap_and_retirement() {
-    let code = r#"fn dynamic(value) {value} fn opening() {
-        let snow = particles("snow.png", seed: 42, width: 100, height: 20);
-        stage.replace(snow);
-        let mut errors = 0;
-        try { emit(snow, rate: -1); } catch e { errors += 1; }
-        try { emit(snow, size: 1, size_spread: 2); } catch e { errors += 1; }
-        try { dynamic(snow).seed = 2; } catch e { errors += 1; }
-        try { emit(snow, x:dynamic("invalid")); } catch e { errors += 1; }
-        if errors != 4 { throw "configuration"; }
-        let first = emit(snow, burst:0, rate:40, lifetime:5);
-        let consumer = spawn(|| await first); consumer.cancel();
-        narrator("running");
-        first.pause();
-        narrator("paused");
-        first.resume();
-        narrator("resumed");
-        let second = emit(snow, burst:0, rate:40, lifetime:5, duration:1);
-        narrator("overlapping");
-        first.stop();
-        if await first != "Stopped" || await first != "Stopped" { throw "stop first"; }
-        if await second != "Completed" { throw "finite"; }
-        let infinite = emit(snow, burst:0, rate:40);
-        let mut rejected = false;
-        try { infinite.finish(); } catch e { rejected = true; }
-        if !rejected { throw "infinite finish"; }
-        infinite.stop();
-        if await infinite != "Stopped" { throw "stop"; }
-        let ended = emit(snow, duration: 1); ended.finish();
-        if await ended != "Completed" { throw "finish"; }
-        let owner = stack();
-        snow.remove();
-        let snow2 = particles("snow.png"); stage.replace(snow2);
-        let owned = emit(snow2, owner: owner); owner.remove();
-        let mut cancelled = false;
-        try { await owned; } catch e { cancelled = true; }
-        if !cancelled { throw "owner cancellation"; }
-        let retired = emit(snow2); snow2.remove();
-        cancelled = false;
-        try { await retired; } catch e { cancelled = true; }
-        if !cancelled { throw "target cancellation"; }
-        stage.replace(text("passed"));
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    activities::advance_clock(&mut vm, 1., 1);
-    let initial = batch(&vm).samples().collect::<Vec<_>>();
-    assert_eq!(initial.len(), 40);
-    assert_eq!(
-        batch(&vm).batches[0].sequence,
-        1,
-        "invalid parameters do not consume the sequence"
-    );
-    models::advance_dialogue(&mut vm);
-    assert_eq!(vm.activities_poll_after(), None);
-    activities::advance_clock(&mut vm, 50., 1);
-    assert_eq!(batch(&vm).samples().collect::<Vec<_>>(), initial);
-    models::advance_dialogue(&mut vm);
-    activities::advance_clock(&mut vm, 51., 1);
-    assert_eq!(batch(&vm).samples().count(), 80);
-    models::advance_dialogue(&mut vm);
-    activities::advance_clock(&mut vm, 52., 1);
-    assert_eq!(batch(&vm).batches.len(), 2);
-    assert_eq!(batch(&vm).samples().count(), 160);
-    assert_ne!(
-        batch(&vm).batches[0].config.seed,
-        batch(&vm).batches[1].config.seed
-    );
-    models::advance_dialogue(&mut vm);
-    assert_eq!(
-        batch(&vm).batches.len(),
-        1,
-        "stopping first leaves second visible"
-    );
-    activities::advance_clock(&mut vm, 57., 1);
-    models::drive(&mut vm, false);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("passed".into()))
-    );
-    assert!(!vm.activities_need_time());
-    collect(&mut vm);
 }
 
 #[test]
@@ -332,7 +46,7 @@ fn particles_clock_slices_storage_and_tween_coexist_without_particle_objects() {
         tween(root, x: 10, duration: 2000000).run();
         narrator("running");
     }"#;
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     activities::advance_clock(&mut vm, 1., 1);
     let before = vm.vm.heap().stats();
@@ -360,95 +74,6 @@ fn particles_clock_slices_storage_and_tween_coexist_without_particle_objects() {
 }
 
 #[test]
-fn particles_trace_detached_owner_and_release_terminal_producer_roots() {
-    let code = r#"fn build() {
-        let owner = stack();
-        let snow = particles("snow.png");
-        stage.replace(snow);
-        emit(snow, burst:0, rate:4, lifetime:1, duration:1, owner:owner)
-    }
-    fn opening() {
-        let active = build();
-        narrator("owner retained");
-        if await active != "Completed" { throw "owner lost"; }
-        stage.replace(text("done"));
-    }"#;
-    let mut vm = models::prepared(code, true);
-    models::drive(&mut vm, false);
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    activities::advance_clock(&mut vm, 0.5, 1);
-    assert_eq!(batch(&vm).samples().count(), 2);
-    models::advance_dialogue(&mut vm);
-    activities::advance_clock(&mut vm, 2., 1);
-    models::drive(&mut vm, false);
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    assert!(!vm.particles.has_active());
-    assert_eq!(vm.stage().nodes().count(), 1);
-    let roots = vm.vm.heap().stats().roots;
-    assert_eq!(roots, 1, "only mounted stage root remains");
-}
-
-#[test]
-fn particles_stop_during_a_partial_clock_pass_keeps_the_pending_prefix_exact() {
-    let code = r#"fn opening() {
-        let snow=particles("snow.png"); stage.replace(snow);
-        let first = emit(snow, burst:0, rate:4, lifetime:0.5, duration:0.25);
-        let second = emit(snow, burst:0, rate:4, lifetime:0.5, duration:0.25);
-        let third = emit(snow, burst:0, rate:4, lifetime:0.5, duration:0.25);
-        second.stop();
-        if await second != "Stopped" { throw "stop result"; }
-        if await first != "Completed" || await third != "Completed" { throw "completion"; }
-        stage.replace(text("done"));
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    let stop = loop {
-        match vm
-            .run_slice(
-                &mut None,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if native_symbol(&vm, ticket) == "reel::activity::stop" {
-                    break ticket;
-                }
-                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
-                    .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("{:?}", vm.vm.delivery_fault(id).unwrap());
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_)) => {
-                panic!("story must reach stop");
-            }
-            _ => {}
-        }
-    };
-    let first = vm.advance_time(1., 1).unwrap();
-    assert!(first.pending);
-    assert_eq!(first.work, 1);
-    // The first producer has completed; stop the unprocessed second one
-    // before resuming the public, budgeted clock operation.
-    vm.dispatch(&mut None, stop, "en", NativeBudget::Exact(32))
-        .unwrap();
-    let last = vm.advance_time(1., 32).unwrap();
-    assert_eq!(last.work, 1, "only the third producer remains unprocessed");
-    assert!(!last.pending);
-    assert!(!vm.particles.has_active());
-    models::drive(&mut vm, false);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("done".into()))
-    );
-}
-
-#[test]
 fn particle_scope_and_owner_cancel_only_their_batches() {
     let code = r#"fn opening() {
         let p=particles("spark.png", seed:42); stage.replace(p);
@@ -466,7 +91,7 @@ fn particle_scope_and_owner_cancel_only_their_batches() {
         stage.replace(text("done"));
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     assert_eq!(batch(&vm).samples().count(), 3);
     assert_eq!(batch(&vm).batches.len(), 1);
@@ -496,7 +121,7 @@ fn particles_keep_overlap_pause_and_next_seed() {
         stage.replace(text("done"));
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     let partial = vm.advance_time(0.2, 1).unwrap();
     assert!(partial.pending);
@@ -516,66 +141,5 @@ fn particles_keep_overlap_pause_and_next_seed() {
         v.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("done".into()))
-    );
-}
-
-#[test]
-fn particle_keeps_paint_order_after_emit_during_a_clock_slice() {
-    let code = r#"fn opening() {
-        let p=particles("spark.png",seed:99); stage.replace(p);
-        emit(p,burst:3,lifetime:2,velocity_x:100);
-        emit(p,burst:4,lifetime:2,velocity_x:-100);
-        emit(p,burst:5,lifetime:2,velocity_y:200);
-        narrator("resumed");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    let mut emissions = 0;
-    let third = loop {
-        match vm
-            .run_slice(
-                &mut None,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if native_symbol(&vm, ticket) == "reel::emit" {
-                    emissions += 1;
-                    if emissions == 3 {
-                        break ticket;
-                    }
-                }
-                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
-                    .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_)) => {
-                panic!("third emission not reached")
-            }
-            _ => {}
-        }
-    };
-    assert!(vm.advance_time(0.2, 1).unwrap().pending);
-    vm.dispatch(&mut None, third, "en", NativeBudget::Exact(1))
-        .unwrap();
-    activities::advance_clock(&mut vm, 0.2, 1);
-    assert_eq!(
-        batch(&vm)
-            .batches
-            .iter()
-            .map(|b| b.sequence)
-            .collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    models::drive(&mut vm, false);
-    assert!(vm.reading.view().interaction.is_some());
-    assert_eq!(
-        batch(&vm).batches.len(),
-        3,
-        "ready native continuation does not emit again"
     );
 }

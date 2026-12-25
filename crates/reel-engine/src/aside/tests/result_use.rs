@@ -63,7 +63,7 @@ fn component_tail_values_optional_nodes_and_children_execute_after_bytecode_roun
         }
     "#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     let mut text = vm
         .stage()
@@ -86,7 +86,6 @@ fn component_tail_values_optional_nodes_and_children_execute_after_bytecode_roun
             "optional",
             "second"
         ],
-        "encoded=false"
     );
     vm.finish(&mut None).unwrap();
 }

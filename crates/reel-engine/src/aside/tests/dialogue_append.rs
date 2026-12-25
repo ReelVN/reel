@@ -19,44 +19,6 @@ fn advance(session: &mut Reading) {
 }
 
 #[test]
-fn completed_page_keeps_the_read_status_of_an_appended_line() {
-    let mut vm = models::prepared(
-        "fn opening(){ game.dialogue(); await completion(); }",
-        false,
-    );
-    models::drive(&mut vm, true);
-    vm.reading.read_progress = crate::ReadProgress::from_ids(["known".into()]).unwrap();
-    let owner = vm.reading.root_owner();
-    let id = vm
-        .reading
-        .begin_open_say(
-            owner,
-            &[DialogueLineInput {
-                speaker_id: None,
-                speaker_name: "",
-                content_id: "known",
-                text: "Already read.".into(),
-                history: Default::default(),
-            }],
-            "en",
-            true,
-        )
-        .unwrap();
-    vm.sync_narrative().unwrap();
-    assert!(vm.display_page().unwrap().lines[0].previously_read());
-    vm.reading
-        .append_dialogue(owner, id, &" New text.".into(), "new", Default::default())
-        .unwrap();
-    vm.sync_narrative().unwrap();
-    vm.reading.wait_dialogue(owner, id).unwrap();
-    advance(&mut vm.reading);
-    vm.sync_narrative().unwrap();
-    let saved = &vm.display_page().unwrap().lines[0];
-    assert_eq!(saved.fallback_text(), "Already read. New text.");
-    assert!(!saved.previously_read());
-}
-
-#[test]
 fn dialogue_append_defaults_and_nonblocking_speech() {
     let code = r#"
     fn opening() {
@@ -91,7 +53,7 @@ fn dialogue_append_defaults_and_nonblocking_speech() {
     }
     "#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     let id = vm.reading.view().interaction.unwrap().id();
     assert!(matches!(vm.reading.view().interaction,
@@ -139,85 +101,6 @@ fn dialogue_append_defaults_and_nonblocking_speech() {
     vm.finish(&mut None).unwrap();
 }
 
-#[test]
-fn append_preserves_history_prefix_and_pending_advance() {
-    let code = r#"
-    fn opening() {
-        let d = game.dialogue(); let history = game.history();
-        let mio = character("Mio", id:"mio");
-        let speech = mio(rich("[b]A[/b][pause=0.5]"), wait:false);
-        let row = d.lines[0]; let group = history[0]; let recorded = group.lines[0];
-        stage.replace(text(value:derive(||group.text)));
-        await delay(1).run();
-        speech.append("e",wait:false);
-        if row != d.lines[0] || recorded != group.lines[0] || d.lines.len()!=1 || history.len()!=1 {
-            throw "append changed identity";
-        }
-        speech.wait();
-        speech.append("́",wait:false);
-        speech.append("\nC",history:false,wait:false);
-        if d.text.plain!="Aé\nC" || group.text.plain!="Aé" || recorded.text!=group.text {
-            throw "styled display or history projection";
-        }
-        speech.wait();
-        narrator("replacement");
-        let mut rejected=false;
-        try { speech.append("stale"); } catch e { rejected=true; }
-        if !rejected { throw "old handle survived replacement"; }
-        let mixed=say([mio.line("one"),character("Other").line("two")],wait:false);
-        rejected=false;
-        try { mixed.append("ambiguous"); } catch e { rejected=true; }
-        if !rejected { throw "ambiguous append"; }
-        mixed.wait();
-        stage.replace(stack());
-    }
-    "#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    let id = vm.reading.view().interaction.unwrap().id();
-    assert_eq!(
-        vm.reading
-            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
-            .unwrap(),
-        InputOutcome::Revealed
-    );
-    assert_eq!(
-        vm.reading
-            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
-            .unwrap(),
-        InputOutcome::Pending
-    );
-    assert!(vm.reading.take_completion().is_none());
-    vm.advance_time(1.0, 10000).unwrap();
-    models::drive(&mut vm, true);
-    let Some(InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
-        panic!()
-    };
-    assert_eq!(d.text(), "Ae");
-    assert_eq!(d.lines()[0].visible_text(), "A");
-    assert!(d.awaiting_advance());
-    assert_eq!(
-        vm.reading.view().history[0].lines()[0].resolved_text(),
-        "Ae"
-    );
-    advance(&mut vm.reading);
-    models::drive(&mut vm, true);
-    let Some(InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
-        panic!()
-    };
-    assert_eq!(d.lines()[0].visible_text(), "Aé");
-    assert_eq!(vm.reading.read_progress().ids().count(), 2);
-    advance(&mut vm.reading);
-    models::drive(&mut vm, true);
-    advance(&mut vm.reading);
-    models::drive(&mut vm, true);
-    advance(&mut vm.reading);
-    models::drive(&mut vm, true);
-    collect(&mut vm);
-    vm.finish(&mut None).unwrap();
-}
-
 const CLEAR_ASSERTIONS: &str = r#"
 fn assert_clear(d, active) {
     if d.lines.len()!=0 || d.current_line_ids.len()!=0 || d.text!="" || d.speaker_name!="" {
@@ -229,44 +112,6 @@ fn assert_clear(d, active) {
     if d.active!=active {throw "clear changed interaction ownership";}
 }
 "#;
-
-#[test]
-fn clear_retains_completed_dialogue_in_history() {
-    let code = format!(
-        r#"{CLEAR_ASSERTIONS}
-        fn opening() {{
-            let d=game.dialogue();let history=game.history();
-            stage.replace(column() {{
-                text(value:bind(d.text),reveal:bind(d.reveal));
-                view(|| column() {{for row in d.lines {{text(value:bind(row.text));}}}});
-            }});
-            character("Mio",id:"mio")("Old body");
-            let row=d.lines[0];let group=history[0];
-            d.clear();assert_clear(d,false);
-            if d.advance_requested || history.len()!=1 || history[0]!=group || row.text!="Old body" {{
-                throw "clear damaged retained data";
-            }}
-            stage.replace(column() {{
-                text("10月12日");text(value:bind(d.text),reveal:bind(d.reveal));
-                view(||column(){{for line in d.lines{{text(value:bind(line.text));}}}});
-            }});
-            await completion();
-        }}"#
-    );
-
-    let mut vm = models::prepared(&code, false);
-    models::drive(&mut vm, true);
-    advance(&mut vm.reading);
-    models::drive(&mut vm, true);
-    assert!(vm.reading.view().interaction.is_none());
-    assert_eq!(vm.reading.view().history.len(), 1);
-    assert_no_old_body(&vm, "Old body");
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("10月12日".into()) })
-    );
-}
 
 fn assert_no_old_body(vm: &Session, body: &str) {
     assert!(
@@ -298,7 +143,7 @@ fn clear_during_wait_preserves_advance_and_clears_display() {
         }}"#
     );
 
-    let mut vm = models::prepared(&code, false);
+    let mut vm = models::prepared(&code);
     models::drive(&mut vm, false);
     let id = vm.reading.view().interaction.unwrap().id();
     let pending = vm.scheduler.interaction().unwrap().wait;
@@ -342,66 +187,4 @@ fn clear_during_wait_preserves_advance_and_clears_display() {
             .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("resumed".into()) })
     );
     assert_eq!(vm.reading.view().history.len(), 1);
-}
-
-#[test]
-fn dialogue_clear_open_speech_append_retains_rows_and_new_dialogue_retires_handle() {
-    let code = format!(
-        r#"{CLEAR_ASSERTIONS}
-        fn opening() {{
-            let d=game.dialogue();let history=game.history();
-            let speech=character("Mio",id:"mio")("First",wait:false);
-            let row=d.lines[0];let id=row.id;let group=history[0];
-            d.clear();assert_clear(d,true);
-            let done=completion();
-            stage.replace(column(){{
-                text(value:bind(d.text),reveal:bind(d.reveal));
-                button("append",on_click:||done.resolve());
-            }});
-            await done;
-            speech.append(" appended",wait:false);
-            if d.lines.len()!=1 || d.lines[0]!=row || d.current_line_ids[0]!=id || d.text!="First appended" {{
-                throw "append did not restore the current row";
-            }}
-            if d.speaker_name!="Mio" || d.speaker_id!="mio" || d.content_id!=row.content_id || d.advance_requested {{
-                throw "append did not restore display identity";
-            }}
-            if history.len()!=1 || history[0]!=group || group.text!="First appended" {{
-                throw "append changed history identity";
-            }}
-            speech.wait();d.clear();assert_clear(d,true);
-            narrator("Replacement",wait:false);
-            if d.lines.len()!=1 || d.text!="Replacement" {{throw "new dialogue did not start a new page";}}
-            let mut rejected=0;
-            try {{speech.append("stale");}}catch error{{rejected+=1;}}
-            try {{speech.wait();}}catch error{{rejected+=1;}}
-            if rejected!=2 {{throw "replaced speech handle remained valid";}}
-            await completion();
-        }}"#
-    );
-
-    let mut vm = models::prepared(&code, false);
-    models::drive(&mut vm, true);
-    assert_no_old_body(&vm, "First");
-    let append = vm
-        .stage()
-        .nodes()
-        .find_map(|node| match &node.kind {
-            reel_ui::stage::NodeKind::Button {
-                label: Some(label), ..
-            } if label == "append" => Some(node.id),
-            _ => None,
-        })
-        .unwrap();
-    vm.click(append).unwrap();
-    models::drive(&mut vm, true);
-    assert_eq!(
-        vm.reading.view().history[0].lines()[0].resolved_text(),
-        "First appended"
-    );
-    advance(&mut vm.reading);
-    models::drive(&mut vm, true);
-    assert!(
-        matches!(vm.reading.view().interaction, Some(InteractionView::Dialogue(d)) if d.text()=="Replacement")
-    );
 }

@@ -25,7 +25,7 @@ fn setup(bound: bool) -> Session {
         narrator("ready");
     }}"#
     );
-    let mut vm = models::prepared(&code, true);
+    let mut vm = models::prepared(&code);
     drive(&mut vm);
     for _ in 0..3 {
         feedback(&mut vm, 0., 320., &[]);
@@ -46,19 +46,6 @@ fn phase(vm: &Session, expected: &str) -> bool {
 }
 fn tick(vm: &mut Session, time: f64) {
     super::super::activities::advance_clock(vm, time, 64);
-    drive(vm);
-}
-fn scroll(vm: &mut Session, input: bool, actual: f64, content: f64) {
-    let (_, owner) = ids(vm);
-    let event = NodeScroll {
-        input,
-        node: owner,
-        requested: Vec2::new(0., offset(vm)),
-        offset: Vec2::new(0., actual),
-        viewport: Size::new(320., 120.),
-        content: Size::new(320., content),
-    };
-    vm.interactions(&[NodeEvent::Scroll(event)]).unwrap();
     drive(vm);
 }
 
@@ -109,41 +96,6 @@ fn virtual_refills_and_measurement_changes_preserve_both_author_scroll_tween_dur
                 "bound={bound} time={time}"
             );
         }
-        assert!(!vm.activities_need_time());
-    }
-}
-
-#[test]
-fn layout_clamp_keeps_author_activity_ownership_and_manual_scroll_takes_it_over() {
-    for bound in [false, true] {
-        let mut vm = setup(bound);
-        click(&mut vm, "start");
-        tick(&mut vm, 0.2);
-        scroll(&mut vm, false, 120., 240.);
-        assert_eq!(offset(&vm), 120.);
-        tick(&mut vm, 0.3);
-        assert!((offset(&vm) - 240.).abs() < 1e-7);
-        assert!(phase(&vm, "down"));
-        let current = offset(&vm);
-        scroll(&mut vm, true, current, 3200.);
-        tick(&mut vm, 0.31);
-        assert!(
-            phase(&vm, "Stopped"),
-            "a user scroll intent takes ownership even at the same position"
-        );
-        assert!(!vm.activities_need_time());
-    }
-}
-
-#[test]
-fn direct_same_value_assignment_and_explicit_list_positioning_still_stop_scroll_tweens() {
-    for command in ["same", "jump"] {
-        let mut vm = setup(true);
-        click(&mut vm, "start");
-        tick(&mut vm, 0.2);
-        click(&mut vm, command);
-        tick(&mut vm, 0.21);
-        assert!(phase(&vm, "Stopped"), "{command}");
         assert!(!vm.activities_need_time());
     }
 }

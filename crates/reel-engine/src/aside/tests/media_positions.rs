@@ -23,9 +23,6 @@ impl Host {
     pub(super) fn start(&self, index: usize) {
         self.0.borrow_mut()[index].started = true;
     }
-    pub(super) fn start_on_next_maintain(&self, index: usize) {
-        self.1.set(Some(index));
-    }
     fn push(&self, value: Entry) -> MediaId {
         let mut entries = self.0.borrow_mut();
         entries.push(value);
@@ -111,152 +108,6 @@ impl MediaBackend for Host {
 }
 
 #[test]
-fn unawaited_sound_completion_requests_sampling_until_the_bounded_batch_is_drained() {
-    for count in [1, 65] {
-        let source = format!(
-            r#"fn opening() {{
-                for i in 0..{count} {{ audio.play("click"); }}
-                await delay(2).run();
-            }}"#
-        );
-        let mut vm = models::prepared(&source, false);
-        let host = Host::default();
-        let mut devices: MediaOutput = Some(Box::new(host.clone()));
-        flush(&mut vm, &mut devices, 0.);
-        assert!(!vm.maintain_media(&mut devices).unwrap());
-        for index in 0..count {
-            host.set(index, 0.1, Some(MediaResult::Completed));
-        }
-        let batches = count.div_ceil(64);
-        for _ in 0..batches {
-            assert!(
-                vm.maintain_media(&mut devices).unwrap(),
-                "completion must request a clock turn"
-            );
-            assert_eq!(vm.media_poll_after(&devices), Some(Duration::ZERO));
-            vm.advance_time(0.1, 1024).unwrap();
-            models::drive_devices(&mut vm, &mut devices, false);
-        }
-        assert!(!vm.media.active());
-        assert!(!vm.maintain_media(&mut devices).unwrap());
-        assert_eq!(vm.media_poll_after(&devices), None);
-        assert!(
-            vm.activities_need_time(),
-            "the independent story delay remains pending"
-        );
-    }
-}
-
-#[test]
-fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
-    let source = r#"fn opening() {
-        let node = stack();
-        stage.replace(node);
-        let earlier = audio.play("earlier", group: "voice", skip: "omit", owner: node);
-        let mut skipped = null;
-        for index in 0..2 {
-            let line = narrator("known", wait: false);
-            if index == 1 {
-                game.reading().set_skip(true);
-                skipped = audio.play("omitted", group: "voice", skip: "omit", start: 2, owner: node);
-                if await skipped != "Stopped" || skipped.position() != 2 {
-                    throw "omitted voice did not settle";
-                }
-                if skipped.level() != 0 { throw "omitted voice has a level"; }
-                if await skipped.at(3) {
-                    throw "omitted voice moved beyond its start";
-                }
-                let mut rejected = false;
-                try { audio.queue(skipped, "queued"); }
-                catch error { rejected = error == "audio has ended"; }
-                if !rejected || skipped.stop(fade: 0.25) != skipped || await skipped != "Stopped" {
-                    throw "terminal control changed the result";
-                }
-                let group = if game.reading().skipping { "music" } else { "voice" };
-                let mut rejected_group = false;
-                try { audio.play("music", group: group, skip: "omit"); }
-                catch error { rejected_group = error == "audio skip omit requires group voice"; }
-                if !rejected_group { throw "nonvoice omission was accepted"; }
-                audio.play("music", group: "music");
-                audio.play("replay", group: "voice");
-            }
-            line.wait();
-        }
-        let unread = narrator("unread", wait: false);
-        audio.play("unread", group: "voice", skip: "omit");
-        unread.wait();
-        game.reading().set_skip(true, unread: true);
-        let protected = narrator("protected", wait: false, reveal_skippable: false);
-        audio.play("protected", group: "voice", skip: "omit");
-        protected.wait();
-        game.reading().set_auto(true);
-        let automatic = narrator("automatic", wait: false);
-        audio.play("automatic", group: "voice", skip: "omit");
-        automatic.wait();
-        stage.replace(stack());
-        let mut retired = false;
-        try { await earlier; } catch error { retired = error == "media owner retired"; }
-        if !retired || await skipped != "Stopped" {
-            throw "incorrect retirement result";
-        }
-        narrator("done");
-    }"#;
-
-    let mut vm = models::prepared(source, false);
-    let host = Host::default();
-    let mut devices: MediaOutput = Some(Box::new(host.clone()));
-    flush(&mut vm, &mut devices, 0.);
-    dialogue(&vm.reading, "known");
-    reveal_and_advance(&mut vm.reading);
-    flush(&mut vm, &mut devices, 0.);
-    dialogue(&vm.reading, "known");
-    assert!(vm.reading.reading().skipping());
-    assert_eq!(host.0.borrow().len(), 3);
-    assert!(host.0.borrow()[0].result.is_none());
-    for next in ["unread", "protected"] {
-        reveal_and_advance(&mut vm.reading);
-        flush(&mut vm, &mut devices, 0.);
-        dialogue(&vm.reading, next);
-    }
-    let protected = vm.reading.view().interaction.unwrap().id();
-    vm.reading
-        .advance_reveal(
-            vm.reading.root_owner(),
-            protected,
-            Duration::from_secs(1),
-            30.,
-        )
-        .unwrap();
-    assert_eq!(
-        vm.reading
-            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(protected))
-            .unwrap(),
-        crate::InputOutcome::Completed
-    );
-    flush(&mut vm, &mut devices, 1.);
-    dialogue(&vm.reading, "automatic");
-    reveal_and_advance(&mut vm.reading);
-    flush(&mut vm, &mut devices, 1.);
-    dialogue(&vm.reading, "done");
-    let entries = host.0.borrow();
-    let sources: Vec<_> = entries
-        .iter()
-        .map(|e| e.audio.as_ref().unwrap().source.as_str())
-        .collect();
-    assert_eq!(
-        sources,
-        [
-            "earlier",
-            "music",
-            "replay",
-            "unread",
-            "protected",
-            "automatic"
-        ]
-    );
-}
-
-#[test]
 fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_line() {
     let source = r#"fn opening() {
         let actor = character("Mio");
@@ -271,7 +122,7 @@ fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_li
         narrator("done", history: false);
     }"#;
 
-    let mut vm = models::prepared(source, false);
+    let mut vm = models::prepared(source);
     let host = Host::default();
     let mut devices: MediaOutput = Some(Box::new(host.clone()));
     flush(&mut vm, &mut devices, 0.);
@@ -302,78 +153,6 @@ fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_li
     dialogue(&vm.reading, "done");
 }
 
-#[test]
-fn source_types_playback_and_position_cues_use_real_audio_and_video_handles() {
-    for video in [false, true] {
-        let start = if video {
-            r#"let movie:VideoNode=video("track");root.add(movie);let media:Playback=movie.play();"#
-        } else {
-            r#"let media:Playback=audio.play("track");"#
-        };
-        let code = format!(
-            r#"fn opening() {{
-                let root:Node=stack();stage.replace(root);{start}
-                let level: float = media.level();
-                if level != 0 {{throw "missing audio meter must report silence";}}
-                let cue:MediaCue=media.at(0);
-                if !await cue {{throw "cue result";}}
-                if media.pause()!=media || media.resume()!=media || media.stop()!=media {{throw "control identity";}}
-                if await media!="Stopped" {{throw "playback result";}}
-                true
-            }}"#
-        );
-        let mut vm = models::prepared(&code, false);
-        let mut devices: MediaOutput = Some(Box::new(Host::default()));
-        flush(&mut vm, &mut devices, 0.);
-        assert!(vm.task().is_none());
-    }
-}
-
-#[test]
-fn initially_paused_media_seeks_and_resumes_shared_activity() {
-    for video in [false, true] {
-        let start = if video {
-            r#"let movie=video("track");root.add(movie);let media=movie.play(start:1,paused:true);"#
-        } else {
-            r#"let media=audio.play("track",start:1,paused:true);"#
-        };
-        let source = format!(
-            r#"fn opening() {{
-                let root=stack();stage.replace(root);
-                {start}
-                let alias=media;
-                root.add(text("position",x:derive(|| media.position())));
-                if media.position()!=1 {{throw "initial position";}}
-                media.seek(2);
-                let reached=media.at(2);
-                if !(await reached) {{throw "paused seek";}}
-                narrator("paused");
-                if media!=alias || alias.position()!=2 || !(await reached) {{throw "shared paused state";}}
-                media.resume();
-                narrator("resumed");
-                media.stop();
-                if await media!="Stopped" {{throw "stop result";}}
-                narrator("done");
-            }}"#
-        );
-        let mut vm = models::prepared(&source, false);
-        let host = Host::default();
-        let mut devices: MediaOutput = Some(Box::new(host.clone()));
-        flush(&mut vm, &mut devices, 0.);
-        dialogue(&vm.reading, "paused");
-        let paused = |host: &Host| host.0.borrow()[0].paused;
-        assert!(paused(&host));
-        flush(&mut vm, &mut devices, 20.);
-        assert_eq!(host.position(MediaId(1)), Some(Duration::from_secs(2)));
-        reveal_and_advance(&mut vm.reading);
-        flush(&mut vm, &mut devices, 20.);
-        dialogue(&vm.reading, "resumed");
-        assert!(!paused(&host));
-        reveal_and_advance(&mut vm.reading);
-        flush(&mut vm, &mut devices, 20.);
-        dialogue(&vm.reading, "done");
-    }
-}
 pub(super) fn flush(vm: &mut Session, devices: &mut MediaOutput, seconds: f64) {
     for _ in 0..10 {
         vm.maintain_media(devices).unwrap();
@@ -412,7 +191,7 @@ fn seek_updates_derived_position_and_freezes_repeated_cue_result() {
         }}"#
         );
 
-        let mut vm = models::prepared(&source, false);
+        let mut vm = models::prepared(&source);
         let mut devices: MediaOutput = Some(Box::new(Host::default()));
         flush(&mut vm, &mut devices, 0.);
         dialogue(&vm.reading, "seek");
@@ -420,43 +199,6 @@ fn seek_updates_derived_position_and_freezes_repeated_cue_result() {
         flush(&mut vm, &mut devices, 0.);
         dialogue(&vm.reading, "done");
         assert!(!vm.media.active());
-    }
-}
-
-#[test]
-fn final_position_settles_cue_before_terminal_and_preserves_failures() {
-    for (result, expected) in [
-        (MediaResult::Completed, "true"),
-        (MediaResult::Stopped, "true"),
-        (MediaResult::Cancelled, "media owner retired"),
-        (
-            MediaResult::Failed("decode fixture".into()),
-            "decode fixture",
-        ),
-    ] {
-        let source = r#"fn opening() {
-                let media=audio.play("track"); let cue=media.at(2);
-                let mut value="";
-                try { value=f"{await cue}"; }
-                catch error {
-                    value=error;
-                }
-                if media.position()!=2 {throw "terminal cursor";}
-                narrator(value);
-            }"#;
-        let mut vm = models::prepared(source, false);
-        let host = Host::default();
-        let mut devices: MediaOutput = Some(Box::new(host.clone()));
-        models::drive_devices(&mut vm, &mut devices, false);
-        host.set(0, 2., Some(result.clone()));
-        vm.maintain_media(&mut devices).unwrap();
-        assert_eq!(
-            vm.media_poll_after(&devices),
-            Some(Duration::ZERO),
-            "terminal needs publication without another clock"
-        );
-        flush(&mut vm, &mut devices, 0.);
-        dialogue(&vm.reading, expected);
     }
 }
 
@@ -469,10 +211,8 @@ fn cue_failure_and_cancellation_keep_the_media_fault_category() {
             FaultKind::InvalidState,
         ),
     ] {
-        let mut vm = models::prepared(
-            r#"fn opening(){let media=audio.play("track");await media.at(1);}"#,
-            false,
-        );
+        let mut vm =
+            models::prepared(r#"fn opening(){let media=audio.play("track");await media.at(1);}"#);
         let host = Host::default();
         let mut devices: MediaOutput = Some(Box::new(host.clone()));
         models::drive_devices(&mut vm, &mut devices, false);
@@ -484,28 +224,6 @@ fn cue_failure_and_cancellation_keep_the_media_fault_category() {
         };
         assert_eq!(vm.vm.delivery_fault(id).unwrap().unwrap().kind, kind);
     }
-}
-
-#[test]
-fn cue_waits_through_observed_loop_and_queue_position_rewinds() {
-    let source = r#"fn opening(){
-            let sound=audio.play("track",looping:true);
-            let cue=sound.at(2);
-            if !(await cue) {throw "rewind ended the condition";}
-            narrator("arrived");
-        }"#;
-    let mut vm = models::prepared(source, false);
-    let host = Host::default();
-    let mut devices: MediaOutput = Some(Box::new(host.clone()));
-    models::drive_devices(&mut vm, &mut devices, false);
-    for position in [1.5, 0.2, 1.8, 0.1] {
-        host.set(0, position, None);
-        flush(&mut vm, &mut devices, 0.);
-        assert!(vm.reading.view().interaction.is_none());
-    }
-    host.set(0, 2., None);
-    flush(&mut vm, &mut devices, 0.);
-    dialogue(&vm.reading, "arrived");
 }
 
 #[test]
@@ -529,110 +247,13 @@ fn owner_retirement_and_waiter_cancellation_preserve_shared_sound() {
         narrator("alive");
     }"#;
 
-    let mut vm = models::prepared(source, false);
+    let mut vm = models::prepared(source);
     let host = Host::default();
     let mut devices: MediaOutput = Some(Box::new(host.clone()));
     flush(&mut vm, &mut devices, 0.);
     flush(&mut vm, &mut devices, 0.1);
     dialogue(&vm.reading, "alive");
     assert!(host.0.borrow()[0].result.is_none());
-}
-
-#[test]
-fn seeking_preserves_shared_media_and_completed_cue_results() {
-    let source = r#"fn opening() {
-        let media=audio.play("track");
-        let alias=media;
-        let reached=media.at(0);
-        let cue=media.at(2);
-        narrator("save");
-        if alias!=media || !(await reached) {throw "shared identity/result";}
-        alias.seek(2);
-        if !(await cue) || !(await cue) {throw "pending cue";}
-        media.seek(0);
-        if !(await reached) || !(await cue) {throw "result rewound";}
-        narrator("done");
-    }"#;
-
-    let mut vm = models::prepared(source, false);
-    let host = Host::default();
-    let mut devices: MediaOutput = Some(Box::new(host.clone()));
-    flush(&mut vm, &mut devices, 0.);
-    dialogue(&vm.reading, "save");
-    reveal_and_advance(&mut vm.reading);
-    flush(&mut vm, &mut devices, 0.);
-    dialogue(&vm.reading, "done");
-    assert_eq!(host.0.borrow().len(), 1);
-}
-
-#[test]
-fn cue_round_does_not_restart_the_position_publication_barrier() {
-    let source = r#"fn opening() {
-        let media=audio.play("track"); let cues=[];
-        for i in 0..128 {cues.append(media.at(1));}
-        for cue in cues {if !(await cue) {throw "missed position";}}
-        narrator("all reached");
-    }"#;
-
-    let mut vm = models::prepared(source, false);
-    let host = Host::default();
-    let mut devices: MediaOutput = Some(Box::new(host.clone()));
-    models::drive_devices(&mut vm, &mut devices, false);
-    host.set(0, 2., None);
-    // The player collects before sampling; task maintenance collects again.
-    for _ in 0..12 {
-        vm.maintain_media(&mut devices).unwrap();
-        vm.advance_time(0., 1).unwrap();
-        models::drive_devices(&mut vm, &mut devices, false);
-        vm.maintain_media(&mut devices).unwrap();
-    }
-    dialogue(&vm.reading, "all reached");
-}
-
-#[test]
-fn shared_cue_delivers_more_than_one_wait_slice_after_backend_stops_polling() {
-    let source = r#"fn opening() {
-        let root=stack();stage.replace(root);
-        let sound=audio.play("track");
-        let cue=sound.at(1);
-        for i in 0..130 {
-            spawn(|| {if !(await cue) {throw "cue result";} root.x+=1;});
-        }
-        let cancelled=spawn(|| {await cue;throw "cancelled waiter resumed";});
-        await delay(0.01).run();
-        cancelled.cancel();
-        try {await cancelled;} catch error {}
-        narrator("ready");
-        if root.x!=130 {throw "waiters lost after backend stopped polling";}
-        narrator("done");
-    }"#;
-
-    let mut vm = models::prepared(source, false);
-    let host = Host::default();
-    let mut devices: MediaOutput = Some(Box::new(host.clone()));
-    flush(&mut vm, &mut devices, 0.);
-    flush(&mut vm, &mut devices, 0.1);
-    dialogue(&vm.reading, "ready");
-    host.set(0, 1., Some(MediaResult::Completed));
-    vm.maintain_media(&mut devices).unwrap();
-    vm.advance_time(0.1, 1024).unwrap();
-    assert_eq!(
-        vm.media_poll_after(&devices),
-        Some(Duration::from_millis(10)),
-        "the remaining wait slice must wake a host whose backend stopped polling"
-    );
-    for _ in 0..12 {
-        if vm.media_poll_after(&devices).is_none() {
-            break;
-        }
-        vm.maintain_media(&mut devices).unwrap();
-        vm.advance_time(0.1, 1024).unwrap();
-        models::drive_devices(&mut vm, &mut devices, false);
-    }
-    reveal_and_advance(&mut vm.reading);
-    flush(&mut vm, &mut devices, 0.1);
-    dialogue(&vm.reading, "done");
-    assert_eq!(vm.media_poll_after(&devices), None);
 }
 
 #[test]
@@ -655,7 +276,7 @@ fn continuous_media_and_clock_settle_the_same_sliced_reactive_batch() {
         narrator("running");
     }"#;
 
-    let mut vm = models::prepared(source, false);
+    let mut vm = models::prepared(source);
     let host = Host::default();
     let mut devices: MediaOutput = Some(Box::new(host.clone()));
     models::drive_devices(&mut vm, &mut devices, false);

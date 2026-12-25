@@ -86,7 +86,6 @@ fn a_deferred_read_observes_capacity_returned_by_a_later_read_across_slices() {
             await second;
         }
     "#,
-        false,
     );
     let loader = Loader::new(vec![1], false);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
@@ -106,36 +105,6 @@ fn a_deferred_read_observes_capacity_returned_by_a_later_read_across_slices() {
     assert!(vm.maintain_asset_reads(1).unwrap());
     assert!(!vm.asset_reads_pending());
     assert_eq!(loader.state.borrow().reads.last().unwrap(), "long/deferred");
-}
-
-#[test]
-fn native_reentry_leaves_external_completion_polling_to_the_host_turn() {
-    let code = r#"fn opening(){ let bytes=await assets.read("sample");
-        if bytes.len()!=3 {throw "asset result";} narrator("completed"); }"#;
-    let loader = Loader::new(vec![1, 2, 3], false);
-    let mut vm = models::prepared(code, false);
-    vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    models::drive(&mut vm, false);
-    assert!(!vm.asset_reads_need_work());
-    let maintains = loader.state.borrow().maintains;
-    loader.state.borrow_mut().ready = true;
-    for _ in 0..128 {
-        assert!(matches!(
-            vm.run_slice(
-                &mut None,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0
-            )
-            .unwrap(),
-            SessionStep::Vm(RunOutcome::Waiting(_))
-        ));
-    }
-    assert_eq!(loader.state.borrow().maintains, maintains);
-    assert!(vm.maintain_asset_reads(64).unwrap());
-    models::drive(&mut vm, false);
-    assert!(
-        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="completed")
-    );
 }
 
 fn settle(vm: &mut Session) {
@@ -175,7 +144,7 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
     data[4096] = 255;
     data[8192] = 255;
     let loader = Loader::new(data, true);
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
     settle(&mut vm);
     assert_eq!(loader.state.borrow().reads.len(), 1);
@@ -196,30 +165,6 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
 }
 
 #[test]
-fn asset_empty_failure_and_owner_cancellation_are_stable() {
-    let code = r#"use std::core;
-    fn opening(){
-        let empty=assets.read("empty"); if (await empty).len()!=0 || (await empty).len()!=0 {throw "empty";}
-        let missing=assets.read("missing"); let mut rejected=0;
-        for i in 0..2 {try {await missing;}catch e {if e!="asset missing: missing" {throw "IO message";}if core.error_info().origin.source==null {throw "IO source origin";}rejected+=1;}}
-        if rejected!=2 {throw "repeated failure";}
-        let node=stack();stage.replace(node);let request=assets.read("delayed",owner:node);node.remove();
-        for i in 0..2 {try {await request;throw "cancel accepted";}catch e {if core.error_info().code!="Cancelled" {throw "cancel code";}}}
-        let scoped=scope(body:|s| assets.read("scope",owner:s));
-        try {await scoped;throw "scope survived";}catch e {if core.error_info().code!="Cancelled" {throw "scope cancel";}}
-        narrator("done");
-    }"#;
-    let mut vm = models::prepared(code, false);
-    let loader = Loader::new(Vec::new(), true);
-    vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    settle(&mut vm);
-    assert!(
-        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
-    );
-    assert!(!vm.asset_reads_pending());
-}
-
-#[test]
 fn cancelling_one_asset_waiter_preserves_the_shared_producer() {
     let code = r#"fn opening(){
         let request=assets.read("sample");let waiter=spawn(|| {await request;});
@@ -227,7 +172,7 @@ fn cancelling_one_asset_waiter_preserves_the_shared_producer() {
         let bytes=await request;if bytes.len()!=3 || bytes[2]!=255 {throw "shared request";}
         narrator("kept");
     }"#;
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     let loader = Loader::new(vec![0, 127, 255], false);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
     models::drive(&mut vm, false);

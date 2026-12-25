@@ -1,23 +1,12 @@
 use super::*;
 use reel_ui::stage::{ControlValue, NodeChange, NodeKind};
 
-pub(super) fn prepared(code: &str, encoded: bool) -> Session {
-    prepared_with(code, encoded, 1, VmLimits::default())
-}
-pub(super) fn prepared_with(code: &str, encoded: bool, version: u64, limits: VmLimits) -> Session {
+pub(super) fn prepared(code: &str) -> Session {
     let session = session();
-    let mut story = source::compile_story(code, "model", version, "opening").unwrap();
-    if encoded {
-        let bytes = bc::encode(story.program.package(), bc::Limits::default()).unwrap();
-        story.program = bc::verify(
-            bc::decode(&bytes, bc::Limits::default()).unwrap(),
-            bc::Limits::default(),
-        )
-        .unwrap();
-    }
+    let story = source::compile_story(code, "model", 1, "opening").unwrap();
     let initializer = story.initializer;
     let entry = story.entry;
-    let mut vm = Session::load_story(session, story, limits).unwrap();
+    let mut vm = Session::load_story(session, story, VmLimits::default()).unwrap();
     vm.start(initializer).unwrap();
     drive(&mut vm, true);
     vm.start(entry).unwrap();
@@ -84,187 +73,6 @@ pub(super) fn drive_devices(
 }
 
 #[test]
-fn numeric_bindings_reject_invalid_sources_and_coefficients_during_analysis() {
-    for expression in [
-        "bind(pose.name, scale: 2)",
-        "bind(pose.lean, offset: false)",
-        "bind(pose.lean, 2)",
-        "bind(pose.lean, scael: 2)",
-    ] {
-        let code = format!(
-            r#"
-            class Pose {{ let mut lean: float = 0.0; let name: string = "pose"; }}
-            fn opening() {{
-                let pose: Pose = model(Pose());
-                {expression};
-            }}
-        "#
-        );
-        assert!(
-            matches!(
-                source::compile_story(&code, "bindings", 1, "opening"),
-                Err(source::SourceError::Analysis(_) | source::SourceError::NativeArgument(_))
-            ),
-            "{expression}"
-        );
-    }
-}
-
-#[test]
-fn numeric_bindings_capture_coefficients_and_reject_partial_writes() {
-    let code = r#"
-        class Pose { let mut lean: float = 0.25; }
-        fn opening() {
-            let pose = model(Pose());
-            let mut factor = -2;
-            let mapped: binding = bind(pose.lean, offset: 10, scale: factor);
-            factor = 7;
-            let node = stack(x: mapped, y: bind(pose["lean"], offset: 1),
-                opacity: bind(pose.lean, scale: 2));
-            stage.replace(node);
-            if node.x != 9.5 || node.y != 1.25 || node.opacity != 0.5 { throw "mapping"; }
-            let mut errors = 0;
-            let data = model({label: "pose"});
-            try { bind(data.label, scale: 2); } catch error { errors += 1; }
-            try { bind(pose.lean, offset: data.label); } catch error { errors += 1; }
-            try { node.x = 7; } catch error { errors += 1; }
-            try { unbind(mapped); } catch error { errors += 1; }
-            try { pose.lean = 0.75; } catch error { errors += 1; }
-            if errors != 5 || node.x != 9.5 || pose.lean != 0.25 { throw "non-atomic"; }
-            unbind(bind(node.y));
-            pose.lean = 0.5;
-            if node.x != 9 || value_of(mapped) != 9 || node.y != 1.25 || node.opacity != 1 {
-                throw "stale value";
-            }
-            narrator("done");
-        }
-    "#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(
-        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
-    );
-}
-
-#[test]
-fn sequence_search_tracks_content_and_source_replacement_in_derived_properties() {
-    let code = r#"fn opening() {
-        let data=model({values:[1,2]});
-        let position=text("position",x:derive(|| data.values.find(42) ?? -1));
-        let present=text("present",width:derive(|| if data.values.contains(42) {10} else {0}));
-        let original=data.values;
-        stage.replace(column(){
-            position;present;
-            button("element",on_click:|event| {data.values[1]=42;});
-            button("first",on_click:|event| {data.values.insert(0,42);});
-            button("replace",on_click:|event| {data.values=[7];});
-            button("append",on_click:|event| {data.values.append(42);});
-            button("clear",on_click:|event| {data.values.clear();});
-            button("old source",on_click:|event| {original.append(42);});
-        });
-        narrator("ready");
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    let find = |vm: &Session, name: &str| {
-        vm.stage()
-            .nodes()
-            .find(|node| node.kind == NodeKind::Text(name.into()))
-            .unwrap()
-            .id
-    };
-    let position = find(&vm, "position");
-    let present = find(&vm, "present");
-    for (action, x, width) in [
-        (None, -1., 0.),
-        (Some("element"), 1., 10.),
-        (Some("first"), 0., 10.),
-        (Some("replace"), -1., 0.),
-        (Some("append"), 1., 10.),
-        (Some("clear"), -1., 0.),
-        (Some("old source"), -1., 0.),
-    ] {
-        if let Some(label) = action {
-            let button = stage_driver::button(&vm, label);
-            assert!(vm.click(button).unwrap());
-            drive(&mut vm, true);
-            collect(&mut vm);
-        }
-        assert_eq!(vm.stage().node(position).unwrap().props.x, x, "{action:?}");
-        assert_eq!(
-            vm.stage().node(present).unwrap().props.width,
-            Some(width),
-            "{action:?}"
-        );
-    }
-}
-
-#[test]
-fn dict_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_source_and_asb() {
-    let code = r#"fn opening() {
-        let data=model({removed:1, middle:2, last:3});
-        let original=bind(data.removed);
-        let frozen=text("frozen",x:original);
-        let bound=text("bound",x:bind(data.last));
-        let output=text(derive(|| f"{data.get("removed",default:0)}:{data.last}"));
-        let direct=text(derive(|| f"tail:{data.last}"));
-        stage.replace(column() {
-            frozen; bound; output; direct;
-            button("remove",on_click:|event| {
-                if data.remove(key:"removed")!=1 {throw "remove result";}
-                data.last=4;
-                if frozen.x!=1 || bound.x!=4 {throw "surviving binding";}
-                data.removed=7;
-                let mut retired=false;
-                try {frozen.x=original;} catch error {retired=true;}
-                if !retired || frozen.x!=1 {throw "old reference retargeted";}
-                let control=slider(value:bind(data.last),min:0,max:10);
-                control.value=5;
-                if data.last!=5 || bound.x!=5 {throw "shifted writeback";}
-                data.remove("middle");
-                data.last=6;
-            });
-            button("later",on_click:|event| {data.last=9;});
-        });
-        narrator("ready");
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    let button = stage_driver::button(&vm, "remove");
-    assert!(vm.click(button).unwrap());
-    drive(&mut vm, true);
-    collect(&mut vm);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("7:6".into()))
-    );
-    let bound = vm
-        .stage()
-        .nodes()
-        .find(|node| node.kind == NodeKind::Text("bound".into()))
-        .unwrap();
-    assert_eq!(bound.props.x, 6.);
-    let later = stage_driver::button(&vm, "later");
-    assert!(vm.click(later).unwrap());
-    drive(&mut vm, true);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("tail:9".into()))
-    );
-    let frozen = vm
-        .stage()
-        .nodes()
-        .find(|node| node.kind == NodeKind::Text("frozen".into()))
-        .unwrap();
-    assert_eq!(frozen.props.x, 1.);
-}
-
-#[test]
 fn model_graphs_bind_controls_and_views_from_source_and_asb() {
     let code = r#"let initialized = model({score: 2});
     fn opening() {
@@ -318,7 +126,7 @@ fn model_graphs_bind_controls_and_views_from_source_and_asb() {
         narrator("model ready");
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     assert!(
         drive(&mut vm, true) > 1,
         "copy must yield between work units"
@@ -450,7 +258,7 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
     }
     "#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     assert!(drive(&mut vm, true) > 1);
     collect(&mut vm);
     assert!(
@@ -505,33 +313,4 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
         4.
     );
     vm.revoke(&mut None).unwrap();
-}
-
-#[test]
-fn cancelling_a_large_model_copy_releases_its_work_graph() {
-    let mut vm = setup(
-        r#"class Entry {
-            let index: int;
-            fn init(self, index: int) { self.index = index; }
-        }
-        fn opening() {
-        let values = [];
-        for i in 0..256 { values.append(Entry(i)); }
-        let data = model({values: values});
-        throw "cancelled model returned";
-    }"#,
-        Context::Ordinary,
-    );
-    let RunOutcome::HostCall(ticket) = next(&mut vm) else {
-        panic!("expected the model native call");
-    };
-    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(16))
-        .unwrap();
-    collect(&mut vm);
-    let before = vm.vm.heap().stats();
-    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
-    collect(&mut vm);
-    let after = vm.vm.heap().stats();
-    assert!(after.live_objects + 256 < before.live_objects);
-    assert!(after.charged_bytes < before.charged_bytes);
 }

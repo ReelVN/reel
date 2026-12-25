@@ -194,7 +194,7 @@ fn zero_argument_callback_payloads_are_not_allocated() {
         let mut counts = [0; 2];
         let mut bytes = [0; 2];
         for event in [false, true] {
-            let mut vm = models::prepared(&code(input, event, false), false);
+            let mut vm = models::prepared(&code(input, event, false));
             pump(&mut vm);
             collect(&mut vm);
             let before = vm.vm.heap().stats();
@@ -229,7 +229,7 @@ fn zero_argument_callback_payloads_are_not_allocated() {
 fn lazy_callback_payloads_keep_gc_roots_and_node_cancellation() {
     for input in INPUTS {
         for event in [false, true] {
-            let mut vm = models::prepared(&code(input, event, true), false);
+            let mut vm = models::prepared(&code(input, event, true));
             pump(&mut vm);
             dispatch(&mut vm, input);
             collect(&mut vm);

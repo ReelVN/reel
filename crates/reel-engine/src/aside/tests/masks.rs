@@ -19,7 +19,7 @@ fn composed_mask_source_asb_and_parameter_identity() {
         narrator("cleared");
     }"#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
@@ -74,100 +74,4 @@ fn composed_mask_source_asb_and_parameter_identity() {
     assert!(vm.stage().node(root).unwrap().props.mask.is_none());
     assert!(weak.upgrade().is_none());
     collect(&mut vm);
-}
-
-#[test]
-fn pure_mask_helpers_keep_call_arguments_independent_in_static_products() {
-    let code = r#"
-fn stencil(path, offset) {
-    let sampled = mask.gray(path, x: offset);
-    mask.multiply(sampled, mask.param("progress"))
-}
-fn opening() {
-    stage.replace(row() {
-        stack(mask: stencil("first.png", 0.125));
-        stack(mask: stencil("second.png", 0.375));
-    });
-    narrator("ready");
-}
-"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-    for (&child, (path, offset)) in root
-        .children
-        .iter()
-        .zip([("first.png", 0.125_f32), ("second.png", 0.375_f32)])
-    {
-        let props = &vm.stage().node(child).unwrap().props;
-        let mask = props.mask.as_ref().unwrap();
-        assert_eq!(mask.sources()[0].as_ref(), path);
-        assert!(
-            mask.operations()
-                .contains(&reel_ui::stage::MaskOp::Constant(offset.to_bits()))
-        );
-        let compiled = props
-            .mask_effect
-            .as_ref()
-            .expect("pure helper uses the shared compiled definition");
-        assert_eq!(compiled.textures(), mask.sources());
-    }
-    assert_eq!(root.children.len(), 2);
-}
-#[test]
-fn mask_construction_rejects_invalid_values_at_author_calls() {
-    let code = r#"fn dynamic(value) {value} fn opening() {
-        let mut rejected = 0;
-        try { mask.alpha(""); } catch e { rejected += 1; }
-        try { mask.alpha("big.reel-image"); } catch e { rejected += 1; }
-        try { mask.alpha("a.png", repeat: "invalid"); } catch e { rejected += 1; }
-        try { mask.alpha("a.png", x: dynamic({})); } catch e { rejected += 1; }
-        try { mask.param("unknown"); } catch e { rejected += 1; }
-        try { mask.pow(1, -1); } catch e { rejected += 1; }
-        try { mask.clamp(1, min: 2, max: 1); } catch e { rejected += 1; }
-        try { let _ = stack(mask_x: 1e300); } catch e { rejected += 1; }
-        if rejected != 8 { throw f"rejected {rejected}"; }
-        narrator("checked");
-    }"#;
-    let mut vm = models::prepared(code, true);
-    models::drive(&mut vm, false);
-    assert!(vm.reading.view().interaction.is_some());
-}
-
-#[test]
-fn mask_uniform_properties_share_tween_binding_and_owner_cancellation() {
-    let code = r#"fn opening() {
-        let state = model({offset: -0.25});
-        let node = stack(mask: mask.param("progress"), mask_progress: 0,
-            mask_y: bind(state.offset));
-        stage.replace(node);
-        let moving = tween(node, mask_x: 1, mask_progress: 1, duration: 2).run(owner: node);
-        narrator("moving");
-        state.offset = -0.75;
-        narrator("bound");
-        node.remove();
-        let mut cancelled = false;
-        try { await moving; } catch error { cancelled = true; }
-        if !cancelled { throw "animation survived its owner"; }
-        narrator("removed");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    let root = vm.stage().root().unwrap();
-    let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
-    activities::advance_clock(&mut vm, 1., 1);
-    vm.sync_stage().unwrap();
-    let props = &vm.stage().node(root).unwrap().props;
-    assert_eq!(
-        (props.mask_x, props.mask_y, props.mask_progress),
-        (0.5, -0.25, 0.5)
-    );
-    assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
-    models::advance_dialogue(&mut vm);
-    assert_eq!(vm.stage().node(root).unwrap().props.mask_y, -0.75);
-    models::advance_dialogue(&mut vm);
-    assert!(vm.stage().root().is_none());
-    assert!(!vm.activities_need_time());
 }

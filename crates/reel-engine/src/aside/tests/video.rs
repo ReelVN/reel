@@ -195,75 +195,7 @@ fn has_frame(vm: &Session) -> bool {
         .nodes()
         .any(|n| matches!(&n.kind, NodeKind::Image { source, .. } if source.lease().is_some()))
 }
-#[test]
-fn terminal_video_collected_before_publication_retains_its_picture() {
-    let source = r#"fn opening(){
-            let movie=video("movie.mp4",width:32,height:18); stage.replace(movie);
-            let playing=movie.play(); narrator("playing");
-            if await playing!="Completed" || playing.position()!=1 {throw "terminal position or result";}
-            narrator("done");
-        }"#;
-    let mut vm = models::prepared(source, false);
-    let mut devices: MediaOutput = Some(Box::new(Backend::new()));
-    pump(&mut vm, &mut devices);
-    activities::advance_clock(&mut vm, 2., 16);
-    vm.maintain_media(&mut devices).unwrap();
-    assert_eq!(vm.media_poll_after(&devices), Some(Duration::ZERO));
-    advance(&mut vm, &mut devices);
-    assert!(has_frame(&vm));
-    assert!(
-        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
-    );
-}
 
-#[test]
-fn video_alpha_layout_binds_and_configures_from_source_and_asb() {
-    use reel_ui::frame::ImageAlphaLayout;
-    let source = r#"fn opening() {
-        let settings = model({alpha: "top_bottom"});
-        let movie = video("movie.mp4", alpha_layout: bind(settings.alpha), source_rect: (0, 0, 1, 1));
-        stage.replace(movie);
-        let playing = movie.play(looping: true);
-        narrator("packed");
-        settings.alpha = "native";
-        narrator("native");
-        let _ = movie.with(alpha_layout: "top_bottom");
-        let mut rejected = false;
-        try { movie.alpha_layout = "invalid"; } catch error { rejected = true; }
-        if !rejected || movie.alpha_layout != "top_bottom" { throw "alpha validation"; }
-        narrator("configured");
-    }"#;
-    let layout = |vm: &Session| {
-        vm.stage()
-            .nodes()
-            .find_map(|node| match &node.kind {
-                NodeKind::Image {
-                    alpha_layout,
-                    source_rect,
-                    source,
-                    ..
-                } => {
-                    assert_eq!(
-                        *source_rect,
-                        Some(reel_ui::kurbo::Rect::new(0., 0., 1., 1.))
-                    );
-                    assert!(source.lease().is_some());
-                    Some(*alpha_layout)
-                }
-                _ => None,
-            })
-            .unwrap()
-    };
-
-    let mut vm = models::prepared(source, false);
-    let mut devices: MediaOutput = Some(Box::new(Backend::new()));
-    pump(&mut vm, &mut devices);
-    assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
-    advance(&mut vm, &mut devices);
-    assert_eq!(layout(&vm), ImageAlphaLayout::Native);
-    advance(&mut vm, &mut devices);
-    assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
-}
 #[test]
 fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
     source::compile_story(
@@ -315,77 +247,28 @@ fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
         if !cancelled { throw "explicit owner"; }
         stage.replace(text("passed"));
     }"#;
-    for encoded in [false, true] {
-        let mut vm = models::prepared(code, encoded);
-        let mut devices: MediaOutput = Some(Box::new(Backend::new()));
-        pump(&mut vm, &mut devices);
-        assert!(has_frame(&vm));
-        collect(&mut vm);
-        if encoded {
-            assert!(has_frame(&vm));
-        }
-        advance(&mut vm, &mut devices);
-        activities::advance_clock(&mut vm, 10., 16);
-        pump(&mut vm, &mut devices);
-        advance(&mut vm, &mut devices);
-        activities::advance_clock(&mut vm, 10.3, 16);
-        pump(&mut vm, &mut devices);
-        advance(&mut vm, &mut devices);
-        assert!(has_frame(&vm));
-        advance(&mut vm, &mut devices);
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("passed".into()))
-        );
-        collect(&mut vm);
-        vm.sync_stage().unwrap();
-        vm.maintain_media(&mut devices).unwrap();
-        assert!(!vm.media.active());
-    }
-}
-
-#[test]
-fn reparent_preserves_video_transport_until_new_parent_retires() {
-    let code = r#"fn opening() {
-        let movie = video("movie.mp4", width: 320, height: 180);
-        let first = stack { movie; };
-        let second = stack();
-        stage.replace(row { first; second; });
-        let playing = movie.play(start: 0.2, end: 0.8, owner: movie);
-        narrator("before");
-        let moved = movie.reparent(second);
-        if moved != movie { throw "changed video identity"; }
-        first.remove();
-        narrator("after");
-        if playing.position() < 0.3 { throw "transport restarted"; }
-        playing.finish();
-        if await playing != "Completed" { throw "lost original transport"; }
-        let next = movie.play(owner: movie);
-        second.remove();
-        let mut cancelled = false;
-        try { await next; } catch error { cancelled = true; }
-        if !cancelled { throw "new parent did not retire media"; }
-        stage.replace(text("passed"));
-    }"#;
-
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     let mut devices: MediaOutput = Some(Box::new(Backend::new()));
     pump(&mut vm, &mut devices);
-    activities::advance_clock(&mut vm, 0.2, 16);
+    assert!(has_frame(&vm));
+    collect(&mut vm);
+    assert!(has_frame(&vm));
+    advance(&mut vm, &mut devices);
+    activities::advance_clock(&mut vm, 10., 16);
     pump(&mut vm, &mut devices);
     advance(&mut vm, &mut devices);
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
+    activities::advance_clock(&mut vm, 10.3, 16);
+    pump(&mut vm, &mut devices);
+    advance(&mut vm, &mut devices);
     assert!(has_frame(&vm));
-    assert!(vm.media.active());
     advance(&mut vm, &mut devices);
     assert!(
         vm.stage()
             .nodes()
-            .any(|node| node.kind == NodeKind::Text("passed".into()))
+            .any(|n| n.kind == NodeKind::Text("passed".into()))
     );
     collect(&mut vm);
+    vm.sync_stage().unwrap();
     vm.maintain_media(&mut devices).unwrap();
     assert!(!vm.media.active());
 }

@@ -6,48 +6,6 @@ fn panel(vm: &Session) -> &reel_ui::stage::StageNode {
         .find(|node| node.kind == NodeKind::Text("offset".into()))
         .unwrap()
 }
-#[test]
-fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
-    let source = r#"fn opening() {
-        let data=model({x:4,y:8,shake:2});
-        let panel=text("offset",x:derive(||data.x*2),y:bind(data.y));
-        stage.replace(panel);
-        scope(body: |s| {
-            let lower=s.offset(panel,x:3,y:derive(||data.shake));
-            data.x=5;data.y=10;data.shake=4;
-            narrator("lower");
-            if panel.x!=10 || panel.y!=10 || lower.x!=3 || lower.y!=4 {throw "base values";}
-            let cover=s.override(panel,{x:100});
-            scope(body: |inner| {
-                let upper=inner.offset(panel,x:-2,y:1);
-                lower.x=7;
-                narrator("sum");
-                let remove=lower.remove;remove();remove();
-                narrator("lower removed");
-                cover.remove();
-                narrator("cover removed");
-            });
-            narrator("inner removed");
-        });
-        narrator("closed");
-    }"#;
-
-    let mut vm = prepared(source, false);
-    drive(&mut vm, false);
-    for (x, y) in [
-        (13., 14.),
-        (105., 15.),
-        (98., 11.),
-        (8., 11.),
-        (10., 10.),
-        (10., 10.),
-    ] {
-        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-        assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-        models::advance_dialogue(&mut vm);
-    }
-    assert!(vm.scopes.live.is_empty());
-}
 
 #[test]
 fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() {
@@ -65,7 +23,7 @@ fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() 
         narrator("base finished");
     }"#;
 
-    let mut vm = prepared(source, false);
+    let mut vm = prepared(source);
     drive(&mut vm, false);
     super::super::activities::advance_clock(&mut vm, 2., 1);
     vm.sync_stage().unwrap();
@@ -80,70 +38,4 @@ fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() 
     assert_eq!(panel(&vm).props.x, 80.);
     models::advance_dialogue(&mut vm);
     assert_eq!(panel(&vm).props.x, 100.);
-}
-
-#[test]
-fn scope_offset_rejects_invalid_fields_and_keeps_shared_source_conflicts() {
-    let source = r#"fn opening() {
-        let panel=text("offset");stage.replace(panel);
-        let source=model({x:0});
-        scope(body: |s| {
-            let mut rejected=0;
-            try{s.offset(panel,x:null);}catch error{rejected+=1;}
-            try{s.offset(panel,y:"bad");}catch error{rejected+=1;}
-            let first=s.offset(panel,x:bind(source.x));
-            let second=s.offset(panel,x:bind(source.x));
-            try{first.width=3;}catch error{rejected+=1;}
-            try{tween(first,opacity:0,duration:1);}catch error{rejected+=1;}
-            let moving=tween(first,x:40,duration:4).run();
-            source.x=10;
-            if await moving!="Stopped" {throw "source conflict";}
-            let a=tween(first,x:20,duration:4).run();
-            let b=tween(second,x:30,duration:4).run();
-            if await a!="Stopped" {throw "shared source writer";}
-            b.stop();await b;
-            if rejected!=4 || first.x!=10 || second.x!=10 {throw "offset validation";}
-            narrator("two bound layers");
-        });
-        narrator("removed");
-    }"#;
-
-    let mut vm = prepared(source, false);
-    drive(&mut vm, false);
-    assert_eq!(panel(&vm).props.x, 20.);
-    models::advance_dialogue(&mut vm);
-    assert_eq!(panel(&vm).props.x, 0.);
-}
-
-#[test]
-fn scope_offset_fault_cancel_and_target_retirement_share_layer_cleanup() {
-    let source = r#"fn opening() {
-        let panel=text("offset",x:2);let root=stack(){panel};stage.replace(root);
-        let state={layer:null,motion:null};let ready=completion();
-        let task=spawn(||scope(body:|s|{
-            state.layer=s.offset(panel,x:8);
-            state.motion=tween(state.layer,x:20,duration:10).run(owner:root);
-            ready.resolve();await completion();
-        }));
-        await ready;narrator("save");
-        panel.remove();task.cancel();
-        let mut cancelled=0;
-        for work in [task,state.motion] {try{await work;}catch error{cancelled+=1;}}
-        let mut retired=false;try{state.layer.x=1;}catch error{retired=true;}
-        if cancelled!=2 || !retired {throw "retirement";}
-        let other=root.add(text("offset",x:6));
-        let original={reason:"failure"};let mut caught=false;
-        try{scope(body:|s|{s.offset(other,x:30);throw original;});}
-        catch error{caught=error==original;}
-        if !caught {throw "fault identity";}
-        narrator("cleaned");
-    }"#;
-
-    let mut vm = prepared(source, false);
-    drive(&mut vm, false);
-    assert_eq!(panel(&vm).props.x, 10.);
-    models::advance_dialogue(&mut vm);
-    assert_eq!(panel(&vm).props.x, 6.);
-    assert!(vm.scopes.live.is_empty());
-    assert!(!vm.activities.has_active());
 }

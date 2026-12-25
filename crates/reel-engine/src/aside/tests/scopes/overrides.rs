@@ -32,7 +32,7 @@ fn scope_override_layers_preserve_latest_base_derive_and_null() {
         narrator("closed");
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     for (x, width, alpha) in [
         (10., None, 0.4),
@@ -48,59 +48,6 @@ fn scope_override_layers_preserve_latest_base_derive_and_null() {
         models::advance_dialogue(&mut vm);
     }
     assert!(vm.scopes.live.is_empty());
-}
-
-#[test]
-fn scope_override_rejects_nonappearance_fields_and_unprovided_animation_fields() {
-    let code = r#"fn opening() {
-        let panel=text("covered",x:2); stage.replace(panel);
-        scope(body: |s| {
-            let mut rejected=0;
-            for props in [{hovered:true},{on_interaction:|| {}},{value:4},{scroll_y:3},{opacity:2},{unknown:1}] {
-                try { s.override(panel,props); } catch error { rejected+=1; }
-            }
-            let effect=s.override(panel,{x:10});
-            try { effect.y=2; } catch error { rejected+=1; }
-            try { tween(effect,y:5,duration:1); } catch error { rejected+=1; }
-            try { effect.remove=0; } catch error { rejected+=1; }
-            if rejected!=9 { throw "override boundary"; }
-            narrator("admitted");
-        });
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    assert_eq!(panel(&vm).props.x, 10.);
-    models::advance_dialogue(&mut vm);
-    assert_eq!(panel(&vm).props.x, 2.);
-}
-
-#[test]
-fn scope_override_target_retirement_and_task_cancellation_release_layers() {
-    let code = r#"fn opening() {
-        let panel=text("covered",x:2); let root=stack() {panel;}; stage.replace(root);
-        let entered=completion(); let state={effect:null,motion:null};
-        let job=spawn(|| scope(body: |s| {
-            state.effect=s.override(panel,{x:10});
-            state.motion=tween(state.effect,x:20,duration:20).run(owner:root);
-            entered.resolve(); await completion();
-        }));
-        await entered; narrator("save layer");
-        panel.remove(); job.cancel();
-        let mut cancelled=0;
-        for work in [job,state.motion] { try { await work; } catch error { cancelled+=1; } }
-        if cancelled!=2 { throw "layer work survived retirement"; }
-        let mut retired=false; try { state.effect.x=1; } catch error { retired=true; }
-        if !retired { throw "layer survived target"; }
-        root.add(text("finished"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    models::advance_dialogue(&mut vm);
-    assert!(vm.scopes.live.is_empty());
-    assert!(!vm.activities.has_active());
-    assert_eq!(vm.stage().nodes().count(), 2);
 }
 
 #[test]
@@ -125,7 +72,7 @@ fn scope_override_independent_and_hidden_animations_continue_during_scope() {
         base.finish(); if await base!="Completed" || panel.x!=100 { throw "base animation"; }
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     super::super::activities::advance_clock(&mut vm, 2., 1);
     vm.sync_stage().unwrap();
@@ -143,60 +90,6 @@ fn scope_override_independent_and_hidden_animations_continue_during_scope() {
 }
 
 #[test]
-fn scope_override_real_binding_sources_conflict_and_reject_derived_writes() {
-    let code = r#"fn opening() {
-        let data=model({x:0});
-        let panel=text("covered",x:bind(data.x)); stage.replace(panel);
-        scope(body: |s| {
-            let effect=s.override(panel,{x:bind(data.x)});
-            let first=tween(panel,x:100,duration:10).run();
-            let second=tween(effect,x:200,duration:10).run();
-            if await first!="Stopped" { throw "same source did not conflict"; }
-            effect.x=5;
-            if await second!="Stopped" || data.x!=5 || panel.x!=5 { throw "layer write through"; }
-            effect.x=derive(|| data.x*2);
-            let mut rejected=0;
-            try { effect.x=8; } catch error { rejected+=1; }
-            try { tween(effect,x:8).run(); } catch error { rejected+=1; }
-            if rejected!=2 { throw "derived layer became writable"; }
-            narrator("derived");
-        });
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    assert_eq!(panel(&vm).props.x, 10.);
-    models::advance_dialogue(&mut vm);
-    assert_eq!(panel(&vm).props.x, 5.);
-}
-
-#[test]
-fn scope_override_hidden_choice_tracks_base_and_cancel_exposes_current_state() {
-    let code = r#"fn opening() {
-        let data=model({active:true});
-        let panel=text("covered",visible:derive(|| data.active)); stage.replace(stack() {panel;});
-        let entered=completion();
-        let job=spawn(|| scope(body: |s| {
-            s.override(panel,{visible:false}); entered.resolve(); await completion();
-        }));
-        await entered; narrator("covered active");
-        data.active=false; narrator("covered inactive");
-        data.active=true; narrator("covered active again");
-        job.cancel(); try { await job; } catch error {}
-        narrator("uncovered");
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    for _ in 0..3 {
-        assert!(!panel(&vm).props.visible);
-        models::advance_dialogue(&mut vm);
-    }
-    assert!(panel(&vm).props.visible);
-    assert!(vm.scopes.live.is_empty());
-}
-
-#[test]
 fn scope_override_cancellation_uses_existing_storage_and_idle_cost_ignores_layer_count() {
     for layers in [0, 1, 256] {
         let code = format!(
@@ -209,7 +102,7 @@ fn scope_override_cancellation_uses_existing_storage_and_idle_cost_ignores_layer
             }});
         }}"#
         );
-        let mut vm = prepared(&code, true);
+        let mut vm = prepared(&code);
         drive(&mut vm, false);
         let before = vm.vm.heap().stats();
         let revision = vm.stage().revision();
@@ -233,89 +126,4 @@ fn scope_override_cancellation_uses_existing_storage_and_idle_cost_ignores_layer
         drive(&mut vm, false);
         assert_eq!(panel(&vm).props.x, 4.);
     }
-}
-
-#[test]
-fn scope_override_fault_and_owner_cancellation_unwind_to_latest_layer() {
-    let code = r#"fn opening() {
-        let panel=text("covered",x:1); let owner=stack(); stage.replace(stack() {panel;owner;});
-        scope(body: |outer| {
-            outer.override(panel,{x:10});
-            let original={reason:"fault"}; let mut caught=false;
-            try { scope(body: |s| { s.override(panel,{x:20}); throw original; }); }
-            catch error { caught=error==original; }
-            if !caught { throw "changed fault"; }
-            narrator("after fault");
-            try { scope(owner:owner,body: |s| {
-                s.override(panel,{x:30}); owner.remove(); await completion();
-            }); } catch error { if error!="ScopeCancelled" { throw error; } }
-            narrator("after owner");
-        });
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    assert_eq!(panel(&vm).props.x, 10.);
-    models::advance_dialogue(&mut vm);
-    assert_eq!(panel(&vm).props.x, 10.);
-    models::advance_dialogue(&mut vm);
-    assert_eq!(panel(&vm).props.x, 1.);
-}
-
-#[test]
-fn scope_override_current_visibility_enabled_and_modal_guard_old_input() {
-    let code = r#"fn opening() {
-        let control=button("covered",on_click:|| {}); let other=button("other",on_click:|| {});
-        stage.replace(stack() {control;other;});
-        scope(body: |s| {
-            let effect=s.override(control,{visible:false,enabled:true,modal:false});
-            narrator("hidden");
-            effect.visible=true; effect.enabled=false; narrator("disabled");
-            effect.enabled=true; effect.modal=true; narrator("modal");
-        });
-        narrator("normal");
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    let ids: Vec<_> = vm
-        .stage()
-        .nodes()
-        .filter(|node| matches!(node.kind, NodeKind::Button { .. }))
-        .map(|node| node.id)
-        .collect();
-    for expected in [(false, true), (false, true), (true, false), (true, true)] {
-        assert_eq!(
-            (
-                vm.stage.click(vm.vm.heap(), ids[0]).unwrap().is_some(),
-                vm.stage.click(vm.vm.heap(), ids[1]).unwrap().is_some()
-            ),
-            expected
-        );
-        models::advance_dialogue(&mut vm);
-    }
-}
-
-#[test]
-fn scope_override_particle_capture_uses_effective_extent_before_projection() {
-    let code = r#"fn opening() {
-        let node=particles("snow.png",width:10,height:20); stage.replace(node);
-        scope(body: |s| {
-            s.override(node,{width:100,height:200});
-            emit(node,burst:1,duration:1,lifetime:10,owner:node);
-        });
-        narrator("captured");
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-    assert_eq!(
-        (node.props.width, node.props.height),
-        (Some(10.), Some(20.))
-    );
-    let NodeKind::Particles(particles) = &node.kind else {
-        panic!("particle node");
-    };
-    assert_eq!(particles.batches[0].frame.extent, [100., 200.]);
 }

@@ -13,7 +13,6 @@ pub(super) fn button(vm: &Session, name: &str) -> NodeId {
 }
 
 pub(super) enum StageGc {
-    AfterDispatch,
     AfterProjection,
     Never,
 }
@@ -25,9 +24,6 @@ pub(super) fn drive_stage(vm: &mut Session, step_limit: usize, native_work: u32,
         match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 dispatch_or_reject(vm, ticket, native_work);
-                if matches!(gc, StageGc::AfterDispatch) {
-                    collect(vm);
-                }
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {

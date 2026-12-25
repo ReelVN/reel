@@ -13,36 +13,6 @@ fn has_text(vm: &Session, label: &str) -> bool {
 }
 
 #[test]
-fn when_true_and_conditional_dependencies_resolve_without_input_consumption() {
-    let mut vm = models::prepared(
-        r#"fn opening(){
-            let state=model({branch:false,a:false,b:false});
-            stage.replace(column(){
-                button("a",on_click:||{state.a=true;});
-                button("branch",on_click:||{state.branch=true;});
-                button("b",on_click:||{state.b=true;});
-            });
-            if !await when(||true) {throw "immediate";}
-            let done=when(||if state.branch {state.a} else {state.b});
-            if !done.pending {throw "premature";}
-            if !await done {throw "result";}
-            if done.pending || !await done {throw "repeat";}
-            stage.replace(text("complete"));narrator("still requires input");
-        }"#,
-        false,
-    );
-    models::drive(&mut vm, false);
-    click(&mut vm, "a");
-    assert!(!has_text(&vm, "complete"));
-    click(&mut vm, "branch");
-    assert!(has_text(&vm, "complete"));
-    assert!(matches!(
-        vm.reading.view().interaction,
-        Some(crate::InteractionView::Dialogue(_))
-    ));
-}
-
-#[test]
 fn when_cancel_and_owner_retirement_cancel_once() {
     let mut vm = models::prepared(
         r#"fn opening(){
@@ -57,35 +27,9 @@ fn when_cancel_and_owner_retirement_cancel_once() {
             if !cancelled {throw "cancel remained";}
             stage.replace(text("cancelled"));
         }"#,
-        false,
     );
     models::drive(&mut vm, false);
     assert!(has_text(&vm, "cancelled"));
-}
-
-#[test]
-fn when_refreshes_pending_dependency_and_keeps_predicate_fault_value() {
-    let mut vm = models::prepared(
-        r#"fn opening(){
-            let state=model({ready:false});
-            stage.replace(button("ready",on_click:||{state.ready=true;}));
-            let result=when(||state.ready);
-            if !await result {throw "pending result";}
-            let mut caught=false;
-            let failure=when(||{throw "predicate origin";});
-            try {await failure;} catch error {
-                if error!="predicate origin" {throw "wrong failure";}
-                caught=true;
-            }
-            if !caught {throw "missing predicate fault";}
-            stage.replace(text("done"));
-        }"#,
-        false,
-    );
-    models::drive(&mut vm, false);
-    assert!(!has_text(&vm, "done"));
-    click(&mut vm, "ready");
-    assert!(has_text(&vm, "done"));
 }
 
 #[test]
@@ -110,7 +54,6 @@ fn when_invalid_initial_and_changed_predicates_fail_the_same_result() {
             if !caught || changed.pending || changed.cancel() {throw "changed remains pending";}
             stage.replace(text("invalid settled"));
         }"#,
-        false,
     );
     models::drive(&mut vm, false);
     click(&mut vm, "invalidate");

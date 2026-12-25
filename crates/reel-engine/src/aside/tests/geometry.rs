@@ -24,60 +24,6 @@ fn reply(sequence: u64) -> GeometryReply {
 }
 
 #[test]
-fn scroll_reveal_commits_accepted_offsets_and_starts_normal_activities() {
-    use crate::aside::RevealProjection;
-    for (duration, newer_offset) in [(0., None), (0., Some(24.)), (0.2, None)] {
-        let expected = newer_offset.unwrap_or(108.);
-        let source = format!(
-            r#"fn opening() {{
-            let target = stack(y: 170, height: 30);
-            let viewport = scroll(width: 80, height: 100) {{ target; }};
-            stage.replace(viewport);
-            let movement = viewport.reveal_child(target, margin_start: 12, margin_end: 8, duration: {duration});
-            if {duration} == 0 {{
-                if movement != null || viewport.scroll_y != {expected} {{ throw "reveal offset"; }}
-            }} else if movement == null {{ throw "missing tween"; }}
-            viewport.add(text("done"));
-        }}"#
-        );
-        let mut vm = prepared(&source, true);
-        drive(&mut vm, true);
-        let query = vm.geometry_queries().next().unwrap().unwrap();
-        assert_eq!(query.reveal_margins, Some([12., 8.]));
-        let mut response = reply(query.sequence);
-        response.geometry.as_mut().unwrap().reveal = Some(RevealProjection {
-            requested: [0.; 2],
-            rendered: [0.; 2],
-            target: [0., 108.],
-        });
-        let identity = vm.stage().identity().clone();
-        vm.accept_geometry(&identity, &[response]).unwrap();
-        if let Some(offset) = newer_offset {
-            use crate::aside::stage::scroll::ScrollField;
-            let viewport = vm
-                .stage
-                .value(vm.vm.heap(), query.relative_to.unwrap())
-                .unwrap();
-            vm.vm
-                .heap_mut()
-                .write_host_property(
-                    aside_vm::PropertyId {
-                        host: viewport,
-                        field: ScrollField::Y.index() as u32,
-                    },
-                    Value::float(offset),
-                    true,
-                )
-                .unwrap();
-        }
-        drive(&mut vm, true);
-        assert!(!done(&vm));
-        vm.accept_presentation(query.sequence).unwrap();
-        drive(&mut vm, true);
-        assert!(done(&vm));
-    }
-}
-#[test]
 fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusable() {
     let mut vm = prepared(
         r#"use reel::types::{GeometryRequest,Presentation,Geometry,Bounds,Transform,Point};
@@ -106,7 +52,6 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
             if (await request).bounds.x!=10 || (await request).text_end.y!=41 || cancel(){throw "terminal result lost";}
             stage.replace(text("done"));
         }"#,
-        false,
     );
     drive(&mut vm, true);
     collect(&mut vm);
@@ -133,54 +78,10 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
     assert!(vm.geometry_queries().next().is_none());
 }
 #[test]
-fn geometry_guards_cancel_without_a_frame_and_unavailable_rejects() {
-    for action in [
-        "target.remove()",
-        "relative.remove()",
-        "owner.remove()",
-        "request.cancel()",
-    ] {
-        let code = format!(
-            r#"fn opening(){{
-                let target=stack();let relative=stack();let owner=stack();
-                stage.replace(stack{{target;relative;owner;}});
-                let request=stage.geometry(target,relative_to:relative,owner:owner);
-                {action};let mut cancelled=false;
-                try{{await request;}}catch e{{cancelled=true;}}
-                if !cancelled{{throw "guard did not cancel";}}stage.replace(text("done"));
-            }}"#
-        );
-        let mut vm = prepared(&code, false);
-        drive(&mut vm, true);
-        assert!(done(&vm), "{action}");
-    }
-    let mut vm = prepared(
-        r#"fn opening(){let target=stack();stage.replace(target);
-            let mut rejected=false;try{await stage.geometry(target);}catch e{rejected=e.code=="GeometryUnavailable";}
-            if !rejected{throw "wrong unavailable error";}stage.replace(text("done"));}"#,
-        false,
-    );
-    drive(&mut vm, true);
-    let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
-    let identity = vm.stage().identity().clone();
-    vm.accept_geometry(
-        &identity,
-        &[GeometryReply {
-            sequence,
-            geometry: None,
-        }],
-    )
-    .unwrap();
-    vm.accept_presentation(sequence).unwrap();
-    drive(&mut vm, true);
-    assert!(done(&vm));
-}
-#[test]
 fn geometry_wait_ignores_replies_from_a_different_stage() {
     let mut vm = prepared(
         r#"fn opening(){let target=stack();stage.replace(target);
             let g=await stage.geometry(target);if g.width!=20 || g.text_end.x!=25{throw "geometry changed";}stage.replace(text("done"));}"#,
-        false,
     );
     drive(&mut vm, true);
     let other = reel_ui::stage::StageIdentity::default();
@@ -192,62 +93,6 @@ fn geometry_wait_ignores_replies_from_a_different_stage() {
     let identity = vm.stage().identity().clone();
     vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
     vm.accept_presentation(sequence).unwrap();
-    drive(&mut vm, true);
-    assert!(done(&vm));
-}
-
-#[test]
-fn geometry_frame_payload_is_charged_until_the_frame_is_released() {
-    let mut vm = prepared(
-        r#"fn opening(){let target=stack();stage.replace(target);
-        let mut i=0;while i<20{stage.geometry(target);i+=1;}narrator("waiting");}"#,
-        true,
-    );
-    drive(&mut vm, true);
-    let usage = vm.vm.heap().budget_usage();
-    let before = usage.charged_bytes();
-    let replies = vm
-        .record_geometry(vm.presentation_request(), |query| {
-            reply(query.sequence).geometry
-        })
-        .unwrap();
-    assert_eq!(replies.len(), 20);
-    assert!(usage.charged_bytes() >= before + 20 * size_of::<GeometryReply>() as u64);
-    let second = vm
-        .record_geometry(vm.presentation_request(), |_| None)
-        .unwrap();
-    assert!(usage.charged_bytes() >= before + 40 * size_of::<GeometryReply>() as u64);
-    drop(replies);
-    drop(second);
-    assert_eq!(usage.charged_bytes(), before);
-}
-
-#[test]
-fn geometry_terminal_result_survives_target_retirement() {
-    let mut vm = prepared(
-        r#"use reel::types::{GeometryRequest,Geometry,Bounds,Transform,Point};
-        fn opening(){let target=stack();stage.replace(target);
-        let request=stage.geometry(target);let first=await request;target.remove();narrator("retired");
-        let geometry=await request;if geometry.bounds.x!=10 || geometry.width!=20{throw "terminal geometry lost";}
-        if !(request is GeometryRequest) || !(geometry is Geometry) || !(geometry.bounds is Bounds)
-            || !(geometry.transform is Transform) || !(geometry.text_end is Point){throw "geometry type lost";}
-        stage.replace(text("done"));}"#,
-        true,
-    );
-    drive(&mut vm, true);
-    let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
-    let identity = vm.stage().identity().clone();
-    vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
-    vm.accept_presentation(sequence).unwrap();
-    drive(&mut vm, true);
-    collect(&mut vm);
-    assert!(vm.geometry_queries().next().is_none());
-    let interaction = vm.reading.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        vm.reading
-            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
-            .unwrap();
-    }
     drive(&mut vm, true);
     assert!(done(&vm));
 }

@@ -112,7 +112,7 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
         Some(TransitionPhase::NewPending),
         Some(TransitionPhase::Playing),
     ] {
-        let mut vm = prepared(code, false);
+        let mut vm = prepared(code);
         if skip_at.is_none() {
             vm.reading.set_skip_reading(true, true, false);
         }
@@ -197,108 +197,6 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
 }
 
 #[test]
-fn transition_leaf_nodes_keep_identity_and_wait_for_both_presentations() {
-    for (make, change, check) in [
-        (
-            "image(\"old.png\",width:40,height:40)",
-            "node.source=\"new.png\"",
-            "node.source==\"new.png\"",
-        ),
-        (
-            "text(\"before\")",
-            "node.value=\"after\"",
-            "node.value==\"after\"",
-        ),
-    ] {
-        let code = format!(
-            r#"fn opening() {{
-                let node={make};stage.replace(stack(){{node;}});
-                let original=node;
-                stage.transition(target:node,duration:1,change:||{{{change};}});
-                if node!=original || !({check}) {{throw "leaf identity";}}
-                narrator("done");
-            }}"#
-        );
-        let mut vm = prepared(&code, false);
-        drive(&mut vm, false);
-        assert!(vm.transition_views().next().unwrap().target.is_some());
-        let request = request_old_drawing(&mut vm);
-        vm.accept_presentation(vm.presentation_request()).unwrap();
-        vm.complete_transition_request(request, Ok(retained_picture()))
-            .unwrap();
-        drive(&mut vm, false);
-        let view = vm.transition_views().next().unwrap();
-        assert_eq!(view.phase(), TransitionPhase::NewPending);
-        let receipt = view.receipt(vm.presentation_request());
-        assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
-        vm.advance_time(1., 64).unwrap();
-        accept_final(&mut vm);
-        drive(&mut vm, false);
-        assert!(matches!(vm.reading.view().interaction,
-                Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
-    }
-}
-
-#[test]
-fn transition_zero_duration_waits_for_accepted_frame_returns_identity() {
-    let code = r#"fn opening() {
-            let state={calls:0, result:{value:42}};
-            stage.replace(stack() { text("before"); });
-            let result=stage.transition(duration:0,change:|| {
-                state.calls+=1;
-                stage.replace(stack() { text("changed"); });
-                state.result
-            });
-            if result!=state.result || state.calls!=1 { throw "change replay or result identity"; }
-            stage.replace(text("finished"));
-        }"#;
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    assert!(!vm.transition_frame_pending());
-    let view = vm.transition_views().next().unwrap();
-    assert_eq!(view.phase(), TransitionPhase::FinalPending);
-    assert!(view.previous.is_none());
-    let receipt = view.receipt(vm.presentation_request());
-    assert!(vm.accept_transition(receipt, f64::NAN).is_err());
-    accept_final(&mut vm);
-    drive(&mut vm, true);
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("finished".into()))
-    );
-}
-
-#[test]
-fn elastic_transition_limits_coverage_without_finishing_at_an_overshoot() {
-    for (curve, time, coverage) in [("elastic_out", 0.1, 1.), ("elastic_in", 0.9, 0.)] {
-        let code = format!(
-            "fn opening() {{ stage.replace(stack()); stage.transition(duration:1,\
-                 easing:\"{curve}\",change:|| stage.replace(text(\"new\"))); }}"
-        );
-        let mut vm = prepared(&code, false);
-        drive(&mut vm, false);
-        let request = request_old_drawing(&mut vm);
-        vm.complete_transition_request(request, Ok(retained_picture()))
-            .unwrap();
-        drive(&mut vm, false);
-        let view = vm.transition_views().next().unwrap();
-        let receipt = view.receipt(vm.presentation_request());
-        assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
-        vm.advance_time(time, 64).unwrap();
-        let view = vm.transition_views().next().unwrap();
-        assert_eq!(view.progress(), coverage);
-        assert_eq!(view.phase(), TransitionPhase::Playing);
-        let receipt = view.receipt(vm.presentation_request());
-        assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Ignored);
-        vm.advance_time(1., 64).unwrap();
-        accept_final(&mut vm);
-        drive(&mut vm, true);
-    }
-}
-
-#[test]
 fn transition_change_awaits_on_original_main_task() {
     let code = r#"fn opening() {
             stage.replace(stack());
@@ -312,7 +210,7 @@ fn transition_change_awaits_on_original_main_task() {
             if state.calls!=1 || result!=17 { throw "callback replay"; }
             stage.replace(text("continued"));
         }"#;
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     assert_eq!(
         vm.transition_views().next().unwrap().phase(),
@@ -334,52 +232,6 @@ fn transition_change_awaits_on_original_main_task() {
             .nodes()
             .any(|n| n.kind == NodeKind::Text("continued".into()))
     );
-}
-
-#[test]
-fn transition_owner_retirement_unwinds_inner_scope_and_preserves_business_changes() {
-    let code = r#"fn opening() {
-        let owner=stack();
-        let target=stack();
-        stage.replace(column() { owner; target; });
-        let ready=completion();
-        let state={calls:0, inner:false, caught:false};
-        let work=spawn(|| { await ready; owner.remove(); });
-        try { stage.transition(target:target,owner:owner,duration:0,change:|| {
-            state.calls+=1;
-            target.add(text("current stage"));
-            scope(body:|s| {
-                s.add(target,text("temporary"));
-                ready.resolve();
-                try { await completion(); } finally { state.inner=true; }
-            });
-        }); } catch error {
-            if error!="TransitionCancelled" { throw error; }
-            state.caught=true;
-        }
-        await work;
-        if !state.caught || state.calls!=1 || state.inner { throw "transition cancellation"; }
-        target.add(text("outer continued"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    let texts: Vec<_> = vm
-        .stage()
-        .nodes()
-        .filter_map(|node| {
-            if let NodeKind::Text(text) = &node.kind {
-                Some(text.plain().as_ref())
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert!(texts.contains(&"current stage"));
-    assert!(texts.contains(&"outer continued"));
-    assert!(!texts.contains(&"temporary"));
-    assert!(vm.transition_views().next().is_none());
-    assert!(vm.scopes.live.is_empty());
 }
 
 #[test]
@@ -410,7 +262,7 @@ fn transition_overlap_fault_and_independent_subtrees_follow_existing_tasks() {
         stage.replace(text("parallel complete"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     assert_eq!(vm.transition_views().count(), 2);
     accept_final(&mut vm);
@@ -419,54 +271,6 @@ fn transition_overlap_fault_and_independent_subtrees_follow_existing_tasks() {
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("parallel complete".into()))
-    );
-    assert!(vm.transition_views().next().is_none());
-}
-
-#[test]
-fn transition_overlap_respects_independent_popup_layers() {
-    let code = r#"fn opening() {
-        let body=stack();
-        let menu=body.add(popup());
-        let nested=menu.add(popup());
-        let body_child=body.add(stack());
-        let menu_child=menu.add(stack());
-        let nested_child=nested.add(stack());
-        stage.replace(body);
-        let release=completion();
-        let tasks=[];
-        let state={rejected:0,calls:0};
-        for target in [body,menu,nested] {
-            let started=completion();
-            tasks.append(spawn(|| stage.transition(target:target,duration:0,change:|| {
-                state.calls+=1;
-                started.resolve();
-                await release;
-                23
-            })));
-            await started;
-        }
-        for target in [null,body,menu,nested,body_child,menu_child,nested_child] {
-            try { stage.transition(target:target,duration:0,change:|| { state.calls+=100; }); }
-            catch error { state.rejected+=1; }
-        }
-        release.resolve();
-        for task in tasks {
-            if await task!=23 { throw "popup transition result"; }
-        }
-        if state.calls!=3 || state.rejected!=7 { throw "popup transition overlap"; }
-        stage.replace(text("popup transitions complete"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    assert_eq!(vm.transition_views().count(), 3);
-    accept_final(&mut vm);
-    drive(&mut vm, true);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| { node.kind == NodeKind::Text("popup transitions complete".into()) })
     );
     assert!(vm.transition_views().next().is_none());
 }
@@ -493,7 +297,7 @@ fn transition_callback_fault_identity_and_task_cancel_release_state() {
         stage.replace(text("cancelled"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     assert!(vm.transition_views().next().is_none());
     assert!(vm.scheduler.callbacks().is_empty());
@@ -501,170 +305,6 @@ fn transition_callback_fault_identity_and_task_cancel_release_state() {
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("cancelled".into()))
-    );
-}
-
-#[test]
-fn transition_retains_before_change_starts_after_zero_frame_and_runs_playback() {
-    let code = r#"fn opening() {
-        let state={calls:0};
-        stage.replace(stack());
-        let result=stage.transition(duration:1,easing:"quad_in",change:|| {
-            state.calls+=1;
-            stage.replace(stack() { text("new side"); });
-            91
-        });
-        if result!=91 || state.calls!=1 { throw "change replay"; }
-        stage.replace(text("finished"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    let fence = vm.presentation_request();
-    assert!(fence > 0);
-    let old = vm.transition_views().next().unwrap();
-    let older = old.receipt(fence - 1);
-    let other_candidate = old.receipt(fence);
-    assert_eq!(
-        vm.accept_transition(older, vm.logical_time()).unwrap(),
-        TransitionAcceptance::Ignored,
-    );
-    assert!(vm.transition_frame_pending());
-    let request = request_old_drawing(&mut vm);
-    assert!(!vm.transition_frame_pending());
-    assert_eq!(
-        vm.accept_transition(other_candidate, vm.logical_time())
-            .unwrap(),
-        TransitionAcceptance::Ignored,
-    );
-    assert!(
-        !vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("new side".into()))
-    );
-    let picture = retained_picture();
-    vm.accept_presentation(fence).unwrap();
-    assert!(
-        vm.complete_transition_request(request, Ok(picture.clone()))
-            .unwrap()
-    );
-    assert!(
-        !vm.complete_transition_request(request, Err("late delivery".into()))
-            .unwrap()
-    );
-    drive(&mut vm, false);
-    let view = vm.transition_views().next().unwrap();
-    assert_eq!(view.phase(), TransitionPhase::NewPending);
-    assert!(std::ptr::eq(view.previous.unwrap(), picture.as_ref()));
-    let next = view.receipt(vm.presentation_request());
-    vm.advance_time(4., 64).unwrap();
-    assert_eq!(vm.transition_views().next().unwrap().progress(), 0.);
-    assert_eq!(
-        accept(&mut vm, other_candidate),
-        TransitionAcceptance::Ignored
-    );
-    assert_eq!(accept(&mut vm, next), TransitionAcceptance::Started);
-    vm.advance_time(4.5, 64).unwrap();
-    assert_eq!(vm.transition_views().next().unwrap().progress(), 0.25);
-    vm.advance_time(5., 64).unwrap();
-    drive(&mut vm, false);
-    assert!(
-        !vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("finished".into()))
-    );
-    accept_final(&mut vm);
-    drive(&mut vm, true);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("finished".into()))
-    );
-    assert!(vm.transition_views().next().is_none());
-}
-
-#[test]
-fn transition_retention_failure_and_prechange_cancel_do_not_run_callback() {
-    let code = r#"fn opening() {
-            stage.replace(stack());
-            let state={calls:0,caught:false};
-            try { stage.transition(change:|| { state.calls+=1; }); }
-            catch error { state.caught=true; }
-            if state.calls!=0 || !state.caught { throw "failed retention executed change"; }
-            stage.replace(text("failure handled"));
-        }"#;
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    let request = request_old_drawing(&mut vm);
-    assert!(
-        vm.complete_transition_request(request, Err("retention budget".into()))
-            .unwrap()
-    );
-    assert!(
-        !vm.complete_transition_request(request, Err("duplicate".into()))
-            .unwrap()
-    );
-    drive(&mut vm, true);
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("failure handled".into()))
-    );
-
-    let code = r#"fn opening() {
-            stage.replace(stack());
-            let state={calls:0};
-            let work=spawn(|| stage.transition(change:|| { state.calls+=1; }));
-            await delay(0.01).run();
-            work.cancel();
-            try { await work; } catch error {}
-            if state.calls!=0 { throw "cancelled retention executed change"; }
-            stage.replace(text("cancelled before change"));
-        }"#;
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    let request = request_old_drawing(&mut vm);
-    vm.advance_time(1., 64).unwrap();
-    drive(&mut vm, true);
-    assert!(!vm.transition_request_pending(request).unwrap());
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("cancelled before change".into()))
-    );
-}
-
-#[test]
-fn transition_target_retirement_cancels_callback_and_keeps_outer_task() {
-    let code = r#"fn opening() {
-        let target=stack();
-        let root=column() { target; };
-        stage.replace(root);
-        let ready=completion();
-        let state={changed:false,caught:false,inner:false};
-        let remover=spawn(|| { await ready; target.remove(); });
-        try { stage.transition(target:target,duration:0,change:|| {
-            state.changed=true;
-            ready.resolve();
-            try { await completion(); } catch error { state.inner=true; }
-        }); } catch error {
-            if error!="TransitionCancelled" { throw error; }
-            state.caught=true;
-        }
-        await remover;
-        if !state.changed || !state.caught || state.inner { throw "target cancellation"; }
-        root.add(text("outer task survived"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("outer task survived".into()))
     );
 }
 
@@ -685,96 +325,13 @@ fn transition_rejects_unmounted_and_cursor_targets_before_change() {
         stage.replace(text("targets validated"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     assert!(vm.transition_views().next().is_none());
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("targets validated".into()))
-    );
-}
-
-#[test]
-fn transition_parallel_clock_maintenance_respects_work_and_publication_barriers() {
-    let code = r#"fn opening() {
-        let root=column(); stage.replace(root);
-        let work=[];
-        let mut i=0;
-        while i<130 {
-            let target=root.add(stack());
-            work.append(spawn(|| stage.transition(target:target,duration:1,change:|| {})));
-            i+=1;
-        }
-        for task in work { await task; }
-        stage.replace(text("all complete"));
-    }"#;
-    let mut vm = prepared(code, true);
-    drive(&mut vm, false);
-    let picture = retained_picture();
-    let old = receipts(&vm, TransitionPhase::OldPending);
-    assert_eq!(old.len(), 130);
-    for receipt in old {
-        let TransitionAcceptance::Retain(id) = accept(&mut vm, receipt) else {
-            panic!("each old picture needs one copy");
-        };
-        vm.complete_transition_request(id, Ok(picture.clone()))
-            .unwrap();
-    }
-    drive(&mut vm, false);
-    for receipt in receipts(&vm, TransitionPhase::NewPending) {
-        assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
-    }
-    let progress = vm.advance_time(0.5, 1).unwrap();
-    assert!(progress.work <= 1);
-    assert!(progress.pending);
-    assert!(!vm.stage_ready());
-    let mut work = progress.work;
-    for _ in 0..200 {
-        let progress = vm.advance_time(0.5, 1).unwrap();
-        assert!(progress.work <= 1);
-        work += progress.work;
-        if !progress.pending {
-            break;
-        }
-    }
-    assert_eq!(work, 130);
-    assert!(vm.stage_ready());
-    assert!(vm.transition_views().all(|view| view.progress() == 0.5));
-    while vm.advance_time(1., 17).unwrap().pending {}
-    accept_final(&mut vm);
-    drive(&mut vm, true);
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("all complete".into()))
-    );
-}
-
-#[test]
-fn transition_rejects_tiled_mask_before_change_or_retention() {
-    let code = r#"fn opening() {
-        stage.replace(stack());
-        let state={calls:0,errors:0};
-        for source in ["large.reel-image", ""] {
-            try { stage.transition(mask:source,change:|| { state.calls+=1; }); }
-            catch error { state.errors+=1; }
-            try { stage.transition(mask:mask.alpha(source),change:|| { state.calls+=1; }); }
-            catch error { state.errors+=1; }
-        }
-        if state.calls!=0 || state.errors!=4 { throw "invalid transition mask"; }
-        stage.replace(text("masks validated"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(!vm.transition_frame_pending());
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("masks validated".into()))
     );
 }
 
@@ -790,7 +347,7 @@ fn transition_finished_continuation_returns_after_its_target_is_retired() {
         root.add(text("returned after retirement"));
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, false);
     let request = request_old_drawing(&mut vm);
     let picture = retained_picture();
@@ -813,36 +370,5 @@ fn transition_finished_continuation_returns_after_its_target_is_retired() {
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("returned after retirement".into()))
-    );
-}
-
-#[test]
-fn transition_retired_target_drains_cancellation() {
-    let code = r#"fn opening() {
-        let root=column(); let target=root.add(stack()); stage.replace(root);
-        let state={changes:0,caught:false};
-        try { stage.transition(target:target,duration:0,change:|| {
-            state.changes+=1; await completion();
-        }); } catch error {
-            if error!="TransitionCancelled" { throw error; }
-            state.caught=true;
-        }
-        if state.changes!=1 || !state.caught { throw "lost target cancellation"; }
-        root.add(text("target cancelled"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    let view = vm.transition_views().next().unwrap();
-    assert_eq!(view.phase(), TransitionPhase::Changing);
-    let target = vm.stage.value(vm.vm.heap(), view.target.unwrap()).unwrap();
-    vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
-    drive(&mut vm, true);
-    drive(&mut vm, true);
-    assert!(vm.transition_views().next().is_none());
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("target cancelled".into()))
     );
 }

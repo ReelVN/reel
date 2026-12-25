@@ -481,15 +481,6 @@ fn clear_collection(heap: &mut Heap, host: Value, field: u32) -> Result<(), Adap
 }
 
 impl Narrative {
-    #[cfg(test)]
-    pub(super) fn condition_weak(&self, heap: &Heap) -> Result<aside_vm::WeakHandle, HeapError> {
-        let (source, _) = heap.property_source(PropertyId {
-            host: self.auto_condition,
-            field: 0,
-        })?;
-        heap.downgrade(heap.derived_closure(source.host)?)
-    }
-
     fn condition(&self, heap: &Heap) -> Result<bool, AdapterError> {
         heap.host_property(PropertyId {
             host: self.auto_condition,

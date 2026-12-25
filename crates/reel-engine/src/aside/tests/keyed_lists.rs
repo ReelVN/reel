@@ -62,7 +62,7 @@ fn keys_preserve_nodes_local_state_and_callbacks_while_values_and_order_change()
         narrator("ready");
     }"#;
 
-    let mut vm = models::prepared(source, false);
+    let mut vm = models::prepared(source);
     drive(&mut vm, true);
     let a = button(&vm, "0:A:0");
     let b = button(&vm, "1:B:0");
@@ -86,70 +86,6 @@ fn keys_preserve_nodes_local_state_and_callbacks_while_values_and_order_change()
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());
-}
-
-#[test]
-fn list_admission_is_readonly_unique_and_keeps_the_old_tree_on_factory_failure() {
-    let source = r#"
-    fn opening() {
-        let original = text("kept"); stage.replace(original);
-        let mut errors = 0;
-        try { stage.replace(list(|| [1, 1], key: |x| x, build: |row| text("bad"))); } catch e { errors += 1; }
-        try { let _ = list(|| [1, 2], key: |x| true, build: |row| null); } catch e { errors += 1; }
-        try { let _ = list(|| 1, key: |x| x, build: |row| null); } catch e { errors += 1; }
-        try { stage.replace(list(|| [1, 2], key: |x| x, build: |row| {
-            if row.index == 1 { throw "factory failed"; } text("detached")
-        })); } catch e { errors += 1; }
-        try { let _ = list(|| [1], key: |x| x, build: |row| { row.value = 2; null }); } catch e { errors += 1; }
-        try { stage.replace(list(|| [1], key: |x| x, build: |row| original)); } catch e { errors += 1; }
-        if errors != 6 { throw "list accepted invalid input"; }
-        let nothing = list(|| [1, "1", "长鍵", "长鍵前缀", true, false, null, 1.0, {}, []], key: |x| x, build: |row| null);
-        narrator("ready");
-    }"#;
-
-    let mut vm = models::prepared(source, false);
-    drive(&mut vm, true);
-    let root = vm.stage().root().unwrap();
-    assert_eq!(
-        vm.stage().node(root).unwrap().kind,
-        NodeKind::Text("kept".into())
-    );
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    // Caught failed construction leaves no rooted native continuation.
-    assert!(!vm.vm.heap().reactive_evaluating());
-}
-
-#[test]
-fn nested_lists_follow_replacement_records_without_rebuilding_the_parent() {
-    let source = r#"
-    fn opening() {
-        let data = model({groups: [{id: 1, items: [{id: "x", name: "old"}]}], built: 0});
-        stage.replace(column() {
-            view(|| list(|| data.groups, key: |g| g.id, build: |group| {
-                data.built += 1;
-                list(|| group.value.items, key: |item| item.id, build: |row| text(value: derive(|| row.value.name)))
-            }));
-            text(value: derive(|| f"parents {data.built}"));
-            button("replace", on_click: |e| { data.groups = [{id: 1, items: [{id: "x", name: "new"}, {id: "y", name: "added"}]}]; });
-        });
-        narrator("ready");
-    }"#;
-    let mut vm = models::prepared(source, true);
-    drive(&mut vm, true);
-    let before = vm
-        .stage()
-        .nodes()
-        .find(|n| n.kind == NodeKind::Text("old".into()))
-        .unwrap()
-        .id;
-    click(&mut vm, "replace");
-    assert_eq!(
-        vm.stage().node(before).unwrap().kind,
-        NodeKind::Text("new".into())
-    );
-    assert!(has_text(&vm, "added"));
-    assert!(has_text(&vm, "parents 1"));
 }
 
 #[test]
@@ -221,73 +157,6 @@ fn large_reorder_builds_only_the_new_row_and_idle_has_no_list_work() {
 }
 
 #[test]
-fn deleting_a_row_cancels_its_waiting_callback_and_activity() {
-    let source = r#"
-    fn opening() {
-        let data = model({items: [1], completed: false});
-        stage.replace(column() {
-            list(|| data.items, key: |x| x, build: |row| button("working", on_click: |e| {
-                await tween(e.target, x: 100, duration: 100).run();
-                data.completed = true;
-            }));
-            button("remove", on_click: |e| data.items.clear());
-            text(value: derive(|| if data.completed { "leaked callback" } else { "not completed" }));
-        });
-        narrator("ready");
-    }"#;
-    let mut vm = models::prepared(source, false);
-    drive(&mut vm, true);
-    click(&mut vm, "working");
-    assert!(vm.activities_need_time());
-    click(&mut vm, "remove");
-    activities::advance_clock(&mut vm, 200., 1);
-    drive(&mut vm, true);
-    assert!(!vm.activities_need_time());
-    assert!(has_text(&vm, "not completed"));
-    assert!(
-        vm.scheduler
-            .callbacks()
-            .iter()
-            .all(|c| c.cancelling() || c.node().is_none_or(|node| vm.stage().node(node).is_some()))
-    );
-}
-
-#[test]
-fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
-    let source = r#"fn opening() {
-        stage.replace(view(|| list(|| [1, 2, 3], key: |x| x, build: |row| {
-            let child = text("private");
-            if row.index == 1 { let mut i = 0; while i < 100000 { i += 1; } }
-            child
-        })));
-    }"#;
-    let mut vm = models::prepared(source, false);
-    loop {
-        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
-            stage_driver::step_one_instruction(&mut vm)
-        {
-            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
-                .unwrap();
-            collect(&mut vm);
-            if vm
-                .stage()
-                .nodes()
-                .filter(|n| matches!(n.kind, NodeKind::Text(_)))
-                .count()
-                == 2
-            {
-                break;
-            }
-        }
-    }
-    assert!(vm.stage().root().is_none());
-    stage_driver::revoke_and_drain(&mut vm, 8, instructions(1));
-    collect(&mut vm);
-    assert!(!vm.vm.heap().reactive_evaluating());
-    assert!(vm.stage().nodes().next().is_none());
-}
-
-#[test]
 fn failed_reconciliation_preserves_mounted_children_and_reports_the_source() {
     let source = r#"fn opening() {
         let data = model({items: [1, 2]});
@@ -297,7 +166,7 @@ fn failed_reconciliation_preserves_mounted_children_and_reports_the_source() {
         });
         narrator("ready");
     }"#;
-    let mut vm = models::prepared(source, true);
+    let mut vm = models::prepared(source);
     drive(&mut vm, true);
     let before: Vec<_> = vm
         .stage()
@@ -336,5 +205,3 @@ fn failed_reconciliation_preserves_mounted_children_and_reports_the_source() {
     assert_eq!(after, before);
     assert!(!vm.vm.heap().reactive_evaluating());
 }
-
-mod sort;

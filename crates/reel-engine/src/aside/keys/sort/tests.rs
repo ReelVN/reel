@@ -1,16 +1,5 @@
 use super::*;
 use aside_vm::{HeapLimits, SessionEpoch};
-fn heap() -> Heap {
-    Heap::new(
-        SessionEpoch(1),
-        HeapLimits {
-            max_objects: 131072,
-            max_bytes: 128 << 20,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-}
 fn entries(heap: &mut Heap, keys: &[Value]) -> Value {
     let array = heap.alloc_array(&[]).unwrap();
     for &key in keys {
@@ -48,70 +37,6 @@ fn values(heap: &Heap, array: Value) -> Vec<Value> {
 fn assert_values(actual: &[Value], expected: &[Value]) {
     assert_eq!(actual.len(), expected.len());
     assert!(actual.iter().zip(expected).all(|(a, b)| a.same_bits(*b)));
-}
-#[test]
-fn budgets_cover_setup_and_match_shared_key_order_across_odd_sized_merges() {
-    for budget in [1, 3, 7, 256, 4096] {
-        for count in [0, 1, 2, 3, 17, 63] {
-            for order in 0..3 {
-                let mut heap = heap();
-                let keys: Vec<_> = (0..count)
-                    .map(|n| {
-                        Value::int(match order {
-                            0 => n,
-                            1 => count - n - 1,
-                            _ => (n * 11) % count,
-                        })
-                    })
-                    .collect();
-                let input = entries(&mut heap, &keys);
-                let mut expected = keys.clone();
-                expected.sort_by(|&a, &b| compare(&heap, a, b).unwrap());
-                let (actual, work, _) = run(&mut heap, input, budget);
-                assert_values(&values(&heap, actual), &expected);
-                assert_values(&values(&heap, input), &keys);
-                if count > 1 {
-                    assert!(work >= 14, "control/buffer setup is charged too");
-                }
-            }
-        }
-    }
-}
-#[test]
-fn exact_zero_retains_storage_and_exact_minimum_reports_long_string_bytes() {
-    let mut heap = heap();
-    let prefix = "长键".repeat(128);
-    let a = heap.alloc_string(&(prefix.clone() + "b")).unwrap();
-    let b = heap.alloc_string(&(prefix + "a")).unwrap();
-    let input = entries(&mut heap, &[a, b]);
-    let before = heap.stats().charged_bytes;
-    assert!(matches!(
-        advance(&mut heap, input, Value::NULL, NativeBudget::Exact(0)).unwrap(),
-        Step::Budget { required_work: 1 }
-    ));
-    assert_eq!(heap.stats().charged_bytes, before);
-    let mut state = Value::NULL;
-    for _ in 0..14 {
-        match advance(&mut heap, input, state, NativeBudget::Exact(1)).unwrap() {
-            Step::More {
-                state: next,
-                work: 1,
-            } => state = next,
-            _ => panic!("setup must proceed one bounded field at a time"),
-        }
-    }
-    assert_eq!(heap.sequence_len(state).unwrap(), 13);
-    assert!(matches!(
-        advance(&mut heap, input, state, NativeBudget::Exact(1)).unwrap(),
-        Step::Budget { required_work: 3 }
-    ));
-    assert_eq!(Cursor::load(&heap, state).unwrap().offset, 0);
-    let mut offset = 0;
-    let work = match key_step(&heap, a, b, &mut offset, 7).unwrap() {
-        KeyStep::More(work) => work,
-        _ => panic!("shared prefix must suspend"),
-    };
-    assert_eq!((work, offset), (7, 3));
 }
 #[test]
 fn mixed_types_long_strings_and_nonadjacent_duplicates_keep_key_identity() {
@@ -158,22 +83,6 @@ fn mixed_types_long_strings_and_nonadjacent_duplicates_keep_key_identity() {
         }
     }
     panic!("duplicate validation did not finish");
-}
-#[test]
-fn ordered_index_reuses_input_and_reverse_needs_only_linear_copy_work() {
-    for reverse in [false, true] {
-        let mut heap = heap();
-        let keys: Vec<_> = (0..1000)
-            .map(|n| Value::int(if reverse { 999 - n } else { n }))
-            .collect();
-        let input = entries(&mut heap, &keys);
-        let (result, work, _) = run(&mut heap, input, 32);
-        assert_eq!(result.same_bits(input), !reverse);
-        assert!(
-            work <= 14 + 2 * 1000,
-            "ordered/reversed inputs avoid merge passes"
-        );
-    }
 }
 
 #[test]

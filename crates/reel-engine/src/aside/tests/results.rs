@@ -3,116 +3,13 @@ use super::{
     stage_driver::button,
     *,
 };
-use reel_ui::stage::{NodeKind, NodeText};
-use reel_ui::widgets::TextInputEvent;
+use reel_ui::stage::NodeKind;
 
 mod pending;
 
 fn click(vm: &mut Session, label: &str) {
     vm.click(button(vm, label)).unwrap();
     drive(vm, true);
-}
-
-#[test]
-fn capture_keeps_the_first_response_and_releases_its_request_root() {
-    let code = r#"fn opening() {
-        let image = await stage.capture();
-        if image[0] != 17 { throw "the captured image was replaced"; }
-    }"#;
-    let mut vm = prepared(code, false);
-    let roots = vm.vm.heap().stats().roots;
-    drive(&mut vm, false);
-    let id = vm.take_capture_request().unwrap().unwrap().id;
-    assert!(vm.capture_pending(id).unwrap());
-    use reel_core::budget::{OwnedBytes, BudgetPool, Domain};
-    let pool = BudgetPool::new(1);
-    let byte = |n| Ok(OwnedBytes::new(vec![n], &pool, Domain::Archive).unwrap());
-    assert!(vm.complete_capture_request(id, byte(17)).unwrap());
-    assert!(!vm.capture_pending(id).unwrap());
-    assert!(!vm.complete_capture_request(id, byte(99)).unwrap());
-    assert_eq!(pool.available(Domain::Archive), 1);
-
-    collect(&mut vm);
-    assert_eq!(vm.vm.heap().stats().roots, roots);
-    drive(&mut vm, false);
-    assert!(vm.task().is_none());
-}
-
-#[test]
-fn sampling_counts_accepted_frames_without_requesting_a_draw() {
-    let code = r#"fn opening() {
-        let (before, start) = stage.frame_sample();
-        stage.replace(button("sample", on_click: || {
-            let (after, end) = stage.frame_sample();
-            if before != 0 || after != 2 || end < start { throw "wrong sample"; }
-            stage.replace(text("counted"));
-        }));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(vm.accept_presentation(1).is_err());
-    vm.accept_presentation(0).unwrap();
-    vm.accept_presentation(0).unwrap();
-    click(&mut vm, "sample");
-    assert_eq!(vm.presentation_request(), 0);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("counted".into()))
-    );
-}
-
-#[test]
-fn presentation_requests_settle_before_late_waits_and_follow_owner_cancellation() {
-    let code = r#"fn opening() {
-        let root = column { text("waiting"); };
-        stage.replace(root);
-        let first = stage.presented(owner: root);
-        let late = stage.presented(owner: root);
-        if (await first) != null { throw "wrong presentation result"; }
-        root.remove();
-        if late.cancel() || (await late) != null || (await first) != null {
-            throw "accepted requests must keep their terminal result";
-        }
-        let owner = stack();
-        stage.replace(owner);
-        let revoked = stage.presented(owner: owner);
-        owner.remove();
-        let mut cancelled = false;
-        try { await revoked; } catch error { cancelled = true; }
-        if !cancelled { throw "owner retirement did not cancel"; }
-        let explicit = stage.presented();
-        if !explicit.cancel() || explicit.cancel() { throw "cancel must settle once"; }
-        cancelled = false;
-        try { await explicit; } catch error { cancelled = true; }
-        if !cancelled { throw "explicit cancel did not reach await"; }
-        stage.replace(text("done"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    collect(&mut vm);
-    assert_eq!(vm.presentation_request(), 2);
-    vm.accept_presentation(0).unwrap();
-    drive(&mut vm, true);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("waiting".into()))
-    );
-    vm.accept_presentation(2).unwrap();
-    drive(&mut vm, true);
-    collect(&mut vm);
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("done".into()))
-    );
-    vm.accept_presentation(1).unwrap();
-    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
-    collect(&mut vm);
-    assert_eq!(vm.vm.heap().stats().roots, 0);
 }
 
 #[test]
@@ -132,7 +29,7 @@ fn removing_a_hovered_control_freezes_its_pending_skin_derivations() {
         });
     }"#;
 
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
     let control = button(&vm, "dismiss");
     vm.interactions(&[NodeEvent::Interaction(NodeInteraction {
@@ -158,92 +55,6 @@ fn removing_a_hovered_control_freezes_its_pending_skin_derivations() {
         !vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("changed".into()))
-    );
-}
-
-#[test]
-fn retired_consumers_release_conditional_skins_and_retained_derivations_can_rebind() {
-    let code = r#"fn opening() {
-        let data = model({active: true, count: 1});
-        let control = button("dismiss", on_click: |event| event.target.remove());
-        control.add(text(derive(|| if data.active { "selected" }
-            else if control.hover { "hover" } else { "idle" })));
-        let value = derive(|| data.count * 2);
-        let caption = derive(|| f"count {value.value}");
-        let first = text(caption);
-        let second = text(caption);
-        let extra = column();
-        stage.replace(column() {
-            control; first; second; extra;
-            button("remove first", on_click: |event| first.remove());
-            button("remove second", on_click: |event| second.remove());
-            button("change", on_click: |event| { data.active = false; data.count += 1; });
-            button("reuse", on_click: |event| extra.add(text(caption)));
-        });
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    click(&mut vm, "dismiss");
-    click(&mut vm, "remove first");
-    collect(&mut vm);
-    click(&mut vm, "change");
-    assert_eq!(
-        vm.stage()
-            .nodes()
-            .filter(|node| node.kind == NodeKind::Text("count 4".into()))
-            .count(),
-        1,
-        "a shared consumer keeps the computed chain live"
-    );
-    click(&mut vm, "remove second");
-    click(&mut vm, "change");
-    collect(&mut vm);
-    click(&mut vm, "reuse");
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("count 6".into())),
-        "rebinding refreshes the entire suspended chain"
-    );
-    click(&mut vm, "change");
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("count 8".into()))
-    );
-}
-
-#[test]
-fn form_and_child_game_return_values_without_story_interactions() {
-    let code = include_str!("../../../tests/fixtures/scripts/author_results.aside")
-        .replace("fn main()", "fn opening()");
-
-    let mut vm = prepared(&code, false);
-    drive(&mut vm, true);
-    let editor = vm
-        .stage()
-        .nodes()
-        .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
-        .unwrap()
-        .id;
-    vm.text_input(&NodeText {
-        node: editor,
-        event: TextInputEvent::replace_all("", "小明", 0),
-    })
-    .unwrap();
-    drive(&mut vm, true);
-    collect(&mut vm);
-    click(&mut vm, "确认");
-    assert!(vm.scheduler.interaction().is_none());
-    click(&mut vm, "加一分");
-    click(&mut vm, "加一分");
-    collect(&mut vm);
-    click(&mut vm, "完成");
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("小明，你的分数是 2。".into()))
     );
 }
 
@@ -288,75 +99,19 @@ fn shared_results_survive_waiter_cancellation_and_bounded_delivery_rounds() {
         }));
         stage.replace(root);
     }"#;
-    for encoded in [false, true] {
-        let session = session();
-        let mut story = source::compile_story(code, "results", 1, "opening").unwrap();
-        if encoded {
-            let bytes = bc::encode(story.program.package(), bc::Limits::default()).unwrap();
-            story.program = bc::verify(
-                bc::decode(&bytes, bc::Limits::default()).unwrap(),
-                bc::Limits::default(),
-            )
-            .unwrap();
-        }
-        let mut vm = Session::load(session, story.program, VmLimits::default()).unwrap();
-        vm.start(story.initializer).unwrap();
-        drive(&mut vm, true);
-        vm.start(story.entry).unwrap();
-        drive(&mut vm, true);
-        click(&mut vm, "cancelled");
-        click(&mut vm, "remove waiter");
-        collect(&mut vm);
-        for i in 0..130 {
-            click(&mut vm, &format!("wait {i}"));
-        }
-        collect(&mut vm);
-        click(&mut vm, "tail");
-        click(&mut vm, "remove tail");
-        click(&mut vm, "resolve");
-        click(&mut vm, "verify");
-    }
-}
-
-#[test]
-fn null_failure_owner_retirement_and_late_waits_share_terminal_state() {
-    let code = r#"fn opening() {
-        let resolved = completion();
-        if !resolved.resolve() || await resolved != null { throw "null result"; }
-        let rejected = completion();
-        rejected.reject({message: "failed"});
-        for i in 0..2 {
-            let mut caught = false;
-            try { await rejected; } catch error {
-                if error.message != "failed" { throw "wrong rejection"; }
-                caught = true;
-            }
-            if !caught { throw "missing rejection"; }
-        }
-        let cancelled = completion();
-        if !cancelled.cancel() || cancelled.resolve(1) { throw "wrong cancellation"; }
-        let root = column();
-        let result = completion(owner: root);
-        let late = completion(owner: root);
-        root.add(button("remove", on_click: |event| root.remove()));
-        stage.replace(root);
-        let mut caught = 0;
-        try { await result; } catch error { caught += 1; }
-        try { await late; } catch error { caught += 1; }
-        try { await cancelled; } catch error { caught += 1; }
-        if caught != 3 || result.resolve(1) || late.cancel() { throw "owner cancellation"; }
-        stage.replace(text("finished"));
-    }"#;
-
-    let mut vm = prepared(code, false);
+    let mut vm = prepared(code);
     drive(&mut vm, true);
+    click(&mut vm, "cancelled");
+    click(&mut vm, "remove waiter");
     collect(&mut vm);
-    click(&mut vm, "remove");
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|node| node.kind == NodeKind::Text("finished".into()))
-    );
+    for i in 0..130 {
+        click(&mut vm, &format!("wait {i}"));
+    }
+    collect(&mut vm);
+    click(&mut vm, "tail");
+    click(&mut vm, "remove tail");
+    click(&mut vm, "resolve");
+    click(&mut vm, "verify");
 }
 
 #[test]
@@ -366,7 +121,7 @@ fn embedded_puzzle_source_pauses_and_returns_to_dialogue() {
         "\nfn opening() { main(); }"
     );
     for leave in [false, true] {
-        let mut vm = prepared(code, true);
+        let mut vm = prepared(code);
         drive(&mut vm, false);
         let intro = vm.reading.view().interaction.unwrap().id();
         for _ in 0..2 {

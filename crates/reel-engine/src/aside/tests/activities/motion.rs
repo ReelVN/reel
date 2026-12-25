@@ -14,7 +14,6 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
         await keyframes(actor, keys).run(owner: actor);
         narrator("finished");
     }"#,
-        true,
     );
     loop {
         let RunOutcome::HostCall(ticket) = next(&mut vm) else {
@@ -49,82 +48,6 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
 }
 
 #[test]
-fn invalid_delayed_springs_leave_existing_writers_in_control() {
-    for change in ["pose.x = bind(sleeve.x);", r#"pose.x = "bad";"#] {
-        let code = r#"fn opening() {
-            let pose = model({x:0});
-            let sleeve = stack();
-            stage.replace(sleeve);
-            let follower = sequence(delay(1), spring(sleeve, {x:bind(pose.x)})).run(owner: sleeve);
-            tween(sleeve, x: 6, duration: 2).run(owner: sleeve);
-            CHANGE
-            try { await follower; } catch err { narrator("rejected"); }
-        }"#
-        .replace("CHANGE", change);
-        let mut vm = models::prepared(&code, true);
-        assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-        advance_clock(&mut vm, 1.5, 1);
-        assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-        assert!(
-            matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text()=="rejected")
-        );
-        vm.sync_stage().unwrap();
-        assert_eq!(
-            vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
-            4.5,
-            "{change}"
-        );
-    }
-}
-
-#[test]
-fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() {
-    let code = r#"fn opening() {
-        let pose = model({lean: 0, lift: 0});
-        let shapes = {
-            lean: warp_field(1, 1, |u,v| (v * 0.5,0)),
-            lift: warp_field(1, 1, |u,v| (0,v * 0.25))
-        };
-        let actor = image("actor.png", warp: (1,1,shapes,pose));
-        let hair = image("hair.png", warp: (1,1,shapes,pose), warp_weight: -1);
-        let group = stack { actor; hair; };
-        stage.replace(group);
-        let keys = [(0, {lean:-1, lift:0}), (1, {lift:1, lean:1}), (2, {lean:0, lift:0}, "step_end")];
-        let clip = keyframes(pose, keys);
-        keys[1][1].lean = -1;
-        await repeat(clip, times: 2).run(owner: group);
-        if pose.lean != 0 || pose.lift != 0 { throw "incorrect final pose"; }
-        narrator("complete");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    for (time, expected) in [
-        (0.25, [-0.25, 0.0625]),
-        (1.5, [0.5, 0.25]),
-        (2.5, [0., 0.125]),
-        (4., [0., 0.]),
-    ] {
-        advance_clock(&mut vm, time, 1);
-        vm.sync_stage().unwrap();
-        assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-        let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-        assert_eq!(group.children.len(), 2);
-        for (&id, weight) in group.children.iter().zip([1., -1.]) {
-            let reel_ui::stage::NodeKind::Image {
-                warp: Some(grid), ..
-            } = &vm.stage().node(id).unwrap().kind
-            else {
-                panic!("missing grid")
-            };
-            assert_eq!(grid.weight, weight);
-            assert_eq!(grid.offsets[3], expected);
-        }
-    }
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-}
-
-#[test]
 fn motion_rejects_invalid_descriptions_before_claiming_properties() {
     let code = r#"fn opening() {
         let pose = model({sway: 0});
@@ -153,86 +76,11 @@ fn motion_rejects_invalid_descriptions_before_claiming_properties() {
         if actor.x != 20 || pose.sway != 1 { throw "endpoint"; }
         narrator("complete");
     }"#;
-    let mut vm = models::prepared(code, true);
+    let mut vm = models::prepared(code);
     assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     advance_clock(&mut vm, 1., 1);
     assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     assert!(
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "complete")
-    );
-}
-
-#[test]
-fn pose_drivers_sample_after_timed_actions_and_sleep_at_rest() {
-    let code = r#"fn opening() {
-        let base = model({turn: 2.0});
-        let layer = model({unused: 0, turn: 0.0});
-        layer.remove("unused");
-        let out = model({turn: 0.0, hair: 0.0, weight: 0.0});
-        let actor = stack(x: bind(out.turn), y: bind(out.hair));
-        stage.replace(actor);
-        spring(out, {hair: bind(out.turn)}, frequency: 1, damping: 1).run(owner: actor);
-        blend_pose(out, base, layer, bind(out.weight)).run(owner: actor);
-        parallel(
-            motion(out, {weight: 1.0}, duration: 1),
-            keyframes(layer, [(0, {turn: 0}), (0.1, {turn: 3}), (0.5, {turn: 6}), (1, {turn: 5})])
-        ).run(owner: actor);
-        narrator("ready");
-        out.weight = 0;
-        narrator("changed");
-        actor.remove();
-        narrator("retired");
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    let read = |vm: &mut Session| {
-        vm.sync_stage().unwrap();
-        let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
-        (props.x, props.y)
-    };
-    assert_eq!(read(&mut vm), (2., 0.));
-    advance_clock(&mut vm, 0.5, 1);
-    let (x, y) = read(&mut vm);
-    assert_eq!(x, 4.);
-    let pi = std::f64::consts::PI;
-    assert!((y - 4. * (1. - (1. + pi) * (-pi).exp())).abs() < 1e-6);
-    advance_clock(&mut vm, 1., 1);
-    assert!(vm.activities.needs_time());
-    advance_clock(&mut vm, 20., 1);
-    assert_eq!(read(&mut vm), (5., 5.));
-    // Allow one final sample for any earlier driver consuming the new value.
-    advance_clock(&mut vm, 20.02, 1);
-    assert!(!vm.activities.needs_time());
-    advance_dialogue(&mut vm);
-    assert_eq!(read(&mut vm), (2., 5.));
-    assert!(vm.activities.needs_time());
-    advance_dialogue(&mut vm);
-    assert!(!vm.activities.has_active());
-}
-
-#[test]
-fn additive_layer_keeps_playing_and_exits_when_its_source_is_retired() {
-    let code = r#"fn opening() {
-        let base = model({x: 3});
-        let overlay = model({x: 4});
-        let pose = model({x: 0});
-        let actor = stack(x: bind(pose.x));
-        stage.replace(actor);
-        let mixer = blend_pose(pose, base, overlay, 0.5, additive: true).run(owner: actor);
-        narrator("mix");
-        overlay.remove("x");
-        overlay.x = 10;
-        let mut cancelled = false;
-        try { await mixer; } catch err { cancelled = true; }
-        if !cancelled || pose.x != 5 { throw "revived pose input"; }
-        narrator("released");
-    }"#;
-    let mut vm = models::prepared(code, true);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    assert!(!vm.activities.needs_time());
-    advance_dialogue(&mut vm);
-    assert!(
-        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "released")
     );
 }

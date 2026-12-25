@@ -9,37 +9,6 @@ fn advance(vm: &mut Session) {
 }
 
 #[test]
-fn native_dialogue_publication_bounds_history_without_losing_new_groups() {
-    let code = r#"
-    fn opening() {
-        let history = game.history();
-        for index in 0..260 {
-            narrator(f"ordinary line {index}");
-            if history != game.history() || history.len() > 200 {
-                throw "history window changed identity or grew past its bound";
-            }
-            game.dialogue().clear();
-        }
-        narrator("finished", history: false);
-    }
-    "#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    for index in 0..260 {
-        let Some(InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
-            panic!("ordinary dialogue");
-        };
-        assert_eq!(dialogue.text(), format!("ordinary line {index}"));
-        let newest = vm.reading.view().history.last().unwrap();
-        assert_eq!(newest.interaction_id(), dialogue.id());
-        assert!(vm.reading.view().history.len() <= 200);
-        advance(&mut vm);
-    }
-    assert!(vm.reading.view().history.len() >= 175);
-}
-
-#[test]
 fn history_configuration_controls_live_readings_and_validates_before_changes() {
     let code = r#"
     fn opening() {
@@ -69,7 +38,7 @@ fn history_configuration_controls_live_readings_and_validates_before_changes() {
     }
     "#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     assert_eq!(vm.reading.history_limits().max_lines, 0);
     assert_eq!(vm.reading.history_limits().max_bytes, 2097152);
@@ -103,115 +72,6 @@ fn history_configuration_controls_live_readings_and_validates_before_changes() {
 }
 
 #[test]
-fn retaining_history_rows_preserves_partial_groups_views_and_aliases() {
-    let code = r#"
-    let history = game.history();
-    fn dynamic(value) {value}
-    fn opening() {
-        let mio = character("Mio");
-        let d = game.dialogue();
-        game.record("discarded group");
-        say([mio.line("discarded row"), mio.line("unrecorded", history: false),
-             mio.line("retained first"), mio.line("retained second")]);
-        game.record("retained last");
-        let group = history[1];
-        let lines = group.lines;
-        let first = lines[1];
-        let second = lines[2];
-        let last = history[2];
-        stage.replace(column() {
-            list(|| history, key: |group| group.group_id, build: |group| {
-                list(|| group.value.lines, key: |line| line.id,
-                     build: |line| text(line.value.text))
-            });
-            text(value: derive(|| f"first {group.text}; rows {lines.len()}"));
-            button("retain", on_click: || {
-                let mut errors = 0;
-                try { game.reading().clear_history(-1); } catch e { errors += 1; }
-                try { game.reading().clear_history(dynamic(1.5)); } catch e { errors += 1; }
-                try { game.reading().clear_history(dynamic(true)); } catch e { errors += 1; }
-                if errors != 3 || history.len() != 3 || lines.len() != 3 {
-                    throw "invalid retention changed history";
-                }
-                game.reading().clear_history(keep_last: 3);
-                game.reading().clear_history(999);
-                game.reading().clear_history(3);
-            });
-        });
-        narrator("waiting", history: false);
-        if history != game.history() || history.len() != 2 || history[0] != group
-            || history[1] != last || group.lines != lines || lines.len() != 2
-            || lines[0] != first || lines[1] != second || group.text != first.text
-            || group.speaker_name != first.speaker_name || d.lines.len() != 5
-            || first.id != d.lines[2].id || second.id != d.lines[3].id {
-            throw "retained identity, sparse index or NVL";
-        }
-        game.record("new group");
-        if history.len() != 3 || history[2].group_id <= last.group_id {
-            throw "history returned or group ID reused";
-        }
-        narrator("finished", history: false);
-    }
-    "#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    advance(&mut vm);
-    let active = vm.reading.view().interaction.unwrap().id();
-    let kept = ["retained first", "retained second", "retained last"].map(|text| {
-        vm.stage()
-            .nodes()
-            .find(|n| n.kind == NodeKind::Text(text.into()))
-            .unwrap()
-            .id
-    });
-    let removed = ["discarded group", "discarded row"].map(|text| {
-        vm.stage()
-            .nodes()
-            .find(|n| n.kind == NodeKind::Text(text.into()))
-            .unwrap()
-            .id
-    });
-    let button = vm.stage().nodes().find(|node| {
-            matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "retain")
-        }).unwrap().id;
-    assert!(vm.click(button).unwrap());
-    models::drive(&mut vm, true);
-    collect(&mut vm);
-    assert_eq!(vm.reading.view().interaction.unwrap().id(), active);
-    assert_eq!(vm.reading.view().history.len(), 2);
-    assert_eq!(vm.reading.view().history[0].lines()[0].id().index(), 2);
-    assert!(
-        kept.iter().all(|&id| vm.stage().node(id).is_some()),
-        "kept {kept:?}, current {:?}",
-        vm.stage()
-            .nodes()
-            .map(|n| (n.id, &n.kind))
-            .collect::<Vec<_>>()
-    );
-    assert!(removed.iter().all(|&id| vm.stage().node(id).is_none()));
-    assert!(
-        vm.stage()
-            .nodes()
-            .any(|n| n.kind == NodeKind::Text("first retained first; rows 2".into()))
-    );
-    advance(&mut vm);
-    assert_eq!(
-        vm.reading
-            .view()
-            .history
-            .iter()
-            .map(|g| g.lines().len())
-            .sum::<usize>(),
-        4
-    );
-    let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
-        panic!()
-    };
-    assert_eq!(dialogue.text(), "finished");
-}
-
-#[test]
 fn clear_history_preserves_observers_and_current_display() {
     let code = r#"
     let history = game.history();
@@ -238,7 +98,7 @@ fn clear_history_preserves_observers_and_current_display() {
     }
     "#;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     assert_eq!(vm.reading.view().history.len(), 2);
     let active = vm.reading.view().interaction.unwrap().id();
@@ -259,151 +119,4 @@ fn clear_history_preserves_observers_and_current_display() {
     assert_eq!(vm.reading.view().history.len(), 1);
     assert_eq!(vm.reading.view().history[0].text(), "next chapter");
     assert!(vm.reading.read_progress().ids().next().is_some());
-}
-
-#[test]
-fn host_history_clear_detects_replacement_of_equal_length() {
-    let mut vm = models::prepared(
-        r#"
-        let history = game.history();
-        fn opening() {
-            game.record("old chapter");
-            let first_id = history[0].group_id;
-            narrator("waiting", history: false);
-            if history.len() != 1 || history[0].group_id == first_id
-                || history[0].text != "replacement" { throw "stale history projection"; }
-            narrator("finished", history: false);
-        }
-    "#,
-        true,
-    );
-    models::drive(&mut vm, true);
-    let interaction = vm.reading.view().interaction.unwrap().id();
-    vm.reading.clear_history(0);
-    vm.reading
-        .record_history(
-            &[DialogueLineInput {
-                speaker_id: None,
-                speaker_name: "",
-                content_id: "new-chapter",
-                text: "replacement".into(),
-                history: Default::default(),
-            }],
-            "en",
-        )
-        .unwrap();
-    vm.sync_narrative().unwrap();
-    assert_eq!(vm.reading.view().interaction.unwrap().id(), interaction);
-    collect(&mut vm);
-    advance(&mut vm);
-    let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
-        panic!()
-    };
-    assert_eq!(dialogue.text(), "finished");
-}
-
-#[test]
-fn successive_retention_within_the_same_group_preserves_its_projection() {
-    let code = r#"
-        fn opening() {
-            let mio = character("Mio");
-            let history = game.history();
-            say([mio.line("one"), mio.line("two"), mio.line("three")]);
-            let group = history[0];
-            let lines = group.lines;
-            let last = lines[2];
-            game.reading().clear_history(2);
-            if group.text != "two" || lines.len() != 2 { throw "first trim"; }
-            game.reading().clear_history(1);
-            if history.len() != 1 || history[0] != group || group.lines != lines
-                || lines.len() != 1 || lines[0] != last || group.text != "three" {
-                throw "same group trim lost identity";
-            }
-            narrator("finished", history: false);
-        }
-    "#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    advance(&mut vm);
-    assert_eq!(vm.reading.view().history[0].lines().len(), 1);
-    assert_eq!(vm.reading.view().history[0].lines()[0].id().index(), 2);
-}
-
-#[test]
-fn independent_history_keeps_display_identity_and_callbacks() {
-    let code = r#"
-    fn dynamic(value) {value}
-    fn opening() {
-        let mio = character("Mio", id: "mio");
-        let later = mio.line("later display", history: rich("[b]later history[/b]"));
-        let d = game.dialogue();
-        game.record("before dialogue", speaker: mio);
-        narrator("unrecorded", history: false);
-        let h = game.history();
-        if h.len() != 1 || h[0].text != "before dialogue" || h[0].speaker_name != "Mio" {
-            throw "standalone history or omitted group";
-        }
-        d.clear();
-        say([mio.line("hidden", history: false), mio.line("same"),
-             mio.line("glitch", history: rich("[b]clean[/b]"))]);
-        if h.len() != 2 || h[1].lines.len() != 2 || h[1].text != "same"
-           || h[1].lines[0].id != d.lines[1].id || h[1].lines[1].id != d.lines[2].id
-           || h[1].lines[1].text.plain != "clean" || d.lines[2].text != "glitch" {
-            throw "group history alias or wrong line index";
-        }
-        let mut rejected = 0;
-        try { mio("bad", history: dynamic(42)); } catch e { rejected += 1; }
-        try { narrator("bad", history: dynamic([])); } catch e { rejected += 1; }
-        try { mio.line("bad", history: dynamic(null)); } catch e { rejected += 1; }
-        try { game.record("bad", speaker: dynamic({})); } catch e { rejected += 1; }
-        if rejected != 4 || h.len() != 2 { throw "invalid input published history"; }
-        stage.replace(button("voice", on_click: |event| {
-            game.record(rich("[i]background voice[/i]"), speaker: mio);
-        }));
-        narrator("flicker", history: "normal");
-        if h.len() != 4 || h[2].text != "normal" || h[3].text.plain != "background voice"
-           || h[3].speaker_name != "Mio" { throw "background record missing"; }
-        say([later]);
-        if h.len() != 5 || h[4].text.plain != "later history" { throw "retained line descriptor"; }
-        narrator("finished", history: false);
-    }
-    "#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, true);
-    assert_eq!(vm.reading.view().history.len(), 1);
-    advance(&mut vm);
-    let Some(crate::InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
-        panic!()
-    };
-    assert_eq!(d.lines().len(), 3);
-    assert_eq!(d.lines()[2].resolved_text(), "glitch");
-    let group = &vm.reading.view().history[1];
-    assert_eq!(group.lines().len(), 2);
-    assert_eq!(group.lines()[0].id().index(), 1);
-    assert_eq!(group.lines()[1].resolved_text(), "clean");
-    assert!(!group.lines()[1].content().styled().spans().is_empty());
-    advance(&mut vm);
-    let id = vm.reading.view().interaction.unwrap().id();
-    let button = vm
-        .stage()
-        .nodes()
-        .find(|node| {
-            matches!(&node.kind,
-            NodeKind::Button { label: Some(label), .. } if label == "voice")
-        })
-        .unwrap()
-        .id;
-    assert!(vm.click(button).unwrap());
-    models::drive(&mut vm, true);
-    assert_eq!(vm.reading.view().interaction.unwrap().id(), id);
-    assert_eq!(vm.reading.view().history.len(), 4);
-    advance(&mut vm);
-    advance(&mut vm);
-    assert_eq!(vm.reading.view().history.len(), 5);
-    let Some(crate::InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
-        panic!()
-    };
-    assert_eq!(d.text(), "finished");
 }

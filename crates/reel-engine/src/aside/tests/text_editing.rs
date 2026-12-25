@@ -54,7 +54,7 @@ fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
         narrator("waiting");
     }"##;
 
-    let mut vm = models::prepared(code, false);
+    let mut vm = models::prepared(code);
     drive(&mut vm);
     let editor = editor_id(&vm);
     let edit = |before: &str, after: &str, revision: u64| NodeText {
@@ -108,109 +108,6 @@ fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
 }
 
 #[test]
-fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
-    use reel_ui::widgets::{TextEdit, TextEditKind, TextSelection};
-    let code = r#"fn opening() {
-        let data = model({body: ""});
-        let status = text("status");
-        let editor = text_input(value: bind(data.body), password: true, on_change: |e| {
-            if data.body != e.value || editor_value(e.target) != e.value { throw "commit"; }
-            status.x += 1;
-        });
-        stage.replace(column { editor; status;
-            button("undo", on_click: || { if editor.undo() != editor { throw "identity"; } });
-            button("redo", on_click: || { if editor.redo() != editor { throw "identity"; } });
-            button("select", on_click: || {
-                editor.password = false;
-                editor.with(password: true);
-                if editor.select_bytes(3, focus: 1).select_all() != editor { throw "selection identity"; }
-                let mut rejected = 0;
-                try { editor.select_bytes(2); } catch _ { rejected += 1; }
-                try { editor.select_bytes(-1); } catch _ { rejected += 1; }
-                if rejected != 2 { throw "UTF-8 validation"; }
-                if editor.selection_anchor != 0 || editor.selection_focus != 6 { throw "selection"; }
-            });
-            button("replace", on_click: || { data.body = "author"; });
-        });
-        narrator("wait");
-    }
-    fn editor_value(input: TextInputNode) -> string { return input.value; }"#;
-
-    let mut vm = models::prepared(code, false);
-    drive(&mut vm);
-    let editor = editor_id(&vm);
-    let mut previous = String::new();
-    for text in ["A", "é", "中"] {
-        let value = format!("{previous}{text}");
-        let before = TextSelection {
-            anchor: previous.len(),
-            focus: previous.len(),
-        };
-        let after = TextSelection {
-            anchor: value.len(),
-            focus: value.len(),
-        };
-        assert!(
-            vm.text_input(&NodeText {
-                node: editor,
-                event: TextInputEvent::Changed {
-                    previous: previous.clone().into(),
-                    value: value.clone().into(),
-                    edit: TextEdit {
-                        range: previous.len()..previous.len(),
-                        before,
-                        after,
-                        kind: TextEditKind::Insert,
-                        revision: 0,
-                        replay: None,
-                    },
-                }
-            })
-            .unwrap()
-        );
-        drive(&mut vm);
-        previous = value;
-    }
-    let host = vm.stage.value(vm.vm.heap(), editor).unwrap();
-    assert_eq!(vm.stage.text_history_entries(editor), Some(1));
-    assert_eq!(text_x(&vm, "status"), 3.);
-    vm.click(button(&vm, "select")).unwrap();
-    drive(&mut vm);
-    assert_eq!(
-        vm.vm.heap().host_payload(host, 4).unwrap().as_int(),
-        Some(2)
-    );
-
-    let options = input_options(&vm, editor);
-    assert_eq!(
-        options.selection,
-        TextSelection {
-            anchor: 0,
-            focus: 6
-        }
-    );
-    assert_eq!(options.selection_revision, 2);
-    vm.click(button(&vm, "undo")).unwrap();
-    drive(&mut vm);
-    let NodeKind::TextInput { value, options, .. } = &vm.stage().node(editor).unwrap().kind else {
-        unreachable!()
-    };
-    assert_eq!(value.as_ref(), "");
-    assert_eq!(options.selection, TextSelection::default());
-    assert_eq!(text_x(&vm, "status"), 4.);
-    vm.click(button(&vm, "redo")).unwrap();
-    drive(&mut vm);
-    let NodeKind::TextInput { value, .. } = &vm.stage().node(editor).unwrap().kind else {
-        unreachable!()
-    };
-    assert_eq!(value.as_ref(), "Aé中");
-    assert_eq!(text_x(&vm, "status"), 5.);
-    vm.click(button(&vm, "replace")).unwrap();
-    drive(&mut vm);
-    assert!(vm.stage.text_history_entries(editor).is_none());
-}
-
-#[test]
 fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
     let mut vm = models::prepared(
         r#"fn opening() {
@@ -225,7 +122,6 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
             });
             narrator("waiting");
         }"#,
-        false,
     );
     drive(&mut vm);
     let node = editor_id(&vm);

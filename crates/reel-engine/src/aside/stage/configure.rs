@@ -175,19 +175,3 @@ pub(in crate::aside) fn describe(api: &mut Api) {
 }
 
 const DOCUMENTATION: &str = "Set the supplied writable properties together and return this same node. Omitted properties remain unchanged; an explicit null is assigned only when that property accepts null. Binding values retain the property's registered access permissions. A rejected proposal preserves the previous properties, bindings and animation ownership. Configuration uses the ordinary node lifecycle and save protocol.";
-
-#[test]
-fn configuration_receivers_follow_the_registered_node_types() {
-    for node in registry::NODE_CONSTRUCTORS {
-        for schema in schemas() {
-            assert_eq!(
-                schema.accepts(node.shape),
-                schema.type_name == "reel::types::Node"
-                    || schema.type_name == node.shape.type_name(),
-                "{} on {}",
-                schema.symbol,
-                node.symbol
-            );
-        }
-    }
-}

@@ -16,7 +16,7 @@ fn source_api_examples_run_with_the_real_reel_registry() {
         for example in aside_compiler::documentation::examples(entry.markdown) {
             let code = format!("{}\nfn opening() {{ main() }}", example.source);
 
-            let mut vm = models::prepared(&code, false);
+            let mut vm = models::prepared(&code);
             for _ in 0..1024 {
                 models::drive(&mut vm, false);
                 if vm.task().is_some() && entry.contract.symbol == "reel::stage::show" {

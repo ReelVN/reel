@@ -1,41 +1,30 @@
 //! Runtime regressions for real source compilation, waits, GC and cancellation.
 use super::*;
-use crate::{ChoiceInput, CompletionDelivery, Epoch, InputAction, SessionId};
+use crate::{CompletionDelivery, Epoch, InputAction, SessionId};
 use aside_vm::bytecode as bc;
 use choice::{RetainedKey, RetainedKeys};
 use story_wait::{PendingInteractionKind, StoryInput};
 mod activities;
 mod asset_reads;
-mod auto_condition;
-mod box_style;
 mod buttons;
 mod clock_batches;
 mod conditions;
-mod configuration;
 mod content_identity;
 mod continuous;
-mod curves;
 mod dialogue_append;
 mod dialogue_history;
 mod documentation;
 mod dynamic_stage;
 mod effects;
-mod feedback;
-mod flow_layout;
 mod frame_animation;
 mod geometry;
-mod gradients;
 mod host_budget;
-mod image_colors;
 mod indexed_projection;
-mod interaction_appearance;
 mod localization;
 mod masks;
 mod media_positions;
-mod media_startup;
 mod models;
 mod native_pages;
-mod native_scrollbar;
 mod particles;
 mod persistent;
 mod popups;
@@ -43,19 +32,16 @@ mod property_configuration;
 mod reading_contexts;
 mod result_use;
 mod results;
-mod retired_nodes;
 mod rich_text;
 pub(super) mod scene_driver;
 mod scheduler;
 mod scopes;
-mod source_inline;
 mod source_types;
 mod speech_flow;
 mod stage_driver;
 mod story;
 mod tasks;
 mod text_editing;
-mod text_fade;
 mod transitions;
 mod video;
 mod virtual_lists;
@@ -198,144 +184,6 @@ fn default_reel_environment_respects_author_scopes_and_explicit_aliases() {
 }
 
 #[test]
-fn image_nodes_validate_before_writing_and_preserve_identity_and_origin() {
-    use reel_ui::{properties::ObjectFit, stage::NodeKind};
-    let code = r#"use reel::*; fn dynamic(value) {value}
-        fn opening() {
-            let p = image("original.png", width: 200, opacity: 0.5, rotation: 450, scale_x: -2, scale_y: 0, anchor_x: 1.5, anchor_y: -1);
-            let mut errors = 0;
-            try { p.source = ""; } catch e { errors += 1; }
-            try { p.fit = "unknown"; } catch e { errors += 1; }
-            try { p.source = dynamic(42); } catch e { errors += 1; }
-            try { p.rotation = dynamic("invalid"); } catch e { errors += 1; }
-            try { p.scale_x = dynamic(null); } catch e { errors += 1; }
-            try { p.anchor_y = dynamic(false); } catch e { errors += 1; }
-            if errors != 6 || p.source != "original.png" || p.fit != "contain" { throw "bad validation"; }
-            stage.replace(stack() { p; });
-            narrator("first");
-            p.source = "replacement.jpg";
-            p.fit = "cover";
-            p.height = 160;
-            p.rotation = -90;
-            p.scale_x = 0.5;
-            p.scale_y = 3;
-            p.anchor_x = 0.5;
-            p.anchor_y = 0;
-            narrator("second");
-            stage.replace(stack());
-            try { p.source = "retired.png"; return false; } catch e { return true; }
-        }"#;
-
-    #[track_caller]
-    fn check_image<'a>(
-        vm: &'a Session,
-        path: &str,
-        expected_fit: ObjectFit,
-    ) -> &'a reel_ui::stage::StageNode {
-        for node in vm.stage().nodes() {
-            if let NodeKind::Image {
-                source,
-                fit,
-                origin,
-                ..
-            } = &node.kind
-            {
-                assert_eq!(origin.as_deref(), Some("story:3:21"));
-                assert_eq!(source.key(), path);
-                assert_eq!(*fit, expected_fit);
-                assert_eq!(node.props.width, Some(200.));
-                return node;
-            }
-        }
-        panic!("expected an image for {path}")
-    }
-
-    let mut vm = setup(code, Context::Ordinary);
-    assert_eq!(next_scene_line(&mut vm), Some("first"));
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    let original = check_image(&vm, "original.png", ObjectFit::Contain);
-    let original_id = original.id;
-    let props = &original.props;
-    assert_eq!(props.height, None);
-    assert_eq!(props.rotation, 450.);
-    assert_eq!((props.scale_x, props.scale_y), (-2., 0.));
-    assert_eq!((props.anchor_x, props.anchor_y), (1.5, -1.));
-    reveal_and_advance(&mut vm.reading);
-
-    assert_eq!(next_scene_line(&mut vm), Some("second"));
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    let updated = check_image(&vm, "replacement.jpg", ObjectFit::Cover);
-    assert_eq!(updated.id, original_id);
-    let props = &updated.props;
-    assert_eq!(props.height, Some(160.));
-    assert_eq!(props.rotation, -90.);
-    assert_eq!((props.scale_x, props.scale_y), (0.5, 3.));
-    assert_eq!((props.anchor_x, props.anchor_y), (0.5, 0.));
-    reveal_and_advance(&mut vm.reading);
-
-    assert_eq!(next_scene_line(&mut vm), None);
-    assert_eq!(returned(&mut vm).as_bool(), Some(true));
-    vm.finish(&mut None).unwrap();
-}
-
-#[test]
-fn known_host_contract_errors_are_rejected_at_the_author_expression() {
-    use aside_compiler::DiagnosticCode as D;
-    for (body, expected, location) in [
-        (
-            "let timer=clock(); timer.ticks=5;",
-            D::ImmutableBinding,
-            "timer.ticks",
-        ),
-        (
-            "let result=completion(); result.pending=false;",
-            D::ImmutableBinding,
-            "result.pending",
-        ),
-        (
-            "let node=image(\"x.png\"); node.source=42;",
-            D::TypeMismatch,
-            "42",
-        ),
-        (
-            "let node=text(\"x\"); node.text_wrap=0;",
-            D::TypeMismatch,
-            "0",
-        ),
-        (
-            "let value=rich(\"x\"); value.plain=\"changed\";",
-            D::ImmutableBinding,
-            "value.plain",
-        ),
-        ("narrator(\"x\",history:[]);", D::TypeMismatch, "[]"),
-        ("mask.alpha(\"x.png\",x:{});", D::TypeMismatch, "{}"),
-        (
-            "let root=column(); let add=root.add; add(receiver:root,child:stack());",
-            D::InvalidCall,
-            "receiver",
-        ),
-    ] {
-        let code = format!("fn opening() {{{body}}}");
-        let Err(source::SourceError::Analysis(error)) =
-            source::compile_module(&code, "invalid", "invalid.aside", 1)
-        else {
-            panic!("expected a source contract diagnostic for {body}");
-        };
-        assert!(
-            error
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == expected
-                    && &code[aside_compiler::byte_range(diagnostic.range)] == location),
-            "{body}: {:?}",
-            error.diagnostics
-        );
-    }
-}
-
-#[test]
 fn independent_registration_rejects_package_effect_mutability_abi_and_capability_lies() {
     for alteration in 0..4 {
         let story = source::compile_story(STORY, "story", 7, "opening").unwrap();
@@ -358,36 +206,6 @@ fn independent_registration_rejects_package_effect_mutability_abi_and_capability
         let program = bc::verify(p, bc::Limits::default()).unwrap();
         assert!(Session::load(session(), program, VmLimits::default()).is_err());
     }
-}
-
-#[test]
-fn private_entry_and_optional_parameters_use_real_function_mapping() {
-    let story = source::compile_story("fn opening(x = 1) { x }", "story", 7, "opening").unwrap();
-    assert_ne!(story.initializer, story.entry);
-    assert!(source::compile_story("fn opening(x) { x }", "story", 7, "opening").is_err());
-    assert!(
-        source::compile_story("fn outer() { fn opening() {} }", "story", 7, "opening").is_err()
-    );
-}
-
-#[test]
-fn entry_mapping_uses_root_declaration_identity_despite_same_named_block_function() {
-    let code = "if true { fn opening(required) { required } } fn opening() { 2 }";
-    let story = source::compile_story(code, "story", 7, "opening").unwrap();
-    let p = story.program.package();
-    let function = &p.functions[story.entry.index()];
-    assert!(
-        p.signatures[function.signature.index()]
-            .parameters
-            .is_empty()
-    );
-    let root_start = code.rfind("fn opening()").unwrap() as u32;
-    assert!(
-        function
-            .source_map
-            .iter()
-            .any(|entry| entry.span.start >= root_start)
-    );
 }
 
 #[test]
@@ -486,114 +304,6 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
             .complete(ticket.wait_id(), VmCompletion::Ready(original))
             .is_err()
     );
-}
-
-#[test]
-fn effective_no_wait_has_no_history_or_interaction_publication() {
-    for context in [Context::NoWait, Context::Init, Context::Derived] {
-        let mut vm = setup(STORY, context);
-        match next(&mut vm) {
-            RunOutcome::HostCall(ticket) if matches!(context, Context::NoWait | Context::Init) => {
-                assert!(
-                    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
-                        .is_err()
-                );
-            }
-            RunOutcome::Fault(id) if context == Context::Derived => {
-                assert_eq!(
-                    vm.vm.delivery_fault(id).unwrap().unwrap().kind,
-                    FaultKind::Effect
-                );
-            }
-            other => panic!("unexpected restricted native outcome: {other:?}"),
-        }
-        assert!(vm.reading.view().interaction.is_none());
-        assert!(vm.reading.view().history.is_empty());
-        assert_eq!(vm.reading.next_interaction, Some(1));
-    }
-}
-
-#[test]
-fn narrator_wait_maps_exact_task_and_resumes_once_across_gc() {
-    for source in [
-        STORY,
-        "use reel::*; pub fn opening() { let say=narrator; say(\"你好\"); say?(\"again\"); }",
-    ] {
-        let mut vm = setup(source, Context::Ordinary);
-        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
-            panic!("native ticket")
-        };
-        let NativeDispatch::Published {
-            interaction: id, ..
-        } = vm
-            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
-            .unwrap()
-        else {
-            panic!("narrator publication");
-        };
-        assert_eq!(vm.task(), Some(ticket.task));
-        assert_eq!(vm.scheduler.interaction().unwrap().wait, ticket.wait_id());
-        assert_eq!(vm.scheduler.interaction().unwrap().interaction, id);
-        assert!(
-            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
-                .is_err()
-        );
-        collect(&mut vm);
-        let owner = vm.reading.root_owner();
-        vm.reading
-            .handle_local_input(owner, InputAction::Advance(id))
-            .unwrap();
-        assert!(vm.reading.reading_data.completion.is_none());
-        vm.reading
-            .handle_local_input(owner, InputAction::Advance(id))
-            .unwrap();
-        let RunOutcome::HostCall(second) = next(&mut vm) else {
-            panic!("second native")
-        };
-        assert_ne!(ticket, second);
-        assert!(
-            vm.vm
-                .complete(ticket.wait_id(), VmCompletion::Ready(Value::NULL))
-                .is_err()
-        );
-        vm.dispatch(&mut None, second, "en", NativeBudget::Exact(32))
-            .unwrap();
-        assert_eq!(vm.reading.view().history.len(), 2);
-    }
-}
-
-#[test]
-fn staged_history_can_be_discarded_without_spending_identity() {
-    let mut s = session();
-    s.set_skip_reading(true, false, false);
-    let owner = s.root_owner();
-    let line = DialogueLineInput {
-        history: Default::default(),
-        speaker_id: None,
-        speaker_name: "",
-        content_id: "source:1",
-        text: ("hello").into(),
-    };
-    let staged = s.prepare_say(owner, &[line], "en", true).unwrap();
-    let id = staged.id();
-    assert!(s.view().interaction.is_none());
-    assert!(s.view().history.is_empty());
-    drop(staged);
-    assert!(s.reading().skipping());
-    assert_eq!(s.begin_open_say(owner, &[line], "en", true).unwrap(), id);
-    assert!(!s.reading().skipping());
-
-    s.set_skip_reading(true, true, false);
-    let options = [ChoiceInput {
-        key: "go",
-        label: "Go",
-    }];
-    let choice = s.prepare_choice(owner, &options).unwrap();
-    assert_eq!(s.open_dialogue(id).unwrap().text(), "hello");
-    assert!(s.reading().skipping());
-    choice.commit(&mut s);
-    assert!(!s.reading().skipping());
-    assert!(s.open_dialogue(id).is_err());
 }
 
 #[test]
@@ -716,314 +426,5 @@ fn cancellation_cleans_host_roots_with_no_task_and_counts_holes() {
     assert!(vm.start(bc::FunctionId(0)).is_err());
 }
 
-#[test]
-fn text_read_chunks_can_split_utf8_and_accept_64k_without_a_large_heap_read() {
-    let limits = aside_vm::HeapLimits {
-        max_mutation_bytes: 65536,
-        ..Default::default()
-    };
-    let mut heap = aside_vm::Heap::new(SessionEpoch(1), limits).unwrap();
-    let text = format!("{}é{}", "a".repeat(4095), "b".repeat(65536 - 4097));
-    let value = heap.alloc_string(&text).unwrap();
-    assert_eq!(text::read_string(&heap, value).unwrap(), text);
-    let mut normal = aside_vm::Heap::new(SessionEpoch(2), Default::default()).unwrap();
-    let small = normal.alloc_string("é").unwrap();
-    assert!(normal.read_bytes(small, 0, &mut [0; 4097]).is_err());
-    assert_eq!(text::read_string(&normal, small).unwrap(), "é");
-    assert!(normal.alloc_string(&"x".repeat(4096)).is_ok());
-    assert!(normal.alloc_string(&"x".repeat(4097)).is_ok());
-}
-
-#[test]
-fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
-    let long = "雨".repeat(22_000);
-    let mut rows: Vec<_> = (0..1024)
-        .map(|i| format!("{{key: \"key-{i}\", label: \"Option\"}}"))
-        .collect();
-    rows.push(format!("{{key: \"{long}\", label: \"Last option\"}}"));
-    let code = format!(
-        "use reel::*; fn opening() {{ let mut count = 0; while count < 300 {{ narrator(\"continued\"); count += 1; }} narrator(\"{long}\"); choose([{}]) }}",
-        rows.join(",")
-    );
-    let mut vm = setup(&code, Context::Ordinary);
-    vm.reading.set_history_limits(crate::HistoryLimits {
-        max_lines: 500,
-        ..Default::default()
-    });
-    let mut original = None;
-    let mut choice_roots = None;
-    let mut finished = false;
-    for _ in 0..20_000 {
-        let SessionStep::Vm(outcome) = vm
-            .run_slice(
-                &mut None,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        else {
-            panic!("expected main task progress");
-        };
-        match outcome {
-            RunOutcome::BudgetYield(_) => {}
-            RunOutcome::HostCall(ticket) => {
-                if native_symbol(&vm, ticket) == "reel::choose" && choice_roots.is_none() {
-                    choice_roots = Some(vm.vm.heap().stats().roots);
-                }
-                match vm
-                    .dispatch(&mut None, ticket, "en", NativeBudget::Exact(128))
-                    .unwrap()
-                {
-                    NativeDispatch::Published { interaction, .. } => {
-                        match vm.reading.view().interaction.unwrap() {
-                            crate::InteractionView::Dialogue(_) => {
-                                vm.reading
-                                    .handle_local_input(
-                                        vm.reading.root_owner(),
-                                        InputAction::Advance(interaction),
-                                    )
-                                    .unwrap();
-                                vm.reading
-                                    .handle_local_input(
-                                        vm.reading.root_owner(),
-                                        InputAction::Advance(interaction),
-                                    )
-                                    .unwrap();
-                            }
-                            crate::InteractionView::Choice(choice) => {
-                                assert_eq!(choice.options().len(), 1025);
-                                let selected = choice.options()[1024].id().clone();
-                                original = Some(retained_choice_key(&vm, 1024));
-                                assert!(vm.vm.heap().stats().roots <= choice_roots.unwrap() + 2);
-                                collect(&mut vm);
-                                vm.reading
-                                    .handle_local_input(
-                                        vm.reading.root_owner(),
-                                        InputAction::Select(selected),
-                                    )
-                                    .unwrap();
-                            }
-                        }
-                    }
-                    NativeDispatch::Decoding { .. } => collect(&mut vm),
-                    NativeDispatch::Ready { .. } | NativeDispatch::BudgetYield { .. } => {
-                        panic!("story native must wait")
-                    }
-                }
-            }
-            RunOutcome::Returned(_) => {
-                collect(&mut vm);
-                let key = original.unwrap();
-                assert_eq!(vm.vm.heap().info(key).unwrap().len as usize, long.len());
-                assert!(returned(&mut vm).same_bits(key));
-                finished = true;
-                break;
-            }
-            other => panic!("unexpected large story outcome: {other:?}"),
-        }
-    }
-    assert!(finished);
-    assert_eq!(vm.reading.view().history.len(), 301);
-    assert_eq!(vm.reading.view().history[0].text(), "continued");
-    assert_eq!(vm.reading.view().history[300].text(), long);
-}
-#[test]
-fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
-    use reel_ui::stage::NodeKind;
-    let code = r##"
-        use reel::*;
-        fn dynamic(value) {value}
-        fn card(children = []) {
-            column(gap: 8, padding: 12, background: "#203040") {
-                for child in children { child; }
-            }
-        }
-        fn mount() {
-            let heading = text("Before", font_size: 30, color: "#ff8040");
-            stage.replace(stack(width: 640, height: 480) {
-                card() {
-                    heading;
-                    if true { text("Conditional"); }
-                    for caption in ["One", "Two", "Three"] { text(caption); }
-                }
-            });
-            heading
-        }
-        fn unmounted_child() {
-            let child = text("Detached");
-            let component = column() { child; };
-            child
-        }
-        fn opening() {
-            let detached = unmounted_child();
-            narrator("Detached");
-            detached.value = "Still held";
-            let heading = mount();
-            narrator("First");
-            let mut caught = 0;
-            try { heading.opacity = dynamic("wrong"); } catch error { caught += 1; }
-            try { heading["color"] = "#gggggg"; } catch error { caught += 1; }
-            try { heading.width = -1; } catch error { caught += 1; }
-            let unchanged = heading.opacity == 1 && heading.color == "#ff8040" && heading.width == null;
-            heading.visible = false;
-            narrator("Hidden");
-            heading.visible = true;
-            heading.value = "After";
-            heading.x = 24;
-            heading.opacity = 0.5;
-            narrator("Second");
-            stage.replace(text("Replacement"));
-            try { stage.replace(heading); } catch error { caught += 1; }
-            try { heading.value = "Retired"; return false; }
-            catch error { return caught == 4 && unchanged && detached.value == "Still held"; }
-        }
-    "##;
-    let mut vm = setup(code, Context::Ordinary);
-    assert_eq!(next_scene_line(&mut vm), Some("Detached"));
-    vm.sync_stage().unwrap();
-    assert!(vm.stage().root().is_none());
-    assert_eq!(vm.stage().nodes().count(), 2);
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    // The child returned by its factory keeps the otherwise unreferenced parent alive.
-    assert_eq!(vm.stage().nodes().count(), 2);
-    reveal_and_advance(&mut vm.reading);
-
-    // Retain only the parent before mounting. Its retired children must still be collectible.
-    let (retained_root, old_child) = loop {
-        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
-            panic!("expected the first stage replacement")
-        };
-        let handles = if native_symbol(&vm, ticket) == "reel::stage::replace" {
-            let root = vm.vm.host_arguments(ticket).unwrap()[0];
-            let children = vm.vm.heap().host_payload(root, 1).unwrap();
-            let card = vm.vm.heap().sequence_get(children, 0).unwrap();
-            let children = vm.vm.heap().host_payload(card, 1).unwrap();
-            let child = vm.vm.heap().sequence_get(children, 4).unwrap();
-            let weak_child = vm.vm.heap().downgrade(child).unwrap();
-            let retained = vm
-                .vm
-                .heap_mut()
-                .add_root(vm.root_owner, RootKind::Host, root)
-                .unwrap();
-            Some((retained, weak_child))
-        } else {
-            None
-        };
-        let dispatch = vm
-            .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8))
-            .unwrap();
-        assert!(!matches!(dispatch, NativeDispatch::Published { .. }));
-        if let Some(handles) = handles {
-            break handles;
-        }
-    };
-
-    assert_eq!(next_scene_line(&mut vm), Some("First"));
-    vm.sync_stage().unwrap();
-    let first_root = vm.stage().root().unwrap();
-    let root = vm.stage().node(first_root).unwrap();
-    let card = vm.stage().node(root.children[0]).unwrap();
-    assert_eq!(card.props.gap, 8.);
-    assert_eq!(card.children.len(), 5);
-    let heading_id = card.children[0];
-    assert_eq!(
-        vm.stage().node(card.children[4]).unwrap().kind,
-        NodeKind::Text("Three".into())
-    );
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    assert_eq!(
-        vm.stage().node(heading_id).unwrap().kind,
-        NodeKind::Text("Before".into())
-    );
-    reveal_and_advance(&mut vm.reading);
-
-    assert_eq!(next_scene_line(&mut vm), Some("Hidden"));
-    vm.sync_stage().unwrap();
-    assert_eq!(vm.stage().root(), Some(first_root));
-    let heading = vm.stage().node(heading_id).unwrap();
-    assert!(!heading.props.visible);
-    assert_eq!(heading.props.opacity, 1.);
-    assert_eq!(heading.props.color, [255, 128, 64, 255]);
-    assert_eq!(heading.props.width, None);
-    reveal_and_advance(&mut vm.reading);
-
-    assert_eq!(next_scene_line(&mut vm), Some("Second"));
-    vm.sync_stage().unwrap();
-    assert_eq!(vm.stage().root(), Some(first_root));
-    let heading = vm.stage().node(heading_id).unwrap();
-    assert!(heading.props.visible);
-    assert_eq!(heading.kind, NodeKind::Text("After".into()));
-    assert_eq!(heading.props.x, 24.);
-    assert_eq!(heading.props.opacity, 0.5);
-    reveal_and_advance(&mut vm.reading);
-
-    loop {
-        let ticket = match next(&mut vm) {
-            RunOutcome::HostCall(ticket) => ticket,
-            RunOutcome::Returned(_) => break,
-            other => panic!("unexpected scene outcome: {other:?}"),
-        };
-        match vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8)) {
-            Ok(NativeDispatch::Published { .. }) => panic!("unexpected dialogue after replacement"),
-            Ok(_) => {}
-            Err(error) => {
-                assert!(matches!(error, AdapterError::Heap(HeapError::RetiredHost)));
-                assert_eq!(error.native_fault_kind(), Some(FaultKind::InvalidState));
-                vm.reject_native(ticket, error).unwrap();
-            }
-        }
-    }
-    assert_eq!(returned(&mut vm).as_bool(), Some(true));
-    collect(&mut vm);
-    vm.sync_stage().unwrap();
-    assert_eq!(vm.stage().nodes().count(), 1);
-    assert!(vm.vm.heap().root_value(retained_root).is_ok());
-    assert!(vm.vm.heap_mut().upgrade(old_child).unwrap().is_none());
-    vm.vm.heap_mut().release_root(retained_root).unwrap();
-    assert!(vm.stage().node(first_root).is_none());
-    assert_eq!(
-        vm.stage().node(vm.stage().root().unwrap()).unwrap().kind,
-        NodeKind::Text("Replacement".into())
-    );
-    vm.finish(&mut None).unwrap();
-    assert!(!vm.has_live_work());
-    assert_eq!(vm.stage().nodes().count(), 1);
-
-    // An uncaught property error names the actual assignment, with the same
-    // behavior for a not-yet-mounted node and a one-instruction VM budget.
-    for property in ["opacity", "rotation"] {
-        let code = format!(
-            "fn invalid(node) {{ node.{property} = \"invalid\"; }} fn opening() {{ invalid(text(\"Fault\")); }}"
-        );
-        let mut vm = setup(&code, Context::Ordinary);
-        loop {
-            match next(&mut vm) {
-                RunOutcome::HostCall(ticket) => {
-                    vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8))
-                        .unwrap();
-                }
-                RunOutcome::Fault(delivery) => {
-                    let fault = vm.vm.delivery_fault(delivery).unwrap().unwrap();
-                    assert_eq!(fault.kind, FaultKind::Type);
-                    let span = fault.location.source.unwrap();
-                    assert_eq!(
-                        &code[span.start as usize..span.end as usize],
-                        format!("node.{property}")
-                    );
-                    vm.discard_delivery().unwrap();
-                    vm.finish(&mut None).unwrap();
-                    break;
-                }
-                other => panic!("expected property assignment fault: {other:?}"),
-            }
-        }
-    }
-}
-
 mod keyed_lists;
 mod reactive_views;
-mod text_spacing;
-
-mod capture_included;

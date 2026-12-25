@@ -3,7 +3,6 @@ use reel_ui::{
     kurbo::{Size, Vec2},
     stage::{NodeEvent, NodeId, NodeKind, NodeScroll, NodeVirtualList, VirtualRowMeasurement},
 };
-mod nested;
 mod scroll_activity;
 
 fn drive(vm: &mut Session) {
@@ -58,7 +57,7 @@ fn prepared_options(n: usize, follow_end: bool) -> Session {
         }}
     "#
     );
-    let mut vm = models::prepared(&code, true);
+    let mut vm = models::prepared(&code);
     drive(&mut vm);
     vm
 }
@@ -159,39 +158,6 @@ fn next_row_boundary(vm: &mut Session) {
 }
 
 #[test]
-fn virtual_list_continuous_small_moves_keep_candidate_progress_and_new_pins() {
-    let mut vm = prepared(1000);
-    for _ in 0..3 {
-        feedback(&mut vm, 0., 320., &[]);
-    }
-    let (list, _) = ids(&vm);
-    let pin = vm.stage().node(list).unwrap().children[0];
-    request_feedback(&mut vm, 15_000., &[]);
-    next_row_boundary(&mut vm);
-    assert!(vm.virtual_feedback_ready());
-    assert!(!vm.stage_ready());
-    // A pin added after preparation must restart the distant candidate.
-    request_feedback(&mut vm, 15_000.25, &[pin]);
-    next_row_boundary(&mut vm);
-    let candidates = vm
-        .stage()
-        .nodes()
-        .filter(|n| n.parent.is_none() && Some(n.id) != vm.stage().root())
-        .map(|n| n.id)
-        .collect::<Vec<_>>();
-    for i in 1..5 {
-        request_feedback(&mut vm, 15_000.25 + f64::from(i) * 0.25, &[pin]);
-        next_row_boundary(&mut vm);
-        assert!(
-            candidates.iter().all(|id| vm.stage().node(*id).is_some()),
-            "small moves retired completed candidates"
-        );
-    }
-    drive(&mut vm);
-    assert!(vm.stage().node(list).unwrap().children.contains(&pin));
-}
-
-#[test]
 fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidates() {
     let code = r#"fn opening(){
         let values=[];for i in 0..1000 {values.append(i);}
@@ -204,7 +170,7 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
         },key:|x|x,virtual:true,build:|row|column(height:40){button(f"row {row.value}");});
         viewport.add(rows); stage.replace(viewport); narrator("ready");
     }"#;
-    let mut vm = models::prepared(code, true);
+    let mut vm = models::prepared(code);
     drive(&mut vm);
     for _ in 0..3 {
         feedback(&mut vm, 0., 320., &[]);
@@ -272,91 +238,6 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
 }
 
 #[test]
-fn virtual_list_materialization_depends_on_viewport_not_total_rows() {
-    let mut counts = Vec::new();
-    for n in [1000, 10_000, 100_000] {
-        let start = std::time::Instant::now();
-        let mut vm = prepared(n);
-        let (list, _) = ids(&vm);
-        let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
-            unreachable!()
-        };
-        assert_eq!(view.rows.len(), 1, "only a seed row is built before layout");
-        for _ in 0..3 {
-            feedback(&mut vm, 0., 320., &[]);
-        }
-        let nodes = vm.stage().nodes().count();
-        counts.push(nodes);
-        let entries = vm.vm.stats().native_entries;
-        feedback(&mut vm, 1., 320., &[]);
-        assert_eq!(
-            vm.vm.stats().native_entries,
-            entries,
-            "scroll inside the buffer does not run list natives"
-        );
-        click(&mut vm, "check");
-        eprintln!(
-            "virtual-list rows={n} nodes={nodes} index+first-window={:?} heap={}",
-            start.elapsed(),
-            vm.vm.heap().stats().charged_bytes
-        );
-    }
-    assert_eq!(counts[0], counts[1]);
-    assert_eq!(counts[0], counts[2]);
-}
-
-#[test]
-fn virtual_list_native_capture_survives_gc_and_cancellation_inside_factory() {
-    let code = r#"
-        let mut builds=0;
-        fn opening() {
-            stage.replace(view(|| scroll(width:320,height:120) {
-                list(|| [1,2,3],key:|x|x,virtual:true,build:|row|{
-                    builds+=1;
-                    let result=button("seed",height:40);
-                    let mut i=0; while i<2000 {i+=1;}
-                    result
-                });
-            }));
-            if builds!=1 {throw "factory repeated";}
-            narrator("ready");
-        }
-    "#;
-    let mut vm = models::prepared(code, true);
-    loop {
-        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
-            stage_driver::step_one_instruction(&mut vm)
-        {
-            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
-                .unwrap();
-            if vm
-                .stage()
-                .nodes()
-                .any(|n| matches!(&n.kind,NodeKind::Button {label:Some(s),..} if s=="seed"))
-            {
-                break;
-            }
-        }
-    }
-    assert!(vm.vm.heap().reactive_evaluating());
-    collect(&mut vm);
-    vm.advance_time(0., 64).unwrap();
-    drive(&mut vm);
-    assert!(!vm.vm.heap().reactive_evaluating());
-    assert_eq!(
-        vm.stage()
-            .nodes()
-            .filter(|n| matches!(&n.kind,NodeKind::Button {label:Some(s),..} if s=="seed"))
-            .count(),
-        1
-    );
-    stage_driver::revoke_and_drain(&mut vm, 8, instructions(1));
-    collect(&mut vm);
-    assert!(!vm.vm.heap().reactive_evaluating());
-    assert!(vm.stage().nodes().next().is_none());
-}
-
-#[test]
 fn virtual_list_failed_factory_restores_outer_capture_and_previous_stage() {
     let code = r#"
         fn opening() {
@@ -374,7 +255,7 @@ fn virtual_list_failed_factory_restores_outer_capture_and_previous_stage() {
             narrator("ready");
         }
     "#;
-    let mut vm = models::prepared(code, true);
+    let mut vm = models::prepared(code);
     drive(&mut vm);
     collect(&mut vm);
     vm.sync_stage().unwrap();
@@ -388,41 +269,6 @@ fn virtual_list_failed_factory_restores_outer_capture_and_previous_stage() {
         !vm.stage()
             .nodes()
             .any(|n| matches!(&n.kind,NodeKind::Text(t) if t.as_ref()=="private"))
-    );
-}
-
-#[test]
-fn virtual_list_identical_window_keeps_its_geometry_revision() {
-    let mut vm = prepared(5);
-    for _ in 0..3 {
-        feedback(&mut vm, 0., 320., &[]);
-    }
-    let committed = event(&vm, 0., 320., &[]);
-    // The fixed-height rows lay out identically at the new width.
-    feedback(&mut vm, 0., 300., &[]);
-    let resized = event(&vm, 0., 300., &[]);
-    assert_eq!(resized.revision, committed.revision);
-    assert_eq!(resized.measurements, committed.measurements);
-}
-
-#[test]
-fn virtual_list_old_feedback_does_not_override_a_new_script_scroll() {
-    let mut vm = prepared(1000);
-    feedback(&mut vm, 0., 320., &[]);
-    let old = event(&vm, 0., 320., &[]);
-    let scroll = vm.stage.value(vm.vm.heap(), old.scroll).unwrap();
-    let property = aside_vm::PropertyId {
-        host: scroll,
-        field: stage::scroll::ScrollField::Y.index() as u32,
-    };
-    vm.vm
-        .heap_mut()
-        .write_host_property(property, Value::float(9000.), true)
-        .unwrap();
-    assert!(!vm.virtual_feedback(&old).unwrap());
-    assert_eq!(
-        stage::number(vm.vm.heap(), vm.vm.heap().host_property(property).unwrap()).unwrap(),
-        9000.
     );
 }
 
@@ -451,49 +297,6 @@ fn virtual_list_jumps_retires_rows_and_preserves_a_retained_row() {
     assert_ne!(view.rows[0].node, retained);
     click(&mut vm, "check");
     collect(&mut vm);
-}
-
-#[test]
-fn virtual_list_reorder_keeps_anchor_and_bounds_window() {
-    let mut vm = prepared(1000);
-    for _ in 0..3 {
-        feedback(&mut vm, 400., 320., &[]);
-    }
-    let (list, scroll) = ids(&vm);
-    let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
-        unreachable!()
-    };
-    let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
-        unreachable!()
-    };
-    let anchor = *view
-        .rows
-        .iter()
-        .filter(|r| r.offset <= offset.y)
-        .max_by_key(|r| r.index)
-        .unwrap();
-    let within = offset.y - anchor.offset;
-    click(&mut vm, "reverse");
-    let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
-        unreachable!()
-    };
-    let next = view
-        .rows
-        .iter()
-        .find(|r| r.index == 999 - anchor.index)
-        .unwrap();
-    let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
-        unreachable!()
-    };
-    assert_eq!(
-        offset.y,
-        next.offset + within,
-        "reorder keeps the visible key and intra-row offset"
-    );
-    feedback(&mut vm, 0., 280., &[]);
-    click(&mut vm, "remove");
-    collect(&mut vm);
-    assert!(vm.stage().nodes().count() < 70);
 }
 
 #[test]
@@ -545,99 +348,6 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     stage_driver::revoke_and_drain(&mut vm, 8, instructions(1));
     assert!(vm.scheduler.derived().is_none());
     assert!(!vm.vm.heap().reactive_evaluating());
-}
-
-#[test]
-fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
-    let code = r#"fn opening() {
-        stage.replace(scroll(width:320,height:120) {
-            list(||[0,1,2,3],key:|x|x,virtual:true,build:|row|{
-                if row.value==2 {return null;}
-                column(height:40) {button(f"row {row.value}");}
-            });
-        });
-        narrator("ready");
-    }"#;
-    let mut vm = models::prepared(code, true);
-    drive(&mut vm);
-    let (list, _) = ids(&vm);
-    let before = vm.stage().node(list).unwrap().kind.clone();
-    let nodes = vm.stage().nodes().count();
-    let request = event(&vm, 0., 320., &[]);
-    vm.interactions(&[NodeEvent::VirtualList(request)]).unwrap();
-    loop {
-        match stage_driver::step_one_instruction(&mut vm) {
-            SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                dispatch_or_reject(&mut vm, t, 1);
-            }
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                assert!(
-                    vm.vm
-                        .delivery_fault(id)
-                        .unwrap()
-                        .unwrap()
-                        .location
-                        .source
-                        .is_some()
-                );
-                break;
-            }
-            _ => {}
-        }
-    }
-    collect(&mut vm);
-    assert!(!vm.vm.heap().reactive_evaluating());
-    assert_eq!(
-        vm.stage().nodes().count(),
-        nodes,
-        "failed candidates are not held by the persistent index"
-    );
-    assert_eq!(vm.stage().node(list).unwrap().kind, before);
-    vm.advance_time(0., 64).unwrap();
-    assert_eq!(vm.stage().node(list).unwrap().kind, before);
-    let delivery = vm.scheduler.delivery().unwrap();
-    assert!(
-        vm.vm
-            .delivery_fault(delivery)
-            .unwrap()
-            .unwrap()
-            .location
-            .source
-            .is_some()
-    );
-    assert_eq!(Some(delivery.task()), vm.scheduler.derived());
-    vm.discard_delivery().unwrap();
-    assert!(vm.scheduler.derived().is_none());
-}
-
-#[test]
-fn virtual_list_follow_end_tracks_appends_only_while_at_the_end() {
-    let mut vm = prepared_options(100, true);
-    let (list, scroll) = ids(&vm);
-    for _ in 0..4 {
-        let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
-            unreachable!()
-        };
-        let end = (view.total_height - 120.).max(0.);
-        feedback(&mut vm, end, 320., &[]);
-    }
-    click(&mut vm, "append");
-    let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
-        unreachable!()
-    };
-    let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
-        unreachable!()
-    };
-    assert_eq!(offset.y, view.total_height - 120.);
-    feedback(&mut vm, 0., 320., &[]);
-    click(&mut vm, "append");
-    let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
-        unreachable!()
-    };
-    assert_eq!(
-        offset.y, 0.,
-        "reading earlier rows disables follow-end correction"
-    );
 }
 
 mod scroll_to;

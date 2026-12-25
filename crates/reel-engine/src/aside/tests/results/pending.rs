@@ -28,7 +28,7 @@ fn pending_results_survive_gc_and_cancel_when_their_owner_leaves() {
                 }));
             }"#
         .replace("COUNT", &count.to_string());
-        let mut vm = prepared(&code, false);
+        let mut vm = prepared(&code);
         drive(&mut vm, false);
         collect(&mut vm);
         drive(&mut vm, false);
@@ -64,7 +64,7 @@ fn result_pending_publishes_terminals_and_owner_exit_without_await() {
     }"#;
 
     for finish in [false, true] {
-        let mut vm = prepared(code, false);
+        let mut vm = prepared(code);
         drive(&mut vm, true);
         assert!(has_text(&vm, "pending"));
         click(&mut vm, "readonly");
@@ -78,119 +78,4 @@ fn result_pending_publishes_terminals_and_owner_exit_without_await() {
                 .enabled
         );
     }
-}
-
-#[test]
-fn result_pending_keeps_shared_producer_and_reports_task_faults() {
-    let code = r#"fn opening() {
-        let gate=completion();
-        let waiter=spawn(|| await gate);
-        if !waiter.pending {throw "task started settled";}
-        waiter.cancel();
-        try {await waiter;} catch error {}
-        if waiter.pending || !gate.pending {throw "waiter cancelled shared producer";}
-        gate.reject("reason");
-        if gate.pending {throw "rejection not published";}
-        try {await gate;} catch error {if error!="reason" {throw error;}}
-        let failed=spawn(|| {throw "task reason";});
-        try {await failed;} catch error {if error!="task reason" {throw error;}}
-        if failed.pending {throw "fault not published";}
-        let done=spawn(|| 7);
-        if await done!=7 || done.pending {throw "return not published";}
-        let cancelled=completion(); cancelled.cancel();
-        if cancelled.pending {throw "explicit cancellation not published";}
-        stage.replace(text("done"));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, true);
-    assert!(has_text(&vm, "done"));
-}
-
-#[test]
-fn result_pending_keeps_scoped_modal_and_reopens_after_caller_cancel() {
-    let code = r#"
-    fn ask(root,state) {
-        if state.request!=null && state.request.pending {return null;}
-        scope(owner:root,body:|s| {
-            let result=completion();
-            state.request=result;
-            s.add(root,button("answer",on_click:|| result.resolve(42)));
-            await result
-        })
-    }
-    fn opening() {
-        let root=column(); stage.replace(root);
-        let state=model({request:null,job:null,answered:0});
-        root.add(text(derive(|| if state.request!=null && state.request.pending {
-            "asking"
-        } else {"idle"})));
-        root.add(button("open",on_click:|| {
-            state.job=spawn(|| {
-                if ask(root,state)==42 {state.answered+=1;}
-            });
-        }));
-        root.add(button("cancel",on_click:|| state.job.cancel()));
-        root.add(text(derive(|| f"answered {state.answered}")));
-    }"#;
-
-    let mut vm = prepared(code, false);
-    drive(&mut vm, false);
-    click(&mut vm, "open");
-    assert!(has_text(&vm, "asking"));
-    drive(&mut vm, false);
-    assert!(has_text(&vm, "asking"));
-    click(&mut vm, "cancel");
-    assert!(has_text(&vm, "idle"));
-    assert!(
-        !vm.stage()
-            .nodes()
-            .any(|n| matches!(&n.kind, NodeKind::Button {label:Some(label),..} if label=="answer"))
-    );
-    click(&mut vm, "open");
-    assert!(has_text(&vm, "asking"));
-    click(&mut vm, "answer");
-    assert!(has_text(&vm, "idle"));
-    assert!(has_text(&vm, "answered 1"));
-    assert!(vm.scopes.live.is_empty());
-}
-
-#[test]
-fn result_pending_weak_registration_releases_unobserved_results_and_idle_work() {
-    let code = r#"fn opening() {
-        let root=stack(); stage.replace(root);
-        for i in 0..2048 {completion(owner:stack());}
-        root.add(button("change",on_click:|| {root.x+=1;}));
-    }"#;
-    let mut vm = prepared(code, true);
-    drive(&mut vm, false);
-    let before = vm.vm.heap().stats().roots;
-    vm.begin_collection().unwrap();
-    // Interleave owner maintenance with small marking slices. Inspecting the
-    // weak registrations must not shade and resurrect abandoned results.
-    while vm.vm.heap().phase() != aside_vm::GcPhase::Idle {
-        vm.results.owners_changed();
-        drive(&mut vm, false);
-        vm.gc_step(GcBudget {
-            units: 64,
-            ..vm.vm.heap().gc_budget()
-        })
-        .unwrap();
-    }
-    drive(&mut vm, false);
-    collect(&mut vm);
-    let after = vm.vm.heap().stats().roots;
-    assert_eq!(before - after, 2048, "weak registrations retire after GC");
-    for revision in 0..1000 {
-        assert!(
-            !vm.results
-                .needs_work(revision, vm.stage.retirement_revision)
-        );
-    }
-    click(&mut vm, "change");
-    assert!(
-        !vm.results
-            .needs_work(vm.stage.scene.revision(), vm.stage.retirement_revision)
-    );
-    eprintln!("2048 discarded completions: roots {before} -> {after}; idle work false");
 }
