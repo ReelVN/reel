@@ -1,7 +1,7 @@
 //! Start child streams while keeping target setup and pinning device-specific.
 use super::*;
 
-use crate::common::{offscreen, scopes::InlineFill};
+use crate::common::scopes::InlineFill;
 use reel_ui::{
     frame::{FrameGroup, InkBounds},
     imaging::record::Clip,
@@ -16,10 +16,7 @@ impl Replay<Target> for Context<'_> {
         source: replay::StreamSource<'a>,
         feedback_live: bool,
     ) -> Result<Stream<'a>, GpuError> {
-        let cached = self
-            .offscreen
-            .groups(source.cursor.commands, source.cursor.transitions_enabled());
-        let groups = source.groups(cached, self.capture);
+        let groups = source.groups(self.capture);
         Ok(Stream::new(
             source,
             groups,
@@ -77,45 +74,6 @@ impl Replay<Target> for Context<'_> {
     fn ink(&self, group: &FrameGroup) -> InkBounds {
         self.glyph_plan.group_ink(group)
     }
-    fn open_source<'a>(
-        &mut self,
-        current: &mut Stream<'a>,
-        scope: &mut replay::Scope<'a, Target>,
-        writer: replay::GroupSource,
-        batch: Option<offscreen::Entry>,
-        _: Option<Scissor>,
-    ) -> Result<bool, GpuError> {
-        let selected_input = current
-            .select_effect_input(scope, &self.offscreen)
-            .map(|entry| entry.output(&self.effect_inputs));
-        if self.cached_source(current, scope, writer.crop)? {
-            return Ok(false);
-        }
-        scope.early_reusable |= scope.effect_input.is_some() && scope.forward_source;
-        scope.target = if scope.effect_input.is_some() {
-            selected_input
-        } else if writer.deferred {
-            current.scopes.last().target.clone()
-        } else if let Some(crop) = writer.crop {
-            Some(self.cropped_target(crop)?)
-        } else if scope.forward_source {
-            current.scopes.last().target.clone()
-        } else if batch.is_some_and(|entry| entry.shared && !entry.first) {
-            Some(
-                current
-                    .deferred
-                    .last()
-                    .expect("active source atlas")
-                    .source
-                    .clone(),
-            )
-        } else if scope.isolated {
-            Some(self.target()?)
-        } else {
-            current.scopes.last().target.clone()
-        };
-        Ok(true)
-    }
     fn project(
         &mut self,
         target: &Target,
@@ -140,8 +98,7 @@ impl Replay<Target> for Context<'_> {
         transform: Affine,
         at: RecordLocation,
     ) -> Result<Target, GpuError> {
-        let single = self.offscreen.coverage_enabled()
-            && crate::common::target_plan::single_clip(group.group, group.delayed.is_some());
+        let single = self.coverage_quality.is_some() && group.scalar_clip();
         let coverage = if single {
             self.coverage_target()?
         } else {
@@ -149,8 +106,5 @@ impl Replay<Target> for Context<'_> {
         };
         self.clip(&coverage, clip, transform, at)?;
         Ok(coverage)
-    }
-    fn reuse_commands(&self, _: &FrameDrawing) -> bool {
-        true
     }
 }

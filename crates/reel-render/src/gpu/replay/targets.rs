@@ -1,6 +1,5 @@
 //! Acquire and recycle physical scratch targets under the current frame budget.
 use super::*;
-use crate::common::source_crop::Crop;
 
 impl Context<'_> {
     pub(in crate::gpu) fn target(&mut self) -> Result<Target, GpuError> {
@@ -8,12 +7,6 @@ impl Context<'_> {
     }
     pub(in crate::gpu) fn coverage_target(&mut self) -> Result<Target, GpuError> {
         self.target_for(self.state.size, true)
-    }
-    pub(in crate::gpu) fn cropped_target(&mut self, crop: Crop) -> Result<Target, GpuError> {
-        let mut target = self.target_for(crop.size, false)?;
-        target.size = self.state.size;
-        target.source_crop = Some(crop);
-        Ok(target)
     }
     pub(in crate::gpu) fn target_for(
         &mut self,
@@ -26,68 +19,40 @@ impl Context<'_> {
         } else {
             self.quality
         };
-        let storage_size = if coverage {
-            size
-        } else {
-            self.offscreen.storage_size(size)
-        };
         let mut target = if let Some(index) = self.available_targets.iter().rposition(|target| {
-            target.storage_size() == storage_size && target.texture.format() == quality.format
+            target.storage_size() == size && target.texture.format() == quality.format
         }) {
             self.available_targets.swap_remove(index)
         } else {
-            let cost = target_bytes(storage_size, quality)?;
-            let cache = if coverage {
-                self.coverage_target_cache
-            } else {
-                self.target_cache
-            };
-            let requirements = if coverage {
-                self.offscreen.coverage_requirements()
-            } else {
-                self.offscreen.requirements()
-            };
-            let allocation = loop {
-                match cache.get(
-                    self.gpu,
-                    storage_size,
-                    quality,
-                    &self.target_allocations,
-                    self.budgets,
-                    cost,
-                    requirements,
-                ) {
-                    Err(error @ GpuError::Pressure { .. }) => {
-                        if !self.effect_results.reclaim_output() {
-                            return Err(error);
-                        }
-                        // Required scratch takes precedence over optional pixels.
-                        // Existing readers retain their pins; content observations
-                        // continue to identify unchanged downstream dependencies.
-                        self.frame_effects.disable();
-                    }
-                    result => break result?,
-                }
-            };
-            let mut target = allocation.target.clone();
-            target.slot = self.target_allocations.len();
-            self.target_allocations.push(allocation);
-            target
+            let cost = target_bytes(size, quality)?;
+            self.target_bytes = self
+                .target_bytes
+                .checked_add(cost)
+                .ok_or(GpuError::InvalidSize)?;
+            if self.target_bytes > self.gpu.limits.target_bytes {
+                return Err(GpuError::Budget {
+                    domain: "targets",
+                    category: Some(reel_core::budget::Domain::Target),
+                    requested: self.target_bytes,
+                    available: self.gpu.limits.target_bytes,
+                });
+            }
+            self.target_allocations
+                .get(self.gpu, size, quality, self.budgets, cost)?
         };
         target.size = size;
-        target.source_crop = None;
-        target.clear_effect_content();
         self.target_writes.begin(target.slot);
         Ok(target)
     }
     pub(in crate::gpu) fn ensure_sampled(&mut self, source: &wgpu::TextureView) {
         if let Some(slot) = self
             .target_allocations
+            .slots
             .iter()
             .position(|a| a.target.view == *source)
             && self.target_writes.take(slot)
         {
-            let target = &self.target_allocations[slot].target;
+            let target = &self.target_allocations.slots[slot].target;
             let _pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("initialize empty source"),
                 color_attachments: &[Some(target.attachment(true))],
@@ -100,11 +65,10 @@ impl Context<'_> {
     }
     /// All reads have been encoded before recycling. Later passes can overwrite
     /// the texture, but its reservation remains live through queue completion.
-    pub(super) fn recycle_target(&mut self, mut target: Target) -> Result<(), GpuError> {
-        if target.is_effect_pinned() {
+    pub(super) fn recycle_target(&mut self, target: Target) -> Result<(), GpuError> {
+        if target.is_pinned() {
             return Ok(());
         }
-        target.clear_effect_content();
         self.available_targets.push(target);
         Ok(())
     }

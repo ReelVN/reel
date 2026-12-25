@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 两个渲染后端按尺寸和格式复用离屏目标。`reel-dev perf prepare` 删除 `--cache` 和 `--source-atlas`。固定帧报告保留完成耗时、串行绘制计时和内存记录，移除逐目标跟踪。
+
 - 特效和遮罩资源需要重新导出。REELSHD3 将 WGSL 动态 uniform 与可复用的纹理和采样器绑定分组。
 
 - `reel-dev perf report` 直接汇总播放器采集结果。删除旧 `frame-cost`、`render-cost`、`perf verify` 及 Cargo 包装命令。`package-size` 报告加载时的字节码和归档体积，无需遍历分页函数体。Vita3K 使用模拟器设置中指定的存储目录。

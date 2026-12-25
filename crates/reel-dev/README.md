@@ -70,8 +70,6 @@ cargo run --locked -p reel-dev -- perf run target/reel-artifacts/vita-run --runt
 
 Pass `--frame "Exact game title" --accepted-frame 3 --repetitions 3` to `perf prepare` to retain an accepted frame and replay rendering into `frozen.tsv`:
 
-- `--cache replay`: clear effect results while keeping resource and target pools.
-- `--cache reuse`: keep effect results.
 - `--serial`: drain GPU completion after each pass (alters batching).
 - `--save-frame`: write retained drawing data to `frame.postcard` for offline analysis with the same build.
 

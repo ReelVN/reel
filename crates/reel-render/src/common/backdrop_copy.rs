@@ -53,55 +53,6 @@ fn contains(storage: [u32; 2], rect: Scissor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::source_view::SourceView;
-    use reel_ui::kurbo::Affine;
-
-    #[test]
-    fn placed_snapshot_copies_parent_pixels_into_its_assigned_subregion() {
-        let view = SourceView {
-            storage_size: [32, 32],
-            source_rect: Scissor {
-                x: 0,
-                y: 0,
-                width: 17,
-                height: 13,
-            },
-            parent_rect: Scissor {
-                x: 23,
-                y: 41,
-                width: 17,
-                height: 13,
-            },
-            parent_to_source: Affine::translate((-23., -41.)),
-        }
-        .placed([128, 64], [64, 16]);
-        let region = Region::new(
-            [1024, 576],
-            view.storage_size,
-            view.parent_rect,
-            view.source_rect,
-            1,
-        )
-        .unwrap();
-        assert_eq!(
-            region,
-            Region {
-                source_origin: [23, 41],
-                destination_origin: [64, 16],
-                extent: [17, 13],
-            }
-        );
-        let origin = view.origin();
-        for (axis, offset) in origin.into_iter().enumerate() {
-            for edge in [0, region.extent[axis] - 1] {
-                let parent = region.source_origin[axis] + edge;
-                let copied = region.destination_origin[axis] + edge;
-                assert_eq!(parent as i64 - i64::from(offset), i64::from(copied));
-            }
-        }
-        assert!(!region.overwrites_destination(view.storage_size));
-    }
-
     #[test]
     fn copies_preserve_sample_count_bounds_and_full_initialization() {
         let full = Scissor::full([65, 11]);

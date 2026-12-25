@@ -1,17 +1,16 @@
 //! Complete an isolated source in raster order: local color and coverage,
 //! parent effect, feedback, then clip and parent composition.
 use super::{
-    Affine, ChildOutput, DeferredPaint, EffectOutput, EffectPass, EffectRoute, FrameDrawing,
-    FrameEffect, GpuError, GroupEffects, RecordLocation, Scissor, Scope, Stream, TerminalEffect,
+    Affine, ChildOutput, EffectOutput, EffectPass, EffectRoute, FrameDrawing, FrameEffect,
+    GpuError, GroupEffects, RecordLocation, Scope, Stream, TerminalEffect,
 };
-use crate::common::{feedback, offscreen};
+use crate::common::feedback;
 use reel_ui::{core::WidgetId, frame::FrameFeedback, imaging::MaskMode};
 
 pub(crate) struct EffectOptions {
     pub source_size: [u32; 2],
     pub samples: u32,
     pub capture: bool,
-    pub reuse_commands: bool,
 }
 
 pub(crate) struct GroupOutput<'a, T> {
@@ -40,7 +39,6 @@ impl<'a, T> Stream<'a, T> {
                 effect,
                 view.parent_to_source * transform,
                 &source,
-                None,
                 at,
             )?;
             backend.recycle_source(source)?;
@@ -82,20 +80,12 @@ impl<'a, T> Stream<'a, T> {
         group: &Scope<'a, T>,
         source: T,
         options: EffectOptions,
-        scissor: Scissor,
         at: RecordLocation,
         backend: &mut (impl ChildOutput<Target = T> + GroupEffects),
     ) -> Result<Option<GroupOutput<'a, T>>, GpuError> {
         if group.forward_source {
             let (effect, transform) = group.effect.expect("forwarded effect");
-            let processed = backend.effect(
-                self.cursor.drawing,
-                effect,
-                transform,
-                &source,
-                self.source_commands(group, options.reuse_commands),
-                at,
-            )?;
+            let processed = backend.effect(self.cursor.drawing, effect, transform, &source, at)?;
             backend.recycle_source(source)?;
             self.scopes.last_mut().target = Some(processed);
             return Ok(None);
@@ -110,23 +100,14 @@ impl<'a, T> Stream<'a, T> {
                 // The local result still needs projection into the parent.
                 return Ok(Some(output));
             }
-            if let Some(last) = group.scheduled {
-                let paint = DeferredPaint::View {
-                    view: Some(view),
-                    composite: group.composite,
-                    invert: group.invert,
-                };
-                self.defer_output(group, output.source, paint, scissor, last, backend)?;
-            } else {
-                backend.combine_view(
-                    self.scopes.last().target(),
-                    &output.source,
-                    view,
-                    group.composite,
-                    group.invert,
-                )?;
-                backend.recycle_source(output.source)?;
-            }
+            backend.combine_view(
+                self.scopes.last().target(),
+                &output.source,
+                view,
+                group.composite,
+                group.invert,
+            )?;
+            backend.recycle_source(output.source)?;
             return Ok(None);
         }
 
@@ -153,25 +134,14 @@ impl<'a, T> Stream<'a, T> {
                 Ok(None)
             }
             EffectRoute::Composite => {
-                if let Some(last) = group.scheduled {
-                    self.defer_output(
-                        group,
-                        output.source,
-                        DeferredPaint::Effect(terminal),
-                        scissor,
-                        last,
-                        backend,
-                    )?;
-                } else {
-                    backend.terminal_effect(
-                        self.cursor.drawing,
-                        self.scopes.last().target(),
-                        &output.source,
-                        terminal,
-                        None,
-                    )?;
-                    backend.recycle_source(output.source)?;
-                }
+                backend.terminal_effect(
+                    self.cursor.drawing,
+                    self.scopes.last().target(),
+                    &output.source,
+                    terminal,
+                    None,
+                )?;
+                backend.recycle_source(output.source)?;
                 Ok(None)
             }
             EffectRoute::Coverage => {
@@ -179,14 +149,8 @@ impl<'a, T> Stream<'a, T> {
                 Ok(Some(output))
             }
             EffectRoute::Separate => {
-                let processed = backend.effect(
-                    self.cursor.drawing,
-                    effect,
-                    transform,
-                    &output.source,
-                    self.source_commands(group, options.reuse_commands),
-                    at,
-                )?;
+                let processed =
+                    backend.effect(self.cursor.drawing, effect, transform, &output.source, at)?;
                 backend.recycle_source(output.source)?;
                 output.source = processed;
                 Ok(Some(output))
@@ -251,7 +215,6 @@ impl FeedbackPass<'_> {
     pub(crate) fn begin<T: Clone>(
         &self,
         cache: &feedback::Cache<T>,
-        plan: &offscreen::Plan,
         quality: [u32; 2],
         surface: reel_core::identity::SurfaceEpoch,
         provenance: &mut feedback::CaptureProvenance,
@@ -261,7 +224,7 @@ impl FeedbackPass<'_> {
             self.feedback,
             surface,
             self.size,
-            plan.storage_size(self.size),
+            self.size,
             quality,
             self.transform,
         );
@@ -309,7 +272,6 @@ impl<'a, T> Stream<'a, T> {
             checkpoint: group.feedback_checkpoint,
             commands: group
                 .source_input
-                .map(|(start, _, _)| start)
                 .zip(self.cursor.offset().map(|offset| offset + self.cursor.next)),
             mode: if capture {
                 feedback::Mode::Capture

@@ -107,15 +107,6 @@ impl SourceView {
             self.parent_rect.y as i32 - self.source_rect.y as i32,
         ]
     }
-
-    pub fn placed(mut self, storage_size: [u32; 2], offset: [u32; 2]) -> Self {
-        self.storage_size = storage_size;
-        self.source_rect.x = offset[0];
-        self.source_rect.y = offset[1];
-        let origin = self.origin();
-        self.parent_to_source = Affine::translate((-f64::from(origin[0]), -f64::from(origin[1])));
-        self
-    }
 }
 
 #[cfg(test)]

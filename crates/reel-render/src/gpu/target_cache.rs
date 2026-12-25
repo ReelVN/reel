@@ -10,6 +10,7 @@ use std::sync::{
 pub(super) struct Allocation {
     pub(super) target: Target,
     pub(super) bindings: super::bindings::Bindings,
+    quality: Quality,
     pins: AtomicUsize,
     pool: BudgetPool,
     bytes: u64,
@@ -32,474 +33,103 @@ impl Allocation {
     }
 }
 
-#[cfg(all(test, feature = "gpu-tests"))]
-mod tests {
-    use super::*;
+#[derive(Default)]
+pub(super) struct TargetCache(Mutex<crate::common::target_cache::TargetPool<Arc<Allocation>>>);
 
-    #[test]
-    fn quality_tier_pressure_reclaims_idle_storage_after_live_owners_retire() {
-        let limits = super::super::GpuLimits {
-            target_bytes: 32 * 32 * 48,
-            ..Default::default()
-        };
-        let gpu = pollster::block_on(Gpu::request(
-            &wgpu::Instance::default(),
-            None,
-            super::super::DeviceGeneration(1),
-            limits,
-        ))
-        .unwrap();
-        let budgets = limits.pool(u64::MAX);
-        let cache = TargetCache::default();
-        let size = [32, 32];
-        let qualities = [
-            Quality {
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                samples: 1,
-                degraded: true,
-            },
-            Quality {
-                format: wgpu::TextureFormat::Rgba16Float,
-                samples: 1,
-                degraded: true,
-            },
-            Quality {
-                format: wgpu::TextureFormat::Rgba16Float,
-                samples: 4,
-                degraded: false,
-            },
-        ];
-        let required = crate::common::target_plan::Requirements::default();
-        let get = |quality| {
-            cache.get(
-                &gpu,
-                size,
-                quality,
-                &[],
-                &budgets,
-                super::super::targets::target_bytes(size, quality).unwrap(),
-                &required,
-            )
-        };
-        let mut flights = Vec::new();
-        for quality in qualities[..2].iter().copied() {
-            cache.configure(size, quality);
-            let allocation = get(quality).unwrap();
-            cache.publish(size, quality, std::slice::from_ref(&allocation));
-            flights.push(allocation);
-        }
-        let old = Arc::downgrade(&flights[0]);
-        cache.configure(size, qualities[2]);
-        assert!(matches!(get(qualities[2]), Err(GpuError::Pressure { .. })));
-        assert!(old.upgrade().is_some());
-        drop(flights.remove(0));
-        let high = get(qualities[2]).unwrap();
-        assert!(old.upgrade().is_none());
-        assert_eq!(budgets.used(Domain::Target), limits.target_bytes);
-        drop((high, flights));
-        cache.clear();
-        assert_eq!(budgets.used(Domain::Target), 0);
-        gpu.check().unwrap();
-    }
+pub(super) type Slots = smallvec::SmallVec<[Arc<Allocation>; 6]>;
 
-    #[test]
-    fn retained_output_returns_to_scratch_after_its_last_reader() {
-        let gpu = pollster::block_on(Gpu::request(
-            &wgpu::Instance::default(),
-            None,
-            super::super::DeviceGeneration(1),
-            Default::default(),
-        ))
-        .unwrap();
-        let quality = Quality {
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            samples: 1,
-            degraded: false,
-        };
-        let budgets = gpu.limits.pool(u64::MAX);
-        let cache = TargetCache::default();
-        cache.configure([64, 64], quality);
-        let get = |size| {
-            cache
-                .get(
-                    &gpu,
-                    size,
-                    quality,
-                    &[],
-                    &budgets,
-                    super::super::targets::target_bytes(size, quality).unwrap(),
-                    &crate::common::target_plan::Requirements::default(),
-                )
-                .unwrap()
-        };
-        let output = get([32, 32]);
-        let retained = crate::gpu::retained::TransitionRead::new(output.clone());
-        let reader = retained.clone();
-        let scratch = get([16, 16]);
-        let submitted = [output.clone(), scratch.clone()];
-        cache.publish([64, 64], quality, &submitted);
-        drop(retained);
-        let available = || cache.capacities([64, 64], quality).unwrap().count([32, 32]);
-        assert_eq!(available(), 0);
-        let next_output = get([32, 32]);
-        let reused = get([16, 16]);
-        assert!(
-            !Arc::ptr_eq(&output, &next_output),
-            "retained pixels must stay immutable"
-        );
-        assert!(
-            Arc::ptr_eq(&scratch, &reused),
-            "the other scratch allocation remains reusable"
-        );
-        assert_eq!(budgets.used(Domain::Target), (2 * 32 * 32 + 16 * 16) * 4);
-        drop((reader, next_output));
-        assert_eq!(available(), 1);
-        assert!(Arc::ptr_eq(&output, &get([32, 32])));
-        assert_eq!(budgets.used(Domain::Target), (32 * 32 + 16 * 16) * 4);
-        cache.clear();
-        drop((output, scratch, submitted, reused));
-        assert_eq!(budgets.used(Domain::Target), 0);
-    }
+pub(super) struct Checkout {
+    cache: Arc<TargetCache>,
+    pub(super) slots: Slots,
+    borrowed: smallvec::SmallVec<[usize; 6]>,
+}
 
-    #[test]
-    fn effect_pin_prevents_scratch_reuse_until_last_guard_retires() {
-        let limits = super::super::GpuLimits::default();
-        let gpu = pollster::block_on(Gpu::request(
-            &wgpu::Instance::default(),
-            None,
-            super::super::DeviceGeneration(1),
-            limits,
-        ))
-        .unwrap();
-        let quality = Quality {
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            samples: 1,
-            degraded: false,
-        };
-        let budgets = limits.pool(u64::MAX);
-        let cache = TargetCache::default();
-        cache.configure([64, 64], quality);
-        let size = [32, 32];
-        let cost = super::super::targets::target_bytes(size, quality).unwrap();
-        let requirements = crate::common::target_plan::Requirements::default();
-        let first = cache
-            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
-            .unwrap();
-        cache.publish([64, 64], quality, std::slice::from_ref(&first));
-        let token = crate::common::effect_result::Token(1, 1);
-        let mut content = first.target.clone().with_effect_content(token);
-        assert_eq!(content.effect_token(), Some(token));
-        assert!(!content.is_effect_pinned());
-        let scratch = cache
-            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
-            .unwrap();
-        assert!(
-            Arc::ptr_eq(&first, &scratch),
-            "content identity does not reserve pixels"
-        );
-        assert_eq!(
-            scratch.target.effect_token(),
-            None,
-            "a new logical view starts unlabelled"
-        );
-        drop(scratch);
-        let pin = content.pin_effect(token).unwrap();
-        let retained = pin.clone();
-        content.clear_effect_content();
-        assert_eq!(content.effect_token(), None);
-        assert_eq!(retained.effect_token(), Some(token));
-        assert!(first.target.is_effect_pinned());
-        let second = cache
-            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
-            .unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
-        let equal_content = second.target.clone().with_effect_content(token);
-        assert_eq!(equal_content.effect_token(), pin.effect_token());
-        assert!(
-            !equal_content.same_allocation(&pin),
-            "equal pixels can occupy different allocations"
-        );
-        assert!(!equal_content.is_effect_pinned());
-        drop((content, equal_content));
-        drop(pin);
-        assert!(first.target.is_effect_pinned());
-        drop(retained);
-        assert!(!first.target.is_effect_pinned());
-        // Releasing an earlier pin adds it back to the eligible set. Selection
-        // must still exclude a target already owned by the current candidate.
-        let unused = cache
-            .get(
-                &gpu,
-                size,
-                quality,
-                std::slice::from_ref(&first),
-                &budgets,
-                cost,
-                &requirements,
-            )
-            .unwrap();
-        assert!(!Arc::ptr_eq(&first, &unused));
-        drop(unused);
-        let again = cache
-            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
-            .unwrap();
-        assert!(Arc::ptr_eq(&first, &again));
-        cache.clear();
-        drop((first, second, again));
-        assert_eq!(budgets.used(Domain::Target), 0);
-    }
-}
-struct Tier {
-    quality: Quality,
-    slots: crate::common::target_cache::Cache<Arc<Allocation>>,
-}
-impl Tier {
-    fn matches(&self, quality: Quality) -> bool {
-        self.quality.format == quality.format && self.quality.samples == quality.samples
-    }
-}
-struct Entries {
-    size: [u32; 2],
-    // The device negotiates three color tiers and their matching coverage tiers.
-    tiers: [Option<Tier>; 3],
-}
-impl Entries {
-    fn tier(&self, quality: Quality) -> Option<&Tier> {
-        self.tiers
-            .iter()
-            .flatten()
-            .find(|tier| tier.matches(quality))
-    }
-    fn tier_mut(&mut self, quality: Quality) -> Option<&mut Tier> {
-        self.tiers
-            .iter_mut()
-            .flatten()
-            .find(|tier| tier.matches(quality))
-    }
-    fn reclaim(
-        &mut self,
-        quality: Quality,
-        required: &crate::common::target_plan::Requirements,
-        recent: bool,
-    ) -> bool {
-        let unused = crate::common::target_plan::Requirements::default();
-        for current in [false, true] {
-            for tier in self
-                .tiers
-                .iter_mut()
-                .flatten()
-                .filter(|tier| tier.matches(quality) == current)
-            {
-                if tier.slots.reclaim_eligible(
-                    if current { required } else { &unused },
-                    recent,
-                    |owner| !owner.is_pinned(),
-                    |owner| Arc::strong_count(owner) == 1,
-                ) {
-                    return true;
-                }
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        if !self.borrowed.is_empty() {
+            let mut cache = self.cache.0.lock().unwrap();
+            for &index in &self.borrowed {
+                let owner = &self.slots[index];
+                cache.put(owner.target.size, owner.clone());
             }
         }
-        false
     }
 }
-#[derive(Default)]
-pub(super) struct TargetCache {
-    entries: Mutex<Option<Entries>>,
-    pub(super) groups: Mutex<crate::common::scopes::Cache>,
+
+impl Checkout {
+    pub(super) fn submitted(mut self) -> Slots {
+        self.borrowed.clear();
+        std::mem::take(&mut self.slots)
+    }
+
+    pub(super) fn get(
+        &mut self,
+        gpu: &Gpu,
+        size: [u32; 2],
+        quality: Quality,
+        pool: &BudgetPool,
+        cost: u64,
+    ) -> Result<Target, GpuError> {
+        let mut cache = self.cache.0.lock().unwrap();
+        let slot = self.slots.len();
+        let owner = if let Some(owner) =
+            cache.take(size, |owner| owner.quality == quality && !owner.is_pinned())
+        {
+            self.borrowed.push(slot);
+            owner
+        } else {
+            while pool.try_reserve(Domain::Target, cost).is_err() {
+                if !cache.evict(|target| Arc::strong_count(target) == 1) {
+                    return Err(GpuError::Pressure {
+                        domain: "targets",
+                        category: Some(Domain::Target),
+                        requested: cost,
+                        available: pool.available(Domain::Target),
+                    });
+                }
+            }
+            drop(cache);
+            Arc::new_cyclic(|owner| {
+                let mut target = Target::new(&gpu.device, size, quality);
+                target.allocation = Some(owner.clone());
+                Allocation {
+                    target,
+                    quality,
+                    bindings: gpu.bindings.clone(),
+                    pins: AtomicUsize::new(0),
+                    pool: pool.clone(),
+                    bytes: cost,
+                }
+            })
+        };
+        let mut target = owner.target.clone();
+        target.slot = slot;
+        self.slots.push(owner);
+        Ok(target)
+    }
 }
 
 impl TargetCache {
-    pub(super) fn warm(
-        &self,
-        gpu: &Gpu,
-        size: [u32; 2],
-        quality: Quality,
-        count: usize,
-        targets: &BudgetPool,
-    ) -> Result<(), GpuError> {
-        self.configure(size, quality);
-        let cost = super::targets::target_bytes(size, quality)?;
-        let mut owners = smallvec::SmallVec::<[Arc<Allocation>; 3]>::new();
-        for index in 0..count {
-            let mut cache = self.entries.lock().unwrap();
-            let tier = cache.as_mut().unwrap().tier_mut(quality).unwrap();
-            if let Some(owner) = tier
-                .slots
-                .get_eligible(size, index, |owner| !owner.is_pinned())
-            {
-                owners.push(owner.clone());
-                continue;
-            }
-            drop(cache);
-            if cost > targets.available(Domain::Target) {
-                break;
-            }
-            let allocation = self.get(
-                gpu,
-                size,
-                quality,
-                &owners,
-                targets,
-                cost,
-                &Default::default(),
-            )?;
-            self.publish(size, quality, std::slice::from_ref(&allocation));
-            owners.push(allocation);
-        }
-        Ok(())
-    }
-
-    pub(super) fn capacities(
-        &self,
-        size: [u32; 2],
-        quality: Quality,
-    ) -> Result<crate::common::target_plan::Requirements, GpuError> {
-        let cache = self.entries.lock().unwrap();
-        let Some(tier) = cache
-            .as_ref()
-            .filter(|entries| entries.size == size)
-            .and_then(|entries| entries.tier(quality))
-        else {
-            return Ok(Default::default());
-        };
-        tier.slots.capacities(|owner| !owner.is_pinned())
-    }
-    pub(super) fn configure(&self, size: [u32; 2], quality: Quality) {
-        let mut cache = self.entries.lock().unwrap();
-        if cache.as_ref().is_none_or(|entries| entries.size != size) {
-            *cache = Some(Entries {
-                size,
-                tiers: [const { None }; 3],
-            });
-        }
-        let entries = cache.as_mut().unwrap();
-        if entries.tier(quality).is_some() {
-            return;
-        }
-        *entries
-            .tiers
-            .iter_mut()
-            .find(|tier| tier.is_none())
-            .expect("negotiated target tier") = Some(Tier {
-            quality,
+    pub(super) fn checkout(self: &Arc<Self>) -> Checkout {
+        Checkout {
+            cache: self.clone(),
             slots: Default::default(),
-        });
+            borrowed: Default::default(),
+        }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one physical request shares its quality, lifetime demand and accounting"
-    )]
-    pub(super) fn get(
-        &self,
-        gpu: &Gpu,
-        size: [u32; 2],
-        quality: Quality,
-        used: &[Arc<Allocation>],
-        pool: &BudgetPool,
-        cost: u64,
-        required: &crate::common::target_plan::Requirements,
-    ) -> Result<Arc<Allocation>, GpuError> {
-        if let Some(tier) = self
-            .entries
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|entries| entries.tier(quality))
-            && let Some(target) = tier.slots.get_eligible(size, 0, |target| {
-                !target.is_pinned() && !used.iter().any(|used| Arc::ptr_eq(used, target))
-            })
-        {
-            return Ok(target.clone());
-        }
-        let mut resident = pool.try_reserve(Domain::Target, cost);
-        for recent in [false, true] {
-            while resident.is_err() {
-                let released = self
-                    .entries
-                    .lock()
-                    .unwrap()
-                    .as_mut()
-                    .is_some_and(|entries| entries.reclaim(quality, required, recent));
-                if released {
-                    resident = pool.try_reserve(Domain::Target, cost);
-                } else {
-                    break;
-                }
-            }
-        }
-        resident.map_err(|_| {
-            #[cfg(feature = "profiling")]
-            crate::profiling::record_effect_input_event(
-                crate::profiling::EffectInputEvent::TargetPoolPressure,
-                1,
-            );
-            GpuError::Pressure {
-                domain: "targets",
-                category: Some(Domain::Target),
-                requested: cost,
-                available: pool.available(Domain::Target),
-            }
-        })?;
-        #[cfg(feature = "profiling")]
-        crate::profiling::record_effect_input_event(
-            crate::profiling::EffectInputEvent::TargetCreations,
-            1,
-        );
-        Ok(Arc::new_cyclic(|owner| {
-            let mut target = Target::new(&gpu.device, size, quality);
-            target.allocation = Some(owner.clone());
-            Allocation {
-                target,
-                bindings: gpu.bindings.clone(),
-                pins: AtomicUsize::new(0),
-                pool: pool.clone(),
-                bytes: cost,
-            }
-        }))
-    }
-
-    pub(super) fn publish(&self, size: [u32; 2], quality: Quality, slots: &[Arc<Allocation>]) {
-        let mut cache = self.entries.lock().unwrap();
-        if let Some(entries) = cache.as_mut().filter(|entries| entries.size == size) {
-            for tier in entries.tiers.iter_mut().flatten() {
-                tier.slots.submitted();
-            }
-            let tier = entries
-                .tier_mut(quality)
-                .expect("configured target quality");
-            let compatible = |allocation: &&Arc<Allocation>| {
-                allocation.target.texture.format() == quality.format
-            };
-            for allocation in slots.iter().filter(compatible) {
-                let size = allocation.target.storage_size();
-                if !tier
-                    .slots
-                    .contains(size, |cached| Arc::ptr_eq(cached, allocation))
-                {
-                    tier.slots.insert(size, allocation.clone());
-                }
-            }
-            for allocation in slots.iter().filter(compatible) {
-                tier.slots
-                    .mark_used(allocation.target.storage_size(), |cached| {
-                        Arc::ptr_eq(cached, allocation)
-                    });
-            }
+    /// Queue order serializes scratch writes. A retained read pins its owner.
+    pub(super) fn publish(&self, slots: &[Arc<Allocation>]) {
+        let mut cache = self.0.lock().unwrap();
+        for owner in slots {
+            cache.put(owner.target.size, owner.clone());
         }
     }
 
     pub(super) fn release_idle(&self) {
-        if let Some(entries) = self.entries.lock().unwrap().as_mut() {
-            for tier in entries.tiers.iter_mut().flatten() {
-                tier.slots
-                    .release_idle(|owner| Arc::strong_count(owner) == 1);
-            }
-        }
-    }
-    pub(super) fn clear(&self) {
-        self.groups.lock().unwrap().clear();
-        *self.entries.lock().unwrap() = None;
+        self.0
+            .lock()
+            .unwrap()
+            .release_idle(|target| Arc::strong_count(target) == 1);
     }
 }

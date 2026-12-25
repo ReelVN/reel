@@ -1,5 +1,5 @@
 //! Command boundaries shared by target accounting and device replay.
-use super::{Affine, FrameDrawing, GpuError, Proof, RecordLocation, SceneTransition, Scissor};
+use super::{Affine, FrameDrawing, GpuError, GroupPlan, RecordLocation, SceneTransition, Scissor};
 use crate::common::retained;
 use reel_ui::{frame::MaskUse, imaging::MaskMode};
 
@@ -54,15 +54,23 @@ impl<'a> StreamSource<'a> {
         }
     }
 
-    pub(crate) fn groups(&self, cached: Option<Proof>, capture: bool) -> Proof {
+    pub(crate) fn groups(&self, capture: bool) -> GroupPlan {
         let cursor = &self.cursor;
-        Proof::for_stream(
-            cached,
-            cursor.drawing,
+        let drawing = cursor.drawing;
+        let transitions_enabled = cursor.transitions_enabled();
+        GroupPlan::new(
             cursor.commands,
             cursor.offset(),
-            cursor.transitions_enabled(),
-            capture,
+            drawing
+                .transitions()
+                .iter()
+                .filter(|_| transitions_enabled)
+                .map(|transition| transition.commands.clone()),
+            drawing
+                .capture_exclusions()
+                .iter()
+                .filter(|_| capture)
+                .cloned(),
         )
     }
 }

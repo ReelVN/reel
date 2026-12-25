@@ -9,7 +9,6 @@ impl Context<'_> {
     ) -> Result<Target, GpuError> {
         let (grid, request, source_excluded) = pass.begin(
             self.feedback,
-            &self.offscreen,
             self.quality.raster_key().ok_or(GpuError::InvalidSize)?,
             self.surface,
             &mut self.state.provenance,
@@ -27,7 +26,7 @@ impl Context<'_> {
                 1.,
                 pass.at,
             )?;
-            self.frame_effects.hold(completed.clone());
+            self.feedback_reads.push(completed.clone());
             self.recycle_target(source)?;
             self.state.scissor = scissor;
             return Ok(output);
@@ -52,12 +51,12 @@ impl Context<'_> {
                 0.,
                 CompositeOperation::SourceOver,
             )?;
-            self.frame_effects.hold(previous.clone());
+            self.feedback_reads.push(previous.clone());
         }
         if pass.mode == crate::common::feedback::Mode::Live {
             self.ensure_sampled(&source.view);
             let output = source.pin_feedback()?;
-            self.frame_effects.hold(output.clone());
+            self.feedback_reads.push(output.clone());
             self.feedback_pending
                 .push(request.finish(output, source_excluded));
         }

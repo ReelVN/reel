@@ -486,117 +486,44 @@ pub(super) fn attributes() -> [VertexAttribute; 4] {
     ]
 }
 struct TargetStorage {
-    macrotile: Option<native::MacrotileTarget>,
     device: super::ownership::Device,
     bytes: u64,
-    effect_pins: std::cell::Cell<usize>,
-    #[cfg(feature = "profiling")]
-    trace_id: u64,
+    feedback_pins: std::cell::Cell<usize>,
 }
 impl TargetStorage {
     fn new(device: &super::ownership::Device, bytes: u64) -> Result<Self, GpuError> {
         device.reserve(Domain::Target, bytes, "offscreen targets")?;
         Ok(Self {
-            macrotile: None,
             device: device.clone(),
             bytes,
-            effect_pins: std::cell::Cell::new(0),
-            #[cfg(feature = "profiling")]
-            trace_id: crate::profiling::targets::next_id(),
+            feedback_pins: std::cell::Cell::new(0),
         })
     }
 }
 impl Drop for TargetStorage {
     fn drop(&mut self) {
-        #[cfg(feature = "profiling")]
-        crate::profiling::record_trace(
-            crate::profiling::TraceKind::TargetCache,
-            crate::profiling::TraceData {
-                label: "owner-drop-begin",
-                status: crate::profiling::TraceStatus::Ok,
-                output_target: self.trace_id,
-                bytes: self.bytes,
-                count: 1,
-                ..Default::default()
-            },
-        );
-        drop(self.macrotile.take());
         self.device.release(Domain::Target, self.bytes);
     }
 }
-#[cfg(feature = "profiling")]
-fn trace_native_code(error: &native::Error) -> Option<i32> {
-    match error {
-        native::Error::Sdk(_, code) | native::Error::Allocation { code, .. } => Some(*code),
-        native::Error::Terminal(fault) => Some(fault.code),
-        _ => None,
-    }
-}
-#[cfg(feature = "profiling")]
-fn target_request_trace(
-    size: [u32; 2],
-    format: native::TargetFormat,
-    storage: native::TargetStorage,
-) -> crate::profiling::TraceData {
-    use crate::profiling::*;
-    TraceData {
-        storage: size,
-        output_extent: size,
-        count: 1,
-        target_format: match format {
-            native::TargetFormat::Rgba8 => 1,
-            native::TargetFormat::Coverage8 => 2,
-        },
-        storage_kind: match storage {
-            native::TargetStorage::Linear => 1,
-            native::TargetStorage::Tiled => 2,
-        },
-        known: KNOWN_STORAGE | KNOWN_OUTPUT_EXTENT | KNOWN_TARGET_FORMAT | KNOWN_STORAGE_KIND,
-        ..Default::default()
-    }
-}
-struct EffectPin {
+struct FeedbackPin {
     storage: Rc<TargetStorage>,
 }
-impl Drop for EffectPin {
+impl Drop for FeedbackPin {
     fn drop(&mut self) {
         self.storage
-            .effect_pins
-            .set(self.storage.effect_pins.get() - 1);
-        #[cfg(feature = "profiling")]
-        crate::profiling::record_trace(
-            crate::profiling::TraceKind::TargetCache,
-            crate::profiling::TraceData {
-                label: "effect-unpin",
-                status: crate::profiling::TraceStatus::Ok,
-                output_target: self.storage.trace_id,
-                bytes: self.storage.bytes,
-                count: self.storage.effect_pins.get() as u64,
-                ..Default::default()
-            },
-        );
+            .feedback_pins
+            .set(self.storage.feedback_pins.get() - 1);
     }
 }
 #[derive(Clone)]
 pub(super) struct Target {
     color_views: Option<Rc<super::target_encoding::Views>>,
-    pub effect_cache_allowed: bool,
     pub slot: usize,
     pub size: [u32; 2],
-    pub source_crop: Option<crate::common::source_crop::Crop>,
     pub view: Texture,
     pub framebuffer: Framebuffer,
     _storage: Rc<TargetStorage>,
-    effect_content: Option<crate::common::effect_result::Token>,
-    effect_pin: Option<Rc<EffectPin>>,
-    #[cfg(feature = "profiling")]
-    trace_view: u64,
-    #[cfg(feature = "profiling")]
-    trace_lease: u64,
-    #[cfg(feature = "profiling")]
-    trace_region: Option<[u32; 4]>,
-    #[cfg(feature = "profiling")]
-    trace_cell: Option<u32>,
+    feedback_pin: Option<Rc<FeedbackPin>>,
 }
 impl Target {
     pub(super) fn set_encoding(
@@ -620,143 +547,19 @@ impl Target {
             .select(context, encoding)?;
         Ok(())
     }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_id(&self) -> u64 {
-        self._storage.trace_id
+    pub(super) fn is_pinned(&self) -> bool {
+        self._storage.feedback_pins.get() != 0
     }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_view_id(&self) -> u64 {
-        self.trace_view
-    }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_lease_id(&self) -> u64 {
-        self.trace_lease
-    }
-    #[cfg(feature = "profiling")]
-    /// A macro cell's write window is atlas-absolute; ordinary windows are view-local.
-    /// The mirror observes admitted bounds, not shaded pixels or PBE traffic.
-    pub(super) fn trace_data(&self) -> crate::profiling::TraceData {
-        use crate::profiling::*;
-        let view = self.view.size();
-        let mut data = TraceData {
-            output_target: self.trace_id(),
-            view_id: self.trace_view,
-            lease_id: self.trace_lease,
-            logical: self.size,
-            storage: self.macrotile_extent().unwrap_or(view),
-            output_extent: view,
-            bytes: self.view.allocated_bytes() as u64,
-            stride_bytes: self.view.layout().row_stride_bytes as u64,
-            known: KNOWN_LOGICAL | KNOWN_STORAGE | KNOWN_OUTPUT_EXTENT | KNOWN_STRIDE,
-            ..Default::default()
-        };
-        if let Some(storage) = self.view.target_storage() {
-            data.storage_kind = match storage {
-                native::TargetStorage::Linear => 1,
-                native::TargetStorage::Tiled => 2,
-            };
-            data.known |= KNOWN_STORAGE_KIND;
-        }
-        data.target_format = match self.view.format() {
-            native::TextureFormat::Rgba8 | native::TextureFormat::SrgbRgba8 => 1,
-            native::TextureFormat::Coverage8 => 2,
-            _ => 0,
-        };
-        if data.target_format != 0 {
-            data.known |= KNOWN_TARGET_FORMAT;
-        }
-        data.write_region = self.trace_region.unwrap_or_else(|| {
-            self._storage
-                .macrotile
-                .as_ref()
-                .zip(self.trace_cell)
-                .and_then(|(owner, cell)| owner.layout().cell_rect(cell))
-                .unwrap_or([0, 0, view[0], view[1]])
-        });
-        data.valid_region = self.macrotile_extent().unwrap_or([
-            data.write_region[0] + data.write_region[2],
-            data.write_region[1] + data.write_region[3],
-        ]);
-        data.known |= KNOWN_WRITE_REGION | KNOWN_VALID_REGION;
-        data
-    }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_event(&self, kind: crate::profiling::TraceKind, label: &'static str) {
-        if !crate::profiling::trace_enabled() {
-            return;
-        }
-        let mut data = self.trace_data();
-        data.label = label;
-        data.status = crate::profiling::TraceStatus::Ok;
-        data.count = 1;
-        crate::profiling::record_trace(kind, data);
-    }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_write_region(&mut self, region: Option<[u32; 4]>) {
-        self.trace_region = region;
-    }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_begin_use(&mut self) {
-        self.trace_lease = crate::profiling::targets::next_id();
-        self.trace_event(crate::profiling::TraceKind::TargetAcquire, "lease-begin");
-    }
-    #[cfg(feature = "profiling")]
-    pub(super) fn trace_share_use(&mut self, source: &Self) {
-        self.trace_lease = source.trace_lease;
-        self.trace_region = source.trace_region;
-    }
-    pub(super) fn macrotile_extent(&self) -> Option<[u32; 2]> {
-        self._storage
-            .macrotile
-            .as_ref()
-            .map(|owner| owner.layout().size())
-    }
-    pub(super) fn cache_only_owners(&self, owners: usize) -> bool {
-        Rc::strong_count(&self._storage) == owners
-    }
-    pub(super) fn is_effect_pinned(&self) -> bool {
-        self._storage.effect_pins.get() != 0
-    }
-    pub(super) fn effect_token(&self) -> Option<crate::common::effect_result::Token> {
-        self.effect_content
-    }
-    /// Label the completed pixels of this logical view without retaining them.
-    pub(super) fn with_effect_content(
-        mut self,
-        token: crate::common::effect_result::Token,
-    ) -> Self {
-        self.effect_content = Some(token);
-        self
-    }
-    /// End the old logical content before this scratch view can be written again.
-    pub(super) fn clear_effect_content(&mut self) {
-        self.effect_content = None;
-    }
-    pub(super) fn pin_effect(&self, token: crate::common::effect_result::Token) -> Option<Self> {
-        self._storage
-            .effect_pins
-            .set(self._storage.effect_pins.get().checked_add(1)?);
-        let mut result = self.clone().with_effect_content(token);
-        result.effect_pin = Some(Rc::new(EffectPin {
-            storage: self._storage.clone(),
-        }));
-        #[cfg(feature = "profiling")]
-        result.trace_event(crate::profiling::TraceKind::TargetCache, "effect-pin");
-        Some(result)
-    }
-    /// Retain feedback through the existing physical scratch pin protocol.
-    /// Unlike effect results, history has no reusable effect-content token.
     pub(super) fn pin_feedback(&self) -> Result<Self, GpuError> {
         let count = self
             ._storage
-            .effect_pins
+            .feedback_pins
             .get()
             .checked_add(1)
             .ok_or(GpuError::InvalidSize)?;
-        self._storage.effect_pins.set(count);
+        self._storage.feedback_pins.set(count);
         let mut result = self.clone();
-        result.clear_effect_content();
-        result.effect_pin = Some(Rc::new(EffectPin {
+        result.feedback_pin = Some(Rc::new(FeedbackPin {
             storage: self._storage.clone(),
         }));
         Ok(result)
@@ -777,228 +580,24 @@ impl Target {
     pub(super) fn cache_only(&self) -> bool {
         Rc::strong_count(&self._storage) == 1
     }
-    /// Replace only the immutable native descriptors of one linear allocation.
-    /// The exact requested raster and the complete physical budget owner survive.
-    pub(super) fn reshaped(
-        &self,
-        context: &super::ownership::Device,
-        size: [u32; 2],
-    ) -> Result<Self, GpuError> {
-        #[cfg(feature = "profiling")]
-        let mut trace = {
-            let mut data = self.trace_data();
-            data.source_target = data.output_target;
-            data.source_view_id = data.view_id;
-            data.source_lease_id = data.lease_id;
-            data.source_extent = self.view.size();
-            data.logical = size;
-            data.storage = size;
-            data.output_extent = size;
-            // The new immutable descriptor does not exist until construction
-            // succeeds; its requested geometry has no observed write window yet.
-            data.known &= !(crate::profiling::KNOWN_WRITE_REGION
-                | crate::profiling::KNOWN_VALID_REGION
-                | crate::profiling::KNOWN_STRIDE);
-            data.write_region = [0; 4];
-            data.valid_region = [0; 2];
-            data.stride_bytes = 0;
-            data.known |= crate::profiling::KNOWN_SOURCE_EXTENT;
-            crate::profiling::targets::Operation::new("reshape", data)
-        };
-        #[cfg(feature = "profiling")]
-        trace.stage("reshape-texture");
-        let view = context
-            .reshape_target_texture(&self.view, size)
-            .inspect_err(|_error| {
-                #[cfg(feature = "profiling")]
-                trace.fail(trace_native_code(_error));
-            })?;
-        #[cfg(feature = "profiling")]
-        trace.stage("reshape-framebuffer");
-        let framebuffer = context.framebuffer(&view).inspect_err(|_error| {
-            #[cfg(feature = "profiling")]
-            trace.fail(trace_native_code(_error));
-        })?;
-        let mut result = self.clone();
-        result.view = view;
-        result.framebuffer = framebuffer;
-        result.color_views = None;
-        result.size = size;
-        result.source_crop = None;
-        result.clear_effect_content();
-        #[cfg(feature = "profiling")]
-        {
-            result.trace_view = crate::profiling::targets::next_id();
-            result.trace_lease = 0;
-            result.trace_region = None;
-            let mut data = result.trace_data();
-            data.source_target = self.trace_id();
-            data.source_view_id = self.trace_view_id();
-            data.source_lease_id = self.trace_lease_id();
-            data.source_extent = self.view.size();
-            data.known |= crate::profiling::KNOWN_SOURCE_EXTENT;
-            trace.complete(data);
-        }
-        Ok(result)
-    }
     pub fn new(
         context: &super::ownership::Device,
         size: [u32; 2],
         format: native::TargetFormat,
         target_storage: native::TargetStorage,
     ) -> Result<Self, GpuError> {
-        #[cfg(feature = "profiling")]
-        let mut trace = crate::profiling::targets::Operation::new(
-            "new",
-            target_request_trace(size, format, target_storage),
-        );
-        let layout = target_storage.layout(size, format).map_err(|error| {
-            #[cfg(feature = "profiling")]
-            trace.fail(trace_native_code(&error));
-            GpuError::from(error)
-        })?;
-        let bytes = layout.texture_bytes;
-        #[cfg(feature = "profiling")]
-        {
-            trace.data_mut().bytes = bytes;
-            trace.data_mut().stride_bytes = layout.row_stride_bytes;
-            trace.data_mut().known |= crate::profiling::KNOWN_STRIDE;
-            trace.stage("budget");
-        }
+        let bytes = target_storage.layout(size, format)?.texture_bytes;
         let storage = TargetStorage::new(context, bytes)?;
-        let built = (|| {
-            let view = {
-                #[cfg(feature = "profiling")]
-                trace.stage("texture");
-                context.create_target_texture_with_storage(size, format, target_storage)?
-            };
-            let framebuffer = {
-                #[cfg(feature = "profiling")]
-                trace.stage("framebuffer");
-                context.framebuffer(&view)?
-            };
-            Ok::<_, native::Error>((view, framebuffer))
-        })();
-        let (view, framebuffer) = match built {
-            Ok(value) => value,
-            Err(error) => {
-                #[cfg(feature = "profiling")]
-                trace.fail(trace_native_code(&error));
-                drop(storage);
-                context.check()?;
-                return Err(GpuError::from(error));
-            }
-        };
-        let result = Self {
-            effect_cache_allowed: true,
+        let view = context.create_target_texture_with_storage(size, format, target_storage)?;
+        let framebuffer = context.framebuffer(&view)?;
+        Ok(Self {
             slot: 0,
-            source_crop: None,
             view,
             framebuffer,
             size,
             _storage: Rc::new(storage),
-            effect_content: None,
             color_views: None,
-            effect_pin: None,
-            #[cfg(feature = "profiling")]
-            trace_view: crate::profiling::targets::next_id(),
-            #[cfg(feature = "profiling")]
-            trace_lease: 0,
-            #[cfg(feature = "profiling")]
-            trace_region: None,
-            #[cfg(feature = "profiling")]
-            trace_cell: None,
-        };
-        #[cfg(feature = "profiling")]
-        trace.complete(result.trace_data());
-        Ok(result)
-    }
-
-    /// All cell views share exactly one physical pixel owner and budget charge.
-    pub(super) fn macrotile(
-        context: &super::ownership::Device,
-        layout: native::MacrotileLayout,
-        sizes: &[[u32; 2]],
-    ) -> Result<SmallVec<[Self; 4]>, GpuError> {
-        #[cfg(feature = "profiling")]
-        let mut trace = {
-            let mut data = target_request_trace(
-                layout.size(),
-                native::TargetFormat::Rgba8,
-                native::TargetStorage::Linear,
-            );
-            data.count = sizes.len() as u64;
-            crate::profiling::targets::Operation::new("macro-new", data)
-        };
-        let bytes = context
-            .macrotile_target_footprint(layout, sizes)
-            .map_err(|error| {
-                #[cfg(feature = "profiling")]
-                trace.fail(trace_native_code(&error));
-                GpuError::from(error)
-            })?
-            .texture
-            .texture_bytes;
-        #[cfg(feature = "profiling")]
-        {
-            trace.data_mut().bytes = bytes;
-            trace.stage("macro-budget");
-        }
-        let mut storage = TargetStorage::new(context, bytes)?;
-        #[cfg(feature = "profiling")]
-        trace.stage("macro-native-unsplit");
-        let owner = match context.create_macrotile_target(layout, sizes) {
-            Ok(owner) => owner,
-            Err(error) => {
-                #[cfg(feature = "profiling")]
-                trace.fail(trace_native_code(&error));
-                drop(storage);
-                context.check()?;
-                return Err(GpuError::from(error));
-            }
-        };
-        storage.macrotile = Some(owner);
-        let storage = Rc::new(storage);
-        let cells: SmallVec<[Self; 4]> = (0..sizes.len())
-            .map(|index| {
-                let framebuffer = storage
-                    .macrotile
-                    .as_ref()
-                    .unwrap()
-                    .cell(index)
-                    .expect("validated macrotile cell")
-                    .clone();
-                Self {
-                    effect_cache_allowed: true,
-                    slot: 0,
-                    source_crop: None,
-                    size: sizes[index],
-                    view: framebuffer.texture().clone(),
-                    framebuffer,
-                    _storage: storage.clone(),
-                    effect_content: None,
-                    color_views: None,
-                    effect_pin: None,
-                    #[cfg(feature = "profiling")]
-                    trace_view: crate::profiling::targets::next_id(),
-                    #[cfg(feature = "profiling")]
-                    trace_lease: 0,
-                    #[cfg(feature = "profiling")]
-                    trace_region: None,
-                    #[cfg(feature = "profiling")]
-                    trace_cell: Some(index as u32),
-                }
-            })
-            .collect();
-        #[cfg(feature = "profiling")]
-        {
-            let mut data = cells[0].trace_data();
-            data.count = sizes.len() as u64;
-            trace.complete(data);
-            for cell in &cells {
-                cell.trace_event(crate::profiling::TraceKind::TargetCache, "macro-cell-view");
-            }
-        }
-        Ok(cells)
+            feedback_pin: None,
+        })
     }
 }

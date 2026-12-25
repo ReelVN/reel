@@ -1,7 +1,5 @@
 //! Frame-local initialization of pooled target uses. Allocation and first write
 //! are separate events; sampling an unwritten source materializes transparent pixels.
-mod stamps;
-pub(crate) use stamps::Stamp;
 
 /// Two triangles sharing one diagonal of a strictly convex quad have no
 /// overlapping covered samples. Source-over on a freshly transparent target
@@ -9,7 +7,6 @@ pub(crate) use stamps::Stamp;
 /// This proof does not initialize pixels outside the geometry.
 #[cfg(any(
     all(feature = "gxm", target_os = "vita"),
-    all(feature = "wgpu", feature = "profiling"),
     test
 ))]
 pub(crate) fn single_quad(mesh: &super::mesh::Mesh, viewport: [u32; 2]) -> bool {
@@ -75,29 +72,15 @@ impl FullOverwrite {
 
 #[derive(Default)]
 pub(crate) struct TargetWrites {
-    pending: Vec<u64>,
-    stamps: stamps::Stamps,
+    pending: smallvec::SmallVec<[u64; 1]>,
 }
 
 impl TargetWrites {
     pub(crate) fn begin(&mut self, slot: usize) {
-        // Preallocated targets can reach their first use in any slot order.
         while slot / 64 >= self.pending.len() {
             self.pending.push(0);
         }
         self.pending[slot / 64] |= 1 << (slot % 64);
-        self.stamps.begin(slot);
-    }
-
-    /// Observe the current lease after producing an ordinary, exclusively read
-    /// effect result. Later writes must acquire another lease through `begin`.
-    pub(crate) fn watch(&mut self, slot: usize) -> Stamp {
-        self.stamps.watch(slot)
-    }
-
-    /// Whether this preparation has acquired another writable lease of the owner.
-    pub(crate) fn is_current(&self, stamp: Stamp) -> bool {
-        self.stamps.is_current(stamp)
     }
 
     /// Whether this logical target use still needs its first complete initialization.

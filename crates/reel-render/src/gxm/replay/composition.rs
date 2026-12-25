@@ -218,7 +218,7 @@ impl Context<'_> {
         // grid and initializes only the pixels sampled by the final blend.
         let size = self.state.size;
         let scissor = self.state.scissor;
-        self.state.size = self.offscreen.backdrop_size(view.storage_size, size);
+        self.state.size = view.storage_size;
         let mut backdrop = self.target()?;
         backdrop.size = view.storage_size;
         self.state.size = view.storage_size;

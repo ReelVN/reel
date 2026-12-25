@@ -29,7 +29,7 @@ impl Prepared<'_> {
                 opacity: composite.alpha,
                 coverage: None,
             }),
-            SourceFreeOutput::Forward | SourceFreeOutput::Composite => EffectOutput::Color(None),
+            SourceFreeOutput::Forward | SourceFreeOutput::Composite => EffectOutput::Color,
         };
         let output = backend.draw_effect(EffectPass {
             drawing: current.cursor.drawing,

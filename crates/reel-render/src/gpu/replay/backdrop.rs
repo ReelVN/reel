@@ -98,13 +98,7 @@ impl Context<'_> {
         if self.state.scissor.empty() {
             return Ok(());
         }
-        // Allocation capacity follows the common plan; the copy keeps the source
-        // grid, preserving parent texels and MSAA sample positions.
-        let size = self.state.size;
-        self.state.size = self.offscreen.backdrop_size(view.storage_size, size);
-        let mut backdrop = self.target()?;
-        backdrop.size = view.storage_size;
-        self.state.size = size;
+        let backdrop = self.target_for(view.storage_size, false)?;
         if !self.copy_backdrop(target, &backdrop, view.parent_rect, view.source_rect) {
             self.ensure_sampled(&target.view);
             self.pipelines.composite(

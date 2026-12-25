@@ -1,9 +1,7 @@
 use super::*;
 use super::{programs::Values, resources::Target};
 use crate::common::{
-    replay::{
-        self, ChildOutput, DeferredPaint, GroupEffects, GroupPaint, Replay, schedule::ParentReplay,
-    },
+    replay::{self, ChildOutput, GroupPaint, Replay, schedule::ParentReplay},
     scissor::Scissor,
 };
 use reel_ui::{
@@ -45,25 +43,14 @@ pub(super) struct Context<'a> {
     pub glyphs: Vec<Rc<draw::Glyph>>,
     pub glyph_uploads: crate::common::glyph_upload::Batch<Rc<draw::Glyph>>,
     pub glyph_plan: crate::common::glyph_plan::Plan,
-    pub offscreen: crate::common::offscreen::Plan,
     pub effect_cache: &'a mut super::effect::Cache,
     pub mask_cache: &'a mut crate::common::mask::split::Cache,
     pub effects: Vec<Rc<super::effect::Compiled>>,
-    pub effect_results: &'a crate::common::effect_result::Cache<Target>,
-    pub frame_effects: crate::common::effect_result::FrameEffects<Target>,
     pub feedback_cache: &'a crate::common::feedback::Cache<Target>,
     pub surface: reel_core::identity::SurfaceEpoch,
     pub feedback_pending: Vec<crate::common::feedback::Pending<Target>>,
     pub feedback_inputs: Vec<Target>,
-    effect_inputs: Vec<(crate::common::effect_result::Token, Target)>,
-    pub effect_replacements: super::targets::Replacements,
-    pub macrotile_outputs: Vec<(usize, Target)>,
-    macrotile_sources: Vec<macrotile::Source>,
-    pub planned_targets: Option<crate::common::target_plan::Requirements>,
-    pub preparing_targets: bool,
-    pub staged_targets: Vec<Target>,
-    pub target_cache: &'a mut super::target_cache::Cache,
-    pub coverage_target_cache: &'a mut super::target_cache::Cache,
+    pub target_cache: &'a mut TargetPool,
     pub retained_cache: &'a crate::common::retained::Cache<Target, u8>,
     pub selection: std::sync::Arc<crate::common::retained::Plan>,
     pub retained_inputs: Vec<Target>,
@@ -71,7 +58,7 @@ pub(super) struct Context<'a> {
     pub targets: Vec<Target>,
     pub available_targets: Vec<Target>,
     pub target_writes: crate::common::target_writes::TargetWrites,
-    pub target_storage: native::TargetStorage,
+    pub target_bytes: u64,
     pub geometry_cache: &'a mut super::geometry::Cache,
     pub buffers: Vec<super::geometry::Storage>,
     pub paint_batch: Option<draw::PaintBatch>,
@@ -82,11 +69,8 @@ pub(super) struct Work {
     _images: HashMap<ResourceHandle, Rc<Image>>,
     _glyphs: Vec<Rc<draw::Glyph>>,
     _effects: Vec<Rc<super::effect::Compiled>>,
-    effect_pending: std::cell::RefCell<Vec<crate::common::effect_result::Pending<Target>>>,
     feedback_pending: std::cell::RefCell<Vec<crate::common::feedback::Pending<Target>>>,
     _feedback_inputs: Vec<Target>,
-    _effect_pins: Vec<Target>,
-    _effect_inputs: Vec<(crate::common::effect_result::Token, Target)>,
     _targets: Vec<Target>,
     _retained_inputs: Vec<Target>,
     buffers: std::cell::RefCell<Vec<super::geometry::Storage>>,
@@ -101,9 +85,6 @@ pub(super) struct Prepared {
 impl Prepared {
     pub fn images(&self) -> &HashMap<ResourceHandle, Rc<Image>> {
         &self._work._images
-    }
-    pub fn take_effect_pending(&self) -> Vec<crate::common::effect_result::Pending<Target>> {
-        std::mem::take(&mut *self._work.effect_pending.borrow_mut())
     }
     pub fn validate_feedback(
         &self,
@@ -127,12 +108,9 @@ pub(super) struct Caches<'a> {
     pub images: &'a mut Images,
     pub glyphs: &'a mut draw::GlyphCache,
     pub effects: &'a mut super::effect::Cache,
-    pub effect_results: &'a crate::common::effect_result::Cache<Target>,
-    pub effect_results_enabled: bool,
     pub feedback: &'a crate::common::feedback::Cache<Target>,
     pub masks: &'a mut crate::common::mask::split::Cache,
-    pub targets: &'a mut super::target_cache::Cache,
-    pub coverage_targets: &'a mut super::target_cache::Cache,
+    pub targets: &'a mut TargetPool,
     pub geometry: &'a mut super::geometry::Cache,
     pub retained: &'a crate::common::retained::Cache<Target, u8>,
 }
@@ -143,7 +121,6 @@ mod prepare;
 mod stream;
 pub(super) use prepare::prepare;
 
-type DeferredComposite<'a> = replay::DeferredComposite<'a, Target>;
 type Stream<'a> = replay::Stream<'a, Target>;
 impl Context<'_> {
     pub(super) fn stream(
@@ -191,11 +168,5 @@ mod composition;
 #[path = "replay/schedule.rs"]
 mod schedule;
 
-#[path = "replay/effect_cache.rs"]
-mod effect_cache;
 #[path = "replay/feedback.rs"]
 mod feedback;
-#[path = "replay/macrotile.rs"]
-mod macrotile;
-#[path = "replay/source_initialization.rs"]
-mod source_initialization;

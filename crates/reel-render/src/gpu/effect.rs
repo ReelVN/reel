@@ -2,14 +2,10 @@
 use super::{Gpu, GpuError, Quality, pipeline, replay::Context, targets::Target};
 use crate::common::{
     effect_cache, effect_plan, effect_resolution,
-    replay::{EffectOutput, EffectPass, GroupEffects},
+    replay::{EffectPass, GroupEffects},
     scissor::Scissor,
 };
-use reel_ui::{
-    frame::{FrameDrawing, FrameEffect, RecordLocation},
-    kurbo::Affine,
-    resources::EffectShaderFormat,
-};
+use reel_ui::{frame::RecordLocation, resources::EffectShaderFormat};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -186,87 +182,9 @@ fn shader_program(
         module,
     }))
 }
-impl Context<'_> {
-    pub(super) fn effect_quality(&self) -> Option<[u32; 2]> {
-        if !self.frame_effects.enabled() {
-            return None;
-        }
-        self.quality.raster_key()
-    }
-}
-
 impl GroupEffects for Context<'_> {
-    fn effect(
-        &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: &Target,
-        source_commands: Option<crate::common::effect_result::SourceCommands>,
-        at: RecordLocation,
-    ) -> Result<Target, GpuError> {
-        use crate::common::replay::effect_source;
-        self.flush_draws()?;
-        let view = effect_plan::Source::sampled(source, source.size, source.storage_size());
-        let pass = effect_source::Materialized {
-            drawing,
-            effect,
-            transform,
-            at,
-            commands: source_commands,
-            token: source.effect_token(),
-            crop: source.source_crop,
-        };
-        let probe = pass.probe(
-            &view,
-            self.state.size,
-            self.state.scissor,
-            &self.offscreen,
-            self.effect_quality(),
-        )?;
-        if let Some(probe) = &probe
-            && let Some(hit) = self.cached_effect(probe)?
-        {
-            #[cfg(feature = "profiling")]
-            effect_source::record_hit(effect, false);
-            return Ok(hit);
-        }
-        let output = self.draw_effect(EffectPass {
-            drawing,
-            effect,
-            transform,
-            source: view.cropped(source.source_crop),
-            output: EffectOutput::Color(pass.output_crop(&self.offscreen)),
-            at,
-        })?;
-        let Some(probe) = probe else {
-            return Ok(output);
-        };
-        let early_reusable = pass.early_reusable();
-        let bytes = super::targets::target_bytes(output.storage_size(), self.quality)?;
-        let Some(candidate) = self.effect_results.prepare(probe) else {
-            return Ok(output);
-        };
-        let output = output.with_effect_content(candidate.token);
-        if !candidate.retain || !self.frame_effects.can_retain(bytes) {
-            self.frame_effects.observe(
-                candidate.observe(),
-                early_reusable.then_some((output.slot, &output)),
-                &mut self.target_writes,
-            );
-            return Ok(output);
-        }
-        let Some(pinned) = output.pin_effect(candidate.token) else {
-            return Ok(output);
-        };
-        self.frame_effects
-            .retain(candidate, early_reusable, &pinned, bytes);
-        Ok(pinned)
-    }
-
     fn effect_source(source: &Target) -> effect_plan::Source<'_, Target> {
         effect_plan::Source::sampled(source, source.size, source.storage_size())
-            .cropped(source.source_crop)
     }
 
     fn effect_raster(&self) -> ([u32; 2], Scissor) {
@@ -291,8 +209,6 @@ impl GroupEffects for Context<'_> {
         let shader = effect_plan::shader(drawing, effect, at)?;
         let output = if let Some(output) = terminal {
             output.target.clone()
-        } else if let EffectOutput::Color(Some(crop)) = &pass.output {
-            self.cropped_target(*crop)?
         } else {
             self.target_for(size, false)?
         };
@@ -390,41 +306,6 @@ impl GroupEffects for Context<'_> {
             pass.draw(0..3, 0..1);
         }
         drop(pass);
-        #[cfg(feature = "profiling")]
-        {
-            use crate::profiling::{EffectSample, area, record_effect};
-            record_effect(EffectSample {
-                definition: effect.definition,
-                variant: if overwrite.is_some() {
-                    2
-                } else {
-                    u8::from(coverage.is_some())
-                },
-                draws: 1,
-                source_pixels: if shader.descriptor.source_sampler {
-                    area(source.size)
-                } else {
-                    0
-                },
-                source_storage_pixels: if shader.descriptor.source_sampler {
-                    area(source.storage_size)
-                } else {
-                    0
-                },
-                crop_source_draws: u64::from(source.crop.is_some()),
-                crop_source_original_storage_pixels: source
-                    .crop
-                    .map_or(0, |crop| area(crop.canonical_storage())),
-                crop_source_storage_pixels: source.crop.map_or(0, |_| area(source.storage_size)),
-                output_pixels: area(size),
-                output_storage_pixels: area(output.storage_size()),
-                scissor_pixels: area([scissor.width, scissor.height]),
-                max_source: source.storage_size,
-                max_output: output.storage_size(),
-                largest_owner: at.owner.to_raw(),
-                ..Default::default()
-            });
-        }
         Ok(output)
     }
 

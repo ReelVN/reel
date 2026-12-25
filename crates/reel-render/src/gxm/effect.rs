@@ -2,13 +2,10 @@
 use super::{GpuError, native, programs, replay::Context, resources::Target};
 use crate::common::{
     effect_cache, effect_plan, effect_resolution,
-    replay::{EffectOutput, EffectPass, GroupEffects},
+    replay::{EffectPass, GroupEffects},
     scissor::Scissor,
 };
-use reel_ui::{
-    frame::{FrameDrawing, FrameEffect, RecordLocation},
-    kurbo::Affine,
-};
+use reel_ui::{frame::RecordLocation};
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -99,128 +96,9 @@ fn compile(
     }))
 }
 
-impl Context<'_> {
-    pub(super) fn effect_quality(&self) -> Option<[u32; 2]> {
-        self.frame_effects
-            .enabled()
-            .then_some(super::replay::EFFECT_QUALITY)
-    }
-}
-
 impl GroupEffects for Context<'_> {
-    fn effect(
-        &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: &Target,
-        source_commands: Option<crate::common::effect_result::SourceCommands>,
-        at: RecordLocation,
-    ) -> Result<Target, GpuError> {
-        use crate::common::replay::effect_source;
-        self.flush_draws()?;
-        let view = effect_plan::Source::sampled(source, source.size, source.view.size());
-        let pass = effect_source::Materialized {
-            drawing,
-            effect,
-            transform,
-            at,
-            commands: source_commands,
-            token: source.effect_token(),
-            crop: source.source_crop,
-        };
-        let probe = pass.probe(
-            &view,
-            self.state.size,
-            self.state.scissor,
-            &self.offscreen,
-            self.effect_quality(),
-        )?;
-        #[cfg(feature = "profiling")]
-        if probe.is_none() && !self.capture && !self.state.scissor.empty() {
-            let mut cache_misses = [0; crate::profiling::CACHE_MISS_LABELS.len()];
-            cache_misses[12] = 1;
-            crate::profiling::record_effect(crate::profiling::EffectSample {
-                definition: effect.definition,
-                variant: 3,
-                cache_misses,
-                ..Default::default()
-            });
-        }
-        if let Some(probe) = &probe
-            && let Some(hit) = self.cached_effect(probe)?
-        {
-            #[cfg(feature = "profiling")]
-            effect_source::record_hit(effect, false);
-            return Ok(hit);
-        }
-        let output = self.draw_effect(EffectPass {
-            drawing,
-            effect,
-            transform,
-            source: view.cropped(source.source_crop),
-            output: EffectOutput::Color(pass.output_crop(&self.offscreen)),
-            at,
-        })?;
-        let Some(probe) = probe else {
-            return Ok(output);
-        };
-        let early_reusable = pass.early_reusable();
-        let bytes = if output.macrotile_extent().is_some()
-            || self
-                .frame_effects
-                .holds(|held| held.same_allocation(&output))
-        {
-            // All cells of this atlas were admitted together as scratch;
-            // pinning one never makes another cell reusable this frame.
-            0
-        } else {
-            output.view.allocated_bytes() as u64
-        };
-        let Some(candidate) = self.effect_results.prepare(probe) else {
-            return Ok(output);
-        };
-        let output = output.with_effect_content(candidate.token);
-        // Retaining an ordinary output removes a writable scratch slot. Atlas
-        // cells were admitted together and never need individual replacements.
-        let retain =
-            candidate.retain && output.effect_cache_allowed && self.frame_effects.can_retain(bytes);
-        let replacement = (retain && bytes != 0)
-            .then(|| self.effect_replacement(&output))
-            .flatten();
-        if !retain || bytes != 0 && replacement.is_none() {
-            let tail = early_reusable
-                && output.effect_cache_allowed
-                && output
-                    .source_crop
-                    .is_none_or(|crop| crop.original_coordinates())
-                && output.macrotile_extent().is_none();
-            let pending = if retain && bytes != 0 {
-                candidate.observe_for_target(output.view.size())
-            } else {
-                candidate.observe()
-            };
-            self.frame_effects.observe(
-                pending,
-                tail.then_some((output.slot, &output)),
-                &mut self.target_writes,
-            );
-            return Ok(output);
-        }
-        let Some(pinned) = output.pin_effect(candidate.token) else {
-            return Ok(output);
-        };
-        self.frame_effects
-            .retain(candidate, early_reusable, &pinned, bytes);
-        if let Some(replacement) = replacement {
-            self.adopt_effect_replacement(replacement);
-        }
-        Ok(pinned)
-    }
-
     fn effect_source(source: &Target) -> effect_plan::Source<'_, Target> {
         effect_plan::Source::sampled(source, source.size, source.view.size())
-            .cropped(source.source_crop)
     }
 
     fn effect_raster(&self) -> ([u32; 2], Scissor) {
@@ -248,13 +126,6 @@ impl GroupEffects for Context<'_> {
         } = shader;
         let output = if let Some(output) = terminal {
             output.target.clone()
-        } else if let Some(output) = (effect.resolution_scale == 1.)
-            .then(|| self.macrotile_output(effect))
-            .flatten()
-        {
-            output
-        } else if let EffectOutput::Color(Some(crop)) = &pass.output {
-            self.cropped_target(*crop)?
         } else {
             self.target_for(size, false)?
         };
@@ -271,7 +142,7 @@ impl GroupEffects for Context<'_> {
             self.ensure_sampled(&source.pixels.expect("sampled effect source").view)?;
         }
         let (padded, overwrite) = pass.writes(descriptor, size, output.view.size(), scissor);
-        // Inspect the final uploaded mapping, including crop and storage padding.
+        // Inspect the final uploaded mapping, including storage padding.
         // The offline variant hoists only a proved invariant source axis; output
         // transforms and the author's sampling/accumulation order stay intact.
         let diagonal = overwrite.is_none()
@@ -381,62 +252,8 @@ impl GroupEffects for Context<'_> {
         } else {
             None
         };
-        #[cfg(feature = "profiling")]
-        let serial = crate::profiling::serial_effect_timing();
-        #[cfg(feature = "profiling")]
-        let trace_data = {
-            use crate::profiling::{KNOWN_LOGICAL, KNOWN_SCISSOR, KNOWN_SOURCE_EXTENT};
-            let mut data = output.trace_data();
-            data.definition = effect.definition;
-            data.owner = at.owner.to_raw();
-            data.logical = size;
-            let mut region = scissor.intersect(Scissor::full(output.view.size()));
-            if output.macrotile_extent().is_none()
-                && data.known & crate::profiling::KNOWN_WRITE_REGION != 0
-            {
-                let [x, y, width, height] = data.write_region;
-                region = region.intersect(Scissor {
-                    x,
-                    y,
-                    width,
-                    height,
-                });
-            }
-            data.scissor = [region.x, region.y, region.width, region.height];
-            data.known |= KNOWN_LOGICAL | KNOWN_SCISSOR;
-            data.count = 1;
-            data.texture_bindings = images.len() as u32;
-            data.known |= crate::profiling::KNOWN_TEXTURE_BINDINGS;
-            if let Some(source) = source.pixels.filter(|_| descriptor.source_sampler) {
-                data.source_target = source.trace_id();
-                data.source_view_id = source.trace_view_id();
-                data.source_lease_id = source.trace_lease_id();
-                data.source_extent = source.view.size();
-                data.known |= KNOWN_SOURCE_EXTENT;
-            }
-            data
-        };
-        #[cfg(feature = "profiling")]
-        let trace = crate::profiling::TracePass::begin(
-            if diagonal {
-                "effect-diagonal"
-            } else {
-                "effect"
-            },
-            trace_data,
-        );
-        #[cfg(feature = "profiling")]
-        let serial_prior_drain_us = if serial {
-            let start = std::time::Instant::now();
-            self.gpu.finish_observed("serial-effect-drain-before")?;
-            start.elapsed().as_micros() as u64
-        } else {
-            0
-        };
         let _draw = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
-        #[cfg(feature = "profiling")]
-        let submit_start = std::time::Instant::now();
-        let result = self.gpu.draw(native::Draw {
+        self.gpu.draw(native::Draw {
             target: native::Target::Framebuffer(&output.framebuffer),
             size,
             program: &compiled.program,
@@ -452,73 +269,7 @@ impl GroupEffects for Context<'_> {
                 native::Blend::Replace
             },
             scissor: Some([scissor.x, scissor.y, scissor.width, scissor.height]),
-        });
-        if let Err(error) = result {
-            #[cfg(feature = "profiling")]
-            if let Some(trace) = trace {
-                trace.finish(crate::profiling::TraceStatus::Error, trace_data);
-            }
-            return Err(error.into());
-        }
-        #[cfg(feature = "profiling")]
-        {
-            let submit_wall_us = submit_start.elapsed().as_micros() as u64;
-            let serial_completion_drain_us = if serial {
-                let start = std::time::Instant::now();
-                self.gpu.finish_observed("serial-effect-drain-after")?;
-                start.elapsed().as_micros() as u64
-            } else {
-                0
-            };
-            use crate::profiling::{EffectSample, area, record_effect};
-            record_effect(EffectSample {
-                definition: effect.definition,
-                variant: if overwrite.is_some() {
-                    2
-                } else if diagonal {
-                    4
-                } else {
-                    u8::from(coverage.is_some())
-                },
-                draws: 1,
-                source_pixels: if descriptor.source_sampler {
-                    area(source.size)
-                } else {
-                    0
-                },
-                crop_source_draws: u64::from(source.crop.is_some()),
-                crop_source_original_storage_pixels: source
-                    .crop
-                    .map_or(0, |crop| area(crop.canonical_storage())),
-                crop_source_storage_pixels: source.crop.map_or(0, |_| area(source.storage_size)),
-                source_storage_pixels: if descriptor.source_sampler {
-                    area(source.storage_size)
-                } else {
-                    0
-                },
-                output_pixels: area(size),
-                output_storage_pixels: area(output.view.size()),
-                scissor_pixels: area([scissor.width, scissor.height]),
-                sampler_bindings: images.len() as u64,
-                submit_wall_us,
-                serial_draws: u64::from(serial),
-                serial_prior_drain_us,
-                serial_completion_drain_us,
-                serial_max_completion_drain_us: serial_completion_drain_us,
-                max_source: if descriptor.source_sampler {
-                    source.storage_size
-                } else {
-                    [0; 2]
-                },
-                max_output: output.view.size(),
-                largest_owner: at.owner.to_raw(),
-                ..Default::default()
-            });
-        }
-        #[cfg(feature = "profiling")]
-        if let Some(trace) = trace {
-            trace.finish(crate::profiling::TraceStatus::Ok, trace_data);
-        }
+        })?;
         Ok(output)
     }
 

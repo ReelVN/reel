@@ -1,6 +1,5 @@
 //! Shared parameter, coordinate and resource admission for prepared effects.
 pub(crate) mod implicit_mesh;
-pub(crate) mod roi;
 #[cfg(test)]
 mod terminal_tests;
 use super::GpuError;
@@ -25,31 +24,12 @@ pub(crate) struct SourceLayout {
     pub effect_to_source: Affine,
 }
 
-impl SourceLayout {
-    /// A crop moves both coordinate maps and the drawing region together.
-    /// Physical-only crops keep the original logical raster.
-    pub(crate) fn raster(
-        mut self,
-        crop: Option<super::source_crop::Crop>,
-        mut demand: super::scissor::Scissor,
-    ) -> (Self, super::scissor::Scissor) {
-        if let Some(crop) = crop {
-            self.frame_to_source = crop.transform(self.frame_to_source);
-            self.effect_to_source = crop.transform(self.effect_to_source);
-            self.size = crop.raster_size();
-            demand = crop.scissor(demand);
-        }
-        (self, demand)
-    }
-}
-
 /// Source coordinates remain available when a proved color effect has no pixel
 /// dependency. Sampled effects always retain their actual texture and storage.
 pub(crate) struct Source<'a, T> {
     pub size: [u32; 2],
     pub storage_size: [u32; 2],
     pub pixels: Option<&'a T>,
-    pub crop: Option<super::source_crop::Crop>,
 }
 impl<'a, T> Source<'a, T> {
     pub(crate) fn sampled(pixels: &'a T, size: [u32; 2], storage_size: [u32; 2]) -> Self {
@@ -57,7 +37,6 @@ impl<'a, T> Source<'a, T> {
             size,
             storage_size,
             pixels: Some(pixels),
-            crop: None,
         }
     }
     pub(crate) fn unused(size: [u32; 2]) -> Self {
@@ -65,15 +44,7 @@ impl<'a, T> Source<'a, T> {
             size,
             storage_size: size,
             pixels: None,
-            crop: None,
         }
-    }
-    pub(crate) fn cropped(mut self, crop: Option<super::source_crop::Crop>) -> Self {
-        if let Some(crop) = crop {
-            self.size = crop.logical;
-        }
-        self.crop = crop;
-        self
     }
 }
 
@@ -132,10 +103,8 @@ pub(crate) fn forwards_source(
     source: &SourceLayout,
     parent_transform: Affine,
     parent_size: [u32; 2],
-    parent_shared: bool,
 ) -> bool {
     group.feedback.is_none()
-        && !parent_shared
         && source.size == parent_size
         && source.frame_to_source == parent_transform
         && group.effect.is_some()
@@ -509,7 +478,7 @@ pub(crate) fn projected_source(
 pub(crate) fn texture_metadata(
     layout: reel_core::texture::ImageLayout,
     encoding: reel_ui::resources::ColorEncoding,
-) -> [[f32;4];2] {
+) -> [[f32; 4]; 2] {
     let origin = layout.uv_origin();
     [
         [
@@ -521,7 +490,8 @@ pub(crate) fn texture_metadata(
         [
             0.5 / layout.storage_size[0] as f32,
             0.5 / layout.storage_size[1] as f32,
-            origin[0] as f32,origin[1] as f32,
+            origin[0] as f32,
+            origin[1] as f32,
         ],
     ]
 }

@@ -5,16 +5,12 @@ use super::{
 };
 use crate::common::{
     effect_plan::{self, Source, Terminal},
-    effect_resolution,
-    effect_result::SourceCommands,
-    source_crop::Crop,
-    source_view,
+    effect_resolution, source_view,
 };
 
-/// An isolated color result may be cropped. A mask projects the current source.
 /// Only a terminal composite may blend into an existing parent target.
 pub(crate) enum EffectOutput<'a, T> {
-    Color(Option<Crop>),
+    Color,
     Coverage(Affine),
     Terminal(Terminal<'a, T>),
 }
@@ -82,13 +78,9 @@ impl<'a, T> EffectPass<'a, T> {
                     slots[9] = source_view::uv_mapping(size, storage(mask), [0; 2]);
                 }
             }
-            EffectOutput::Color(_) => {}
+            EffectOutput::Color => {}
         }
-        if let Some(crop) = self.source.crop {
-            crop.map(&mut slots);
-        } else {
-            effect_plan::map_storage(&mut slots, self.source.size, self.source.storage_size);
-        }
+        effect_plan::map_storage(&mut slots, self.source.size, self.source.storage_size);
         Some(slots)
     }
 }
@@ -100,9 +92,17 @@ pub(crate) trait GroupEffects: ParentReplay {
         effect: &FrameEffect,
         transform: Affine,
         source: &Self::Target,
-        source_commands: Option<SourceCommands>,
         at: RecordLocation,
-    ) -> Result<Self::Target, GpuError>;
+    ) -> Result<Self::Target, GpuError> {
+        self.draw_effect(EffectPass {
+            drawing,
+            effect,
+            transform,
+            source: Self::effect_source(source),
+            output: EffectOutput::Color,
+            at,
+        })
+    }
 
     fn effect_source(source: &Self::Target) -> Source<'_, Self::Target>;
     fn effect_raster(&self) -> ([u32; 2], Scissor);
@@ -149,7 +149,7 @@ pub(crate) trait GroupEffects: ParentReplay {
                 transform: raster.transform,
                 output: raster
                     .source_view
-                    .map_or(EffectOutput::Color(None), EffectOutput::Coverage),
+                    .map_or(EffectOutput::Color, EffectOutput::Coverage),
                 ..pass
             },
             raster.size,

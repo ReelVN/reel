@@ -108,12 +108,10 @@ mod tests {
             package: "game.asb".into(),
             saves: "measurement-saves".into(),
             output: output.clone(),
-            source_atlas: None,
             frame: Some(crate::performance::capture::FrameCaptureOptions {
                 label: "scene".into(),
                 accepted_frame: 1,
                 repetitions: 1,
-                cache: crate::performance::capture::CachePolicy::Replay,
                 measure_passes: false,
                 save_frame: false,
             }),

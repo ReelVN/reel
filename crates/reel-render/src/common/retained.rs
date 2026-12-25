@@ -418,11 +418,9 @@ pub(crate) struct Entry {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub sources: super::source_plan::Plan,
-    occlusion: super::occlusion_plan::Plan,
     enabled: bool,
     pub entries: Vec<Entry>,
     spans: Vec<(usize, Range<usize>)>,
-    persistent_bytes: u64,
     pub warm: Option<usize>,
 }
 struct Cursor<'a> {
@@ -444,7 +442,6 @@ impl Plan {
         mut lookup: impl FnMut(&Arc<Key>) -> Option<Input>,
     ) -> Result<Self, GpuError> {
         let sources = super::source_plan::Plan::collect(frames.clone(), capture)?;
-        let occlusion = super::occlusion_plan::Plan::collect(frames.clone(), size, capture);
         if capture
             || frames
                 .clone()
@@ -452,13 +449,11 @@ impl Plan {
         {
             return Ok(Self {
                 sources,
-                occlusion,
                 ..Self::default()
             });
         }
         let mut plan = Self {
             sources,
-            occlusion,
             enabled: true,
             ..Default::default()
         };
@@ -574,8 +569,21 @@ impl Plan {
     pub(crate) fn has_cached(&self) -> bool {
         self.entries.iter().any(|entry| entry.input.is_some())
     }
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        let mut bytes = 0;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if let Some(input) = &entry.input
+                && !self.entries[..index]
+                    .iter()
+                    .any(|prior| prior.input.as_ref().is_some_and(|i| i.token == input.token))
+            {
+                bytes += input.bytes;
+            }
+        }
+        bytes
+    }
     pub(crate) fn selected(&self, drawing: &FrameDrawing, command: usize) -> bool {
-        if !self.sources.selected(drawing, command) || !self.occlusion.selected(drawing, command) {
+        if !self.sources.selected(drawing, command) {
             return false;
         }
         if !self.enabled {
@@ -592,23 +600,6 @@ impl Plan {
             .spans
             .partition_point(|(id, range)| (*id, range.start) <= (identity, command));
         index != 0 && self.spans[index - 1].0 == identity && command < self.spans[index - 1].1.end
-    }
-    /// Bound an eager image batch before the next eliminated draw.
-    pub(crate) fn draw_batch_end(
-        &self,
-        drawing: &FrameDrawing,
-        offset: Option<usize>,
-        start: usize,
-        end: usize,
-    ) -> usize {
-        offset.map_or(end, |offset| {
-            self.occlusion
-                .visible_end(drawing, offset + start, offset + end)
-                - offset
-        })
-    }
-    pub(crate) fn persistent_bytes(&self) -> u64 {
-        self.persistent_bytes
     }
     /// Freeze repeated frame queries once the traversal has selected its prefix.
     /// Merging overlapping/adjacent ranges changes neither command membership nor
@@ -630,20 +621,5 @@ impl Plan {
             }
         }
         self.spans.truncate(written);
-        self.persistent_bytes = self
-            .entries
-            .iter()
-            .filter_map(|entry| entry.input.as_ref())
-            .enumerate()
-            .filter(|(index, input)| {
-                !self
-                    .entries
-                    .iter()
-                    .filter_map(|entry| entry.input.as_ref())
-                    .take(*index)
-                    .any(|earlier| earlier.token == input.token)
-            })
-            .map(|(_, input)| input.bytes)
-            .sum();
     }
 }

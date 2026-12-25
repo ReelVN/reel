@@ -267,7 +267,7 @@ fn empty(renderer: &Renderer) {
 }
 
 #[test]
-fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
+fn subtree_blend_mask_clip_and_backdrop_fit_the_target_budget() {
     use reel_ui::{
         imaging::{
             MaskMode,
@@ -301,23 +301,7 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
             drawing.pop_group();
             let frame = frame(drawing, [400, 300]);
             let expected_targets = if masked || clipped { 4 } else { 3 };
-            let planned = crate::common::target_plan::target_pixels(
-                &frame,
-                None,
-                [400, 300],
-                false,
-                4,
-                u32::MAX,
-                &crate::common::glyph_plan::Plan::default(),
-                &crate::common::offscreen::Plan::default(),
-                crate::common::target_plan::MaskExecution::Inline,
-                &Default::default(),
-            )
-            .unwrap();
-            assert_eq!(planned, expected_targets * 400 * 300);
-            // Bound the physical replay by the ordinary single-sample plan.
-            // The selected format can use less storage to fit padded targets.
-            let target_bytes = planned * 8;
+            let target_bytes = expected_targets * 400 * 300 * 8;
             let mut renderer = renderer(crate::gpu::GpuLimits {
                 target_bytes,
                 ..Default::default()

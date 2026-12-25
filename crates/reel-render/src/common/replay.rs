@@ -3,7 +3,7 @@ use super::{
     GpuError,
     mesh::RectClip,
     scissor::Scissor,
-    scopes::{self, ClipPlan, Proof, Scopes},
+    scopes::{self, ClipPlan, GroupPlan, Scopes},
     source_view::SourceView,
 };
 use reel_ui::{
@@ -23,9 +23,8 @@ mod cursor;
 pub(crate) use cursor::{Cursor, Pending, Previous, Step, StreamSource, Transition, TransitionPass};
 mod effect;
 pub(crate) use effect::{EffectOutput, EffectPass, GroupEffects};
-pub(crate) mod effect_source;
 mod group;
-pub(crate) use group::{EffectRoute, GroupRaster, GroupStep};
+pub(crate) use group::{EffectRoute, GroupStep};
 mod output;
 pub(crate) use output::{EffectOptions, FeedbackPass, GroupOutput};
 pub(crate) mod schedule;
@@ -33,15 +32,12 @@ pub(crate) mod source_free;
 
 pub(crate) struct Scope<'a, T> {
     pub(crate) feedback_checkpoint: usize,
-    pub(crate) source_input: Option<(usize, Affine, Scissor)>,
+    pub(crate) source_input: Option<usize>,
     pub(crate) clip_child: Option<&'a FrameGroup>,
     pub(crate) delayed: Option<TerminalEffect<'a>>,
     pub(crate) group: Option<&'a FrameGroup>,
     pub(crate) source_effect_transform: Option<Affine>,
-    pub(crate) scheduled: Option<bool>,
-    pub(crate) shared_source: bool,
     pub(crate) target: Option<T>,
-    pub(crate) effect_input: Option<usize>,
     pub(crate) clip: Option<&'a Clip>,
     pub(crate) mask: Option<MaskUse>,
     pub(crate) image_mask: Option<(&'a FrameImageMask, Affine)>,
@@ -56,7 +52,6 @@ pub(crate) struct Scope<'a, T> {
     pub(crate) mesh_clip: Option<RectClip>,
     pub(crate) isolated: bool,
     pub(crate) forward_source: bool,
-    pub(crate) early_reusable: bool,
 }
 
 impl<'a, T> Scope<'a, T> {
@@ -67,10 +62,7 @@ impl<'a, T> Scope<'a, T> {
             group: None,
             clip_child: None,
             delayed: None,
-            scheduled: None,
-            shared_source: false,
             target,
-            effect_input: None,
             mesh_clip: None,
             clip: None,
             mask: None,
@@ -86,7 +78,6 @@ impl<'a, T> Scope<'a, T> {
             scissor,
             isolated: true,
             forward_source: false,
-            early_reusable: false,
         }
     }
 
@@ -96,6 +87,13 @@ impl<'a, T> Scope<'a, T> {
             invert: self.invert,
             image_mask: self.image_mask,
         }
+    }
+
+    pub(crate) fn scalar_clip(&self) -> bool {
+        self.delayed.is_none()
+            && self
+                .group
+                .is_none_or(|g| g.effect.is_none() && g.mask_effect.is_none())
     }
 
     pub(crate) fn has_feedback(&self) -> bool {
@@ -128,43 +126,18 @@ struct MaskComposition<'a, T> {
     paint: MaskPaint<'a>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum DeferredPaint<'a> {
-    View {
-        view: Option<SourceView>,
-        composite: GroupComposite,
-        invert: f32,
-    },
-    Effect(TerminalEffect<'a>),
-}
-
-#[derive(Clone)]
-pub(crate) struct DeferredComposite<'a, T> {
-    pub(crate) push: usize,
-    pub(crate) source: T,
-    pub(crate) paint: DeferredPaint<'a>,
-    pub(crate) size: [u32; 2],
-    pub(crate) mesh_clip: Option<RectClip>,
-    pub(crate) scissor: Scissor,
-}
-
 /// Coordinates and writer chosen before the backend flushes the parent target.
 pub(crate) struct GroupSource {
     transform: Affine,
     size: [u32; 2],
-    pub(crate) crop: Option<super::source_crop::Crop>,
-    pub(crate) deferred: bool,
 }
 
 pub(crate) struct Stream<'a, T> {
     pub(crate) feedback_checkpoint: usize,
     pub(crate) feedback_live: bool,
     pub(crate) feedback_depth: usize,
-    pub(crate) source_crop: Option<super::source_crop::Planned>,
-    pub(crate) scheduled: bool,
-    pub(crate) deferred: Vec<DeferredComposite<'a, T>>,
     pub(crate) cursor: Cursor<'a>,
-    pub(crate) groups: Proof,
+    pub(crate) groups: GroupPlan,
     pub(crate) size: [u32; 2],
     pub(crate) transform: Affine,
     pub(crate) scopes: Scopes<Scope<'a, T>>,
@@ -174,7 +147,7 @@ pub(crate) struct Stream<'a, T> {
 impl<'a, T> Stream<'a, T> {
     pub(crate) fn new(
         source: StreamSource<'a>,
-        groups: Proof,
+        groups: GroupPlan,
         target: T,
         size: [u32; 2],
         feedback_checkpoint: usize,
@@ -184,9 +157,6 @@ impl<'a, T> Stream<'a, T> {
             feedback_checkpoint,
             feedback_live,
             feedback_depth: 0,
-            source_crop: None,
-            scheduled: false,
-            deferred: Vec::new(),
             cursor: source.cursor,
             groups,
             size,
@@ -233,7 +203,6 @@ impl<'a, T> Stream<'a, T> {
             ),
             accepts_forwarded_source: parent.isolated
                 && self.groups.is_source_child(self.cursor.next - 1),
-            shared_source: parent.shared_source,
         }
     }
 
@@ -242,7 +211,6 @@ impl<'a, T> Stream<'a, T> {
         &self,
         group: &'a FrameGroup,
         parent: &super::source_plan::Parent<'_>,
-        batch: Option<&super::offscreen::Entry>,
         ink: InkBounds,
         max_dimension: u32,
     ) -> Scope<'a, T> {
@@ -251,10 +219,7 @@ impl<'a, T> Stream<'a, T> {
         let scissor = self.scopes.last().scissor;
         let output = Scissor::group_bounds(group, self.transform, parent.size, retained)
             .map_or(scissor, |bounds| scissor.intersect(bounds));
-        let source_view = batch.and_then(|entry| entry.view).or_else(|| {
-            if !isolated {
-                return None;
-            }
+        let source_view = if isolated {
             SourceView::group(
                 group,
                 ink,
@@ -264,12 +229,12 @@ impl<'a, T> Stream<'a, T> {
                 retained,
                 max_dimension,
             )
-        });
+        } else {
+            None
+        };
         let effect_transform = parent.effect_transform;
         Scope {
             group: Some(group),
-            scheduled: batch.map(|entry| entry.last),
-            shared_source: batch.is_some_and(|entry| entry.shared),
             source_view,
             clip: group.clip.as_ref(),
             mask: group.mask,
@@ -293,12 +258,8 @@ impl<'a, T> Stream<'a, T> {
         }
     }
 
-    /// A cache hit may have advanced the command cursor past the original push.
     pub(crate) fn push_group(&mut self, mut scope: Scope<'a, T>, push: usize, at: RecordLocation) {
-        scope.source_input = self
-            .cursor
-            .offset()
-            .map(|offset| (offset + push, self.transform, scope.scissor));
+        scope.source_input = self.cursor.offset().map(|offset| offset + push);
         let feedback = scope.has_feedback();
         self.scopes.push(scopes::Kind::Group, at, scope);
         self.feedback_depth += usize::from(feedback);
@@ -318,22 +279,16 @@ impl<'a, T> Stream<'a, T> {
         Ok(entry)
     }
 
-    /// Plan a group's source without changing the active raster. Each backend
-    /// supplies its drawing demand and can retain its own initialization region.
+    /// Map this group into its local raster before flushing the parent.
     pub(crate) fn group_source(
         &mut self,
         scope: &mut Scope<'a, T>,
         parent: &super::source_plan::Parent<'_>,
-        schedule: &super::offscreen::Plan,
         max_dimension: u32,
-        boundary: bool,
-        demand: impl FnOnce(&FrameDrawing, Scissor, [u32; 2]) -> Scissor,
     ) -> Result<GroupSource, GpuError> {
         let mut writer = GroupSource {
             transform: parent.transform,
             size: parent.size,
-            crop: None,
-            deferred: false,
         };
         if let Some(view) = scope.source_view {
             scope.source_parent = Some((parent.transform, parent.size, view.parent_rect));
@@ -350,23 +305,7 @@ impl<'a, T> Stream<'a, T> {
             return Ok(writer);
         };
         let output = scope.scissor;
-        let draw = demand(self.cursor.drawing, output, source.size);
         scope.forward_source = parent.forwards(group, &source);
-        (writer.deferred, writer.crop) = super::source_crop::Request {
-            drawing: self.cursor.drawing,
-            commands: self.cursor.commands,
-            root: push,
-            groups: &self.groups,
-            schedule,
-            boundary,
-        }
-        .select(
-            &mut self.source_crop,
-            &source,
-            draw,
-            scope.isolated && !scope.forward_source,
-        );
-
         if group.feedback.is_none() && group.mask_effect.is_some() {
             let projection = if parent.transform.determinant() == 0. {
                 Affine::scale(0.)
@@ -375,12 +314,12 @@ impl<'a, T> Stream<'a, T> {
             };
             scope.source_view = Some(SourceView::local(source.size, projection, output));
         }
-        let (raster, region) = source.raster(writer.crop, draw);
+        let region = Scissor::full(source.size);
         scope.source_parent = Some((parent.transform, parent.size, output));
-        scope.source_effect_transform = Some(raster.effect_to_source);
+        scope.source_effect_transform = Some(source.effect_to_source);
         scope.scissor = scope.source_view.map_or(region, |view| view.source_rect);
-        writer.transform = raster.frame_to_source;
-        writer.size = raster.size;
+        writer.transform = source.frame_to_source;
+        writer.size = source.size;
         Ok(writer)
     }
 
@@ -471,41 +410,9 @@ impl<'a, T> Stream<'a, T> {
         };
     }
 
-    pub(crate) fn source_commands(
-        &self,
-        scope: &Scope<'_, T>,
-        reuse_allowed: bool,
-    ) -> Option<super::effect_result::SourceCommands> {
-        let (push, transform, region) = scope.source_input?;
-        let offset = self.cursor.offset()?;
-        if !reuse_allowed
-            || !scope.isolated
-            || scope.shared_source
-            || scope.mask_effect.is_some()
-            || scope.delayed.is_some()
-        {
-            return None;
-        }
-        Some(super::effect_result::SourceCommands {
-            commands: push..offset + self.cursor.next,
-            transform,
-            region,
-            early_reusable: scope.early_reusable,
-        })
-    }
-
     pub(crate) fn draw_selected(&self, plan: &super::retained::Plan, index: usize) -> bool {
         self.cursor
             .offset()
             .is_none_or(|offset| plan.selected(self.cursor.drawing, offset + index))
-    }
-
-    pub(crate) fn draw_batch_end(
-        &self,
-        plan: &super::retained::Plan,
-        start: usize,
-        end: usize,
-    ) -> usize {
-        plan.draw_batch_end(self.cursor.drawing, self.cursor.offset(), start, end)
     }
 }

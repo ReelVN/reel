@@ -9,7 +9,6 @@ impl Context<'_> {
     ) -> Result<Target, GpuError> {
         let (grid, request, source_excluded) = pass.begin(
             self.feedback_cache,
-            &self.offscreen,
             [8, 1],
             self.surface,
             &mut self.state.provenance,
@@ -42,8 +41,7 @@ impl Context<'_> {
             let pending = request.finish(pinned, source_excluded);
             self.feedback_pending.push(pending);
         }
-        // Copying first preserves a cached color-effect source. Both passes
-        // affect premultiplied RGBA; transparent history decays as well.
+        // Decay premultiplied RGB and alpha across the complete history grid.
         self.combine(
             &output,
             &source,

@@ -1,6 +1,6 @@
 //! Bounded replay of one accepted frame through the ordinary GXM backend.
 use super::Error;
-use crate::performance::capture::{CachePolicy, FrameCaptureOptions, Selection};
+use crate::performance::capture::{FrameCaptureOptions, Selection};
 use reel_render::{PresentOutcome, RenderBackend, gxm::GxmBackend};
 use reel_ui::frame::RenderFrame;
 use std::{
@@ -79,8 +79,7 @@ impl FrameProbe {
         let mode_count = if self.options.measure_passes { 2 } else { 1 };
         report!(
             &mut output,
-            "frozen_metadata\tversion=1\tmode=fixed_frame\tcache={}\tframe_id={}\taccepted_index={}\trepetitions={}\tcommand_id={}\tcommand_id_scope=commands_masks_surface\tresource_pixels_identity=unavailable\tgpu_timestamp=false\tcompletion=all_submitted_fragment_fences_observed\tpoll_us=100\tdeadline_ms=10000\tserial_comparison={}",
-            self.options.cache.label(),
+            "frozen_metadata\tversion=1\tmode=fixed_frame\tframe_id={}\taccepted_index={}\trepetitions={}\tcommand_id={}\tcommand_id_scope=commands_masks_surface\tresource_pixels_identity=unavailable\tgpu_timestamp=false\tcompletion=all_submitted_fragment_fences_observed\tpoll_us=100\tdeadline_ms=10000\tserial_comparison={}",
             frame.frame_id().0,
             self.options.accepted_frame,
             self.options.repetitions * mode_count,
@@ -115,21 +114,14 @@ impl FrameProbe {
                 let serial = repetition >= self.options.repetitions;
                 let mode = if serial { "serial" } else { "batched" };
                 reel_render::profiling::set_serial_effect_timing(serial);
-                if self.options.cache == CachePolicy::Replay {
-                    backend.clear_effect_results_for_probe()?;
-                }
                 let before = backend.native_memory_usage()?;
                 let phases = reel_core::profile::Sample::snapshot();
                 memory(&mut output, "before", repetition, backend, &before)?;
-                reel_render::profiling::set_trace_enabled(true);
                 let thread_before = reel_core::profile::ThreadSnapshot::capture();
                 let measured = replay(backend, frame, &mut events);
                 let thread_after = reel_core::profile::ThreadSnapshot::capture();
                 let after_phases = reel_core::profile::Sample::snapshot();
-                reel_render::profiling::set_trace_enabled(false);
-                let traced = reel_render::profiling::write_trace(&mut output);
                 let (attempts, submit, tail, total, polls) = measured?;
-                traced?;
                 report!(
                     &mut output,
                     "frozen_sample\t{repetition}\t{mode}\t{attempts}\t{submit}\t{tail}\t{total}\t{polls}"

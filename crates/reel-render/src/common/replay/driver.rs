@@ -2,7 +2,7 @@
 //! synchronization and the concrete lifetimes of render targets.
 use super::*;
 use crate::common::{
-    feedback, offscreen,
+    feedback,
     scopes::{InlineFill, Kind},
 };
 
@@ -28,8 +28,6 @@ impl State {
     }
 }
 
-/// Operations at stream and group boundaries. Scheduled parent batches and
-/// shader passes keep their existing, narrower encoding interfaces.
 pub(crate) trait Replay<T> {
     fn state(&mut self) -> &mut State;
     fn start_stream<'a>(
@@ -47,14 +45,6 @@ pub(crate) trait Replay<T> {
     fn blank(&mut self) -> Result<T, GpuError>;
     fn inline(&mut self, current: &Stream<'_, T>, fill: &InlineFill<'_>) -> Result<(), GpuError>;
     fn ink(&self, group: &FrameGroup) -> InkBounds;
-    fn open_source<'a>(
-        &mut self,
-        current: &mut Stream<'a, T>,
-        scope: &mut Scope<'a, T>,
-        writer: GroupSource,
-        batch: Option<offscreen::Entry>,
-        initialize: Option<Scissor>,
-    ) -> Result<bool, GpuError>;
     fn project(
         &mut self,
         target: &T,
@@ -71,7 +61,6 @@ pub(crate) trait Replay<T> {
         transform: Affine,
         at: RecordLocation,
     ) -> Result<T, GpuError>;
-    fn reuse_commands(&self, drawing: &FrameDrawing) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -98,8 +87,7 @@ impl<'a, T: Clone> Stream<'a, T> {
         };
         let source =
             StreamSource::drawing(frame, transform, Scissor::full(backend.state().size), 0);
-        let mut first = backend.start_stream(source, publish_feedback)?;
-        first.scheduled = !backend.plan().is_empty();
+        let first = backend.start_stream(source, publish_feedback)?;
         let mut streams = vec![first];
         loop {
             let current = streams.last_mut().expect("active replay stream");
@@ -182,7 +170,7 @@ impl<'a, T: Clone> Stream<'a, T> {
             max_dimension,
         } = options;
         let push = self.cursor.next - 1;
-        let batch = match self.replay_group(group, samples, capture, at, backend)? {
+        match self.replay_group(group, samples, capture, at, backend)? {
             GroupStep::Skip(end) => {
                 self.cursor.next = end;
                 return Ok(());
@@ -212,58 +200,25 @@ impl<'a, T: Clone> Stream<'a, T> {
                 self.cursor.next += fill.consumed;
                 return Ok(());
             }
-            GroupStep::Reuse {
-                canonical,
-                end,
-                last,
-            } => {
-                let item = self.reuse_source(canonical, end);
-                return backend.defer_composite(self, item, last, false);
-            }
-            GroupStep::Enter(batch) => batch.copied(),
+            GroupStep::Enter => (),
         };
         let parent = self.source_parent(group, self.size);
-        let mut scope = self.group_scope(
-            group,
-            &parent,
-            batch.as_ref(),
-            backend.ink(group),
-            max_dimension,
-        );
-        let mut initialize = None;
-        let writer = self.group_source(
-            &mut scope,
-            &parent,
-            backend.plan(),
-            max_dimension,
-            capture || samples != 1,
-            |drawing, output, size| {
-                crate::common::effect_plan::roi::source_demand(
-                    drawing,
-                    group,
-                    parent.effect_transform,
-                    parent.size,
-                    output,
-                    size,
-                    backend.plan().storage_size(size),
-                )
-                .map_or(Scissor::full(size), |demand| {
-                    initialize = Some(demand.initialize);
-                    demand.draw
-                })
-            },
-        )?;
+        let mut scope = self.group_scope(group, &parent, backend.ink(group), max_dimension);
+        let writer = self.group_source(&mut scope, &parent, max_dimension)?;
         if scope.source_parent.is_some() {
             backend.flush()?;
             let state = backend.state();
             self.enter_source(&writer, &mut state.size, &mut state.mesh_clip);
         }
-        if backend.open_source(self, &mut scope, writer, batch, initialize)? {
-            let state = backend.state();
-            scope.feedback_checkpoint = state.provenance.checkpoint();
-            scope.mesh_clip = state.mesh_clip;
-            self.push_group(scope, push, at);
-        }
+        scope.target = if scope.isolated && !scope.forward_source {
+            Some(backend.blank()?)
+        } else {
+            self.scopes.last().target.clone()
+        };
+        let state = backend.state();
+        scope.feedback_checkpoint = state.provenance.checkpoint();
+        scope.mesh_clip = state.mesh_clip;
+        self.push_group(scope, push, at);
         Ok(())
     }
 
@@ -290,18 +245,13 @@ impl<'a, T: Clone> Stream<'a, T> {
         if !group.isolated {
             return Ok(None);
         }
-        let scissor = state.scissor;
-        // Route on the cropped raster used by target planning. Only the shader
-        // sees the original logical source size.
         let view = B::effect_source(&source);
         let effect = EffectOptions {
-            source_size: view.crop.map_or(view.size, |crop| crop.size),
+            source_size: view.size,
             samples: options.samples,
             capture: options.capture,
-            reuse_commands: !options.capture && backend.reuse_commands(self.cursor.drawing),
         };
-        let Some(mut output) =
-            self.finish_source(&group, source, effect, scissor, entry.at, backend)?
+        let Some(mut output) = self.finish_source(&group, source, effect, entry.at, backend)?
         else {
             return Ok(None);
         };
@@ -352,22 +302,13 @@ impl<'a, T: Clone> Stream<'a, T> {
             let child = self.begin_mask(mask, &group, output, scissor, at)?;
             return backend.start_stream(child, self.feedback_live).map(Some);
         }
-        if let Some(last) = group.scheduled {
-            let paint = DeferredPaint::View {
-                view: None,
-                composite: group.composite,
-                invert: group.invert,
-            };
-            self.defer_output(&group, output.source, paint, scissor, last, backend)?;
-        } else {
-            backend.combine_group(
-                self.scopes.last().target(),
-                &output.source,
-                None,
-                group.paint(),
-            )?;
-            backend.recycle_source(output.source)?;
-        }
+        backend.combine_group(
+            self.scopes.last().target(),
+            &output.source,
+            None,
+            group.paint(),
+        )?;
+        backend.recycle_source(output.source)?;
         Ok(None)
     }
 }

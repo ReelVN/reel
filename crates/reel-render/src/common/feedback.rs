@@ -9,14 +9,6 @@ use std::sync::{Arc, Mutex, Weak};
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn contains(commands: reel_ui::frame::Commands<'_>) -> bool {
-    commands.iter().any(|command| {
-        matches!(
-            &command.op, reel_ui::frame::FrameOp::PushGroup(group) if group.feedback.is_some()
-        )
-    })
-}
-
 fn intersects_exclusions(drawing: &FrameDrawing, start: usize, end: usize) -> bool {
     let ranges = drawing.capture_exclusions();
     start < end

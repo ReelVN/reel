@@ -71,28 +71,3 @@ pub(crate) fn uv(logical: [u32; 2], storage: [u32; 2]) -> ([f32; 4], [f32; 4]) {
         ],
     )
 }
-
-/// Enclose every low-grid invocation read by reconstruction in parent pixels.
-pub(crate) fn demand(clip: Scissor, original: [u32; 2], scale: f64) -> Scissor {
-    if clip.empty() {
-        return clip;
-    }
-    let Some(reduced) = reduced_size(original, scale) else {
-        return clip;
-    };
-    let low = scissor(clip, ratio(original, reduced), reduced);
-    let lo = [low.x, low.y];
-    let hi = [low.x + low.width, low.y + low.height];
-    let start: [u32; 2] = std::array::from_fn(|i| {
-        (u64::from(lo[i]) * u64::from(original[i]) / u64::from(reduced[i])) as u32
-    });
-    let end: [u32; 2] = std::array::from_fn(|i| {
-        (u64::from(hi[i]) * u64::from(original[i])).div_ceil(u64::from(reduced[i])) as u32
-    });
-    Scissor {
-        x: start[0],
-        y: start[1],
-        width: end[0] - start[0],
-        height: end[1] - start[1],
-    }
-}

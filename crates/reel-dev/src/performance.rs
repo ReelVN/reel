@@ -1,7 +1,7 @@
 //! Reproducible performance runs through the distribution player.
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
-use reel_player::performance::{CachePolicy, FrameCaptureOptions, Request};
+use reel_player::performance::{FrameCaptureOptions, Request};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -63,15 +63,11 @@ struct Prepare {
     accepted_frame: u32,
     #[arg(long, default_value_t = 3)]
     repetitions: u32,
-    #[arg(long, default_value = "replay", value_parser = ["replay", "reuse"])]
-    cache: String,
     #[arg(long)]
     serial: bool,
     /// Save the captured drawing and resources for offline analysis.
     #[arg(long, requires = "frame")]
     save_frame: bool,
-    #[arg(long, value_parser = ["on", "off"])]
-    source_atlas: Option<String>,
 }
 
 #[derive(Args)]

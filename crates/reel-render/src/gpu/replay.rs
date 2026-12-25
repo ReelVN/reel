@@ -1,4 +1,3 @@
-mod effect_cache;
 mod feedback;
 mod stream;
 mod targets;
@@ -8,9 +7,7 @@ use super::{
     resources,
     targets::{Scissor, Target, target_bytes},
 };
-use crate::common::replay::{
-    self, ChildOutput, DeferredPaint, GroupEffects, GroupPaint, Replay, schedule::ParentReplay,
-};
+use crate::common::replay::{self, ChildOutput, GroupPaint, Replay, schedule::ParentReplay};
 use reel_ui::frame::{FrameDrawing, FrameOp, RecordLocation, SceneTransition};
 use reel_ui::{
     imaging::{Composite, MaskMode},
@@ -36,34 +33,28 @@ pub(super) struct Context<'a> {
     pub(super) glyph_cache: &'a super::glyph_cache::GlyphCache,
     pub(super) glyphs: super::glyph_cache::FrameGlyphs,
     pub(super) glyph_plan: crate::common::glyph_plan::Plan,
-    pub(super) offscreen: crate::common::offscreen::Plan,
     pub(super) effects: Vec<Arc<super::effect::Compiled>>,
-    pub(super) effect_results: &'a crate::common::effect_result::Cache<Target>,
-    pub(super) frame_effects: crate::common::effect_result::FrameEffects<Target>,
     pub(super) feedback: &'a crate::common::feedback::Cache<Target>,
     pub(super) surface: reel_core::identity::SurfaceEpoch,
     pub(super) feedback_pending: Vec<crate::common::feedback::Pending<Target>>,
-    pub(super) effect_inputs: Vec<(crate::common::effect_result::Token, Target)>,
+    pub(super) feedback_reads: Vec<Target>,
     pub(super) uniforms: super::uniform::Batch<'a>,
     pub(super) white: Option<Arc<resources::WhiteTexture>>,
     pub(super) white_cache: &'a Mutex<Option<Arc<resources::WhiteTexture>>>,
-    pub(super) target_cache: &'a super::target_cache::TargetCache,
-    pub(super) coverage_target_cache: &'a super::target_cache::TargetCache,
     pub(super) coverage_quality: Option<Quality>,
     pub(super) coverage_pipeline: Option<Arc<wgpu::RenderPipeline>>,
     pub(super) retained_cache:
         &'a crate::common::retained::Cache<super::retained::TransitionOutput, Quality>,
     pub(super) selection: Arc<crate::common::retained::Plan>,
     pub(super) transition_reads: Vec<super::retained::TransitionRead>,
-    pub(super) warm: Option<usize>,
-    pub(super) target_allocations: Vec<Arc<super::target_cache::Allocation>>,
+    pub(super) target_bytes: u64,
+    pub(super) target_allocations: super::target_cache::Checkout,
     pub(super) available_targets: Vec<Target>,
     pub(super) target_writes: crate::common::target_writes::TargetWrites,
     pub(super) instance_batch: Option<super::draw::InstanceBatch>,
     pub(super) paint_batch: Option<super::draw::PaintBatch>,
     pub(super) geometry_cache: &'a super::geometry::Cache,
 }
-type DeferredComposite<'a> = replay::DeferredComposite<'a, Target>;
 type Stream<'a> = replay::Stream<'a, Target>;
 impl Context<'_> {
     pub(super) fn stream(

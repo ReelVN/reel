@@ -1,9 +1,9 @@
-//! Group and clip decisions shared by the target planner and both executors.
+//! Group and clip decisions shared by the device encoders.
 use super::{
-    Affine, Clip, ClipPlan, Cursor, DeferredComposite, FrameGroup, GpuError, RecordLocation,
-    Scissor, Stream, schedule::ParentReplay, scopes,
+    Affine, Clip, ClipPlan, Cursor, FrameGroup, GpuError, RecordLocation, Scissor, Stream,
+    schedule::ParentReplay, scopes,
 };
-use crate::common::{blend, effect_plan, offscreen, retained};
+use crate::common::{blend, effect_plan, retained};
 
 pub(crate) struct GroupRaster {
     pub transform: Affine,
@@ -12,18 +12,11 @@ pub(crate) struct GroupRaster {
     pub samples: u32,
 }
 
-/// A group push can consume its body, reuse a scheduled source, or open a
-/// scope. A source-free effect still needs the original push index to draw.
-pub(crate) enum GroupStep<'a, 'plan> {
+pub(crate) enum GroupStep<'a> {
     Skip(usize),
     SourceFree(usize),
     Inline(scopes::InlineFill<'a>),
-    Reuse {
-        canonical: usize,
-        end: usize,
-        last: bool,
-    },
-    Enter(Option<&'plan offscreen::Entry>),
+    Enter,
 }
 
 #[derive(PartialEq, Eq)]
@@ -72,14 +65,13 @@ impl<'a> Cursor<'a> {
         (plan, child)
     }
 
-    pub(crate) fn group<'plan>(
+    pub(crate) fn group(
         &self,
         group: &FrameGroup,
         raster: GroupRaster,
         capture: bool,
         selection: &retained::Plan,
-        schedule: Option<&'plan offscreen::Plan>,
-    ) -> GroupStep<'a, 'plan> {
+    ) -> GroupStep<'a> {
         let body = self.commands.slice(self.next..);
         let push = self.next - 1;
         if let Some(consumed) = scopes::invisible_group(
@@ -110,17 +102,7 @@ impl<'a> Cursor<'a> {
         {
             return GroupStep::Inline(fill);
         }
-        let batch = schedule.and_then(|plan| plan.entry(push));
-        if let Some(entry) = batch
-            && let Some(canonical) = entry.canonical_push
-        {
-            return GroupStep::Reuse {
-                canonical,
-                end: entry.end,
-                last: entry.last,
-            };
-        }
-        GroupStep::Enter(batch)
+        GroupStep::Enter
     }
 
     /// Called after restoring the parent raster. A single enclosed effect
@@ -154,36 +136,30 @@ impl<'a> Cursor<'a> {
 }
 
 impl<'a, T> Stream<'a, T> {
-    /// Replay alone filters individual draws and validates device composition.
-    /// Scratch planning only needs the resulting target lifetime.
-    pub(crate) fn replay_group<'plan>(
+    pub(crate) fn replay_group(
         &self,
         group: &FrameGroup,
         samples: u32,
         capture: bool,
         at: RecordLocation,
-        backend: &'plan impl ParentReplay<Target = T>,
-    ) -> Result<GroupStep<'a, 'plan>, GpuError> {
+        backend: &impl ParentReplay<Target = T>,
+    ) -> Result<GroupStep<'a>, GpuError> {
         let raster = GroupRaster {
             transform: self.transform,
             size: self.size,
             scissor: self.scopes.last().scissor,
             samples,
         };
-        let step = self.cursor.group(
-            group,
-            raster,
-            capture,
-            backend.selection(),
-            self.scheduled.then(|| backend.plan()),
-        );
+        let step = self
+            .cursor
+            .group(group, raster, capture, backend.selection());
         match &step {
             GroupStep::Inline(fill)
                 if !self.draw_selected(backend.selection(), self.cursor.next + fill.command) =>
             {
                 return Ok(GroupStep::Skip(self.cursor.next + fill.consumed));
             }
-            GroupStep::Reuse { .. } | GroupStep::Enter(_) => {
+            GroupStep::Enter => {
                 blend::code(group.composite.blend).ok_or(GpuError::Unsupported {
                     at,
                     record: "group blend mode",
@@ -198,20 +174,5 @@ impl<'a, T> Stream<'a, T> {
             _ => {}
         }
         Ok(step)
-    }
-
-    pub(crate) fn reuse_source(&mut self, canonical: usize, end: usize) -> DeferredComposite<'a, T>
-    where
-        T: Clone,
-    {
-        let mut item = self
-            .deferred
-            .iter()
-            .find(|item| item.push == canonical)
-            .expect("planned source remains live through its window")
-            .clone();
-        item.push = self.cursor.next - 1;
-        self.cursor.next = end;
-        item
     }
 }

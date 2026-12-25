@@ -13,11 +13,19 @@ impl Device {
     #[inline]
     pub fn draw(&self, draw: native::Draw<'_>) -> Result<(), native::Error> {
         #[cfg(feature = "profiling")]
-        {
-            let data = self.draw_trace_data(&draw);
-            self.observe("native-draw", data, || self.native.draw(draw))
+        if crate::profiling::serial_effect_timing() {
+            let storage = self.attachment_size(draw.target);
+            let [_, _, w, h] = draw.scissor.unwrap_or([0, 0, draw.size[0], draw.size[1]]);
+            let references = u64::from(draw.range.end - draw.range.start);
+            return self.serial_pass(
+                "draw",
+                draw.size,
+                storage,
+                u64::from(w) * u64::from(h),
+                references,
+                |context| context.draw(draw),
+            );
         }
-        #[cfg(not(feature = "profiling"))]
         self.native.draw(draw)
     }
 
@@ -31,17 +39,6 @@ impl Device {
                 context.clear(target, color)
             });
         }
-        #[cfg(feature = "profiling")]
-        {
-            let data = crate::profiling::TraceData {
-                output_extent: self.attachment_size(target),
-                known: crate::profiling::KNOWN_OUTPUT_EXTENT,
-                count: 1,
-                ..Default::default()
-            };
-            self.observe("native-clear", data, || self.native.clear(target, color))
-        }
-        #[cfg(not(feature = "profiling"))]
         self.native.clear(target, color)
     }
 
@@ -73,79 +70,7 @@ impl Device {
                 context.draw_filtered(draw, filter)
             });
         }
-        #[cfg(feature = "profiling")]
-        {
-            let data = self.draw_trace_data(&draw);
-            self.observe(label, data, || self.native.draw_filtered(draw, filter))
-        }
-        #[cfg(not(feature = "profiling"))]
         self.native.draw_filtered(draw, filter)
-    }
-
-    #[cfg(feature = "profiling")]
-    fn draw_trace_data(&self, draw: &native::Draw<'_>) -> crate::profiling::TraceData {
-        use crate::profiling::*;
-        let storage = self.attachment_size(draw.target);
-        let extent = [0, 1].map(|axis| draw.size[axis].min(storage[axis]));
-        let rect = draw.scissor.unwrap_or([0, 0, extent[0], extent[1]]);
-        let low = [0, 1].map(|axis| rect[axis].min(extent[axis]));
-        let high = [0, 1].map(|axis| rect[axis].saturating_add(rect[axis + 2]).min(extent[axis]));
-        let mut data = TraceData {
-            logical: draw.size,
-            output_extent: storage,
-            scissor: [
-                low[0],
-                low[1],
-                high[0].saturating_sub(low[0]),
-                high[1].saturating_sub(low[1]),
-            ],
-            known: KNOWN_LOGICAL | KNOWN_OUTPUT_EXTENT | KNOWN_SCISSOR | KNOWN_TEXTURE_BINDINGS,
-            texture_bindings: draw.textures.len() as u32,
-            count: 1,
-            ..Default::default()
-        };
-        if let Some(source) = draw.textures.first() {
-            data.source_extent = source.size();
-            data.known |= KNOWN_SOURCE_EXTENT;
-        }
-        data
-    }
-
-    #[cfg(feature = "profiling")]
-    fn observe<T>(
-        &self,
-        label: &'static str,
-        data: crate::profiling::TraceData,
-        operation: impl FnOnce() -> Result<T, native::Error>,
-    ) -> Result<T, native::Error> {
-        use crate::profiling::{KNOWN_ERROR_CODE, KNOWN_WALL, TracePass, TraceStatus};
-        let trace = TracePass::begin(label, data);
-        let started = trace.as_ref().map(|_| std::time::Instant::now());
-        let result = operation();
-        if let Some((trace, started)) = trace.zip(started) {
-            let mut data = data;
-            data.wall_ns = started.elapsed().as_nanos() as u64;
-            data.known |= KNOWN_WALL;
-            let status = match &result {
-                Ok(_) => TraceStatus::Ok,
-                Err(error) => {
-                    let code = match error {
-                        native::Error::Sdk(_, code) | native::Error::Allocation { code, .. } => {
-                            Some(*code)
-                        }
-                        native::Error::Terminal(fault) => Some(fault.code),
-                        _ => None,
-                    };
-                    if let Some(code) = code {
-                        data.error_code = i64::from(code);
-                        data.known |= KNOWN_ERROR_CODE;
-                    }
-                    TraceStatus::Error
-                }
-            };
-            trace.finish(status, data);
-        }
-        result
     }
 
     #[cfg(feature = "profiling")]
@@ -154,11 +79,6 @@ impl Device {
             native::Target::Screen => self.native.output_size(),
             native::Target::Framebuffer(framebuffer) => framebuffer.size(),
         }
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(super) fn finish_observed(&self, label: &'static str) -> Result<(), native::Error> {
-        self.observe(label, Default::default(), || self.native.finish())
     }
 
     #[cfg(feature = "profiling")]
@@ -173,27 +93,13 @@ impl Device {
     ) -> Result<(), native::Error> {
         use std::time::Instant;
         let prior = Instant::now();
-        self.observe("serial-drain-before", Default::default(), || {
-            self.native.finish()
-        })?;
+        self.native.finish()?;
         let prior_drain_us = prior.elapsed().as_micros() as u64;
         let submit = Instant::now();
-        self.observe(
-            label,
-            crate::profiling::TraceData {
-                logical: viewport,
-                output_extent: storage,
-                known: crate::profiling::KNOWN_LOGICAL | crate::profiling::KNOWN_OUTPUT_EXTENT,
-                count: 1,
-                ..Default::default()
-            },
-            || operation(&self.native),
-        )?;
+        operation(&self.native)?;
         let submit_wall_us = submit.elapsed().as_micros() as u64;
         let completion = Instant::now();
-        self.observe("serial-drain-after", Default::default(), || {
-            self.native.finish()
-        })?;
+        self.native.finish()?;
         let completion_drain_us = completion.elapsed().as_micros() as u64;
         crate::profiling::record_serial_pass(crate::profiling::SerialPassTiming {
             label,

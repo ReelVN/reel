@@ -50,7 +50,6 @@ impl Live {
                 let mut previous = Sample::snapshot();
                 let mut geometry = GeometryUploads::snapshot();
                 let mut line = String::with_capacity(8192);
-                let mut effect_rows = Vec::with_capacity(reel_render::profiling::EFFECT_CAPACITY);
                 let interval = std::time::Duration::from_secs(1);
                 eprintln!("[reel-probe] live sampling started, nested phase times overlap");
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
@@ -90,9 +89,9 @@ impl Live {
                     if device::append_live(&mut line) {
                         eprintln!("{line}");
                     }
-                    effects::print(&mut effect_rows, &mut line, start.elapsed().as_millis());
+                    effects::print(start.elapsed().as_millis());
                 }
-                effects::print(&mut effect_rows, &mut line, start.elapsed().as_millis());
+                effects::print(start.elapsed().as_millis());
             })?;
         Ok(Self {
             stop,

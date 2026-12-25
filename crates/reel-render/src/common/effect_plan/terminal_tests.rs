@@ -64,14 +64,6 @@ fn exact_effect_grid_keeps_shared_atlas_regions_owned_by_the_batch() {
         &source,
         parent_transform,
         [64, 224],
-        false
-    ));
-    assert!(!forwards_source(
-        &child,
-        &source,
-        parent_transform,
-        [64, 224],
-        true
     ));
 }
 #[test]

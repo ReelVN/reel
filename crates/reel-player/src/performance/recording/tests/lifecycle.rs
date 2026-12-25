@@ -1,5 +1,5 @@
 use super::*;
-use crate::performance::{CachePolicy, FrameCaptureOptions, Request};
+use crate::performance::{FrameCaptureOptions, Request};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
@@ -21,7 +21,6 @@ impl Output {
             package: "game.asb".into(),
             saves: "saves".into(),
             output: self.0.clone(),
-            source_atlas: None,
             frame: None,
         }
     }
@@ -56,7 +55,6 @@ fn request_recording_publishes_running_frames_and_one_terminal_result() {
     assert_eq!(status["schema"], 1);
     assert_eq!(status["state"], "complete");
     assert!(status.get("error").is_none());
-    assert_eq!(status["request"]["source_atlas"], serde_json::Value::Null);
     assert_eq!(status["capabilities"]["gpu_timestamp"], false);
     assert!(!reel_core::profile::WallSnapshot::is_active());
     let frames = std::fs::read_to_string(output.0.join("frames.tsv")).unwrap();
@@ -80,7 +78,6 @@ fn fixed_capture_scope_keeps_setup_separate_from_frozen_report() {
         label: "workload".into(),
         accepted_frame: 1,
         repetitions: 1,
-        cache: CachePolicy::Replay,
         measure_passes: true,
         save_frame: false,
     });

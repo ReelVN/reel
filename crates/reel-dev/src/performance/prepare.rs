@@ -107,16 +107,10 @@ pub(super) fn game(options: Prepare) -> Result<()> {
         package,
         saves,
         output,
-        source_atlas: options.source_atlas.map(|v| v == "on"),
         frame: options.frame.map(|label| FrameCaptureOptions {
             label,
             accepted_frame: options.accepted_frame,
             repetitions: options.repetitions,
-            cache: if options.cache == "reuse" {
-                CachePolicy::Reuse
-            } else {
-                CachePolicy::Replay
-            },
             measure_passes: options.serial,
             save_frame: options.save_frame,
         }),

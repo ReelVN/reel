@@ -163,7 +163,6 @@ pub(crate) struct Parent<'a> {
     /// The child's authored coordinates mapped into this parent.
     pub effect_transform: Affine,
     pub accepts_forwarded_source: bool,
-    pub shared_source: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,13 +207,7 @@ impl Parent<'_> {
 
     pub(crate) fn forwards(&self, group: &FrameGroup, source: &effect_plan::SourceLayout) -> bool {
         self.accepts_forwarded_source
-            && effect_plan::forwards_source(
-                group,
-                source,
-                self.transform,
-                self.size,
-                self.shared_source,
-            )
+            && effect_plan::forwards_source(group, source, self.transform, self.size)
     }
 
     /// Preserve the same raster and forwarding rules even when no pixels are read.

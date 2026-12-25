@@ -18,9 +18,6 @@ pub struct Request {
     pub saves: PathBuf,
     /// Directory receiving frames.tsv, optional frozen.tsv and status.json.
     pub output: PathBuf,
-    /// Optional diagnostic override; omission preserves the renderer's policy.
-    #[serde(default)]
-    pub source_atlas: Option<bool>,
     /// Optional accepted-frame render-only measurement.
     #[serde(default)]
     pub frame: Option<FrameCaptureOptions>,

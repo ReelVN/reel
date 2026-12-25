@@ -228,7 +228,7 @@ fn nested_isolation_frame() -> RenderFrame {
 
 // The isolated 120 x 60 source includes raster padding and rounds to a 32-pixel bucket.
 const NESTED_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 64 * 4;
-const ATLAS_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 544 * 4;
+const WIDE_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 544 * 4;
 
 #[test]
 fn submitted_frames_fit_target_limits_and_report_allocations() {
@@ -240,7 +240,7 @@ fn submitted_frames_fit_target_limits_and_report_allocations() {
         let limit = TARGET_BYTES + width * (NESTED_TARGET_BYTES - TARGET_BYTES);
         measure("composite", nested_isolation_frame(), limit, false);
     }
-    measure("atlas", nested_isolation_frame(), ATLAS_TARGET_BYTES, false);
+    measure("wide", nested_isolation_frame(), WIDE_TARGET_BYTES, false);
 }
 
 fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
@@ -294,7 +294,11 @@ fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
         let mut prepared = renderer.prepare(&frame).unwrap();
         let usage = renderer.usage();
         peak = peak.max(usage.total());
-        assert_eq!(usage.targets, target_bytes);
+        let expected = match case {
+            "composite" | "wide" => NESTED_TARGET_BYTES,
+            _ => target_bytes,
+        };
+        assert_eq!(usage.targets, expected);
         if let Some((pass, view)) = &output {
             pass.encode(&renderer.gpu().device, &mut prepared, view);
         }
@@ -330,7 +334,10 @@ fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
             }
         }
     }
-    eprint!("wgpu case={case} targets={target_bytes} peak_gpu={peak} frames={WARM_FRAMES}");
+    eprint!(
+        "wgpu case={case} budget={target_bytes} targets={} peak_gpu={peak} frames={WARM_FRAMES}",
+        renderer.usage().targets
+    );
     for (name, mut values) in [
         "prepare_ns",
         "submit_ns",

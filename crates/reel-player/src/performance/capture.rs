@@ -1,25 +1,5 @@
 //! Selection of an accepted frame for bounded, render-only diagnostics.
 
-/// Cache state used when repeatedly submitting an immutable captured frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CachePolicy {
-    /// Keep effect results and report the cost of their actual reuse.
-    Reuse,
-    /// Invalidate effect results before each repetition; keep resource/target pools.
-    Replay,
-}
-
-impl CachePolicy {
-    /// Stable report token for this diagnostic policy.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Reuse => "reuse",
-            Self::Replay => "replay",
-        }
-    }
-}
-
 /// A fixed-frame probe runs through the ordinary game entry, retains one accepted
 /// frame with its resource leases, then stops the session after the repetitions.
 /// Selection uses the exact title and a one-based accepted-frame
@@ -35,8 +15,6 @@ pub struct FrameCaptureOptions {
     /// Measured repetitions per batching mode, excluding the capture frame.
     /// Enabling `measure_passes` runs this many batched and serial repetitions.
     pub repetitions: u32,
-    /// Whether immutable effect results survive between repetitions.
-    pub cache: CachePolicy,
     /// Also repeat the same captured frame with per-pass completion drains.
     /// This changes batching and measures attribution rather than game FPS.
     #[serde(default)]

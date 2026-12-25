@@ -1017,35 +1017,7 @@ impl Context<'_> {
             values.extend(shader.float("u_image_flip", 0.));
             values.extend(shader.float("u_coverage", f32::from(coverage)));
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
-            #[cfg(feature = "profiling")]
-            let trace_data = {
-                let mut data = batch.target.trace_data();
-                data.logical = self.state.size;
-                data.source_extent = texture.size();
-                let mut region = scissor.intersect(Scissor::full(batch.target.view.size()));
-                if batch.target.macrotile_extent().is_none()
-                    && data.known & crate::profiling::KNOWN_WRITE_REGION != 0
-                {
-                    let [x, y, width, height] = data.write_region;
-                    region = region.intersect(Scissor {
-                        x,
-                        y,
-                        width,
-                        height,
-                    });
-                }
-                data.scissor = [region.x, region.y, region.width, region.height];
-                data.known |= crate::profiling::KNOWN_LOGICAL
-                    | crate::profiling::KNOWN_SOURCE_EXTENT
-                    | crate::profiling::KNOWN_SCISSOR;
-                data.count = 1;
-                data.texture_bindings = 3;
-                data.known |= crate::profiling::KNOWN_TEXTURE_BINDINGS;
-                data
-            };
-            #[cfg(feature = "profiling")]
-            let trace = crate::profiling::TracePass::begin(program.diagnostic_label(), trace_data);
-            let result = self.gpu.draw_filtered(
+            self.gpu.draw_filtered(
                 native::Draw {
                     target: native::Target::Framebuffer(&batch.target.framebuffer),
                     size: self.state.size,
@@ -1074,19 +1046,7 @@ impl Context<'_> {
                 },
                 #[cfg(feature = "profiling")]
                 program.diagnostic_label(),
-            );
-            #[cfg(feature = "profiling")]
-            if let Some(trace) = trace {
-                trace.finish(
-                    if result.is_ok() {
-                        crate::profiling::TraceStatus::Ok
-                    } else {
-                        crate::profiling::TraceStatus::Error
-                    },
-                    trace_data,
-                );
-            }
-            result?;
+            )?;
         }
         Ok(())
     }

@@ -1,4 +1,4 @@
-//! Plan physical storage and assemble one native replay work owner.
+//! Assemble a native replay and preserve its owners even if encoding fails.
 use super::*;
 use reel_core::budget::Domain;
 #[expect(
@@ -22,12 +22,9 @@ pub(in crate::gxm) fn prepare(
         images: image_cache,
         glyphs: glyph_cache,
         effects: effect_cache,
-        effect_results,
-        effect_results_enabled,
         feedback: feedback_cache,
         masks: mask_cache,
         targets: target_cache,
-        coverage_targets: coverage_target_cache,
         geometry: geometry_cache,
         retained: retained_cache,
     } = caches;
@@ -44,27 +41,14 @@ pub(in crate::gxm) fn prepare(
         glyphs: Vec::new(),
         glyph_uploads: Default::default(),
         glyph_plan: Default::default(),
-        offscreen: Default::default(),
         effect_cache,
         mask_cache,
         effects: Vec::new(),
-        effect_results,
-        frame_effects: crate::common::effect_result::FrameEffects::new(
-            effect_results_enabled && !capture,
-        ),
         feedback_cache,
         surface: frame.surface_epoch(),
         feedback_pending: Vec::new(),
         feedback_inputs: Vec::new(),
-        effect_inputs: Vec::new(),
-        effect_replacements: Default::default(),
-        macrotile_outputs: Vec::new(),
-        macrotile_sources: Vec::new(),
-        planned_targets: None,
-        preparing_targets: false,
-        staged_targets: Vec::new(),
         target_cache,
-        coverage_target_cache,
         retained_cache,
         selection: selection.clone(),
         retained_inputs: Vec::new(),
@@ -72,7 +56,7 @@ pub(in crate::gxm) fn prepare(
         targets: Vec::new(),
         available_targets: Vec::new(),
         target_writes: Default::default(),
-        target_storage: crate::gxm::target_storage(),
+        target_bytes: 0,
         geometry_cache,
         buffers: Vec::new(),
         paint_batch: None,
@@ -93,9 +77,7 @@ pub(in crate::gxm) fn prepare(
     )
     .and_then(|plan| {
         context.glyph_plan = plan;
-        // Glyph preparation has established this frame's non-target CDRAM
-        // owners. Existing target payload can be reused; other committed pages
-        // remain occupied while choosing the scratch schedule and cache lifetime.
+        // Account for glyph and media residency before starting native draws.
         let memory = gpu.memory_state();
         let target_capacity = memory
             .cdram
@@ -106,109 +88,26 @@ pub(in crate::gxm) fn prepare(
             .resident_bytes_unique(Target::allocation_identity, |target, _| {
                 Ok(target.view.allocated_bytes() as u64)
             })?;
-        // Histories are mandatory resident pixels, not reusable scratch. They
-        // reduce admission without adding phantom targets to preallocation.
-        let scratch_capacity = target_capacity.saturating_sub(history_bytes);
-        context.limits.target_bytes = scratch_capacity;
-        let groups = context.target_cache.groups.get(frame.drawing(), capture);
-        let color_cost = |size| super::targets::cost(gpu, size, false);
-        let coverage_cost = |size| super::targets::cost(gpu, size, true);
-        let direct = context
-            .target_cache
-            .capacities(context.target_storage, &context.targets)?;
-        let sampled = (context.target_storage != native::TargetStorage::Linear)
-            .then(|| {
-                context
-                    .target_cache
-                    .capacities(native::TargetStorage::Linear, &context.targets)
-            })
-            .transpose()?;
-        let (schedule, bytes, inputs) = crate::common::offscreen::Plan::choose_with_groups(
-            frame,
-            None,
-            size,
-            capture,
-            1,
-            gpu.capabilities().max_texture_size,
-            &context.glyph_plan,
-            scratch_capacity,
-            &color_cost,
-            Some(&coverage_cost),
-            crate::common::target_plan::MaskExecution::Sampled,
-            &selection,
-            groups,
-            Some(crate::common::offscreen::ResidentTargets {
-                direct: &direct,
-                sampled: sampled.as_ref().unwrap_or(&direct),
-                borrow_viewport: false,
-            }),
-            |input, bytes, limit| {
-                crate::common::effect_inputs::Resolved::collect(
-                    input,
-                    bytes,
-                    limit,
-                    context
-                        .frame_effects
-                        .enabled()
-                        .then_some((context.effect_results, EFFECT_QUALITY)),
-                    Target::same_allocation,
-                    |target| Some(target.view.allocated_bytes() as u64),
-                )
-            },
-        )?;
-        if bytes > scratch_capacity {
-            return Err(GpuError::Budget {
-                domain: "offscreen targets",
-                category: Some(Domain::Target),
-                requested: bytes
-                    .checked_add(history_bytes)
-                    .ok_or(GpuError::InvalidSize)?,
-                available: target_capacity,
-            });
-        }
-        context.offscreen = schedule;
-        if context.offscreen.sampled_backdrop() {
-            context.target_storage = native::TargetStorage::Linear;
-        }
-        context.effect_inputs = inputs.adopt(
-            context.effect_results,
-            &mut context.frame_effects,
-            &mut context.offscreen,
-        );
-        let bytes = context.prepare_target_plan(frame, bytes)?;
-        context.frame_effects.plan(bytes, scratch_capacity);
-        context.prepare_effect_replacements()?;
+        context.limits.target_bytes = target_capacity;
+        context.target_bytes = history_bytes
+            .checked_add(selection.retained_bytes())
+            .ok_or(GpuError::InvalidSize)?;
         stream_started = true;
-        let result = context.stream(frame.drawing(), transform);
-        if result.is_ok() {
-            context
-                .frame_effects
-                .seal(&context.target_writes, |target, token| {
-                    target.pin_effect(token)
-                });
-        }
-        drop(std::mem::take(&mut context.offscreen));
-        result
+        context.stream(frame.drawing(), transform)
     });
-    drop(std::mem::take(&mut context.effect_replacements));
-    // Keep the compatible high-water pool across effect endpoints. Residency
     // A failed preparation can leave unflushed atlas entries. Work still pins
     // their allocations through the outstanding uploads.
     if output.is_err() {
         context.glyph_cache.discard_unready();
     }
     context.glyphs.extend(context.glyph_cache.take_uploads());
-    let (effect_pending, effect_pins) = context.frame_effects.into_work();
     let work = Work {
         stream_started,
         _images: context.images,
         _glyphs: context.glyphs,
         _effects: context.effects,
-        effect_pending: std::cell::RefCell::new(effect_pending),
         feedback_pending: std::cell::RefCell::new(context.feedback_pending),
         _feedback_inputs: context.feedback_inputs,
-        _effect_pins: effect_pins,
-        _effect_inputs: context.effect_inputs,
         _targets: context.targets,
         _retained_inputs: context.retained_inputs,
         buffers: std::cell::RefCell::new(context.buffers),

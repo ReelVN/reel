@@ -574,33 +574,6 @@ impl Pipelines {
         pass.draw(0..3, 0..1);
         Ok(())
     }
-    /// Independent sources return to their parent in one ordered render pass.
-    pub(super) fn composite_batch<'a>(
-        &self,
-        uniforms: &mut super::uniform::Batch<'_>,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &Target,
-        clear: bool,
-        inputs: impl Iterator<Item = (CompositeInputs<'a>, CompositeParams)>,
-    ) -> Result<(), GpuError> {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("ordered sibling composites"),
-            color_attachments: &[Some(target.attachment(clear))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-            occlusion_query_set: None,
-        });
-        pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
-        for (inputs, params) in inputs.filter(|(_, params)| !params.scissor.empty()) {
-            let (group, block) = self.composite_group(uniforms, target, inputs, &params)?;
-            pass.set_pipeline(self.composite_pipeline(&params));
-            params.scissor.apply(&mut pass);
-            block.bind(&mut pass, &group);
-            pass.draw(0..3, 0..1);
-        }
-        Ok(())
-    }
 }
 pub(super) struct FragmentOutput<'a> {
     pub entry: &'a str,

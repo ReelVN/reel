@@ -36,10 +36,10 @@ pub fn target_bytes(size: [u32; 2], quality: Quality) -> Result<u64, GpuError> {
         .ok_or(GpuError::InvalidSize)
 }
 
-struct EffectPin {
+struct FeedbackPin {
     allocation: std::sync::Arc<super::target_cache::Allocation>,
 }
-impl Drop for EffectPin {
+impl Drop for FeedbackPin {
     fn drop(&mut self) {
         self.allocation.unpin();
     }
@@ -48,48 +48,19 @@ impl Drop for EffectPin {
 pub struct Target {
     pub(super) slot: usize,
     pub size: [u32; 2],
-    pub(super) source_crop: Option<crate::common::source_crop::Crop>,
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub multisample: Option<wgpu::TextureView>,
     pub(super) allocation: Option<std::sync::Weak<super::target_cache::Allocation>>,
-    effect_content: Option<crate::common::effect_result::Token>,
-    effect_pin: Option<std::sync::Arc<EffectPin>>,
+    feedback_pin: Option<std::sync::Arc<FeedbackPin>>,
 }
 impl Target {
-    pub(super) fn is_effect_pinned(&self) -> bool {
+    pub(super) fn is_pinned(&self) -> bool {
         self.allocation
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .is_some_and(|allocation| allocation.is_pinned())
     }
-    pub(super) fn effect_token(&self) -> Option<crate::common::effect_result::Token> {
-        self.effect_content
-    }
-    /// Label the completed pixels of this logical view without retaining them.
-    pub(super) fn with_effect_content(
-        mut self,
-        token: crate::common::effect_result::Token,
-    ) -> Self {
-        self.effect_content = Some(token);
-        self
-    }
-    /// End the old logical content before this scratch view can be written again.
-    pub(super) fn clear_effect_content(&mut self) {
-        self.effect_content = None;
-    }
-    pub(super) fn same_allocation(&self, other: &Self) -> bool {
-        self.texture == other.texture
-    }
-    pub(super) fn pin_effect(&self, token: crate::common::effect_result::Token) -> Option<Self> {
-        let allocation = self.allocation.as_ref()?.upgrade()?;
-        allocation.pin();
-        let mut result = self.clone().with_effect_content(token);
-        result.effect_pin = Some(std::sync::Arc::new(EffectPin { allocation }));
-        Some(result)
-    }
-    /// Mandatory feedback residency uses the same physical pin as effects and
-    /// transitions, but never labels recursive output as a reusable effect.
     pub(super) fn pin_feedback(&self) -> Result<Self, GpuError> {
         let allocation = self
             .allocation
@@ -98,8 +69,7 @@ impl Target {
             .ok_or(GpuError::InvalidSize)?;
         allocation.pin();
         let mut result = self.clone();
-        result.clear_effect_content();
-        result.effect_pin = Some(std::sync::Arc::new(EffectPin { allocation }));
+        result.feedback_pin = Some(std::sync::Arc::new(FeedbackPin { allocation }));
         Ok(result)
     }
     pub fn storage_size(&self) -> [u32; 2] {
@@ -138,14 +108,12 @@ impl Target {
         });
         Self {
             slot: 0,
-            source_crop: None,
             size,
             texture,
             view,
             multisample,
             allocation: None,
-            effect_content: None,
-            effect_pin: None,
+            feedback_pin: None,
         }
     }
     pub fn attachment(&self, clear: bool) -> wgpu::RenderPassColorAttachment<'_> {

@@ -60,7 +60,6 @@ pub fn debug(options: DebugOptions) -> Result<()> {
             package: project.join("build/dev/game.asb"),
             saves,
             output: directory.join("reports"),
-            source_atlas: None,
             frame: None,
         },
         project,

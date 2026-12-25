@@ -1,7 +1,5 @@
-mod cache;
 mod cull;
 use super::{GpuError, mesh::RectClip, scissor::Scissor};
-pub(crate) use cache::{Cache, Cached, Proof};
 pub(crate) use cull::invisible_group;
 use reel_ui::frame::{CommandOrigin, FrameDraw, FrameGroup, FrameOp, LocalId, RecordLocation};
 use reel_ui::{imaging::record::Clip, kurbo::Affine};

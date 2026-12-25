@@ -182,10 +182,8 @@ fn empty(renderer: &Renderer) {
     assert!(renderer.inflight.is_empty());
     assert!(renderer.retained.pending.lock().unwrap().is_empty());
     renderer.retained.inputs.clear();
-    renderer.effect_results.clear();
     renderer.uniforms.clear();
-    renderer.targets.clear();
-    renderer.coverage_targets.clear();
+    renderer.targets.release_idle();
     renderer.geometry.clear();
     renderer.images.clear_staging_and_retired();
     let white = renderer
@@ -361,17 +359,6 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
         ..Default::default()
     });
     renderer.prepare_viewport([64, 48]).unwrap();
-    let initial = renderer.usage().targets;
-    assert!(
-        initial > 64 * 48 * 40,
-        "viewport prepares another admitted tier"
-    );
-    renderer.prepare_viewport([64, 48]).unwrap();
-    assert_eq!(
-        renderer.usage().targets,
-        initial,
-        "repeated configuration reuses storage"
-    );
     let mut owners: [Vec<std::sync::Weak<super::super::target_cache::Allocation>>; 2] =
         Default::default();
     for iteration in 0..12 {
@@ -381,10 +368,10 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
             .unwrap();
         assert_eq!(prepared.quality().samples, if index == 0 { 4 } else { 1 });
         if owners[index].is_empty() {
-            owners[index] = prepared.targets.iter().map(Arc::downgrade).collect();
+            owners[index] = prepared.targets.slots.iter().map(Arc::downgrade).collect();
         } else {
-            assert_eq!(owners[index].len(), prepared.targets.len());
-            for (old, new) in owners[index].iter().zip(&prepared.targets) {
+            assert_eq!(owners[index].len(), prepared.targets.slots.len());
+            for (old, new) in owners[index].iter().zip(&prepared.targets.slots) {
                 assert!(
                     old.upgrade().is_some_and(|old| Arc::ptr_eq(&old, new)),
                     "returning quality recreated its target"

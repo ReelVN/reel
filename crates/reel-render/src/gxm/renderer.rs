@@ -15,8 +15,7 @@ mod programs;
 mod replay;
 #[path = "resources.rs"]
 mod resources;
-#[path = "target_cache.rs"]
-mod target_cache;
+type TargetPool = crate::common::target_cache::TargetPool<resources::Target>;
 #[path = "target_encoding.rs"]
 mod target_encoding;
 #[path = "targets.rs"]
@@ -48,8 +47,6 @@ struct Flight {
     fence: Rc<native::Fence>,
     frame: RenderFrame,
     work: FlightWork,
-    #[cfg(feature = "profiling")]
-    trace: Option<crate::profiling::TraceLink>,
 }
 /// The renderer owns its native context; the host supplies only portable lifecycle
 /// and presentation callbacks. Submitted resources survive until their GPU fence.
@@ -61,10 +58,8 @@ pub struct Backend {
     glyphs: draw::GlyphCache,
     effects: effect::Cache,
     masks: crate::common::mask::split::Cache,
-    targets: target_cache::Cache,
-    coverage_targets: target_cache::Cache,
+    targets: TargetPool,
     retained: crate::common::retained::Cache<resources::Target, u8>,
-    effect_results: crate::common::effect_result::Cache<resources::Target>,
     feedback: crate::common::feedback::Cache<resources::Target>,
     geometry: geometry::Cache,
     info: Option<SurfaceInfo>,
@@ -80,25 +75,6 @@ pub struct Backend {
     drain_failed: bool,
 }
 impl Backend {
-    /// Clear cached effect results after draining submissions for fixed-frame replay.
-    #[cfg(feature = "profiling")]
-    pub fn clear_effect_results_for_probe(&mut self) -> Result<(), GpuError> {
-        self.check_native()?;
-        if !self.flights.is_empty() || !self.events.is_empty() {
-            return Err(GpuError::Busy);
-        }
-        self.effect_results.clear();
-        self.check_native()?;
-        crate::profiling::record_trace(
-            crate::profiling::TraceKind::EffectCache,
-            crate::profiling::TraceData {
-                label: "probe-clear",
-                status: crate::profiling::TraceStatus::Ok,
-                ..Default::default()
-            },
-        );
-        Ok(())
-    }
     /// Create the device and notify the host after display completion.
     /// The wake callback only signals the host; graphics work stays on this thread.
     /// Physical admission shares MAIN with CPU arenas and accounts CDRAM separately.
@@ -131,9 +107,7 @@ impl Backend {
             effects: Default::default(),
             masks: Default::default(),
             targets: Default::default(),
-            coverage_targets: Default::default(),
             retained: Default::default(),
-            effect_results: Default::default(),
             feedback: Default::default(),
             geometry: Default::default(),
             info: None,
@@ -213,11 +187,9 @@ impl Backend {
         self.glyphs = draw::GlyphCache::default();
         self.check_native()?;
         self.masks = Default::default();
-        self.effect_results.clear();
         self.feedback.clear();
         self.check_native()?;
-        self.targets.clear();
-        self.coverage_targets.clear();
+        self.targets = TargetPool::default();
         self.check_native()?;
         self.retained.clear();
         self.check_native()?;
@@ -267,9 +239,7 @@ impl Backend {
         {
             let cause = result.err().unwrap();
             let resident = self.context.pool.usage().bytes;
-            self.effect_results.release_outputs();
-            self.targets.release_idle();
-            self.coverage_targets.release_idle();
+            self.targets.release_idle(resources::Target::cache_only);
             self.check_native()?;
             self.geometry.clear();
             self.check_native()?;
@@ -305,7 +275,6 @@ impl Backend {
         capture: bool,
         retry: Option<CacheRetry>,
     ) -> Result<replay::Prepared, GpuError> {
-        let effect_results_enabled = retry.is_none();
         self.check_native()?;
         self.masks.prune();
         self.feedback.prune();
@@ -363,15 +332,8 @@ impl Backend {
         // Captures need independent outputs; release the ordinary scratch cache
         // before reserving them. New images also take priority under pressure.
         // Flights keep any targets that the device still owns alive.
-        if capture
-            || self
-                .targets
-                .output_size()
-                .is_some_and(|cached| cached != size)
-            || image_growth > self.context.pool.available(Domain::Texture)
-        {
-            self.targets.clear();
-            self.coverage_targets.clear();
+        if capture || image_growth > self.context.pool.available(Domain::Texture) {
+            self.targets = TargetPool::default();
             self.check_native()?;
         }
         for mask in &plan.masks {
@@ -454,31 +416,16 @@ impl Backend {
                 fence,
                 frame: frame.clone(),
                 work: FlightWork::Upload(touched),
-                #[cfg(feature = "profiling")]
-                trace: crate::profiling::trace_link(),
             });
             return Err(GpuError::Busy);
         }
         // Captures retain their output until readback, independently of later frames.
-        let mut capture_targets = target_cache::Cache::default();
-        let mut capture_coverage_targets = target_cache::Cache::default();
-        if capture {
-            capture_targets.configure(size);
-            capture_coverage_targets.configure(size);
-        } else {
-            self.targets.configure(size);
-            self.coverage_targets.configure(size);
-        }
+        let mut capture_targets = TargetPool::default();
         self.check_native()?;
         let targets = if capture {
             &mut capture_targets
         } else {
             &mut self.targets
-        };
-        let coverage_targets = if capture {
-            &mut capture_coverage_targets
-        } else {
-            &mut self.coverage_targets
         };
         match replay::prepare(
             &self.context,
@@ -490,11 +437,8 @@ impl Backend {
                 effects: &mut self.effects,
                 masks: &mut self.masks,
                 targets,
-                coverage_targets,
                 geometry: &mut self.geometry,
                 retained: &self.retained,
-                effect_results: &self.effect_results,
-                effect_results_enabled,
                 feedback: &self.feedback,
             },
             images,
@@ -512,8 +456,6 @@ impl Backend {
                         prepared.output.view.allocated_bytes() as u64,
                         prepared.retained_capture_excluded,
                     );
-                    self.targets.exclude_retained(&prepared.output);
-                    self.coverage_targets.exclude_retained(&prepared.output);
                     self.check_native()?;
                     if let Err(error) = self.submit(frame, prepared) {
                         self.retained.cancel(&frame.key());
@@ -547,8 +489,6 @@ impl Backend {
                                 fence: Rc::new(fence),
                                 frame: frame.clone(),
                                 work: FlightWork::Upload(touched),
-                                #[cfg(feature = "profiling")]
-                                trace: crate::profiling::trace_link(),
                             });
                         }
                         return Err(error);
@@ -598,10 +538,6 @@ impl Backend {
             return Err(error.into());
         }
         drop(fence_timing);
-        self.effect_results.submitted();
-        for pending in prepared.take_effect_pending() {
-            self.effect_results.publish(pending);
-        }
         self.flights.push_back(Flight {
             fence: fence.clone(),
             frame: queued_frame,
@@ -609,13 +545,16 @@ impl Backend {
                 prepared: prepared.clone(),
                 presentation: None,
             },
-            #[cfg(feature = "profiling")]
-            trace: crate::profiling::trace_link(),
         });
         self.check_native()?;
         self.images.submitted();
-        self.targets.submitted(prepared.targets());
-        self.coverage_targets.submitted(prepared.targets());
+        if prepared.readback.is_none() {
+            for target in prepared.targets() {
+                if prepared.retained.is_none() || !target.same_allocation(&prepared.output) {
+                    self.targets.put(target.view.size(), target.clone());
+                }
+            }
+        }
         Ok((prepared, fence))
     }
 }
@@ -652,7 +591,6 @@ impl RenderBackend for Backend {
         self.readbacks.cancel_window(None);
         self.images.clear_window();
         self.retained.clear();
-        self.effect_results.clear();
         self.check_native()?;
         if info.physical_size != self.output_size()
             || info.surface_epoch.0 == 0
@@ -672,96 +610,62 @@ impl RenderBackend for Backend {
         frame: &RenderFrame,
         before_present: impl FnOnce(),
     ) -> Result<PresentOutcome, GpuError> {
-        #[cfg(feature = "profiling")]
-        let trace = crate::profiling::TraceAttempt::begin(frame.frame_id());
-        let result = (|| {
-            self.check_native()?;
-            if self.suspended {
-                return Ok(PresentOutcome::Skipped(SkipReason::Suspended));
-            }
-            let info = self.info.ok_or(GpuError::InvalidSurface)?;
-            if frame.surface_epoch() != info.surface_epoch
-                || frame.info().physical_size != info.physical_size
-            {
-                return Err(GpuError::WrongSurface);
-            }
-            let id = SubmissionId(self.next_submission);
-            let next = self
-                .next_submission
-                .checked_add(1)
-                .ok_or(GpuError::IdentityExhausted)?;
-            #[cfg(feature = "profiling")]
-            let completion = crate::profiling::FrameCompletion::start();
-            #[cfg(feature = "profiling")]
-            let prepare_trace = crate::profiling::TracePass::begin("prepare", Default::default());
-            self.readbacks.cancel_window(None);
-            let preparation = self.prepare(frame, info.physical_size, false);
-            #[cfg(feature = "profiling")]
-            if let Some(trace) = prepare_trace {
-                use crate::profiling::{TraceData, TraceStatus};
-                let (status, data) = match &preparation {
-                    Ok(prepared) => (TraceStatus::Ok, prepared.output.trace_data()),
-                    Err(GpuError::Preparing | GpuError::Busy) => {
-                        (TraceStatus::Preparing, TraceData::default())
-                    }
-                    Err(_) => (TraceStatus::Error, TraceData::default()),
-                };
-                trace.finish(status, data);
-            }
-            let prepared = match preparation {
-                Err(GpuError::Preparing) => return Ok(PresentOutcome::Preparing),
-                result => result?,
-            };
-            if let Err(error) =
-                self.programs
-                    .present(&self.context, &prepared.output, info.physical_size)
-            {
-                if let Err(fault) = self.drain_error() {
-                    self.failed_prepared.push(Rc::new(prepared));
-                    return Err(fault);
-                }
-                return Err(error);
-            }
-            self.next_submission = next;
-            #[cfg(feature = "profiling")]
-            crate::profiling::trace_submission(id.0);
-            let (prepared, fence) = self.submit(frame, prepared)?;
-            #[cfg(feature = "profiling")]
-            if let Some(completion) = completion {
-                completion
-                    .complete(|timeout| fence.wait(timeout))
-                    .map_err(native_error)?;
-            }
-            #[cfg(not(feature = "profiling"))]
-            let _ = fence;
-            before_present();
-            {
-                let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Present);
-                self.context.present().map_err(native_error)?;
-            }
-            let FlightWork::Replay { presentation, .. } =
-                &mut self.flights.back_mut().unwrap().work
-            else {
-                unreachable!("submitted frame")
-            };
-            *presentation = Some(id);
-            self.feedback
-                .accept(frame.surface_epoch(), prepared.take_feedback_pending());
-            Ok(PresentOutcome::PresentAccepted(frame.frame_id()))
-        })();
-        #[cfg(feature = "profiling")]
-        if let Some(trace) = trace {
-            use crate::profiling::{TraceData, TraceStatus};
-            let status = match &result {
-                Ok(PresentOutcome::PresentAccepted(_)) => TraceStatus::Ok,
-                Ok(PresentOutcome::Preparing) => TraceStatus::Preparing,
-                Ok(_) => TraceStatus::Skipped,
-                Err(GpuError::Preparing | GpuError::Busy) => TraceStatus::Preparing,
-                Err(_) => TraceStatus::Error,
-            };
-            trace.finish(status, TraceData::default());
+        self.check_native()?;
+        if self.suspended {
+            return Ok(PresentOutcome::Skipped(SkipReason::Suspended));
         }
-        result
+        let info = self.info.ok_or(GpuError::InvalidSurface)?;
+        if frame.surface_epoch() != info.surface_epoch
+            || frame.info().physical_size != info.physical_size
+        {
+            return Err(GpuError::WrongSurface);
+        }
+        let id = SubmissionId(self.next_submission);
+        let next = self
+            .next_submission
+            .checked_add(1)
+            .ok_or(GpuError::IdentityExhausted)?;
+        #[cfg(feature = "profiling")]
+        let completion = crate::profiling::FrameCompletion::start();
+        self.readbacks.cancel_window(None);
+        let preparation = self.prepare(frame, info.physical_size, false);
+        let prepared = match preparation {
+            Err(GpuError::Preparing) => return Ok(PresentOutcome::Preparing),
+            result => result?,
+        };
+        if let Err(error) =
+            self.programs
+                .present(&self.context, &prepared.output, info.physical_size)
+        {
+            if let Err(fault) = self.drain_error() {
+                self.failed_prepared.push(Rc::new(prepared));
+                return Err(fault);
+            }
+            return Err(error);
+        }
+        self.next_submission = next;
+        let (prepared, fence) = self.submit(frame, prepared)?;
+        #[cfg(feature = "profiling")]
+        if let Some(completion) = completion {
+            completion
+                .complete(|timeout| fence.wait(timeout))
+                .map_err(native_error)?;
+        }
+        #[cfg(not(feature = "profiling"))]
+        let _ = fence;
+        before_present();
+        {
+            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Present);
+            self.context.present().map_err(native_error)?;
+        }
+        let FlightWork::Replay { presentation, .. } = &mut self.flights.back_mut().unwrap().work
+        else {
+            unreachable!("submitted frame")
+        };
+        *presentation = Some(id);
+        self.feedback
+            .accept(frame.surface_epoch(), prepared.take_feedback_pending());
+        Ok(PresentOutcome::PresentAccepted(frame.frame_id()))
     }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {
         self.readbacks.cancel_window(Some(frame));
@@ -779,31 +683,6 @@ impl RenderBackend for Backend {
                 break;
             }
             let flight = self.flights.pop_front().unwrap();
-            #[cfg(feature = "profiling")]
-            if let Some(link) = flight.trace {
-                let (mut data, label) = match &flight.work {
-                    FlightWork::Upload(_) => (
-                        crate::profiling::TraceData::default(),
-                        "upload-flight-observed",
-                    ),
-                    FlightWork::Replay {
-                        prepared,
-                        presentation,
-                    } => {
-                        let label = if presentation.is_some() {
-                            "final-flight-observed"
-                        } else if prepared.readback.is_some() {
-                            "capture-flight-observed"
-                        } else {
-                            "retained-flight-observed"
-                        };
-                        (prepared.output.trace_data(), label)
-                    }
-                };
-                data.label = label;
-                data.count = 1;
-                crate::profiling::trace_completed(link, data);
-            }
             let event = match &flight.work {
                 FlightWork::Upload(uploads) => {
                     self.images.complete_uploads(uploads);
@@ -856,7 +735,6 @@ impl RenderBackend for Backend {
         self.readbacks.cancel_window(None);
         self.images.clear_window();
         self.retained.clear();
-        self.effect_results.clear();
         self.suspended = true;
         self.info = None;
     }
@@ -966,8 +844,7 @@ impl Drop for Backend {
             self.failed_prepared.clear();
             self.failed_images.clear();
             self.glyphs.after_drain();
-            self.targets.clear();
-            self.coverage_targets.clear();
+            self.targets = TargetPool::default();
         } else {
             std::mem::forget(self.programs.clone());
             std::mem::forget(std::mem::take(&mut self.flights));
@@ -977,7 +854,6 @@ impl Drop for Backend {
             std::mem::forget(std::mem::take(&mut self.images));
             std::mem::forget(std::mem::take(&mut self.glyphs));
             std::mem::forget(std::mem::take(&mut self.targets));
-            std::mem::forget(std::mem::take(&mut self.coverage_targets));
         }
     }
 }

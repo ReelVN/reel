@@ -1,7 +1,7 @@
 use super::*;
 use reel_core::budget::BudgetPool;
 use crate::{
-    common::{glyph_plan, image_plan, target_plan},
+    common::image_plan,
     test_support::{fixture, r01_fixture as f},
 };
 use reel_core::{
@@ -271,19 +271,6 @@ fn cold_frontier_requests_old_images_and_hot_input_requests_only_new_images() {
             .collect::<Vec<_>>(),
         [old_image.handle()]
     );
-    let cold_pixels = target_plan::target_pixels(
-        &frame,
-        None,
-        [400, 300],
-        false,
-        1,
-        4096,
-        &glyph_plan::Plan::default(),
-        &crate::common::offscreen::Plan::default(),
-        target_plan::MaskExecution::Inline,
-        &cold,
-    )
-    .unwrap();
     let index = cold.warm.unwrap();
     let token = cache
         .start(cold.entries[index].key.clone(), 0, frame.key())
@@ -299,25 +286,6 @@ fn cold_frontier_requests_old_images_and_hot_input_requests_only_new_images() {
             .map(|image| image.source.handle())
             .collect::<Vec<_>>(),
         [new_image.handle()]
-    );
-    let hot_pixels = target_plan::target_pixels(
-        &frame,
-        None,
-        [400, 300],
-        false,
-        1,
-        4096,
-        &glyph_plan::Plan::default(),
-        &crate::common::offscreen::Plan::default(),
-        target_plan::MaskExecution::Inline,
-        &hot,
-    )
-    .unwrap();
-    assert_eq!(cold_pixels, 2 * 400 * 300);
-    assert_eq!(
-        hot_pixels,
-        3 * 400 * 300,
-        "cached input and both new-side targets remain simultaneously live"
     );
 }
 

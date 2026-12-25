@@ -1,84 +1,14 @@
 //! Queue-ordered scratch allocation and initialization for GXM replay.
 use super::{GpuError, native, replay::Context, resources::Target};
-#[path = "targets/warming.rs"]
-mod warming;
-pub(super) use warming::Replacements;
-
-pub(super) fn cost(
-    gpu: &super::ownership::Device,
-    size: [u32; 2],
-    coverage: bool,
-) -> Result<u64, GpuError> {
-    let format = if coverage {
-        native::TargetFormat::Coverage8
-    } else {
-        native::TargetFormat::Rgba8
-    };
-    Ok(gpu.target_layout(size, format)?.texture_bytes)
-}
-
 impl Context<'_> {
-    pub(super) fn cropped_target(
-        &mut self,
-        crop: crate::common::source_crop::Crop,
-    ) -> Result<Target, GpuError> {
-        let mut target = self.target_for(crop.size, false)?;
-        target.size = self.state.size;
-        target.source_crop = Some(crop);
-        #[cfg(feature = "profiling")]
-        target.trace_event(crate::profiling::TraceKind::TargetAcquire, "cropped-view");
-        Ok(target)
-    }
-    /// Acquire the selected physical scratch set before issuing its drawing work.
-    /// Large surfaces go first so small blocks cannot split their available space.
-    pub(super) fn prepare_targets(&mut self) -> Result<(), GpuError> {
-        let count = self
-            .planned_targets
-            .as_ref()
-            .unwrap_or_else(|| self.offscreen.requirements())
-            .iter()
-            .len()
-            + self.offscreen.coverage_requirements().iter().len();
-        let color = self
-            .planned_targets
-            .as_ref()
-            .unwrap_or_else(|| self.offscreen.requirements());
-        let mut requests = Vec::with_capacity(count);
-        for (coverage, requirements) in [
-            (false, color),
-            (true, self.offscreen.coverage_requirements()),
-        ] {
-            for (size, count) in requirements.iter() {
-                requests.push((cost(self.gpu, size, coverage)?, size, count, coverage));
-            }
-        }
-        requests.sort_unstable_by_key(|request| std::cmp::Reverse(request.0));
-        for (_, size, count, coverage) in requests {
-            for _ in 0..count {
-                let target = self.acquire_target(size, coverage)?;
-                self.available_targets.push(target);
-            }
-        }
-        Ok(())
-    }
     pub fn target(&mut self) -> Result<Target, GpuError> {
         self.target_for(self.state.size, false)
     }
     pub fn coverage_target(&mut self) -> Result<Target, GpuError> {
         self.target_for(self.state.size, true)
     }
-    pub(super) fn clip_target(
-        &mut self,
-        group: Option<&reel_ui::frame::FrameGroup>,
-        delayed: bool,
-    ) -> Result<Target, GpuError> {
-        if self.offscreen.coverage_enabled()
-            && crate::common::target_plan::single_clip(group, delayed)
-        {
-            self.coverage_target()
-        } else {
-            self.target()
-        }
+    pub(super) fn clip_target(&mut self, scalar: bool) -> Result<Target, GpuError> {
+        self.target_for(self.state.size, scalar)
     }
     pub(super) fn target_for(
         &mut self,
@@ -86,173 +16,65 @@ impl Context<'_> {
         coverage: bool,
     ) -> Result<Target, GpuError> {
         self.flush_draws()?;
-        let texture_format = if coverage {
-            native::TextureFormat::Coverage8
-        } else {
-            native::TextureFormat::Rgba8
-        };
-        let storage_size = if coverage {
-            size
-        } else {
-            self.offscreen.storage_size(size)
-        };
-        let storage = self
-            .target_storage
-            .layout(
-                storage_size,
-                if coverage {
-                    native::TargetFormat::Coverage8
-                } else {
-                    native::TargetFormat::Rgba8
-                },
-            )?
-            .storage;
-        let mut target = if let Some(index) = self.available_targets.iter().rposition(|target| {
-            target.view.size() == storage_size
-                && (target.view.format() == texture_format
-                    || !coverage && target.view.format() == native::TextureFormat::SrgbRgba8)
-                && target.view.target_storage() == Some(storage)
-        }) {
-            self.available_targets.swap_remove(index)
-        } else {
-            self.acquire_target(storage_size, coverage)?
-        };
-        target.size = size;
-        target.set_encoding(self.gpu, native::SurfaceEncoding::Linear)?;
-        target.source_crop = None;
-        target.clear_effect_content();
-        target.framebuffer = target.framebuffer.with_write_region(None)?;
-        target.effect_cache_allowed = true;
-        #[cfg(feature = "profiling")]
-        {
-            target.trace_write_region(None);
-            target.trace_begin_use();
-        }
-        self.targets[target.slot] = target.clone();
-        self.target_writes.begin(target.slot);
-        Ok(target)
-    }
-    fn acquire_target(
-        &mut self,
-        storage_size: [u32; 2],
-        coverage: bool,
-    ) -> Result<Target, GpuError> {
         let format = if coverage {
             native::TargetFormat::Coverage8
         } else {
             native::TargetFormat::Rgba8
         };
-        let layout = self.target_storage.layout(storage_size, format)?;
-        #[cfg(feature = "profiling")]
-        let request = crate::profiling::TraceData {
-            label: "scratch-request",
-            status: crate::profiling::TraceStatus::Pending,
-            storage: storage_size,
-            bytes: layout.texture_bytes,
-            count: 1,
-            stride_bytes: layout.row_stride_bytes,
-            target_format: if coverage { 2 } else { 1 },
-            storage_kind: match layout.storage {
-                native::TargetStorage::Linear => 1,
-                native::TargetStorage::Tiled => 2,
-            },
-            known: crate::profiling::KNOWN_STORAGE
-                | crate::profiling::KNOWN_STRIDE
-                | crate::profiling::KNOWN_TARGET_FORMAT
-                | crate::profiling::KNOWN_STORAGE_KIND,
-            ..Default::default()
+        let layout = crate::gxm::target_storage().layout(size, format)?;
+        let matches = |target: &Target| {
+            let color = matches!(
+                target.view.format(),
+                native::TextureFormat::Rgba8 | native::TextureFormat::SrgbRgba8
+            );
+            target.view.size() == size
+                && (if coverage {
+                    target.view.format() == native::TextureFormat::Coverage8
+                } else {
+                    color
+                })
+                && target.view.target_storage() == Some(layout.storage)
         };
-        #[cfg(feature = "profiling")]
-        let trace_acquire = crate::profiling::TracePass::begin("target-acquire", request);
-        #[cfg(feature = "profiling")]
-        crate::profiling::record_trace(crate::profiling::TraceKind::TargetAcquire, request);
-        // The previous frame's presentation draw precedes this clear on the
-        // same graphics queue. Capture outputs use a separate allocation set.
-        let cache = if coverage {
-            &mut self.coverage_target_cache
+        let mut target = if let Some(index) = self.available_targets.iter().rposition(matches) {
+            self.available_targets.swap_remove(index)
         } else {
-            &mut self.target_cache
-        };
-        let requirements = if coverage {
-            self.offscreen.coverage_requirements()
-        } else {
-            self.planned_targets
-                .as_ref()
-                .unwrap_or_else(|| self.offscreen.requirements())
-        };
-        let mut stage = false;
-        let reusable = if let Some(target) = cache.get(storage_size, layout.storage, &self.targets)
-        {
-            Some(target)
-        } else {
-            match cache.reshape(
-                self.gpu,
-                storage_size,
-                format,
-                layout.storage,
-                &self.targets,
-                requirements,
-            ) {
-                Ok(target) => target,
-                // A new scheduling view can need MAIN storage even when the
-                // color allocation is reused. Use the existing reclaim path.
-                Err(error) if error.is_memory_pressure() => None,
-                Err(error) => return Err(error),
+            self.target_bytes = self
+                .target_bytes
+                .checked_add(layout.texture_bytes)
+                .ok_or(GpuError::InvalidSize)?;
+            if self.target_bytes > self.limits.target_bytes {
+                return Err(GpuError::Budget {
+                    domain: "offscreen targets",
+                    category: Some(reel_core::budget::Domain::Target),
+                    requested: self.target_bytes,
+                    available: self.limits.target_bytes,
+                });
             }
-        };
-        let mut target = if let Some(target) = reusable {
-            target
-        } else {
-            let mut recovered = false;
-            let mut allocation = Target::new(self.gpu, storage_size, format, layout.storage);
-            // Release optional owners before retrying capacity failures.
-            // In-flight native owners retain their retirement path.
-            for recent in [false, true] {
-                while allocation.as_ref().is_err_and(GpuError::is_memory_pressure) {
-                    // Actual physical pressure takes precedence over optional
-                    // lifetimes admitted from aggregate free-byte estimates.
-                    self.frame_effects.disable();
-                    if cache.reclaim_for_target(requirements, self.effect_results, recent) {
-                        // Dropping an optional effect pin can make a matching
-                        // scratch allocation reusable without allocating again.
-                        allocation = if let Some(target) =
-                            cache.get(storage_size, layout.storage, &self.targets)
+            let mut target = if let Some(target) = self
+                .target_cache
+                .take(size, |target| matches(target) && !target.is_pinned())
+            {
+                target
+            } else {
+                loop {
+                    match Target::new(self.gpu, size, format, layout.storage) {
+                        Err(error)
+                            if error.is_memory_pressure()
+                                && self.target_cache.evict(Target::cache_only) =>
                         {
-                            recovered = true;
-                            Ok(target)
-                        } else {
-                            Target::new(self.gpu, storage_size, format, layout.storage)
-                        };
-                    } else {
-                        break;
+                            continue;
+                        }
+                        result => break result?,
                     }
                 }
-            }
-            let target = allocation?;
-            if !recovered {
-                if self.preparing_targets {
-                    stage = true;
-                } else {
-                    cache.insert(&target);
-                }
-            }
+            };
+            target.slot = self.targets.len();
+            self.targets.push(target.clone());
             target
         };
-        if stage {
-            self.staged_targets.push(target.clone());
-        }
-        target.slot = self.targets.len();
-        self.targets.push(target.clone());
-        #[cfg(feature = "profiling")]
-        {
-            target.trace_event(
-                crate::profiling::TraceKind::TargetAcquire,
-                "scratch-acquired",
-            );
-            if let Some(trace) = trace_acquire {
-                trace.finish(crate::profiling::TraceStatus::Ok, target.trace_data());
-            }
-        }
+        target.set_encoding(self.gpu, native::SurfaceEncoding::Linear)?;
+        self.targets[target.slot] = target.clone();
+        self.target_writes.begin(target.slot);
         Ok(target)
     }
     pub(super) fn ensure_target(&mut self, target: &Target) -> Result<(), GpuError> {
@@ -263,55 +85,9 @@ impl Context<'_> {
         target: &Target,
         overwrite: Option<crate::common::target_writes::FullOverwrite>,
     ) -> Result<(), GpuError> {
-        // A logical-cell overwrite leaves physical macrotile padding untouched.
-        // Native clear initializes the complete cell before same-scene feedback.
-        let overwrite = overwrite.filter(|_| target.macrotile_extent().is_none());
-        #[cfg(feature = "profiling")]
-        let first = self.target_writes.pending(target.slot);
-        let clear = self.target_writes.write(target.slot, overwrite);
-        #[cfg(feature = "profiling")]
-        {
-            let mut data = target.trace_data();
-            data.label = if clear {
-                "first-write-clear"
-            } else if first && overwrite.is_some() {
-                "proved-overwrite"
-            } else {
-                "already-initialized"
-            };
-            data.status = if clear {
-                crate::profiling::TraceStatus::Pending
-            } else if first && overwrite.is_some() {
-                crate::profiling::TraceStatus::Ok
-            } else {
-                crate::profiling::TraceStatus::Skipped
-            };
-            data.count = 1;
-            crate::profiling::record_trace(crate::profiling::TraceKind::TargetInit, data);
-        }
-        if clear {
-            #[cfg(feature = "profiling")]
-            let trace = crate::profiling::TracePass::begin("target-clear", target.trace_data());
-            let result = self
-                .gpu
-                .clear(native::Target::Framebuffer(&target.framebuffer), [0.; 4]);
-            #[cfg(feature = "profiling")]
-            if let Some(trace) = trace {
-                trace.finish(
-                    if result.is_ok() {
-                        crate::profiling::TraceStatus::Ok
-                    } else {
-                        crate::profiling::TraceStatus::Error
-                    },
-                    target.trace_data(),
-                );
-            }
-            result?;
-            #[cfg(feature = "profiling")]
-            target.trace_event(
-                crate::profiling::TraceKind::TargetInit,
-                "first-write-cleared",
-            );
+        if self.target_writes.write(target.slot, overwrite) {
+            self.gpu
+                .clear(native::Target::Framebuffer(&target.framebuffer), [0.; 4])?;
         }
         Ok(())
     }
@@ -322,76 +98,16 @@ impl Context<'_> {
             .position(|target| target.view == *source)
             && self.target_writes.take(slot)
         {
-            #[cfg(feature = "profiling")]
-            let trace = crate::profiling::TracePass::begin(
-                "target-sample-clear",
-                self.targets[slot].trace_data(),
-            );
-            let result = self.gpu.clear(
+            self.gpu.clear(
                 native::Target::Framebuffer(&self.targets[slot].framebuffer),
                 [0.; 4],
-            );
-            #[cfg(feature = "profiling")]
-            if let Some(trace) = trace {
-                trace.finish(
-                    if result.is_ok() {
-                        crate::profiling::TraceStatus::Ok
-                    } else {
-                        crate::profiling::TraceStatus::Error
-                    },
-                    self.targets[slot].trace_data(),
-                );
-            }
-            result?;
-            #[cfg(feature = "profiling")]
-            self.targets[slot].trace_event(
-                crate::profiling::TraceKind::TargetInit,
-                "first-sample-cleared",
-            );
+            )?;
         }
         Ok(())
     }
-    pub(super) fn recycle_target(&mut self, mut target: Target) -> Result<(), GpuError> {
-        if !target.is_effect_pinned() && target.macrotile_extent().is_none() {
-            target.clear_effect_content();
-            target.framebuffer =
-                target
-                    .framebuffer
-                    .with_write_region(None)
-                    .inspect_err(|_error| {
-                        #[cfg(feature = "profiling")]
-                        {
-                            let mut data = target.trace_data();
-                            data.label = "return-region-error";
-                            data.status = crate::profiling::TraceStatus::Error;
-                            crate::profiling::record_trace(
-                                crate::profiling::TraceKind::TargetRecycle,
-                                data,
-                            );
-                        }
-                    })?;
-            target.effect_cache_allowed = true;
-            #[cfg(feature = "profiling")]
-            {
-                target.trace_write_region(None);
-                target.trace_event(
-                    crate::profiling::TraceKind::TargetRecycle,
-                    "frame-local-return",
-                );
-            }
+    pub(super) fn recycle_target(&mut self, target: Target) -> Result<(), GpuError> {
+        if !target.is_pinned() {
             self.available_targets.push(target);
-        } else {
-            #[cfg(feature = "profiling")]
-            {
-                let mut data = target.trace_data();
-                data.label = if target.is_effect_pinned() {
-                    "return-effect-pinned"
-                } else {
-                    "return-macro-owner"
-                };
-                data.status = crate::profiling::TraceStatus::Skipped;
-                crate::profiling::record_trace(crate::profiling::TraceKind::TargetRecycle, data);
-            }
         }
         Ok(())
     }

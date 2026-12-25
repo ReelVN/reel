@@ -7,22 +7,15 @@ pub(super) struct Active {
     pub request: Request,
     pub live: Option<Live>,
     _wall: Option<reel_core::profile::WallRecording>,
-    previous_atlas: Option<bool>,
 }
 impl Active {
     pub(super) fn start(request: Request) -> io::Result<Self> {
         request.validate().map_err(io::Error::other)?;
         std::fs::create_dir_all(&request.output)?;
-        let previous_atlas = request.source_atlas.map(|enabled| {
-            let previous = reel_render::profiling::shared_source_atlas();
-            reel_render::profiling::set_shared_source_atlas(enabled);
-            previous
-        });
         let mut active = Self {
             request,
             live: None,
             _wall: None,
-            previous_atlas,
         };
         let result = (|| {
             active._wall =
@@ -44,9 +37,6 @@ impl Active {
     pub(super) fn stop(&mut self) {
         drop(self.live.take());
         drop(self._wall.take());
-        if let Some(previous) = self.previous_atlas.take() {
-            reel_render::profiling::set_shared_source_atlas(previous);
-        }
     }
 }
 impl Drop for Active {
