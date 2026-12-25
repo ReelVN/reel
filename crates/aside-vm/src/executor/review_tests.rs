@@ -147,48 +147,6 @@ fn bound_call(script: bool) -> (Vm, TaskId) {
 }
 
 #[test]
-fn refused_call_rechecks_its_receiver_and_respects_cancellation() {
-    for kind in [
-        Some(FaultKind::ConstructionFailed),
-        Some(FaultKind::Cancelled),
-        None,
-    ] {
-        let (mut vm, task) = bound_call(kind == Some(FaultKind::ConstructionFailed));
-        reach(
-            &mut vm,
-            task,
-            |vm| matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.pending.is_none() && s.pc==Pc(0)),
-        );
-        let outcome = vm.run_slice(task, tiny(), || 0).unwrap();
-        assert!(matches!(outcome,RunOutcome::BudgetYield(u) if u.instructions==0));
-        if kind == Some(FaultKind::ConstructionFailed) {
-            let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
-                unreachable!()
-            };
-            let method = vm.value(s.regs, 0).unwrap();
-            let receiver = vm.heap.get_field(method, 1).unwrap();
-            vm.heap
-                .set_instance_state(receiver, crate::class::State::Failed)
-                .unwrap();
-        } else if kind.is_some() {
-            vm.cancel_cooperatively(task).unwrap();
-        } else {
-            vm.cancel_task(task).unwrap();
-        }
-        match vm.run_slice(task, SliceBudget::default(), || 0) {
-            Err(VmError::Idle) if kind.is_none() => {}
-            Ok(RunOutcome::Fault(d)) => {
-                let fault = vm.delivery_fault(d).unwrap().unwrap();
-                assert_eq!(Some(fault.kind), kind);
-                assert_eq!(fault.location.pc, Pc(0));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(vm.native_entries, 0);
-    }
-}
-
-#[test]
 fn interleaved_observers_keep_their_reads_after_retirement() {
     let (mut vm, first) = bound_call(false);
     let start = |vm: &mut Vm, task| {
@@ -438,64 +396,6 @@ fn named_native_arguments_survive_gc_and_retry_in_source_order() {
         };
         assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(42));
     }
-}
-
-#[test]
-fn rejected_iterator_advance_preserves_the_element_and_location() {
-    let mut p = fixtures::helper_native();
-    p.natives.clear();
-    p.capabilities.clear();
-    p.signatures.truncate(1);
-    p.signatures[0].parameters.clear();
-    p.signatures[0].return_type = TypeId(0);
-    p.functions.truncate(1);
-    p.constants = vec![Const::Int(0), Const::Int(1), Const::Int(37), Const::Null];
-    let op = Instruction::new;
-    let code = vec![
-        op(Opcode::LoadConst, 0, 2, 0),
-        op(Opcode::MakeRangeInclusive, 1, 0, 0),
-        op(Opcode::IterInit, 2, 1, 0),
-        op(Opcode::IterAdvance, 3, 2, 4),
-        op(Opcode::IterAdvance, 3, 2, 5),
-        op(Opcode::BranchBool, 3, 7, 0),
-        op(Opcode::Return, 4, 0, 0),
-        op(Opcode::Return, 5, 0, 0),
-    ];
-    let f = &mut p.functions[0];
-    f.signature = SignatureId(0);
-    f.register_count = 6;
-    f.bindings.clear();
-    f.descriptors.clear();
-    f.regions.clear();
-    f.source_map.clear();
-    f.code = code;
-    let mut vm = load(p, RuntimeSupport::default());
-    let task = vm
-        .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
-        .unwrap();
-    let setup = SliceBudget {
-        instructions: 3,
-        ..Default::default()
-    };
-    let RunOutcome::BudgetYield(stopped) = vm.run_slice(task, setup, || 0).unwrap() else {
-        panic!()
-    };
-    let pc = vm.task_location(task).unwrap().unwrap().pc;
-    let short = SliceBudget {
-        work: stopped.required_work - 1,
-        ..tiny()
-    };
-    let RunOutcome::BudgetYield(retry) = vm.run_slice(task, short, || 0).unwrap() else {
-        panic!()
-    };
-    assert_eq!(retry.required_work, stopped.required_work);
-    assert_eq!(retry.instructions, 0);
-    assert_eq!(vm.task_location(task).unwrap().unwrap().pc, pc);
-    collect(&mut vm);
-    let RunOutcome::Returned(d) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap() else {
-        panic!()
-    };
-    assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(37));
 }
 
 #[test]

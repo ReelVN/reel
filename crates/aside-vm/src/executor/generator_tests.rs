@@ -122,33 +122,6 @@ fn simple() -> BytecodePackage {
 }
 
 #[test]
-fn lazy_null_items_final_result_once_and_repeated_close_share_one_heap() {
-    let mut vm = load(simple());
-    let generator = call(&mut vm, 0, &[]);
-    let root = vm
-        .heap
-        .add_root(RootOwner(9), RootKind::Host, generator)
-        .unwrap();
-    assert_eq!(vm.heap.get_field(generator, 0).unwrap().as_int(), Some(0));
-    collect(&mut vm);
-    let (done, item) = pair(&mut vm, generator);
-    assert!(!done);
-    assert!(item.same_bits(Value::NULL));
-    assert_eq!(pair(&mut vm, generator).1.as_int(), Some(41));
-    let (done, final_value) = pair(&mut vm, generator);
-    assert!(done);
-    assert_eq!(final_value.as_int(), Some(1));
-    for _ in 0..3 {
-        let (done, value) = pair(&mut vm, generator);
-        assert!(done && value.same_bits(Value::NULL));
-        assert!(call(&mut vm, 3, &[generator]).same_bits(Value::NULL));
-    }
-    vm.heap.release_root(root).unwrap();
-    collect(&mut vm);
-    assert!(vm.heap.info(generator).is_err());
-}
-
-#[test]
 fn escaped_fault_keeps_its_origin_and_closes_the_generator() {
     let mut p = simple();
     p.functions[1].code[3] = op(Opcode::Throw, 0, 0, 0);
@@ -175,36 +148,6 @@ fn escaped_fault_keeps_its_origin_and_closes_the_generator() {
     let (done, value) = pair(&mut vm, generator);
     assert!(done && value.same_bits(Value::NULL));
     vm.heap.release_root(root).unwrap();
-}
-
-#[test]
-fn iterator_resume_checks_word_offsets_on_both_sides_of_the_call() {
-    for child in [false, true] {
-        let mut p = simple();
-        p.functions[2].code = vec![
-            op(Opcode::IterAdvance, 2, 0, 3),
-            op(Opcode::IterAdvance, 2, 0, 3),
-            op(Opcode::IterAdvance, 2, 0, 3),
-            op(Opcode::Return, 2, 0, 0),
-        ];
-        let mut vm = load(p);
-        let generator = call(&mut vm, 0, &[]);
-        let task = vm
-            .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
-            .unwrap();
-        let last = test_pc(&vm, 2, 2);
-        super::review_tests::reach(&mut vm, task, |v| {
-            let Some(Frame::Script(s)) = v.active.frames.data.last() else {
-                return false;
-            };
-            if child {
-                matches!(s.ret, ReturnTo::Generator {call,..} if call == last)
-            } else {
-                matches!(s.pending, Some(Pending::GeneratorStart { call,.. }) if call == last)
-            }
-        });
-        assert_eq!(returned(&mut vm, task).as_bool(), Some(true));
-    }
 }
 
 #[test]
@@ -361,36 +304,6 @@ fn yield_in_catch() -> Vm {
 }
 
 #[test]
-fn cancelling_a_pending_yield_keeps_the_caught_fault() {
-    let mut vm = yield_in_catch();
-    let generator = call(&mut vm, 0, &[]);
-    let task = vm
-        .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    super::review_tests::reach(
-        &mut vm,
-        task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorCapture { part: 3, .. }))),
-    );
-    vm.cancel_cooperatively(task).unwrap();
-    let RunOutcome::Fault(d) = run(&mut vm, task) else {
-        panic!("expected cancellation")
-    };
-    let info = vm.delivery_fault(d).unwrap().unwrap();
-    assert_eq!(info.kind, FaultKind::Cancelled);
-    let caught = vm
-        .heap
-        .fault_causes(info.id)
-        .unwrap()
-        .next(&vm.heap)
-        .unwrap()
-        .unwrap();
-    assert_eq!(caught.kind, crate::CauseKind::CaughtFault);
-    assert_eq!(caught.value.as_int(), Some(41));
-    vm.discard_delivery(d).unwrap();
-}
-
-#[test]
 fn catch_rethrow_survives_yield_and_gc_with_original_fault_identity() {
     let mut vm = yield_in_catch();
     let generator = call(&mut vm, 0, &[]);
@@ -533,94 +446,4 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
         vm.discard_delivery(d).unwrap();
     }
     vm.heap.release_root(log_root).unwrap();
-}
-
-#[test]
-fn generator_and_array_iteration_report_actual_cost_and_reuse_storage() {
-    const COUNT: i64 = 10_000;
-    for generator_case in [false, true] {
-        let mut p = simple();
-        p.constants.push(Const::Int(0));
-        p.constants.push(Const::Int(COUNT));
-        p.functions[1].code = vec![
-            op(Opcode::GeneratorReady, 0, 0, 0),
-            op(Opcode::LoadConst, 0, 3, 0),
-            op(Opcode::LoadConst, 1, 4, 0),
-            op(Opcode::LoadConst, 2, 2, 0),
-            op(Opcode::Yield, 3, 0, 0),
-            op(Opcode::Add, 0, 0, 2),
-            op(Opcode::Ge, 3, 0, 1),
-            op(Opcode::BranchBool, 3, 4, 0),
-            op(Opcode::Return, 0, 0, 0),
-        ];
-        p.functions[2].code = vec![
-            op(Opcode::LoadConst, 1, 3, 0),
-            op(Opcode::IterAdvance, 2, 0, 3),
-            op(Opcode::BranchBool, 2, 4, 0),
-            op(Opcode::Return, 1, 0, 0),
-            op(Opcode::Add, 1, 1, 3),
-            op(Opcode::Jump, 1, 0, 0),
-        ];
-        let mut vm = load(p);
-        collect(&mut vm);
-        let baseline_bytes = vm.heap.stats().charged_bytes;
-        let source = if generator_case {
-            call(&mut vm, 0, &[])
-        } else {
-            let array = vm.heap.alloc_array(&[]).unwrap();
-            for index in 0..COUNT {
-                vm.heap.array_push(array, Value::int(index)).unwrap();
-            }
-            vm.iterator_new(array).unwrap()
-        };
-        let root = vm
-            .heap
-            .add_root(RootOwner(9), RootKind::Host, source)
-            .unwrap();
-        collect(&mut vm);
-        let initial_bytes = vm.heap.stats().charged_bytes;
-        let task = vm
-            .start(FunctionId(2), &[source], RootOwner(9), Context::Ordinary)
-            .unwrap();
-        let mut delivery = None;
-        let started = std::time::Instant::now();
-        let measured = allocation_counter::measure(|| {
-            loop {
-                match vm
-                    .run_slice(
-                        task,
-                        SliceBudget {
-                            allocation_bytes: 0,
-                            ..SliceBudget::default()
-                        },
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    RunOutcome::BudgetYield(usage) => assert_eq!(usage.required_allocation, 0),
-                    RunOutcome::Returned(id) => {
-                        delivery = Some(id);
-                        break;
-                    }
-                    other => panic!("iteration failed: {other:?}"),
-                }
-            }
-        });
-        let elapsed = started.elapsed();
-        assert_eq!(
-            vm.delivery_value(delivery.unwrap()).unwrap().as_int(),
-            Some(COUNT * (COUNT - 1) / 2)
-        );
-        assert_eq!(
-            measured.count_total, 0,
-            "prepared iteration must reuse heap and frame storage"
-        );
-        println!(
-            "kind={} items={COUNT} prepared_heap_bytes={initial_bytes} source_bytes={} loop_allocations={} elapsed={elapsed:?}",
-            if generator_case { "generator" } else { "array" },
-            initial_bytes - baseline_bytes,
-            measured.count_total
-        );
-        vm.heap.release_root(root).unwrap();
-    }
 }

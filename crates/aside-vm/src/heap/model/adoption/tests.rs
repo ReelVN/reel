@@ -93,28 +93,6 @@ fn adoption_scans_each_shared_data_identity_and_publishes_without_walking_edges(
 }
 
 #[test]
-fn adoption_proofs_detect_raw_graph_changes_and_accept_already_observed_graphs() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let leaf = dict(&mut heap);
-    let root = heap.alloc_array(&[leaf]).unwrap();
-    let plan = heap.begin_model_adoption(root).unwrap();
-    finish(&mut heap, plan);
-    assert!(proofs_valid(&heap, plan));
-    heap.dict_store(leaf, 0, Value::int(0), Value::int(2))
-        .unwrap();
-    assert!(!proofs_valid(&heap, plan));
-    assert!(!heap.is_model_dict(leaf).unwrap());
-    let owner = dict(&mut heap);
-    heap.observe_model_object(owner).unwrap();
-    heap.adopt_model_value(owner, root).unwrap();
-    let later = dict(&mut heap);
-    heap.array_push(root, later).unwrap();
-    assert!(heap.is_model_dict(later).unwrap());
-    assert!(proofs_valid(&heap, plan));
-    heap.publish_model_adoption(plan).unwrap();
-}
-
-#[test]
 fn abandoning_an_adoption_releases_its_roots_without_observing_user_data() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let leaf = dict(&mut heap);

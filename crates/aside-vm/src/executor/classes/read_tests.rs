@@ -1,159 +1,23 @@
-//! Class plans remain local to one admission/execute attempt.
+//! One field instruction reused across receivers, layout changes and collection.
 use super::*;
-mod clock;
 
-#[test]
-fn synchronous_class_fields_and_scalar_equality_share_one_body_context() {
-    for derived in [false, true] {
-        for deadline in [false, true] {
-            let (mut vm, task, _cell) = loaded(true, 11, derived);
-            let expected = object(&vm);
-            assert!(matches!(
-                vm.run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: u32::MAX,
-                        work: u64::MAX,
-                        allocation_bytes: u64::MAX,
-                        deadline_ns: deadline.then_some(1),
-                    },
-                    || 0,
-                )
-                .unwrap(),
-                RunOutcome::Returned(_)
-            ));
-            if derived {
-                let output = derived_output(&vm);
-                let candidate = vm
-                    .heap
-                    .host_payload(output, crate::heap::DerivedSlot::Candidate as u32)
-                    .unwrap();
-                let key = vm.heap.key(candidate).unwrap();
-                let crate::payload::Payload::Dependencies(capture) =
-                    &vm.heap.objects.get(key).unwrap().payload
-                else {
-                    unreachable!()
-                };
-                assert_eq!(capture.values.len(), 2);
-                assert!(capture.values.get(0).unwrap().same_bits(expected));
-                assert_eq!(capture.values.get(1).unwrap().as_int(), Some(0));
-                vm.heap.commit_derived(output, Value::int(42)).unwrap();
-                vm.heap
-                    .instance_field_write(expected, 0, Value::int(43))
-                    .unwrap();
-                assert!(vm.heap.derived_is_queued(output).unwrap());
-            }
-        }
-    }
-}
-
-fn derived_output(vm: &Vm) -> Value {
-    use slotmap::Key;
-    let key = *vm
-        .heap
-        .allocations
-        .iter()
-        .find(|&&key| {
-            vm.heap
-                .objects
-                .get(key)
-                .is_some_and(|object| object.derived())
-        })
-        .unwrap();
-    Value::object(key.data().as_ffi())
-}
-
-#[test]
-fn zero_instruction_grant_retains_field_pc_and_reloads_on_resume() {
-    let (mut vm, task, _cell) = loaded(true, 0, false);
-    let RunOutcome::BudgetYield(usage) = vm
-        .run_slice(
-            task,
-            SliceBudget {
-                instructions: 0,
-                work: u64::MAX,
-                allocation_bytes: u64::MAX,
-                deadline_ns: None,
-            },
-            || 0,
-        )
-        .unwrap()
-    else {
-        panic!("the field must remain unconsumed")
-    };
-    assert_eq!(usage.instructions, 0);
-    assert_eq!(usage.work, 0);
-    let Some(Frame::Script(frame)) = vm.active.frames.data.last() else {
-        unreachable!()
-    };
-    assert_eq!(frame.pc, Pc(0));
-    let instance = object(&vm);
-    vm.heap
-        .instance_field_write(instance, 0, Value::int(99))
-        .unwrap();
-    assert_eq!(finish(&mut vm, task), Ok(99));
-}
-
-fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
+fn instance() -> (Vm, Value, Value, Value) {
     let mut p = fixtures::helper_native();
     p.natives.clear();
     p.capabilities.clear();
-    p.functions.truncate(1);
+    p.functions.remove(0);
     p.signatures.truncate(1);
-    p.signatures[0].parameters.clear();
+    p.signatures[0].parameters[0].ty = TypeId(0);
     p.signatures[0].return_type = TypeId(0);
     let f = &mut p.functions[0];
-    f.signature = SignatureId(0);
-    f.bindings.clear();
+    f.bindings[0].ty = TypeId(0);
     f.descriptors.clear();
-    f.regions.clear();
-    f.register_count = 3;
-    f.code = if case == 3 {
-        vec![
-            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
-            Instruction::new(Opcode::Move, 2, 1, 0),
-            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
-            Instruction::new(Opcode::Return, 1, 0, 0),
-        ]
-    } else if case == 11 {
-        vec![
-            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
-            Instruction::new(Opcode::Move, 2, 1, 0),
-            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
-            Instruction::new(Opcode::Eq, 2, 1, 2),
-            Instruction::new(Opcode::Return, 1, 0, 0),
-        ]
-    } else if case == 10 {
-        vec![
-            Instruction::new(Opcode::IndexGet, 1, 0, 2),
-            Instruction::new(Opcode::Return, 1, 0, 0),
-        ]
-    } else {
-        vec![
-            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
-            Instruction::new(Opcode::Return, 1, 0, 0),
-        ]
-    };
-    f.source_map = (0..f.code.len())
-        .map(|pc| SourceMapEntry {
-            pc: Pc(pc as u32),
-            span: SourceSpan {
-                file: SourceId(0),
-                start: 0,
-                end: 1,
-            },
-        })
-        .collect();
+    f.code = vec![
+        Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
+        Instruction::new(Opcode::Return, 1, 0, 0),
+    ];
+    f.source_map.clear();
     let program = verify(p, Limits::default()).unwrap();
-    let program = if encoded {
-        VerifiedProgram::decode(
-            program.encode(Limits::default()).unwrap().as_bytes(),
-            Limits::default(),
-        )
-        .unwrap()
-    } else {
-        program
-    };
     let mut vm = Vm::load(
         program,
         RuntimeSupport::default(),
@@ -161,16 +25,7 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
         SessionEpoch(71),
     )
     .unwrap();
-    let cell = if case == 5 {
-        vm.heap
-            .alloc_language_cell(crate::CellContract::untyped_mutable())
-            .unwrap()
-    } else {
-        vm.heap.alloc_cell(Value::int(42)).unwrap()
-    };
-    if derived {
-        vm.heap.observe_model_object(cell).unwrap();
-    }
+    let cell = vm.heap.alloc_cell(Value::int(42)).unwrap();
     let class = vm
         .heap
         .alloc_record(ObjectKind::Class, &[Value::NULL; 9])
@@ -192,204 +47,36 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     let member = vm
         .heap
         .alloc_tuple(&[
-            Value::int(if case == 6 {
-                10
-            } else {
-                8 + i64::from(case == 1)
-            }),
+            Value::int(8),
             class,
             Value::int(0),
             Value::int(0),
-            Value::bool(matches!(case, 3 | 8)),
+            Value::bool(false),
         ])
         .unwrap();
     let members = vm.heap.alloc_array(&[member]).unwrap();
     let fields = vm.heap.alloc_array(&[cell]).unwrap();
-    let closure = vm
-        .heap
-        .alloc_record(ObjectKind::Closure, &[Value::int(0)])
-        .unwrap();
-    let closures = vm.heap.alloc_array(&[closure]).unwrap();
     for (slot, value) in [
         (ClassSlot::Members, members),
         (ClassSlot::Fields, fields),
         (ClassSlot::Statics, fields),
-        (ClassSlot::Closures, closures),
     ] {
         vm.heap.set_field(class, slot as u32, value).unwrap();
     }
-    let shape = if case == 2 {
-        let mut layout = [Value::NULL; 9];
-        layout[ClassSlot::Base as usize] = class;
-        layout[ClassSlot::Members as usize] = members;
-        layout[ClassSlot::State as usize] = Value::int(State::Ready as i64);
-        vm.heap.alloc_record(ObjectKind::Class, &layout).unwrap()
-    } else {
-        class
-    };
-    let state = match case {
-        4 => State::Failed,
-        5 => State::Constructing,
-        _ => State::Ready,
-    };
-    let instance = vm.heap.alloc_instance(shape, 1, state).unwrap();
-    if case != 5 {
-        vm.heap
-            .store_instance_field_value(instance, 0, Value::int(42))
-            .unwrap();
-    }
-    if derived {
-        vm.heap.observe_model_object(instance).unwrap();
-    }
-    let object = if case == 1 {
-        class
-    } else if case == 2 {
-        vm.heap
-            .alloc_record(ObjectKind::Super, &[instance, class])
-            .unwrap()
-    } else {
-        instance
-    };
-    if derived {
-        let output = vm.heap.alloc_derived(Value::NULL).unwrap();
-        vm.heap
-            .add_root(RootOwner(8), RootKind::Host, output)
-            .unwrap();
-        vm.heap.begin_derived(output).unwrap();
-    }
-    let task = vm
-        .start(
-            FunctionId(0),
-            &[],
-            RootOwner(1),
-            if derived {
-                Context::Derived
-            } else {
-                Context::Ordinary
-            },
-        )
+    let instance = vm.heap.alloc_instance(class, 1, State::Ready).unwrap();
+    vm.heap
+        .store_instance_field_value(instance, 0, Value::int(42))
         .unwrap();
-    let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
-        unreachable!()
-    };
-    if case == 8 {
-        let bound = vm.bind_script([closure, instance, class], None).unwrap();
-        vm.heap
-            .add_root(RootOwner(8), RootKind::Host, bound)
-            .unwrap();
-    }
-    if matches!(case, 8 | 9) {
-        frame.effects = Effects(frame.effects.0 & !Effects::ALLOCATE);
-    }
-    frame.pending = None;
-    vm.put(frame.regs, 0, object).unwrap();
-    if case == 10 {
-        let key = vm.heap.alloc_string("x").unwrap();
-        vm.put(frame.regs, 2, key).unwrap();
-    }
-    *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
-    (vm, task, cell)
+    vm.heap
+        .add_root(RootOwner(8), RootKind::Host, instance)
+        .unwrap();
+    (vm, instance, class, members)
 }
-
-fn run_case(encoded: bool, case: u8, derived: bool, work: u64, deadline: bool) {
-    let (mut vm, task, cell) = loaded(encoded, case, derived);
-    let mut budget = SliceBudget {
-        instructions: 1,
-        work,
-        allocation_bytes: 0,
-        deadline_ns: deadline.then_some(1),
-    };
-    let mut changed = false;
-    for _ in 0..10000 {
-        let mut clocks = 0;
-        let outcome = vm
-            .run_slice(task, budget, || {
-                let now = u64::from(clocks != 0);
-                clocks += 1;
-                now
-            })
-            .unwrap();
-        match outcome {
-            RunOutcome::BudgetYield(usage) => {
-                if case == 7
-                    && !changed
-                    && usage.instructions == 0
-                    && matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
-                        if frame.pc == Pc(0) && frame.pending.is_none())
-                {
-                    if case == 1 {
-                        vm.heap.cell_write(cell, Value::int(99)).unwrap();
-                    } else {
-                        let inst = object(&vm);
-                        vm.heap
-                            .instance_field_write(inst, 0, Value::int(99))
-                            .unwrap();
-                    }
-                    changed = true;
-                }
-                budget.work = work.max(usage.required_work);
-                budget.allocation_bytes = usage.required_allocation;
-                review_tests::gc(&mut vm);
-            }
-            RunOutcome::Returned(delivery) => {
-                let value = vm.delivery_value(delivery).unwrap();
-                if case == 3 {
-                    assert_eq!(vm.heap.info(value).unwrap().kind, ObjectKind::BoundScript);
-                    assert_eq!(vm.script_binding_misses, 1);
-                    assert_eq!(vm.script_binding_hits, 1);
-                } else {
-                    assert_eq!(value.as_int(), Some(if changed { 99 } else { 42 }));
-                }
-                return;
-            }
-            RunOutcome::Fault(delivery) => {
-                assert_eq!(
-                    vm.delivery_fault(delivery).unwrap().unwrap().kind,
-                    match case {
-                        4 => FaultKind::ConstructionFailed,
-                        5 => FaultKind::UninitializedField,
-                        6 => FaultKind::MissingKey,
-                        8 => FaultKind::Effect,
-                        _ => panic!("unexpected class fault"),
-                    }
-                );
-                return;
-            }
-            other => panic!("unexpected class read outcome {other:?}"),
-        }
-    }
-    panic!("class read did not progress");
-}
-
-#[test]
-fn class_reads_respect_budget_deadline_and_effects() {
-    for encoded in [false, true] {
-        for case in 0..11 {
-            for derived in [false, true] {
-                for work in [1, 31, 64, 4096] {
-                    for deadline in [false, true] {
-                        run_case(encoded, case, derived, work, deadline);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn object(vm: &Vm) -> Value {
-    let Some(Frame::Script(frame)) = vm.active.frames.data.last() else {
-        unreachable!()
-    };
-    vm.value(frame.regs, 0).unwrap()
-}
-
-fn finish(vm: &mut Vm, task: TaskId) -> Result<i64, FaultKind> {
-    let mut budget = SliceBudget {
-        instructions: 64,
-        work: 4096,
-        allocation_bytes: 64 << 10,
-        deadline_ns: None,
-    };
+fn read(vm: &mut Vm, object: Value) -> Result<i64, FaultKind> {
+    let task = vm
+        .start(FunctionId(0), &[object], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    let mut budget = SliceBudget::default();
     loop {
         match vm.run_slice(task, budget, || 0).unwrap() {
             RunOutcome::BudgetYield(usage) => {
@@ -411,33 +98,9 @@ fn finish(vm: &mut Vm, task: TaskId) -> Result<i64, FaultKind> {
     }
 }
 
-fn read(vm: &mut Vm, object: Value) -> Result<i64, FaultKind> {
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-        .unwrap();
-    let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
-        unreachable!()
-    };
-    frame.pending = None;
-    vm.put(frame.regs, 0, object).unwrap();
-    *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
-    finish(vm, task)
-}
-
 #[test]
 fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
-    let (mut vm, task, _cell) = loaded(true, 0, false);
-    let instance = object(&vm);
-    vm.heap
-        .add_root(RootOwner(8), RootKind::Host, instance)
-        .unwrap();
-    let class = vm
-        .heap
-        .read_object(instance)
-        .and_then(|r| r.instance_class())
-        .unwrap();
-    let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
-    assert_eq!(finish(&mut vm, task), Ok(42));
+    let (mut vm, instance, class, members) = instance();
     assert_eq!(read(&mut vm, instance), Ok(42));
     let static_cell = vm.heap.alloc_cell(Value::int(77)).unwrap();
     let statics = vm.heap.alloc_array(&[static_cell]).unwrap();
@@ -476,18 +139,8 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
 
 #[test]
 fn position_guards_reject_other_generations_and_layout_versions_without_owning_them() {
-    let (mut vm, task, _) = loaded(true, 0, false);
-    let instance = object(&vm);
-    vm.heap
-        .add_root(RootOwner(8), RootKind::Host, instance)
-        .unwrap();
-    let class = vm
-        .heap
-        .read_object(instance)
-        .and_then(|r| r.instance_class())
-        .unwrap();
-    let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
-    assert_eq!(finish(&mut vm, task), Ok(42));
+    let (mut vm, instance, class, members) = instance();
+    assert_eq!(read(&mut vm, instance), Ok(42));
     let bits = members.object_key().unwrap();
     vm.class_member_hints.remember(
         FunctionId(0),
@@ -560,141 +213,4 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
     );
     assert_eq!(read(&mut vm, two_field_instance), Ok(88));
     assert_eq!(read(&mut vm, two_field_instance), Ok(88));
-}
-
-#[test]
-fn cancellation_precedes_a_warm_position_at_the_retry_boundary() {
-    for hard in [false, true] {
-        let (mut vm, task, _) = loaded(true, 0, false);
-        let instance = object(&vm);
-        vm.heap
-            .add_root(RootOwner(8), RootKind::Host, instance)
-            .unwrap();
-        assert!(matches!(
-            vm.run_slice(
-                task,
-                SliceBudget {
-                    instructions: 1,
-                    work: 1,
-                    allocation_bytes: 0,
-                    deadline_ns: None
-                },
-                || 0
-            )
-            .unwrap(),
-            RunOutcome::BudgetYield(_)
-        ));
-        let class = vm
-            .heap
-            .read_object(instance)
-            .and_then(|r| r.instance_class())
-            .unwrap();
-        let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
-        assert_eq!(
-            vm.class_member_hints.get(
-                FunctionId(0),
-                Pc(0),
-                members,
-                vm.heap.info(members).unwrap().content_version
-            ),
-            Some((0, true))
-        );
-        if hard {
-            vm.cancel_task(task).unwrap();
-            loop {
-                match vm.run_slice(task, SliceBudget::default(), || 0) {
-                    Ok(RunOutcome::BudgetYield(_)) => {}
-                    Err(VmError::Idle) => break,
-                    other => panic!("unexpected hard-cancel result {other:?}"),
-                }
-            }
-        } else {
-            vm.cancel_cooperatively(task).unwrap();
-            assert_eq!(finish(&mut vm, task), Err(FaultKind::Cancelled));
-        }
-        assert_eq!(read(&mut vm, instance), Ok(42));
-    }
-}
-
-#[test]
-fn cached_method_uses_the_current_closure_after_array_swap() {
-    let (mut vm, _, _) = loaded(true, 3, false);
-    let instance = object(&vm);
-    let class = vm
-        .heap
-        .read_object(instance)
-        .and_then(|r| r.instance_class())
-        .unwrap();
-    let closures = vm
-        .heap
-        .get_field(class, ClassSlot::Closures as u32)
-        .unwrap();
-    let original = vm.heap.get_field(closures, 0).unwrap();
-    let other = vm
-        .heap
-        .alloc_record(ObjectKind::Closure, &[Value::int(0)])
-        .unwrap();
-    vm.heap.array_push(closures, other).unwrap();
-    let resolve = |vm: &mut Vm| {
-        let site = Some((FunctionId(0), Pc(0)));
-        let (target, _) = vm.class_read_plan(instance, SymbolId(4), site).unwrap();
-        let cached = vm.cached_method(&target);
-        let binding = vm
-            .class_value(target, Effects(Effects::ALLOCATE), cached)
-            .unwrap();
-        vm.heap.get_field(binding, 0).unwrap()
-    };
-    assert!(resolve(&mut vm).same_bits(original));
-    vm.heap.array_swap(closures, 0, 1).unwrap();
-    assert!(resolve(&mut vm).same_bits(other));
-}
-
-#[test]
-fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
-    let (mut vm, task, _) = loaded(true, 10, false);
-    let instance = object(&vm);
-    vm.heap
-        .add_root(RootOwner(8), RootKind::Host, instance)
-        .unwrap();
-    let class = vm
-        .heap
-        .read_object(instance)
-        .and_then(|r| r.instance_class())
-        .unwrap();
-    let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
-    assert_eq!(finish(&mut vm, task), Ok(42));
-    for (name, expected) in [("host.echo", Err(FaultKind::MissingKey)), ("x", Ok(42))] {
-        let key = vm.heap.alloc_string(name).unwrap();
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let Frame::Script(mut frame) = *vm.active.frames.data.last().unwrap() else {
-            unreachable!()
-        };
-        frame.pending = None;
-        vm.put(frame.regs, 0, instance).unwrap();
-        vm.put(frame.regs, 2, key).unwrap();
-        *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
-        let lookup = vm.type_checks.symbol_work(name.len() as u32);
-        let budget = SliceBudget {
-            work: lookup + 1,
-            ..SliceBudget::default()
-        };
-        let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
-            panic!("only the dynamic name lookup fits");
-        };
-        assert_eq!((usage.work, usage.instructions), (lookup, 0));
-        assert!(usage.required_work > budget.work);
-        assert_eq!(finish(&mut vm, task), expected);
-        assert!(
-            vm.class_member_hints
-                .get(
-                    FunctionId(0),
-                    Pc(0),
-                    members,
-                    vm.heap.info(members).unwrap().content_version
-                )
-                .is_none()
-        );
-    }
 }

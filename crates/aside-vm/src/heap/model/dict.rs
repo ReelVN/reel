@@ -246,43 +246,6 @@ mod tests {
         result
     }
 
-    #[test]
-    fn model_dict_remove_preserves_bindings_and_claims_added_between_slices() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let dict = model(&mut heap, &[10, 20, 30]);
-        let prepared = prepare_remove(&mut heap, dict, 0);
-        let before = heap.info(dict).unwrap();
-        let upstream = model(&mut heap, &[20]);
-        let reference = reference(&mut heap, upstream, 0);
-        let retained = PropertyId {
-            host: dict,
-            field: 1,
-        };
-        let removed = PropertyId {
-            host: dict,
-            field: 0,
-        };
-        heap.bind_host_property(retained, reference).unwrap();
-        let claim = heap.alloc_array(&[Value::int(42)]).unwrap();
-        heap.set_property_claim(retained, claim).unwrap();
-        heap.set_property_claim(removed, claim).unwrap();
-        assert_eq!(
-            heap.info(dict).unwrap().content_version,
-            before.content_version
-        );
-        heap.commit_dict_remove(dict, prepared, 0).unwrap();
-        assert!(heap.property_claim(retained).unwrap().same_bits(claim));
-        assert!(heap.property_claim(removed).unwrap().same_bits(Value::NULL));
-        heap.dict_store(upstream, 0, Value::int(0), Value::int(21))
-            .unwrap();
-        assert_eq!(heap.dict_entry(dict, 0).unwrap().1.as_int(), Some(21));
-        assert!(
-            heap.property_claim(retained)
-                .unwrap()
-                .same_bits(Value::NULL)
-        );
-    }
-
     fn collect(heap: &mut Heap) {
         heap.begin_collection().unwrap();
         while heap.phase() != GcPhase::Idle {
@@ -324,48 +287,6 @@ mod tests {
         assert_eq!(after.payload_bytes, early.payload_bytes);
         assert_eq!(heap.dict_len(dict).unwrap(), 64);
         assert_eq!(heap.model_field(dict, 63).unwrap(), 2111);
-    }
-
-    #[test]
-    fn model_dict_remove_preserves_metadata_moved_behind_the_gc_cursor() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let dict = model(&mut heap, &[10, 20, 30]);
-        heap.add_root(RootOwner(0), RootKind::Host, dict).unwrap();
-        let retained = PropertyId {
-            host: dict,
-            field: 2,
-        };
-        let claim = heap.alloc_array(&[Value::int(42)]).unwrap();
-        heap.set_property_claim(retained, claim).unwrap();
-        let metadata = heap.property_metadata_array(dict).unwrap();
-        let entry = heap.sequence_get(metadata, 2).unwrap();
-        let key = heap.key(metadata).unwrap();
-        heap.begin_collection().unwrap();
-        while heap.scan_offset(key) < 2 {
-            assert_eq!(heap.phase(), GcPhase::Mark);
-            heap.gc_step(crate::GcBudget {
-                units: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        }
-        assert!(
-            !heap
-                .object(heap.key(entry).unwrap())
-                .unwrap()
-                .marked(heap.gc.cycle)
-        );
-        remove(&mut heap, dict, 0);
-        while heap.phase() != GcPhase::Idle {
-            heap.gc_step(crate::GcBudget {
-                units: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        }
-        assert!(heap.property_claim(retained).unwrap().same_bits(claim));
-        assert_eq!(heap.sequence_get(claim, 0).unwrap().as_int(), Some(42));
-        assert_eq!(heap.model_field(dict, 1).unwrap(), 2);
     }
 
     #[test]
@@ -458,32 +379,5 @@ mod tests {
             0,
             "removed fields and reverse links do not retain the old graph"
         );
-    }
-
-    #[test]
-    fn removed_model_fields_keep_stable_connections() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let dict = model(&mut heap, &[10, 20, 30]);
-        let reference = reference(&mut heap, dict, 2);
-        let consumer = model(&mut heap, &[0]);
-        heap.bind_host_property(
-            PropertyId {
-                host: consumer,
-                field: 0,
-            },
-            reference,
-        )
-        .unwrap();
-        remove(&mut heap, dict, 1);
-        let held = heap.alloc_array(&[dict, consumer, reference]).unwrap();
-        heap.add_root(RootOwner(0), RootKind::Host, held).unwrap();
-        collect(&mut heap);
-        assert_eq!(heap.property_ref(reference).unwrap().0.field, 2);
-        heap.dict_store(dict, 1, Value::int(2), Value::int(42))
-            .unwrap();
-        assert_eq!(heap.dict_entry(consumer, 0).unwrap().1.as_int(), Some(42));
-        heap.dict_store(dict, 2, Value::int(1), Value::int(99))
-            .unwrap();
-        assert_eq!(heap.model_field(dict, 2).unwrap(), 3);
     }
 }

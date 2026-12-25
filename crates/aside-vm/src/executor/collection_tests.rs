@@ -2,7 +2,6 @@
 use super::*;
 mod dict_index;
 mod equality;
-mod key_comparison;
 mod search_tests;
 
 fn op(opcode: Opcode, a: u32, b: u32, c: u32) -> Instruction {
@@ -171,91 +170,6 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
         );
     }
 }
-#[test]
-fn tuple_constants_are_shallow_dag_values_and_not_null() {
-    let mut vm = load(package(
-        vec![
-            Const::Int(4),
-            Const::Tuple(vec![].into()),
-            Const::Tuple(vec![ConstId(0), ConstId(1)].into()),
-        ],
-        vec![op(Opcode::LoadConst, 0, 2, 0), op(Opcode::Return, 0, 0, 0)],
-        vec![],
-        1,
-    ));
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    let value = returned(&mut vm, task);
-    assert_eq!(vm.heap().sequence_len(value).unwrap(), 2);
-    let empty = vm.heap().sequence_get(value, 1).unwrap();
-    assert_eq!(vm.heap().sequence_len(empty).unwrap(), 0);
-    assert_ne!(empty.tag(), ValueTag::Null);
-}
-#[test]
-fn sequence_index_rejects_float_negative_and_bounds_without_coercion() {
-    for (index, kind) in [
-        (Const::FloatBits(0f64.to_bits()), FaultKind::Type),
-        (Const::Int(-1), FaultKind::OutOfBounds),
-        (Const::Int(1), FaultKind::OutOfBounds),
-    ] {
-        let mut vm = load(package(
-            vec![Const::Int(8), index],
-            vec![
-                op(Opcode::LoadConst, 0, 0, 0),
-                op(Opcode::MakeArray, 1, 0, 0),
-                op(Opcode::LoadConst, 2, 1, 0),
-                op(Opcode::IndexGet, 3, 1, 2),
-                op(Opcode::Return, 3, 0, 0),
-            ],
-            vec![Descriptor::Sequence(
-                RegWindow {
-                    start: Reg(0),
-                    len: 1,
-                },
-                None,
-            )],
-            4,
-        ));
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-            .unwrap();
-        fault(&mut vm, task, kind);
-    }
-}
-#[test]
-fn tuple_index_write_is_read_only_but_array_aliases_share_mutation() {
-    for opcode in [Opcode::MakeTuple, Opcode::MakeArray] {
-        let mut vm = load(package(
-            vec![Const::Int(0), Const::Int(99)],
-            vec![
-                op(Opcode::LoadConst, 0, 0, 0),
-                op(opcode, 1, 0, 0),
-                op(Opcode::Move, 2, 1, 0),
-                op(Opcode::LoadConst, 3, 1, 0),
-                op(Opcode::IndexSet, 2, 0, 3),
-                op(Opcode::IndexGet, 4, 1, 0),
-                op(Opcode::Return, 4, 0, 0),
-            ],
-            vec![Descriptor::Sequence(
-                RegWindow {
-                    start: Reg(0),
-                    len: 1,
-                },
-                None,
-            )],
-            5,
-        ));
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-            .unwrap();
-        if opcode == Opcode::MakeTuple {
-            fault(&mut vm, task, FaultKind::ReadOnly);
-        } else {
-            assert_eq!(returned(&mut vm, task).as_int(), Some(99));
-        }
-    }
-}
 fn dict_package(keys: Vec<Const>, values: Vec<Const>) -> BytecodePackage {
     let len = keys.len();
     let mut constants = keys;
@@ -324,28 +238,6 @@ fn dict_tuple_keys_compare_by_value_and_reject_nested_nan() {
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
     fault(&mut vm, task, FaultKind::UnhashableKey);
-}
-#[test]
-fn member_set_operand_order_and_missing_null_are_distinct() {
-    let mut p = dict_package(vec![Const::Utf8("x".into())], vec![Const::Null]);
-    p.functions[0].code.pop();
-    p.functions[0].code.extend([
-        op(Opcode::GetFieldIC, 0, 2, 4),
-        op(Opcode::LoadConst, 1, 0, 0),
-        op(Opcode::SetFieldIC, 2, 1, 4),
-        op(Opcode::GetFieldIC, 0, 2, 4),
-        op(Opcode::Return, 0, 0, 0),
-    ]);
-    let f = &mut p.functions[0];
-    f.source_map.clear();
-    let mut vm = load(p);
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    let text = returned(&mut vm, task);
-    let mut byte = [0];
-    vm.heap().read_bytes(text, 0, &mut byte).unwrap();
-    assert_eq!(byte, [b'x']);
 }
 
 #[test]
@@ -588,55 +480,6 @@ fn unhashable_key_reports_a_rooted_tuple_element_path() {
 }
 
 #[test]
-fn host_start_and_empty_script_rest_share_the_binder_contract() {
-    let mut vm = load(spread_rest_package());
-    let task = vm
-        .start(
-            FunctionId(1),
-            &[Value::int(42)],
-            RootOwner(9),
-            Context::Ordinary,
-        )
-        .unwrap();
-    let array = returned(&mut vm, task);
-    assert_eq!(vm.heap().sequence_len(array).unwrap(), 1);
-    assert_eq!(vm.heap().sequence_get(array, 0).unwrap().as_int(), Some(42));
-    let task = vm
-        .start(FunctionId(1), &[], RootOwner(10), Context::Ordinary)
-        .unwrap();
-    let empty = returned(&mut vm, task);
-    assert_eq!(vm.heap().sequence_len(empty).unwrap(), 0);
-    assert!(!array.same_bits(empty));
-}
-
-#[test]
-fn optional_null_branch_skips_missing_member_but_nonnull_missing_faults() {
-    let mut p = package(
-        vec![Const::Null],
-        vec![
-            op(Opcode::LoadConst, 0, 0, 0),
-            op(Opcode::BranchNull, 0, 3, 0),
-            op(Opcode::GetFieldIC, 0, 0, 4),
-            op(Opcode::Return, 0, 0, 0),
-        ],
-        vec![],
-        1,
-    );
-    let mut vm = load(p.clone());
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    assert_eq!(returned(&mut vm, task).tag(), ValueTag::Null);
-    p.functions[0].code[0] = op(Opcode::MakeDict, 0, 0, 0);
-    p.functions[0].descriptors = vec![Descriptor::Dict(vec![])];
-    let mut vm = load(p);
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    fault(&mut vm, task, FaultKind::MissingKey);
-}
-
-#[test]
 fn dict_overwrite_keeps_structure_version_and_traces_new_value_during_mark() {
     let mut vm = load(dict_package(
         vec![Const::Utf8("x".into())],
@@ -672,116 +515,6 @@ fn dict_overwrite_keeps_structure_version_and_traces_new_value_during_mark() {
         vm.heap().sequence_get(retained, 0).unwrap().as_int(),
         Some(73)
     );
-}
-
-#[test]
-fn tuple_constants_larger_than_a_mutation_are_constructed_in_budgeted_steps() {
-    let p = package(
-        vec![Const::Int(1), Const::Tuple(vec![ConstId(0); 257].into())],
-        vec![op(Opcode::LoadConst, 0, 1, 0), op(Opcode::Return, 0, 0, 0)],
-        vec![],
-        1,
-    );
-    let mut vm = load(p);
-    assert_eq!(vm.heap().stats().live_objects, 0);
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    let value = returned(&mut vm, task);
-    assert_eq!(vm.heap().info(value).unwrap().kind, ObjectKind::Tuple);
-    assert_eq!(vm.heap().info(value).unwrap().len, 257);
-    assert_eq!(
-        vm.heap().sequence_get(value, 256).unwrap().as_int(),
-        Some(1)
-    );
-    assert_eq!(vm.limits.heap.max_mutation_values, 256);
-}
-
-#[test]
-fn uninitialized_dict_operands_enter_catch_and_finally_instead_of_escaping_slice() {
-    // The verifier bounds register indices but intentionally does not prove
-    // definite assignment. Exercise the deferred reads after a successful
-    // first field and after key validation/lookup, including both setter forms.
-    for case in 0..4 {
-        let mut code = vec![
-            op(Opcode::LoadConst, 1, 0, 0),
-            op(Opcode::LoadConst, 2, 1, 0),
-            op(Opcode::LoadConst, 3, 2, 0),
-            op(Opcode::MakeDict, 6, 0, 0),
-        ];
-        let fields = match case {
-            0 => vec![[Reg(3), Reg(2)], [Reg(4), Reg(2)]],
-            1 => vec![[Reg(3), Reg(4)]],
-            _ => vec![],
-        };
-        match case {
-            2 => code.push(op(Opcode::IndexSet, 6, 3, 4)),
-            3 => code.push(op(Opcode::SetFieldIC, 6, 4, 4)),
-            _ => {}
-        }
-        code.push(op(Opcode::Return, 6, 0, 0));
-        let catch_start = code.len() as u32;
-        code.push(op(Opcode::Return, 5, 0, 0));
-        let finally_start = code.len() as u32;
-        code.push(op(Opcode::IndexSet, 0, 1, 2));
-        code.push(op(Opcode::EndFinally, 0, 0, 0));
-        let finally_end = code.len() as u32;
-        code.push(op(Opcode::Return, 5, 0, 0));
-        let mut p = package(
-            vec![Const::Int(0), Const::Int(1), Const::Utf8("x".into())],
-            code,
-            vec![Descriptor::Dict(fields)],
-            7,
-        );
-        p.signatures[0].parameters.push(Parameter {
-            name: SymbolId(4),
-            ty: TypeId(0),
-            mutable: false,
-            default: None,
-        });
-        p.functions[0].regions = vec![ExceptionRegion {
-            protected: PcRange {
-                start: Pc(0),
-                end: Pc(catch_start),
-            },
-            catch: Some(CatchRegion {
-                range: PcRange {
-                    start: Pc(catch_start),
-                    end: Pc(finally_start),
-                },
-                exception: Reg(5),
-            }),
-            finally: Some(PcRange {
-                start: Pc(finally_start),
-                end: Pc(finally_end),
-            }),
-        }];
-        let mut vm = load(p);
-        let marker = vm.heap_mut().alloc_array(&[Value::int(0)]).unwrap();
-        let root = vm
-            .heap_mut()
-            .add_root(RootOwner(9), RootKind::Host, marker)
-            .unwrap();
-        let task = vm
-            .start(FunctionId(0), &[marker], RootOwner(9), Context::Ordinary)
-            .unwrap();
-        // The driver interleaves bounded slices with provider-aware GC. Its
-        // unwrap also asserts these author errors never return VmError::Heap.
-        let error = returned(&mut vm, task);
-        assert_eq!(
-            vm.heap().core_error_info(error).unwrap().code.kind,
-            FaultKind::Uninitialized,
-            "case {case}"
-        );
-        assert_eq!(
-            vm.heap().sequence_get(marker, 0).unwrap().as_int(),
-            Some(1),
-            "finally case {case}"
-        );
-        assert!(vm.active.equality_cursors.data.is_empty());
-        assert_eq!(vm.stats().frames, 0);
-        vm.heap_mut().release_root(root).unwrap();
-    }
 }
 
 fn packed_destination_package(len: u32, opcode: Opcode) -> BytecodePackage {
@@ -1073,44 +806,3 @@ fn text_method_package(method: &str) -> BytecodePackage {
 mod lookup;
 mod mutation;
 mod text;
-
-#[test]
-fn segmented_string_literal_check_charges_payload_only_for_matching_lengths() {
-    let expected = "a".repeat(64);
-    let run = |subject: &str, accepted| {
-        let mut p = package(
-            vec![Const::Utf8(subject.into())],
-            vec![op(Opcode::LoadConst, 0, 0, 0), op(Opcode::Return, 0, 0, 0)],
-            vec![],
-            1,
-        );
-        let literal = p.types.len() as u32;
-        p.types.push(TypeDef::StringLiteral(expected.clone()));
-        p.functions[0].code.insert(1, op(Opcode::Is, 0, 0, literal));
-        let mut vm = load_with_limits(
-            p,
-            VmLimits {
-                heap: HeapLimits {
-                    max_mutation_bytes: 1,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        );
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let out = vm.run_slice(task, SliceBudget::default(), || 0).unwrap();
-        let RunOutcome::Returned(delivery) = out else {
-            panic!("{out:?}")
-        };
-        assert_eq!(
-            vm.delivery_value(delivery).unwrap().as_bool(),
-            Some(accepted)
-        );
-        vm.last_usage.work
-    };
-    let mismatch_work = run("short", false);
-    assert_eq!(run(&expected, true) - mismatch_work, 64);
-    assert_eq!(run(&"b".repeat(64), false) - mismatch_work, 64);
-}

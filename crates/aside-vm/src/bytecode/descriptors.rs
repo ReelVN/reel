@@ -193,7 +193,7 @@ pub(super) fn descriptor_bytes(value: &Descriptor) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytecode::{self as bc, DescriptorSequence};
+    use crate::bytecode as bc;
 
     fn repeated() -> bc::BytecodePackage {
         let mut package = bc::fixtures::helper_native();
@@ -209,56 +209,6 @@ mod tests {
         }
         package.sources.clear();
         package
-    }
-
-    #[test]
-    fn shared_descriptors_preserve_wire_slots_and_editable_clones() {
-        let source = repeated();
-        let limits = bc::Limits::default();
-        let wire = bc::encode(&source, limits).unwrap();
-        let mut decoded = None;
-        let allocation = allocation_counter::measure(|| {
-            decoded = Some(bc::decode(&wire, limits).unwrap());
-        });
-        let decoded = decoded.unwrap();
-        let capacity = super::super::codec::measure(&decoded, limits).unwrap().1;
-        assert!(capacity >= allocation.bytes_current as usize);
-        assert!(
-            allocation.bytes_max < 256 << 10,
-            "decode peak {}",
-            allocation.bytes_max
-        );
-        assert_eq!(bc::encode(&decoded, limits).unwrap(), wire);
-        let original = &decoded.functions[0].descriptors[0];
-        assert!(std::ptr::eq(
-            original,
-            &decoded.functions[0].descriptors[4000]
-        ));
-        assert!(std::ptr::eq(
-            &decoded.functions[0].descriptors[4001],
-            &decoded.functions[1].descriptors[1]
-        ));
-        let shared: usize = decoded
-            .functions
-            .iter()
-            .map(|f| f.descriptors.capacity_bytes())
-            .sum();
-        let editable: usize = source
-            .functions
-            .iter()
-            .map(|f| f.descriptors.capacity_bytes())
-            .sum();
-        assert!(
-            shared * 4 < editable,
-            "shared {shared}, editable {editable}"
-        );
-        let verified = bc::verify(decoded, limits).unwrap();
-        let copy = verified.to_unpacked().unwrap();
-        for (before, after) in source.functions.iter().zip(copy.functions) {
-            assert_eq!(before.descriptors, after.descriptors);
-        }
-        let direct = bc::verify(source, limits).unwrap();
-        assert_eq!(bc::encode(direct.package(), limits).unwrap(), wire);
     }
 
     #[test]

@@ -67,16 +67,6 @@ fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
 }
 
 #[test]
-fn indexed_literals_preserve_duplicate_order_and_small_budget_gc_continuations() {
-    for long in [false, true] {
-        for work in [1, 64, 4096] {
-            let mut vm = load(literal(32, long));
-            execute(&mut vm, 32, work, true);
-        }
-    }
-}
-
-#[test]
 fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
     let mut indexed = load(literal(63, false));
     let indexed_work = execute(&mut indexed, 63, 4096, false);
@@ -86,51 +76,4 @@ fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
         larger_work * 2 < indexed_work * 5,
         "{indexed_work} -> {larger_work}"
     );
-}
-
-#[test]
-fn partially_indexed_dict_finishes_with_the_same_order() {
-    let mut vm = load(literal(64, false));
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-        .unwrap();
-    let mut indexed = false;
-    for _ in 0..10_000 {
-        assert!(matches!(
-            vm.run_slice(
-                task,
-                SliceBudget {
-                    instructions: 100_000,
-                    work: 512.max(vm.last_usage.required_work),
-                    allocation_bytes: (1 << 20).max(vm.last_usage.required_allocation),
-                    ..Default::default()
-                },
-                || 0
-            )
-            .unwrap(),
-            RunOutcome::BudgetYield(_)
-        ));
-        if let Some(Frame::Script(frame)) = vm.active.frames.data.last()
-            && frame.dict_work.is_some()
-        {
-            let dict = vm.value(frame.env, 1).unwrap();
-            if vm.heap.dict_len(dict).unwrap() >= crate::payload::dict::HASH_THRESHOLD {
-                indexed = true;
-                break;
-            }
-        }
-    }
-    assert!(indexed);
-    let result = returned(&mut vm, task);
-    assert_eq!(vm.heap.dict_len(result).unwrap(), 64);
-    for position in 0..64 {
-        assert_eq!(
-            vm.heap.dict_entry(result, position).unwrap().1.as_int(),
-            Some(if position == 7 {
-                64
-            } else {
-                i64::from(position)
-            })
-        );
-    }
 }

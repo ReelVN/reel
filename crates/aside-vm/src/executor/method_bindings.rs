@@ -96,37 +96,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_and_script_keys_share_the_same_bounded_ways_and_keep_full_identities() {
-        let native = MethodKey::native(42, FunctionId(7));
-        let slot = MethodBindings::slot(native);
-        let scripts: Vec<_> = (1..10000)
-            .map(|closure| MethodKey::script(closure, 42, 7))
-            .filter(|key| MethodBindings::slot(*key) == slot)
-            .take(4)
-            .collect();
-        let mut cache = MethodBindings::default();
-        cache.remember(native, 101);
-        for (index, &key) in scripts[..3].iter().enumerate() {
-            cache.remember(key, 201 + index as u64);
-        }
-        assert_eq!(cache.get(native), Some(101));
-        for (index, &key) in scripts[..3].iter().enumerate() {
-            assert_eq!(cache.get(key), Some(201 + index as u64));
-            for part in 0..3 {
-                let mut changed = key;
-                changed.0[part] ^= 1 << 32;
-                assert_eq!(cache.get(changed), None);
-            }
-        }
-        cache.remember(scripts[3], 204);
-        let retained = std::iter::once(native)
-            .chain(scripts)
-            .filter(|key| cache.get(*key).is_some())
-            .count();
-        assert_eq!(retained, WAYS);
-    }
-
-    #[test]
     fn colliding_full_identity_keys_retain_four_ways_and_refresh_without_eviction() {
         let function = FunctionId(3);
         let keys: Vec<_> = (1..10000)

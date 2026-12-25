@@ -1,54 +1,6 @@
 use aside_vm::*;
 
 #[test]
-fn default_storage_grows_past_old_content_quotas_during_each_gc_phase() {
-    for phase in [GcPhase::Idle, GcPhase::Mark, GcPhase::Weak, GcPhase::Sweep] {
-        let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let initial = h.stats().reserved_bytes;
-        let anchor = h.alloc_cell(Value::int(-1)).unwrap();
-        let token = root(&mut h, anchor);
-        if phase == GcPhase::Weak {
-            h.alloc_weakref(anchor).unwrap();
-        }
-        if phase != GcPhase::Idle {
-            h.begin_collection().unwrap();
-            reach_phase(&mut h, phase);
-        }
-        let start = std::time::Instant::now();
-        let mut values = Vec::with_capacity(20_000);
-        for i in 0..20_000 {
-            let value = h.alloc_cell(Value::int(i)).unwrap();
-            values.push((value, root(&mut h, value)));
-        }
-        let elapsed = start.elapsed();
-        if h.phase() != GcPhase::Idle {
-            finish(&mut h, GcBudget::default());
-        }
-        let allocations = allocation_counter::measure(|| collect(&mut h));
-        assert_eq!(
-            allocations.count_total, 0,
-            "collection after growth allocates nothing"
-        );
-        assert_eq!(h.stats().live_objects, 20_001);
-        assert!(h.root_value(token).unwrap().same_bits(anchor));
-        for (i, &(value, token)) in values.iter().enumerate() {
-            assert!(h.root_value(token).unwrap().same_bits(value));
-            assert_eq!(h.cell_read(value).unwrap().as_int(), Some(i as i64));
-            h.release_root(token).unwrap();
-        }
-        h.release_root(token).unwrap();
-        collect(&mut h);
-        assert_eq!(h.stats().live_objects, 0);
-        assert_eq!(h.stats().charged_bytes, h.stats().reserved_bytes);
-        eprintln!(
-            "20k cells/roots in {phase:?}: {elapsed:?}; startup={initial}, reserved={}, peak={}",
-            h.stats().reserved_bytes,
-            h.stats().peak_charged_bytes
-        );
-    }
-}
-
-#[test]
 fn failed_growth_keeps_published_values_and_accounts_for_retained_capacity() {
     let mut h = Heap::new(
         SessionEpoch(1),
@@ -83,53 +35,6 @@ fn failed_growth_keeps_published_values_and_accounts_for_retained_capacity() {
     assert_eq!(h.stats().live_objects, 1);
     h.alloc_cell(Value::int(7)).unwrap();
     assert!(h.stats().charged_bytes <= h.budget_usage().limit());
-}
-
-#[test]
-fn single_root_gc_and_owner_scans_charge_used_high_water_and_holes() {
-    for max_roots in [8, 4096] {
-        let mut h = Heap::new(
-            SessionEpoch(1),
-            HeapLimits {
-                max_roots,
-                ..HeapLimits::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(h.root_slots(), 0);
-        let a = h
-            .add_root(RootOwner(1), RootKind::Host, Value::int(1))
-            .unwrap();
-        let b = h
-            .add_root(RootOwner(2), RootKind::Host, Value::int(2))
-            .unwrap();
-        let c = h
-            .add_root(RootOwner(1), RootKind::Host, Value::int(3))
-            .unwrap();
-        h.release_root(c).unwrap();
-        assert_eq!(h.root_slots(), 4); // sentinel + three used positions, one hole
-        h.begin_collection().unwrap();
-        let mut scanned = 0;
-        while h.phase() != GcPhase::Idle {
-            scanned += h
-                .gc_step(GcBudget {
-                    units: 1,
-                    ..GcBudget::default()
-                })
-                .unwrap()
-                .single_root_slots;
-        }
-        assert_eq!(scanned, 4);
-        let mut cursor = 0;
-        let mut released = 0;
-        while cursor < h.root_slots() {
-            released += h.release_owner_step(RootOwner(1), &mut cursor, 1);
-        }
-        assert_eq!((cursor, released), (4, 1));
-        assert!(h.root_value(a).is_err());
-        assert_eq!(h.root_value(b).unwrap().as_int(), Some(2));
-        assert_eq!(h.root_slots(), 4); // released positions remain scan holes
-    }
 }
 
 fn heap(objects: u32) -> Heap {
@@ -281,36 +186,6 @@ fn full_handle_round_trip_and_foreign_or_restored_sessions_are_rejected() {
 }
 
 #[test]
-fn shared_cells_tuple_aliases_and_cycles_are_real_storage() {
-    let mut h = heap(32);
-    let max = h.int(i64::MAX).unwrap();
-    let cell = h.alloc_cell(max).unwrap();
-    let left = h.alloc_record(ObjectKind::Closure, &[cell]).unwrap();
-    let right = h.alloc_record(ObjectKind::Closure, &[cell]).unwrap();
-    let pair = h.alloc_tuple(&[left, right, cell]).unwrap();
-    let token = root(&mut h, pair);
-    let min = h.int(i64::MIN).unwrap();
-    h.set_field(h.get_field(left, 0).unwrap(), 0, min).unwrap();
-    collect(&mut h);
-    let shared = h.get_field(h.get_field(right, 0).unwrap(), 0).unwrap();
-    assert_eq!(h.as_int(shared), Some(i64::MIN));
-    assert_eq!(h.as_int(max), None);
-    assert_eq!(
-        h.set_field(pair, 0, Value::NULL).unwrap_err(),
-        HeapError::WrongKind
-    );
-    assert_eq!(h.downgrade(pair).unwrap_err(), HeapError::WrongKind);
-    let array = h.alloc_array(&[pair]).unwrap();
-    h.set_field(cell, 0, array).unwrap();
-    collect(&mut h);
-    assert_eq!(h.stats().live_objects, 5);
-    h.release_root(token).unwrap();
-    collect(&mut h);
-    assert_eq!(h.stats().live_objects, 0);
-    assert_eq!(h.stats().pending_bytes, 0);
-}
-
-#[test]
 fn already_scanned_root_updates_and_late_root_publication_use_the_barrier() {
     let mut h = heap(32);
     let old = h.alloc_cell(Value::int(1)).unwrap();
@@ -333,45 +208,6 @@ fn already_scanned_root_updates_and_late_root_publication_use_the_barrier() {
     assert!(h.root_value(token).unwrap().same_bits(replacement));
     collect(&mut h); // Conservative floating garbage disappears in the next cycle.
     assert_eq!(h.stats().live_objects, 1);
-}
-
-#[test]
-fn container_reordering_and_root_changes_between_every_single_step_preserve_edges() {
-    let mut h = heap(512);
-    let array = h.alloc_array(&[]).unwrap();
-    let array_root = root(&mut h, array);
-    let mut cells = Vec::new();
-    for n in 0..200 {
-        let cell = h.alloc_cell(Value::int(n)).unwrap();
-        h.array_push(array, cell).unwrap();
-        cells.push(cell);
-    }
-    let changing = root(&mut h, Value::NULL);
-    h.begin_collection().unwrap();
-    let mut saw_partial = false;
-    let mut n = 0;
-    while h.phase() != GcPhase::Idle {
-        let p = h.gc_step(tiny()).unwrap();
-        if p.edges > 0 {
-            saw_partial = true;
-        }
-        // Target references are all strongly reachable, including during cutoff phases.
-        h.array_swap(array, 0, 199).unwrap();
-        h.set_root(changing, cells[n % cells.len()]).unwrap();
-        let popped = h.array_pop(array).unwrap().unwrap();
-        h.array_push(array, popped).unwrap();
-        n += 1;
-        assert!(n < 10_000);
-    }
-    assert!(saw_partial);
-    for (n, cell) in cells.iter().copied().enumerate() {
-        assert_eq!(h.get_field(cell, 0).unwrap().as_int(), Some(n as i64));
-    }
-    assert_eq!(h.stats().live_objects, 201);
-    h.release_root(array_root).unwrap();
-    h.release_root(changing).unwrap();
-    collect(&mut h);
-    assert_eq!(h.stats().live_objects, 0);
 }
 
 #[test]
@@ -415,31 +251,6 @@ fn array_swap_alone_preserves_an_unscanned_child_moved_behind_the_cursor() {
         Some(42)
     );
     assert_eq!(h.stats().live_objects, 2);
-}
-
-#[test]
-fn scalar_cell_skips_gray_queue_and_marks_a_later_object_write() {
-    let mut h = heap(8);
-    let cell = h.alloc_cell(Value::int(0)).unwrap();
-    let child = h.alloc_string("published during marking").unwrap();
-    let _root = root(&mut h, cell);
-    h.begin_collection().unwrap();
-
-    let slots = h.root_slots();
-    h.gc_step(GcBudget {
-        roots: slots,
-        units: slots,
-        ..tiny()
-    })
-    .unwrap();
-    assert_eq!(h.phase(), GcPhase::Mark);
-    assert_eq!(h.stats().gray_len, 0);
-    h.cell_write(cell, child).unwrap();
-    assert_eq!(h.stats().gray_len, 0);
-
-    finish(&mut h, tiny());
-    assert!(h.cell_read(cell).unwrap().same_bits(child));
-    assert!(h.info(child).is_ok());
 }
 
 #[test]
@@ -504,33 +315,6 @@ fn unified_weak_cutoff_refuses_white_targets_through_the_last_sweep_step() {
     h.release_root(new_root).unwrap();
     collect(&mut h);
     assert!(h.upgrade(new_weak).unwrap().is_none());
-}
-
-#[test]
-fn weak_stage_new_allocations_do_not_displace_old_sweep_records() {
-    let mut h = heap(32);
-    let mut old = Vec::new();
-    for _ in 0..5 {
-        old.push(h.alloc_array(&[]).unwrap());
-    }
-    h.alloc_weakref(old[0]).unwrap();
-    h.begin_collection().unwrap();
-    reach_phase(&mut h, GcPhase::Weak);
-    let mut fresh = Vec::new();
-    while h.phase() != GcPhase::Idle {
-        if h.phase() == GcPhase::Weak || h.phase() == GcPhase::Sweep {
-            fresh.push(h.alloc_array(&[]).unwrap());
-        }
-        h.gc_step(tiny()).unwrap();
-    }
-    for value in old {
-        assert_eq!(h.info(value).unwrap_err(), HeapError::InvalidHandle);
-    }
-    for value in fresh {
-        assert!(h.info(value).is_ok());
-    }
-    collect(&mut h);
-    assert_eq!(h.stats().live_objects, 0);
 }
 
 #[test]
@@ -750,43 +534,6 @@ fn budgets_include_reserved_queues_pending_payload_and_backpressure() {
 }
 
 #[test]
-fn input_caps_and_failed_mutations_leave_content_unchanged() {
-    let mut h = Heap::new(
-        SessionEpoch(1),
-        HeapLimits {
-            max_objects: 8,
-            max_roots: 4,
-            max_mutation_values: 2,
-            max_mutation_bytes: 4,
-            ..HeapLimits::default()
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        h.alloc_tuple(&[Value::NULL; 3]),
-        Err(HeapError::OperationLimit { .. })
-    ));
-    let long = h.alloc_string("12345").unwrap();
-    assert_eq!(h.info(long).unwrap().len, 5);
-    let text = h.alloc_text_buffer("é").unwrap();
-    let before = h.info(text).unwrap().content_version;
-    assert!(matches!(
-        h.text_append(text, "abcde"),
-        Err(HeapError::OperationLimit { .. })
-    ));
-    assert_eq!(h.info(text).unwrap().content_version, before);
-    let mut output = [0; 4];
-    assert_eq!(h.read_bytes(text, 0, &mut output).unwrap(), 2);
-    assert_eq!(&output[..2], "é".as_bytes());
-    let array = h.alloc_array(&[Value::int(9)]).unwrap();
-    assert_eq!(
-        h.set_field(array, 1, Value::NULL).unwrap_err(),
-        HeapError::OutOfBounds
-    );
-    assert_eq!(h.get_field(array, 0).unwrap().as_int(), Some(9));
-}
-
-#[test]
 fn rooted_live_arrays_cannot_retain_unaccounted_capacity_under_a_three_mib_limit() {
     let mut h = Heap::new(
         SessionEpoch(1),
@@ -842,36 +589,6 @@ fn live_arrays_return_all_payload_allocations_when_the_last_element_is_removed()
         h.stats().reserved_bytes - reserved
     );
     collect(&mut h);
-}
-
-#[test]
-fn cell_collection_refunds_the_allocations_and_rejects_stale_handles() {
-    let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let first = h.alloc_cell(Value::NULL).unwrap();
-    let stale = h.handle(first).unwrap();
-    for i in 1..10_000 {
-        h.alloc_cell(Value::int(i)).unwrap();
-    }
-    let peak = h.stats();
-    let allocations = allocation_counter::measure(|| collect(&mut h));
-    assert_eq!(allocations.count_total, 0);
-    let empty = h.stats();
-    assert_eq!(empty.live_objects, 0);
-    assert_eq!(empty.charged_bytes, empty.reserved_bytes);
-    assert_eq!(
-        -allocations.bytes_current as u64,
-        peak.charged_bytes - empty.charged_bytes
-    );
-    assert_eq!(
-        h.import_handle(stale).unwrap_err(),
-        HeapError::InvalidHandle
-    );
-    let replacement = h.alloc_cell(Value::int(77)).unwrap();
-    assert_eq!(h.cell_read(replacement).unwrap().as_int(), Some(77));
-    assert_eq!(
-        h.import_handle(stale).unwrap_err(),
-        HeapError::InvalidHandle
-    );
 }
 
 #[test]

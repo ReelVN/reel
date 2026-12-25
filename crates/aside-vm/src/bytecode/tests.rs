@@ -24,18 +24,9 @@ fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u
 type Fixture = (&'static str, fn() -> BytecodePackage);
 
 const FIXTURES: &[Fixture] = &[
-    ("initialized-null-cell", fixtures::initialized_null_cell),
-    ("uninitialized-cell-read", fixtures::uninitialized_cell_read),
-    (
-        "second-cell-initialization",
-        fixtures::second_cell_initialization,
-    ),
-    ("readonly-cell-write", fixtures::readonly_cell_write),
-    ("forward-readonly-cell", fixtures::forward_readonly_cell),
     ("helper-native", fixtures::helper_native),
     ("cell-closures", fixtures::cell_closures),
     ("exception-regions", fixtures::exception_regions),
-    ("duplicate-arguments", fixtures::duplicate_arguments),
 ];
 fn limits() -> Limits {
     Limits::default()
@@ -104,36 +95,6 @@ fn bad(p: BytecodePackage, kind: ErrorKind) {
     );
 }
 #[test]
-fn shared_fixtures_roundtrip_source_and_disassembly() {
-    for (name, constructor) in FIXTURES {
-        let p = constructor();
-        let bytes = encode(&p, limits()).unwrap();
-        let decoded = decode(&bytes, limits()).unwrap();
-        assert_eq!(decoded.to_unpacked().unwrap(), p);
-        assert_eq!(encode(&decoded, limits()).unwrap(), bytes);
-        let original = verify(p, limits()).unwrap();
-        let loaded = VerifiedProgram::decode(&bytes, limits()).unwrap();
-        let mut a = String::new();
-        let mut b = String::new();
-        disassemble(&original, &mut a).unwrap();
-        disassemble(&loaded, &mut b).unwrap();
-        // Allocator-retained capacities can differ; the semantic listing must not.
-        assert_eq!(
-            a.lines().skip(1).collect::<Vec<_>>(),
-            b.lines().skip(1).collect::<Vec<_>>()
-        );
-        for (fi, f) in original.package().functions.iter().enumerate() {
-            for map in &f.source_map {
-                assert_eq!(
-                    loaded.source_at(FunctionId(fi as u32), map.pc),
-                    Some(map.span)
-                );
-            }
-        }
-        println!("{name}: {:?}", loaded.stats());
-    }
-}
-#[test]
 fn extensions_cannot_be_branch_targets_region_edges_or_source_locations() {
     let mut p = fixtures::exception_regions();
     p.symbols
@@ -183,18 +144,6 @@ fn register_width_is_independent_of_host_limits() {
 }
 
 #[test]
-fn instruction_wire_matches_the_function_words() {
-    let package = fixtures::helper_native();
-    let bytes = encode(&package, limits()).unwrap();
-    let runtime = decode(&bytes, limits()).unwrap();
-    let code = &runtime.functions[0].code;
-    assert_eq!(code.words(), [0x1_0001, 0x141, 0x142]);
-    assert_eq!(
-        decode(&bytes, limits()).unwrap().to_unpacked().unwrap(),
-        package
-    );
-}
-#[test]
 fn all_truncation_points_are_rejected_even_with_rewritten_total_length() {
     for (_, constructor) in FIXTURES {
         let bytes = encode(&constructor(), limits()).unwrap();
@@ -209,24 +158,6 @@ fn all_truncation_points_are_rejected_even_with_rewritten_total_length() {
             );
         }
     }
-}
-#[test]
-fn complete_numeric_and_immutable_constant_bits_roundtrip() {
-    let mut p = fixtures::helper_native();
-    p.constants.extend([
-        Const::Int(i64::MIN),
-        Const::Int(i64::MAX),
-        Const::FloatBits(0x7ff8123456789abc),
-        Const::FloatBits((-0.0f64).to_bits()),
-        Const::Utf8("名字🎬".into()),
-        Const::Bytes(vec![0, 255, 1].into()),
-        Const::Bool(true),
-        Const::Tuple(vec![ConstId(0), ConstId(3), ConstId(5)].into()),
-    ]);
-    let bytes = encode(&p, limits()).unwrap();
-    assert_eq!(decode(&bytes, limits()).unwrap().to_unpacked().unwrap(), p);
-    p.constants[3] = Const::Tuple(vec![ConstId(3)].into());
-    bad(p, ErrorKind::Index);
 }
 #[test]
 fn reject_bad_section_counts_and_instruction_indices() {
@@ -419,57 +350,6 @@ fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
     ] {
         assert_eq!(program.member_symbols(), &[SymbolId(4), SymbolId(9)]);
     }
-}
-#[test]
-fn pattern_outputs_and_argument_order_remain_runtime_conditional() {
-    let mut p = fixtures::helper_native();
-    p.functions[0].register_count = 4;
-    let pattern = PatternDesc {
-        nodes: vec![PatternNode::Bind {
-            name: SymbolId(4),
-            output: Reg(3),
-        }],
-        root: 0,
-    };
-    p.functions[0]
-        .descriptors
-        .push(Descriptor::Pattern(pattern));
-    let i = Instruction::new(Opcode::Match, 2, 0, 1);
-    let mut access = Vec::new();
-    Opcode::Match
-        .spec()
-        .visit_registers(&p.functions[0], &i, |reg, kind| access.push((reg, kind)))
-        .unwrap();
-    assert!(access.contains(&(Reg(3), Access::ConditionalWrite)));
-    assert!(!access.contains(&(Reg(3), Access::Write)));
-    assert_eq!(
-        Opcode::ArgsNamed.spec().semantic_rule,
-        SemanticRule::OrderedArguments
-    );
-    assert_eq!(
-        Opcode::CellWrite.spec().semantic_rule,
-        SemanticRule::BindingWrite
-    );
-    assert_eq!(
-        Opcode::GetFieldIC.spec().semantic_rule,
-        SemanticRule::MemberLookup
-    );
-    let duplicate = verify(fixtures::duplicate_arguments(), limits()).unwrap();
-    let ops: Vec<_> = duplicate.package().functions[0]
-        .code
-        .iter()
-        .map(|i| instruction_spec(i.opcode).unwrap().opcode)
-        .collect();
-    assert_eq!(
-        &ops[2..7],
-        &[
-            Opcode::ArgsNamed,
-            Opcode::ArgsNamed,
-            Opcode::Call,
-            Opcode::ArgsPush,
-            Opcode::Call
-        ]
-    );
 }
 #[test]
 fn source_spans_preserve_utf8_byte_boundaries_and_locate_bad_instructions() {

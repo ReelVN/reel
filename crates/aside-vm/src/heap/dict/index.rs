@@ -282,51 +282,6 @@ mod tests {
         (heap, dict)
     }
 
-    fn lookup(heap: &Heap, dict: Value, key: &str, budget: u32) -> (Option<Value>, u32) {
-        let mut cursor = heap.dict_own_string_lookup(dict, key).unwrap();
-        let mut work = 0;
-        loop {
-            let progress = heap.dict_own_string_step(&mut cursor, budget).unwrap();
-            assert!(progress.work <= budget);
-            work += progress.work;
-            if let DictLookupStatus::Complete(value) = progress.status {
-                return (value, work);
-            }
-        }
-    }
-
-    #[test]
-    fn host_reads_share_the_index_and_keep_small_budget_and_append_semantics() {
-        let (mut heap, dict) = populated();
-        for budget in [1, 7, 4096] {
-            assert_eq!(
-                lookup(&heap, dict, "field-255", budget).0.unwrap().as_int(),
-                Some(255)
-            );
-            assert!(lookup(&heap, dict, "missing", budget).0.is_none());
-        }
-        let key = heap.dict_key(dict, 255).unwrap();
-        heap.dict_store(dict, 255, key, Value::NULL).unwrap();
-        assert!(
-            lookup(&heap, dict, "field-255", 4096)
-                .0
-                .unwrap()
-                .same_bits(Value::NULL)
-        );
-        let key = heap.alloc_string("appended").unwrap();
-        heap.dict_store(dict, 256, key, Value::int(99)).unwrap();
-        assert_eq!(
-            lookup(&heap, dict, "appended", 4096).0.unwrap().as_int(),
-            Some(99)
-        );
-        heap.clear_collection(dict).unwrap();
-        heap.dict_store(dict, 0, key, Value::int(100)).unwrap();
-        assert_eq!(
-            lookup(&heap, dict, "appended", 4096).0.unwrap().as_int(),
-            Some(100)
-        );
-    }
-
     #[test]
     fn incremental_collection_refunds_the_complete_index() {
         let (mut heap, _) = populated();

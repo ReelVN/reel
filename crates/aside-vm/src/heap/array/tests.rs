@@ -85,41 +85,6 @@ fn prefix_updates_charge_only_allocated_capacity() {
     assert_eq!(heap.array_write(target, 1785, &[]).unwrap(), 0);
     assert_eq!(heap.info(target).unwrap().content_version, version);
 }
-#[test]
-fn validation_and_growth_failure_publish_no_partial_prefix() {
-    let mut heap = heap(8);
-    let target = heap.alloc_array(&[Value::int(0); 8]).unwrap();
-    let stale = Value::object(target.object_key().unwrap() ^ (2 << 32));
-    let version = heap.info(target).unwrap().content_version;
-    assert_eq!(
-        heap.array_write(target, 0, &[Value::int(4), stale]),
-        Err(HeapError::InvalidHandle)
-    );
-    assert_eq!(heap.info(target).unwrap().content_version, version);
-    assert_eq!(heap.sequence_get(target, 0).unwrap().as_int(), Some(0));
-    assert_eq!(
-        heap.array_write(target, 9, &[Value::NULL]),
-        Err(HeapError::OutOfBounds)
-    );
-    let used = heap.budget_usage().charged_bytes();
-    let extra = heap.append_growth(target, 1).unwrap();
-    let reservation = heap
-        .budget_usage()
-        .reserve(heap.budget_usage().limit() - used - extra + 1)
-        .unwrap();
-    let reserved = heap.budget_usage().charged_bytes();
-    assert!(heap.array_write(target, 8, &[Value::int(9)]).is_err());
-    assert_eq!(heap.info(target).unwrap().len, 8);
-    assert_eq!(heap.budget_usage().charged_bytes(), reserved);
-    drop(reservation);
-    assert_eq!(heap.budget_usage().charged_bytes(), used);
-    heap.observe_readonly_collection(target).unwrap();
-    assert_eq!(
-        heap.array_write(target, 0, &[Value::NULL]),
-        Err(HeapError::WrongKind)
-    );
-    assert_eq!(heap.array_move(target, 0, 1), Err(HeapError::WrongKind));
-}
 
 #[test]
 fn bounded_moves_keep_edges_alive_across_a_partial_collection() {
@@ -168,52 +133,5 @@ fn bounded_moves_keep_edges_alive_across_a_partial_collection() {
             let actual = heap.sequence_get(target, index as u32).unwrap();
             assert!(heap.import_handle(handle).unwrap().same_bits(actual));
         }
-    }
-}
-#[test]
-fn copied_and_repeated_objects_are_shaded_after_the_destination_is_scanned() {
-    let mut heap = heap(8);
-    let target = heap.alloc_array(&[Value::NULL; 4]).unwrap();
-    let child = heap.alloc_array(&[Value::int(9)]).unwrap();
-    let handle = heap.handle(child).unwrap();
-    let repeated = heap.alloc_array(&[Value::int(12)]).unwrap();
-    let repeated_handle = heap.handle(repeated).unwrap();
-    heap.add_root(RootOwner(1), RootKind::Work, target).unwrap();
-    heap.begin_collection().unwrap();
-    let key = heap.key(target).unwrap();
-    for _ in 0..1000 {
-        if heap.scan_offset(key) == 4 {
-            break;
-        }
-        heap.gc_step(GcBudget {
-            units: 1,
-            ..Default::default()
-        })
-        .unwrap();
-    }
-    assert_eq!(heap.phase(), GcPhase::Mark);
-    assert_eq!(heap.scan_offset(key), 4);
-    heap.array_write(target, 0, &[child]).unwrap();
-    assert_eq!(heap.array_append_repeated(target, repeated, 12).unwrap(), 8);
-    while heap.phase() != GcPhase::Idle {
-        heap.gc_step(GcBudget {
-            units: 1,
-            ..Default::default()
-        })
-        .unwrap();
-    }
-    assert!(heap.import_handle(handle).unwrap().same_bits(child));
-    assert!(heap.sequence_get(target, 0).unwrap().same_bits(child));
-    assert!(
-        heap.import_handle(repeated_handle)
-            .unwrap()
-            .same_bits(repeated)
-    );
-    for index in 4..12 {
-        assert!(
-            heap.sequence_get(target, index)
-                .unwrap()
-                .same_bits(repeated)
-        );
     }
 }

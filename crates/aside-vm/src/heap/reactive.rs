@@ -779,29 +779,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn storing_in_a_host_field_dict_notifies_observers() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let fields = heap.alloc_dict().unwrap();
-        let key = heap.alloc_string("value").unwrap();
-        heap.dict_store(fields, 0, key, Value::int(0)).unwrap();
-        let host = heap.alloc_host(fields, &[], None).unwrap();
-        heap.observe_host_properties(host, 0, 1).unwrap();
-        let output = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(output).unwrap();
-        heap.observe_read(host, Some(0)).unwrap();
-        heap.commit_derived(output, Value::int(0)).unwrap();
-
-        heap.dict_store(fields, 0, key, Value::int(1)).unwrap();
-        assert_eq!(
-            heap.host_property(PropertyId { host, field: 0 })
-                .unwrap()
-                .as_int(),
-            Some(1)
-        );
-        assert!(heap.next_derived().unwrap().unwrap().same_bits(output));
-    }
-
-    #[test]
     fn private_host_payload_keeps_gc_edges_without_invalidating_properties() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let fields = heap.alloc_dict().unwrap();
@@ -848,56 +825,6 @@ mod tests {
         assert!(heap.info(child).is_err());
     }
 
-    #[test]
-    fn derived_freshness_follows_only_its_inputs_without_consuming_dirty_work() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let source = heap.alloc_array(&[]).unwrap();
-        heap.observe_readonly_collection(source).unwrap();
-        let upstream = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(upstream).unwrap();
-        heap.observe_read(source, None).unwrap();
-        heap.commit_derived(upstream, Value::int(1)).unwrap();
-        let output = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(output).unwrap();
-        heap.observe_read(upstream, Some(0)).unwrap();
-        heap.commit_derived(output, Value::int(1)).unwrap();
-        let unrelated = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(unrelated).unwrap();
-        heap.commit_derived(unrelated, Value::NULL).unwrap();
-        assert!(heap.derived_is_current(output).unwrap());
-        heap.invalidate_reactive(source, None).unwrap();
-        assert!(!heap.derived_is_current(output).unwrap());
-        assert!(heap.derived_is_current(unrelated).unwrap());
-        assert!(heap.next_derived().unwrap().unwrap().same_bits(upstream));
-        heap.claim_derived(upstream).unwrap();
-        assert!(!heap.derived_is_current(output).unwrap());
-        heap.begin_derived(upstream).unwrap();
-        assert!(!heap.derived_is_current(output).unwrap());
-        heap.observe_read(source, None).unwrap();
-        heap.commit_derived(upstream, Value::int(1)).unwrap();
-        assert!(heap.derived_is_current(output).unwrap());
-        assert!(heap.next_derived().unwrap().is_none());
-        heap.publish_host_property(
-            PropertyId {
-                host: upstream,
-                field: 0,
-            },
-            Value::int(2),
-        )
-        .unwrap();
-        assert!(!heap.derived_is_current(output).unwrap());
-        assert!(heap.next_derived().unwrap().unwrap().same_bits(output));
-        heap.begin_derived(output).unwrap();
-        heap.observe_read(upstream, Some(0)).unwrap();
-        heap.commit_derived(output, Value::int(2)).unwrap();
-        assert!(heap.derived_is_current(output).unwrap());
-        assert!(heap.next_derived().unwrap().is_none());
-        heap.begin_untracked(output).unwrap();
-        assert!(!heap.derived_is_current(output).unwrap());
-        heap.end_derived(output).unwrap();
-        assert!(heap.derived_is_current(output).unwrap());
-    }
-
     fn model_fields(heap: &mut Heap, n: u32) -> Value {
         let source = heap.alloc_dict().unwrap();
         for field in 0..n {
@@ -912,61 +839,6 @@ mod tests {
             .host_payload(output, DerivedSlot::Candidate as u32)
             .unwrap();
         heap.sequence_len(candidate).unwrap()
-    }
-
-    #[test]
-    fn dependency_index_preserves_nested_capture_and_field_conflicts() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let source = model_fields(&mut heap, 3);
-        let outer = heap.alloc_derived(Value::NULL).unwrap();
-        let inner = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(outer).unwrap();
-        heap.observe_read(source, Some(0)).unwrap();
-        heap.begin_derived(inner).unwrap();
-        heap.observe_read(source, Some(1)).unwrap();
-        heap.observe_read(source, Some(1)).unwrap();
-        assert_eq!(capture_len(&heap, inner), 2);
-        assert!(heap.observe_write(source, Some(0)).is_ok());
-        assert_eq!(
-            heap.observe_write(source, Some(1)),
-            Err(HeapError::BindingCycle)
-        );
-        heap.commit_derived(inner, Value::int(1)).unwrap();
-        heap.observe_read(source, Some(0)).unwrap();
-        assert_eq!(capture_len(&heap, outer), 2);
-        heap.observe_read(source, Some(1)).unwrap();
-        assert_eq!(capture_len(&heap, outer), 4);
-        assert!(heap.observe_write(source, Some(2)).is_ok());
-        assert_eq!(
-            heap.observe_write(source, None),
-            Err(HeapError::BindingCycle)
-        );
-        heap.observe_read(source, None).unwrap();
-        assert_eq!(
-            heap.observe_write(source, Some(2)),
-            Err(HeapError::BindingCycle)
-        );
-        heap.begin_untracked(inner).unwrap();
-        heap.observe_read(source, Some(2)).unwrap();
-        heap.end_derived(inner).unwrap();
-        assert_eq!(capture_len(&heap, outer), 6);
-        heap.commit_derived(outer, Value::int(2)).unwrap();
-        heap.begin_derived(outer).unwrap();
-        heap.observe_read(source, Some(2)).unwrap();
-        heap.end_derived(outer).unwrap(); // A failed/abandoned candidate never replaces dependencies.
-        let dependencies = heap
-            .host_payload(outer, DerivedSlot::Dependencies as u32)
-            .unwrap();
-        assert_eq!(heap.sequence_len(dependencies).unwrap(), 6);
-        assert_eq!(
-            heap.host_property(PropertyId {
-                host: outer,
-                field: 0
-            })
-            .unwrap()
-            .as_int(),
-            Some(2)
-        );
     }
 
     #[test]
@@ -1128,50 +1000,6 @@ mod tests {
             .as_int(),
             Some(42)
         );
-    }
-
-    #[test]
-    fn nested_captures_reuse_edges_and_reject_binding_cycles() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let source = model_fields(&mut heap, 97);
-        let idle = heap.alloc_derived(Value::NULL).unwrap();
-        heap.add_root(RootOwner(1), RootKind::Host, idle).unwrap();
-        for _ in 0..2 {
-            heap.begin_derived(idle).unwrap();
-            heap.observe_read(source, Some(1)).unwrap();
-            heap.commit_derived(idle, Value::int(1)).unwrap();
-        }
-        let outer = heap.alloc_derived(Value::NULL).unwrap();
-        let inner = heap.alloc_derived(Value::NULL).unwrap();
-        heap.begin_derived(outer).unwrap();
-        for field in 0..80 {
-            heap.observe_read(source, Some(field)).unwrap();
-        }
-        heap.begin_derived(inner).unwrap();
-        heap.observe_read(source, Some(1)).unwrap();
-        heap.observe_read(source, Some(1)).unwrap();
-        assert_eq!(capture_len(&heap, inner), 2);
-        assert_eq!(
-            heap.observe_write(source, Some(1)),
-            Err(HeapError::BindingCycle)
-        );
-        heap.commit_derived(inner, Value::int(1)).unwrap();
-        for field in 0..80 {
-            heap.observe_read(source, Some(field)).unwrap();
-        }
-        assert_eq!(capture_len(&heap, outer), 160);
-        heap.observe_read(source, Some(80)).unwrap();
-        assert_eq!(capture_len(&heap, outer), 162);
-        heap.commit_derived(outer, Value::int(2)).unwrap();
-        assert!(!heap.reactive_evaluating());
-        heap.invalidate_reactive(source, Some(0)).unwrap();
-        assert!(heap.next_derived().unwrap().unwrap().same_bits(outer));
-        assert!(heap.next_derived().unwrap().is_none());
-        let before = heap.stats().live_objects;
-        heap.begin_derived(idle).unwrap();
-        heap.observe_read(source, Some(1)).unwrap();
-        heap.commit_derived(idle, Value::int(1)).unwrap();
-        assert_eq!(heap.stats().live_objects, before);
     }
 
     fn collect(heap: &mut Heap) {

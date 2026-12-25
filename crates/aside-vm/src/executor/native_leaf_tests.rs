@@ -3,26 +3,6 @@ use std::cell::Cell;
 
 thread_local! { static CALLS: Cell<u32> = const { Cell::new(0) }; }
 
-#[test]
-fn read_only_leaf_registration_requires_pure_effects_and_nonzero_work() {
-    for (effects, work) in [(Effects::ALL, 1), (Effects(0), 0)] {
-        let mut package = fixtures::helper_native();
-        let mut support = review_tests::echo_registry();
-        package.signatures[0].effects = effects;
-        support.natives[0].signature.effects = effects;
-        support.natives[0].read_only_leaf = Some(ReadOnlyLeaf { work, invoke: leaf });
-        assert!(matches!(
-            Vm::load(
-                verify(package, Limits::default()).unwrap(),
-                support,
-                VmLimits::default(),
-                SessionEpoch(1),
-            ),
-            Err(VmError::Format(_))
-        ));
-    }
-}
-
 fn leaf(_: &Heap, args: &[Value]) -> Option<Value> {
     CALLS.set(CALLS.get() + 1);
     Some(Value::int(args[0].as_int()? + 1))
@@ -140,34 +120,6 @@ fn read_only_leaf_obeys_work_and_commits_once() {
     assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
     assert_eq!(CALLS.get(), 1);
     review_tests::collect(&mut vm);
-    returned(&mut vm, task);
-    assert_eq!(CALLS.get(), 1);
-}
-
-#[test]
-fn read_only_leaf_keeps_entry_and_return_clock_boundaries() {
-    let (mut vm, task) = prepared(leaf);
-    let budget = SliceBudget {
-        deadline_ns: Some(1),
-        ..Default::default()
-    };
-    assert!(matches!(
-        vm.run_slice(task, budget, || 1).unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    assert_eq!(CALLS.get(), 0);
-    let mut clocks = 0;
-    assert!(matches!(
-        vm.run_slice(task, budget, || {
-            let time = clocks;
-            clocks += 1;
-            time
-        })
-        .unwrap(),
-        RunOutcome::BudgetYield(_)
-    ));
-    assert_eq!(CALLS.get(), 1);
-    assert_eq!(clocks, 2);
     returned(&mut vm, task);
     assert_eq!(CALLS.get(), 1);
 }

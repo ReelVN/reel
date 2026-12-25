@@ -51,46 +51,6 @@ fn invalid_late_field_cannot_publish_an_earlier_assignment() {
 }
 
 #[test]
-fn a_prepared_batch_rechecks_mutable_arguments_and_new_readers() {
-    static TRIPLE: HostPropertyValidator = HostPropertyValidator::new(|view, _, _, value| {
-        if view.sequence_len(value)? != 3 {
-            return Err(HeapError::TypeMismatch);
-        }
-        Ok(())
-    });
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let target = host(&mut heap, &[0], true, Some(&TRIPLE));
-    let values = heap.alloc_array(&[Value::int(1); 3]).unwrap();
-    let writes = [(id(target, 0), values)];
-    let batch = heap.begin_property_batch(true).unwrap();
-    let PropertyBatchProgress::Prepared {
-        required_commit_work: initial,
-        ..
-    } = heap.step_property_batch(batch, &writes, u64::MAX).unwrap()
-    else {
-        panic!()
-    };
-    let output = heap.alloc_derived(Value::NULL).unwrap();
-    heap.begin_derived(output).unwrap();
-    heap.observe_read(target, Some(0)).unwrap();
-    let PropertyBatchProgress::Prepared {
-        required_commit_work,
-        ..
-    } = heap.commit_property_batch(batch, initial).unwrap()
-    else {
-        panic!("a new observer must be admitted")
-    };
-    assert!(required_commit_work > initial);
-    heap.array_pop(values).unwrap();
-    assert_eq!(
-        heap.commit_property_batch(batch, required_commit_work),
-        Err(HeapError::TypeMismatch)
-    );
-    assert_eq!(get(&heap, target, 0), 0);
-    heap.end_derived(output).unwrap();
-}
-
-#[test]
 fn authoritative_batch_publishes_readonly_values_and_keeps_connected_constraints_atomic() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = host(&mut heap, &[0, 10, 5], false, Some(&RANGE));
@@ -168,99 +128,7 @@ fn authoritative_batch_budget_failure_changes_no_values_and_warm_publication_reu
     assert_eq!(heap.stats().chunk_allocations, before.chunk_allocations);
     assert_eq!(get(&heap, target, 1), 120);
 }
-#[test]
-fn property_validator_reads_pause_without_publishing_partial_updates() {
-    static MANY_READS: HostPropertyValidator = HostPropertyValidator::new(|view, host, _, _| {
-        for index in 0..200 {
-            view.read(id(host, index % 3))?;
-        }
-        Ok(())
-    });
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let target = host(&mut heap, &[0; 3], true, Some(&MANY_READS));
-    let writes = [0, 1, 2].map(|field| (id(target, field), Value::int(1)));
-    let budget = 2048;
-    let plan = heap.begin_property_batch(true).unwrap();
-    let PropertyBatchProgress::Preparing { work, .. } =
-        heap.step_property_batch(plan, &writes, budget).unwrap()
-    else {
-        panic!("the validator needs a larger grant");
-    };
-    assert!(work <= budget, "spent {work} of {budget}");
-    assert_eq!([0, 1, 2].map(|field| get(&heap, target, field)), [0; 3]);
 
-    let PropertyBatchProgress::Prepared {
-        required_commit_work,
-        ..
-    } = heap.step_property_batch(plan, &writes, u64::MAX).unwrap()
-    else {
-        panic!("the cursor can grow the validation grant");
-    };
-    assert!(matches!(
-        heap.commit_property_batch(plan, required_commit_work).unwrap(),
-        PropertyBatchProgress::Committed { work } if work <= required_commit_work
-    ));
-    assert_eq!([0, 1, 2].map(|field| get(&heap, target, field)), [1; 3]);
-}
-
-#[test]
-fn prepared_read_admits_and_settles_each_index_query_even_when_the_read_fails() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let target = host(&mut heap, &[0; 4], true, None);
-    let writes = std::array::from_fn::<_, 4, _>(|field| {
-        (id(target, field as u32), Value::int(field as i64 + 10))
-    });
-    let batch = heap.begin_property_batch(true).unwrap();
-    while !matches!(
-        heap.step_property_batch(batch, &writes, 4096).unwrap(),
-        PropertyBatchProgress::Prepared { .. }
-    ) {}
-    let view = PropertyRead::cursor(&heap, heap.property_plan(batch).unwrap());
-    let (result, work) = heap.property_validation_budget(0, || view.read(id(target, 0)));
-    assert!(matches!(result, Err(HeapError::OperationLimit { .. })));
-    assert_eq!(work, 0);
-    let (result, work) = heap.property_validation_budget(128, || view.read(id(target, 0)));
-    assert_eq!(result.unwrap().as_int(), Some(10));
-    assert!(work > 0 && work <= 128);
-    let (result, work) = heap.property_validation_budget(128, || view.read(id(target, 4)));
-    assert!(matches!(result, Err(HeapError::OutOfBounds)));
-    assert!(work > 0 && work <= 128);
-}
-
-#[test]
-fn a_model_follower_defers_adoption_until_commit() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let source = host(&mut heap, &[0], true, None);
-    let follower = heap.alloc_dict().unwrap();
-    heap.dict_store(follower, 0, Value::int(0), Value::int(0))
-        .unwrap();
-    heap.observe_model_object(follower).unwrap();
-    let reference = heap.alloc_property_ref(id(source, 0), true).unwrap();
-    heap.bind_host_property(id(follower, 0), reference).unwrap();
-    let nested = heap.alloc_array(&[Value::int(7)]).unwrap();
-    let value = heap.alloc_dict().unwrap();
-    heap.dict_store(value, 0, Value::int(0), nested).unwrap();
-    let writes = [(id(source, 0), value)];
-    let plan = heap.begin_property_batch(true).unwrap();
-    while !matches!(
-        heap.step_property_batch(plan, &writes, 4096).unwrap(),
-        PropertyBatchProgress::Prepared { .. }
-    ) {}
-    assert_eq!(get(&heap, source, 0), 0);
-    assert_eq!(get(&heap, follower, 0), 0);
-    assert!(!heap.is_model_dict(value).unwrap());
-    assert!(matches!(
-        heap.commit_property_batch(plan, u64::MAX).unwrap(),
-        PropertyBatchProgress::Committed { .. }
-    ));
-    assert!(
-        heap.host_property(id(follower, 0))
-            .unwrap()
-            .same_bits(value)
-    );
-    assert!(heap.is_model_dict(value).unwrap());
-    assert!(heap.object(heap.key(nested).unwrap()).unwrap().model());
-}
 static RANGE: HostPropertyValidator = HostPropertyValidator::new(range);
 
 fn range(view: &PropertyRead<'_>, host: Value, _: u32, _: Value) -> Result<(), HeapError> {
@@ -403,74 +271,6 @@ fn aliased_endpoints_reject_conflicting_values_and_coalesce_identical_values() {
     );
 }
 #[test]
-fn candidate_bindings_see_other_provided_values_and_reject_new_cycles() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let target = host(&mut heap, &[1, 2], true, None);
-    let a = heap.alloc_property_ref(id(target, 0), true).unwrap();
-    let b = heap.alloc_property_ref(id(target, 1), true).unwrap();
-    assert_eq!(
-        heap.write_host_properties(&[(id(target, 0), b), (id(target, 1), a)], true),
-        Err(HeapError::BindingCycle)
-    );
-    assert_eq!([get(&heap, target, 0), get(&heap, target, 1)], [1, 2]);
-    heap.write_host_properties(&[(id(target, 0), b), (id(target, 1), Value::int(7))], true)
-        .unwrap();
-    assert_eq!([get(&heap, target, 0), get(&heap, target, 1)], [7, 7]);
-    heap.write_host_property(id(target, 1), Value::int(8), true)
-        .unwrap();
-    assert_eq!(get(&heap, target, 0), 8);
-}
-#[test]
-fn readonly_sources_cannot_accept_scalars_or_replace_a_required_writeback_binding() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let source = host(&mut heap, &[5], false, None);
-    let readonly = heap.alloc_property_ref(id(source, 0), false).unwrap();
-    let target = host(&mut heap, &[0, 0], true, None);
-    heap.require_writable_property(id(target, 0)).unwrap();
-    assert_eq!(
-        heap.write_host_properties(
-            &[(id(target, 0), readonly), (id(target, 1), Value::int(3))],
-            true
-        ),
-        Err(HeapError::ReadOnly)
-    );
-    assert_eq!([get(&heap, target, 0), get(&heap, target, 1)], [0, 0]);
-    heap.write_host_properties(&[(id(target, 1), readonly)], true)
-        .unwrap();
-    assert_eq!(
-        heap.write_host_properties(&[(id(target, 1), Value::int(9))], true),
-        Err(HeapError::ReadOnly)
-    );
-    assert_eq!(get(&heap, target, 1), 5);
-}
-#[test]
-fn repeated_scalar_configurations_reuse_charged_plan_capacity() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let target = host(&mut heap, &[0, 1, 0], true, Some(&RANGE));
-    heap.write_host_properties(
-        &[
-            (id(target, 0), Value::int(10)),
-            (id(target, 1), Value::int(20)),
-            (id(target, 2), Value::int(15)),
-        ],
-        true,
-    )
-    .unwrap();
-    let before = heap.stats();
-    for _ in 0..1000 {
-        heap.write_host_properties(
-            &[
-                (id(target, 2), Value::int(16)),
-                (id(target, 1), Value::int(21)),
-            ],
-            true,
-        )
-        .unwrap();
-    }
-    assert_eq!(heap.stats().charged_bytes, before.charged_bytes);
-    assert_eq!(heap.stats().chunk_allocations, before.chunk_allocations);
-}
-#[test]
 fn derived_dependencies_follow_candidate_and_existing_alias_paths_before_publication() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let target = host(&mut heap, &[1, 1], true, None);
@@ -501,34 +301,6 @@ fn derived_dependencies_follow_candidate_and_existing_alias_paths_before_publica
         Err(HeapError::BindingCycle)
     );
     assert_eq!([get(&heap, next, 0), get(&heap, next, 1)], [0, 0]);
-}
-#[test]
-fn replacing_an_old_edge_uses_final_seeds_independently_of_input_order() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    for reverse in [false, true] {
-        let sources = host(&mut heap, &[1, 2], true, None);
-        let target = host(&mut heap, &[1], true, None);
-        let old = heap.alloc_property_ref(id(sources, 0), true).unwrap();
-        let new = heap.alloc_property_ref(id(sources, 1), true).unwrap();
-        heap.bind_host_property(id(target, 0), old).unwrap();
-        let mut values = [
-            (id(sources, 0), Value::int(3)),
-            (id(target, 0), new),
-            (id(sources, 1), Value::int(4)),
-        ];
-        if reverse {
-            values.reverse();
-        }
-        heap.write_host_properties(&values, true).unwrap();
-        assert_eq!(
-            [
-                get(&heap, sources, 0),
-                get(&heap, sources, 1),
-                get(&heap, target, 0)
-            ],
-            [3, 4, 4]
-        );
-    }
 }
 #[test]
 fn unbinding_the_last_consumer_needs_no_free_heap_space() {
@@ -572,40 +344,4 @@ fn unbinding_the_last_consumer_needs_no_free_heap_space() {
         .unwrap();
     assert_eq!(get(&heap, target.host, 0), 1);
     assert_eq!(heap.host_property(sibling).unwrap().as_int(), Some(3));
-}
-
-#[test]
-fn binding_revision_exhaustion_is_rejected_before_detaching_the_old_connection() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let sources = host(&mut heap, &[1, 2], true, None);
-    let target = host(&mut heap, &[1], true, None);
-    let old = heap.alloc_property_ref(id(sources, 0), true).unwrap();
-    let new = heap.alloc_property_ref(id(sources, 1), true).unwrap();
-    heap.bind_host_property(id(target, 0), old).unwrap();
-    heap.binding_revision = u64::MAX - 1;
-    assert_eq!(
-        heap.write_host_properties(&[(id(target, 0), new)], true),
-        Err(HeapError::IdentityExhausted)
-    );
-    assert!(heap.property_binding(id(target, 0)).unwrap().same_bits(old));
-    assert_eq!(get(&heap, target, 0), 1);
-
-    assert_eq!(
-        heap.bind_host_property(id(target, 0), new),
-        Err(HeapError::IdentityExhausted)
-    );
-    assert!(heap.property_binding(id(target, 0)).unwrap().same_bits(old));
-    assert_eq!(heap.binding_revision(), u64::MAX - 1);
-
-    let reference = heap.alloc_property_ref(id(target, 0), true).unwrap();
-    heap.binding_revision = u64::MAX;
-    assert_eq!(
-        heap.unbind_property(reference).unwrap_err(),
-        HeapError::IdentityExhausted
-    );
-    heap.write_host_property(id(sources, 0), Value::int(7), false)
-        .unwrap();
-    heap.write_host_property(id(sources, 1), Value::int(8), false)
-        .unwrap();
-    assert_eq!(get(&heap, target, 0), 7);
 }

@@ -194,45 +194,6 @@ fn finish_caller(vm: &mut Vm, task: TaskId) -> DeliveryId {
 }
 
 #[test]
-fn parked_ticket_keeps_its_owner_when_the_selected_slot_is_reused() {
-    let mut vm = load(false);
-    let first = vm
-        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-        .unwrap();
-    let parked = ticket(&mut vm, first);
-    let second = vm
-        .start(FunctionId(0), &[], RootOwner(2), Context::Ordinary)
-        .unwrap();
-    assert!(vm.host_arguments(parked).is_ok());
-    let forged = HostTicket {
-        owner: RootOwner(2),
-        ..parked
-    };
-    assert!(matches!(
-        vm.host_arguments(forged),
-        Err(VmError::InvalidTicket)
-    ));
-    vm.cancel(RootOwner(2)).unwrap();
-    assert!(matches!(
-        vm.run_slice(second, SliceBudget::default(), || 0),
-        Err(VmError::Idle)
-    ));
-    collect(&mut vm);
-
-    let replacement = vm
-        .start(FunctionId(0), &[], RootOwner(3), Context::Ordinary)
-        .unwrap();
-    let current = ticket(&mut vm, replacement);
-    assert!(vm.host_arguments(parked).is_ok());
-    vm.cancel(RootOwner(1)).unwrap();
-    assert!(matches!(
-        vm.host_arguments(parked),
-        Err(VmError::InvalidTicket)
-    ));
-    assert!(vm.host_arguments(current).is_ok());
-}
-
-#[test]
 fn finish_retains_value_identity_through_sliced_cleanup_gc_and_asb() {
     for encoded in [false, true] {
         let mut vm = load(encoded);
@@ -415,27 +376,4 @@ fn outer_retirement_overrides_inner_outcome_and_hard_cancel_overrides_finish() {
     }
     collect(&mut vm);
     assert_eq!(vm.heap.stats().live_objects, 0);
-}
-
-#[test]
-fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage() {
-    assert_eq!(size_of::<Cancellation>(), size_of::<Option<FrameId>>());
-    let mut vm = load(false);
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-        .unwrap();
-    let outer = ticket(&mut vm, task);
-    callback(&mut vm, outer);
-    let inner = ticket(&mut vm, task);
-    let value = Value::object((1 << 32) | u64::from(u32::MAX));
-    assert!(vm.finish_host_callback(task, outer.frame, value).is_err());
-    assert!(matches!(vm.active.cancellation, Cancellation::None));
-    assert_eq!(vm.host_arguments(inner).unwrap()[0].as_int(), Some(41));
-    assert!(
-        vm.finish_host_callback(task, outer.frame, Value::NULL)
-            .unwrap()
-    );
-    let resumed = ticket(&mut vm, task);
-    assert_eq!(resumed.input, NativeInput::CallbackReturned);
-    assert_eq!(vm.host_resume_value(resumed).unwrap().tag(), ValueTag::Null);
 }

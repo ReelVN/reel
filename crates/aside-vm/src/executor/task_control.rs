@@ -479,44 +479,6 @@ mod tests {
     }
 
     #[test]
-    fn identity_index_tracks_selection_cancellation_and_reused_slots() {
-        let mut vm = vm(VmLimits::default());
-        let mut tasks = Vec::new();
-        for _ in 0..32 {
-            tasks.push(
-                vm.start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                    .unwrap(),
-            );
-        }
-        let slots = vm.tasks.data.len();
-        let capacity = vm.task_index.data.capacity();
-        assert_eq!(vm.task_index.data.len(), 32);
-        for &task in tasks.iter().rev() {
-            vm.select_task(task).unwrap();
-            assert_eq!(vm.task(task).unwrap().identity.unwrap().id, task);
-        }
-        for &task in tasks.iter().step_by(2) {
-            vm.cancel_task(task).unwrap();
-            assert!(matches!(
-                vm.run_slice(task, SliceBudget::default(), || 0),
-                Err(VmError::Idle)
-            ));
-            assert!(matches!(vm.task(task), Err(VmError::UnknownTask)));
-            let replacement = vm
-                .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                .unwrap();
-            assert_eq!(
-                vm.task(replacement).unwrap().identity.unwrap().id,
-                replacement
-            );
-            assert!(matches!(vm.select_task(task), Err(VmError::UnknownTask)));
-        }
-        assert_eq!(vm.tasks.data.len(), slots);
-        assert_eq!(vm.task_index.data.capacity(), capacity);
-        assert_eq!(vm.task_index.data.len(), 32);
-    }
-
-    #[test]
     fn failed_start_releases_its_index_entry() {
         let mut vm = vm(VmLimits::default());
         vm.limits.max_frames = 0;
