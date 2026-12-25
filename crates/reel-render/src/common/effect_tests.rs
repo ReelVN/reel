@@ -261,13 +261,7 @@ fn sampling_counter_preserves_literals_at_float_precision_boundaries() {
             assert!(fragment.source.contains(expected));
             #[cfg(feature = "wgpu")]
             if language == Language::Wgsl {
-                let module = wgpu::naga::front::wgsl::parse_str(&fragment.source).unwrap();
-                wgpu::naga::valid::Validator::new(
-                    wgpu::naga::valid::ValidationFlags::all(),
-                    wgpu::naga::valid::Capabilities::all(),
-                )
-                .validate(&module)
-                .unwrap();
+                crate::test_support::validate_wgsl("sampling counter", &fragment.source);
             }
         }
     }
@@ -729,14 +723,7 @@ fn wgsl_fragments_validate_and_source_calls_stay_in_branches() {
     for (name, program) in operation_programs() {
         let generated = generate(&program, Language::Wgsl, 65536).unwrap();
         let source = wgsl_fragment(&generated);
-        let module = naga::front::wgsl::parse_str(&source)
-            .unwrap_or_else(|e| panic!("{name}: {}\n{source}", e.emit_to_string(&source)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{name}: {e:?}\n{source}"));
+        let module = crate::test_support::validate_wgsl(&name, &source);
         if !generated.parameters.slots.is_empty() {
             let parameter_type = module
                 .types
@@ -793,7 +780,6 @@ fn wgsl_fragments_validate_and_source_calls_stay_in_branches() {
 #[test]
 fn typed_external_textures_emit_fixed_bindings_and_validate_wgsl() {
     use reel_ui::stage::effect::{EffectTextureChannel, EffectTextureParameter};
-    use wgpu::naga;
     let mut nodes = vec![EffectNode {
         ty: EffectType::Vec2,
         op: EffectOp::Input(EffectInput::Uv),
@@ -835,13 +821,7 @@ fn typed_external_textures_emit_fixed_bindings_and_validate_wgsl() {
                 channel != EffectTextureChannel::Color
             );
             if language == Language::Wgsl {
-                let module = naga::front::wgsl::parse_str(&fragment.source).unwrap();
-                naga::valid::Validator::new(
-                    naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::all(),
-                )
-                .validate(&module)
-                .unwrap();
+                crate::test_support::validate_wgsl("external texture", &fragment.source);
             }
         }
     }

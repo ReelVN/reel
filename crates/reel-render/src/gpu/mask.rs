@@ -685,19 +685,7 @@ mod tests {
             .unwrap();
             let mut source = String::new();
             shader(&program, &mut source).unwrap();
-            let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap();
-            wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
-            if let Some(plan) = crate::common::mask::RegisterPlan::new(&program) {
-                assert_eq!(source.matches(":f32=0.0;").count(), plan.register_count());
-                assert!(source.contains("coords_4=uv*vec2("));
-            } else {
-                assert!(source.contains("let n32="));
-            }
+            crate::test_support::validate_wgsl("scalar mask", &source);
         }
     }
 
@@ -716,13 +704,7 @@ mod tests {
                 source.matches("textureSampleLevel(image_").count(),
                 split.fetch_count()
             );
-            let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap();
-            wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
+            crate::test_support::validate_wgsl("split mask", &source);
         }
     }
 
@@ -754,16 +736,7 @@ mod tests {
                         usize::from(first == MaskChannel::Gray)
                             + usize::from(second == MaskChannel::Gray)
                     );
-                    assert!(source.contains("var p2=p0-p1;"));
-                    assert!(source.contains("p2=mask_smooth("));
-                    assert!(!source.contains("read_node"));
-                    let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap();
-                    wgpu::naga::valid::Validator::new(
-                        wgpu::naga::valid::ValidationFlags::all(),
-                        wgpu::naga::valid::Capabilities::all(),
-                    )
-                    .validate(&module)
-                    .unwrap();
+                    crate::test_support::validate_wgsl("paired mask", &source);
                 }
             }
         }

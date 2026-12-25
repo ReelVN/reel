@@ -128,32 +128,19 @@ mod tests {
     #[test]
     fn bounded_paint_shader_validates_with_float_positions_and_uvs() {
         let source = include_str!("../gpu/paint_bounded.wgsl");
-        let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
-        wgpu::naga::valid::Validator::new(
-            wgpu::naga::valid::ValidationFlags::all(),
-            wgpu::naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
+        crate::test_support::validate_wgsl("bounded paint", source);
         assert!(source.contains("position: vec4<f32>"));
         assert!(source.contains("uv: vec2<f32>"));
     }
     #[cfg(feature = "wgpu")]
     #[test]
     fn wgsl_precision_selection_retains_float_coordinates_and_hdr_fallback() {
-        use wgpu::naga;
         let source = include_str!("../gpu/composite.wgsl");
         for (unorm, f16) in [(false, false), (false, true), (true, false), (true, true)] {
             let generated = super::composite_wgsl(source, unorm, f16);
             assert_eq!(generated.starts_with("enable f16;"), unorm && f16);
             assert!(generated.contains("v.source_uv"));
-            let module = naga::front::wgsl::parse_str(&generated).unwrap();
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
+            crate::test_support::validate_wgsl("composite", &generated);
         }
     }
 }

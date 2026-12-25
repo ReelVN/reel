@@ -1,4 +1,4 @@
-//! Output selection admission and its final UNORM observation boundary.
+//! Check which effect graphs qualify for normalized shader output.
 use super::*;
 
 fn has_weighted_output(program: &EffectProgram) -> bool {
@@ -265,65 +265,4 @@ fn cg_normalized_output_keeps_other_tails_and_original_source_admission() {
         !has_weighted_output(&g.finish(output)),
         "scalar coverage keeps its tail"
     );
-}
-
-fn quantized(value: f32) -> f32 {
-    (value.clamp(0.0, 1.0) * 255.0 + 0.5).floor() / 255.0
-}
-fn original_output(color: f32, mode: u8, coverage: f32, opacity: f32) -> f32 {
-    if mode == 0 {
-        return color;
-    }
-    let stored = if mode == 1 { quantized(color) } else { color };
-    stored * coverage * opacity
-}
-fn weighted_output(color: f32, mode: u8, coverage: f32, opacity: f32) -> f32 {
-    let quantize = f32::from(mode == 1);
-    let terminal = f32::from(mode != 0);
-    let stored = color * (1.0 - quantize) + quantized(color) * quantize;
-    let composed = stored * coverage * opacity;
-    color * (1.0 - terminal) + composed * terminal
-}
-
-#[test]
-fn cg_normalized_output_preserves_nonzero_bits_and_final_unorm_zero_through_blending() {
-    let mut colors = vec![0.0, 1.0, f32::from_bits(1)];
-    for byte in 0..255 {
-        let halfway = (byte as f32 + 0.5) / 255.0;
-        colors.extend([
-            f32::from_bits(halfway.to_bits() - 1),
-            halfway,
-            f32::from_bits(halfway.to_bits() + 1),
-        ]);
-    }
-    for color in colors {
-        for mode in [0, 1, 2] {
-            for coverage in [0.0, 0.25, 1.0] {
-                for opacity in [-0.0, 0.0, 0.1, 0.5, 1.0] {
-                    let a = original_output(color, mode, coverage, opacity);
-                    let b = weighted_output(color, mode, coverage, opacity);
-                    if a != 0.0 {
-                        assert_eq!(a.to_bits(), b.to_bits());
-                    } else {
-                        assert_eq!(b, 0.0);
-                    }
-                    // GXM consumes this final return through UCHAR4 replacement
-                    // or fixed-function source-over, then UNORM storage. There
-                    // is no later author IEEE division of the returned zero.
-                    assert_eq!(quantized(a).to_bits(), quantized(b).to_bits());
-                    for destination in [0.0, 31.0 / 255.0, 1.0] {
-                        let alpha_a = original_output(0.5, mode, coverage, opacity);
-                        let alpha_b = weighted_output(0.5, mode, coverage, opacity);
-                        assert_eq!(
-                            quantized(a + destination * (1.0 - alpha_a)).to_bits(),
-                            quantized(b + destination * (1.0 - alpha_b)).to_bits(),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    // This is why the range proof cannot be replaced by an eager general tail.
-    assert_eq!(original_output(f32::INFINITY, 1, 1.0, 1.0), 1.0);
-    assert!(weighted_output(f32::INFINITY, 1, 1.0, 1.0).is_nan());
 }

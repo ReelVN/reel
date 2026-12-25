@@ -13,6 +13,20 @@ pub(crate) const LATIN_FONT: &[u8] = include_bytes!(
 pub(crate) const SHAPING_FONT: &[u8] =
     include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf");
 
+#[cfg(all(test, feature = "wgpu"))]
+pub(crate) fn validate_wgsl(name: &str, source: &str) -> wgpu::naga::Module {
+    use wgpu::naga::{
+        front::wgsl,
+        valid::{Validator, ValidationFlags, Capabilities},
+    };
+    let module =
+        wgsl::parse_str(source).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
+    Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}\n{source}"));
+    module
+}
+
 #[cfg(test)]
 #[allow(dead_code, reason = "shared UI recording fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
