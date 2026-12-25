@@ -30,11 +30,9 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         "vertex_instances",
         "composite_vertex",
         "effect_vertex",
-        "effect_padded_vertex",
     ] {
         add(name, true, &read(name), "");
     }
-    add("effect_resample", false, &read("effect_resample"), "");
     let composite = read("composite");
     for (name, define) in [
         ("composite", ""),

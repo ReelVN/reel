@@ -16,10 +16,8 @@ impl Replay<Target> for Context<'_> {
         feedback_live: bool,
     ) -> Result<Stream<'a>, GpuError> {
         let mut output = self.target()?;
-        if self.programs.srgb_output.get() {
-            output.set_encoding(self.gpu, native::SurfaceEncoding::Srgb)?;
-            self.targets[output.slot] = output.clone();
-        }
+        output.set_encoding(self.gpu, native::SurfaceEncoding::Srgb)?;
+        self.targets[output.slot] = output.clone();
         let groups = source.groups(self.capture);
         Ok(Stream::new(
             source,

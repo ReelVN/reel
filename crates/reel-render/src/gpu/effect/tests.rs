@@ -142,35 +142,15 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
     }
 }
 
-fn coverage_frame_variant(variant: bool, materialized: bool) -> reel_ui::frame::RenderFrame {
-    let program = source_sample_program();
-    coverage_program_frame(program, variant, materialized, |_| {})
-}
-
 fn coverage_program_frame(
     program: std::sync::Arc<EffectProgram>,
-    variant: bool,
     materialized: bool,
     paint: impl FnOnce(&mut Scene),
 ) -> reel_ui::frame::RenderFrame {
     let pool = r01_fixture::pool();
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 32768).unwrap();
-    let mut code = fragment.source.into_bytes();
-    let offset = code.len() as u32;
-    if variant {
-        code.extend_from_slice(
-            crate::effect::compile_fragment_with_tail(
-                &program,
-                crate::effect::Language::Wgsl,
-                crate::effect::OutputTail::AlphaCoverage,
-                16384,
-            )
-            .unwrap()
-            .source
-            .as_bytes(),
-        );
-    }
+    let code = fragment.source.into_bytes();
     let descriptor = EffectShaderDescriptor::with_textures(
         [4; 32],
         EffectShaderFormat::Wgsl,
@@ -181,11 +161,6 @@ fn coverage_program_frame(
         &code,
     )
     .unwrap();
-    let descriptor = if variant {
-        descriptor.with_coverage_variant(offset, &code).unwrap()
-    } else {
-        descriptor
-    };
     let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_effect_shader(
@@ -257,54 +232,45 @@ fn coverage_program_frame(
 fn independent_coverage_submission_charges_color_and_mask_targets() {
     let viewport_pixels = 160 * 120;
     let local_source_pixels = 64 * 48;
-    for variant in [false, true] {
-        let frame = coverage_frame_variant(variant, false);
-        // The fused tail samples the local source directly. The ordinary effect
-        // also materializes a viewport-sized color result.
-        let color_pixels = local_source_pixels + viewport_pixels * if variant { 1 } else { 2 };
-        for (format, stride) in [
-            (wgpu::TextureFormat::Rgba16Float, 8),
-            (wgpu::TextureFormat::Rgba8Unorm, 4),
-        ] {
-            let gpu = pollster::block_on(Gpu::request(
-                &wgpu::Instance::default(),
-                None,
-                DeviceGeneration(1),
-                GpuLimits {
-                    target_bytes: (color_pixels + viewport_pixels) * stride,
-                    ..Default::default()
-                },
-            ))
+    let frame = coverage_program_frame(source_sample_program(), false, |_| {});
+    let color_pixels = local_source_pixels + viewport_pixels * 2;
+    for (format, stride) in [
+        (wgpu::TextureFormat::Rgba16Float, 8),
+        (wgpu::TextureFormat::Rgba8Unorm, 4),
+    ] {
+        let gpu = pollster::block_on(Gpu::request(
+            &wgpu::Instance::default(),
+            None,
+            DeviceGeneration(1),
+            GpuLimits {
+                target_bytes: (color_pixels + viewport_pixels) * stride,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        let mut renderer = Renderer::new(gpu);
+        let prepared = renderer.prepare(&frame).unwrap();
+        assert_eq!(prepared.quality().format, format);
+        assert_eq!(prepared.quality().samples, 1);
+        let coverage_stride = if renderer
+            .gpu()
+            .coverage_quality(prepared.quality())
+            .is_some()
+        {
+            stride / 4
+        } else {
+            stride
+        };
+        let bytes = color_pixels * stride + viewport_pixels * coverage_stride;
+        assert_eq!(renderer.usage().targets, bytes);
+        let submission = renderer.submit(prepared).unwrap();
+        renderer
+            .gpu()
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
-            let mut renderer = Renderer::new(gpu);
-            let prepared = renderer.prepare(&frame).unwrap();
-            assert_eq!(prepared.quality().format, format);
-            assert_eq!(prepared.quality().samples, 1);
-            // The ordinary clip can use a single channel of the same precision.
-            // The fused tail samples a color coverage texture.
-            let coverage_stride = if !variant
-                && renderer
-                    .gpu()
-                    .coverage_quality(prepared.quality())
-                    .is_some()
-            {
-                stride / 4
-            } else {
-                stride
-            };
-            let bytes = color_pixels * stride + viewport_pixels * coverage_stride;
-            assert_eq!(renderer.usage().targets, bytes);
-            let submission = renderer.submit(prepared).unwrap();
-            renderer
-                .gpu()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            assert!(renderer.poll().unwrap().contains(&submission));
-            eprintln!(
-                "coverage-tail variant={variant} {format:?}: target_bytes={bytes}, completed={submission}"
-            );
-        }
+        assert!(renderer.poll().unwrap().contains(&submission));
+        eprintln!("effect clip {format:?}: target_bytes={bytes}, completed={submission}");
     }
 }
 
@@ -378,7 +344,7 @@ fn dynamic_clamp_uniforms_match_scalar_reference_pixels() {
         .unwrap(),
     );
     let mut capture = |minimum, maximum, dynamic| {
-        let frame = coverage_program_frame(program(minimum, maximum, dynamic), false, true, |_| {});
+        let frame = coverage_program_frame(program(minimum, maximum, dynamic), true, |_| {});
         let prepared = renderer.prepare(&frame).unwrap();
         renderer.readback(prepared).unwrap()
     };
@@ -428,7 +394,7 @@ fn long_rgba_sampling_matches_unrolled_pixels() {
             crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 32768)
                 .unwrap();
         assert_eq!(fragment.source.contains("for (var reel_i"), compact);
-        let frame = coverage_program_frame(program, false, true, |scene| {
+        let frame = coverage_program_frame(program, true, |scene| {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),

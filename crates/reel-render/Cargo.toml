@@ -11,8 +11,6 @@ test-support = []
 gpu-tests = ["wgpu"]
 vita-shader-tests = []
 profiling = ["reel-core/profiling", "vita-native?/profiling"]
-# Opt-in tiled offscreen storage for device validation; backdrop copies stay linear.
-gxm-tiled-targets = ["gxm"]
 wgpu = ["dep:wgpu", "dep:lru", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere", "dep:rayon", "dep:wasm-bindgen-futures"]
 gxm = ["dep:vita-native", "vita-native/graphics", "vita-native/video", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere"]
 

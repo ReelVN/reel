@@ -1,22 +1,11 @@
 //! Complete an isolated source in raster order: local color and coverage,
 //! parent effect, feedback, then clip and parent composition.
 use super::{
-    Affine, ChildOutput, EffectOutput, EffectPass, EffectRoute, FrameDrawing, FrameEffect,
-    GpuError, GroupEffects, RecordLocation, Scope, Stream, TerminalEffect,
+    Affine, ChildOutput, EffectOutput, EffectPass, FrameDrawing, FrameEffect, GpuError,
+    GroupEffects, RecordLocation, Scope, Stream,
 };
-use crate::common::feedback;
+use crate::common::{effect_plan, feedback};
 use reel_ui::{core::WidgetId, frame::FrameFeedback, imaging::MaskMode};
-
-pub(crate) struct EffectOptions {
-    pub source_size: [u32; 2],
-    pub samples: u32,
-    pub capture: bool,
-}
-
-pub(crate) struct GroupOutput<'a, T> {
-    pub source: T,
-    pub(super) terminal: Option<TerminalEffect<'a>>,
-}
 
 impl<'a, T> Stream<'a, T> {
     /// Run local coverage before leaving the child raster. A feedback group
@@ -75,14 +64,15 @@ impl<'a, T> Stream<'a, T> {
 
     /// After restoring the parent, either transfer the source to its final
     /// destination or return the remaining pixels and their pending effect.
-    pub(crate) fn finish_source(
+    pub(crate) fn finish_source<B: ChildOutput<Target = T> + GroupEffects>(
         &mut self,
         group: &Scope<'a, T>,
         source: T,
-        options: EffectOptions,
+        samples: u32,
+        capture: bool,
         at: RecordLocation,
-        backend: &mut (impl ChildOutput<Target = T> + GroupEffects),
-    ) -> Result<Option<GroupOutput<'a, T>>, GpuError> {
+        backend: &mut B,
+    ) -> Result<Option<T>, GpuError> {
         if group.forward_source {
             let (effect, transform) = group.effect.expect("forwarded effect");
             let processed = backend.effect(self.cursor.drawing, effect, transform, &source, at)?;
@@ -91,71 +81,47 @@ impl<'a, T> Stream<'a, T> {
             return Ok(None);
         }
 
-        let mut output = GroupOutput {
-            source,
-            terminal: group.delayed,
-        };
         if let Some(view) = group.source_view {
             if group.mask_effect.is_some() {
                 // The local result still needs projection into the parent.
-                return Ok(Some(output));
+                return Ok(Some(source));
             }
             backend.combine_view(
                 self.scopes.last().target(),
-                &output.source,
+                &source,
                 view,
                 group.composite,
                 group.invert,
             )?;
-            backend.recycle_source(output.source)?;
+            backend.recycle_source(source)?;
             return Ok(None);
         }
 
         let Some((effect, transform)) = group.effect else {
-            return Ok(Some(output));
+            return Ok(Some(source));
         };
-        let terminal = TerminalEffect {
+        let boundary = capture || !self.cursor.drawing.transitions().is_empty();
+        let direct = group
+            .group
+            .is_some_and(|g| effect_plan::terminal_composite(g, samples, boundary));
+        let output = if direct {
+            EffectOutput::Terminal(effect_plan::Terminal {
+                target: self.scopes.last().target(),
+                opacity: group.composite.alpha,
+            })
+        } else {
+            EffectOutput::Color
+        };
+        let processed = backend.draw_effect(EffectPass {
+            drawing: self.cursor.drawing,
             effect,
             transform,
+            source: B::effect_source(&source),
+            output,
             at,
-            opacity: group.composite.alpha,
-        };
-        match self.cursor.effect_route(
-            group.group,
-            self.scopes.last().clip_child,
-            options.source_size,
-            self.size,
-            options.samples,
-            options.capture,
-        ) {
-            EffectRoute::ParentClip => {
-                let empty = self.delay_to_clip(output.source, terminal);
-                backend.recycle_source(empty)?;
-                Ok(None)
-            }
-            EffectRoute::Composite => {
-                backend.terminal_effect(
-                    self.cursor.drawing,
-                    self.scopes.last().target(),
-                    &output.source,
-                    terminal,
-                    None,
-                )?;
-                backend.recycle_source(output.source)?;
-                Ok(None)
-            }
-            EffectRoute::Coverage => {
-                output.terminal = Some(terminal);
-                Ok(Some(output))
-            }
-            EffectRoute::Separate => {
-                let processed =
-                    backend.effect(self.cursor.drawing, effect, transform, &output.source, at)?;
-                backend.recycle_source(output.source)?;
-                output.source = processed;
-                Ok(Some(output))
-            }
-        }
+        })?;
+        backend.recycle_source(source)?;
+        Ok((!direct).then_some(processed))
     }
 
     /// A following mask requires a clipped source. Otherwise apply coverage
@@ -163,34 +129,22 @@ impl<'a, T> Stream<'a, T> {
     pub(crate) fn finish_clip(
         &self,
         group: &Scope<'a, T>,
-        output: GroupOutput<'a, T>,
+        source: T,
         coverage: T,
-        backend: &mut (impl ChildOutput<Target = T> + GroupEffects),
-    ) -> Result<Option<GroupOutput<'a, T>>, GpuError> {
-        let next = if let Some(terminal) = output.terminal {
-            backend.terminal_effect(
-                self.cursor.drawing,
-                self.scopes.last().target(),
-                &output.source,
-                terminal,
-                Some((&coverage, group.delayed.is_some())),
-            )?;
-            None
-        } else if group.mask.is_none() {
+        backend: &mut impl ChildOutput<Target = T>,
+    ) -> Result<Option<T>, GpuError> {
+        let next = if group.mask.is_none() {
             backend.combine_group(
                 self.scopes.last().target(),
-                &output.source,
+                &source,
                 Some((&coverage, &MaskMode::Alpha)),
                 group.paint(),
             )?;
             None
         } else {
-            Some(GroupOutput {
-                source: backend.clip_source(&output.source, &coverage)?,
-                terminal: None,
-            })
+            Some(backend.clip_source(&source, &coverage)?)
         };
-        backend.recycle_source(output.source)?;
+        backend.recycle_source(source)?;
         backend.recycle_source(coverage)?;
         Ok(next)
     }

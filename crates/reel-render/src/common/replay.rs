@@ -24,17 +24,15 @@ pub(crate) use cursor::{Cursor, Pending, Previous, Step, StreamSource, Transitio
 mod effect;
 pub(crate) use effect::{EffectOutput, EffectPass, GroupEffects};
 mod group;
-pub(crate) use group::{EffectRoute, GroupStep};
+pub(crate) use group::GroupStep;
 mod output;
-pub(crate) use output::{EffectOptions, FeedbackPass, GroupOutput};
+pub(crate) use output::FeedbackPass;
 pub(crate) mod schedule;
 pub(crate) mod source_free;
 
 pub(crate) struct Scope<'a, T> {
     pub(crate) feedback_checkpoint: usize,
     pub(crate) source_input: Option<usize>,
-    pub(crate) clip_child: Option<&'a FrameGroup>,
-    pub(crate) delayed: Option<TerminalEffect<'a>>,
     pub(crate) group: Option<&'a FrameGroup>,
     pub(crate) source_effect_transform: Option<Affine>,
     pub(crate) target: Option<T>,
@@ -60,8 +58,6 @@ impl<'a, T> Scope<'a, T> {
             feedback_checkpoint: 0,
             source_input: None,
             group: None,
-            clip_child: None,
-            delayed: None,
             target,
             mesh_clip: None,
             clip: None,
@@ -90,10 +86,8 @@ impl<'a, T> Scope<'a, T> {
     }
 
     pub(crate) fn scalar_clip(&self) -> bool {
-        self.delayed.is_none()
-            && self
-                .group
-                .is_none_or(|g| g.effect.is_none() && g.mask_effect.is_none())
+        self.group
+            .is_none_or(|g| g.effect.is_none() && g.mask_effect.is_none())
     }
 
     pub(crate) fn has_feedback(&self) -> bool {
@@ -105,26 +99,12 @@ impl<'a, T> Scope<'a, T> {
     }
 }
 
-/// A delayed effect keeps the child group's opacity and source location
-/// even when its coverage is produced by a parent clip.
-#[derive(Clone, Copy)]
-pub(crate) struct TerminalEffect<'a> {
-    pub effect: &'a FrameEffect,
-    pub transform: Affine,
-    pub at: RecordLocation,
-    pub opacity: f32,
-}
-
-enum MaskPaint<'a> {
-    Effect(TerminalEffect<'a>),
-    Group(GroupPaint<'a>, &'a reel_ui::imaging::MaskMode),
-}
-
 struct MaskComposition<'a, T> {
     key: super::target_cache::MaskKey,
     source: T,
     scissor: Scissor,
-    paint: MaskPaint<'a>,
+    paint: GroupPaint<'a>,
+    mode: &'a reel_ui::imaging::MaskMode,
 }
 
 /// Coordinates and writer chosen before the backend flushes the parent target.
@@ -346,11 +326,10 @@ impl<'a, T> Stream<'a, T> {
         target: impl FnOnce(bool) -> Result<Option<T>, GpuError>,
     ) -> Result<Scope<'a, T>, GpuError> {
         let parent = self.scopes.last();
-        let (plan, clip_child) =
-            self.cursor
-                .clip(clip, self.transform, size, samples, parent.scissor, capture);
+        let plan = self
+            .cursor
+            .clip(clip, self.transform, size, samples, parent.scissor, capture);
         Ok(Scope {
-            clip_child,
             clip: plan.isolated.then_some(clip),
             mesh_clip: plan.mesh_clip.or(parent.mesh_clip),
             isolated: plan.isolated,
@@ -358,27 +337,17 @@ impl<'a, T> Stream<'a, T> {
         })
     }
 
-    pub(crate) fn delay_to_clip(&mut self, source: T, effect: TerminalEffect<'a>) -> T {
-        let parent = self.scopes.last_mut();
-        parent.delayed = Some(effect);
-        parent.target.replace(source).expect("clip source")
-    }
-
     fn begin_mask(
         &mut self,
         mask: MaskUse,
         group: &Scope<'a, T>,
-        output: GroupOutput<'a, T>,
+        source: T,
         scissor: Scissor,
         at: RecordLocation,
     ) -> Result<(StreamSource<'a>, MaskComposition<'a, T>), GpuError> {
         let (child, mode) = self
             .cursor
             .mask(mask, self.transform, Scissor::full(self.size), at)?;
-        let paint = match output.terminal {
-            Some(effect) => MaskPaint::Effect(effect),
-            None => MaskPaint::Group(group.paint(), mode),
-        };
         let key = super::target_cache::MaskKey {
             drawing: std::ptr::from_ref(self.cursor.drawing) as usize,
             id: mask.mask,
@@ -389,9 +358,10 @@ impl<'a, T> Stream<'a, T> {
             child,
             MaskComposition {
                 key,
-                source: output.source,
+                source,
                 scissor,
-                paint,
+                paint: group.paint(),
+                mode,
             },
         ))
     }

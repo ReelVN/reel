@@ -91,7 +91,7 @@ impl Context<'_> {
             source_origin,
         } = composition;
         let (mode, progress) = match operation {
-            CompositeOperation::SourceOver => (0., 0.),
+            CompositeOperation::SourceOver | CompositeOperation::Resample => (0., 0.),
             CompositeOperation::AlphaMask => (1., 0.),
             CompositeOperation::LuminanceMask => (2., 0.),
             CompositeOperation::Transition(p) => (3., p),
@@ -148,7 +148,11 @@ impl Context<'_> {
         values.extend(shader.vec4("u_params", [alpha, mode, progress, 0.]));
         values.extend(shader.vec4(
             "u_source_uv",
-            source.source_uv(self.state.size, source_origin),
+            if matches!(operation, CompositeOperation::Resample) {
+                [1., 1., 0., 0.]
+            } else {
+                source.source_uv(self.state.size, source_origin)
+            },
         ));
         for (name, input) in [
             ("u_mask_uv", mask),

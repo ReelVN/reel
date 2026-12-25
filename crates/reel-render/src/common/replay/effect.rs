@@ -1,11 +1,10 @@
 //! One effect invocation owns the raster and output used by both device encoders.
 use super::{
-    Affine, FrameDrawing, FrameEffect, GpuError, RecordLocation, Scissor, TerminalEffect,
-    schedule::ParentReplay,
+    Affine, FrameDrawing, FrameEffect, GpuError, RecordLocation, Scissor, schedule::ParentReplay,
 };
 use crate::common::{
     effect_plan::{self, Source, Terminal},
-    effect_resolution, source_view,
+    effect_resolution,
 };
 
 /// Only a terminal composite may blend into an existing parent target.
@@ -32,18 +31,11 @@ impl<'a, T> EffectPass<'a, T> {
         }
     }
 
-    /// A padded scalar mask draws only the covered source mesh.
-    pub(crate) fn padded(&self, descriptor: &reel_ui::resources::EffectShaderDescriptor) -> bool {
-        descriptor.output == reel_ui::stage::effect::EffectType::Float
-            && self.source.size != self.source.storage_size
-    }
-
     /// Encode source and composite coordinates on the actual, rounded output grid.
     pub(crate) fn context(
         &self,
         size: [u32; 2],
         float_output: bool,
-        storage: impl FnOnce(&T) -> [u32; 2],
     ) -> Option<[[f32; 4]; crate::effect::CONTEXT_SLOTS]> {
         let mut slots = effect_plan::context(self.effect, self.transform, size, self.source.size)?;
         match &self.output {
@@ -60,14 +52,9 @@ impl<'a, T> EffectPass<'a, T> {
             EffectOutput::Terminal(terminal) => {
                 slots[1][3] = if float_output { 2. } else { 1. };
                 slots[2][3] = terminal.opacity;
-                slots[3][3] = f32::from(terminal.coverage.is_some_and(|(_, nested)| nested));
-                if let Some((mask, _)) = terminal.coverage {
-                    slots[9] = source_view::uv_mapping(size, storage(mask), [0; 2]);
-                }
             }
             EffectOutput::Color => {}
         }
-        effect_plan::map_storage(&mut slots, self.source.size, self.source.storage_size);
         Some(slots)
     }
 }
@@ -108,7 +95,7 @@ pub(crate) trait GroupEffects: ParentReplay {
     ) -> Result<Self::Target, GpuError>;
 
     /// Keep the parent's raster intact while drawing a smaller intermediate.
-    /// Only reconstruction may apply terminal opacity and parent coverage.
+    /// Only reconstruction may apply terminal opacity.
     fn draw_effect(
         &mut self,
         pass: EffectPass<'_, Self::Target>,
@@ -145,28 +132,5 @@ pub(crate) trait GroupEffects: ParentReplay {
         let output = self.reconstruct_effect(&low, terminal)?;
         self.recycle_source(low)?;
         Ok(output)
-    }
-
-    fn terminal_effect(
-        &mut self,
-        drawing: &FrameDrawing,
-        target: &Self::Target,
-        source: &Self::Target,
-        terminal: TerminalEffect<'_>,
-        coverage: Option<(&Self::Target, bool)>,
-    ) -> Result<(), GpuError> {
-        self.draw_effect(EffectPass {
-            drawing,
-            effect: terminal.effect,
-            transform: terminal.transform,
-            source: Self::effect_source(source),
-            output: EffectOutput::Terminal(Terminal {
-                target,
-                opacity: terminal.opacity,
-                coverage,
-            }),
-            at: terminal.at,
-        })
-        .map(|_| ())
     }
 }

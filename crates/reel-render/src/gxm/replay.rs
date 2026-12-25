@@ -12,6 +12,7 @@ use reel_ui::{
 
 #[derive(Clone, Copy)]
 pub(super) enum CompositeOperation {
+    Resample,
     SourceOver,
     AlphaMask,
     LuminanceMask,

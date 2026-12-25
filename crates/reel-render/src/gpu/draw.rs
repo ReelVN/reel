@@ -1,12 +1,8 @@
 #[path = "draw_instances.rs"]
 mod instances;
-use super::{GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target};
+use super::{GpuError, pipeline::Pipelines, replay::Context, resources, targets::Target};
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
-use reel_ui::{
-    imaging::record::Clip,
-    kurbo::Affine,
-    peniko::{Extend, ImageQuality},
-};
+use reel_ui::{imaging::record::Clip, kurbo::Affine, peniko::ImageQuality};
 use std::sync::Arc;
 
 pub(super) struct PaintBatch {
@@ -77,17 +73,11 @@ impl Context<'_> {
         }
         self.flush_draws()?;
         self.ensure_sampled(&source.view);
-        let mut mesh = mesh::Mesh::new();
-        crate::common::effect_plan::projected_source(
-            &mut mesh,
+        let mesh = crate::common::effect_plan::projected_source(
             source.size,
-            source.storage_size(),
-        )?;
-        mesh::transform_glyphs(
-            &mut mesh,
-            parent_to_source.inverse(),
+            parent_to_source,
             self.state.size,
-            [opacity; 4],
+            opacity,
             at,
         )?;
         self.paint_mesh(
@@ -149,38 +139,6 @@ impl Context<'_> {
         };
         self.white = Some(image.clone());
         Ok(image)
-    }
-    fn draw_sprites(
-        &mut self,
-        target: &Target,
-        batch: &reel_ui::frame::FrameSprites,
-        outer: Affine,
-        at: RecordLocation,
-        image: &resources::Image,
-    ) -> Result<(), GpuError> {
-        if self.sprite_instances(target, batch, outer, at, image)? {
-            return Ok(());
-        }
-        let mut mesh = mesh::Mesh::new();
-        mesh.sprites(
-            batch,
-            outer,
-            image.layout,
-            crate::common::replay::schedule::uv(image.layout),
-            self.state.size,
-            at,
-        )?;
-        self.paint_resource(
-            target,
-            mesh,
-            image,
-            [
-                batch.brush.sampler.x_extend == Extend::Repeat,
-                batch.brush.sampler.y_extend == Extend::Repeat,
-            ],
-            batch.brush.image.appearance.map(|a| a.transformed(outer)),
-            batch.brush.sampler.quality,
-        )
     }
     pub(super) fn draw(
         &mut self,
@@ -344,10 +302,7 @@ impl Context<'_> {
             repeat,
             quality,
             appearance,
-            scissor: self
-                .state
-                .scissor
-                .for_vertices(&mesh.vertices, self.state.size),
+            scissor: self.state.scissor,
         };
         self.queue_mesh(target, mesh, state)
     }

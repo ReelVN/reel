@@ -21,19 +21,10 @@ impl Context<'_> {
         } else {
             native::TargetFormat::Rgba8
         };
-        let layout = crate::gxm::target_storage().layout(size, format)?;
+        let layout = native::TargetStorage::Linear.layout(size, format)?;
         let matches = |target: &Target| {
-            let color = matches!(
-                target.view.format(),
-                native::TextureFormat::Rgba8 | native::TextureFormat::SrgbRgba8
-            );
             target.view.size() == size
-                && (if coverage {
-                    target.view.format() == native::TextureFormat::Coverage8
-                } else {
-                    color
-                })
-                && target.view.target_storage() == Some(layout.storage)
+                && (target.view.format() == native::TextureFormat::Coverage8) == coverage
         };
         let mut target = if let Some(target) = self.available_targets.take(matches) {
             target

@@ -1,5 +1,4 @@
 //! Shared parameter, coordinate and resource admission for prepared effects.
-pub(crate) mod implicit_mesh;
 #[cfg(test)]
 mod terminal_tests;
 use super::GpuError;
@@ -28,23 +27,17 @@ pub(crate) struct SourceLayout {
 /// dependency. Sampled effects always retain their actual texture and storage.
 pub(crate) struct Source<'a, T> {
     pub size: [u32; 2],
-    pub storage_size: [u32; 2],
     pub pixels: Option<&'a T>,
 }
 impl<'a, T> Source<'a, T> {
-    pub(crate) fn sampled(pixels: &'a T, size: [u32; 2], storage_size: [u32; 2]) -> Self {
+    pub(crate) fn sampled(pixels: &'a T, size: [u32; 2]) -> Self {
         Self {
             size,
-            storage_size,
             pixels: Some(pixels),
         }
     }
     pub(crate) fn unused(size: [u32; 2]) -> Self {
-        Self {
-            size,
-            storage_size: size,
-            pixels: None,
-        }
+        Self { size, pixels: None }
     }
 }
 
@@ -154,47 +147,6 @@ pub(crate) fn terminal_composite(
         && group.image_mask.is_none()
         && group.filters.is_empty()
 }
-/// Holding the original source through coverage must not exceed the replaced
-/// parent-grid result in shared planned storage. Axis-wise comparison preserves
-/// monotonic row rounding; adapters still admit their actual recycled capacities.
-pub(crate) fn coverage_retention(source: [u32; 2], parent: [u32; 2]) -> bool {
-    source[0] <= parent[0] && source[1] <= parent[1]
-}
-/// Select a fixed output tail without changing authored operations or coverage quantization.
-/// Masks execute in independent streams; combined masks and color-reading effects remain passes.
-pub(crate) fn terminal_tail(
-    drawing: &FrameDrawing,
-    group: &reel_ui::frame::FrameGroup,
-    samples: u32,
-    boundary: bool,
-) -> Option<crate::effect::OutputTail> {
-    use crate::effect::OutputTail;
-    if terminal_composite(group, samples, boundary) {
-        return Some(OutputTail::Ordinary);
-    }
-    if group.feedback.is_some()
-        || samples != 1
-        || boundary
-        || group.mask_effect.is_some()
-        || group.image_mask.is_some()
-        || group.invert != 0.
-        || group.composite.blend != Default::default()
-        || !group.filters.is_empty()
-    {
-        return None;
-    }
-    match (group.clip.is_some(), group.mask) {
-        (true, None) => {}
-        (false, Some(mask))
-            if drawing
-                .masks()
-                .get(&mask.mask)
-                .is_some_and(|m| m.mode == reel_ui::imaging::MaskMode::Alpha) => {}
-        _ => return None,
-    }
-    coverage_variant(drawing, group).then_some(OutputTail::AlphaCoverage)
-}
-
 pub(crate) fn source_layout(
     effect: &FrameEffect,
     effect_to_frame: Affine,
@@ -309,75 +261,14 @@ pub(crate) fn context(
             source_size[0] as f32,
             source_size[1] as f32,
         ],
-        [0., 0., 1., 1.],
         implicit_a,
         implicit_b,
-        [0.; 4],
     ];
     slots
         .iter()
         .flatten()
         .all(|v| v.is_finite())
         .then_some(slots)
-}
-
-/// Prove an isolated clip contains only one ordinary effect group. No context,
-/// sibling, retained transition or capture boundary crosses the delayed output.
-pub(crate) fn clipped_effect<'a>(
-    drawing: &FrameDrawing,
-    commands: reel_ui::frame::Commands<'a>,
-    next: usize,
-    samples: u32,
-    boundary: bool,
-) -> Option<&'a reel_ui::frame::FrameGroup> {
-    use reel_ui::frame::FrameOp;
-    let FrameOp::PushGroup(group) = commands.get(next)?.op else {
-        return None;
-    };
-    if !terminal_composite(group, samples, boundary) || !coverage_variant(drawing, group) {
-        return None;
-    }
-    let mut depth = 1usize;
-    for (index, command) in commands.iter().enumerate().skip(next + 1) {
-        match command.op {
-            FrameOp::PushGroup(_) | FrameOp::PushClip(_) => depth += 1,
-            FrameOp::PopGroup | FrameOp::PopClip => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return matches!(command.op, FrameOp::PopGroup)
-                        .then_some(())
-                        .and_then(|_| {
-                            matches!(
-                                commands.get(index + 1).map(|c| c.op),
-                                Some(FrameOp::PopClip)
-                            )
-                            .then_some(group)
-                        });
-                }
-            }
-            FrameOp::PushContext(_) | FrameOp::PopContext => return None,
-            _ => {}
-        }
-    }
-    None
-}
-fn coverage_variant(drawing: &FrameDrawing, group: &reel_ui::frame::FrameGroup) -> bool {
-    let Some(effect) = group.effect.as_ref() else {
-        return false;
-    };
-    let Some(lease) = drawing.resources().lease(effect.shader) else {
-        return false;
-    };
-    let ResourceView::EffectShader { descriptor, .. } = lease.view() else {
-        return false;
-    };
-    effect.resolution_scale == 1.
-        && descriptor.coverage_offset.is_some()
-        && EffectShaderDescriptor::supports_coverage(
-            descriptor.output,
-            descriptor.textures,
-            descriptor.source_sampler,
-        )
 }
 
 /// Explicitly map parent frame pixels to the supplied source storage. Coverage
@@ -409,69 +300,31 @@ pub(crate) fn map_source(
     ) * frame_to_source
         * Affine::scale_non_uniform(f64::from(context[5][0]), f64::from(context[5][1]));
     let [a, b, c, d, e, f] = implicit.as_coeffs();
-    context[7] = [a as f32, c as f32, e as f32, 0.0];
-    context[8] = [b as f32, d as f32, f as f32, 0.0];
+    context[6] = [a as f32, c as f32, e as f32, 0.0];
+    context[7] = [b as f32, d as f32, f as f32, 0.0];
 }
-/// Preserve logical source coordinates when scratch storage has a larger extent.
-pub(crate) fn map_storage(
-    context: &mut [[f32; 4]; crate::effect::CONTEXT_SLOTS],
-    logical: [u32; 2],
-    storage: [u32; 2],
-) {
-    let scale = [
-        logical[0] as f32 / storage[0] as f32,
-        logical[1] as f32 / storage[1] as f32,
-    ];
-    for index in [2, 7] {
-        for value in &mut context[index][..3] {
-            *value *= scale[0];
-        }
-    }
-    for index in [3, 8] {
-        for value in &mut context[index][..3] {
-            *value *= scale[1];
-        }
-    }
-    context[5][2] = storage[0] as f32;
-    context[5][3] = storage[1] as f32;
-    context[6][0] *= scale[0];
-    context[6][1] *= scale[1];
-    context[6][2] *= scale[0];
-    context[6][3] *= scale[1];
-}
-
-/// Project only the logical source rectangle, retaining edge-clamped samples
-/// with vertex interpolation when the physical texture has padded storage.
+/// Project a complete, independently allocated local effect result onto its parent.
 pub(crate) fn projected_source(
-    mesh: &mut super::mesh::Mesh,
-    logical: [u32; 2],
-    storage: [u32; 2],
-) -> Result<(), GpuError> {
-    if logical == storage {
-        return mesh.quad(
-            reel_ui::kurbo::Rect::new(0., 0., f64::from(logical[0]), f64::from(logical[1])),
-            reel_ui::kurbo::Rect::new(0., 0., 1., 1.),
-        );
-    }
-    let mut context = [[0.; 4]; crate::effect::CONTEXT_SLOTS];
-    context[5] = [
-        logical[0] as f32,
-        logical[1] as f32,
-        logical[0] as f32,
-        logical[1] as f32,
-    ];
-    context[6] = [0., 0., 1., 1.];
-    context[7] = [1., 0., 0., 0.];
-    context[8] = [0., 1., 0., 0.];
-    map_storage(&mut context, logical, storage);
-    let mut geometry = implicit_mesh::geometry(&context).ok_or(GpuError::InvalidSize)?;
-    for vertex in geometry.vertices_mut() {
-        vertex.position = [
-            (vertex.position[0] + 1.) * 0.5 * logical[0] as f32,
-            (1. - vertex.position[1]) * 0.5 * logical[1] as f32,
-        ];
-    }
-    mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())
+    size: [u32; 2],
+    parent_to_source: Affine,
+    target: [u32; 2],
+    opacity: f32,
+    at: RecordLocation,
+) -> Result<super::mesh::Mesh, GpuError> {
+    use reel_ui::kurbo::Rect;
+    let mut mesh = super::mesh::Mesh::new();
+    mesh.quad(
+        Rect::new(0., 0., f64::from(size[0]), f64::from(size[1])),
+        Rect::new(0., 0., 1., 1.),
+    )?;
+    super::mesh::transform_glyphs(
+        &mut mesh,
+        parent_to_source.inverse(),
+        target,
+        [opacity; 4],
+        at,
+    )?;
+    Ok(mesh)
 }
 
 /// Convert logical texture coordinates to retained texels, including the trim offset.
@@ -511,11 +364,10 @@ pub(crate) fn slot(value: EffectValue) -> [f32; 4] {
     }
 }
 
-/// Borrowed output domain; coverage's flag preserves an outer clip attachment store.
+/// Borrow the parent target for a terminal source-over draw.
 pub(crate) struct Terminal<'a, T> {
     pub target: &'a T,
     pub opacity: f32,
-    pub coverage: Option<(&'a T, bool)>,
 }
 
 #[cfg(test)]
@@ -563,8 +415,8 @@ mod tests {
         let source = layout.frame_to_source * target;
         assert!((row(2, uv[0], uv[1]) * layout.size[0] as f32 - source.x as f32).abs() < 1e-4);
         assert!((row(3, uv[0], uv[1]) * layout.size[1] as f32 - source.y as f32).abs() < 1e-4);
-        assert!((row(7, target.x as f32 / 960., target.y as f32 / 544.) - uv[0]).abs() < 1e-5);
-        assert!((row(8, target.x as f32 / 960., target.y as f32 / 544.) - uv[1]).abs() < 1e-5);
+        assert!((row(6, target.x as f32 / 960., target.y as f32 / 544.) - uv[0]).abs() < 1e-5);
+        assert!((row(7, target.x as f32 / 960., target.y as f32 / 544.) - uv[1]).abs() < 1e-5);
         // Output viewport/translation cannot truncate or move the source domain.
         let offscreen = source_layout(
             &effect,
@@ -576,7 +428,6 @@ mod tests {
         .unwrap();
         assert_eq!(offscreen.size, layout.size);
         assert_eq!(context[5], [960., 544., 200., 38.]);
-        assert_eq!(context[6], [0., 0., 1., 1.]);
         // The wrapper clamps to these local texel centers, not the output FBO.
         let first = [0.5 / context[5][2], 0.5 / context[5][3]];
         let last = [1. - first[0], 1. - first[1]];
@@ -622,7 +473,7 @@ mod tests {
                             target[1] / target_size[1] as f32,
                         ];
                         for axis in 0..2 {
-                            let row = context[7 + axis];
+                            let row = context[6 + axis];
                             let sampled = row[0] * normalized[0] + row[1] * normalized[1] + row[2];
                             let expected = (target[axis] + origin[axis]) / source_size[axis] as f32;
                             assert!(

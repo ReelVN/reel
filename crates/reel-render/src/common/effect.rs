@@ -10,7 +10,6 @@
 //! Smoothstep uses a step at equal edges and the same clamped cubic for ordered
 //! and reversed edges. Hardware transcendental precision remains target-specific.
 
-use reel_ui::resources::EffectShaderDescriptor;
 use reel_ui::stage::effect::{
     EffectBinary, EffectInput, EffectNodeId, EffectOp, EffectProgram, EffectTernary,
     EffectTextureChannel, EffectType, EffectUnary, EffectValue,
@@ -33,13 +32,11 @@ mod reduction;
 #[path = "effect/wgsl.rs"]
 mod wgsl;
 
-/// The production source binding is ten float32 vec4 slots (160 bytes).
-/// Slots 0/1 map target pixels to local normalized coordinates; 2/3 map local
-/// normalized coordinates to source texture coordinates. Slot 4 is the logical
-/// rectangle (x, y, width, height); 5 is target size and source storage size;
-/// 6 is the source atlas window (origin x/y, extent x/y), in normalized units.
-/// Slots 7/8 map normalized target coordinates directly to the whole local
-/// source for the wrapper's implicit current-pixel sample.
+/// The source binding contains eight float32 vec4 slots (128 bytes).
+/// Slots 0/1 map target pixels to local normalized coordinates. Slots 2/3 map
+/// local normalized coordinates to source texture coordinates. Slot 4 holds the
+/// logical rectangle, slot 5 the target and source sizes. Slots 6/7 map normalized
+/// target coordinates directly to the implicit current-pixel sample.
 /// Slot 0.w selects ordinary output (zero), scalar coverage (one), or inverted
 /// scalar coverage (two), or source multiplied by inverted coverage (three).
 /// Inversion follows coverage clamping.
@@ -49,20 +46,7 @@ mod wgsl;
 /// domain. RGBA8 halfway ties permit one UNORM unit per intermediate channel;
 /// source-over bounds the resulting RGB error by two units and alpha by one.
 /// Terminal output is selected only for single-sample, uninverted source-over.
-/// Slot 3.w requests a second attachment quantization after opacity, before
-/// coverage, preserving an enclosing isolated clip target. Two UNORM tie stages
-/// bound final source-over RGB/alpha differences by four/two UNORM units.
-/// Slot 9 maps normalized output coordinates to the independent coverage texture.
-pub const CONTEXT_SLOTS: usize = 10;
-
-/// Fixed post-effect operation, shared by planning and both shader generators.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutputTail {
-    /// Ordinary output, or attachment quantization followed by opacity/source-over.
-    Ordinary,
-    /// Attachment quantization, independent clamped alpha coverage, then opacity.
-    AlphaCoverage,
-}
+pub const CONTEXT_SLOTS: usize = 8;
 
 /// Complete prepared shader source; runtime backends load this product verbatim.
 #[derive(Clone, Debug)]
@@ -97,36 +81,18 @@ pub struct EffectFragment {
 /// Source and output are linear premultiplied colors; scalar output multiplies
 /// the unmodified whole local source at the current coordinates by coverage.
 /// That implicit sample uses an affine `reel_implicit_source_uv` vertex varying
-/// and hardware edge clamping. Padded scratch supplies piecewise clamped vertex UVs.
+/// and hardware edge clamping.
 /// Explicit authored samples retain their fragment
-/// coordinate evaluation and texel/window clamps.
+/// coordinate evaluation and texel clamps.
 pub fn compile_fragment(
     program: &EffectProgram,
     language: Language,
     max_source_bytes: usize,
 ) -> Result<EffectFragment, GenerateError> {
-    compile_fragment_with_tail(program, language, OutputTail::Ordinary, max_source_bytes)
-}
-/// Generate one fixed variant without changing the authored effect graph.
-pub fn compile_fragment_with_tail(
-    program: &EffectProgram,
-    language: Language,
-    tail: OutputTail,
-    max_source_bytes: usize,
-) -> Result<EffectFragment, GenerateError> {
     let generated = generate(program, language, max_source_bytes)?;
-    if tail == OutputTail::AlphaCoverage
-        && !EffectShaderDescriptor::supports_coverage(
-            generated.output_type,
-            program.textures().len() as u32,
-            generated.samples_source,
-        )
-    {
-        return Err(GenerateError::UnsupportedTail);
-    }
     match language {
-        Language::Wgsl => wgsl::compile(program, generated, tail, max_source_bytes),
-        Language::Cg => cg::compile(program, generated, tail, max_source_bytes),
+        Language::Wgsl => wgsl::compile(program, generated, max_source_bytes),
+        Language::Cg => cg::compile(program, generated, max_source_bytes),
     }
 }
 
@@ -228,15 +194,11 @@ pub struct GeneratedEffect {
 /// Source expansion is bounded before a driver/compiler sees the generated code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenerateError {
-    UnsupportedTail,
     SourceLimit { limit: usize },
 }
 impl std::fmt::Display for GenerateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnsupportedTail => {
-                f.write_str("coverage tail requires color output and one free texture unit")
-            }
             Self::SourceLimit { limit } => {
                 write!(f, "effect shader exceeds its {limit}-byte source limit")
             }

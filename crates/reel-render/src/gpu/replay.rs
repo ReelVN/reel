@@ -97,7 +97,10 @@ impl Context<'_> {
             return Ok(());
         }
         self.ensure_sampled(source);
-        if !matches!(operation, CompositeOperation::SourceOver) {
+        if !matches!(
+            operation,
+            CompositeOperation::SourceOver | CompositeOperation::Resample
+        ) {
             self.ensure_sampled(mask);
         }
         self.pipelines.composite(

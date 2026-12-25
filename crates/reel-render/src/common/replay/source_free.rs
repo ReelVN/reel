@@ -27,7 +27,6 @@ impl Prepared<'_> {
             SourceFreeOutput::Direct => EffectOutput::Terminal(effect_plan::Terminal {
                 target,
                 opacity: composite.alpha,
-                coverage: None,
             }),
             SourceFreeOutput::Forward | SourceFreeOutput::Composite => EffectOutput::Color,
         };

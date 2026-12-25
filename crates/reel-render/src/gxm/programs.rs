@@ -159,13 +159,10 @@ pub(super) fn create_program(
     context: &super::ownership::Device,
     fragment: ShaderCode<'_>,
     implicit_source: bool,
-    padded: bool,
 ) -> Result<Program, GpuError> {
     create_program_with_vertex(
         context,
-        if padded {
-            shader_code!("effect_padded_vertex")
-        } else if implicit_source {
+        if implicit_source {
             shader_code!("effect_vertex")
         } else {
             shader_code!("vertex")
@@ -251,13 +248,11 @@ fn create_program_with_output(
     Ok(program)
 }
 pub(super) struct Programs {
-    pub(super) srgb_output: std::cell::Cell<bool>,
     pub paint: paint::PaintPrograms,
     pub composite: Shader,
     pub extended_blend: Shader,
     transition: [std::cell::OnceCell<Shader>; 2],
     pub source_over: Shader,
-    pub effect_resample: Shader,
     pub alpha_mask: Shader,
     pub masks: [[Shader; 2]; 3],
     pub present: Shader,
@@ -281,12 +276,10 @@ impl Programs {
         });
         Ok(Self {
             transition: std::array::from_fn(|_| std::cell::OnceCell::new()),
-            srgb_output: std::cell::Cell::new(true),
             paint: paint::PaintPrograms::new(),
             composite: Shader::composite(context, shader_code!("composite"))?,
             extended_blend: Shader::composite(context, shader_code!("extended_blend"))?,
             source_over: Shader::composite(context, shader_code!("source_over"))?,
-            effect_resample: Shader::composite(context, shader_code!("effect_resample"))?,
             alpha_mask: Shader::composite(context, shader_code!("alpha_mask"))?,
             masks: [
                 [

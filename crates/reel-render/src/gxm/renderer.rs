@@ -128,14 +128,6 @@ impl Backend {
     pub fn output_size(&self) -> [u32; 2] {
         self.context.output_size()
     }
-    /// Select the legacy linear output only for profiling comparisons. Drains
-    /// the previous session before changing output precision or cached views.
-    #[cfg(feature = "profiling")]
-    pub fn set_legacy_linear_output_for_profiling(&mut self, legacy: bool) -> Result<(), GpuError> {
-        self.reset_session()?;
-        self.programs.srgb_output.set(!legacy);
-        Ok(())
-    }
     /// Renderer-owned domains and their shared simultaneous budget peak.
     /// Native driver allocations have separate ownership from these budgets.
     pub fn usage(&self) -> crate::Usage {

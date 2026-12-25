@@ -4,9 +4,9 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- Renderers now reuse offscreen targets by size and format. `reel-dev perf prepare` drops `--cache` and `--source-atlas`. Fixed-frame reports retain completion, serial pass and memory timing without per-target traces.
+- Renderers now reuse offscreen targets by size and format. GXM uses linear target storage and sRGB output. The tiled experiment and legacy output switch are removed. `reel-dev perf prepare` drops `--cache` and `--source-atlas`. Fixed-frame reports retain completion, serial pass and memory timing without per-target traces.
 
-- Re-export effect and mask assets. REELSHD3 separates dynamic WGSL uniforms from reusable texture and sampler bindings.
+- Re-export effect and mask assets. REELSHD3 stores one fragment per shader and separates dynamic WGSL uniforms from reusable texture and sampler bindings.
 
 - `reel-dev perf report` summarizes player captures directly. Removed the old `frame-cost`, `render-cost`, `perf verify` and Cargo wrapper commands. `package-size` reports admitted bytecode and archive sizes without traversing paged function bodies. Vita3K uses the storage root configured in its own settings.
 

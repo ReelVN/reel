@@ -54,20 +54,3 @@ fn scissor(clip: Scissor, scale: [f64; 2], reduced: [u32; 2]) -> Scissor {
         height: hi[1] - lo[1],
     }
 }
-pub(crate) fn uv(logical: [u32; 2], storage: [u32; 2]) -> ([f32; 4], [f32; 4]) {
-    let inverse = storage.map(|v| 1. / v as f32);
-    (
-        [
-            logical[0] as f32 * inverse[0],
-            logical[1] as f32 * inverse[1],
-            0.,
-            0.,
-        ],
-        [
-            0.5 * inverse[0],
-            0.5 * inverse[1],
-            (logical[0] as f32 - 0.5) * inverse[0],
-            (logical[1] as f32 - 0.5) * inverse[1],
-        ],
-    )
-}

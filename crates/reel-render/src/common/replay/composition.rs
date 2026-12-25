@@ -1,9 +1,8 @@
 //! A parent suspends exactly once per mask or transition pass. It owns the
 //! intermediate targets until the final draw has consumed them.
 use super::{
-    Affine, FrameImageMask, GpuError, GroupEffects, MaskPaint, Pending, Previous, RectClip,
-    SceneTransition, Scissor, SourceView, Stream, StreamSource, Transition, TransitionPass,
-    schedule::ParentReplay,
+    Affine, FrameImageMask, GpuError, Pending, Previous, RectClip, SceneTransition, Scissor,
+    SourceView, Stream, StreamSource, Transition, TransitionPass, schedule::ParentReplay,
 };
 use reel_ui::{frame::GroupComposite, imaging::MaskMode};
 
@@ -81,21 +80,15 @@ impl<'a, T> Stream<'a, T> {
         &self,
         mask: super::MaskComposition<'a, T>,
         finished: T,
-        backend: &mut (impl ChildOutput<Target = T> + GroupEffects),
+        backend: &mut impl ChildOutput<Target = T>,
     ) -> Result<(), GpuError> {
         let target = self.scopes.last().target();
-        match mask.paint {
-            MaskPaint::Effect(terminal) => backend.terminal_effect(
-                self.cursor.drawing,
-                target,
-                &mask.source,
-                terminal,
-                Some((&finished, false)),
-            )?,
-            MaskPaint::Group(paint, mode) => {
-                backend.combine_group(target, &mask.source, Some((&finished, mode)), paint)?;
-            }
-        }
+        backend.combine_group(
+            target,
+            &mask.source,
+            Some((&finished, mask.mode)),
+            mask.paint,
+        )?;
         backend.scratch().recycle(finished, Some(mask.key));
         backend.recycle_source(mask.source)
     }
@@ -105,7 +98,7 @@ impl<'a, T> Stream<'a, T> {
     pub(crate) fn resume_child(
         streams: &mut Vec<Self>,
         finished: T,
-        backend: &mut (impl ChildOutput<Target = T> + GroupEffects),
+        backend: &mut impl ChildOutput<Target = T>,
     ) -> Result<Option<T>, GpuError> {
         let parent = streams.last_mut().expect("parent stream");
         match parent.pending.take().expect("suspended composition") {

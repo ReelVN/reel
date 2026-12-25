@@ -119,10 +119,6 @@ impl ImageSampling {
         }
     }
 }
-pub(crate) struct ImagePaint {
-    pub(crate) color: [f32; 4],
-    pub(crate) sampling: ImageSampling,
-}
 pub struct Mesh {
     pub vertices: smallvec::SmallVec<[Vertex; 4]>,
     pub indices: smallvec::SmallVec<[u32; 6]>,
@@ -212,7 +208,7 @@ impl Mesh {
         }
         Ok(Some(output))
     }
-    fn vertex_base(&self, count: usize) -> Result<u32, GpuError> {
+    pub(super) fn vertex_base(&self, count: usize) -> Result<u32, GpuError> {
         let n = self.vertices.len();
         if n.checked_add(count)
             .is_none_or(|end| end > u32::MAX as usize)
@@ -235,17 +231,6 @@ impl Mesh {
             ..Self::new()
         }
     }
-    /// Append trusted triangle indices with shared vertices from an internal planner.
-    pub(crate) fn indexed_triangles(
-        &mut self,
-        vertices: &[Vertex],
-        indices: impl ExactSizeIterator<Item = u32>,
-    ) -> Result<(), GpuError> {
-        let start = self.vertex_base(vertices.len())?;
-        self.vertices.extend_from_slice(vertices);
-        self.indices.extend(indices.map(|index| start + index));
-        Ok(())
-    }
     pub(crate) fn quad(&mut self, rect: Rect, uv: Rect) -> Result<(), GpuError> {
         let start = self.vertex_base(4)?;
         for (p, t) in quad_local(rect).into_iter().zip(quad_local(uv)) {
@@ -259,27 +244,6 @@ impl Mesh {
         self.indices
             .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
         Ok(())
-    }
-    pub(crate) fn image_quad(
-        &mut self,
-        rect: Rect,
-        transform: Affine,
-        uv: Affine,
-        size: [u32; 2],
-        paint: ImagePaint,
-        at: RecordLocation,
-    ) -> Result<(), GpuError> {
-        let start = self.vertices.len();
-        self.quad(rect, rect)?;
-        paint.sampling.apply(&mut self.vertices[start..]);
-        transform_vertices(
-            &mut self.vertices[start..],
-            transform,
-            size,
-            Some(uv),
-            paint.color,
-            at,
-        )
     }
     pub(crate) fn set_image_sampling(&mut self, sampling: ImageSampling) {
         sampling.apply(&mut self.vertices);

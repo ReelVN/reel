@@ -7,14 +7,13 @@ use crate::common::{
     appearance::appearance_uniform,
     glyph,
     glyph_key::{CachedRun, RunKey},
-    mesh,
 };
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use reel_ui::{
     frame::{FrameDraw, FrameDrawing, FrameGlyphRun, ImageAppearance, InkBounds, RecordLocation},
     imaging::record::Clip,
     kurbo::Affine,
-    peniko::{Extend, ImageQuality},
+    peniko::ImageQuality,
 };
 use std::{cell::RefCell, rc::Weak};
 #[path = "draw_instances.rs"]
@@ -293,13 +292,11 @@ impl Context<'_> {
         }
         self.flush_draws()?;
         self.ensure_sampled(&source.view)?;
-        let mut mesh = mesh::Mesh::new();
-        crate::common::effect_plan::projected_source(&mut mesh, source.size, source.view.size())?;
-        mesh::transform_glyphs(
-            &mut mesh,
-            parent_to_source.inverse(),
+        let mesh = crate::common::effect_plan::projected_source(
+            source.size,
+            parent_to_source,
             self.state.size,
-            [opacity; 4],
+            opacity,
             at,
         )?;
         self.paint_mesh(
@@ -358,38 +355,6 @@ impl Context<'_> {
                 coverage: false,
                 quality: ImageQuality::Medium,
             },
-        )
-    }
-    fn draw_sprites(
-        &mut self,
-        target: &Target,
-        batch: &reel_ui::frame::FrameSprites,
-        outer: Affine,
-        at: RecordLocation,
-        image: &Image,
-    ) -> Result<(), GpuError> {
-        if self.sprite_instances(target, batch, outer, image, at)? {
-            return Ok(());
-        }
-        let mut mesh = mesh::Mesh::new();
-        mesh.sprites(
-            batch,
-            outer,
-            image.layout,
-            crate::common::replay::schedule::uv(image.layout),
-            self.state.size,
-            at,
-        )?;
-        self.paint_resource(
-            target,
-            mesh,
-            image,
-            [
-                batch.brush.sampler.x_extend == Extend::Repeat,
-                batch.brush.sampler.y_extend == Extend::Repeat,
-            ],
-            batch.brush.image.appearance.map(|a| a.transformed(outer)),
-            batch.brush.sampler.quality,
         )
     }
     pub(super) fn draw(
@@ -528,11 +493,7 @@ impl Context<'_> {
         if mesh.indices.is_empty() {
             return Ok(());
         }
-        let state = paint.state(
-            self.state
-                .scissor
-                .for_vertices(&mesh.vertices, self.state.size),
-        );
+        let state = paint.state(self.state.scissor);
         self.queue_mesh(target, mesh, state)
     }
     fn queue_mesh(
@@ -548,10 +509,8 @@ impl Context<'_> {
         {
             self.flush_draws()?;
         }
-        if let Some(mut batch) = self.paint_batch.take() {
-            let result = batch.geometry.push(mesh, state);
-            self.paint_batch = Some(batch);
-            result
+        if let Some(batch) = &mut self.paint_batch {
+            batch.geometry.push(mesh, state)
         } else {
             self.paint_batch = Some(PaintBatch {
                 target: target.clone(),

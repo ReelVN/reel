@@ -252,13 +252,14 @@ impl<'a, T: Clone> Stream<'a, T> {
         if !group.isolated {
             return Ok(None);
         }
-        let view = B::effect_source(&source);
-        let effect = EffectOptions {
-            source_size: view.size,
-            samples: options.samples,
-            capture: options.capture,
-        };
-        let Some(mut output) = self.finish_source(&group, source, effect, entry.at, backend)?
+        let Some(mut output) = self.finish_source(
+            &group,
+            source,
+            options.samples,
+            options.capture,
+            entry.at,
+            backend,
+        )?
         else {
             return Ok(None);
         };
@@ -266,28 +267,22 @@ impl<'a, T: Clone> Stream<'a, T> {
             if group.direct_mask_projection {
                 backend.project(
                     self.scopes.last().target(),
-                    &output.source,
+                    &output,
                     view.parent_to_source,
                     group.composite.alpha,
                     entry.at,
                 )?;
-                backend.recycle_source(output.source)?;
+                backend.recycle_source(output)?;
                 return Ok(None);
             }
             let projected = backend.blank()?;
-            backend.project(
-                &projected,
-                &output.source,
-                view.parent_to_source,
-                1.,
-                entry.at,
-            )?;
-            backend.recycle_source(output.source)?;
-            output.source = projected;
+            backend.project(&projected, &output, view.parent_to_source, 1., entry.at)?;
+            backend.recycle_source(output)?;
+            output = projected;
         }
-        output.source = self.finish_feedback(
+        output = self.finish_feedback(
             &mut group,
-            output.source,
+            output,
             entry.at,
             options.capture,
             backend,
@@ -295,10 +290,6 @@ impl<'a, T: Clone> Stream<'a, T> {
         )?;
         if let Some(clip) = group.clip {
             let coverage = backend.coverage(&group, clip, self.transform, entry.at)?;
-            if group.delayed.is_some() {
-                let state = backend.state();
-                state.scissor = state.scissor.intersect(group.scissor);
-            }
             let Some(clipped) = self.finish_clip(&group, output, coverage, backend)? else {
                 return Ok(None);
             };
@@ -314,13 +305,8 @@ impl<'a, T: Clone> Stream<'a, T> {
             self.pending = Some(Pending::Mask(mask));
             return backend.start_stream(child, self.feedback_live).map(Some);
         }
-        backend.combine_group(
-            self.scopes.last().target(),
-            &output.source,
-            None,
-            group.paint(),
-        )?;
-        backend.recycle_source(output.source)?;
+        backend.combine_group(self.scopes.last().target(), &output, None, group.paint())?;
+        backend.recycle_source(output)?;
         Ok(None)
     }
 }

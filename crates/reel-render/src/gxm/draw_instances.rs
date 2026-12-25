@@ -1,6 +1,6 @@
 //! Ordered instance runs retain material state and completion-owned storage.
 use super::*;
-use crate::common::quad_instances::{self, Batch, Input};
+use crate::common::quad_instances::{self, Batch};
 impl<'a> Paint<'a> {
     pub(super) fn image(
         image: &'a Image,
@@ -80,52 +80,34 @@ impl PaintState {
     }
 }
 impl Context<'_> {
-    pub(super) fn sprite_instances(
+    pub(super) fn draw_sprites(
         &mut self,
         target: &Target,
         batch: &reel_ui::frame::FrameSprites,
         outer: Affine,
-        image: &Image,
         at: RecordLocation,
-    ) -> Result<bool, GpuError> {
-        if self.state.mesh_clip.is_some()
-            || image.kind != 0.
-            || target.view.format() == native::TextureFormat::Coverage8
-            || batch.instances.len() < quad_instances::MIN_INSTANCES
-        {
-            return Ok(false);
+        image: &Image,
+    ) -> Result<(), GpuError> {
+        let geometry = Batch::sprites(batch, outer, image.layout, self.state.size, at)?;
+        if geometry.instances.is_empty() || self.state.scissor.empty() {
+            return Ok(());
         }
-        let Some(input) = Input::sprites(
-            batch,
-            outer,
-            image.layout,
-            crate::common::replay::schedule::uv(image.layout),
-            self.state.size,
-            at,
-        )?
-        else {
-            return Ok(false);
-        };
-        let geometry = Batch::new(&input)?;
-        if geometry.instances.is_empty() {
-            return Ok(true);
-        }
-        let repeat = [
-            batch.brush.sampler.x_extend == Extend::Repeat,
-            batch.brush.sampler.y_extend == Extend::Repeat,
-        ];
         let Some(paint) = Paint::image(
             image,
-            repeat,
+            geometry.repeat,
             batch.brush.image.appearance.map(|a| a.transformed(outer)),
             batch.brush.sampler.quality,
         ) else {
-            return Ok(true);
+            return Ok(());
         };
-        let state = paint.state(geometry.scissor(self.state.scissor, self.state.size));
-        if state.scissor.empty() {
-            return Ok(true);
+        if self.state.mesh_clip.is_some()
+            || image.kind != 0.
+            || target.view.format() == native::TextureFormat::Coverage8
+            || geometry.instances.len() < quad_instances::MIN_INSTANCES
+        {
+            return self.paint_mesh(target, geometry.mesh()?, paint);
         }
+        let state = paint.state(self.state.scissor);
         self.flush_draws()?;
         self.ensure_target(target)?;
         let storage =
@@ -199,6 +181,6 @@ impl Context<'_> {
                 state.shader_kind().diagnostic_label(),
             )?;
         }
-        Ok(true)
+        Ok(())
     }
 }

@@ -1,52 +1,45 @@
 //! Exact-position sprite runs retain the ordinary pass and consumer boundaries.
 use super::*;
-use crate::common::quad_instances::{self, Batch, Input};
+use crate::common::quad_instances::{self, Batch};
 
 impl Context<'_> {
-    pub(super) fn sprite_instances(
+    pub(super) fn draw_sprites(
         &mut self,
         target: &Target,
         batch: &reel_ui::frame::FrameSprites,
         outer: Affine,
         at: RecordLocation,
         image: &resources::Image,
-    ) -> Result<bool, GpuError> {
-        if self.state.mesh_clip.is_some()
-            || image.yuv.is_some()
-            || matches!(
-                target.texture.format(),
-                wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
-            )
-            || batch.instances.len() < quad_instances::MIN_INSTANCES
-        {
-            return Ok(false);
-        }
-        let Some(input) = Input::sprites(
-            batch,
-            outer,
-            image.layout,
-            crate::common::replay::schedule::uv(image.layout),
-            self.state.size,
-            at,
-        )?
-        else {
-            return Ok(false);
-        };
-        let geometry = Batch::new(&input)?;
-        if geometry.instances.is_empty() {
-            return Ok(true);
+    ) -> Result<(), GpuError> {
+        let geometry = Batch::sprites(batch, outer, image.layout, self.state.size, at)?;
+        if geometry.instances.is_empty() || self.state.scissor.empty() {
+            return Ok(());
         }
         let appearance = batch.brush.image.appearance.map(|a| a.transformed(outer));
         if appearance
             .and_then(|a| a.gradient)
             .is_some_and(|g| g.transform.determinant() == 0.)
         {
-            return Ok(true);
+            return Ok(());
         }
-        let repeat = [
-            batch.brush.sampler.x_extend == Extend::Repeat,
-            batch.brush.sampler.y_extend == Extend::Repeat,
-        ];
+        let repeat = geometry.repeat;
+        if self.state.mesh_clip.is_some()
+            || image.yuv.is_some()
+            || matches!(
+                target.texture.format(),
+                wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
+            )
+            || geometry.instances.len() < quad_instances::MIN_INSTANCES
+        {
+            return self.paint_resource(
+                target,
+                geometry.mesh()?,
+                image,
+                repeat,
+                appearance,
+                batch.brush.sampler.quality,
+            );
+        }
         let appearance = image_appearance(image, appearance, batch.brush.sampler.quality, repeat);
         let state = PaintState {
             image: image.view.clone(),
@@ -55,11 +48,8 @@ impl Context<'_> {
             repeat,
             quality: batch.brush.sampler.quality,
             appearance,
-            scissor: geometry.scissor(self.state.scissor, self.state.size),
+            scissor: self.state.scissor,
         };
-        if state.scissor.empty() {
-            return Ok(true);
-        }
         self.flush_draws()?;
         let (group, block) = state.brush(&mut self.uniforms, &self.pipelines)?;
         let storage = self.uniforms.instances(&geometry)?;
@@ -83,6 +73,6 @@ impl Context<'_> {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
             pass.draw_indexed(0..6, 0, start as u32..end as u32);
         }
-        Ok(true)
+        Ok(())
     }
 }

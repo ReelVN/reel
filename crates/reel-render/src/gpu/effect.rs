@@ -1,7 +1,7 @@
 //! Prepared WGSL products with the same source/parameter ABI as GXM.
 use super::{Gpu, GpuError, Quality, pipeline, replay::Context, targets::Target};
 use crate::common::{
-    effect_cache, effect_plan, effect_resolution,
+    effect_cache, effect_plan,
     replay::{EffectPass, GroupEffects},
     scissor::Scissor,
 };
@@ -9,7 +9,7 @@ use reel_ui::{frame::RecordLocation, resources::EffectShaderFormat};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-pub(super) struct Cache(Mutex<[effect_cache::Cache<Arc<Compiled>>; 8]>);
+pub(super) struct Cache(Mutex<[effect_cache::Cache<Arc<Compiled>>; 2]>);
 pub(super) struct Compiled {
     pipeline: wgpu::RenderPipeline,
     shader: Arc<Shader>,
@@ -31,17 +31,11 @@ impl Cache {
             cache.prune();
         }
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shader bindings and render pipeline variant"
-    )]
     fn get(
         &self,
         gpu: &Gpu,
         quality: Quality,
-        padded: bool,
         terminal: bool,
-        masked: bool,
         shader: &effect_plan::Shader<'_>,
         at: RecordLocation,
     ) -> Result<Arc<Compiled>, GpuError> {
@@ -67,7 +61,6 @@ impl Cache {
         if descriptor
             .textures
             .saturating_add(u32::from(descriptor.source_sampler))
-            .saturating_add(u32::from(masked))
             > gpu.device.limits().max_sampled_textures_per_shader_stage
             || descriptor.textures as u64 * 32 > gpu.device.limits().max_uniform_buffer_binding_size
         {
@@ -77,14 +70,12 @@ impl Cache {
             });
         }
         let mut caches = self.0.lock().unwrap();
-        let variant = usize::from(padded) + 2 * usize::from(terminal) + 4 * usize::from(masked);
+        let variant = usize::from(terminal);
         if let Some(compiled) = caches[variant].get(descriptor.shader_key, lease) {
             return Ok(compiled);
         }
-        // The vertex stream and blend state select a pipeline. They do not
-        // change the WGSL module or binding layouts within one shader product.
-        let family = if masked { 4..8 } else { 0..4 };
-        let existing_shader = caches[family]
+        // Only the blend state differs when writing directly to the parent.
+        let existing_shader = caches
             .iter()
             .find_map(|cache| cache.peek(descriptor.shader_key))
             .map(|compiled| compiled.shader.clone());
@@ -96,21 +87,14 @@ impl Cache {
         let (shader, pipeline) = pipeline::validated(gpu, || {
             let shader = match existing_shader {
                 Some(shader) => shader,
-                None => shader_program(gpu, descriptor, bytes, masked, at)?,
+                None => shader_program(gpu, descriptor, bytes, at)?,
             };
             let pipeline = pipeline::pipeline_with_layout(
                 &gpu.device,
                 quality,
                 &shader.pipeline_layout,
                 &shader.module,
-                (
-                    if padded {
-                        pipeline::VertexInput::Mesh
-                    } else {
-                        pipeline::VertexInput::None
-                    },
-                    if padded { "vertex_padded" } else { "vertex" },
-                ),
+                (pipeline::VertexInput::None, "vertex"),
                 pipeline::FragmentOutput {
                     entry: "fragment",
                     blend: terminal.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -129,15 +113,8 @@ fn shader_program(
     gpu: &Gpu,
     descriptor: &reel_ui::resources::EffectShaderDescriptor,
     bytes: &[u8],
-    masked: bool,
     at: RecordLocation,
 ) -> Result<Arc<Shader>, GpuError> {
-    let bytes = descriptor
-        .code(bytes, masked)
-        .ok_or(GpuError::InvalidRecord {
-            at,
-            record: "missing effect variant",
-        })?;
     let source = std::str::from_utf8(bytes).map_err(|_| GpuError::InvalidRecord {
         at,
         record: "effect WGSL encoding",
@@ -149,9 +126,6 @@ fn shader_program(
     }
     if descriptor.textures != 0 {
         entries.extend((0..descriptor.textures).map(|i| pipeline::texture(5 + i)));
-    }
-    if masked {
-        entries.push(pipeline::texture(5 + descriptor.textures));
     }
     let layout = gpu
         .device
@@ -176,7 +150,7 @@ fn shader_program(
 }
 impl GroupEffects for Context<'_> {
     fn effect_source(source: &Target) -> effect_plan::Source<'_, Target> {
-        effect_plan::Source::sampled(source, source.size, source.storage_size())
+        effect_plan::Source::sampled(source, source.size)
     }
 
     fn effect_raster(&self) -> ([u32; 2], Scissor) {
@@ -195,9 +169,6 @@ impl GroupEffects for Context<'_> {
         let source = &pass.source;
         let at = pass.at;
         let terminal = pass.terminal();
-        let coverage = terminal
-            .and_then(|output| output.coverage)
-            .map(|(mask, _)| mask);
         let shader = effect_plan::shader(drawing, effect, at)?;
         let output = if let Some(output) = terminal {
             output.target.clone()
@@ -207,29 +178,19 @@ impl GroupEffects for Context<'_> {
         let Some(context) = pass.context(
             size,
             self.quality.format == wgpu::TextureFormat::Rgba16Float,
-            Target::storage_size,
         ) else {
             return Ok(output);
         };
         if scissor.empty() {
             return Ok(output);
         }
-        if let Some(mask) = coverage {
-            self.ensure_sampled(&mask.view);
-        }
         if shader.descriptor.source_sampler {
             self.ensure_sampled(&source.pixels.expect("sampled effect source").view);
         }
-        let padded = pass.padded(shader.descriptor);
-        let compiled = self.pipelines.effects.get(
-            self.gpu,
-            self.quality,
-            padded,
-            terminal.is_some(),
-            coverage.is_some(),
-            &shader,
-            at,
-        )?;
+        let compiled =
+            self.pipelines
+                .effects
+                .get(self.gpu, self.quality, terminal.is_some(), &shader, at)?;
         let bytes: &[u8] = bytemuck::cast_slice(&context);
         let (uniform, [coords, params, metadata]) = self.uniforms.allocate([
             bytes.len(),
@@ -244,9 +205,6 @@ impl GroupEffects for Context<'_> {
         textures.sampler(1, &self.pipelines.samplers[0]);
         if shader.descriptor.source_sampler {
             textures.texture(0, &source.pixels.expect("sampled effect source").view);
-        }
-        if let Some(mask) = coverage {
-            textures.texture(5 + effect.images.len() as u32, &mask.view);
         }
         for (i, (handle, dst)) in effect
             .images
@@ -264,18 +222,6 @@ impl GroupEffects for Context<'_> {
         }
         let bindings = textures.bind(self.gpu);
         self.effects.push(compiled.clone());
-        let mut index_count = 0;
-        let mesh = if padded {
-            let geometry =
-                effect_plan::implicit_mesh::geometry(&context).ok_or(GpuError::InvalidSize)?;
-            let mut mesh = crate::common::mesh::Mesh::new();
-            mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())?;
-            index_count = geometry.indices().len() as u32;
-            let batch = crate::common::draw_batch::Batch::new(mesh, ())?;
-            Some(self.uniforms.mesh(&batch)?)
-        } else {
-            None
-        };
         let attachment = output.attachment(self.target_writes.take(output.slot));
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("prepared effect"),
@@ -289,12 +235,7 @@ impl GroupEffects for Context<'_> {
         pass.set_pipeline(&compiled.pipeline);
         uniform.bind(&mut pass, &bindings);
         scissor.apply(&mut pass);
-        if let Some(mesh) = mesh {
-            mesh.bind(&mut pass);
-            pass.draw_indexed(0..index_count, 0, 0..1);
-        } else {
-            pass.draw(0..3, 0..1);
-        }
+        pass.draw(0..3, 0..1);
         drop(pass);
         Ok(output)
     }
@@ -304,73 +245,19 @@ impl GroupEffects for Context<'_> {
         low: &Target,
         terminal: Option<effect_plan::Terminal<'_, Target>>,
     ) -> Result<Target, GpuError> {
-        use crate::gpu::pipeline::{COMPOSITE_WORDS, CompositeInputs};
         let output = if let Some(terminal) = &terminal {
             terminal.target.clone()
         } else {
             self.target()?
         };
-        if self.state.scissor.empty() {
-            return Ok(output);
-        }
-        self.ensure_sampled(&low.view);
-        let coverage = terminal.as_ref().and_then(|t| t.coverage);
-        let mask = coverage.map_or(low, |(mask, _)| mask);
-        if coverage.is_some() {
-            self.ensure_sampled(&mask.view);
-        }
-        let (uv, bounds) = effect_resolution::uv(low.size, low.storage_size());
-        let mut words = [0; COMPOSITE_WORDS];
-        words[0] = terminal.as_ref().map_or(1., |t| t.opacity).to_bits();
-        words[1] = u32::from(coverage.is_some());
-        words[5] = u32::from(
-            coverage.is_some_and(|(_, nested)| nested)
-                && self.quality.format != wgpu::TextureFormat::Rgba16Float,
-        );
-        words[6] = u32::from(matches!(
-            mask.view.texture().format(),
-            wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
-        ));
-        words[8..12].copy_from_slice(&uv.map(f32::to_bits));
-        words[12..16].copy_from_slice(
-            &crate::common::source_view::uv_mapping(self.state.size, mask.storage_size(), [0; 2])
-                .map(f32::to_bits),
-        );
-        words[16..20].copy_from_slice(&bounds.map(f32::to_bits));
-        let pipeline = self
-            .pipelines
-            .effect_resample(self.gpu, terminal.is_some())?;
-        let (group, block) = self.pipelines.composite_group_words(
-            &mut self.uniforms,
-            CompositeInputs {
-                source: &low.view,
-                mask: &mask.view,
-                backdrop: &low.view,
-            },
-            &words,
+        self.combine(
+            &output,
+            &low.view,
+            &low.view,
+            terminal.map_or(1., |t| t.opacity),
+            0.,
+            pipeline::CompositeOperation::Resample,
         )?;
-        let clear = self.target_writes.take(output.slot);
-        let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("effect reconstruction"),
-            color_attachments: &[Some(output.attachment(clear))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-            occlusion_query_set: None,
-        });
-        pass.set_viewport(
-            0.,
-            0.,
-            self.state.size[0] as f32,
-            self.state.size[1] as f32,
-            0.,
-            1.,
-        );
-        pass.set_pipeline(pipeline);
-        self.state.scissor.apply(&mut pass);
-        block.bind(&mut pass, &group);
-        pass.draw(0..3, 0..1);
-        drop(pass);
         Ok(output)
     }
 }

@@ -1,7 +1,7 @@
 use super::{Gpu, GpuError, Quality, mesh::Vertex, targets::Target};
 #[cfg(not(target_arch = "wasm32"))]
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll, Waker};
 
@@ -96,6 +96,7 @@ impl PipelineSlots {
 
 #[derive(Clone, Copy)]
 pub(super) enum CompositeOperation {
+    Resample,
     SourceOver,
     AlphaMask,
     LuminanceMask,
@@ -132,11 +133,15 @@ impl CompositeParams {
         backdrop: &wgpu::TextureView,
     ) -> [u32; COMPOSITE_WORDS] {
         let size = source.texture().size();
-        let uv = crate::common::source_view::uv_mapping(
-            target.size,
-            [size.width, size.height],
-            self.source_origin,
-        )
+        let uv = if matches!(self.operation, CompositeOperation::Resample) {
+            [1_f32, 1., 0., 0.]
+        } else {
+            crate::common::source_view::uv_mapping(
+                target.size,
+                [size.width, size.height],
+                self.source_origin,
+            )
+        }
         .map(f32::to_bits);
         let mapping = |view: &wgpu::TextureView| {
             let size = view.texture().size();
@@ -187,16 +192,12 @@ pub(super) struct CompositeInputs<'a> {
 pub struct Pipelines {
     pub instances: wgpu::RenderPipeline,
     paint_shader: wgpu::ShaderModule,
-    resample_shader: wgpu::ShaderModule,
-    quality: Quality,
-    resample_construction: Mutex<()>,
     pub paint: wgpu::RenderPipeline,
     pub coverage: wgpu::RenderPipeline,
     pub yuv: wgpu::RenderPipeline,
     pub yuv_layout: wgpu::BindGroupLayout,
     pub composite: wgpu::RenderPipeline,
     pub source_over: wgpu::RenderPipeline,
-    effect_resample: [OnceLock<wgpu::RenderPipeline>; 2],
     pub alpha_mask: wgpu::RenderPipeline,
     transition: wgpu::RenderPipeline,
     backdrop_blend: wgpu::RenderPipeline,
@@ -355,16 +356,12 @@ impl Pipelines {
         Ok(Self {
             instances,
             paint_shader,
-            resample_shader: composite_shader,
-            quality,
-            resample_construction: Mutex::default(),
             paint,
             coverage,
             yuv,
             yuv_layout,
             composite,
             source_over,
-            effect_resample: Default::default(),
             alpha_mask,
             transition,
             backdrop_blend,
@@ -408,35 +405,6 @@ impl Pipelines {
             uniforms.write(bytemuck::cast_slice(words))?,
         ))
     }
-    pub(super) fn effect_resample(
-        &self,
-        gpu: &Gpu,
-        composite: bool,
-    ) -> Result<&wgpu::RenderPipeline, GpuError> {
-        let slot = &self.effect_resample[usize::from(composite)];
-        if let Some(pipeline) = slot.get() {
-            return Ok(pipeline);
-        }
-        let _construction = self.resample_construction.lock().unwrap();
-        if let Some(pipeline) = slot.get() {
-            return Ok(pipeline);
-        }
-        let pipeline = validated(gpu, || {
-            pipeline_module(
-                &gpu.device,
-                self.quality,
-                &self.composite_layout,
-                &self.resample_shader,
-                (VertexInput::None, "vertex"),
-                FragmentOutput {
-                    entry: "effect_resample",
-                    blend: composite.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                },
-            )
-        })?;
-        Ok(slot.get_or_init(|| pipeline))
-    }
-
     fn composite_pipeline(&self, params: &CompositeParams) -> &wgpu::RenderPipeline {
         if params.operation.replaces() {
             &self.transition
@@ -444,7 +412,11 @@ impl Pipelines {
             &self.backdrop_blend
         } else {
             match params.operation {
-                CompositeOperation::SourceOver if params.invert == 0. => &self.source_over,
+                CompositeOperation::SourceOver | CompositeOperation::Resample
+                    if params.invert == 0. =>
+                {
+                    &self.source_over
+                }
                 CompositeOperation::AlphaMask if params.invert == 0. => &self.alpha_mask,
                 _ => &self.composite,
             }
@@ -592,7 +564,7 @@ fn instance_attributes<const N: usize>(
 
 pub(super) fn operation_words(operation: CompositeOperation) -> (u32, f32, f32) {
     match operation {
-        CompositeOperation::SourceOver => (0, 0., 0.),
+        CompositeOperation::SourceOver | CompositeOperation::Resample => (0, 0., 0.),
         CompositeOperation::AlphaMask => (1, 0., 0.),
         CompositeOperation::LuminanceMask => (2, 0., 0.),
         CompositeOperation::Crossfade(progress) | CompositeOperation::Transition(progress) => {

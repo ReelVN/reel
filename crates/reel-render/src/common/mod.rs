@@ -32,5 +32,3 @@ pub(crate) mod usage;
 pub(crate) mod draw_batch;
 pub(crate) mod glyph_key;
 pub(crate) mod recording_cache;
-
-mod sprites;

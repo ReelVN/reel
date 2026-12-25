@@ -3,7 +3,7 @@ use super::{
     Affine, Clip, ClipPlan, Cursor, FrameGroup, GpuError, RecordLocation, Scissor, Stream,
     schedule::ParentReplay, scopes,
 };
-use crate::common::{blend, effect_plan, retained};
+use crate::common::{blend, retained};
 
 pub(crate) struct GroupRaster {
     pub transform: Affine,
@@ -19,14 +19,6 @@ pub(crate) enum GroupStep<'a> {
     Enter,
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) enum EffectRoute {
-    ParentClip,
-    Composite,
-    Coverage,
-    Separate,
-}
-
 impl<'a> Cursor<'a> {
     pub(crate) fn has_retained_transitions(&self) -> bool {
         self.transitions_enabled() && !self.drawing.transitions().is_empty()
@@ -40,8 +32,8 @@ impl<'a> Cursor<'a> {
         samples: u32,
         parent: Scissor,
         capture: bool,
-    ) -> (ClipPlan, Option<&'a FrameGroup>) {
-        let plan = ClipPlan::new(clip, transform, size, samples, parent, || {
+    ) -> ClipPlan {
+        ClipPlan::new(clip, transform, size, samples, parent, || {
             scopes::flat_clip(
                 self.drawing,
                 self.commands,
@@ -50,19 +42,7 @@ impl<'a> Cursor<'a> {
                 self.transitions_enabled(),
                 capture,
             )
-        });
-        let child = if plan.isolated {
-            effect_plan::clipped_effect(
-                self.drawing,
-                self.commands,
-                self.next,
-                samples,
-                capture || !self.drawing.transitions().is_empty(),
-            )
-        } else {
-            None
-        };
-        (plan, child)
+        })
     }
 
     pub(crate) fn group(
@@ -103,35 +83,6 @@ impl<'a> Cursor<'a> {
             return GroupStep::Inline(fill);
         }
         GroupStep::Enter
-    }
-
-    /// Called after restoring the parent raster. A single enclosed effect
-    /// may replace its clip's empty source only when the retained grid fits.
-    pub(crate) fn effect_route(
-        &self,
-        group: Option<&FrameGroup>,
-        clip_child: Option<&FrameGroup>,
-        source: [u32; 2],
-        parent: [u32; 2],
-        samples: u32,
-        capture: bool,
-    ) -> EffectRoute {
-        let Some(group) = group else {
-            return EffectRoute::Separate;
-        };
-        let fits = effect_plan::coverage_retention(source, parent);
-        if fits
-            && group.feedback.is_none()
-            && clip_child.is_some_and(|child| std::ptr::eq(child, group))
-        {
-            return EffectRoute::ParentClip;
-        }
-        let boundary = capture || !self.drawing.transitions().is_empty();
-        match effect_plan::terminal_tail(self.drawing, group, samples, boundary) {
-            Some(crate::effect::OutputTail::Ordinary) => EffectRoute::Composite,
-            Some(crate::effect::OutputTail::AlphaCoverage) if fits => EffectRoute::Coverage,
-            _ => EffectRoute::Separate,
-        }
     }
 }
 

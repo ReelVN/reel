@@ -9,14 +9,6 @@ pub use renderer::{Backend as GxmBackend, Capture as GxmCapture};
 type MemoryUsage = native::MemoryUsage;
 mod limits;
 
-fn target_storage() -> native::TargetStorage {
-    if cfg!(feature = "gxm-tiled-targets") {
-        native::TargetStorage::Tiled
-    } else {
-        native::TargetStorage::Linear
-    }
-}
-
 /// Native presentation and work concurrency.
 #[derive(Clone, Debug)]
 pub struct GxmOptions {
@@ -47,10 +39,7 @@ mod renderer;
 /// Shared scheduling targets are provisioned for eight scenes per frame; driver
 /// storage is included in each target footprint before allocation.
 /// Screen draws use `native::FragmentOutput::Srgb` with linear input colors;
-/// offscreen targets retain linear color encoding and storage by default.
-/// `gxm-tiled-targets` selects 32x32 tiled RGBA8 for frames without sampled
-/// backdrop copies; both dimensions must be at least 32. Planning accounts
-/// complete tiles, and cache reuse requires matching actual layouts.
+/// Offscreen targets use linear storage. Intermediate colors remain linear.
 pub fn create_context(
     options: &GxmOptions,
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -62,7 +51,7 @@ pub fn create_context(
         // Overview, Render Targets); use the supported queue depth for effect
         // chains rather than the native adapter's general-purpose default.
         scenes_per_frame: 8,
-        target_storage: target_storage(),
+        target_storage: native::TargetStorage::Linear,
         ..native::Config::default()
     };
     native::Context::with_config(
