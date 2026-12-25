@@ -1,5 +1,5 @@
 //! Executable host protocol: source -> B02 codec -> shared VM native wait frames.
-use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
+use super::support::{compile_source, function_id, run_to_outcome};
 use aside_vm::{
     CauseKind, GcBudget, GcPhase, RootKind, RootOwner, SessionEpoch, Value, bytecode as bc,
     executor::*,
@@ -33,16 +33,7 @@ fn retire(request) {
 "#;
 
 fn fixture() -> Vm {
-    let module = analyze_module(SOURCE, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(SOURCE);
     let mut p = compiled.program.package().clone();
     let any = bc::TypeId(
         p.types
@@ -97,7 +88,7 @@ fn fixture() -> Vm {
     let init = vm
         .start(compiled.entry, &[], RootOwner(99), bc::Context::Init)
         .unwrap();
-    let RunOutcome::Returned(delivery) = next(&mut vm, init, true) else {
+    let RunOutcome::Returned(delivery) = run_to_outcome(&mut vm, init, true) else {
         panic!("initializer")
     };
     vm.discard_delivery(delivery).unwrap();
@@ -105,47 +96,8 @@ fn fixture() -> Vm {
 }
 
 fn start(vm: &mut Vm, name: &str, args: &[Value], owner: u64, context: bc::Context) -> TaskId {
-    let p = vm.program().package();
-    let function = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == name)
-            .unwrap() as u32,
-    );
+    let function = function_id(vm.program().package(), name);
     vm.start(function, args, RootOwner(owner), context).unwrap()
-}
-
-fn next(vm: &mut Vm, task: TaskId, tiny: bool) -> RunOutcome {
-    let mut budget = if tiny {
-        SliceBudget {
-            instructions: 1,
-            work: 1,
-            allocation_bytes: 0,
-            deadline_ns: None,
-        }
-    } else {
-        SliceBudget::default()
-    };
-    loop {
-        let outcome = vm.run_slice(task, budget, || 0).unwrap();
-        if tiny {
-            if vm.heap().phase() == GcPhase::Idle {
-                vm.begin_collection().unwrap();
-            }
-            vm.gc_step(GcBudget {
-                units: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        }
-        match outcome {
-            RunOutcome::BudgetYield(usage) => {
-                budget.work = usage.required_work.max(1);
-                budget.allocation_bytes = usage.required_allocation;
-            }
-            _ => return outcome,
-        }
-    }
 }
 
 fn request(vm: &mut Vm) -> (Value, aside_vm::RootToken) {
@@ -160,7 +112,7 @@ fn request(vm: &mut Vm) -> (Value, aside_vm::RootToken) {
 }
 
 fn ticket(vm: &mut Vm, task: TaskId, object: Value, tiny: bool) -> HostTicket {
-    let RunOutcome::HostCall(ticket) = next(vm, task, tiny) else {
+    let RunOutcome::HostCall(ticket) = run_to_outcome(vm, task, tiny) else {
         panic!("await must dispatch its adapter")
     };
     assert_eq!(ticket.native, bc::NativeId(0));
@@ -175,7 +127,7 @@ fn ticket(vm: &mut Vm, task: TaskId, object: Value, tiny: bool) -> HostTicket {
 }
 
 fn returned(vm: &mut Vm, task: TaskId, tiny: bool, expected: i64) {
-    let RunOutcome::Returned(id) = next(vm, task, tiny) else {
+    let RunOutcome::Returned(id) = run_to_outcome(vm, task, tiny) else {
         panic!("expected result")
     };
     assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(expected));
@@ -199,7 +151,10 @@ fn waiting_releases_captures_from_an_exited_block_and_preserves_live_arrays() {
         let second = ticket(&mut vm, task, object, false);
         vm.respond(second, HostResponse::Pending(second.wait_id()))
             .unwrap();
-        assert!(matches!(next(&mut vm, task, false), RunOutcome::Waiting(_)));
+        assert!(matches!(
+            run_to_outcome(&mut vm, task, false),
+            RunOutcome::Waiting(_)
+        ));
         if vm.heap().phase() != GcPhase::Idle {
             while !vm.gc_step(GcBudget::default()).unwrap().cycle_complete {}
         }
@@ -230,7 +185,7 @@ fn shared_waits_completed_results_cancellation_and_gc_use_the_same_native_protoc
             let t = ticket(&mut vm, task, object, tiny);
             vm.respond(t, HostResponse::Pending(t.wait_id())).unwrap();
             assert!(
-                matches!(next(&mut vm, task, tiny), RunOutcome::Waiting(w) if w == t.wait_id())
+                matches!(run_to_outcome(&mut vm, task, tiny), RunOutcome::Waiting(w) if w == t.wait_id())
             );
             assert!(vm.wait_is_pending(t.wait_id()));
             waits.push(t.wait_id());
@@ -304,7 +259,7 @@ fn producer_faults_get_independent_await_envelopes_and_preserve_active_catch() {
         let mut vm = fixture();
         let (object, object_root) = request(&mut vm);
         let producer = start(&mut vm, "producer", &[], 4, bc::Context::Ordinary);
-        let RunOutcome::Fault(delivery) = next(&mut vm, producer, tiny) else {
+        let RunOutcome::Fault(delivery) = run_to_outcome(&mut vm, producer, tiny) else {
             panic!("producer fault")
         };
         let source = vm.take_fault_delivery(delivery, RootOwner(99)).unwrap();
@@ -355,7 +310,7 @@ fn producer_faults_get_independent_await_envelopes_and_preserve_active_catch() {
                 vm.respond(t, HostResponse::ForwardFault(callback.id))
                     .unwrap();
             }
-            let RunOutcome::Fault(delivery) = next(&mut vm, task, tiny) else {
+            let RunOutcome::Fault(delivery) = run_to_outcome(&mut vm, task, tiny) else {
                 panic!("consumer fault")
             };
             let info = vm.delivery_fault(delivery).unwrap().unwrap();
@@ -395,7 +350,7 @@ fn await_enforces_dynamic_context_and_reuses_storage_for_repeated_settled_result
     let (object, root) = request(&mut vm);
     for context in [bc::Context::NoWait, bc::Context::Derived, bc::Context::Init] {
         let task = start(&mut vm, "main", &[object], 1, context);
-        let RunOutcome::Fault(id) = next(&mut vm, task, true) else {
+        let RunOutcome::Fault(id) = run_to_outcome(&mut vm, task, true) else {
             panic!("restricted await")
         };
         assert_eq!(
@@ -406,7 +361,7 @@ fn await_enforces_dynamic_context_and_reuses_storage_for_repeated_settled_result
     }
     for invalid in [Value::int(1), Value::NULL] {
         let task = start(&mut vm, "main", &[invalid], 1, bc::Context::Ordinary);
-        let RunOutcome::Fault(id) = next(&mut vm, task, true) else {
+        let RunOutcome::Fault(id) = run_to_outcome(&mut vm, task, true) else {
             panic!("non Awaitable")
         };
         assert_eq!(

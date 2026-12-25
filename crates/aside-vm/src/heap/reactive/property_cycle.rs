@@ -391,6 +391,8 @@ mod tests {
         heap.commit_derived(output, Value::int(1)).unwrap();
         output
     }
+
+    #[test]
     fn small_graph_steps_keep_their_roots_during_incremental_collection() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let source = host(&mut heap);

@@ -1,99 +1,18 @@
 //! Classes cross source, ASB, sliced execution and GC using the shared VM.
 use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
-use aside_vm::{GcBudget, GcPhase, RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
+use aside_vm::{RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
+use support::*;
+
+#[path = "execution/support.rs"]
+mod support;
 
 #[path = "classes/callables.rs"]
 mod callables;
 #[path = "classes/dynamic_index.rs"]
 mod dynamic_index;
 
-fn finish(vm: &mut Vm, task: TaskId, tiny: bool) -> Value {
-    let mut budget = if tiny {
-        SliceBudget {
-            instructions: 1,
-            work: 1,
-            allocation_bytes: 0,
-            deadline_ns: None,
-        }
-    } else {
-        SliceBudget::default()
-    };
-    for _ in 0..100_000 {
-        let outcome = vm.run_slice(task, budget, || 0).unwrap();
-        if tiny {
-            if vm.heap().phase() == GcPhase::Idle {
-                vm.begin_collection().unwrap();
-            }
-            vm.gc_step(GcBudget {
-                units: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        }
-        match outcome {
-            RunOutcome::BudgetYield(usage) => {
-                if tiny {
-                    budget.work = usage.required_work.max(1);
-                    budget.allocation_bytes = usage.required_allocation;
-                } else {
-                    budget.work = budget.work.max(usage.required_work);
-                    budget.allocation_bytes =
-                        budget.allocation_bytes.max(usage.required_allocation);
-                }
-            }
-            RunOutcome::Returned(id) => {
-                let value = vm.delivery_value(id).unwrap();
-                vm.discard_delivery(id).unwrap();
-                return value;
-            }
-            RunOutcome::Fault(id) => panic!("class execution fault: {:?}", vm.delivery_fault(id)),
-            other => panic!("unexpected class outcome: {other:?}"),
-        }
-    }
-    panic!("class execution made no progress");
-}
-
 fn run(source: &str) {
-    let analyzed = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
-    let module = analyzed
-        .into_module()
-        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        lowering::Options::default(),
-    )
-    .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
-    let p = compiled.program.package();
-    let main = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
-    let encoded = bc::encode(p, bc::Limits::default()).unwrap();
-    for tiny in [false, true] {
-        let program = bc::VerifiedProgram::decode(&encoded, bc::Limits::default()).unwrap();
-        let mut vm = Vm::load(
-            program,
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let init = vm
-            .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-            .unwrap();
-        finish(&mut vm, init, tiny);
-        let task = vm
-            .start(main, &[], RootOwner(1), bc::Context::Ordinary)
-            .unwrap();
-        assert_eq!(
-            finish(&mut vm, task, tiny).as_int(),
-            Some(42),
-            "tiny={tiny}\n{source}"
-        );
-    }
+    assert_source_result(source, 42);
 }
 
 #[test]
@@ -119,16 +38,7 @@ fn fields_methods_and_author_data() {
 #[test]
 fn cancellation_invalidates_escaped_instance_and_retained_method() {
     let source = "let mut escaped=null;let mut method=null;class Building{let value:int;fn init(self){escaped=self;method=self.read;loop{}}fn read(self){42}}fn make(){Building();}fn published(){escaped!=null}fn field(){escaped.value}fn bound(){method()}fn indexed(){escaped[\"value\"]}fn indexed_write(){escaped[\"value\"]=42;}fn indexed_method(){escaped[\"read\"]()}";
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let p = compiled.program.package();
     let ids = [
         "make",
@@ -139,27 +49,9 @@ fn cancellation_invalidates_escaped_instance_and_retained_method() {
         "indexed_write",
         "indexed_method",
     ]
-    .map(|name| {
-        bc::FunctionId(
-            p.functions
-                .iter()
-                .position(|f| p.symbols[f.name.index()] == name)
-                .unwrap() as u32,
-        )
-    });
-    let encoded = bc::encode(p, bc::Limits::default()).unwrap();
+    .map(|name| function_id(p, name));
     for cooperative in [false, true] {
-        let mut vm = Vm::load(
-            bc::VerifiedProgram::decode(&encoded, bc::Limits::default()).unwrap(),
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let init = vm
-            .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-            .unwrap();
-        finish(&mut vm, init, true);
+        let mut vm = load_initialized(compiled.program.clone(), compiled.entry, true);
         let make = vm
             .start(ids[0], &[], RootOwner(2), bc::Context::Ordinary)
             .unwrap();
@@ -173,20 +65,14 @@ fn cancellation_invalidates_escaped_instance_and_retained_method() {
         assert_eq!(finish(&mut vm, published, false).as_bool(), Some(true));
         if cooperative {
             vm.cancel_cooperatively(make).unwrap();
-            loop {
-                match vm.run_slice(make, SliceBudget::default(), || 0).unwrap() {
-                    RunOutcome::BudgetYield(_) => {}
-                    RunOutcome::Fault(id) => {
-                        assert_eq!(
-                            vm.delivery_fault(id).unwrap().unwrap().kind,
-                            FaultKind::Cancelled
-                        );
-                        vm.discard_delivery(id).unwrap();
-                        break;
-                    }
-                    other => panic!("cancel outcome: {other:?}"),
-                }
-            }
+            let RunOutcome::Fault(id) = run_to_outcome(&mut vm, make, false) else {
+                panic!("expected cancellation")
+            };
+            assert_eq!(
+                vm.delivery_fault(id).unwrap().unwrap().kind,
+                FaultKind::Cancelled
+            );
+            vm.discard_delivery(id).unwrap();
         } else {
             vm.cancel(RootOwner(2)).unwrap();
             loop {
@@ -201,20 +87,14 @@ fn cancellation_invalidates_escaped_instance_and_retained_method() {
             let task = vm
                 .start(*function, &[], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
-            loop {
-                match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
-                    RunOutcome::BudgetYield(_) => {}
-                    RunOutcome::Fault(id) => {
-                        assert_eq!(
-                            vm.delivery_fault(id).unwrap().unwrap().kind,
-                            FaultKind::ConstructionFailed
-                        );
-                        vm.discard_delivery(id).unwrap();
-                        break;
-                    }
-                    other => panic!("escaped construction outcome: {other:?}"),
-                }
-            }
+            let RunOutcome::Fault(id) = run_to_outcome(&mut vm, task, false) else {
+                panic!("used a cancelled instance")
+            };
+            assert_eq!(
+                vm.delivery_fault(id).unwrap().unwrap().kind,
+                FaultKind::ConstructionFailed
+            );
+            vm.discard_delivery(id).unwrap();
         }
     }
 }
@@ -234,27 +114,12 @@ fn class_payload_charges_match_capacity_growth_and_inheritance() {
         class MethodsChild: Methods { fn m0(self) { 35 } }
         fn main() { FieldsChild().f7 + MethodsChild().m0() }
     "#;
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let mut package = compiled.program.package().clone();
     package
         .types
         .resize(512, bc::TypeDef::Builtin(bc::BuiltinType::Any));
-    let main = bc::FunctionId(
-        package
-            .functions
-            .iter()
-            .position(|f| package.symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let main = function_id(&package, "main");
     let mut vm = Vm::load(
         bc::verify(package, bc::Limits::default()).unwrap(),
         bc::RuntimeSupport::default(),
@@ -336,17 +201,8 @@ fn class_initialization_and_exception_cleanup_run_once_across_slices() {
         }
         fn main() { let answer = value(); if writes != 3 { throw writes; } answer }
     "#;
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        lowering::Options::default(),
-    )
-    .unwrap();
-    let package = compiled.program.package().clone();
+    let compiled = compile_source(source);
+    let package = compiled.program.package();
     // Only read_at owns the captured super. Neither read nor the generated
     // parameter default may allocate another slot or construct a super object.
     for function in &package.functions {
@@ -364,24 +220,8 @@ fn class_initialization_and_exception_cleanup_run_once_across_slices() {
             .count();
         assert_eq!((bindings, references), (expected, expected), "{name}");
     }
-    let main = bc::FunctionId(
-        package
-            .functions
-            .iter()
-            .position(|f| package.symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
-    let mut vm = Vm::load(
-        compiled.program,
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    finish(&mut vm, init, false);
+    let main = function_id(package, "main");
+    let mut vm = load_initialized(compiled.program, compiled.entry, false);
     let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();

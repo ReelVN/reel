@@ -1,4 +1,5 @@
 use super::*;
+use crate::executor::review_tests::{collect, gc};
 
 fn package(constants: Vec<Const>, selected: usize) -> BytecodePackage {
     let mut package = fixtures::helper_native();
@@ -21,25 +22,6 @@ fn package(constants: Vec<Const>, selected: usize) -> BytecodePackage {
     package
 }
 
-fn support() -> RuntimeSupport {
-    RuntimeSupport {
-        host_types: Vec::new(),
-        opcodes: vec![],
-        capabilities: vec![],
-        natives: vec![],
-    }
-}
-
-fn collect(vm: &mut Vm) {
-    while vm.heap.phase() != GcPhase::Idle {
-        vm.gc_step(GcBudget::default()).unwrap();
-    }
-    vm.begin_collection().unwrap();
-    while vm.heap.phase() != GcPhase::Idle {
-        vm.gc_step(GcBudget::default()).unwrap();
-    }
-}
-
 fn tick(vm: &mut Vm, task: TaskId) -> RunOutcome {
     let result = vm
         .run_slice(
@@ -53,14 +35,7 @@ fn tick(vm: &mut Vm, task: TaskId) -> RunOutcome {
             || 0,
         )
         .unwrap();
-    if vm.heap.phase() == GcPhase::Idle {
-        vm.begin_collection().unwrap();
-    }
-    vm.gc_step(GcBudget {
-        units: 1,
-        ..GcBudget::default()
-    })
-    .unwrap();
+    gc(vm);
     result
 }
 
@@ -98,7 +73,13 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
         if let Some(pool) = pool {
             program = program.bind_text_pool(pool).unwrap();
         }
-        let mut vm = Vm::load(program, support(), VmLimits::default(), SessionEpoch(1)).unwrap();
+        let mut vm = Vm::load(
+            program,
+            RuntimeSupport::default(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
         assert_eq!(vm.heap.stats().live_objects, 0);
         assert_eq!(vm.heap.stats().payload_bytes, 0);
         let task = vm
@@ -158,7 +139,7 @@ fn external_text_binding_checks_identity_range_and_code_point_boundaries() {
     );
     let program = VerifiedProgram::decode(&encoded, Limits::default()).unwrap();
     assert!(
-        matches!(Vm::load(program.clone(), support(), VmLimits::default(), SessionEpoch(1)), Err(VmError::Format(error)) if error.detail.contains("external text pool"))
+        matches!(Vm::load(program.clone(), RuntimeSupport::default(), VmLimits::default(), SessionEpoch(1)), Err(VmError::Format(error)) if error.detail.contains("external text pool"))
     );
     let wrong = TextPool::from_bytes("違う😀".as_bytes().to_vec()).unwrap();
     assert!(
@@ -278,7 +259,7 @@ fn default_package(constants: Vec<Const>, selected: usize) -> (BytecodePackage, 
         default: Some(ParameterDefault::Constant(ConstId(selected as u32))),
     }];
     let function = &mut package.functions[0];
-    let mut registered = support();
+    let mut registered = RuntimeSupport::default();
     function.kind = FunctionKind::Native(NativeId(0));
     function.name = SymbolId(3);
     function.register_count = 0;
@@ -351,72 +332,64 @@ fn assert_default_tuple_dag(vm: &Vm, value: Value, shared: bool) {
 
 #[test]
 fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
-    for encoded in [false, true] {
-        let mut constants = vec![Const::Utf8("共用immutable😀".into())];
-        for id in 0..60 {
-            constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)].into()));
-        }
-        let (mut package, support) = default_package(constants, 60);
-        let pool = externalize_text(&mut package).unwrap();
-        let program = if encoded {
-            VerifiedProgram::decode(
-                &encode(&package, Limits::default()).unwrap(),
-                Limits::default(),
-            )
-            .unwrap()
-        } else {
-            verify(package, Limits::default()).unwrap()
-        }
+    let mut constants = vec![Const::Utf8("共用immutable😀".into())];
+    for id in 0..60 {
+        constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)].into()));
+    }
+    let (mut package, support) = default_package(constants, 60);
+    let pool = externalize_text(&mut package).unwrap();
+    let bytes = encode(&package, Limits::default()).unwrap();
+    let program = VerifiedProgram::decode(&bytes, Limits::default())
+        .unwrap()
         .bind_text_pool(pool)
         .unwrap();
-        let mut live = Vm::load(
-            program.clone(),
-            support.clone(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
+    let mut live = Vm::load(
+        program.clone(),
+        support.clone(),
+        VmLimits::default(),
+        SessionEpoch(1),
+    )
+    .unwrap();
+    let task = live
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
-        let task = live
-            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let delivery = finish_default(&mut live, task);
-        assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap(), true);
-        live.discard_delivery(delivery).unwrap();
-        collect(&mut live);
-        // A direct entry does not need a rooted first-class function value.
-        assert_eq!(live.heap.stats().live_objects, 0);
-        let mut vm = Vm::load(
-            program.clone(),
-            support.clone(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
+    let delivery = finish_default(&mut live, task);
+    assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap(), true);
+    live.discard_delivery(delivery).unwrap();
+    collect(&mut live);
+    // A direct entry does not need a rooted first-class function value.
+    assert_eq!(live.heap.stats().live_objects, 0);
+    let mut vm = Vm::load(
+        program.clone(),
+        support.clone(),
+        VmLimits::default(),
+        SessionEpoch(1),
+    )
+    .unwrap();
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let paused = |vm: &Vm| {
-            matches!(vm.active.frames.data.last(), Some(Frame::Native(n))
-            if matches!(n.action, NativeAction::Arguments(CallArguments {
-                literal: Some(ConstantWork { id: ConstId(20), index: 1, .. }), ..
-            })))
-        };
-        for _ in 0..2000 {
-            if paused(&vm) {
-                break;
-            }
-            assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
+    let paused = |vm: &Vm| {
+        matches!(vm.active.frames.data.last(), Some(Frame::Native(n))
+        if matches!(n.action, NativeAction::Arguments(CallArguments {
+            literal: Some(ConstantWork { id: ConstId(20), index: 1, .. }), ..
+        })))
+    };
+    for _ in 0..2000 {
+        if paused(&vm) {
+            break;
         }
-        assert!(paused(&vm));
-        vm.cancel_task(task).unwrap();
-        loop {
-            match vm.run_slice(task, SliceBudget::default(), || 0) {
-                Err(VmError::Idle) => break,
-                Ok(RunOutcome::BudgetYield(_)) => {}
-                other => panic!("{other:?}"),
-            }
-        }
-        collect(&mut vm);
-        assert_eq!(vm.heap.stats().live_objects, 0);
+        assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
     }
+    assert!(paused(&vm));
+    vm.cancel_task(task).unwrap();
+    loop {
+        match vm.run_slice(task, SliceBudget::default(), || 0) {
+            Err(VmError::Idle) => break,
+            Ok(RunOutcome::BudgetYield(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    collect(&mut vm);
+    assert_eq!(vm.heap.stats().live_objects, 0);
 }

@@ -61,83 +61,24 @@ fn dynamic_names_preserve_fault_kinds_and_source_locations() {
             fn main() {{ let known_but_absent=0; access(Item(),0); }}
         "#
         );
-        let module = analyze_module(&source, &AnalysisOptions::default(), &mut NoModules)
-            .unwrap()
-            .into_module()
-            .unwrap();
-        let compiled = lowering::compile(
-            &module,
-            &lowering::Linkage::default(),
-            lowering::Options::default(),
-        )
-        .unwrap();
-        let p = compiled.program.package();
-        let main = bc::FunctionId(
-            p.functions
-                .iter()
-                .position(|f| p.symbols[f.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let bytes = bc::encode(p, bc::Limits::default()).unwrap();
-        for tiny in [false, true] {
-            let mut vm = Vm::load(
-                bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap(),
-                bc::RuntimeSupport::default(),
-                VmLimits::default(),
-                SessionEpoch(1),
-            )
-            .unwrap();
-            let init = vm
-                .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-                .unwrap();
-            finish(&mut vm, init, tiny);
+        with_source_vm(&source, |vm, main, tiny| {
             let task = vm
                 .start(main, &[], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
-            let mut budget = if tiny {
-                SliceBudget {
-                    instructions: 1,
-                    work: 1,
-                    allocation_bytes: 0,
-                    deadline_ns: None,
-                }
-            } else {
-                SliceBudget::default()
+            let RunOutcome::Fault(delivery) = run_to_outcome(vm, task, tiny) else {
+                panic!("expected {expected:?} for {operation}")
             };
-            loop {
-                let result = vm.run_slice(task, budget, || 0).unwrap();
-                if tiny {
-                    if vm.heap().phase() == GcPhase::Idle {
-                        vm.begin_collection().unwrap();
-                    }
-                    vm.gc_step(GcBudget {
-                        units: 1,
-                        ..Default::default()
-                    })
-                    .unwrap();
-                }
-                match result {
-                    RunOutcome::BudgetYield(usage) => {
-                        budget.work = usage.required_work.max(1);
-                        budget.allocation_bytes = usage.required_allocation;
-                    }
-                    RunOutcome::Fault(delivery) => {
-                        let fault = vm.delivery_fault(delivery).unwrap().unwrap();
-                        assert_eq!(fault.kind, expected, "tiny={tiny}, {operation}");
-                        let span = fault.location.source.unwrap();
-                        let text = &vm.program().package().sources[span.file.index()].text;
-                        assert_eq!(
-                            &text[span.start as usize..span.end as usize],
-                            operation.split('=').next().unwrap(),
-                            "tiny={tiny}"
-                        );
-                        vm.discard_delivery(delivery).unwrap();
-                        break;
-                    }
-                    other => panic!("unexpected dynamic member outcome: {other:?}"),
-                }
-            }
-        }
+            let fault = vm.delivery_fault(delivery).unwrap().unwrap();
+            assert_eq!(fault.kind, expected, "tiny={tiny}, {operation}");
+            let span = fault.location.source.unwrap();
+            let text = &vm.program().package().sources[span.file.index()].text;
+            assert_eq!(
+                &text[span.start as usize..span.end as usize],
+                operation.split('=').next().unwrap(),
+                "tiny={tiny}"
+            );
+            vm.discard_delivery(delivery).unwrap();
+        });
     }
 }
 
@@ -318,18 +259,8 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
     )
     .unwrap();
     let p = compiled.program.package();
-    let main = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
-    let after_append = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == "after_append")
-            .unwrap() as u32,
-    );
+    let main = function_id(p, "main");
+    let after_append = function_id(p, "after_append");
     let bytes = bc::encode(p, bc::Limits::default()).unwrap();
     let support = bc::RuntimeSupport {
         natives: ["model", "derive"]
@@ -375,19 +306,8 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
     }
 
     fn drive(vm: &mut Vm, task: TaskId, tiny: bool, evaluations: &mut usize) -> Value {
-        let mut budget = if tiny {
-            SliceBudget {
-                instructions: 1,
-                work: 1,
-                allocation_bytes: 0,
-                deadline_ns: None,
-            }
-        } else {
-            SliceBudget::default()
-        };
         loop {
-            let outcome = vm.run_slice(task, budget, || 0).unwrap();
-            match outcome {
+            match run_to_outcome(vm, task, tiny) {
                 RunOutcome::HostCall(ticket) => {
                     if ticket.native == bc::NativeId(0) {
                         vm.respond_model(ticket, 1).unwrap();
@@ -395,10 +315,6 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
                         *evaluations += usize::from(ticket.input == NativeInput::CallbackReturned);
                         vm.respond_derive(ticket).unwrap();
                     }
-                }
-                RunOutcome::BudgetYield(usage) => {
-                    budget.work = usage.required_work.max(1);
-                    budget.allocation_bytes = usage.required_allocation;
                 }
                 RunOutcome::Returned(delivery) => {
                     let value = vm.delivery_value(delivery).unwrap();
@@ -409,16 +325,6 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
                     panic!("reactive index fault: {:?}", vm.delivery_fault(delivery))
                 }
                 other => panic!("unexpected reactive index outcome: {other:?}"),
-            }
-            if tiny {
-                if vm.heap().phase() == GcPhase::Idle {
-                    vm.begin_collection().unwrap();
-                }
-                vm.gc_step(GcBudget {
-                    units: 1,
-                    ..Default::default()
-                })
-                .unwrap();
             }
         }
     }

@@ -1,5 +1,6 @@
 //! Execution regressions for bounded collections, spread/rest and their GC roots.
 use super::*;
+use super::review_tests::gc;
 mod dict_index;
 mod equality;
 mod search_tests;
@@ -44,26 +45,11 @@ fn load(p: BytecodePackage) -> Vm {
 fn load_with_limits(p: BytecodePackage, limits: VmLimits) -> Vm {
     Vm::load(
         verify(p, Limits::default()).unwrap(),
-        RuntimeSupport {
-            host_types: Vec::new(),
-            opcodes: vec![],
-            capabilities: vec![],
-            natives: vec![],
-        },
+        RuntimeSupport::default(),
         limits,
         SessionEpoch(81),
     )
     .unwrap()
-}
-fn gc(v: &mut Vm) {
-    if v.heap().phase() == GcPhase::Idle {
-        v.begin_collection().unwrap();
-    }
-    v.gc_step(GcBudget {
-        units: 1,
-        ..GcBudget::default()
-    })
-    .unwrap();
 }
 fn tick(v: &mut Vm, task: TaskId) -> RunOutcome {
     let outcome = v

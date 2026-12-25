@@ -10,6 +10,8 @@ mod control_regressions;
 mod discard;
 #[path = "execution/generators.rs"]
 mod generators;
+#[path = "execution/host_awaitables.rs"]
+mod host_awaitables;
 #[path = "execution/numeric_match.rs"]
 mod numeric_match;
 #[path = "execution/optional_records.rs"]

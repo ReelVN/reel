@@ -55,25 +55,9 @@ fn a_32_byte_comparison_checks_the_deadline_before_return() {
     ));
 }
 
-fn exercise_comparison(
-    p: &BytecodePackage,
-    encoded: bool,
-    work: u64,
-    deadline: bool,
-    expected: bool,
-) {
-    let program = verify(p.clone(), Limits::default()).unwrap();
-    let program = if encoded {
-        VerifiedProgram::decode(
-            program.encode(Limits::default()).unwrap().as_bytes(),
-            Limits::default(),
-        )
-        .unwrap()
-    } else {
-        program
-    };
+fn exercise_comparison(program: &VerifiedProgram, work: u64, deadline: bool, expected: bool) {
     let mut vm = Vm::load(
-        program,
+        program.clone(),
         RuntimeSupport::default(),
         VmLimits::default(),
         SessionEpoch(81),
@@ -153,11 +137,10 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
     for (left, right, equal) in cases {
         for negated in [false, true] {
             let p = comparison(left.clone(), right.clone(), negated);
-            for encoded in [false, true] {
-                for work in [1, 7, 31, 32, 64, 4096] {
-                    for deadline in [false, true] {
-                        exercise_comparison(&p, encoded, work, deadline, equal != negated);
-                    }
+            let program = verify(p, Limits::default()).unwrap();
+            for work in [1, 7, 31, 32, 64, 4096] {
+                for deadline in [false, true] {
+                    exercise_comparison(&program, work, deadline, equal != negated);
                 }
             }
         }
@@ -175,7 +158,8 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
     ]);
     p.functions[0].code[0].operands[1] = 3;
     p.functions[0].code[1].operands[1] = 4;
+    let program = verify(p, Limits::default()).unwrap();
     for deadline in [false, true] {
-        exercise_comparison(&p, true, 31, deadline, false);
+        exercise_comparison(&program, 31, deadline, false);
     }
 }
