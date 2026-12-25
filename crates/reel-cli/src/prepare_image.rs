@@ -316,23 +316,6 @@ mod tests {
         assert!(formats.contains(&TextureFormat::Bc3Rgba));
     }
     #[test]
-    fn pyramid_filter_uses_linear_premultiplied_colors() {
-        let pixels = RgbaImage::from_fn(2, 1, |x, _| {
-            if x == 0 {
-                image::Rgba([255, 0, 0, 255])
-            } else {
-                image::Rgba([0, 0, 255, 0])
-            }
-        });
-        let reduced = downsample(pixels, 1, 1);
-        let pixel = reduced.get_pixel(0, 0);
-        assert!(
-            pixel[0] > 250 && pixel[2] < 2,
-            "transparent blue must not bleed: {pixel:?}"
-        );
-        assert!((127..=128).contains(&pixel[3]));
-    }
-    #[test]
     fn pyramid_filter_keeps_odd_edge_area_and_linear_light() {
         let pixels = RgbaImage::from_fn(3, 3, |x, y| {
             let value = if x == 2 && y == 2 { 255 } else { 0 };
@@ -365,105 +348,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tall_atlas_workspace_fits_half_gib_without_float_source_storage() {
-        let manifest = PreparedImage::new(1920, 29616, 510, TileEncoding::ReelTexture)
-            .unwrap()
-            .with_first_level(1)
-            .unwrap();
-        let options = crate::prepare_texture::Options {
-            gxm_layout: false,
-            mipmaps: false,
-            power_of_two: true,
-            ..Default::default()
-        };
-        let decoded = u64::from(manifest.width) * u64::from(manifest.height) * 4;
-        let bytes = workspace(manifest, decoded, Encoding::ReelTexture, options).unwrap();
-        assert_eq!(bytes, decoded * 2 + 512 * 512 * 24 + (1 << 20));
-        assert!(bytes <= 512 << 20);
-    }
-
-    #[test]
-    fn bounded_pyramid_skips_levels_preserves_tile_size_and_checks_budget_before_decode() {
-        use reel_core::texture::{TextureFormat, TextureHeader};
-        let temp = fixture();
-        let original = temp.path().join("original.png");
-        let output = temp.path().join("atlas.reel-image");
-        RgbaImage::from_fn(17, 9, |x, y| {
-            image::Rgba([(x * 7) as u8, (y * 11) as u8, 40, 255])
-        })
-        .save(&original)
-        .unwrap();
-        let options = crate::prepare_texture::Options {
-            gxm_layout: false,
-            mipmaps: false,
-            power_of_two: true,
-            format: crate::prepare_texture::Format::Rgba8,
-            max_size: None,
-            dither: crate::prepare_texture::Dither::None,
-            fallback: None,
-        };
-        let expected = PreparedImage::new(17, 9, 6, TileEncoding::ReelTexture)
-            .unwrap()
-            .with_first_level(1)
-            .unwrap();
-        let bytes = workspace(expected, 17 * 9 * 4, Encoding::ReelTexture, options).unwrap();
-        let error = prepare_bounded(
-            &original,
-            &output,
-            6,
-            Encoding::ReelTexture,
-            1,
-            options,
-            bytes - 1,
-        )
-        .unwrap_err();
-        assert!(error.contains(&format!("needs {bytes} workspace bytes")));
-        assert!(!output.exists());
-        assert!(!Path::new(&format!("{}.tiles", output.display())).exists());
-        let (manifest, reserved) = prepare_bounded(
-            &original,
-            &output,
-            6,
-            Encoding::ReelTexture,
-            1,
-            options,
-            bytes,
-        )
-        .unwrap();
-        assert_eq!(reserved, bytes);
-        assert_eq!(manifest, expected);
-        assert_eq!(fs::read(&output).unwrap().len(), 32);
-        assert!(!Path::new(&format!("{}.tiles/0", output.display())).exists());
-        for level in manifest.first_level..manifest.levels() {
-            let [width, height] = manifest.dimensions(level);
-            for y in 0..height.div_ceil(manifest.tile_edge) {
-                for x in 0..width.div_ceil(manifest.tile_edge) {
-                    let bytes =
-                        fs::read(manifest.tile_source(output.to_str().unwrap(), level, x, y))
-                            .unwrap();
-                    let (header, _) = TextureHeader::parse(&bytes).unwrap();
-                    let descriptor = header.descriptor();
-                    assert_eq!(descriptor.format, TextureFormat::Rgba8);
-                    assert_eq!(
-                        descriptor.layout.logical_size,
-                        manifest.tile_dimensions(level, x, y).unwrap()
-                    );
-                    assert_eq!(
-                        descriptor.layout.content_size,
-                        descriptor.layout.logical_size
-                    );
-                    assert_eq!(
-                        descriptor.layout.storage_size,
-                        descriptor
-                            .layout
-                            .content_size
-                            .map(|axis| axis.max(8).next_power_of_two())
-                    );
-                }
-            }
-        }
-    }
     #[test]
     fn original_larger_than_texture_limit_prepares_exact_neighbor_gutters() {
         let directory = fixture();

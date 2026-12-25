@@ -13,107 +13,16 @@ use reel_player::{
 };
 use reel_render::{
     capture::{CaptureBackend, CapturedPixels},
-    gpu::{DeviceGeneration, Gpu, GpuCapture, GpuError, GpuLimits, Quality, Renderer},
+    gpu::{DeviceGeneration, Gpu, GpuCapture, GpuError, GpuLimits, Renderer},
 };
 use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
-    core::{DefaultProperties, Widget, WidgetId, WindowEvent},
+    core::{WidgetId, WindowEvent},
     dpi::PhysicalSize,
     frame::{FrameInfo, RenderFrame},
     resources::{ResourceLease, ResourceSnapshot},
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
-struct UsageSample {
-    targets: Option<u64>,
-    resources: Option<u64>,
-    total: u64,
-    cumulative_shared_peak: Option<u64>,
-}
-#[derive(Debug, Default, serde::Serialize)]
-struct UsagePeaks {
-    samples: u64,
-    targets: Option<u64>,
-    resources: Option<u64>,
-    simultaneous_total: u64,
-    at_total_peak: UsageSample,
-    cumulative_shared_peak: Option<u64>,
-}
-impl UsagePeaks {
-    fn observe(&mut self, sample: UsageSample) {
-        self.samples += 1;
-        for (peak, value) in [
-            (&mut self.targets, sample.targets),
-            (&mut self.resources, sample.resources),
-            (
-                &mut self.cumulative_shared_peak,
-                sample.cumulative_shared_peak,
-            ),
-        ] {
-            if let Some(value) = value {
-                *peak = Some(peak.unwrap_or(0).max(value));
-            }
-        }
-        if sample.total >= self.simultaneous_total {
-            self.simultaneous_total = sample.total;
-            self.at_total_peak = sample;
-        }
-    }
-}
-#[derive(Debug, Default, serde::Serialize)]
-struct SceneUsage {
-    accepted: u64,
-    rejected: u64,
-    preparing: u64,
-    peaks: UsagePeaks,
-    by_quality: BTreeMap<String, UsagePeaks>,
-    minimum_rgba8_x1_refused: Option<u64>,
-}
-fn write_usage_report(
-    kind: &str,
-    scenes: &BTreeMap<String, SceneUsage>,
-    profile: Option<serde_json::Value>,
-) {
-    let Some(directory) = std::env::var_os("REEL_SCENARIO_REPORT_DIR") else {
-        return;
-    };
-    let directory = PathBuf::from(directory);
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join(format!("{kind}-usage.json"));
-    let report = serde_json::json!({
-        "kind": kind,
-        "sampling": "Public usage sampled after prepare/submit or refusal; caches and in-flight storage included. Component peaks are independent; simultaneous_total is one observed sum. Qualities are observed, not forced.",
-        "scenes": scenes,
-        "retained_profile": profile,
-    });
-    std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-    eprintln!("scenario usage report: {}", path.display());
-}
-fn physical_size() -> Option<[u32; 2]> {
-    std::env::var("REEL_SCENARIO_PHYSICAL_SIZE")
-        .ok()
-        .map(|value| {
-            let (width, height) = value
-                .split_once('x')
-                .expect("REEL_SCENARIO_PHYSICAL_SIZE expects WIDTHxHEIGHT");
-            [width, height].map(|axis| {
-                axis.parse::<u32>()
-                    .ok()
-                    .filter(|&axis| axis != 0)
-                    .expect("scenario physical dimensions must be positive u32 values")
-            })
-        })
-}
-fn target_bytes(default: u64) -> u64 {
-    std::env::var("REEL_SCENARIO_TARGET_BYTES").map_or(default, |value| {
-        value
-            .parse::<u64>()
-            .ok()
-            .filter(|&value| value != 0)
-            .expect("REEL_SCENARIO_TARGET_BYTES must be a positive byte count")
-    })
-}
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct CaptureStats {
@@ -123,134 +32,13 @@ pub struct CaptureStats {
     pub right: [u8; 4],
     pub centers: Vec<[u8; 4]>,
 }
-
-// Command structure and scalar domains only; resource leases and image payloads
-// never enter this diagnostic artifact.
-fn dump_topology(frame: &RenderFrame, error: &GpuError, title: &str) {
-    use reel_ui::frame::FrameOp;
-    use std::io::Write;
-    let Some(directory) = std::env::var_os("REEL_SCENARIO_FAILURE_DIR") else {
-        return;
-    };
-    let directory = PathBuf::from(directory);
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("rejected-topology.txt");
-    let mut output = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
-    writeln!(
-        output,
-        "title={title:?} error={error:?} frame={:?}",
-        frame.info()
-    )
-    .unwrap();
-    let mut pending = vec![("current".to_string(), frame.drawing())];
-    let mut seen = std::collections::HashSet::new();
-    while let Some((name, drawing)) = pending.pop() {
-        if !seen.insert(std::ptr::from_ref(drawing)) {
-            continue;
-        }
-        let effect = |effect: &reel_ui::frame::FrameEffect| {
-            let output = drawing.resources().leases().iter().find_map(|lease| {
-                if lease.handle() == effect.shader
-                    && let reel_ui::resources::ResourceView::EffectShader { descriptor, .. } =
-                        lease.view()
-                {
-                    Some(descriptor.output)
-                } else {
-                    None
-                }
-            });
-            (
-                output,
-                effect.definition,
-                effect.bounds,
-                effect.shader,
-                effect.coverage_invert,
-            )
-        };
-        writeln!(
-            output,
-            "drawing={name} commands={}",
-            drawing.commands().len()
-        )
-        .unwrap();
-        for (label, commands) in std::iter::once(("body".to_string(), drawing.commands())).chain(
-            drawing
-                .masks()
-                .iter()
-                .map(|(id, mask)| (format!("mask-{id}"), mask.commands())),
-        ) {
-            writeln!(output, "stream={label}").unwrap();
-            for (index, command) in commands.iter().enumerate() {
-                write!(output, "{index} {:?} ", command.origin.at).unwrap();
-                match &command.op {
-                    FrameOp::PushGroup(group) => writeln!(output,
-                        "PushGroup ink={:?} transform={:?} effect={:?} mask_effect={:?} alpha={} blend={:?} invert={} clip={:?} mask={:?} image_mask={:?} filters={:?}",
-                        group.ink_bounds, group.effect_to_target, group.effect.as_ref().map(effect),
-                        group.mask_effect.as_ref().map(effect), group.composite.alpha, group.composite.blend,
-                        group.invert, group.clip, group.mask, group.image_mask.as_ref().map(|mask| mask.bounds), group.filters),
-                    FrameOp::PushClip(clip) => writeln!(output, "PushClip {clip:?}"),
-                    FrameOp::PopClip => writeln!(output, "PopClip"),
-                    FrameOp::PopGroup => writeln!(output, "PopGroup"),
-                    FrameOp::PushContext(_) => writeln!(output, "PushContext"),
-                    FrameOp::PopContext => writeln!(output, "PopContext"),
-                    FrameOp::Draw(reel_ui::frame::FrameDraw::External(_)) => writeln!(output, "External"),
-                    FrameOp::Draw(_) => writeln!(output, "Draw"),
-                }.unwrap();
-            }
-        }
-        for (index, transition) in drawing.transitions().iter().enumerate() {
-            writeln!(output, "transition {index} commands={:?} progress={} parent_to_window={:?} previous_to_parent={:?}",
-                transition.commands, transition.progress, transition.parent_to_window, transition.previous.to_parent()).unwrap();
-            pending.push((
-                format!("{name}/previous-{index}"),
-                transition.previous.drawing(),
-            ));
-        }
-    }
-    output.flush().unwrap();
-    eprintln!("scenario rejected command topology: {}", path.display());
-}
-
-// Renderer already implements the offscreen readback. The window adapter's
-// CaptureBackend additionally owns a native surface, which this host does not need.
 struct Offscreen {
     renderer: Renderer,
-    target_bytes: u64,
     stats: CaptureStats,
-    capture_dir: Option<PathBuf>,
     first_capture_pressure: bool,
     deferred_capture: Option<reel_ui::bridge::CandidateKey>,
 }
 
-impl Offscreen {
-    fn cancel_preparation(&mut self, frame: &RenderFrame) {
-        self.renderer.cancel_preparation(frame);
-    }
-    fn target_bytes(&self) -> u64 {
-        self.target_bytes
-    }
-    fn poll(&mut self) -> Result<(), GpuError> {
-        self.renderer.poll().map(|_| ())
-    }
-    fn has_pending(&self) -> bool {
-        self.renderer.has_pending()
-    }
-    fn usage(&self) -> UsageSample {
-        let usage = self.renderer.usage();
-        UsageSample {
-            targets: Some(usage.targets),
-            resources: Some(usage.resources),
-            total: usage.total(),
-            cumulative_shared_peak: None,
-        }
-    }
-    fn present(&mut self, frame: &RenderFrame) -> Result<Quality, GpuError> {
-        let prepared = self.renderer.prepare(frame)?;
-        let quality = prepared.quality();
-        self.renderer.submit(prepared)?;
-        Ok(quality)
-    }
-}
 impl CaptureBackend for Offscreen {
     type Error = GpuError;
     type Capture = GpuCapture;
@@ -301,18 +89,6 @@ impl CaptureBackend for Offscreen {
             self.stats.center = sample(width / 2);
             self.stats.right = sample(width * 7 / 8);
             self.stats.centers.push(self.stats.center);
-            if let Some(directory) = &self.capture_dir {
-                let path = directory.join(format!("capture-{:03}.png", self.stats.count));
-                image::save_buffer(
-                    &path,
-                    pixels.rgba.as_slice(),
-                    width,
-                    height,
-                    image::ColorType::Rgba8,
-                )
-                .unwrap_or_else(|error| panic!("scenario capture {}: {error}", path.display()));
-                eprintln!("scenario capture PNG: {}", path.display());
-            }
         }
         Ok(pixels)
     }
@@ -320,76 +96,36 @@ impl CaptureBackend for Offscreen {
 
 pub struct ScenarioCapture {
     backend: Option<Offscreen>,
-    capture_enabled: bool,
     captures: CaptureService<GpuCapture>,
     accepted: Option<RenderFrame>,
     size: Option<[u32; 2]>,
     fonts: BTreeMap<String, ResourceLease>,
     font_requests: BTreeMap<String, LoadId>,
     active_fonts: Vec<String>,
-    physical_size: Option<[u32; 2]>,
-    canvas_id: Option<WidgetId>,
-    canvas_size: Option<[u32; 2]>,
-    accepted_frames: u64,
-    rejected_frames: u64,
-    last_rejection: Option<String>,
-    last_quality: Option<Quality>,
-    kind: String,
-    scene_usage: BTreeMap<String, SceneUsage>,
-    pending: Option<(
-        RenderFrame,
-        reel_player::session::RecordedProjection,
-        String,
-    )>,
-    #[cfg(feature = "scenario-profile")]
-    profile_start: (
-        reel_core::profile::Sample,
-        reel_core::profile::RetainedCache,
-    ),
+    pending: Option<(RenderFrame, reel_player::session::RecordedProjection)>,
 }
 impl ScenarioCapture {
-    pub fn new(kind: &str, capture: bool, first_capture_pressure: bool) -> Self {
-        let capture_dir = capture
-            .then(|| std::env::var_os("REEL_SCENARIO_CAPTURE_DIR"))
-            .flatten()
-            .map(|directory| {
-                let directory = PathBuf::from(directory).join(kind);
-                std::fs::create_dir_all(&directory).unwrap_or_else(|error| {
-                    panic!("scenario capture {}: {error}", directory.display())
-                });
-                directory
-            });
-        let mut limits = GpuLimits::default();
-        limits.target_bytes = target_bytes(limits.target_bytes);
+    pub fn new(first_capture_pressure: bool) -> Self {
         let gpu = pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
             None,
             DeviceGeneration(1),
-            limits,
+            GpuLimits::default(),
         ))
         .expect("GPU scenario presentation requires an available GPU adapter");
-        eprintln!("scenario GPU: {:?}", gpu.adapter.get_info());
-        eprintln!("scenario GPU target budget: {} bytes", limits.target_bytes);
-        Self::assemble(
-            Some(Offscreen {
-                renderer: Renderer::new(gpu),
-                target_bytes: limits.target_bytes,
-                stats: CaptureStats::default(),
-                capture_dir,
-                first_capture_pressure,
-                deferred_capture: None,
-            }),
-            capture,
-            kind,
-        )
+        Self::assemble(Some(Offscreen {
+            renderer: Renderer::new(gpu),
+            stats: CaptureStats::default(),
+            first_capture_pressure,
+            deferred_capture: None,
+        }))
     }
     pub fn cpu() -> Self {
-        Self::assemble(None, false, "CPU")
+        Self::assemble(None)
     }
-    fn assemble(backend: Option<Offscreen>, capture_enabled: bool, kind: &str) -> Self {
+    fn assemble(backend: Option<Offscreen>) -> Self {
         Self {
             backend,
-            capture_enabled,
             captures: CaptureService::new(
                 128 << 20,
                 PlayerOptions::default().capture_readback_bytes_per_poll,
@@ -400,71 +136,21 @@ impl ScenarioCapture {
             fonts: BTreeMap::new(),
             font_requests: BTreeMap::new(),
             active_fonts: Vec::new(),
-            physical_size: physical_size(),
-            canvas_id: None,
-            canvas_size: None,
-            accepted_frames: 0,
-            rejected_frames: 0,
-            last_rejection: None,
-            last_quality: None,
-            kind: kind.into(),
-            scene_usage: BTreeMap::new(),
             pending: None,
-            #[cfg(feature = "scenario-profile")]
-            profile_start: (
-                reel_core::profile::Sample::snapshot(),
-                reel_core::profile::RetainedCache::snapshot(),
-            ),
         }
-    }
-
-    pub fn bridge(&mut self, driver: &Game) -> (PresentationBridge, WidgetId) {
-        let Some([width, height]) = self.physical_size else {
-            return super::support::bridge(driver);
-        };
-        use reel_ui::{
-            app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-            widgets::Canvas,
-        };
-        let widget = driver.widget().prepare();
-        let root_id = widget.id();
-        let canvas = Canvas::viewport(widget).prepare();
-        self.canvas_id = Some(canvas.id());
-        let root = RenderRoot::new(
-            canvas,
-            |_| {},
-            RenderRootOptions {
-                default_properties: Arc::new(DefaultProperties::new()),
-                use_system_fonts: false,
-                size_policy: WindowSizePolicy::User,
-                size: PhysicalSize::new(width, height),
-                scale_factor: 1.,
-                default_font: None,
-            },
-        );
-        let bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
-        (bridge, root_id)
     }
 
     pub fn finish(&mut self) {
         if let Some(backend) = &mut self.backend {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while backend.has_pending() {
-                backend.poll().unwrap();
+            while backend.renderer.has_pending() {
+                backend.renderer.poll().unwrap();
                 assert!(
                     std::time::Instant::now() < deadline,
                     "scenario GPU completion stalled"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            eprintln!(
-                "scenario presentation: accepted={} rejected={} last_rejection={:?} usage={:?}",
-                self.accepted_frames,
-                self.rejected_frames,
-                self.last_rejection,
-                backend.usage()
-            );
-            write_usage_report(&self.kind, &self.scene_usage, self.profile());
         }
     }
 
@@ -473,24 +159,6 @@ impl ScenarioCapture {
             .as_ref()
             .map_or_else(CaptureStats::default, |backend| backend.stats.clone())
     }
-    fn profile(&self) -> Option<serde_json::Value> {
-        #[cfg(feature = "scenario-profile")]
-        {
-            let phases = reel_core::profile::Sample::snapshot().delta(self.profile_start.0);
-            let retained =
-                reel_core::profile::RetainedCache::snapshot().delta(self.profile_start.1);
-            let phase = reel_core::profile::Phase::RetainedPlan as usize;
-            let value = serde_json::json!({
-                "key_micros": phases.micros[phase], "key_builds": phases.calls[phase],
-                "hits": retained.hits, "misses": retained.misses, "key_bytes": retained.key_bytes,
-            });
-            eprintln!("scenario retained profile: {value}");
-            Some(value)
-        }
-        #[cfg(not(feature = "scenario-profile"))]
-        None
-    }
-
     pub fn window_point(
         &self,
         bridge: &PresentationBridge,
@@ -521,14 +189,12 @@ impl ScenarioCapture {
         self.fonts.clear();
         self.font_requests.clear();
         self.active_fonts.clear();
-        self.canvas_id = None;
-        self.canvas_size = None;
     }
     pub fn cancel_pending(&mut self) {
-        if let Some((frame, _, _)) = self.pending.take()
+        if let Some((frame, _)) = self.pending.take()
             && let Some(backend) = &mut self.backend
         {
-            backend.cancel_preparation(&frame);
+            backend.renderer.cancel_preparation(&frame);
         }
     }
 
@@ -536,10 +202,8 @@ impl ScenarioCapture {
         let Some(backend) = &mut self.backend else {
             return false;
         };
-        backend.poll().unwrap();
-        // Drain prior submissions before starting a readback; the production
-        // capture service treats a rejected admission as the request's result.
-        if self.capture_enabled && (self.captures.busy() || !backend.has_pending()) {
+        backend.renderer.poll().unwrap();
+        if self.captures.busy() || !backend.renderer.has_pending() {
             self.captures
                 .drive(backend, driver, self.accepted.as_ref())
                 .unwrap()
@@ -550,23 +214,7 @@ impl ScenarioCapture {
 
     fn configure(&mut self, driver: &Game, bridge: &mut PresentationBridge) -> bool {
         let settings = driver.session.game_settings();
-        let canvas_size = settings.canvas_size.unwrap_or([640, 420]);
-        if self.canvas_size != Some(canvas_size) {
-            if let Some(id) = self.canvas_id {
-                bridge.edit_widget(id, |mut widget| {
-                    reel_ui::widgets::Canvas::set_size(
-                        &mut widget.downcast::<reel_ui::widgets::Canvas>(),
-                        Some(canvas_size),
-                    );
-                });
-                eprintln!(
-                    "scenario canvas={canvas_size:?} physical={:?}",
-                    self.physical_size
-                );
-            }
-            self.canvas_size = Some(canvas_size);
-        }
-        let size = self.physical_size.unwrap_or(canvas_size);
+        let size = settings.canvas_size.unwrap_or([640, 420]);
         if self.size != Some(size) {
             bridge.handle_window_event(WindowEvent::Resize(PhysicalSize::new(size[0], size[1])));
             self.size = Some(size);
@@ -636,7 +284,7 @@ impl ScenarioCapture {
             return;
         }
         let continuing = self.pending.is_some();
-        let (candidate, receipt, title) = if let Some(pending) = self.pending.take() {
+        let (candidate, receipt) = if let Some(pending) = self.pending.take() {
             pending
         } else {
             let driver = &mut *runtime;
@@ -675,69 +323,23 @@ impl ScenarioCapture {
                     receipt.frame_transitions(),
                 )
                 .unwrap();
-            (
-                candidate,
-                receipt,
-                driver.session.game_settings().title.clone(),
-            )
+            (candidate, receipt)
         };
         let key = candidate.key();
         let frame = candidate.frame_id().0;
-        let size = candidate.info().physical_size;
-        let driver = &runtime;
         if let Some(backend) = &mut self.backend {
-            let result = backend.present(&candidate);
-            let usage = backend.usage();
-            let scene = self.scene_usage.entry(title.clone()).or_default();
-            scene.peaks.observe(usage);
-            match &result {
-                Ok(quality) => {
-                    scene.accepted += 1;
-                    scene
-                        .by_quality
-                        .entry(format!("{:?}x{}", quality.format, quality.samples))
-                        .or_default()
-                        .observe(usage);
+            match backend.renderer.prepare(&candidate) {
+                Ok(prepared) => {
+                    backend.renderer.submit(prepared).unwrap();
                 }
-                Err(GpuError::Preparing) => {
-                    scene.preparing += 1;
-                }
-                Err(error) => {
-                    scene.rejected += 1;
-                    if let GpuError::Budget {
-                        domain: "targets" | "offscreen targets",
-                        requested,
-                        available,
-                        ..
-                    } = error
-                        && requested > available
-                        && *available == backend.target_bytes()
-                    {
-                        scene.minimum_rgba8_x1_refused = Some(*requested);
-                    }
-                }
-            }
-            let quality = match result {
-                Ok(quality) => quality,
                 Err(error)
                     if matches!(error, GpuError::Preparing)
                         || continuing && error.is_retryable() =>
                 {
-                    self.pending = Some((candidate, receipt, title));
+                    self.pending = Some((candidate, receipt));
                     return;
                 }
                 Err(error) if error.is_retryable() => {
-                    self.rejected_frames += 1;
-                    let rejection = error.to_string();
-                    if self.last_rejection.as_ref() != Some(&rejection) {
-                        dump_topology(&candidate, &error, &driver.session.game_settings().title);
-                        eprintln!(
-                            "scenario GPU rejected frame={frame} title={:?} size={size:?}: {error}; usage={:?}",
-                            driver.session.game_settings().title,
-                            usage
-                        );
-                        self.last_rejection = Some(rejection);
-                    }
                     bridge.resolve(PresentationNotice::new(
                         key,
                         SurfaceEpoch(1),
@@ -745,23 +347,7 @@ impl ScenarioCapture {
                     ));
                     return;
                 }
-                Err(error) => {
-                    dump_topology(&candidate, &error, &driver.session.game_settings().title);
-                    write_usage_report(&self.kind, &self.scene_usage, self.profile());
-                    panic!(
-                        "scenario GPU frame={frame} title={:?} size={size:?}: {error}; usage={:?}",
-                        driver.session.game_settings().title,
-                        usage
-                    )
-                }
-            };
-            if self.last_quality != Some(quality) {
-                eprintln!(
-                    "scenario GPU frame={frame} title={:?} quality={quality:?} usage={:?}",
-                    driver.session.game_settings().title,
-                    usage
-                );
-                self.last_quality = Some(quality);
+                Err(error) => panic!("GPU frame {frame}: {error}"),
             }
         }
         assert_eq!(
@@ -776,6 +362,5 @@ impl ScenarioCapture {
             .presented_frame(bridge, &receipt, Some(&candidate), host_ns)
             .unwrap();
         self.accepted = Some(candidate);
-        self.accepted_frames += 1;
     }
 }

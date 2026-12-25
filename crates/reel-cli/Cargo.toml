@@ -13,7 +13,6 @@ window = ["reel-player/window"]
 native-tests = ["window", "reel-player/gpu-tests", "reel-player/desktop-release"]
 ffmpeg-tests = []
 vita-shader-tests = ["reel-render/vita-shader-tests"]
-scenario-profile = ["reel-render/profiling"]
 
 [[bin]]
 name = "reel"

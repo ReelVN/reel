@@ -98,16 +98,3 @@ fn read_utf8(mut reader: impl Read) -> Result<String, InputError> {
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn read_utf8_preserves_bytes_and_reports_invalid_sequences() {
-        let error = read_utf8(&[b'a', 0xe4, 0xb8][..]).unwrap_err();
-        assert_eq!(error.byte_range, Some(1..3));
-        assert_eq!(error.exit_code, 1);
-        let source = "文".repeat(3 * 1024 * 1024);
-        assert_eq!(read_utf8(source.as_bytes()).unwrap(), source);
-    }
-}

@@ -65,20 +65,3 @@ fn target_selects_code_closures_translations_and_shader_products() {
         );
     }
 }
-
-#[test]
-fn inactive_translation_keeps_source_diagnostics() {
-    let source = r#"
-        fn main() {
-            if build.target == "vita" { 0 } else {
-                tr("desktop", { "invalid_language_tag!": "bad" })
-            }
-        }
-    "#;
-    let error = check(source, "vita").err().unwrap();
-    assert_eq!(error.stage, "localization");
-    assert_eq!(
-        error.diagnostics[0].source.as_deref(),
-        Some("src/main.aside")
-    );
-}

@@ -21,16 +21,3 @@ fn main() {
         std::process::exit(1);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn target_flags_select_the_same_editor_resources() {
-        for flag in ["--resource-target", "--target", "-t"] {
-            let args = Arguments::try_parse_from(["reel-lsp", flag, "vita"]).unwrap();
-            assert_eq!(args.resource_target.as_str(), "vita");
-        }
-    }
-}

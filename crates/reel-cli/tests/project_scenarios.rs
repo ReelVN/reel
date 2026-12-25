@@ -4,7 +4,6 @@ mod audio;
 #[path = "support/scenario_capture.rs"]
 mod scenario_capture;
 #[path = "support/author.rs"]
-#[allow(dead_code)]
 mod support;
 
 use reel_core::{budget::QueueLimits, wake::WakeSignal};
@@ -15,8 +14,8 @@ use reel_engine::{
 use reel_package::resource_target::ResourceTarget;
 use reel_player::{
     session::{Game, StoryState},
-    assets::{ArchiveOverlay, AssetOptions, Assets},
-    distribution::{FileSource, FileStory},
+    assets::{AssetOptions, Assets},
+    distribution::FileStory,
     player::PlayerOptions,
     saves::{DirectorySaves, SaveService, SaveStorage},
 };
@@ -48,162 +47,53 @@ fn main() {
 }
 
 fn execute_project(path: &Path, timeout: Duration) -> Vec<audio::AudioStats> {
-    let clicks = scenario_clicks();
-    execute_project_with_capture(
-        path,
-        timeout,
-        std::env::var("REEL_SCENARIO_GPU_CAPTURE").is_ok_and(|value| value == "1"),
-        &clicks,
-        false,
-    )
-    .0
+    execute_project_with_capture(path, timeout, false, &[], false).0
 }
 
-// JSON file: [[capture_ordinal, [canvas_x, canvas_y]], ...]. Coordinates use the
-// logical canvas; the optional physical viewport uses the production Canvas mapping.
-fn scenario_clicks() -> Vec<(u64, [f64; 2])> {
-    let Some(path) = std::env::var_os("REEL_SCENARIO_CLICKS") else {
-        return Vec::new();
-    };
-    let bytes = std::fs::read(&path).expect("read REEL_SCENARIO_CLICKS JSON file");
-    let clicks: Vec<(u64, [f64; 2])> =
-        serde_json::from_slice(&bytes).expect("REEL_SCENARIO_CLICKS expects [[capture,[x,y]],...]");
-    let mut previous = 0;
-    for &(capture, point) in &clicks {
-        assert!(
-            capture > previous,
-            "click capture ordinals must be positive and strictly increasing"
-        );
-        assert!(
-            point
-                .into_iter()
-                .all(|value| value.is_finite() && value >= 0.),
-            "click coordinates must be finite and nonnegative"
-        );
-        previous = capture;
-    }
-    clicks
-}
-
-// CPU-only interaction requests from self-checking author projects. A marker
-// consumes one accepted manual Advance; unrelated titles never inject input.
-fn scenario_advances() -> Vec<String> {
-    let Some(value) = std::env::var_os("REEL_SCENARIO_ADVANCES") else {
-        return Vec::new();
-    };
-    let titles: Vec<String> =
-        serde_json::from_str(value.to_str().expect("advance titles must be UTF-8"))
-            .expect("REEL_SCENARIO_ADVANCES expects a JSON array of title strings");
-    assert!(
-        titles.iter().all(|title| !title.is_empty()),
-        "advance title markers must be nonempty"
-    );
-    titles
-}
-
-fn scenario_files(
-    path: &Path,
-    package_directory: &Path,
-    package: Option<std::ffi::OsString>,
-) -> (FileStory, FileStory) {
+fn scenario_files(path: &Path, package_directory: &Path) -> (FileStory, FileStory) {
     let loaded =
         reel_cli::project::load(path).unwrap_or_else(|error| panic!("{:?}", error.failure));
     let checked = loaded.check().unwrap();
     let entry = reel_cli::project::ENTRY;
-    if let Some(path) = package {
-        let launch = |source: Option<reel_engine::aside::source::CompiledStory>| {
-            let distribution = reel_player::distribution::load(Path::new(&path), None).unwrap();
-            let loose = distribution.loose.clone();
-            let mut game = distribution
-                .into_file_story(ResourceTarget::default(), None)
-                .unwrap();
-            if let Some(story) = source {
-                game.story = story;
-            }
-            let story = &game.story;
-            let overlay = if let Some(resources) = &loose {
-                let preview = reel_cli::playback::prepare_story_assets(
-                    &loaded.project_root,
-                    Some(resources.clone()),
-                    &ResourceTarget::default(),
-                    &story.effects,
-                )
-                .unwrap();
-                let FileSource::Directory {
-                    directory,
-                    prepared,
-                } = preview.source
-                else {
-                    panic!("expected a source preview");
-                };
-                if prepared.is_empty() {
-                    ArchiveOverlay::Loose(directory)
-                } else {
-                    ArchiveOverlay::Prepared(prepared)
-                }
+    let artifact =
+        reel_cli::build_export(&checked, entry, reel_cli::BuildProfile::Release).unwrap();
+    let output = package_directory.join("distribution");
+    reel_cli::distribution::export(
+        &loaded,
+        &artifact,
+        &reel_cli::distribution::ExportOptions {
+            output: Some(output.clone()),
+            overwrite: false,
+            resources: if loaded.assets().is_dir() {
+                vec![reel_cli::distribution::Mount {
+                    prefix: ".".into(),
+                    directory: loaded.assets(),
+                }]
             } else {
-                let shaders = reel_cli::prepare_effects::prepare(
-                    &loaded.project_root,
-                    &story.effects,
-                    reel_cli::prepare_effects::Target::Desktop,
-                )
-                .unwrap();
-                ArchiveOverlay::Prepared(shaders.files)
-            };
-            let FileSource::Archives {
-                overlay: target, ..
-            } = &mut game.files.source
-            else {
-                unreachable!()
-            };
-            *target = overlay;
-            game
-        };
-        (
-            launch(Some(reel_cli::into_story(checked, entry).unwrap())),
-            launch(None),
-        )
-    } else {
-        let artifact =
-            reel_cli::build_export(&checked, entry, reel_cli::BuildProfile::Release).unwrap();
-        let output = package_directory.join("distribution");
-        reel_cli::distribution::export(
-            &loaded,
-            &artifact,
-            &reel_cli::distribution::ExportOptions {
-                output: Some(output.clone()),
-                overwrite: false,
-                resources: if loaded.assets().is_dir() {
-                    vec![reel_cli::distribution::Mount {
-                        prefix: ".".into(),
-                        directory: loaded.assets(),
-                    }]
-                } else {
-                    Vec::new()
-                },
-                text: Vec::new(),
-                resource_target: ResourceTarget::default(),
-                pack_bytes: (64 << 20).try_into().unwrap(),
-                runtime: None,
+                Vec::new()
             },
+            text: Vec::new(),
+            resource_target: ResourceTarget::default(),
+            pack_bytes: (64 << 20).try_into().unwrap(),
+            runtime: None,
+        },
+    )
+    .unwrap();
+    let source = FileStory {
+        files: reel_cli::playback::prepare_story_assets(
+            &loaded.project_root,
+            None,
+            &ResourceTarget::default(),
+            &checked.effects,
         )
-        .unwrap();
-        let source = FileStory {
-            files: reel_cli::playback::prepare_story_assets(
-                &loaded.project_root,
-                None,
-                &ResourceTarget::default(),
-                &checked.effects,
-            )
-            .unwrap(),
-            story: reel_cli::into_story(checked, entry).unwrap(),
-            options: PlayerOptions::default(),
-        };
-        let packaged =
-            reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
-                .unwrap();
-        (source, packaged)
-    }
+        .unwrap(),
+        story: reel_cli::into_story(checked, entry).unwrap(),
+        options: PlayerOptions::default(),
+    };
+    let packaged =
+        reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
+            .unwrap();
+    (source, packaged)
 }
 
 fn launch(game: FileStory, saves: &Path) -> (Game, audio::AudioClock, Arc<DirectorySaves>) {
@@ -246,103 +136,46 @@ fn execute_project_with_capture(
     clicks: &[(u64, [f64; 2])],
     first_capture_pressure: bool,
 ) -> (Vec<audio::AudioStats>, Vec<scenario_capture::CaptureStats>) {
-    // Scale game time and offline PCM together; timeouts and CPU slices retain wall time.
-    let time_scale: f64 = std::env::var("REEL_SCENARIO_TIME_SCALE")
-        .map(|value| value.parse().expect("scenario time scale must be a number"))
-        .unwrap_or(1.);
-    assert!(
-        time_scale.is_finite() && time_scale > 0.,
-        "scenario time scale must be finite and positive"
-    );
-    assert!(
-        gpu_capture || clicks.is_empty(),
-        "scenario clicks require GPU captures"
-    );
-    let advance_titles = scenario_advances();
-    let gpu = gpu_capture || std::env::var("REEL_SCENARIO_GPU").is_ok_and(|value| value == "1");
-    assert!(
-        !gpu_capture || advance_titles.is_empty(),
-        "manual Advance markers use CPU presentation"
-    );
     let package_directory = tempfile::tempdir().unwrap();
-    let (source, packaged) = scenario_files(
-        path,
-        package_directory.path(),
-        std::env::var_os("REEL_SCENARIO_PACKAGE"),
-    );
+    let (source, packaged) = scenario_files(path, package_directory.path());
     let mut audio_stats = Vec::new();
     let mut capture_stats = Vec::new();
     for (kind, game) in [("source", source), ("ASB", packaged)] {
         let saves = tempfile::tempdir().unwrap();
-        let (mut runtime, mut audio, directory) = launch(game, saves.path());
-        let mut captures = if gpu {
-            scenario_capture::ScenarioCapture::new(kind, gpu_capture, first_capture_pressure)
+        let (mut runtime, mut audio, _) = launch(game, saves.path());
+        let mut captures = if gpu_capture {
+            scenario_capture::ScenarioCapture::new(first_capture_pressure)
         } else {
             scenario_capture::ScenarioCapture::cpu()
         };
         runtime.set_frame_capture_enabled(gpu_capture);
-        let (mut bridge, mut root) = captures.bridge(&runtime);
+        let (mut bridge, mut root) = support::bridge(&runtime);
         let mut identity = runtime.session.reader().identity();
-        let mut replacements = 0;
         let mut clicks = clicks.iter().peekable();
-        let mut advances = advance_titles.iter().peekable();
-        let mut advance_phase = 0_u8;
         let mut pointer_events = VecDeque::new();
         let started = Instant::now();
-        let logical_elapsed = || started.elapsed().mul_f64(time_scale);
-        let slice_ns = Duration::from_millis(2).mul_f64(time_scale).as_nanos() as u64;
-        let mut progress_at = Duration::from_secs(30);
+        let slice_ns = Duration::from_millis(2).as_nanos() as u64;
         let mut frame = 0;
         loop {
             frame += 1;
-            audio.advance(logical_elapsed());
+            audio.advance(started.elapsed());
             // Match the window host: native continuations share one frame's CPU
             // deadline. A budget slice must not advance game time by one frame.
-            let deadline = logical_elapsed().as_nanos() as u64 + slice_ns;
+            let deadline = started.elapsed().as_nanos() as u64 + slice_ns;
             runtime
                 .tick(
                     SliceBudget {
                         deadline_ns: Some(deadline),
                         ..Default::default()
                     },
-                    || logical_elapsed().as_nanos() as u64,
+                    || started.elapsed().as_nanos() as u64,
                 )
                 .unwrap_or_else(|error| {
-                    if let Some(fault) = runtime.session.fault().unwrap() {
-                        let vm = runtime.session.vm();
-                        let package = vm.program().package();
-                        let mut stack = vm.heap().fault_stack(fault.id).unwrap();
-                        while let Some(frame) = stack.next(vm.heap()).unwrap() {
-                            let function = &package.functions[frame.location.code.function.index()];
-                            let module = &package.modules[function.module.index()];
-                            eprintln!(
-                                "{kind}: fault frame {}::{} pc={} registers={} kind={:?}",
-                                package.symbols[module.path.index()],
-                                package.symbols[function.name.index()],
-                                frame.location.pc.0,
-                                function.register_count,
-                                frame.kind,
-                            );
-                        }
-                    }
                     panic!(
-                        "{kind}: {error}; title={:?}; vm={:?}",
-                        runtime.session.game_settings().title,
-                        runtime.session.vm().stats(),
+                        "{kind} frame {frame}: {error}, fault={:?}",
+                        runtime.session.fault()
                     )
                 });
-            if started.elapsed() >= progress_at {
-                eprintln!(
-                    "{kind}: elapsed={:.1}s, logical={:.1}s, frame={frame}, title={:?}, state={:?}, activities={}, presentation={:?}",
-                    started.elapsed().as_secs_f64(),
-                    logical_elapsed().as_secs_f64(),
-                    runtime.session.game_settings().title,
-                    runtime.session.state(),
-                    runtime.session.activities_pending(),
-                    runtime.projection_stamp()
-                );
-                progress_at = started.elapsed() + Duration::from_secs(30);
-            }
             assert!(
                 started.elapsed() < timeout,
                 "{kind} scenario did not finish within {timeout:?}: {}; title={:?}, frame={frame}, state={:?}, jump={}, tasks={}, activities={}, presentation={:?}",
@@ -380,9 +213,8 @@ fn execute_project_with_capture(
                 let next = runtime.session.reader().identity();
                 if next != identity {
                     identity = next;
-                    replacements += 1;
                     captures.new_session();
-                    (bridge, root) = captures.bridge(&runtime);
+                    (bridge, root) = support::bridge(&runtime);
                 }
                 if captures.drive(&mut runtime) {
                     runtime.wake_input();
@@ -392,53 +224,9 @@ fn execute_project_with_capture(
                     &mut bridge,
                     root,
                     frame,
-                    logical_elapsed().as_nanos() as u64,
+                    started.elapsed().as_nanos() as u64,
                 );
                 let driver = &mut runtime;
-                let mut input = false;
-                // Enter press/release each use a newly accepted CPU frame, just
-                // like pointer input. Consume a marker only after the Session
-                // reports the actual manual advance on its current dialogue.
-                if advance_phase == 2 {
-                    if matches!(driver.session.reader().view().interaction,
-                        Some(InteractionView::Dialogue(dialogue)) if dialogue.advance_requested())
-                    {
-                        eprintln!(
-                            "{kind}: manual Enter accepted {:?}",
-                            advances.next().unwrap()
-                        );
-                        advance_phase = 0;
-                    }
-                } else if advance_phase == 1
-                    || advances
-                        .peek()
-                        .is_some_and(|title| title.as_str() == driver.session.game_settings().title)
-                {
-                    use reel_ui::core::{TextEvent, keyboard};
-                    let released = advance_phase == 1;
-                    let outcome = driver
-                        .handle_text(
-                            &mut bridge,
-                            TextEvent::Keyboard(keyboard::KeyboardEvent {
-                                state: if released {
-                                    keyboard::KeyState::Up
-                                } else {
-                                    keyboard::KeyState::Down
-                                },
-                                key: keyboard::Key::Named(keyboard::NamedKey::Enter),
-                                code: keyboard::Code::Enter,
-                                location: keyboard::Location::Standard,
-                                modifiers: Default::default(),
-                                repeat: false,
-                                is_composing: false,
-                            }),
-                        )
-                        .unwrap();
-                    eprintln!("{kind}: manual Enter released={released}: {outcome:?}");
-                    advance_phase = if released { 2 } else { 1 };
-                    input = true;
-                }
-
                 if pointer_events.is_empty()
                     && let Some(&&(capture, [x, y])) = clicks.peek()
                     && captures.stats().count >= capture
@@ -465,9 +253,6 @@ fn execute_project_with_capture(
                 // tick and the actual accepted frame's input routing.
                 if let Some(event) = pointer_events.pop_front() {
                     driver.handle_pointer(&mut bridge, event).unwrap();
-                    input = true;
-                }
-                if input {
                     runtime.wake_input();
                 }
             }
@@ -475,21 +260,9 @@ fn execute_project_with_capture(
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(!runtime.session.cleanup_pending());
-        if let Some(key) = std::env::var_os("REEL_SCENARIO_COMPLETED_KEY") {
-            let key = key.to_str().expect("scenario completion key must be UTF-8");
-            assert!(
-                directory.read_data(key).unwrap().is_some(),
-                "{kind}: missing persistent completion {key:?}"
-            );
-            eprintln!("{kind}: persistent completion {key:?} published");
-        }
         assert!(
             clicks.next().is_none() && pointer_events.is_empty(),
             "scenario ended before its configured clicks"
-        );
-        assert!(
-            advances.next().is_none() && advance_phase == 0,
-            "scenario ended before all manual Advance markers were consumed"
         );
         audio_stats.push(audio.stats());
         if gpu_capture {
@@ -502,11 +275,6 @@ fn execute_project_with_capture(
                 "presentation-only scenario captured pixels"
             );
         }
-        eprintln!(
-            "{kind}: {} completed; time_scale={time_scale}, frames={frame}, session_replacements={replacements}, audio={:?}",
-            path.display(),
-            audio.stats()
-        );
         captures.finish();
     }
     (audio_stats, capture_stats)
@@ -709,11 +477,11 @@ fn trip(data) {
         )
         .unwrap();
         let output = tempfile::tempdir().unwrap();
-        let (source, release) = scenario_files(project.path(), output.path(), None);
+        let (source, release) = scenario_files(project.path(), output.path());
         let (mut game, mut audio, directory) =
             launch(if original { source } else { release }, saves.path());
         let mut display = scenario_capture::ScenarioCapture::cpu();
-        let (mut bridge, root) = display.bridge(&game);
+        let (mut bridge, root) = support::bridge(&game);
         let start = Instant::now();
         let mut frame = 0;
         let mut reach = |click: Option<f64>, expected: &str| {

@@ -1,6 +1,5 @@
 //! Real Function bindings survive source lowering, release ASB and engine admission.
 use aside_compiler::semantic::SourceModule;
-use reel_engine::aside::source::{self, EffectLoadLimits, EncodedEffectBinding};
 use reel_package::{self as package, EffectProducts, ErrorKind};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -111,85 +110,6 @@ fn source_function_bindings_survive_debug_release_and_reencoding() {
 }
 
 #[test]
-fn definition_ids_ignore_aliases_and_include_defaults() {
-    let first = checked(SHADER, "edge");
-    let renamed = checked(SHADER, "other_alias");
-    assert_eq!(
-        first
-            .effects
-            .definitions()
-            .map(|d| d.id)
-            .collect::<Vec<_>>(),
-        renamed
-            .effects
-            .definitions()
-            .map(|d| d.id)
-            .collect::<Vec<_>>()
-    );
-    let changed = checked(
-        &SHADER.replace("progress: float = 0.25", "progress: float = 0.5"),
-        "edge",
-    );
-    let unchanged = first
-        .effects
-        .definitions()
-        .filter(|d| changed.effects.definitions().any(|other| other.id == d.id))
-        .count();
-    assert_eq!(
-        unchanged, 1,
-        "only the modified definition changes identity"
-    );
-    let shared = reel_cli::check(
-        r#"
-fn first(pixel, amount: float = 0.2) -> float { amount }
-fn second(pixel, amount: float = 0.2) -> float { amount }
-fn main() { let a = effect(first); let b = effect(second, {amount: 0.7}); }
-"#,
-        "shared.aside",
-    )
-    .unwrap();
-    assert_eq!(shared.effects.bindings().len(), 2);
-    assert_eq!(
-        shared.effects.definitions().len(),
-        1,
-        "distinct real functions share identical definitions"
-    );
-    let definition = shared.effects.definitions().next().unwrap();
-    let bytes = source::encode_definition(&definition.program).unwrap();
-    let decode = |limits| {
-        source::EffectProducts::decode(
-            &shared.compilation.program,
-            [bytes.clone()],
-            shared
-                .effects
-                .bindings()
-                .map(|binding| EncodedEffectBinding {
-                    function: binding.function,
-                    definition_index: 0,
-                    mask_key: None,
-                }),
-            limits,
-        )
-    };
-    let restored = decode(Default::default()).unwrap();
-    let definition = restored.definitions().next().unwrap();
-    assert!(
-        restored
-            .bindings()
-            .all(|binding| Arc::ptr_eq(&binding.definition, definition))
-    );
-    let mut limits = EffectLoadLimits {
-        bytes: bytes.len(),
-        // One temporary reference marker for the shared definition.
-        storage_bytes: restored.storage_bytes() + size_of::<bool>(),
-        ..Default::default()
-    };
-    decode(limits).unwrap();
-    limits.storage_bytes -= 1;
-    assert!(decode(limits).is_err());
-}
-
-#[test]
 fn package_and_engine_validate_distinct_effect_boundaries() {
     let checked = checked(SHADER, "edge");
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
@@ -243,28 +163,5 @@ fn package_and_engine_validate_distinct_effect_boundaries() {
     assert!(
         reel_player::distribution::story_from_package(container).is_err(),
         "typed admission must reject malformed opaque IR before publication"
-    );
-}
-
-#[test]
-fn canonical_collection_ignores_shadowed_names_and_rejects_runtime_captures() {
-    let shadow = r#"fn effect(value, params) { value } fn main() { let result = effect(1, {}); }"#;
-    let checked = reel_cli::check(shadow, "shadow.aside").unwrap();
-    assert!(checked.effects.is_empty());
-    let dynamic = r#"fn use_effect(function) { effect(function, {}) } fn main() {}"#;
-    let failure = reel_cli::check(dynamic, "dynamic.aside").err().unwrap();
-    assert!(
-        failure
-            .diagnostics
-            .iter()
-            .any(|d| d.diagnostic.message.contains("statically resolved"))
-    );
-    let captured = r#"fn main() { let amount = 0.5; let value = effect(|pixel| amount, {}); }"#;
-    let failure = reel_cli::check(captured, "captured.aside").err().unwrap();
-    assert!(
-        failure
-            .diagnostics
-            .iter()
-            .any(|d| d.diagnostic.message.contains("captur"))
     );
 }

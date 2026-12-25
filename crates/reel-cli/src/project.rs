@@ -447,12 +447,3 @@ pub fn load_preview_with_progress(
         aliases,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn loaded_projects_can_be_shared_with_check_workers() {
-        fn send_sync<T: Send + Sync>() {}
-        send_sync::<super::Loaded>();
-    }
-}

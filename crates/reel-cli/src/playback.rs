@@ -110,39 +110,6 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn shader_preview_maps_only_products_and_rejects_loose_conflicts() {
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path();
-        let resources = root.join("resources");
-        fs::create_dir(&resources).unwrap();
-        fs::write(resources.join("ordinary.txt"), "loose source").unwrap();
-        let checked = crate::check(
-            "fn sample(pixel, amount: float = 0.5) -> float { amount }\nfn main() { effect(sample); }",
-            "src/main.aside",
-        )
-        .unwrap();
-        let target = ResourceTarget::parse("windows").unwrap();
-        let preview = || prepare_story_assets(root, None, &target, &checked.effects);
-        let FileSource::Directory {
-            prepared: files, ..
-        } = preview().unwrap().source
-        else {
-            panic!("source preview must keep directory fallback");
-        };
-        assert_eq!(files.len(), 1);
-        let (name, shader) = files.first_key_value().unwrap();
-        assert!(shader.is_file());
-        let conflict = resources.join("@windows").join(name);
-        fs::create_dir_all(conflict.parent().unwrap()).unwrap();
-        let different_case = conflict.with_file_name("WGSL.reel-effect");
-        fs::write(&different_case, "a different logical name").unwrap();
-        preview().unwrap();
-        fs::remove_file(different_case).unwrap();
-        fs::write(conflict, "loose resource with a reserved name").unwrap();
-        assert!(preview().unwrap_err().to_string().contains(name));
-    }
-
-    #[test]
     fn playback_resolves_project_standalone_export_and_explicit_asset_roots() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("project");

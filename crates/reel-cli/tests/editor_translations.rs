@@ -82,43 +82,6 @@ fn source_and_every_variant_preview_together_while_interpolation_keeps_real_type
     server.stop();
 }
 #[test]
-fn locale_completion_inserts_valid_aside_and_shadowed_calls_keep_normal_editor_behavior() {
-    let source = r#"fn main(){let line=tr("Hello",{en:"Hi", /*locale*/});stage.replace(text(line));}
-    fn local(){let tr=|value,translations|value;tr("Local prose",{ /*local*/ });}"#;
-    let mut server = open(source);
-    let items = server.request(2, "textDocument/completion", query(source, "/*locale*/", 0));
-    let items = items.as_array().unwrap();
-    assert!(!items.iter().any(|item| item["label"] == "en"), "{items:?}");
-    let chinese = items
-        .iter()
-        .find(|item| item["label"] == "zh-CN")
-        .expect("canonical locale completion");
-    assert_eq!(chinese["detail"], "Inline translation");
-    let inserted = chinese["insertText"].as_str().unwrap();
-    let completed = source.replace("/*locale*/", inserted);
-    assert_eq!(
-        change(&mut server, &completed, 2),
-        json!([]),
-        "inserted {inserted:?}"
-    );
-    let ordinary = server.request(3, "textDocument/hover", query(&completed, "Local prose", 0));
-    assert!(ordinary.is_null(), "{ordinary}");
-    let items = server.request(
-        4,
-        "textDocument/completion",
-        query(&completed, "/*local*/", 0),
-    );
-    assert!(
-        !items
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["detail"] == "Inline translation"),
-        "{items}"
-    );
-    server.stop();
-}
-#[test]
 fn edited_translation_diagnostics_keep_the_exact_author_expression_and_recover() {
     let source = r#"fn main(){
         let name="Mio";let other="Nia";

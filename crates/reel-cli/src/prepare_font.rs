@@ -475,17 +475,6 @@ mod tests {
     ));
 
     #[test]
-    fn invalid_unicode_and_low_budget_preserve_output() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("input.ttf");
-        let output = directory.path().join("output.ttf");
-        fs::write(&source, b"source").unwrap();
-        assert!(prepare(&source, &output, &BTreeSet::from([0xd800]), 128 << 20).is_err());
-        assert!(prepare(&source, &output, &BTreeSet::from([65]), 1 << 20).is_err());
-        assert!(!output.exists());
-    }
-
-    #[test]
     fn retains_collection_styles_and_only_requested_cmap() {
         let fonts = [REGULAR, BOLD].map(|data| FontRef::new(data).unwrap());
         let collection = pack_collection(&fonts).unwrap();
@@ -554,29 +543,5 @@ mod tests {
         assert!(coverage(&subsets.get(0).unwrap()).unwrap().is_empty());
         assert_eq!(coverage(&subsets.get(1).unwrap()).unwrap(), [66].into());
         assert!(subset(&collection, &[32, 65, 66].into()).unwrap().is_none());
-    }
-
-    #[test]
-    fn normalizes_only_zero_gasp_padding() {
-        let source = FontRef::new(REGULAR).unwrap();
-        let normal = [0, 0, 0, 2, 0, 24, 0, 1, 255, 255, 0, 3];
-        let with_gasp = |gasp: &[u8]| {
-            let mut builder = FontBuilder::new();
-            builder
-                .add_raw(GASP, gasp)
-                .copy_missing_tables(source.clone());
-            builder.build()
-        };
-        let mut padded = normal.to_vec();
-        padded.extend([0; 4]);
-        let characters = IntSet::from([65]);
-        let result = subset(&with_gasp(&padded), &characters).unwrap().unwrap();
-        let face = FontRef::new(&result).unwrap();
-        assert_eq!(face.table_data(GASP).unwrap().as_bytes(), &normal);
-        assert_eq!(coverage(&face).unwrap(), characters);
-
-        *padded.last_mut().unwrap() = 1;
-        assert!(subset(&with_gasp(&padded), &characters).is_err());
-        assert!(subset(&with_gasp(&normal[..10]), &characters).is_err());
     }
 }

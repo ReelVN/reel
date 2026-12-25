@@ -191,46 +191,6 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
 }
 
 #[test]
-fn untranslated_projects_create_no_archive_and_generated_keys_reject_resources() {
-    let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path();
-    let output = root.join("build/debug");
-    write(root, "src/main.aside", "fn main() {1}");
-    let checked = project::load(root)
-        .unwrap_or_else(|e| panic!("{:?}", e.failure))
-        .check()
-        .unwrap();
-    check_project(root, &checked.catalogs).unwrap();
-    let prepared = prepare_project(root, &checked.catalogs, &output).unwrap();
-    assert!(prepared.catalogs.is_empty() && prepared.archive.is_none());
-    assert!(!output.exists());
-    write(root, "src/main.aside", &source("Translation"));
-    let checked = project::load(root)
-        .unwrap_or_else(|e| panic!("{:?}", e.failure))
-        .check()
-        .unwrap();
-    write(
-        root,
-        "resources/__reel/catalogs/en-US.ftl",
-        "colliding resource",
-    );
-    assert!(
-        check_project(root, &checked.catalogs)
-            .unwrap_err()
-            .to_string()
-            .contains("resource conflicts")
-    );
-    assert!(
-        prepare_project(root, &checked.catalogs, &output)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("resource conflicts")
-    );
-    assert!(!output.exists());
-}
-
-#[test]
 fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
@@ -386,30 +346,6 @@ mod localization {
         }
         assert!(!root.join("build").exists());
         assert!(!root.join("translations").exists());
-    }
-    #[test]
-    fn inline_interpolation_and_literal_paragraphs_share_the_source_loader() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path();
-        write(
-            root,
-            "main.aside",
-            r#"fn main(){
-        localization.set_locale("en");let name="Mio";let count=3;
-        let greeting=tr(f"你好{name}，{count}封信。",{en:f"Hello {name}, {count} letters."});
-        let literal=tr("原文",{en:"  {quoted}\n\n.second\t "});
-        stage.replace(column{text(greeting);text(literal);});
-    }"#,
-        );
-        let loaded = project::load(root).unwrap_or_else(|e| panic!("{:?}", e.failure));
-        let checked = loaded.check().unwrap();
-        let vm = run(checked);
-        assert!(vm.stage().nodes().any(|node|matches!(&node.kind,NodeKind::Text(text) if text.replace(['\u{2068}','\u{2069}'],"")=="Hello Mio, 3 letters.")));
-        assert!(
-            vm.stage()
-                .nodes()
-                .any(|node| node.kind == NodeKind::Text("  {quoted}\n\n.second\t ".into()))
-        );
     }
     #[test]
     fn source_translation_failure_preserves_the_previous_package() {

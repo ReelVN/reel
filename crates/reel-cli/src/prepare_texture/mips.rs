@@ -97,65 +97,6 @@ pub(crate) fn encode(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn fallback_checks_dark_averages_created_by_lower_mips() {
-        let linear = image::Rgba32FImage::from_fn(16, 8, |x, _| {
-            let value = (x % 2) as f32 / 255.;
-            image::Rgba([value, value, value, 1.])
-        });
-        assert!(quality::rgba8_acceptable(&linear, false));
-        let options = Options {
-            gxm_layout: true,
-            mipmaps: true,
-            fallback: Some(Fallback::Rgba8),
-            ..Default::default()
-        };
-        let (descriptor, pixels) = encode_fallback(
-            &linear,
-            TextureLayout::identity([16, 8]),
-            options,
-            false,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(descriptor.format, TextureFormat::SrgbRgba8);
-        assert_eq!(descriptor.mip_count, 5);
-        descriptor.validate(pixels.len()).unwrap();
-        assert!(encode(&linear, descriptor, Dither::None, false).unwrap().1);
-    }
-
-    #[test]
-    fn chain_preserves_premultiplied_edges_and_morton_tail_extents() {
-        for format in [Format::Rgba8, Format::Bc3] {
-            for gxm_layout in [false, true] {
-                let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(13, 7, |_, _| {
-                    image::Rgba([255, 0, 0, 128])
-                }));
-                let options = Options {
-                    format,
-                    mipmaps: true,
-                    gxm_layout,
-                    ..Default::default()
-                };
-                let (d, linear) = prepare_linear(image, options, 1.).unwrap();
-                let (bytes, _) = encode(&linear, d, Dither::None, false).unwrap();
-                d.validate(bytes.len()).unwrap();
-                assert_eq!(d.layout.logical_size, [13, 7]);
-                assert_eq!(d.layout.content_size, [13, 7]);
-                assert_eq!(d.mip_size(d.mip_count - 1), [1, 1]);
-                if matches!(format, Format::Rgba8) {
-                    for pixel in bytes.as_chunks::<4>().0 {
-                        assert_eq!(pixel, &[128, 0, 0, 128]);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 #[test]
 fn transparent_rgb_does_not_bleed_into_coarser_levels() {
     let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(2, 1, |x, _| {

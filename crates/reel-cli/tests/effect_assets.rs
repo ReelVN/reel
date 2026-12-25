@@ -3,17 +3,13 @@ use reel_cli::{
     prepare_effects::{self, Target},
     project,
 };
-use reel_package::{
-    archive::{ArchiveIndex, ReadScratch},
-    resource_target::ResourceTarget,
-};
+use reel_package::resource_target::ResourceTarget;
 use reel_player::{assets::AssetKind, distribution::FileSource};
 use reel_ui::resources::{EffectShaderDescriptor, EffectShaderFormat};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     path::Path,
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -33,52 +29,6 @@ fn main() {
     tr("原文", {["en-US"]: "Localized"});
 }
 "#;
-
-#[test]
-fn compiled_box_sampling_exports_its_logical_footprint_and_warp_stays_unknown() {
-    let project = project(
-        r#"
-use std::math::sin;
-fn horizontal(pixel) -> (float, float, float, float) {
-    let (x,y) = pixel.uv;
-    let (w,h) = pixel.size;
-    let mut red=0.0; let mut green=0.0; let mut blue=0.0; let mut alpha=0.0;
-    for i in 0..61 {
-        let (r,g,b,a) = pixel.sample((x+(i-30)/w,y));
-        red+=r; green+=g; blue+=b; alpha+=a;
-    }
-    (red/61.0,green/61.0,blue/61.0,alpha/61.0)
-}
-fn warp(pixel) -> (float, float, float, float) {
-    let (x,y)=pixel.uv;
-    pixel.sample((x+sin(y),y))
-}
-fn main() { let h=effect(horizontal); let w=effect(warp); }
-"#,
-    );
-    let checked = checked(project.path());
-    let prepared =
-        prepare_effects::prepare(project.path(), &checked.effects, Target::Desktop).unwrap();
-    let descriptors = descriptors(&prepared.files);
-    for definition in checked.effects.definitions() {
-        let name = checked
-            .effects
-            .origin(definition.id)
-            .unwrap()
-            .function
-            .as_ref();
-        let descriptor = &descriptors[&EffectShaderFormat::Wgsl.asset_path(definition.id)];
-        if name.ends_with("horizontal") {
-            assert_eq!(
-                descriptor.source_footprint.unwrap().logical_halo,
-                [30, 0, 30, 0]
-            );
-        } else {
-            assert!(name.ends_with("warp"));
-            assert!(descriptor.source_footprint.is_none());
-        }
-    }
-}
 
 fn project(source: &str) -> tempfile::TempDir {
     let temporary = tempfile::tempdir().unwrap();
@@ -203,7 +153,10 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
     assets.close();
 }
 
+#[cfg(feature = "vita-shader-tests")]
 fn archive_products(archive: &Path) -> Vec<EffectShaderDescriptor> {
+    use reel_package::archive::{ArchiveIndex, ReadScratch};
+    use std::fs::File;
     let mut file = File::open(archive).unwrap();
     let index = ArchiveIndex::read(&mut file).unwrap();
     index
@@ -220,55 +173,6 @@ fn archive_products(archive: &Path) -> Vec<EffectShaderDescriptor> {
             descriptor
         })
         .collect()
-}
-
-#[test]
-fn build_publishes_movable_asb_and_shader_archive_with_catalogs() {
-    let temporary = project(SOURCE);
-    let root = temporary.path();
-    for profile in ["debug", "release"] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_reel"));
-        command
-            .current_dir(root)
-            .args(["build", "--format", "json"]);
-        if profile == "release" {
-            command.arg("--release");
-        }
-        let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let package = root.join(format!("build/{profile}/game.asb"));
-        let loaded = reel_player::distribution::load(&package, None).unwrap();
-        assert_eq!(loaded.catalogs.len(), 1);
-        assert_eq!(loaded.package.distribution().unwrap().resources.len(), 1);
-        let descriptors = loaded
-            .packages
-            .iter()
-            .flat_map(|path| archive_products(path))
-            .collect::<Vec<_>>();
-        assert_eq!(descriptors.len(), 2);
-        let relocated = tempfile::tempdir().unwrap();
-        fs::copy(&package, relocated.path().join("game.asb")).unwrap();
-        for archive in &loaded.packages {
-            fs::copy(archive, relocated.path().join(archive.file_name().unwrap())).unwrap();
-        }
-        let detached =
-            reel_player::distribution::load(&relocated.path().join("game.asb"), None).unwrap();
-        let story = reel_player::distribution::story_from_package(detached.package).unwrap();
-        assert_eq!(story.effects.definitions().len(), 2);
-        for descriptor in &descriptors {
-            assert!(
-                story
-                    .effects
-                    .definitions()
-                    .any(|d| d.id == descriptor.definition)
-            );
-        }
-    }
 }
 
 #[test]

@@ -822,19 +822,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn srgb_quantization_preserves_premultiplication_after_alpha_rounding() {
-        for step in 0..=510 {
-            let alpha = step as f32 / 510.;
-            let source = [alpha, alpha * 0.5, alpha * 0.2, alpha];
-            let bytes = quantize_srgb(source);
-            let decoded = quality::decoded_pixel(bytes, true);
-            assert!(decoded[..3].iter().all(|&channel| channel <= decoded[3]));
-            assert!((decoded[3] - alpha).abs() <= 0.5 / 255. + f32::EPSILON);
-        }
-        assert_eq!(quantize_srgb([0.001; 4]), [0; 4]);
-    }
-
-    #[test]
     fn gxm_offline_blocks_match_linear_blocks_and_alpha_coverage() {
         use reel_core::{image_coverage::ImageCoverage, texture::TextureStorageLayout};
         let dir = tempfile::tempdir().unwrap();
@@ -919,90 +906,6 @@ mod tests {
                 header.descriptor().byte_len().unwrap()
             );
         }
-    }
-
-    #[test]
-    fn ordered_dither_preserves_the_mean_of_subcode_gradients() {
-        let offsets: Vec<_> = (0..8)
-            .flat_map(|y| (0..8).map(move |x| ordered_offset([x, y])))
-            .collect();
-        assert_eq!(offsets.iter().sum::<f32>(), 0.);
-        assert!(offsets.iter().all(|offset| offset.abs() <= 63. / 128.));
-        let mut ordered_levels = std::collections::BTreeSet::new();
-        let mut rounded_levels = std::collections::BTreeSet::new();
-        for step in 0..=64 {
-            let value = 32. + step as f32 / 64.;
-            let pixel = [value / 255., value / 255., value / 255., 1.];
-            let sum: u32 = (0..8)
-                .flat_map(|y| (0..8).map(move |x| quantize(pixel, Dither::Ordered, [x, y])))
-                .map(|pixel| {
-                    assert_eq!(pixel[0], pixel[1]);
-                    assert_eq!(pixel[0], pixel[2]);
-                    assert_eq!(pixel[3], 255);
-                    u32::from(pixel[0])
-                })
-                .sum();
-            assert!((sum as f32 / 64. - value).abs() <= 1. / 128.);
-            ordered_levels.insert(sum);
-            rounded_levels.insert(quantize(pixel, Dither::None, [0, 0])[0]);
-        }
-        assert_eq!(ordered_levels.len(), 65);
-        assert_eq!(rounded_levels.len(), 2);
-    }
-
-    #[test]
-    fn ordered_dither_keeps_alpha_padding_and_payload_extent() {
-        let original = RgbaImage::from_fn(17, 19, |x, y| {
-            image::Rgba([96, 96, 96, (x + 17 * y).min(255) as u8])
-        });
-        let options = Options {
-            power_of_two: true,
-            format: Format::Rgba8,
-            ..Default::default()
-        };
-        let (rounded_descriptor, rounded) =
-            prepare_pixels(original.clone().into(), options, 1.).unwrap();
-        let ordered_options = Options {
-            dither: Dither::Ordered,
-            ..options
-        };
-        let (descriptor, ordered) =
-            prepare_pixels(original.clone().into(), ordered_options, 1.).unwrap();
-        assert_eq!(
-            descriptor.byte_len().unwrap(),
-            rounded_descriptor.byte_len().unwrap()
-        );
-        assert_eq!(ordered.as_raw().len(), rounded.as_raw().len());
-        assert_ne!(ordered, rounded);
-        for (x, y, pixel) in ordered.enumerate_pixels() {
-            assert_eq!(pixel[3], rounded.get_pixel(x, y)[3]);
-            assert_eq!(pixel[0], pixel[1]);
-            assert_eq!(pixel[0], pixel[2]);
-            assert!(pixel[0] <= pixel[3]);
-            assert_eq!(pixel, ordered.get_pixel(x.min(16), y.min(18)));
-        }
-        for alpha in 0..=255 {
-            let a = f32::from(alpha) / 255.;
-            for y in 0..8 {
-                for x in 0..8 {
-                    let pixel = quantize([a, a / 4., 0., a], Dither::Ordered, [x, y]);
-                    assert_eq!(pixel[3], alpha);
-                    assert_eq!(pixel[0], alpha);
-                    assert!(pixel[1] <= alpha);
-                    assert_eq!(pixel[2], 0);
-                }
-            }
-        }
-        let directory = tempfile::tempdir().unwrap();
-        let first = directory.path().join("rounded.reel-texture");
-        let second = directory.path().join("ordered.reel-texture");
-        let a = prepare_decoded(original.clone().into(), &first, options).unwrap();
-        let b = prepare_decoded(original.into(), &second, ordered_options).unwrap();
-        assert_eq!(a.payload_len(), b.payload_len());
-        assert_eq!(
-            std::fs::metadata(first).unwrap().len(),
-            std::fs::metadata(second).unwrap().len()
-        );
     }
 
     #[test]

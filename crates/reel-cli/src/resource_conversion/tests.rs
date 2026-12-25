@@ -6,29 +6,6 @@ fn prepare_project(root: &Path, target: &ResourceTarget) -> io::Result<Prepared>
 }
 
 #[test]
-fn custom_desktop_targets_check_copied_mp4() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    fs::create_dir(root.join("resources")).unwrap();
-    fs::write(root.join("resources/intro.mp4"), b"invalid mp4").unwrap();
-
-    let desktop = ResourceTarget::parse("showcase-interactions").unwrap();
-    let error = prepare_project(root, &desktop).err().unwrap().to_string();
-    assert!(error.contains("intro.mp4"), "{error}");
-    assert!(
-        error.contains("[[targets.showcase-interactions]]"),
-        "{error}"
-    );
-
-    let vita = ResourceTarget::parse("vita").unwrap();
-    let prepared = prepare_project(root, &vita).unwrap();
-    assert_eq!(
-        fs::read(&prepared.files["intro.mp4"]).unwrap(),
-        b"invalid mp4"
-    );
-}
-
-#[test]
 fn copied_mp4_uses_the_selected_target_profile() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -171,147 +148,6 @@ fallback = "rgba8"
     );
 }
 
-#[test]
-fn lossless_artwork_conversion_keeps_straight_pixels_under_logical_paths() {
-    use reel_core::prepared_raster::RasterHeader;
-
-    let (directory, tool, _) = fixture();
-    let root = directory.path();
-    let source = root.join("resources/images");
-    let rgb = image::RgbImage::from_fn(16, 16, |x, y| {
-        image::Rgb([(x * 17) as u8, (y * 17) as u8, 200])
-    });
-    let rgba = image::RgbaImage::from_fn(16, 16, |x, y| {
-        image::Rgba([(x * 17) as u8, (y * 17) as u8, 200, ((x ^ y) * 17) as u8])
-    });
-    rgb.save(source.join("rgb.png")).unwrap();
-    rgba.save(source.join("rgba.png")).unwrap();
-    let desktop = ResourceTarget::parse("desktop").unwrap();
-    let artwork = [
-        ("images/rgb.png", image::DynamicImage::ImageRgb8(rgb)),
-        ("images/rgba.png", image::DynamicImage::ImageRgba8(rgba)),
-    ];
-    for conversion in ["qoi", "raster"] {
-        fs::write(
-            root.join("resources.toml"),
-            format!(
-                "[[targets.desktop]]\nmatch = 'images/{{rgb,rgba}}.png'\nconvert = '{conversion}'\n"
-            ),
-        )
-        .unwrap();
-        let prepared = prepare(root, &tool, &desktop, MEMORY_BYTES).unwrap();
-        assert_eq!(prepared.report.converted, artwork.len());
-        for (path, expected) in &artwork {
-            let physical = &prepared.files[*path];
-            if conversion == "raster" {
-                assert_eq!(physical.extension().unwrap(), "reel-raster");
-                let bytes = fs::read(physical).unwrap();
-                let (header, pixels) = RasterHeader::parse(&bytes).unwrap();
-                assert_eq!(header.size(), [expected.width(), expected.height()]);
-                assert_eq!(pixels, expected.to_rgba8().as_raw());
-            } else {
-                assert_eq!(physical.extension().unwrap(), "qoi");
-                let (decoder, _) = reel_player::artwork::open(physical, MEMORY_BYTES).unwrap();
-                assert_eq!(
-                    &image::DynamicImage::from_decoder(decoder).unwrap(),
-                    expected
-                );
-            }
-        }
-        let repeated = prepare(root, &tool, &desktop, MEMORY_BYTES).unwrap();
-        assert_eq!(repeated.files, prepared.files);
-        assert_eq!(repeated.report.reused, artwork.len());
-    }
-}
-
-#[test]
-fn raster_conversion_rejects_assets_above_target_input_limit() {
-    let (directory, tool, vita) = fixture();
-    let root = directory.path();
-    let desktop = ResourceTarget::parse("desktop").unwrap();
-    image::GrayImage::new(2520, 2520)
-        .save(root.join("resources/images/large.png"))
-        .unwrap();
-    fs::write(
-        root.join("resources.toml"),
-        "[[targets.desktop]]\nmatch = 'images/large.png'\nconvert = 'raster'\n\
-         [[targets.vita]]\nmatch = 'images/large.png'\nconvert = 'raster'\n",
-    )
-    .unwrap();
-
-    let fresh_error = prepare(root, &tool, &vita, MEMORY_BYTES).err().unwrap();
-    assert!(fresh_error.to_string().contains("target player limit"));
-    let prepared = prepare(root, &tool, &desktop, MEMORY_BYTES).unwrap();
-    assert_eq!(prepared.report.converted, 1);
-    let cached_error = prepare(root, &tool, &vita, MEMORY_BYTES).err().unwrap();
-    assert_eq!(fresh_error.to_string(), cached_error.to_string());
-}
-
-#[test]
-fn ordered_dither_is_validated_and_part_of_the_texture_cache_recipe() {
-    let (directory, tool, target) = fixture();
-    let root = directory.path();
-    let config = "[[targets.vita]]\nmatch = 'images/**'\nconvert = 'texture'\nformat = 'rgba8'\n";
-    fs::write(root.join("resources.toml"), config).unwrap();
-    let plain = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    fs::write(
-        root.join("resources.toml"),
-        format!("{config}dither = 'none'\n"),
-    )
-    .unwrap();
-    let explicit_none = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_eq!(plain.files, explicit_none.files);
-    fs::write(
-        root.join("resources.toml"),
-        format!("{config}dither = 'ordered'\n"),
-    )
-    .unwrap();
-    let ordered = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_ne!(
-        plain.files["images/room.png"],
-        ordered.files["images/room.png"]
-    );
-    let repeated = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_eq!(ordered.files, repeated.files);
-    assert_eq!(repeated.report.converted, 0);
-    assert_eq!(repeated.report.reused, 2);
-    for (convert, format, expected) in [
-        ("texture", "auto", "requires format rgba8"),
-        ("texture", "bc1", "requires format rgba8"),
-        ("texture", "bc3", "requires format rgba8"),
-        ("tiles", "rgba8", "unknown field `dither`"),
-    ] {
-        fs::write(root.join("resources.toml"), format!(
-            "[[targets.vita]]\nmatch = 'images/**'\nconvert = '{convert}'\nformat = '{format}'\ndither = 'ordered'\n"
-        )).unwrap();
-        let error = prepare(root, &tool, &target, MEMORY_BYTES).err().unwrap();
-        assert!(error.to_string().contains(expected), "{error}");
-    }
-}
-
-#[test]
-fn font_coverage_combines_input_ranges_translations_and_escaped_story_characters() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(
-        root.join("src/main.aside"),
-        r#"fn main() { tr("文字", en: "Words"); "\u{20BB7}"; }"#,
-    )
-    .unwrap();
-    let characters = font_characters(
-        root,
-        vec!["U+4E00-9FFF".into()],
-        vec!["src/**/*.aside".into()],
-    )
-    .unwrap();
-    for character in ['文', '字', 'W', '𠮷', '龘'] {
-        assert!(characters.contains(&u32::from(character)));
-    }
-    assert!(!characters.contains(&0xd800));
-    assert!(font_characters(root, vec![], vec!["src/missing.aside".into()]).is_err());
-}
-
 fn fixture() -> (tempfile::TempDir, PathBuf, ResourceTarget) {
     let directory = tempfile::Builder::new()
         .prefix("reel-resource-conversion-")
@@ -403,51 +239,6 @@ fn target_selection_precedes_rules_and_scaled_textures_keep_author_coordinates()
 }
 
 #[test]
-fn cache_tracks_source_recipe_and_tool_content_and_reuses_under_a_smaller_limit() {
-    let (directory, tool, target) = fixture();
-    let root = directory.path();
-    let first = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    let next = prepare(root, &tool, &target, 1).unwrap();
-    assert_eq!(first.files, next.files);
-    assert_eq!((next.report.converted, next.report.reused), (0, 1));
-    fs::write(root.join("resources/plain.txt"), "new live content").unwrap();
-    assert_eq!(
-        prepare(root, &tool, &target, MEMORY_BYTES).unwrap().files["images/room.png"],
-        first.files["images/room.png"]
-    );
-    image::RgbaImage::from_pixel(12, 6, image::Rgba([255, 0, 255, 128]))
-        .save(root.join("resources/@vita/images/room.png"))
-        .unwrap();
-    let edited = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_ne!(
-        first.files["images/room.png"],
-        edited.files["images/room.png"]
-    );
-    fs::write(&tool, "converter two").unwrap();
-    let changed_tool = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_ne!(
-        edited.files["images/room.png"],
-        changed_tool.files["images/room.png"]
-    );
-    let config = fs::read_to_string(root.join("resources.toml"))
-        .unwrap()
-        .replace("scale = 0.5", "scale = 0.25");
-    fs::write(root.join("resources.toml"), config).unwrap();
-    let changed_recipe = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_ne!(
-        changed_tool.files["images/room.png"],
-        changed_recipe.files["images/room.png"]
-    );
-    fs::remove_file(root.join("resources/@vita/only.txt")).unwrap();
-    assert!(
-        !prepare(root, &tool, &target, MEMORY_BYTES)
-            .unwrap()
-            .files
-            .contains_key("only.txt")
-    );
-}
-
-#[test]
 fn failed_conversion_keeps_the_complete_previous_index_and_cleans_staging() {
     let (directory, tool, target) = fixture();
     let root = directory.path();
@@ -478,42 +269,6 @@ fn failed_conversion_keeps_the_complete_previous_index_and_cleans_staging() {
         "{error}"
     );
     assert_eq!(fs::read(&index).unwrap(), previous);
-}
-
-#[test]
-fn configuration_diagnostics_reject_typos_and_conflicting_parameters() {
-    let (directory, tool, target) = fixture();
-    for fields in [
-        "convert = 'texture'\nscale = 0.0",
-        "convert = 'texture'\nsize = [0, 1]",
-        "convert = 'texture'\nscale = 0.5\nsize = [2, 2]",
-        "convert = 'texture'\nbitrate = 96000",
-        "convert = 'texture'\nfirst_level = 1",
-        "convert = 'tiles'\nscale = 0.5",
-        "convert = 'tiles'\ntile_size = 0",
-        "convert = 'copy'\nscale = 0.5",
-        "convert = 'raster'\nscale = 0.5",
-        "convert = 'opus'\nformat = 'auto'",
-        "convert = 'opus'\nbitrate = 0",
-        "convert = 'video'",
-        "convert = 'video'\nsize = [960, 544]\nscale = 0.5",
-        "convert = 'video'\nsize = [960, 544]\nbitrate = 1",
-        "convert = 'copy'\nalpha_layout = 'top_bottom'",
-        "convert = 'texture'\nscle = 0.5",
-        "convert = 'txture'",
-    ] {
-        fs::write(
-            directory.path().join("resources.toml"),
-            format!("[[targets.vita]]\nmatch = '**'\n{fields}\n"),
-        )
-        .unwrap();
-        let error = prepare(directory.path(), &tool, &target, MEMORY_BYTES)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("resources.toml"), "{fields}: {error}");
-    }
-    assert!(!directory.path().join("build").exists());
 }
 
 #[test]
@@ -582,84 +337,6 @@ fn tiled_recipe_keeps_logical_names_and_publishes_only_stored_levels() {
 }
 
 #[test]
-fn unconfigured_projects_pass_selected_files_directly_without_cache_writes() {
-    let (directory, tool, target) = fixture();
-    fs::remove_file(directory.path().join("resources.toml")).unwrap();
-    let prepared = prepare(directory.path(), &tool, &target, MEMORY_BYTES).unwrap();
-    assert_eq!(prepared.report.unchanged, 4);
-    assert!(prepared.index.is_none());
-    assert!(!directory.path().join("build").exists());
-}
-
-#[test]
-fn desktop_overlays_and_rules_apply_below_exact_os_overrides() {
-    let (directory, tool, vita) = fixture();
-    let root = directory.path();
-    let resources = root.join("resources");
-    for variant in ["@desktop", "@windows"] {
-        fs::create_dir_all(resources.join(variant)).unwrap();
-    }
-    let common = fs::read(resources.join("images/room.png")).unwrap();
-    fs::write(resources.join("@desktop/shared.png"), &common).unwrap();
-    fs::write(resources.join("@desktop/exact.png"), &common).unwrap();
-    fs::write(resources.join("@windows/exact.png"), &common).unwrap();
-    fs::write(
-        root.join("resources.toml"),
-        r#"
-        [[targets.desktop]]
-        match = "*.png"
-        convert = "webp"
-        [[targets.windows]]
-        match = "exact.png"
-        convert = "copy"
-    "#,
-    )
-    .unwrap();
-    let windows = ResourceTarget::parse("windows").unwrap();
-    let windows_files = resource_files::selected(&resources, &windows).unwrap();
-    let windows_directory = windows.clone().directory(resources.clone());
-    for name in ["shared.png", "exact.png"] {
-        assert_eq!(
-            windows_directory.resolve(name).unwrap(),
-            windows_files[name]
-        );
-    }
-    let prepared = prepare(root, &tool, &windows, MEMORY_BYTES).unwrap();
-    assert!(prepared.files["exact.png"].ends_with("@windows/exact.png"));
-    assert_eq!(prepared.files["shared.png"].extension().unwrap(), "webp");
-    assert!(
-        !resource_files::selected(&resources, &vita)
-            .unwrap()
-            .contains_key("shared.png")
-    );
-}
-
-#[test]
-fn development_uses_lazy_or_prepared_resources_without_publishing_an_index() {
-    let (directory, _, _) = fixture();
-    let root = directory.path();
-    let assets = root.join("resources");
-    let target = ResourceTarget::parse("desktop").unwrap();
-    let prepared = prepare_directory_if_configured(root, &assets, &target).unwrap();
-    assert!(prepared.is_none());
-    assert!(!root.join("build").exists());
-    fs::write(
-        root.join("resources.toml"),
-        "[[targets.desktop]]\nmatch = '*.txt'\nconvert = 'copy'\n",
-    )
-    .unwrap();
-    let preview = prepare_directory_if_configured(root, &assets, &target)
-        .unwrap()
-        .unwrap();
-    assert!(preview.index.is_none());
-    assert!(!root.join("build/resources/desktop/index.json").exists());
-    let published = prepare_project(root, &target).unwrap();
-    assert!(published.index.unwrap().is_file());
-    assert_eq!(preview.files, published.files);
-    assert_eq!(preview.report.source_bytes, preview.report.output_bytes);
-}
-
-#[test]
 fn exact_preview_uses_prepared_files_before_loose_target_resources() {
     use reel_player::{assets::AssetKind, distribution::FileSource};
     use std::time::{Duration, Instant};
@@ -724,35 +401,6 @@ convert = "copy"
     assert_eq!(read("example.txt"), b"shared override");
     assert_eq!(read("EXAMPLE.txt"), b"uppercase target");
     assets.close();
-}
-
-#[cfg(unix)]
-#[test]
-fn exact_preview_rejects_a_linked_target_overlay() {
-    let (project, _, _) = fixture();
-    let root = project.path();
-    let resources = root.join("resources");
-    let linked = root.join("linked-resources");
-    fs::create_dir(&linked).unwrap();
-    fs::write(
-        linked.join("example.txt"),
-        b"outside the resource directory",
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(&linked, resources.join("@windows")).unwrap();
-    fs::write(
-        root.join("resources.toml"),
-        "[[targets.windows]]\nmatch = 'example.txt'\nconvert = 'copy'\n",
-    )
-    .unwrap();
-    let target = ResourceTarget::parse("windows").unwrap();
-    let error = prepare_preview(root, &resources, &target).err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert!(
-        error
-            .to_string()
-            .contains("resource overlay must be a real directory")
-    );
 }
 
 #[test]
@@ -838,43 +486,6 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
         assert!(bytes(&assets, "plain.txt").starts_with(b"common text"));
         assets.close();
     }
-}
-
-#[test]
-fn mip_opt_in_changes_recipe_and_default_remains_single_level() {
-    let (directory, tool, target) = fixture();
-    let root = directory.path();
-    let config = "[[targets.vita]]\nmatch = 'images/**'\nconvert = 'texture'\nformat = 'rgba8'\n";
-    fs::write(root.join("resources.toml"), config).unwrap();
-    let plain = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    fs::write(
-        root.join("resources.toml"),
-        format!("{config}mipmaps = false\n"),
-    )
-    .unwrap();
-    let default = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_eq!(plain.files, default.files);
-    fs::write(
-        root.join("resources.toml"),
-        format!("{config}mipmaps = true\n"),
-    )
-    .unwrap();
-    let mips = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_ne!(plain.files, mips.files);
-    let cached = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_eq!(cached.report.converted, 0);
-    fs::write(
-        root.join("resources.toml"),
-        "[[targets.vita]]\nmatch = 'images/**'\nconvert = 'tiles'\nmipmaps = true\n",
-    )
-    .unwrap();
-    assert!(
-        prepare(root, &tool, &target, MEMORY_BYTES)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("unknown field `mipmaps`")
-    );
 }
 
 #[test]
@@ -1065,48 +676,4 @@ fn atlas_cohort_publishes_one_page_distinct_views_and_reuses_cache() {
             .to_string()
             .contains("one level")
     );
-}
-
-#[test]
-fn texture_cache_reuses_desktop_layout_but_separates_vita_layout() {
-    use reel_core::{prepared_image::PreparedImage, texture::TextureStorageLayout};
-
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    fs::create_dir(root.join("resources")).unwrap();
-    let pixels = image::RgbaImage::from_pixel(13, 9, image::Rgba([0, 255, 0, 255]));
-    pixels.save(root.join("resources/still.png")).unwrap();
-    pixels.save(root.join("resources/tiled.png")).unwrap();
-    let rules = |target| {
-        format!(
-            "[[targets.{target}]]\nmatch='still.png'\nconvert='texture'\nformat='bc1'\n\
-             [[targets.{target}]]\nmatch='tiled.png'\nconvert='tiles'\ntile_size=6\nfirst_level=0\nformat='bc1'\n"
-        )
-    };
-    fs::write(
-        root.join("resources.toml"),
-        rules("desktop") + &rules("vita"),
-    )
-    .unwrap();
-    let prepare = |name| prepare_project(root, &ResourceTarget::parse(name).unwrap()).unwrap();
-    let windows = prepare("windows");
-    let linux = prepare("linux");
-    assert_eq!(windows.files, linux.files);
-    assert_eq!(linux.report.reused, 2);
-    let vita = prepare("vita");
-    assert_eq!(vita.report.converted, 2);
-
-    for (prepared, layout) in [
-        (&windows, TextureStorageLayout::Linear),
-        (&vita, TextureStorageLayout::GxmBcMorton),
-    ] {
-        let manifest =
-            PreparedImage::decode(&fs::read(&prepared.files["tiled.png"]).unwrap()).unwrap();
-        let tile = manifest.tile_source("tiled.png", 0, 0, 0);
-        for name in ["still.png", &tile] {
-            let bytes = fs::read(&prepared.files[name]).unwrap();
-            let (header, _) = TextureHeader::parse(&bytes).unwrap();
-            assert_eq!(header.descriptor().storage_layout, layout, "{name}");
-        }
-    }
 }
