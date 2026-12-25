@@ -1,6 +1,5 @@
 //! Callback retirement reuses native resume roots and ordinary sliced cleanup.
 use super::*;
-use crate::snapshot::{SnapshotBudget, SnapshotRegistry};
 
 fn program(encoded: bool) -> (VerifiedProgram, RuntimeSupport) {
     let mut p = fixtures::helper_native();
@@ -89,16 +88,9 @@ fn program(encoded: bool) -> (VerifiedProgram, RuntimeSupport) {
     (program, support)
 }
 
-fn load(encoded: bool) -> (Vm, RuntimeSupport) {
+fn load(encoded: bool) -> Vm {
     let (program, support) = program(encoded);
-    let vm = Vm::load(
-        program,
-        support.clone(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    (vm, support)
+    Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap()
 }
 
 fn collect(vm: &mut Vm) {
@@ -202,8 +194,8 @@ fn finish_caller(vm: &mut Vm, task: TaskId) -> DeliveryId {
 }
 
 #[test]
-fn parked_ticket_keeps_its_owner_when_the_selected_slot_is_restored_and_reused() {
-    let (mut vm, support) = load(false);
+fn parked_ticket_keeps_its_owner_when_the_selected_slot_is_reused() {
+    let mut vm = load(false);
     let first = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
@@ -227,26 +219,6 @@ fn parked_ticket_keeps_its_owner_when_the_selected_slot_is_restored_and_reused()
     ));
     collect(&mut vm);
 
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = capture.finish().unwrap();
-    let limits = VmLimits {
-        max_tasks: 2,
-        ..Default::default()
-    };
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        support,
-        limits,
-        SessionEpoch(2),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut vm, map) = restore.finish().unwrap();
-    let parked = map.ticket(parked).unwrap();
     let replacement = vm
         .start(FunctionId(0), &[], RootOwner(3), Context::Ordinary)
         .unwrap();
@@ -261,127 +233,99 @@ fn parked_ticket_keeps_its_owner_when_the_selected_slot_is_restored_and_reused()
 }
 
 #[test]
-fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
+fn finish_retains_value_identity_through_sliced_cleanup_gc_and_asb() {
     for encoded in [false, true] {
-        for restored in [false, true] {
-            let (mut vm, support) = load(encoded);
-            let task = vm
-                .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                .unwrap();
-            let outer = ticket(&mut vm, task);
-            callback(&mut vm, outer);
-            let inner = ticket(&mut vm, task);
-            let wait = waiting(&mut vm, task, inner);
-            let shared = vm.heap_mut().alloc_dict().unwrap();
-            let result = vm.heap_mut().alloc_array(&[shared, shared]).unwrap();
-            let before = vm.heap.stats();
-            let ranges = vm.active.stack.len();
-            let frames = vm.active.frames.data.len();
-            let allocation = allocation_counter::measure(|| {
-                assert!(vm.finish_host_callback(task, outer.frame, result).unwrap());
-                assert!(
-                    !vm.finish_host_callback(task, outer.frame, Value::NULL)
-                        .unwrap()
-                );
-                assert!(!vm.cancel_host_callback(task, outer.frame).unwrap());
-            });
-            assert_eq!(allocation.count_total, 0);
-            assert_eq!(vm.heap.stats().charged_bytes, before.charged_bytes);
-            assert_eq!(vm.active.stack.len(), ranges);
-            assert_eq!(vm.active.frames.data.len(), frames);
-            assert!(matches!(
-                vm.complete(wait, Completion::Ready(Value::NULL)),
-                Err(VmError::InvalidWait)
-            ));
-            assert!(matches!(
-                vm.respond(inner, HostResponse::Ready(Value::NULL)),
-                Err(VmError::InvalidTicket)
-            ));
-            let RunOutcome::BudgetYield(usage) = vm
-                .run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: 0,
-                        work: 0,
-                        allocation_bytes: 0,
-                        ..Default::default()
-                    },
-                    || 0,
-                )
-                .unwrap()
-            else {
-                panic!("retirement must wait for its work grant")
-            };
-            assert!(usage.required_work > 0);
-            assert_eq!(vm.active.frames.data.len(), frames);
-            assert!(matches!(
-                vm.run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: 0,
-                        work: usage.required_work,
-                        allocation_bytes: 0,
-                        ..Default::default()
-                    },
-                    || 0,
-                )
-                .unwrap(),
-                RunOutcome::BudgetYield(_)
-            ));
-            assert_eq!(vm.active.frames.data.len(), frames - 1);
-            collect(&mut vm);
-            assert_eq!(vm.heap.info(result).unwrap().kind, ObjectKind::Array);
-            let (mut vm, task, result) = if restored {
-                let registry = SnapshotRegistry::default();
-                let mut capture = vm.snapshot_begin(&registry).unwrap();
-                while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                let image = capture.finish().unwrap();
-                let mut restore = Vm::restore_begin(
-                    &image,
-                    vm.program().clone(),
-                    support,
-                    VmLimits::default(),
-                    SessionEpoch(2),
-                    &registry,
-                )
-                .unwrap();
-                loop {
-                    let progress = restore.step(SnapshotBudget { units: 1 }).unwrap();
-                    assert!(progress.units <= 1);
-                    if progress.complete {
-                        break;
-                    }
-                }
-                let (vm, map) = restore.finish().unwrap();
-                (vm, map.task(task).unwrap(), map.value(result).unwrap())
-            } else {
-                (vm, task, result)
-            };
-            let resumed = ticket(&mut vm, task);
-            assert_eq!(resumed.frame, outer.frame);
-            assert_eq!(resumed.input, NativeInput::CallbackReturned);
-            assert_eq!(resumed.continuation.unwrap().stage, 7);
-            assert!(vm.host_resume_value(resumed).unwrap().same_bits(result));
-            assert!(vm.host_callback_fault(resumed).unwrap().is_none());
-            vm.respond(resumed, HostResponse::Ready(result)).unwrap();
-            let delivery = finish_caller(&mut vm, task);
+        let mut vm = load(encoded);
+        let task = vm
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        let outer = ticket(&mut vm, task);
+        callback(&mut vm, outer);
+        let inner = ticket(&mut vm, task);
+        let wait = waiting(&mut vm, task, inner);
+        let shared = vm.heap_mut().alloc_dict().unwrap();
+        let result = vm.heap_mut().alloc_array(&[shared, shared]).unwrap();
+        let before = vm.heap.stats();
+        let ranges = vm.active.stack.len();
+        let frames = vm.active.frames.data.len();
+        let allocation = allocation_counter::measure(|| {
+            assert!(vm.finish_host_callback(task, outer.frame, result).unwrap());
             assert!(
                 !vm.finish_host_callback(task, outer.frame, Value::NULL)
                     .unwrap()
             );
-            let value = vm.delivery_value(delivery).unwrap();
-            assert!(value.same_bits(result));
-            assert!(
-                vm.heap
-                    .get_field(value, 0)
-                    .unwrap()
-                    .same_bits(vm.heap.get_field(value, 1).unwrap())
-            );
-            assert_eq!(vm.native_entries, 3, "no callback entrance was replayed");
-            vm.discard_delivery(delivery).unwrap();
-            collect(&mut vm);
-            assert_eq!(vm.heap.stats().live_objects, 0);
-        }
+            assert!(!vm.cancel_host_callback(task, outer.frame).unwrap());
+        });
+        assert_eq!(allocation.count_total, 0);
+        assert_eq!(vm.heap.stats().charged_bytes, before.charged_bytes);
+        assert_eq!(vm.active.stack.len(), ranges);
+        assert_eq!(vm.active.frames.data.len(), frames);
+        assert!(matches!(
+            vm.complete(wait, Completion::Ready(Value::NULL)),
+            Err(VmError::InvalidWait)
+        ));
+        assert!(matches!(
+            vm.respond(inner, HostResponse::Ready(Value::NULL)),
+            Err(VmError::InvalidTicket)
+        ));
+        let RunOutcome::BudgetYield(usage) = vm
+            .run_slice(
+                task,
+                SliceBudget {
+                    instructions: 0,
+                    work: 0,
+                    allocation_bytes: 0,
+                    ..Default::default()
+                },
+                || 0,
+            )
+            .unwrap()
+        else {
+            panic!("retirement must wait for its work grant")
+        };
+        assert!(usage.required_work > 0);
+        assert_eq!(vm.active.frames.data.len(), frames);
+        assert!(matches!(
+            vm.run_slice(
+                task,
+                SliceBudget {
+                    instructions: 0,
+                    work: usage.required_work,
+                    allocation_bytes: 0,
+                    ..Default::default()
+                },
+                || 0,
+            )
+            .unwrap(),
+            RunOutcome::BudgetYield(_)
+        ));
+        assert_eq!(vm.active.frames.data.len(), frames - 1);
+        collect(&mut vm);
+        assert_eq!(vm.heap.info(result).unwrap().kind, ObjectKind::Array);
+        let resumed = ticket(&mut vm, task);
+        assert_eq!(resumed.frame, outer.frame);
+        assert_eq!(resumed.input, NativeInput::CallbackReturned);
+        assert_eq!(resumed.continuation.unwrap().stage, 7);
+        assert!(vm.host_resume_value(resumed).unwrap().same_bits(result));
+        assert!(vm.host_callback_fault(resumed).unwrap().is_none());
+        vm.respond(resumed, HostResponse::Ready(result)).unwrap();
+        let delivery = finish_caller(&mut vm, task);
+        assert!(
+            !vm.finish_host_callback(task, outer.frame, Value::NULL)
+                .unwrap()
+        );
+        let value = vm.delivery_value(delivery).unwrap();
+        assert!(value.same_bits(result));
+        assert!(
+            vm.heap
+                .get_field(value, 0)
+                .unwrap()
+                .same_bits(vm.heap.get_field(value, 1).unwrap())
+        );
+        assert_eq!(vm.native_entries, 3, "no callback entrance was replayed");
+        vm.discard_delivery(delivery).unwrap();
+        collect(&mut vm);
+        assert_eq!(vm.heap.stats().live_objects, 0);
     }
 }
 
@@ -389,7 +333,7 @@ fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
 fn outer_retirement_overrides_inner_outcome_and_hard_cancel_overrides_finish() {
     for inner_return in [false, true] {
         for outer_return in [false, true] {
-            let (mut vm, _) = load(false);
+            let mut vm = load(false);
             let task = vm
                 .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
                 .unwrap();
@@ -447,7 +391,7 @@ fn outer_retirement_overrides_inner_outcome_and_hard_cancel_overrides_finish() {
         }
     }
 
-    let (mut vm, _) = load(false);
+    let mut vm = load(false);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
@@ -476,7 +420,7 @@ fn outer_retirement_overrides_inner_outcome_and_hard_cancel_overrides_finish() {
 #[test]
 fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage() {
     assert_eq!(size_of::<Cancellation>(), size_of::<Option<FrameId>>());
-    let (mut vm, _) = load(false);
+    let mut vm = load(false);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
@@ -494,95 +438,4 @@ fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage(
     let resumed = ticket(&mut vm, task);
     assert_eq!(resumed.input, NativeInput::CallbackReturned);
     assert_eq!(vm.host_resume_value(resumed).unwrap().tag(), ValueTag::Null);
-}
-
-#[test]
-fn restore_rejects_missing_non_native_inactive_and_unrooted_callback_boundaries() {
-    for encoded in [false, true] {
-        for forged in [
-            "missing",
-            "script",
-            "inactive",
-            "result",
-            "unowned",
-            "fault count",
-            "callback count",
-        ] {
-            let (mut vm, support) = load(encoded);
-            let task = vm
-                .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                .unwrap();
-            let outer = ticket(&mut vm, task);
-            callback(&mut vm, outer);
-            ticket(&mut vm, task);
-            let result = vm.heap_mut().alloc_array(&[]).unwrap();
-            assert!(vm.finish_host_callback(task, outer.frame, result).unwrap());
-            match forged {
-                "missing" => {
-                    vm.active.cancellation =
-                        Cancellation::Retire(Retirement::ReturnCallback(FrameId(u64::MAX)));
-                }
-                "script" => {
-                    vm.active.cancellation = Cancellation::Retire(Retirement::ReturnCallback(
-                        vm.active.frames.data[0].id(),
-                    ));
-                }
-                "inactive" | "result" => {
-                    let Frame::Native(mut native) = vm.active.frames.data[2] else {
-                        panic!("outer native frame")
-                    };
-                    assert_eq!(native.id, outer.frame);
-                    if forged == "inactive" {
-                        native.continuation_active = false;
-                        vm.active.frames.data[2] = Frame::Native(native);
-                    } else {
-                        vm.clear(native.roots, 0).unwrap();
-                    }
-                }
-                "fault count" | "callback count" => {
-                    let Some(Frame::Native(inner)) = vm.active.frames.data.last_mut() else {
-                        panic!("inner native frame")
-                    };
-                    if forged == "fault count" {
-                        inner.fault_count = u32::MAX;
-                    } else {
-                        inner.action = NativeAction::Callback { count: u32::MAX };
-                    }
-                }
-                "unowned" => vm.active.identity = None,
-                _ => unreachable!(),
-            }
-            let registry = SnapshotRegistry::default();
-            let mut capture = vm.snapshot_begin(&registry).unwrap();
-            while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let image = capture.finish().unwrap();
-            let mut restore = Vm::restore_begin(
-                &image,
-                vm.program().clone(),
-                support,
-                VmLimits::default(),
-                SessionEpoch(2),
-                &registry,
-            )
-            .unwrap();
-            let error = loop {
-                match restore.step(SnapshotBudget { units: 1 }) {
-                    Ok(progress) => {
-                        assert!(!progress.complete, "forged {forged} boundary accepted")
-                    }
-                    Err(error) => break error,
-                }
-            };
-            assert!(
-                matches!(
-                    error,
-                    crate::snapshot::SnapshotError::Invalid(_)
-                        | crate::snapshot::SnapshotError::Vm(VmError::Heap(
-                            HeapError::UninitializedSlot
-                        ))
-                ),
-                "{forged}: {error:?}"
-            );
-        }
-    }
 }

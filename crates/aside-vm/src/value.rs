@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-/// Process-local, never reused. A restored session allocates a new heap identity.
+/// Process-local heap identity, never reused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct HeapId(pub(crate) u32);
 
@@ -287,30 +287,6 @@ fn compare_int_float(integer: i64, float: f64) -> Option<NumericOrder> {
     }
 }
 
-// References in an exact snapshot are keys in the source image. Rebase
-// them through SnapshotMap before making them visible in the target heap.
-impl serde::Serialize for Value {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_u64(self.0)
-    }
-}
-impl<'de> serde::Deserialize<'de> for Value {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let bits = <u64 as serde::Deserialize>::deserialize(d)?;
-        let valid = match bits & !DATA {
-            NULL | BOOL => bits & DATA <= 1,
-            INT => true,
-            OBJECT | BIG_INT => crate::slots::heap_key(bits & DATA).is_some(),
-            _ => bits == NAN || !f64::from_bits(bits).is_nan(),
-        };
-        if valid {
-            Ok(Self(bits))
-        } else {
-            Err(serde::de::Error::custom("invalid snapshot value"))
-        }
-    }
-}
-
 /// Host-side scoped handle. Long-term retention still requires a RootToken.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RootHandle {
@@ -318,25 +294,6 @@ pub struct RootHandle {
     pub epoch: SessionEpoch,
     pub key: u64,
     pub(crate) _thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-impl serde::Serialize for RootHandle {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&self.key, s)
-    }
-}
-impl<'de> serde::Deserialize<'de> for RootHandle {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let key = <u64 as serde::Deserialize>::deserialize(d)?;
-        if crate::slots::heap_key(key).is_none() {
-            return Err(serde::de::Error::custom("invalid snapshot handle"));
-        }
-        Ok(Self {
-            heap: HeapId(0),
-            epoch: SessionEpoch(0),
-            key,
-            _thread: std::marker::PhantomData,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

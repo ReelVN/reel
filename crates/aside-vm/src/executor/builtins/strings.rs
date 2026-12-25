@@ -6,13 +6,13 @@ mod split;
 use find::FindWork;
 use split::SplitWork;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct TextWork {
     call: BuiltinCall,
     mode: TextMode,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum TextMode {
     Scan {
         offset: u32,

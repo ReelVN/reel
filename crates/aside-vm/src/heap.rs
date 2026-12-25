@@ -11,7 +11,6 @@ mod reactive;
 mod read;
 mod roots;
 pub(crate) use read::ObjectRead;
-pub(crate) mod snapshot;
 mod storage;
 pub(crate) use reactive::{Capture, DerivedSlot};
 mod dict;
@@ -29,7 +28,7 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObjectKind {
     Cell,
     Array,
@@ -110,13 +109,13 @@ impl ObjectKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RootKind {
     NativeContinuation,
     Host,
     Work,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RootOwner(pub u64);
 
 /// Explicitly owned registration. Release through the heap; copying is not a new root.
@@ -240,37 +239,19 @@ pub struct HeapStats {
     pub allocation_queue_len: u32,
 }
 
-/// Static validation contract with a stable snapshot name and version.
-/// Hosts retain one reference to this descriptor; snapshot identity uses its
-/// declared name/version, independent of callback addresses or code generation.
+/// Allocation-free validation for writes to host properties.
 pub struct HostPropertyValidator {
-    name: &'static str,
-    version: u32,
     callback: fn(&PropertyRead<'_>, Value, u32, Value) -> Result<(), HeapError>,
 }
 impl HostPropertyValidator {
     /// Declare a trusted, allocation-free host property validator. The field
     /// index identifies an existing own field; related proposed fields are read
     /// through the supplied view. The callback cannot execute script or wait,
-    /// and errors precede publication. Register this descriptor before capture.
+    /// and errors precede publication.
     pub const fn new(
-        name: &'static str,
-        version: u32,
         callback: fn(&PropertyRead<'_>, Value, u32, Value) -> Result<(), HeapError>,
     ) -> Self {
-        Self {
-            name,
-            version,
-            callback,
-        }
-    }
-    /// Stable adapter name stored in snapshots.
-    pub const fn name(&self) -> &'static str {
-        self.name
-    }
-    /// Contract version stored with the adapter name.
-    pub const fn version(&self) -> u32 {
-        self.version
+        Self { callback }
     }
     fn validate(
         &self,
@@ -284,9 +265,7 @@ impl HostPropertyValidator {
 }
 
 static IMMUTABLE_HOST: HostPropertyValidator =
-    HostPropertyValidator::new("aside.immutable-host", 1, |_, _, _, _| {
-        Err(HeapError::ReadOnly)
-    });
+    HostPropertyValidator::new(|_, _, _, _| Err(HeapError::ReadOnly));
 
 pub(crate) struct Root {
     pub value: Value,

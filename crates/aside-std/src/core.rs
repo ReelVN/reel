@@ -18,7 +18,7 @@ use aside_host::{CallContext, native};
 /// file index and start/end UTF-8 byte offsets. Full-width identities and versions use
 /// decimal strings; function/module/file indexes and offsets use integers.
 /// Metadata is projected on access; retaining views preserves the shared graph
-/// through garbage collection and snapshots. Authors may mutate their original
+/// through garbage collection. Authors may mutate their original
 /// thrown value, while fault fields and projected metadata are read-only.
 ///
 /// ```aside

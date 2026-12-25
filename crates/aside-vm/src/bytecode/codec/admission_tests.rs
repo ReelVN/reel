@@ -81,7 +81,7 @@ fn verified_debug_decode_admits_source_wire_extent_and_remeasures_canonical_outp
     assert_eq!(decoded.stats().records, program.stats().records);
     assert_eq!(decoded.package().sources[0].text, *source);
     assert_eq!(
-        decoded.snapshot_identity(),
+        decoded.program_identity(),
         decoded_identity(&wire, limits).unwrap()
     );
     let reencoded = decoded

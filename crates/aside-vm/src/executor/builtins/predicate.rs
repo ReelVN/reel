@@ -1,7 +1,7 @@
 //! Ordered callback scans borrow the source, rooting the active item and private output.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct PredicateWork {
     call: BuiltinCall,
     function: FunctionId,

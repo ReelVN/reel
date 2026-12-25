@@ -226,7 +226,6 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
             vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len,
             before
         );
-        let (mut vm, task) = super::review_tests::restore(vm, task, RuntimeSupport::default());
         let value = returned(&mut vm, task);
         assert_eq!(vm.heap().sequence_len(value).unwrap(), 254);
         assert_eq!(

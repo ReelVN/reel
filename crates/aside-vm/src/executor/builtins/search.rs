@@ -1,7 +1,7 @@
 //! Sequence searches borrow their source and share the ordinary equality walker.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct SearchWork {
     call: BuiltinCall,
     index: u32,

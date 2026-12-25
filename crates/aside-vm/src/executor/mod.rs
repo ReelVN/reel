@@ -43,7 +43,6 @@ pub(super) struct NativeParameters {
 }
 mod reactive;
 pub(crate) mod resume;
-pub(crate) mod snapshot;
 mod state;
 mod text;
 use crate::type_checks as types;
@@ -61,7 +60,7 @@ mod parameters;
 mod review_tests;
 pub use api::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct FaultSeed {
     kind: FaultKind,
     location: Location,
@@ -70,7 +69,7 @@ struct FaultSeed {
     value_ready: bool,
     awaited: Option<(FaultId, u64)>,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct FaultBuild {
     frame: FrameId,
     seed: FaultSeed,
@@ -78,7 +77,7 @@ struct FaultBuild {
     implicit: Option<FaultId>,
     event: u64,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum ReturnTo {
     Generator {
         frame: FrameId,
@@ -130,7 +129,7 @@ impl ReturnTo {
         }
     }
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum ArgSource {
     BuiltinCallback {
         frame: FrameId,
@@ -156,7 +155,7 @@ enum ArgSource {
         frame: FrameId,
     },
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 // Only unfinished language operations keep data here. Uninterrupted instructions
 // execute directly from the PC. No cursor controls task scheduling.
 enum Pending {
@@ -236,14 +235,14 @@ enum Pending {
         len: u8,
     },
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum ExitReason {
     Return,
     GeneratorClose { logical_id: u64, activation: u64 },
     Throw(FaultSeed),
     Leave(Pc),
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct StackSlice {
     pub base: u32,
     pub len: u32,
@@ -301,19 +300,15 @@ impl StackSlice {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct ScriptFrame {
     id: FrameId,
     code: CodeRef,
     module: ModuleInstanceId,
     pc: Pc,
-    #[serde(skip)]
     instruction_end: Pc,
-    #[serde(skip)]
     member_symbol: Option<SymbolId>,
-    #[serde(skip)]
     instruction: Option<Instruction>,
-    #[serde(skip)]
     instruction_pc: Pc,
     stack_base: u32,
     regs: StackSlice,
@@ -333,19 +328,19 @@ struct ScriptFrame {
     dict_work: Option<DictWork>,
     generator: bool,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum NativeAction {
     Arguments(CallArguments),
     Invoke(NativeInput),
     Callback { count: u32 },
     Return,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum NativeArgumentPlan {
     Fixed(u32),
     PositionalReceiver,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct NativeFrame {
     argument_plan: Option<NativeArgumentPlan>,
     id: FrameId,
@@ -359,7 +354,6 @@ struct NativeFrame {
     roots: StackSlice,
     faults: StackSlice,
     argument_count: u32,
-    receiver: bool,
     continuation_len: u32,
     continuation_active: bool,
     continuation_version: u64,
@@ -375,7 +369,7 @@ struct NativeFrame {
     action: NativeAction,
     await_activation: Option<u64>,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum Frame {
     Script(ScriptFrame),
     Native(NativeFrame),
@@ -388,7 +382,7 @@ impl Frame {
         }
     }
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct Unwind {
     frame: FrameId,
     origin: Pc,
@@ -397,7 +391,7 @@ struct Unwind {
     value: [Value; 2],
     replacement_event: Option<u64>,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum Execution {
     Running,
     HostCall { serial: u64 },
@@ -423,7 +417,7 @@ struct Terminal {
     fault: Option<FaultSeed>,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct CaughtFault {
     frame: FrameId,
     region: RegionId,
@@ -431,20 +425,20 @@ struct CaughtFault {
     activation: u64,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct TaskIdentity {
     id: TaskId,
     owner: RootOwner,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum Cancellation {
     None,
     Cooperative,
     Retire(Retirement),
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum Retirement {
     Task,
     CancelCallback(FrameId),

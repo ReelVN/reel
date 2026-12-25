@@ -77,7 +77,7 @@ fn bound(
     })
 }
 pub(super) fn same_program(vm: &Vm, table: &VerifiedResumeTable) -> Result<(), ResumeError> {
-    if vm.program.snapshot_identity() != table.program.snapshot_identity() {
+    if vm.program.program_identity() != table.program.program_identity() {
         return Err(ResumeError::new(
             "resume table belongs to another current program",
         ));

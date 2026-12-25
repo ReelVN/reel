@@ -4,7 +4,7 @@ use aside_host::source::named;
 use aside_host::{CallContext, native};
 
 pub(super) static READONLY: aside_host::aside_vm::HostPropertyValidator =
-    aside_host::aside_vm::HostPropertyValidator::new("std.random", 1, readonly);
+    aside_host::aside_vm::HostPropertyValidator::new(readonly);
 
 pub(super) fn readonly(
     _: &aside_host::aside_vm::PropertyRead<'_>,

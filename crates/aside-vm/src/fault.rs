@@ -8,7 +8,7 @@ use std::rc::Rc;
 mod view;
 
 /// Stable built-in registry. Future adapters must explicitly register other registries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultCode {
     pub registry_version: u64,
     pub kind: FaultKind,
@@ -22,7 +22,7 @@ impl FaultCode {
     }
 }
 /// Complete envelope identity, including heap, epoch and full slot generation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FaultId(pub(crate) RootHandle);
 impl FaultId {
     pub fn as_value(self) -> Value {
@@ -44,7 +44,7 @@ impl NewFault {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StackFrameKind {
     Script,
     Native {
@@ -53,7 +53,7 @@ pub enum StackFrameKind {
         continuation: ContinuationState,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StackEntry {
     pub frame: FrameId,
     pub location: Location,
@@ -62,12 +62,12 @@ pub struct StackEntry {
     pub source_version: u64,
     pub kind: StackFrameKind,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseKind {
     Generator,
     Thread,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplacedExit {
     Throw(FaultId),
     Return,
@@ -81,7 +81,7 @@ pub enum ReplacedExit {
         activation: u64,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CauseKind {
     CaughtFault,
     ExplicitCause,
@@ -137,7 +137,7 @@ impl std::ops::Deref for CodeLease {
         &self.program
     }
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(crate) enum FaultData {
     Envelope {
         code: FaultCode,

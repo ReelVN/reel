@@ -28,12 +28,12 @@ pub struct EditableCloneCost {
     pub scratch_peak_bytes: usize,
     pub work_units: u64,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandlerKind {
     Catch,
     Finally,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandlerTarget {
     pub region: RegionId,
     pub kind: HandlerKind,
@@ -117,7 +117,7 @@ impl VerifiedProgram {
     pub(crate) fn shared_header_bytes(&self) -> usize {
         std::mem::size_of::<VerifiedData>() + 2 * std::mem::size_of::<usize>()
     }
-    pub(crate) fn snapshot_identity(&self) -> [u8; 32] {
+    pub(crate) fn program_identity(&self) -> [u8; 32] {
         self.0.identity
     }
     /// Imports resolve to their original cell; access costs are independent of
@@ -1436,9 +1436,7 @@ mod text_matches;
 use functions::validate_function;
 
 mod control_flow;
-use control_flow::{
-    exception_target, ranges, unwind_target, validate_instruction, validate_regions,
-};
+use control_flow::{exception_target, ranges, unwind_target, validate_instruction, validate_regions};
 fn located(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     fi: usize,

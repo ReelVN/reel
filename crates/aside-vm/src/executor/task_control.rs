@@ -313,7 +313,7 @@ impl Vm {
     /// Finish a native callback region with `value`, skipping its inner handlers.
     /// Tickets and waits become invalid immediately; slices reclaim inner frames
     /// before resuming the native continuation with `CallbackReturned`. The value
-    /// stays in that frame's existing resume root through GC and snapshots.
+    /// stays in that frame's existing resume root through GC.
     /// Return false when the frame has ended or an earlier retirement request
     /// already covers it. An outer request supersedes an inner request.
     pub fn finish_host_callback(

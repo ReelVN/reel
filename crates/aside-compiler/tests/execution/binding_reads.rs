@@ -1,6 +1,5 @@
-//! Borrowed lexical roots survive each budget, GC and snapshot boundary.
+//! Borrowed lexical roots survive budget yields and GC.
 use super::*;
-use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
 #[test]
 fn frame_local_reads_survive_calls_and_later_writes() {
@@ -82,7 +81,7 @@ fn borrowed_values_keep_exception_and_finally_order() {
 }
 
 #[test]
-fn immutable_member_receivers_survive_snapshot_at_every_small_slice() {
+fn immutable_member_receivers_survive_gc_at_every_small_slice() {
     let source = r#"
         class Reading {
             let value: int = 40;
@@ -96,13 +95,12 @@ fn immutable_member_receivers_survive_snapshot_at_every_small_slice() {
     let main = function_id(compiled.program.package(), "main");
     let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
     let mut vm = load_initialized(program, compiled.entry, false);
-    let mut task = vm
+    let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
-    let registry = SnapshotRegistry::default();
     let mut budget = tiny_budget();
     let mut member_yields = 0;
-    for epoch in 2..2000 {
+    for _ in 0..2000 {
         let outcome = vm.run_slice(task, budget, || 0).unwrap();
         collect_step(&mut vm);
         if let RunOutcome::BudgetYield(usage) = outcome {
@@ -118,31 +116,10 @@ fn immutable_member_receivers_survive_snapshot_at_every_small_slice() {
                 member_yields += 1;
             }
         }
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget { units: 3 }).unwrap().complete {}
-        let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap(),
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(epoch),
-            &registry,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 3 }).unwrap().complete {}
-        let (loaded, map) = restore.finish().unwrap();
-        vm = loaded;
-        task = map.task(task).unwrap();
         match outcome {
             RunOutcome::BudgetYield(_) => {}
             RunOutcome::Returned(delivery) => {
-                assert_eq!(
-                    vm.delivery_value(map.delivery(delivery).unwrap())
-                        .unwrap()
-                        .as_int(),
-                    Some(42)
-                );
+                assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(42));
                 assert!(
                     member_yields > 0,
                     "exercise the rewritten receiver across suspension"
@@ -152,5 +129,5 @@ fn immutable_member_receivers_survive_snapshot_at_every_small_slice() {
             other => panic!("unexpected outcome: {other:?}"),
         }
     }
-    panic!("restored immutable member reads did not finish");
+    panic!("immutable member reads did not finish");
 }

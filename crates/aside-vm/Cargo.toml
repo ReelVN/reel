@@ -15,7 +15,6 @@ smallvec.workspace = true
 slotmap = "=1.1.1"
 slab = "=0.4.12"
 serde = { version = "=1.0.230", features = ["derive"] }
-postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
 blake3 = "=1.8.9"
 miniz_oxide = "=0.9.1"
 

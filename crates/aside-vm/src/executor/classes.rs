@@ -46,7 +46,7 @@ pub(super) use reads::FieldStorage;
 #[cfg(test)]
 mod read_tests;
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum ClassStep {
     Build {
         dest: Reg,
@@ -67,7 +67,7 @@ pub(super) enum ClassStep {
         index: u32,
     },
 }
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum BuildPhase {
     Members,
     Fields,
@@ -78,7 +78,7 @@ pub(super) enum BuildPhase {
     StaticResult,
     Finish,
 }
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum ConstructPhase {
     Fields,
     FieldResult,

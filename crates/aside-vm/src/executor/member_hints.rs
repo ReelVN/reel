@@ -2,7 +2,6 @@
 //! value. A full object generation and structural version can reuse a proven
 //! key position or an absent member at the dictionary's length. Absence requires the
 //! same receiver and structure; other receivers validate existing key positions.
-//! Snapshots restore cold.
 //! Dictionaries and classes use separate fixed stores: class reads cannot evict dictionary
 //! positions whose hit/miss paths have different budgeted work. Classes guard
 //! the member array's content version and recheck symbol/static keys.
@@ -108,8 +107,6 @@ struct Hint {
 
 pub(super) struct MemberHints<const N: usize = SLOTS> {
     entries: [Cell<Hint>; N],
-    #[cfg(test)]
-    pub(super) identities: bool,
 }
 
 impl<const N: usize> Default for MemberHints<N> {
@@ -125,8 +122,6 @@ impl<const N: usize> Default for MemberHints<N> {
                     version: 0,
                 })
             }),
-            #[cfg(test)]
-            identities: true,
         }
     }
 }
@@ -142,8 +137,6 @@ impl<const N: usize> MemberHints<N> {
         let identity = dict.object_key()?;
         let hint = self.entries[slot::<N>(function, pc, identity)].get();
         let trusted = hint.dict == identity && hint.version == version;
-        #[cfg(test)]
-        let trusted = trusted && self.identities;
         (hint.function == function.0 && hint.pc == pc.0).then_some((hint.entry, trusted))
     }
 

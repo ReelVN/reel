@@ -135,9 +135,7 @@ fn abandoning_an_adoption_releases_its_roots_without_observing_user_data() {
 }
 
 #[test]
-fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot() {
-    use crate::heap::snapshot::test_support::roundtrip_heap;
-    use crate::snapshot::SnapshotRegistry;
+fn adoption_keeps_pending_edges_across_gc() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let mut source = dict(&mut heap);
     for _ in 0..32 {
@@ -159,30 +157,15 @@ fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot
     while heap.phase() != crate::GcPhase::Idle {
         heap.gc_step(crate::GcBudget::default()).unwrap();
     }
-    let registry = SnapshotRegistry::default();
-    let (mut restored, map) = roundtrip_heap(&heap, &registry);
-    let plan2 = map.value(plan).unwrap();
-    let source2 = map.value(source).unwrap();
-    assert_ne!(plan.object_key().unwrap(), plan2.object_key().unwrap());
-    let previous = restored.model_adoption_work(plan2).unwrap();
-    let (remaining, _) = finish(&mut restored, plan2);
+    let previous = heap.model_adoption_work(plan).unwrap();
+    let (remaining, _) = finish(&mut heap, plan);
     assert_eq!(
-        restored.model_adoption_work(plan2).unwrap(),
+        heap.model_adoption_work(plan).unwrap(),
         previous + remaining
     );
-    assert_eq!(restored.model_adoption_versions_len(plan2).unwrap(), 33);
-    assert!(proofs_valid(&restored, plan2));
-    assert!(
-        !restored
-            .object(restored.key(source2).unwrap())
-            .unwrap()
-            .model()
-    );
-    restored.publish_model_adoption(plan2).unwrap();
-    assert!(
-        restored
-            .object(restored.key(source2).unwrap())
-            .unwrap()
-            .model()
-    );
+    assert_eq!(heap.model_adoption_versions_len(plan).unwrap(), 33);
+    assert!(proofs_valid(&heap, plan));
+    assert!(!heap.object(heap.key(source).unwrap()).unwrap().model());
+    heap.publish_model_adoption(plan).unwrap();
+    assert!(heap.object(heap.key(source).unwrap()).unwrap().model());
 }

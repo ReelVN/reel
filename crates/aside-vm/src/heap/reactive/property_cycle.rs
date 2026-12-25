@@ -212,7 +212,7 @@ impl Heap {
     }
     /// Walk one source-resolution item or one dependency at a time. The private
     /// dependency payload owns both the visited index and its ordered strong
-    /// edges, so GC and snapshots use their existing representation.
+    /// edges, so GC can trace them directly.
     pub(in crate::heap) fn step_property_graph(
         &mut self,
         cursor: Value,
@@ -549,75 +549,6 @@ mod tests {
         heap.release_root(root).unwrap();
     }
 
-    #[test]
-    fn graph_cursor_snapshot_remaps_visited_indexes_and_pending_source_resolution() {
-        use crate::heap::snapshot::test_support::roundtrip_heap;
-        use crate::snapshot::SnapshotRegistry;
-        for disconnect in [false, true] {
-            let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-            let input = host(&mut heap);
-            let target = host(&mut heap);
-            let mut output = input.host;
-            for _ in 0..12 {
-                output = derived(&mut heap, &[output]);
-            }
-            let cursor = if disconnect {
-                heap.begin_property_disconnect(output).unwrap()
-            } else {
-                heap.begin_property_cycle(
-                    target,
-                    PropertyId {
-                        host: output,
-                        field: 0,
-                    },
-                )
-                .unwrap()
-            };
-            heap.add_root(RootOwner(1), RootKind::Host, cursor).unwrap();
-            for _ in 0..9 {
-                heap.step_property_graph(cursor, &Assignments::default(), 128)
-                    .unwrap();
-            }
-            assert!(heap.property_graph_versions_len(cursor).unwrap() > 0);
-            let registry = SnapshotRegistry::default();
-            let (mut restored, map) = roundtrip_heap(&heap, &registry);
-            let cursor2 = map.value(cursor).unwrap();
-            assert_ne!(cursor.object_key().unwrap(), cursor2.object_key().unwrap());
-            // The cumulative counter precedes this pause; only the remaining work
-            // is returned by resumed steps, without repeating dependency evaluation.
-            let previous = restored.property_graph_work(cursor2).unwrap();
-            let mut budget = 128;
-            let mut consumed = 0;
-            loop {
-                match restored
-                    .step_property_graph(cursor2, &Assignments::default(), budget)
-                    .unwrap()
-                {
-                    PropertyGraphProgress::Preparing {
-                        work,
-                        required_work,
-                    } => {
-                        consumed += work;
-                        budget = required_work.max(128);
-                    }
-                    PropertyGraphProgress::Complete { work, .. } => {
-                        consumed += work;
-                        break;
-                    }
-                }
-            }
-            assert_eq!(
-                restored.property_graph_work(cursor2).unwrap(),
-                previous + consumed
-            );
-            let proofs = restored.property_graph_versions_len(cursor2).unwrap();
-            if disconnect {
-                assert!(proofs > 12);
-            } else {
-                assert_eq!(proofs, 12);
-            }
-        }
-    }
     #[test]
     fn cancelling_an_unpublished_graph_releases_its_private_roots() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();

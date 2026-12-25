@@ -1,7 +1,7 @@
 //! Literal lookup keeps only cursors and, for chunked text, KMP prefix data.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) enum FindWork {
     Start,
     Prefix { index: u32, matched: u32 },

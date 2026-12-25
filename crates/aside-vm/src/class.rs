@@ -46,7 +46,7 @@ pub struct InstanceField<'a> {
     pub symbol: SymbolId,
     pub value: Value,
 }
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
 pub(crate) enum State {
     Constructing,
@@ -214,8 +214,7 @@ impl Heap {
     }
 
     /// Look up the CellContract for an instance's field `index`.
-    /// O(1) when the Class cached its field contracts; falls back to the Class descriptor
-    /// for snapshots or synthetic test classes.
+    /// O(1) when the class has cached field contracts.
     pub(crate) fn class_field_contract(
         &self,
         class: Value,
@@ -237,10 +236,7 @@ impl Heap {
             return Ok(CellContract::untyped_mutable());
         }
         let owner = self.get_field(member, MemberSlot::Owner as u32)?;
-        let Some(function) = self
-            .get_field(owner, ClassSlot::Function as u32)?
-            .as_int()
-        else {
+        let Some(function) = self.get_field(owner, ClassSlot::Function as u32)?.as_int() else {
             return Ok(CellContract::untyped_mutable());
         };
         let Some(descriptor) = self
@@ -299,7 +295,9 @@ impl Heap {
         if self.reactive_evaluating() {
             self.observe_read(instance, Some(index))?;
         }
-        Ok(Some(self.proposed_property(instance, index).unwrap_or(stored)))
+        Ok(Some(
+            self.proposed_property(instance, index).unwrap_or(stored),
+        ))
     }
 
     /// Write an instance field during initial construction (allows writing immutable fields once).

@@ -66,7 +66,6 @@ pub(crate) struct HostTypes {
     entries: ChargedVec<Entry>,
     nominal: ChargedVec<TypeId>,
     _names: Reservation,
-    pub fingerprint: [u8; 32],
     pub work: u64,
 }
 impl HostTypes {
@@ -87,7 +86,6 @@ impl HostTypes {
                 entries: ChargedVec::new(usage, 0)?,
                 nominal: ChargedVec::new(usage, 0)?,
                 _names: Reservation::new(usage, 0)?,
-                fingerprint: *blake3::hash(&[]).as_bytes(),
                 work: 0,
             });
         }
@@ -103,7 +101,6 @@ impl HostTypes {
                 .ok()
         };
         let mut names_bytes = 0u64;
-        let mut fingerprint = blake3::Hasher::new();
         for (index, &id) in order.data.iter().enumerate() {
             let declaration = &registrations[id];
             if declaration.version == 0
@@ -118,34 +115,9 @@ impl HostTypes {
             names_bytes = names_bytes
                 .checked_add(declaration.name.len() as u64)
                 .ok_or(VmError::Limit)?;
-            fingerprint.update(&(declaration.name.len() as u64).to_le_bytes());
-            fingerprint.update(declaration.name.as_bytes());
-            fingerprint.update(&declaration.version.to_le_bytes());
-            fingerprint.update(&(declaration.bases.len() as u64).to_le_bytes());
             for (i, base) in declaration.bases.iter().enumerate() {
                 if find(base).is_none() || declaration.bases[..i].contains(base) {
                     return Err(VmError::Contract("unknown or duplicate trusted host base"));
-                }
-                fingerprint.update(&(base.len() as u64).to_le_bytes());
-                fingerprint.update(base.as_bytes());
-            }
-            fingerprint.update(&(declaration.methods.len() as u64).to_le_bytes());
-            for method in &declaration.methods {
-                fingerprint.update(&(method.name.len() as u64).to_le_bytes());
-                fingerprint.update(method.name.as_bytes());
-                fingerprint.update(&(method.native.len() as u64).to_le_bytes());
-                fingerprint.update(method.native.as_bytes());
-                fingerprint.update(&method.abi_version.to_le_bytes());
-            }
-            for adapter in [
-                declaration.call.as_ref(),
-                declaration.await_adapter.as_ref(),
-            ] {
-                fingerprint.update(&[u8::from(adapter.is_some())]);
-                if let Some(call) = adapter {
-                    fingerprint.update(&(call.native.len() as u64).to_le_bytes());
-                    fingerprint.update(call.native.as_bytes());
-                    fingerprint.update(&call.abi_version.to_le_bytes());
                 }
             }
         }
@@ -338,15 +310,11 @@ impl HostTypes {
             entries,
             nominal,
             _names: names,
-            fingerprint: *fingerprint.finalize().as_bytes(),
             work,
         })
     }
     pub fn contains(&self, ty: TypeId) -> bool {
         self.nominal.data.binary_search(&ty).is_ok()
-    }
-    pub fn valid_index(&self, index: u32) -> bool {
-        index == 0 || index as usize <= self.entries.data.len()
     }
     fn accepts(&self, index: NonZeroU32, ty: TypeId) -> Result<bool, HeapError> {
         let entry = self
@@ -478,23 +446,6 @@ impl Heap {
             .host_types
             .accepts(index, ty)
     }
-    pub(crate) fn validate_host_flags(&self, flags: Value) -> Result<(), HeapError> {
-        let flags = flags
-            .as_int()
-            .filter(|&flags| flags >= 0)
-            .ok_or(HeapError::TypeMismatch)?;
-        let index = u32::try_from(flags >> 1).map_err(|_| HeapError::TypeMismatch)?;
-        if index == 0
-            || self
-                .code
-                .as_ref()
-                .is_some_and(|code| code.checks.host_types.valid_index(index))
-        {
-            Ok(())
-        } else {
-            Err(HeapError::TypeMismatch)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -504,7 +455,6 @@ mod tests {
         GcBudget, GcPhase, ObjectKind, RootKind, RootOwner, SessionEpoch,
         bytecode::*,
         executor::{Vm, VmLimits},
-        snapshot::*,
     };
 
     fn program() -> VerifiedProgram {
@@ -718,78 +668,5 @@ mod tests {
                 .is_err()
             );
         }
-    }
-    #[test]
-    fn nominal_host_snapshots_bind_to_the_trusted_registry_and_restore_new_heap_tokens() {
-        let mut vm = Vm::load(
-            program(),
-            support(registration()),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let token = vm.heap().host_type("sample::Text").unwrap();
-        let fields = vm.heap_mut().alloc_dict().unwrap();
-        let host = vm.heap_mut().alloc_host(fields, &[], None).unwrap();
-        vm.heap_mut().set_host_type(host, token).unwrap();
-        let root = vm
-            .heap_mut()
-            .add_root(RootOwner(1), RootKind::Host, host)
-            .unwrap();
-        let registry = SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let snapshot = capture.finish().unwrap();
-        let bytes = snapshot.encode().unwrap();
-        let snapshot = VmSnapshot::decode(&bytes).unwrap();
-        let mut reordered = registration();
-        reordered.reverse();
-        let mut restore = Vm::restore_begin(
-            &snapshot,
-            program(),
-            support(reordered),
-            VmLimits::default(),
-            SessionEpoch(2),
-            &registry,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored, map) = restore.finish().unwrap();
-        let host = restored.heap().root_value(map.root(root).unwrap()).unwrap();
-        assert!(accepts(&restored, 1, host));
-        assert!(accepts(&restored, 2, host));
-        assert!(!accepts(&restored, 3, host));
-        assert_eq!(
-            restored.heap_mut().set_host_type(host, token),
-            Err(HeapError::WrongHeap)
-        );
-        let token = restored.heap().host_type("sample::Text").unwrap();
-        restored.heap_mut().set_host_type(host, token).unwrap();
-        let mut changed = registration();
-        changed[0].version += 1;
-        let mut restore = Vm::restore_begin(
-            &snapshot,
-            program(),
-            support(changed),
-            VmLimits::default(),
-            SessionEpoch(3),
-            &registry,
-        )
-        .unwrap();
-        let mut rejected = false;
-        loop {
-            match restore.step(SnapshotBudget { units: 1 }) {
-                Err(_) => {
-                    rejected = true;
-                    break;
-                }
-                Ok(step) if step.complete => break,
-                _ => {}
-            }
-        }
-        assert!(
-            rejected,
-            "a different host contract cannot reinterpret saved type indices"
-        );
     }
 }

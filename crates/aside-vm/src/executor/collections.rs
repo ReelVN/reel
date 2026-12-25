@@ -343,7 +343,7 @@ impl Vm {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) enum DictAction {
     Spread(DictSpread),
     Build {
@@ -393,7 +393,7 @@ pub(super) enum DictAction {
         offset: Reg,
     },
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) struct DictWork {
     action: DictAction,
     entry: u32,

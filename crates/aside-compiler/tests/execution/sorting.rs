@@ -1,9 +1,6 @@
 //! Source/B02/VM sorting contracts, including suspended work and ordinary callbacks.
 use super::*;
-use aside_vm::{
-    RootKind,
-    snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot},
-};
+use aside_vm::RootKind;
 
 fn load(source: &str) -> Vm {
     let compiled = compile_source(source);
@@ -66,7 +63,7 @@ fn default_order_stability_callbacks_and_atomic_failures_survive_small_slices_an
 }
 
 #[test]
-fn snapshots_at_every_execution_boundary_preserve_collection_callbacks() {
+fn collection_callbacks_run_once_in_order_across_slices() {
     let source = r#"
         fn main() {
             let a = [4, 1, 3, 2];
@@ -86,49 +83,7 @@ fn snapshots_at_every_execution_boundary_preserve_collection_callbacks() {
             42
         }
     "#;
-    let mut vm = load(source);
-    let package = vm.program().package().clone();
-    let registry = SnapshotRegistry::default();
-    let mut task = start(&mut vm, "main", &[]);
-    let mut budget = tiny_budget();
-    for epoch in 2..10_000 {
-        let result = vm.run_slice(task, budget, || 0).unwrap();
-        collect_step(&mut vm);
-        if let RunOutcome::BudgetYield(usage) = result {
-            budget.work = usage.required_work.max(1);
-            budget.allocation_bytes = usage.required_allocation;
-        }
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget { units: 3 }).unwrap().complete {}
-        let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            bc::verify(package.clone(), bc::Limits::default()).unwrap(),
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(epoch),
-            &registry,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 3 }).unwrap().complete {}
-        let (loaded, map) = restore.finish().unwrap();
-        vm = loaded;
-        task = map.task(task).unwrap();
-        match result {
-            RunOutcome::Returned(id) => {
-                assert_eq!(
-                    vm.delivery_value(map.delivery(id).unwrap())
-                        .unwrap()
-                        .as_int(),
-                    Some(42)
-                );
-                return;
-            }
-            RunOutcome::BudgetYield(_) => (),
-            other => panic!("snapshot outcome: {other:?}"),
-        }
-    }
-    panic!("restored collection callbacks must finish");
+    assert_source_result(source, 42);
 }
 
 #[test]

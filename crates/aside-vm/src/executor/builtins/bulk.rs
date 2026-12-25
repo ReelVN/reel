@@ -2,7 +2,7 @@
 //! retirement also disconnects the existing property graph during commit.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct BulkWork {
     call: BuiltinCall,
     index: u32,

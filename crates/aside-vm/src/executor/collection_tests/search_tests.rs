@@ -1,5 +1,4 @@
 use super::*;
-use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
 fn search_package(method: &str) -> BytecodePackage {
     let mut p = method_package(method);
@@ -35,7 +34,7 @@ fn sequence_search_resumes_comparison_without_copying_the_source() {
             let first = vm.heap_mut().alloc_string(&text).unwrap();
             let target = vm.heap_mut().alloc_string(&text).unwrap();
             let source = vm.heap_mut().alloc_array(&[Value::int(7), first]).unwrap();
-            let mut task = vm
+            let task = vm
                 .start(
                     FunctionId(0),
                     &[source, target],
@@ -58,29 +57,6 @@ fn sequence_search_resumes_comparison_without_copying_the_source() {
             );
             match action {
                 0 => {
-                    let registry = SnapshotRegistry::default();
-                    let mut capture = vm.snapshot_begin(&registry).unwrap();
-                    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                    let image =
-                        VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-                    let mut restore = Vm::restore_begin(
-                        &image,
-                        vm.program().clone(),
-                        RuntimeSupport {
-                            host_types: Vec::new(),
-                            opcodes: vec![],
-                            capabilities: vec![],
-                            natives: vec![],
-                        },
-                        VmLimits::default(),
-                        SessionEpoch(82),
-                        &registry,
-                    )
-                    .unwrap();
-                    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                    let (restored, map) = restore.finish().unwrap();
-                    task = map.task(task).unwrap();
-                    vm = restored;
                     let result = returned(&mut vm, task);
                     if method == "find" {
                         assert_eq!(result.as_int(), Some(1));

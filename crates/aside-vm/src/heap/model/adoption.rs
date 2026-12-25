@@ -85,7 +85,7 @@ impl Heap {
         Ok(object.model() || object.versions(&self.changes).0 == expected)
     }
     /// Each step admits one candidate lookup or one data edge. The dependency
-    /// payload provides the existing strong, snapshot-remapped identity index.
+    /// payload provides the strong identity index.
     /// No model flags change until the caller validates every proposal proof.
     pub(in crate::heap) fn step_model_adoption(
         &mut self,

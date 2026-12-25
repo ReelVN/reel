@@ -1,6 +1,6 @@
 pub mod support;
 use aside_host::aside_vm;
-use aside_vm::{RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
+use aside_vm::{RootOwner, Value, bytecode as bc, executor::*};
 use support::{
     Dispatch::ReadOnlyLeaves,
     ProgramFormat::{Asb, Direct},
@@ -138,45 +138,12 @@ fn error_info_retains_shared_readonly_graph_with_repeatable_for_views() {
             .unwrap()
             .cycle_complete
         {}
-        let registry = aside_vm::snapshot::SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture
-            .step(aside_vm::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let image =
-            aside_vm::snapshot::VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let support =
-            aside_host::runtime_support(vm.program(), &script.contracts, aside_std::types(), &[])
-                .unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            vm.program().clone(),
-            support,
-            VmLimits::default(),
-            SessionEpoch(2),
-            &registry,
-        )
-        .unwrap();
-        while !restore
-            .step(aside_vm::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let (mut resumed, map) = restore.finish().unwrap();
-        let restored = map.value(value).unwrap();
-        let resumed_library = aside_std::StandardLibrary::new(resumed.program());
-        let task = resumed
-            .start(inspect, &[restored], RootOwner(1), bc::Context::Ordinary)
+        let task = vm
+            .start(inspect, &[value], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let result = drive(&mut resumed, &resumed_library, task);
-        assert_eq!(
-            resumed.delivery_value(result).unwrap().as_bool(),
-            Some(true)
-        );
-        resumed.discard_delivery(result).unwrap();
+        let result = drive(&mut vm, &library, task);
+        assert_eq!(vm.delivery_value(result).unwrap().as_bool(), Some(true));
+        vm.discard_delivery(result).unwrap();
         vm.discard_delivery(id).unwrap();
         let task = vm
             .start(restricted, &[], RootOwner(1), bc::Context::Derived)

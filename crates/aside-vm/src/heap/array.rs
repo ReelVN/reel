@@ -208,7 +208,7 @@ impl Heap {
             return Ok(None);
         };
         if let Some(portable) = self.portable_item(item) {
-            return Ok(Some(portable.shape.element.clone()));
+            return Ok(Some(portable.element.clone()));
         }
         let code = self.code.as_ref().unwrap();
         let ty = if let Some(registry) = registry {

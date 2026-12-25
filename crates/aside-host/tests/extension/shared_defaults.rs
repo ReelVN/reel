@@ -170,7 +170,7 @@ fn second(receiver: i64, #[aside(default = "shared")] label: String) -> String {
 }
 
 #[test]
-fn shared_literal_calls_and_dependent_script_defaults_survive_asb_gc_and_every_slice_restore() {
+fn literal_and_dependent_defaults_survive_asb_and_gc() {
     let first = first::binding();
     let second = second::binding();
     let contracts = [first.contract.clone(), second.contract.clone()];
@@ -210,71 +210,46 @@ fn shared_literal_calls_and_dependent_script_defaults_survive_asb_gc_and_every_s
             .unwrap() as u32,
     );
     let support = aside_host::runtime_support(&program, &contracts, &[], &[]).unwrap();
-    for restore in [false, true] {
-        let mut vm = Vm::load(
-            program.clone(),
-            support.clone(),
-            Default::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let mut epoch = 1;
-        for entry in [compilation.entry, main] {
-            let mut task = vm
-                .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            let mut budget = SliceBudget {
-                instructions: 1,
-                work: 1,
-                allocation_bytes: 0,
-                deadline_ns: None,
-            };
-            loop {
-                match vm.run_slice(task, budget, || 0).unwrap() {
-                    RunOutcome::BudgetYield(usage) => {
-                        budget.work = usage.required_work.max(1);
-                        budget.allocation_bytes = usage.required_allocation;
+    let mut vm = Vm::load(
+        program.clone(),
+        support.clone(),
+        Default::default(),
+        SessionEpoch(1),
+    )
+    .unwrap();
+    for entry in [compilation.entry, main] {
+        let task = vm
+            .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        let mut budget = SliceBudget {
+            instructions: 1,
+            work: 1,
+            allocation_bytes: 0,
+            deadline_ns: None,
+        };
+        loop {
+            match vm.run_slice(task, budget, || 0).unwrap() {
+                RunOutcome::BudgetYield(usage) => {
+                    budget.work = usage.required_work.max(1);
+                    budget.allocation_bytes = usage.required_allocation;
+                }
+                RunOutcome::HostCall(ticket) => match ticket.native.0 {
+                    0 => (first.invoke)(&mut (), &mut vm, ticket).unwrap(),
+                    1 => (second.invoke)(&mut (), &mut vm, ticket).unwrap(),
+                    _ => unreachable!(),
+                },
+                RunOutcome::Returned(delivery) => {
+                    if entry == main {
+                        assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(42));
                     }
-                    RunOutcome::HostCall(ticket) => match ticket.native.0 {
-                        0 => (first.invoke)(&mut (), &mut vm, ticket).unwrap(),
-                        1 => (second.invoke)(&mut (), &mut vm, ticket).unwrap(),
-                        _ => unreachable!(),
-                    },
-                    RunOutcome::Returned(delivery) => {
-                        if entry == main {
-                            assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(42));
-                        }
-                        vm.discard_delivery(delivery).unwrap();
-                        break;
-                    }
-                    other => panic!("shared defaults failed: {other:?}"),
+                    vm.discard_delivery(delivery).unwrap();
+                    break;
                 }
-                vm.begin_collection().unwrap();
-                while vm.heap().phase() != aside_vm::GcPhase::Idle {
-                    vm.gc_step(Default::default()).unwrap();
-                }
-                if restore {
-                    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
-                    let registry = SnapshotRegistry::default();
-                    let mut capture = vm.snapshot_begin(&registry).unwrap();
-                    while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-                    let image =
-                        VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-                    epoch += 1;
-                    let mut loading = Vm::restore_begin(
-                        &image,
-                        program.clone(),
-                        support.clone(),
-                        Default::default(),
-                        SessionEpoch(epoch),
-                        &registry,
-                    )
-                    .unwrap();
-                    while !loading.step(SnapshotBudget::default()).unwrap().complete {}
-                    let (restored, map) = loading.finish().unwrap();
-                    vm = restored;
-                    task = map.task(task).unwrap();
-                }
+                other => panic!("shared defaults failed: {other:?}"),
+            }
+            vm.begin_collection().unwrap();
+            while vm.heap().phase() != aside_vm::GcPhase::Idle {
+                vm.gc_step(Default::default()).unwrap();
             }
         }
     }

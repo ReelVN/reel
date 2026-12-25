@@ -135,7 +135,9 @@ impl ClassReadContext<'_> {
         if receiver.kind() == ObjectKind::Class {
             let owner = member.field(MemberSlot::Owner as u32)?;
             let statics = self.heap.get_field(owner, ClassSlot::Statics as u32)?;
-            Ok(FieldStorage::StaticCell(self.heap.get_field(statics, index)?))
+            Ok(FieldStorage::StaticCell(
+                self.heap.get_field(statics, index)?,
+            ))
         } else {
             Ok(FieldStorage::InstanceField {
                 instance: receiver_val,
@@ -153,12 +155,7 @@ impl ClassReadContext<'_> {
         site: Option<(FunctionId, Pc)>,
     ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
         // Fast direct-IC path for Instance reads/writes: skips class, members, and member lookups.
-        #[cfg(test)]
-        let ic_enabled = self.class_member_hints.identities;
-        #[cfg(not(test))]
-        let ic_enabled = true;
-        if ic_enabled
-            && read.kind() == ObjectKind::Instance
+        if read.kind() == ObjectKind::Instance
             && let Some((function, pc)) = site
         {
             if read.construction_state().map_err(heap_fault)? == State::Failed {
@@ -234,8 +231,7 @@ impl ClassReadContext<'_> {
             } else {
                 target.receiver
             };
-            if ic_enabled
-                && read.kind() == ObjectKind::Instance
+            if read.kind() == ObjectKind::Instance
                 && let Some((function, pc)) = site
                 && let Ok(class) = read.instance_class()
                 && let Ok(class_read) = self.heap.read_object(class)
@@ -280,8 +276,7 @@ impl ClassReadContext<'_> {
             .as_int()
             .unwrap() as u32;
         let mut cached_contract = None;
-        if ic_enabled
-            && read.kind() == ObjectKind::Instance
+        if read.kind() == ObjectKind::Instance
             && let Some((function, pc)) = site
             && let Ok(class) = read.instance_class()
             && let Ok(class_read) = self.heap.read_object(class)
@@ -312,7 +307,12 @@ impl ClassReadContext<'_> {
             });
         }
         let mut storage = self
-            .member_storage_from(target.receiver, target.receiver_read, target.member_read, index)
+            .member_storage_from(
+                target.receiver,
+                target.receiver_read,
+                target.member_read,
+                index,
+            )
             .map_err(heap_fault)?;
         if let FieldStorage::InstanceField {
             ref mut contract, ..

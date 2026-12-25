@@ -2,7 +2,7 @@
 //! Dynamic names stay in the argument roots; cursors contain no heap pointers.
 use super::*;
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct ArgumentBinding {
     pub index: u32,
     positional: u32,
@@ -199,9 +199,9 @@ impl Vm {
             let ty = parameter.ty;
             match bound.slot_read(self, slot) {
                 Ok(_) => Err(FaultKind::DuplicateArgument),
-                Err(HeapError::UninitializedSlot) => self.check_type(ty, value).and_then(|()| {
-                    bound.slot_write(self, slot, value).map_err(heap_fault)
-                }),
+                Err(HeapError::UninitializedSlot) => self
+                    .check_type(ty, value)
+                    .and_then(|()| bound.slot_write(self, slot, value).map_err(heap_fault)),
                 Err(e) => Err(heap_fault(e)),
             }
         } else {

@@ -11,7 +11,7 @@ impl Vm {
         table: &crate::resume::VerifiedResumeTable,
         index: u32,
     ) -> Result<Value, SchemaError> {
-        if self.program.snapshot_identity() != table.program.snapshot_identity() {
+        if self.program.program_identity() != table.program.program_identity() {
             return Err(SchemaError::Contract(
                 "State declarations belong to another current program",
             ));

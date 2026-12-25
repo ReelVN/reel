@@ -27,9 +27,6 @@ impl Values {
     pub fn len(&self) -> u32 {
         self.data.len() as u32
     }
-    pub fn into_fields(self) -> Box<[Value]> {
-        self.data.into_boxed_slice()
-    }
 
     pub fn capacity_bytes(&self) -> u64 {
         Self::allocation_bytes(self.data.capacity() as u64)

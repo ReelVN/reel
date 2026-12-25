@@ -485,9 +485,7 @@ fn member_position_hints_recheck_each_shape_and_host_write_validator() {
         }
     }
     static VALIDATOR: crate::HostPropertyValidator =
-        crate::HostPropertyValidator::new("test.point", 1, |_, _, _, _| {
-            Err(HeapError::TypeMismatch)
-        });
+        crate::HostPropertyValidator::new(|_, _, _, _| Err(HeapError::TypeMismatch));
     let mut vm = load(point_lookup_package(false, true));
     let fields = vm.heap_mut().alloc_dict().unwrap();
     let key = vm.heap_mut().alloc_string("position").unwrap();

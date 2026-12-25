@@ -128,28 +128,7 @@ pub(super) fn reach(vm: &mut Vm, task: TaskId, goal: impl Fn(&Vm) -> bool) {
     panic!("stage did not make bounded progress");
 }
 
-use crate::snapshot::{SnapshotBudget, SnapshotRegistry};
-
-pub(super) fn restore(vm: Vm, task: TaskId, support: RuntimeSupport) -> (Vm, TaskId) {
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = capture.finish().unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        support,
-        vm.limits,
-        SessionEpoch(2),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (vm, map) = restore.finish().unwrap();
-    (vm, map.task(task).unwrap())
-}
-
-fn bound_call(script: bool) -> (Vm, TaskId, RuntimeSupport) {
+fn bound_call(script: bool) -> (Vm, TaskId) {
     use crate::class::{ClassSlot, State};
     let mut p = fixtures::helper_native();
     p.signatures[0].parameters[0].ty = TypeId(0);
@@ -180,7 +159,7 @@ fn bound_call(script: bool) -> (Vm, TaskId, RuntimeSupport) {
         start: Reg(1),
         len: 0,
     });
-    let mut vm = load(p, support.clone());
+    let mut vm = load(p, support);
     let method = if script {
         let closure = vm
             .heap
@@ -201,7 +180,7 @@ fn bound_call(script: bool) -> (Vm, TaskId, RuntimeSupport) {
     let task = vm
         .start(FunctionId(1), &[method], OWNER, Context::Ordinary)
         .unwrap();
-    (vm, task, support)
+    (vm, task)
 }
 
 #[test]
@@ -211,7 +190,7 @@ fn refused_call_rechecks_its_receiver_and_respects_cancellation() {
         Some(FaultKind::Cancelled),
         None,
     ] {
-        let (mut vm, task, support) = bound_call(kind == Some(FaultKind::ConstructionFailed));
+        let (mut vm, task) = bound_call(kind == Some(FaultKind::ConstructionFailed));
         reach(
             &mut vm,
             task,
@@ -219,7 +198,6 @@ fn refused_call_rechecks_its_receiver_and_respects_cancellation() {
         );
         let outcome = vm.run_slice(task, tiny(), || 0).unwrap();
         assert!(matches!(outcome,RunOutcome::BudgetYield(u) if u.instructions==0));
-        let (mut vm, task) = restore(vm, task, support);
         if kind == Some(FaultKind::ConstructionFailed) {
             let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
                 unreachable!()
@@ -248,8 +226,8 @@ fn refused_call_rechecks_its_receiver_and_respects_cancellation() {
 }
 
 #[test]
-fn interleaved_observers_keep_their_reads_after_restore_and_retirement() {
-    let (mut vm, first, registry) = bound_call(false);
+fn interleaved_observers_keep_their_reads_after_retirement() {
+    let (mut vm, first) = bound_call(false);
     let start = |vm: &mut Vm, task| {
         let RunOutcome::HostCall(ticket) =
             vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
@@ -290,7 +268,6 @@ fn interleaved_observers_keep_their_reads_after_restore_and_retirement() {
         Err(VmError::Heap(HeapError::BindingCycle))
     ));
     collect(&mut vm);
-    let (mut vm, first) = restore(vm, first, registry);
     let second = vm.active.identity.unwrap().id;
     vm.cancel_task(first).unwrap();
     assert!(matches!(
@@ -364,15 +341,14 @@ fn interleaved_observers_keep_their_reads_after_restore_and_retirement() {
 }
 
 #[test]
-fn restore_bound_native_call_while_another_task_is_selected() {
-    let (mut vm, task, support) = bound_call(false);
+fn bound_native_call_while_another_task_is_selected() {
+    let (mut vm, task) = bound_call(false);
     reach(&mut vm, task, |v| {
         matches!(v.active.frames.data.last(), Some(Frame::Native(_)))
     });
     vm.start(fixtures::ENTRY, &[], RootOwner(2), Context::Ordinary)
         .unwrap();
     collect(&mut vm);
-    let (mut vm, task) = restore(vm, task, support);
     let RunOutcome::HostCall(ticket) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
     else {
         panic!()
@@ -390,7 +366,7 @@ fn restore_bound_native_call_while_another_task_is_selected() {
 }
 
 #[test]
-fn named_native_arguments_survive_gc_restore_and_retry_in_source_order() {
+fn named_native_arguments_survive_gc_and_retry_in_source_order() {
     let mut p = fixtures::helper_native();
     let mut signature = p.signatures[0].clone();
     signature.parameters = (0..4)
@@ -462,7 +438,6 @@ fn named_native_arguments_survive_gc_restore_and_retry_in_source_order() {
             |vm| matches!(vm.active.frames.data.last(),Some(Frame::Native(n)) if vm.is_initialized(n.bound,0) && !vm.is_initialized(n.bound,2)),
         );
         collect(&mut vm);
-        let (mut vm, task) = restore(vm, task, support);
         let RunOutcome::HostCall(ticket) =
             vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
         else {
@@ -748,7 +723,7 @@ fn only_unchanged_positional_arguments_share_the_stack_suffix() {
 }
 
 #[test]
-fn a_parked_capture_survives_restore_gc_and_owner_exit() {
+fn a_parked_capture_survives_gc_and_owner_exit() {
     for cancel in [false, true] {
         let mut package = fixtures::cell_closures();
         // Return the binding after a second task has called the closure.
@@ -762,7 +737,6 @@ fn a_parked_capture_survives_restore_gc_and_owner_exit() {
             if vm.is_initialized(s.regs, 2))
         });
         collect(&mut vm);
-        let (mut vm, owner) = restore(vm, owner, RuntimeSupport::default());
         let Frame::Script(frame) = vm.active.frames.data[0] else {
             unreachable!()
         };

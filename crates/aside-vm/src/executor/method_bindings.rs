@@ -88,8 +88,7 @@ impl MethodBindings {
     }
 }
 
-// The fixed storage is included by Vm's control-size reservation. Snapshots
-// rebuild it cold, and collection never traverses or clears these weak keys.
+// Vm reserves this fixed storage. Collection never traverses or clears these weak keys.
 const _: () = assert!(std::mem::size_of::<MethodBindings>() <= 8_256);
 
 #[cfg(test)]

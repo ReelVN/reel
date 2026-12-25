@@ -15,7 +15,7 @@ pub struct HostCallSite {
 ///
 /// Iteration visits each existing frame once and allocates nothing. Equal sites
 /// remain separate entries, preserving recursive call paths. The borrow ends
-/// before the VM can advance, consume the ticket or restore another snapshot.
+/// before the VM can advance or consume the ticket.
 pub struct HostCallSites<'a> {
     frames: &'a [Frame],
     next: usize,

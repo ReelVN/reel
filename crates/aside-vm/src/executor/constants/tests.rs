@@ -1,5 +1,4 @@
 use super::*;
-use crate::snapshot::{SnapshotBudget, SnapshotRegistry};
 
 fn package(constants: Vec<Const>, selected: usize) -> BytecodePackage {
     let mut package = fixtures::helper_native();
@@ -123,37 +122,6 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
             vm.heap.stats().payload_bytes,
             vm.constant_cache.data.capacity() * std::mem::size_of::<Option<crate::slots::ObjRef>>()
         );
-        let registry = SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-        let snapshot = capture.finish().unwrap();
-        assert!(
-            snapshot.recorded_bytes() < 32 * 1024,
-            "snapshot serialized the text pool"
-        );
-        let mut restore = Vm::restore_begin(
-            &snapshot,
-            vm.program().clone(),
-            support(),
-            VmLimits::default(),
-            SessionEpoch(2),
-            &registry,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget::default()).unwrap().complete {}
-        let (restored, map) = restore.finish().unwrap();
-        let restored_value = restored
-            .delivery_value(map.delivery(delivery).unwrap())
-            .unwrap();
-        assert_eq!(
-            restored.heap.stats().payload_bytes,
-            0,
-            "restoration copied constant text"
-        );
-        assert_eq!(
-            restored.heap.byte_segment(restored_value, 0).unwrap(),
-            vm.heap.byte_segment(value, 0).unwrap()
-        );
         vm.discard_delivery(delivery).unwrap();
         collect(&mut vm);
         assert_eq!(
@@ -213,7 +181,7 @@ fn colliding_text_and_bytes_keep_their_own_values_and_share_nested_tuples() {
 }
 
 #[test]
-fn nested_tuple_dag_resumes_after_snapshot_with_gc_and_releases_on_cancel() {
+fn nested_tuple_dag_survives_gc_and_releases_on_cancel() {
     let mut constants = vec![Const::Utf8("小さな物語😀".into())];
     for id in 0..80 {
         constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)]));
@@ -224,74 +192,63 @@ fn nested_tuple_dag_resumes_after_snapshot_with_gc_and_releases_on_cancel() {
         .unwrap()
         .bind_text_pool(pool)
         .unwrap();
-    let mut vm = Vm::load(
-        program.clone(),
-        support(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let task = vm
-        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+    for cancel in [false, true] {
+        let mut vm = Vm::load(
+            program.clone(),
+            support(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
         .unwrap();
-    for _ in 0..500 {
-        if matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
+        let task = vm
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        for _ in 0..500 {
+            if matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
             if matches!(frame.pending, Some(Pending::Constant(ConstantWork { id: ConstId(20), index: 1, .. }))))
-        {
-            break;
+            {
+                break;
+            }
+            assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
         }
-        assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
-    }
-    assert!(
-        matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
+        assert!(
+            matches!(vm.active.frames.data.last(), Some(Frame::Script(frame))
         if matches!(frame.pending, Some(Pending::Constant(ConstantWork { id: ConstId(20), index: 1, .. }))))
-    );
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = capture.finish().unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        program,
-        support(),
-        VmLimits::default(),
-        SessionEpoch(2),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored, map) = restore.finish().unwrap();
-    let task = map.task(task).unwrap();
-    let delivery = finish(&mut restored, task);
-    let mut value = restored.delivery_value(delivery).unwrap();
-    for _ in 0..80 {
-        assert_eq!(restored.heap.info(value).unwrap().kind, ObjectKind::Tuple);
-        assert_eq!(restored.heap.info(value).unwrap().len, 2);
-        value = restored.heap.get_field(value, 0).unwrap();
-    }
-    assert_eq!(
-        restored.heap.byte_segment(value, 0).unwrap(),
-        "小さな物語😀".as_bytes()
-    );
-    assert!(
-        restored.heap.stats().live_objects < 200,
-        "tuple DAG expanded as an exponential tree"
-    );
-    restored.discard_delivery(delivery).unwrap();
-    collect(&mut restored);
-    assert_eq!(restored.heap.stats().live_objects, 0);
-
-    vm.cancel_task(vm.task_id().unwrap()).unwrap();
-    let task = vm.task_id().unwrap();
-    loop {
-        match vm.run_slice(task, SliceBudget::default(), || 0) {
-            Err(VmError::Idle) => break,
-            Ok(RunOutcome::BudgetYield(_)) => (),
-            result => panic!("{result:?}"),
+        );
+        if !cancel {
+            let delivery = finish(&mut vm, task);
+            let mut value = vm.delivery_value(delivery).unwrap();
+            for _ in 0..80 {
+                assert_eq!(vm.heap.info(value).unwrap().kind, ObjectKind::Tuple);
+                assert_eq!(vm.heap.info(value).unwrap().len, 2);
+                value = vm.heap.get_field(value, 0).unwrap();
+            }
+            assert_eq!(
+                vm.heap.byte_segment(value, 0).unwrap(),
+                "小さな物語😀".as_bytes()
+            );
+            assert!(
+                vm.heap.stats().live_objects < 200,
+                "tuple DAG expanded as an exponential tree"
+            );
+            vm.discard_delivery(delivery).unwrap();
+            collect(&mut vm);
+            assert_eq!(vm.heap.stats().live_objects, 0);
+        } else {
+            vm.cancel_task(task).unwrap();
+            vm.cancel_task(vm.task_id().unwrap()).unwrap();
+            let task = vm.task_id().unwrap();
+            loop {
+                match vm.run_slice(task, SliceBudget::default(), || 0) {
+                    Err(VmError::Idle) => break,
+                    Ok(RunOutcome::BudgetYield(_)) => (),
+                    result => panic!("{result:?}"),
+                }
+            }
+            collect(&mut vm);
+            assert_eq!(vm.heap.stats().live_objects, 0);
         }
     }
-    collect(&mut vm);
-    assert_eq!(vm.heap.stats().live_objects, 0);
 }
 
 #[test]
@@ -535,7 +492,7 @@ fn default_cursor(vm: &Vm) -> Option<(CallArguments, StackSlice, [u32; 2])> {
 }
 
 #[test]
-fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc_and_cancel() {
+fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
     for native in [false, true] {
         for encoded in [false, true] {
             let mut constants = vec![Const::Utf8("共用immutable😀".into())];
@@ -605,29 +562,6 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
                 assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
             }
             assert!(paused(&vm));
-            let registry = SnapshotRegistry::default();
-            let mut capture = vm.snapshot_begin(&registry).unwrap();
-            while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let image = capture.finish().unwrap();
-            let mut restore = Vm::restore_begin(
-                &image,
-                program,
-                support,
-                VmLimits::default(),
-                SessionEpoch(2),
-                &registry,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let (mut restored, map) = restore.finish().unwrap();
-            let delivery = finish_default(&mut restored, map.task(task).unwrap());
-            // Restoration rebuilds the weak cache. Tuple identity is not observable;
-            // validate every stored child and bound the DAG instead of requiring
-            // restored and subsequently materialized equal tuples to share storage.
-            assert_default_tuple_dag(&restored, restored.delivery_value(delivery).unwrap(), false);
-            restored.discard_delivery(delivery).unwrap();
-            collect(&mut restored);
-            assert_eq!(restored.heap.stats().live_objects, 0);
             vm.cancel_task(task).unwrap();
             loop {
                 match vm.run_slice(task, SliceBudget::default(), || 0) {
@@ -757,104 +691,4 @@ fn default_cold_string_prepays_object_storage_and_reuses_the_live_pool_value() {
         .unwrap();
     let second = finish_default(&mut vm, task);
     assert!(vm.delivery_value(second).unwrap().same_bits(value));
-}
-
-#[test]
-fn restore_rejects_invalid_argument_cursors_and_constant_parents() {
-    for native in [false, true] {
-        for forged in [
-            "parameter",
-            "no_literal",
-            "parent_id",
-            "parent_index",
-            "parent_builder",
-        ] {
-            let constants = vec![
-                Const::Int(7),
-                Const::Tuple(vec![ConstId(0); 2]),
-                Const::Tuple(vec![ConstId(1); 2]),
-                Const::Tuple(vec![ConstId(2); 2]),
-            ];
-            let (package, support) = default_package(constants, 3, native);
-            let program = verify(package, Default::default()).unwrap();
-            let mut vm = Vm::load(
-                program.clone(),
-                support.clone(),
-                Default::default(),
-                SessionEpoch(1),
-            )
-            .unwrap();
-            let task = vm
-                .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                .unwrap();
-            let mut roots = None;
-            for _ in 0..200 {
-                roots = default_cursor(&vm).and_then(|(cursor, roots, slots)| {
-                    matches!(
-                        cursor.literal,
-                        Some(ConstantWork {
-                            id: ConstId(1),
-                            index: 0,
-                            ..
-                        })
-                    )
-                    .then_some((roots, slots))
-                });
-                if roots.is_some() {
-                    break;
-                }
-                assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
-            }
-            let (roots, slots) = roots.expect("paused in nested default");
-            let parents = vm.value(roots, slots[1]).unwrap();
-            match forged {
-                "parameter" | "no_literal" => match vm.active.frames.data.last_mut().unwrap() {
-                    Frame::Script(ScriptFrame {
-                        pending: Some(Pending::Arguments(c)),
-                        ..
-                    })
-                    | Frame::Native(NativeFrame {
-                        action: NativeAction::Arguments(c),
-                        ..
-                    }) => {
-                        c.parameter = 100;
-                        if forged == "no_literal" {
-                            c.literal = None;
-                        }
-                    }
-                    _ => unreachable!(),
-                },
-                "parent_id" => vm.heap.set_field(parents, 1, Value::int(1)).unwrap(),
-                "parent_index" => vm.heap.set_field(parents, 2, Value::int(0)).unwrap(),
-                "parent_builder" => {
-                    let builder = vm.heap.get_field(parents, 0).unwrap();
-                    vm.heap.array_push(builder, Value::int(99)).unwrap();
-                }
-                _ => unreachable!(),
-            }
-            let registry = SnapshotRegistry::default();
-            let mut capture = vm.snapshot_begin(&registry).unwrap();
-            while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let image = capture.finish().unwrap();
-            let mut restore = Vm::restore_begin(
-                &image,
-                program,
-                support,
-                Default::default(),
-                SessionEpoch(2),
-                &registry,
-            )
-            .unwrap();
-            let error = loop {
-                match restore.step(SnapshotBudget { units: 1 }) {
-                    Ok(progress) => assert!(!progress.complete, "forged {forged} accepted"),
-                    Err(error) => break error,
-                }
-            };
-            assert!(
-                matches!(error, crate::snapshot::SnapshotError::Invalid(_)),
-                "{forged}: {error:?}"
-            );
-        }
-    }
 }

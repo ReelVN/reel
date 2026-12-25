@@ -152,7 +152,7 @@ impl ResumeCaptureCursor {
     }
     /// Read at most one binding, charging one unit for each visited activation.
     pub fn step(&mut self, vm: &Vm, mut work: u64) -> Result<CaptureProgress<'_>, ResumeError> {
-        if vm.program.snapshot_identity() != self.plan.verified.program.snapshot_identity() {
+        if vm.program.program_identity() != self.plan.verified.program.program_identity() {
             return Err(ResumeError::new(
                 "capture cursor belongs to another program",
             ));

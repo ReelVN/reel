@@ -115,32 +115,6 @@ mod tests {
     fn pending(heap: &Heap) -> Vec<Value> {
         heap.pending_derived_outputs().collect()
     }
-    #[test]
-    fn snapshot_keeps_queue_order_without_resurrecting_unreachable_observers() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let first = heap.alloc_derived(Value::NULL).unwrap();
-        let second = heap.alloc_derived(Value::NULL).unwrap();
-        let abandoned = heap.alloc_derived(Value::NULL).unwrap();
-        let roots = heap.alloc_array(&[second, first]).unwrap();
-        heap.add_root(RootOwner(2), RootKind::Host, roots).unwrap();
-        for output in [first, abandoned, second] {
-            heap.schedule_derived(output).unwrap();
-        }
-        let (mut restored, map) = crate::heap::snapshot::test_support::roundtrip_heap(
-            &heap,
-            &crate::snapshot::SnapshotRegistry::default(),
-        );
-        for expected in [first, second] {
-            assert!(
-                restored
-                    .next_derived()
-                    .unwrap()
-                    .unwrap()
-                    .same_bits(map.value(expected).unwrap())
-            );
-        }
-        assert!(restored.next_derived().unwrap().is_none());
-    }
 
     #[test]
     fn direct_claim_rescheduling_disconnect_and_collection_preserve_queue_links() {

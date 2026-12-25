@@ -223,7 +223,7 @@ pub(in crate::aside) fn finish_speech_resource(
 }
 
 pub(super) static IMMUTABLE: aside_vm::HostPropertyValidator =
-    aside_vm::HostPropertyValidator::new("reel.character", 1, immutable);
+    aside_vm::HostPropertyValidator::new(immutable);
 
 pub(super) fn immutable(
     _: &aside_vm::PropertyRead<'_>,

@@ -578,7 +578,6 @@ fn reused_tasks_respect_the_per_task_stack_limit() {
 
 #[test]
 fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
-    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry};
     let mut package = fixtures::helper_native();
     package.functions[1].register_count = MAX_REGISTERS;
     let limits = VmLimits {
@@ -593,7 +592,7 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
     )
     .unwrap();
     warm_code(&vm);
-    let tasks: Vec<_> = (0..13)
+    let mut tasks: Vec<_> = (0..13)
         .map(|i| {
             vm.start(FunctionId(1), &[Value::int(i)], OWNER, Context::Ordinary)
                 .unwrap()
@@ -629,56 +628,28 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
         vm.respond(ticket, HostResponse::Pending(wait)).unwrap();
         waits.push(wait);
     }
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-    let image = capture.finish().unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        support(&package),
-        limits,
-        SessionEpoch(5),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget::default()).unwrap().complete {}
-    let (restored, map) = restore.finish().unwrap();
-    let restored_tasks = tasks
-        .iter()
-        .map(|&task| map.task(task).unwrap())
-        .collect::<Vec<_>>();
-    let restored_waits = waits
-        .iter()
-        .map(|&wait| map.wait(wait).unwrap())
-        .collect::<Vec<_>>();
-    for (mut vm, mut tasks, mut waits) in [
-        (vm, tasks, waits),
-        (restored, restored_tasks, restored_waits),
-    ] {
-        let cancelled = tasks.pop().unwrap();
-        let old_wait = waits.pop().unwrap();
-        vm.cancel_task(cancelled).unwrap();
-        while !matches!(
-            vm.run_slice(cancelled, SliceBudget::default(), || 0),
-            Err(VmError::Idle)
-        ) {}
-        assert!(
-            vm.complete(old_wait, Completion::Ready(Value::int(0)))
-                .is_err()
+    let cancelled = tasks.pop().unwrap();
+    let old_wait = waits.pop().unwrap();
+    vm.cancel_task(cancelled).unwrap();
+    while !matches!(
+        vm.run_slice(cancelled, SliceBudget::default(), || 0),
+        Err(VmError::Idle)
+    ) {}
+    assert!(
+        vm.complete(old_wait, Completion::Ready(Value::int(0)))
+            .is_err()
+    );
+    collect(&mut vm);
+    for (task, wait) in tasks.into_iter().zip(waits) {
+        vm.complete(wait, Completion::Ready(Value::int(fixtures::ECHO_RESULT)))
+            .unwrap();
+        let result = task_finish(&mut vm, task);
+        assert_eq!(vm.delivery_fault(result).unwrap(), None);
+        assert_eq!(
+            vm.delivery_value(result).unwrap().as_int(),
+            Some(fixtures::ECHO_RESULT)
         );
-        collect(&mut vm);
-        for (task, wait) in tasks.into_iter().zip(waits) {
-            vm.complete(wait, Completion::Ready(Value::int(fixtures::ECHO_RESULT)))
-                .unwrap();
-            let result = task_finish(&mut vm, task);
-            assert_eq!(vm.delivery_fault(result).unwrap(), None);
-            assert_eq!(
-                vm.delivery_value(result).unwrap().as_int(),
-                Some(fixtures::ECHO_RESULT)
-            );
-            vm.discard_delivery(result).unwrap();
-        }
+        vm.discard_delivery(result).unwrap();
     }
 }
 

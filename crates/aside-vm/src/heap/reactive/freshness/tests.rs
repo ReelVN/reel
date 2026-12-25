@@ -342,47 +342,6 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
 }
 
 #[test]
-fn freshness_snapshot_rebuilds_cached_aliases_from_remapped_sources() {
-    use crate::heap::snapshot::test_support::roundtrip_heap;
-    use crate::snapshot::SnapshotRegistry;
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let source = model(&mut heap);
-    let upstream = derived(&mut heap, source, 1);
-    let reference = heap
-        .alloc_property_ref(
-            PropertyId {
-                host: upstream,
-                field: 0,
-            },
-            false,
-        )
-        .unwrap();
-    heap.bind_host_property(
-        PropertyId {
-            host: source,
-            field: 0,
-        },
-        reference,
-    )
-    .unwrap();
-    let output = derived(&mut heap, source, 0);
-    heap.add_root(RootOwner(1), RootKind::Host, output).unwrap();
-    assert!(heap.derived_is_current(output).unwrap());
-    assert_eq!(inputs(&heap, output).ancestors.len(), 1);
-    let registry = SnapshotRegistry::default();
-    let (mut restored, map) = roundtrip_heap(&heap, &registry);
-    let source2 = map.value(source).unwrap();
-    assert_ne!(source.object_key().unwrap(), source2.object_key().unwrap());
-    let output = map.value(output).unwrap();
-    assert_eq!(inputs(&restored, output).ancestor_revision, 0);
-    assert_eq!(inputs(&restored, output).ancestors.capacity(), 0);
-    assert!(restored.derived_is_current(output).unwrap());
-    assert_eq!(inputs(&restored, output).ancestors.len(), 1);
-    restored.invalidate_reactive(source2, Some(1)).unwrap();
-    assert!(!restored.derived_is_current(output).unwrap());
-}
-
-#[test]
 fn freshness_shared_ancestors_are_visited_once_and_marks_expire_between_queries() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = model(&mut heap);

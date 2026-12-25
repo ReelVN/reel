@@ -177,7 +177,7 @@ pub struct RecordFieldType {
     pub optional: bool,
 }
 /// A mask of allowed effects, not a promise that a call will actually wait.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects(pub u32);
 impl Effects {
     pub const ALLOCATE: u32 = 1;
@@ -272,7 +272,7 @@ pub enum CaptureKind {
     Value,
     Cell,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingStorage {
     Value(Reg),
     Cell(Reg),
@@ -334,7 +334,7 @@ impl Instruction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RegWindow {
     pub start: Reg,
     pub len: u32,
@@ -531,7 +531,7 @@ pub struct SourceFile {
     pub path: SymbolId,
     pub text: String,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceSpan {
     pub file: SourceId,
     pub start: u32,

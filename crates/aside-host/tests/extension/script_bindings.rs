@@ -115,11 +115,8 @@ fn script_method_cache_preserves_receivers_super_static_and_forwarded_call_contr
 }
 
 #[test]
-fn script_method_cache_is_weak_at_gc_cutoff_and_restores_cold() {
-    use aside_vm::{
-        GcBudget, GcPhase, RootKind,
-        snapshot::{SnapshotBudget, SnapshotRegistry},
-    };
+fn script_method_cache_is_weak_at_gc_cutoff() {
+    use aside_vm::{GcBudget, GcPhase, RootKind};
     let (mut vm, _) = load(
         "class Item {let value=42; fn read(self){self.value}} fn main(){Item()} fn method(item){item.read} fn call(method){method()}",
     );
@@ -152,28 +149,4 @@ fn script_method_cache_is_weak_at_gc_cutoff_and_restores_cold() {
         .unwrap();
     collect(&mut vm);
     assert_eq!(invoke(&mut vm, "call", &[replacement]).as_int(), Some(42));
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = capture.finish().unwrap();
-    let image = aside_vm::snapshot::VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(2),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored, map) = restore.finish().unwrap();
-    let item = map.value(item).unwrap();
-    let saved = map.value(replacement).unwrap();
-    assert_eq!(restored.stats().script_binding_hits, 0);
-    assert_eq!(restored.stats().script_binding_misses, 0);
-    assert_eq!(invoke(&mut restored, "call", &[saved]).as_int(), Some(42));
-    let rebound = invoke(&mut restored, "method", &[item]);
-    assert!(invoke(&mut restored, "method", &[item]).same_bits(rebound));
-    assert_eq!(restored.stats().script_binding_misses, 1);
 }

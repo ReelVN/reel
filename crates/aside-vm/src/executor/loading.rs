@@ -3,19 +3,10 @@ use super::*;
 
 impl Vm {
     pub fn load(
-        program: VerifiedProgram,
-        support: RuntimeSupport,
-        limits: VmLimits,
-        epoch: SessionEpoch,
-    ) -> Result<Self, VmError> {
-        Self::load_initial(program, support, limits, epoch, true)
-    }
-    pub(super) fn load_initial(
         mut program: VerifiedProgram,
         support: RuntimeSupport,
         limits: VmLimits,
         epoch: SessionEpoch,
-        initialize: bool,
     ) -> Result<Self, VmError> {
         let p = program.package();
         if limits.max_frames == 0
@@ -115,21 +106,13 @@ impl Vm {
             .checked_add(native_count)
             .ok_or(VmError::Limit)?;
         u32::try_from(constant_count).map_err(|_| VmError::Limit)?;
-        let mut constants = if initialize {
-            vec![Value::UNINIT; constant_count]
-        } else {
-            Vec::new()
-        };
-        if initialize {
-            // Only member operands need a runtime string. Other symbols remain
-            // metadata, avoiding an object allocation per unrelated identifier.
-            for &symbol in program.member_symbols() {
-                let value = heap.alloc_string(&p.symbols[symbol.index()])?;
-                constants[symbol.index()] = value;
-            }
+        let mut constants = vec![Value::UNINIT; constant_count];
+        // Only member operands need a runtime string. Other symbols remain
+        // metadata, avoiding an object allocation per unrelated identifier.
+        for &symbol in program.member_symbols() {
+            let value = heap.alloc_string(&p.symbols[symbol.index()])?;
+            constants[symbol.index()] = value;
         }
-        // Preserve module slot positions across snapshot restoration, including
-        // registrations that are only called directly or bound to receivers.
         for (index, function) in p.functions.iter().enumerate() {
             if matches!(function.kind, FunctionKind::Native(_)) {
                 let position = (p.symbols.len() + native_values.data.len()) as u32;
@@ -138,80 +121,72 @@ impl Vm {
                     .push((FunctionId(index as u32), position));
             }
         }
-        if initialize {
-            // Only closure operands and linked globals read a native as a value.
-            // Prepare each once so reads keep stable identity and never allocate.
-            let closures = p.functions.iter().flat_map(|function| {
-                function
-                    .descriptors
-                    .iter()
-                    .filter_map(|descriptor| match descriptor {
-                        Descriptor::Closure { function, .. } => Some(*function),
-                        _ => None,
-                    })
-            });
-            let linked = p.modules.iter().flat_map(|module| {
-                module
-                    .globals
-                    .iter()
-                    .filter_map(|global| global.linked_function)
-            });
-            for id in closures.chain(linked) {
-                let function = &p.functions[id.index()];
-                if !matches!(function.kind, FunctionKind::Native(_)) {
-                    continue;
-                }
-                let index = native_values
-                    .data
-                    .binary_search_by_key(&id.0, |(function, _)| function.0)
-                    .expect("registered native callable");
-                let slot = &mut constants[native_values.data[index].1 as usize];
-                if !slot.is_uninit() {
-                    continue;
-                }
-                let value =
-                    heap.alloc_record(ObjectKind::Closure, &[Value::int(i64::from(id.0))])?;
-                *slot = value;
+        // Only closure operands and linked globals read a native as a value.
+        // Prepare each once so reads keep stable identity and never allocate.
+        let closures = p.functions.iter().flat_map(|function| {
+            function
+                .descriptors
+                .iter()
+                .filter_map(|descriptor| match descriptor {
+                    Descriptor::Closure { function, .. } => Some(*function),
+                    _ => None,
+                })
+        });
+        let linked = p.modules.iter().flat_map(|module| {
+            module
+                .globals
+                .iter()
+                .filter_map(|global| global.linked_function)
+        });
+        for id in closures.chain(linked) {
+            let function = &p.functions[id.index()];
+            if !matches!(function.kind, FunctionKind::Native(_)) {
+                continue;
             }
+            let index = native_values
+                .data
+                .binary_search_by_key(&id.0, |(function, _)| function.0)
+                .expect("registered native callable");
+            let slot = &mut constants[native_values.data[index].1 as usize];
+            if !slot.is_uninit() {
+                continue;
+            }
+            let value = heap.alloc_record(ObjectKind::Closure, &[Value::int(i64::from(id.0))])?;
+            *slot = value;
         }
         let mut globals = Vec::new();
-        if initialize {
-            let count = p.modules.iter().map(|m| m.globals.len()).sum();
-            globals.reserve_exact(count);
-            for (mi, module) in p.modules.iter().enumerate() {
-                for global in &module.globals {
-                    let ty = match p.types[global.ty.index()] {
-                        TypeDef::Builtin(ty) => ty,
-                        _ => BuiltinType::Any,
+        let count = p.modules.iter().map(|m| m.globals.len()).sum();
+        globals.reserve_exact(count);
+        for (mi, module) in p.modules.iter().enumerate() {
+            for global in &module.globals {
+                let ty = match p.types[global.ty.index()] {
+                    TypeDef::Builtin(ty) => ty,
+                    _ => BuiltinType::Any,
+                };
+                let cell = heap.alloc_language_cell(CellContract {
+                    mutable: global.mutable,
+                    ty,
+                    type_id: Some(global.ty),
+                    module: ModuleId(mi as u32),
+                    code_version: p.content_version,
+                    module_version: p.content_version,
+                })?;
+                globals.push(cell);
+                if let Some(f) = global.linked_function {
+                    let closure = if matches!(p.functions[f.index()].kind, FunctionKind::Native(_))
+                    {
+                        let index = native_values
+                            .data
+                            .binary_search_by_key(&f.0, |(function, _)| function.0)
+                            .expect("prepared native callable");
+                        constants[native_values.data[index].1 as usize]
+                    } else {
+                        heap.alloc_record(ObjectKind::Closure, &[Value::int(i64::from(f.0))])?
                     };
-                    let cell = heap.alloc_language_cell(CellContract {
-                        mutable: global.mutable,
-                        ty,
-                        type_id: Some(global.ty),
-                        module: ModuleId(mi as u32),
-                        code_version: p.content_version,
-                        module_version: p.content_version,
-                    })?;
-                    globals.push(cell);
-                    if let Some(f) = global.linked_function {
-                        let closure =
-                            if matches!(p.functions[f.index()].kind, FunctionKind::Native(_)) {
-                                let index = native_values
-                                    .data
-                                    .binary_search_by_key(&f.0, |(function, _)| function.0)
-                                    .expect("prepared native callable");
-                                constants[native_values.data[index].1 as usize]
-                            } else {
-                                heap.alloc_record(
-                                    ObjectKind::Closure,
-                                    &[Value::int(i64::from(f.0))],
-                                )?
-                            };
-                        if !type_checks.accepts(p, &heap, global.ty, closure)? {
-                            return Err(HeapError::TypeMismatch.into());
-                        }
-                        heap.cell_initialize(cell, closure)?;
+                    if !type_checks.accepts(p, &heap, global.ty, closure)? {
+                        return Err(HeapError::TypeMismatch.into());
                     }
+                    heap.cell_initialize(cell, closure)?;
                 }
             }
         }
@@ -222,12 +197,10 @@ impl Vm {
             .map(|i| SymbolId(i as u32));
         let task_index = ChargedVec::new(&usage, 1)?;
         // Pay for accelerators only after required roots and slots are ready.
-        // Snapshot restoration still needs this quota for its incoming data.
         if optional_index != 0
-            && (!initialize
-                || program_charge
-                    .resize(program_charge.bytes() + optional_index)
-                    .is_err())
+            && program_charge
+                .resize(program_charge.bytes() + optional_index)
+                .is_err()
         {
             program.disable_text_matches();
         }

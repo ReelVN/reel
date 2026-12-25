@@ -87,13 +87,12 @@ fn invalid_late_field_cannot_publish_an_earlier_assignment() {
 
 #[test]
 fn a_prepared_batch_rechecks_mutable_arguments_and_new_readers() {
-    static TRIPLE: HostPropertyValidator =
-        HostPropertyValidator::new("test.triple", 1, |view, _, _, value| {
-            if view.sequence_len(value)? != 3 {
-                return Err(HeapError::TypeMismatch);
-            }
-            Ok(())
-        });
+    static TRIPLE: HostPropertyValidator = HostPropertyValidator::new(|view, _, _, value| {
+        if view.sequence_len(value)? != 3 {
+            return Err(HeapError::TypeMismatch);
+        }
+        Ok(())
+    });
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let target = host(&mut heap, &[0], true, Some(&TRIPLE));
     let values = heap.alloc_array(&[Value::int(1); 3]).unwrap();
@@ -206,13 +205,12 @@ fn authoritative_batch_budget_failure_changes_no_values_and_warm_publication_reu
 }
 #[test]
 fn property_validator_reads_pause_without_publishing_partial_updates() {
-    static MANY_READS: HostPropertyValidator =
-        HostPropertyValidator::new("test.many-reads", 1, |view, host, _, _| {
-            for index in 0..200 {
-                view.read(id(host, index % 3))?;
-            }
-            Ok(())
-        });
+    static MANY_READS: HostPropertyValidator = HostPropertyValidator::new(|view, host, _, _| {
+        for index in 0..200 {
+            view.read(id(host, index % 3))?;
+        }
+        Ok(())
+    });
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let target = host(&mut heap, &[0; 3], true, Some(&MANY_READS));
     let writes = [0, 1, 2].map(|field| (id(target, field), Value::int(1)));
@@ -298,7 +296,7 @@ fn a_model_follower_defers_adoption_until_commit() {
     assert!(heap.is_model_dict(value).unwrap());
     assert!(heap.object(heap.key(nested).unwrap()).unwrap().model());
 }
-static RANGE: HostPropertyValidator = HostPropertyValidator::new("test.range", 1, range);
+static RANGE: HostPropertyValidator = HostPropertyValidator::new(range);
 
 fn range(view: &PropertyRead<'_>, host: Value, _: u32, _: Value) -> Result<(), HeapError> {
     let fields = view.host_fields(host)?;

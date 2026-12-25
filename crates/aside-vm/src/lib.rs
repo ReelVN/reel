@@ -15,7 +15,6 @@ mod payload;
 pub mod resume;
 mod budget;
 mod slots;
-pub mod snapshot;
 mod type_checks;
 pub mod typed_data;
 mod value;

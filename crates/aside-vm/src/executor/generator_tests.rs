@@ -1,4 +1,4 @@
-//! Generator execution uses the ordinary task, GC, budget and snapshot paths.
+//! Generator execution uses ordinary tasks, GC and instruction budgets.
 use super::review_tests::{collect, gc, retry, tiny};
 use super::*;
 
@@ -176,33 +176,6 @@ fn escaped_fault_keeps_its_origin_and_closes_the_generator() {
     vm.heap.release_root(root).unwrap();
 }
 
-fn reload(vm: &Vm) -> (Vm, crate::snapshot::SnapshotMap) {
-    let registry = crate::snapshot::SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture
-        .step(crate::snapshot::SnapshotBudget { units: 1 })
-        .unwrap()
-        .complete
-    {}
-    let image = capture.finish().unwrap();
-    let image = crate::snapshot::VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(98),
-        &registry,
-    )
-    .unwrap();
-    while !restore
-        .step(crate::snapshot::SnapshotBudget { units: 1 })
-        .unwrap()
-        .complete
-    {}
-    restore.finish().unwrap()
-}
-
 #[test]
 fn iterator_resume_checks_word_offsets_on_both_sides_of_the_call() {
     for child in [false, true] {
@@ -229,16 +202,12 @@ fn iterator_resume_checks_word_offsets_on_both_sides_of_the_call() {
                 matches!(s.pending, Some(Pending::GeneratorStart { call,.. }) if call == last)
             }
         });
-        let (mut restored, map) = reload(&vm);
-        assert_eq!(
-            returned(&mut restored, map.task(task).unwrap()).as_bool(),
-            Some(true)
-        );
+        assert_eq!(returned(&mut vm, task).as_bool(), Some(true));
     }
 }
 
 #[test]
-fn suspended_and_budget_paused_restore_preserve_cursor_and_gc_roots() {
+fn suspended_and_budget_paused_generators_preserve_cursors_and_gc_roots() {
     for pause_copy in [false, true] {
         let mut vm = load(simple());
         let generator = call(&mut vm, 0, &[]);
@@ -261,18 +230,13 @@ fn suspended_and_budget_paused_restore_preserve_cursor_and_gc_roots() {
             None
         };
         collect(&mut vm);
-        let (mut restored, map) = reload(&vm);
-        let generator = map.value(generator).unwrap();
         if let Some(task) = task {
-            let value = returned(&mut restored, map.task(task).unwrap());
-            assert_eq!(
-                restored.heap.sequence_get(value, 1).unwrap().as_int(),
-                Some(41)
-            );
+            let value = returned(&mut vm, task);
+            assert_eq!(vm.heap.sequence_get(value, 1).unwrap().as_int(), Some(41));
         } else {
-            assert_eq!(pair(&mut restored, generator).1.as_int(), Some(41));
+            assert_eq!(pair(&mut vm, generator).1.as_int(), Some(41));
         }
-        assert_eq!(pair(&mut restored, generator).1.as_int(), Some(1));
+        assert_eq!(pair(&mut vm, generator).1.as_int(), Some(1));
         vm.heap.release_root(root).unwrap();
     }
 }
@@ -402,19 +366,6 @@ fn cancelling_a_pending_yield_keeps_the_caught_fault() {
         task,
         |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorCapture { part: 3, .. }))),
     );
-    let (mut resumed, map) = reload(&vm);
-    let id = map.task(task).unwrap();
-    let RunOutcome::BudgetYield(needed) = resumed.run_slice(id, tiny(), || 0).unwrap() else {
-        panic!()
-    };
-    let mut budget = tiny();
-    retry(&mut budget, needed);
-    resumed.run_slice(id, budget, || 0).unwrap();
-    assert!(
-        !matches!(resumed.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && resumed.active.caught.data.is_empty()),
-        "catch detached before yield publication"
-    );
-
     vm.cancel_cooperatively(task).unwrap();
     let RunOutcome::Fault(d) = run(&mut vm, task) else {
         panic!("expected cancellation")
@@ -434,7 +385,7 @@ fn cancelling_a_pending_yield_keeps_the_caught_fault() {
 }
 
 #[test]
-fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
+fn catch_rethrow_survives_yield_and_gc_with_original_fault_identity() {
     let mut vm = yield_in_catch();
     let generator = call(&mut vm, 0, &[]);
     let root = vm
@@ -444,24 +395,19 @@ fn catch_rethrow_survives_yield_gc_and_snapshot_with_original_fault_identity() {
     assert_eq!(pair(&mut vm, generator).1.as_int(), Some(41));
     assert!(vm.active.caught.data.is_empty());
     collect(&mut vm);
-    let (mut restored, map) = reload(&vm);
-    let generator = map.value(generator).unwrap();
-    let task = restored
+    let task = vm
         .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
         .unwrap();
-    let RunOutcome::Fault(delivery) = run(&mut restored, task) else {
+    let RunOutcome::Fault(delivery) = run(&mut vm, task) else {
         panic!("expected rethrow")
     };
-    let info = restored.delivery_fault(delivery).unwrap().unwrap();
+    let info = vm.delivery_fault(delivery).unwrap().unwrap();
     assert_eq!(info.location.code.function, FunctionId(1));
     assert_eq!(
         info.location.pc,
         test_pc(&vm, info.location.code.function.0, 1)
     );
-    assert_eq!(
-        restored.delivery_value(delivery).unwrap().as_int(),
-        Some(41)
-    );
+    assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(41));
     vm.heap.release_root(root).unwrap();
 }
 
@@ -682,72 +628,5 @@ fn generator_and_array_iteration_report_actual_cost_and_reuse_storage() {
             measured.count_total
         );
         vm.heap.release_root(root).unwrap();
-    }
-}
-
-#[test]
-fn restore_rejects_forged_suspended_bitmap_and_restore_cursor() {
-    for bitmap in [false, true] {
-        let mut vm = load(simple());
-        let generator = call(&mut vm, 0, &[]);
-        let _root = vm
-            .heap
-            .add_root(RootOwner(9), RootKind::Host, generator)
-            .unwrap();
-        pair(&mut vm, generator);
-        if bitmap {
-            let registers = vm.heap.get_field(generator, 8).unwrap();
-            vm.heap.set_field(registers, 0, Value::int(7)).unwrap();
-        } else {
-            let task = vm
-                .start(FunctionId(2), &[generator], RootOwner(9), Context::Ordinary)
-                .unwrap();
-            super::review_tests::reach(
-                &mut vm,
-                task,
-                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorRestore { .. }))),
-            );
-            let Some(Frame::Script(frame)) = vm.active.frames.data.last_mut() else {
-                unreachable!()
-            };
-            frame.pending = Some(Pending::GeneratorRestore {
-                part: 99,
-                index: 0,
-                closing: false,
-            });
-        }
-        let registry = crate::snapshot::SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture
-            .step(crate::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let image = capture.finish().unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            vm.program().clone(),
-            RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(98),
-            &registry,
-        )
-        .unwrap();
-        let mut rejected = false;
-        for _ in 0..50000 {
-            match restore.step(crate::snapshot::SnapshotBudget { units: 1 }) {
-                Err(crate::snapshot::SnapshotError::Invalid(_)) => {
-                    rejected = true;
-                    break;
-                }
-                Err(error) => panic!("unexpected restore rejection: {error:?}"),
-                Ok(progress) if progress.complete => break,
-                Ok(_) => (),
-            }
-        }
-        assert!(
-            rejected,
-            "forged generator state must fail candidate admission"
-        );
     }
 }

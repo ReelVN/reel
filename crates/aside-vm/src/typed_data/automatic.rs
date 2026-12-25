@@ -28,7 +28,7 @@ impl RegistryInitCursor {
         table: &VerifiedResumeTable,
         owner: RootOwner,
     ) -> Result<Self, SchemaError> {
-        if vm.program().snapshot_identity() != table.program.snapshot_identity() {
+        if vm.program().program_identity() != table.program.program_identity() {
             return Err(SchemaError::Contract(
                 "State declarations belong to another current program",
             ));

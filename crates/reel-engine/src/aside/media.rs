@@ -470,7 +470,7 @@ fn settle_cue(heap: &mut Heap, cue: Value) -> Result<bool, AdapterError> {
     Ok(true)
 }
 pub(super) static READONLY: aside_vm::HostPropertyValidator =
-    aside_vm::HostPropertyValidator::new("reel.media", 1, readonly);
+    aside_vm::HostPropertyValidator::new(readonly);
 
 pub(super) fn readonly(
     _: &aside_vm::PropertyRead<'_>,

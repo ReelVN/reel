@@ -48,7 +48,7 @@ pub(in crate::aside) fn is_token(heap: &Heap, value: Value) -> bool {
 }
 
 pub(super) static VALIDATOR: aside_vm::HostPropertyValidator =
-    aside_vm::HostPropertyValidator::new("reel.override", 1, validate);
+    aside_vm::HostPropertyValidator::new(validate);
 
 pub(super) fn validate(
     heap: &aside_vm::PropertyRead<'_>,

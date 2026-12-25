@@ -1,7 +1,7 @@
 //! One argument cursor for script calls, native calls and default expressions.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) struct CallArguments {
     pub source: ArgSource,
     pub copied: u32,

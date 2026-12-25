@@ -18,7 +18,7 @@
 
 - Aside 值现占 8 字节。宿主通过 `Heap::int` 和 `Heap::as_int` 处理完整的有符号 64 位整数，通过 `RootHandle` 交换对象标识。
 
-- 精确 VM 快照格式升至 10，保存单字节寄存器索引、执行状态、任务栈、尚未关闭的闭包捕获、装箱整数、固定的实例布局和每个观测来源的单份弱订阅。旧版精确快照不再读取。剧情存档 `REELCHK2` 容器格式不变。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
+- 移除精确 VM 快照接口和 `aside_std::register_snapshots`。`Value` 和 `RootHandle` 不再实现 serde 接口。宿主校验器改用 `HostPropertyValidator::new(callback)`。剧情存档 `REELCHK2` 容器格式不变。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
 
 - VM 切片按缓冲区实际扩容和类实例布局计费。堆会统计捕获变量的存储单元和故障对象占用的空间。超过配置的栈上限时报告 `WindowCapacity`。显式 GC 字节上限对首个待释放载荷也生效，宿主可用 `Heap::gc_budget()` 处理较大的分配。
 

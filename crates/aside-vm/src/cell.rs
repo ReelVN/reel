@@ -3,7 +3,7 @@ use crate::bytecode::{BuiltinType, ModuleId, TypeId};
 use crate::payload::Payload;
 use crate::{Heap, HeapError, ObjectKind, Value, ValueTag};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellContract {
     pub mutable: bool,
     pub ty: BuiltinType,
@@ -30,16 +30,15 @@ pub struct CellInfo {
     pub initialized: bool,
     pub contract: CellContract,
 }
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(crate) struct OpenSlot {
     pub task: u32,
     pub reg: u32,
     pub slot: u32,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct CellState {
-    /// Owner task slot and stack offset, restored with the owning task.
+    /// Owner task slot and stack offset.
     pub open: Option<OpenSlot>,
     pub value: Option<Value>,
     pub contract: CellContract,

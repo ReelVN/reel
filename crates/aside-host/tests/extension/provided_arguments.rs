@@ -91,85 +91,59 @@ fn provided_arguments_preserve_presence_order_spreads_and_bound_receivers() {
     let main = function("main");
     let method = function("sample::record");
     let support = aside_host::runtime_support(&program, &contracts, &[], &[]).unwrap();
-    for restore in [false, true] {
-        let mut vm = Vm::load(
-            program.clone(),
-            support.clone(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let mut host = Host {
-            method,
-            calls: Vec::new(),
+    let mut vm = Vm::load(
+        program.clone(),
+        support.clone(),
+        VmLimits::default(),
+        SessionEpoch(1),
+    )
+    .unwrap();
+    let mut host = Host {
+        method,
+        calls: Vec::new(),
+    };
+    for entry in [compiled.entry, main] {
+        let task = vm
+            .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        let mut budget = SliceBudget {
+            instructions: 1,
+            work: 1,
+            allocation_bytes: 0,
+            deadline_ns: None,
         };
-        let mut epochs = 1;
-        for entry in [compiled.entry, main] {
-            let mut task = vm
-                .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            let mut budget = SliceBudget {
-                instructions: 1,
-                work: 1,
-                allocation_bytes: 0,
-                deadline_ns: None,
-            };
-            loop {
-                match vm.run_slice(task, budget, || 0).unwrap() {
-                    RunOutcome::BudgetYield(usage) => {
-                        budget.work = usage.required_work.max(1);
-                        budget.allocation_bytes = usage.required_allocation;
-                    }
-                    RunOutcome::HostCall(ticket) => {
-                        let native = &vm.program().package().natives[ticket.native.index()];
-                        if vm.program().package().symbols[native.symbol.index()] == "sample::record"
-                        {
-                            (record.invoke)(&mut host, &mut vm, ticket).unwrap();
-                        } else {
-                            (bind.invoke)(&mut host, &mut vm, ticket).unwrap();
-                        }
-                    }
-                    RunOutcome::Returned(id) => {
-                        vm.discard_delivery(id).unwrap();
-                        break;
-                    }
-                    other => panic!("unexpected native call outcome {other:?}"),
+        loop {
+            match vm.run_slice(task, budget, || 0).unwrap() {
+                RunOutcome::BudgetYield(usage) => {
+                    budget.work = usage.required_work.max(1);
+                    budget.allocation_bytes = usage.required_allocation;
                 }
-                if restore {
-                    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
-                    let registry = SnapshotRegistry::default();
-                    let mut capture = vm.snapshot_begin(&registry).unwrap();
-                    while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-                    let image =
-                        VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-                    epochs += 1;
-                    let mut loading = Vm::restore_begin(
-                        &image,
-                        program.clone(),
-                        support.clone(),
-                        VmLimits::default(),
-                        SessionEpoch(epochs),
-                        &registry,
-                    )
-                    .unwrap();
-                    while !loading.step(SnapshotBudget::default()).unwrap().complete {}
-                    let (loaded, map) = loading.finish().unwrap();
-                    vm = loaded;
-                    task = map.task(task).unwrap();
+                RunOutcome::HostCall(ticket) => {
+                    let native = &vm.program().package().natives[ticket.native.index()];
+                    if vm.program().package().symbols[native.symbol.index()] == "sample::record" {
+                        (record.invoke)(&mut host, &mut vm, ticket).unwrap();
+                    } else {
+                        (bind.invoke)(&mut host, &mut vm, ticket).unwrap();
+                    }
                 }
+                RunOutcome::Returned(id) => {
+                    vm.discard_delivery(id).unwrap();
+                    break;
+                }
+                other => panic!("unexpected native call outcome {other:?}"),
             }
         }
-        assert_eq!(
-            host.calls,
-            vec![
-                vec![(0, Some(7))],
-                vec![(0, Some(7)), (1, None)],
-                vec![(2, Some(5)), (0, Some(7))],
-                vec![(2, Some(9)), (0, Some(7))],
-                vec![],
-                vec![(1, None)],
-                vec![(2, Some(11))],
-            ]
-        );
     }
+    assert_eq!(
+        host.calls,
+        vec![
+            vec![(0, Some(7))],
+            vec![(0, Some(7)), (1, None)],
+            vec![(2, Some(5)), (0, Some(7))],
+            vec![(2, Some(9)), (0, Some(7))],
+            vec![],
+            vec![(1, None)],
+            vec![(2, Some(11))],
+        ]
+    );
 }

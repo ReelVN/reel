@@ -245,8 +245,8 @@ fn shared_fixtures_roundtrip_source_and_disassembly() {
         let original = verify(p, limits()).unwrap();
         let loaded = VerifiedProgram::decode(&bytes, limits()).unwrap();
         assert_eq!(
-            original.snapshot_identity(),
-            loaded.snapshot_identity(),
+            original.program_identity(),
+            loaded.program_identity(),
             "canonical code identity {name}"
         );
         let mut a = String::new();

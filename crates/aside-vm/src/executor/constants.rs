@@ -1,11 +1,11 @@
 //! Lazy literal materialization. The weak cache never participates in tracing;
-//! all builders and parent cursors are ordinary rooted, snapshotable values.
+//! all builders and parent cursors are ordinary rooted values.
 use super::*;
 use slotmap::Key;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) struct ConstantWork {
     pub dest: Reg,
     pub id: ConstId,

@@ -14,7 +14,7 @@ pub(super) use strings::TextWork;
 
 pub(super) use crate::BuiltinMethod as Builtin;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) struct BuiltinCall {
     descriptor: DescriptorId,
     dest: Reg,

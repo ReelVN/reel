@@ -49,16 +49,12 @@ fn retain_tail(
     result
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct History {
     pub value: Value,
     groups: usize,
     first_group: Option<u64>,
-    #[serde(skip)]
     first_line: Option<usize>,
-    #[serde(skip)]
     keys: super::super::observable::SchemaKeys,
-    #[serde(skip)]
     empty_media: Option<RootHandle>,
 }
 

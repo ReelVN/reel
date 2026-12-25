@@ -1,7 +1,7 @@
 //! Stable bottom-up merges with one rooted, double-width working array.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 enum SortPhase {
     Copy,
     Merge,
@@ -12,7 +12,7 @@ enum SortPhase {
     Trim,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct SortWork {
     call: BuiltinCall,
     comparator: Option<FunctionId>,

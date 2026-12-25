@@ -46,7 +46,6 @@ enum Proposal {
     Subscriber { mapped: bool },
 }
 
-
 impl Proposal {
     fn rebound(self) -> bool {
         matches!(self, Self::Input { rebound: true })
@@ -971,17 +970,16 @@ mod tests {
         let reference = heap.alloc_property_ref(source, true).unwrap();
         let pair = host(&mut heap, &[Value::int(1), Value::int(1)], true);
         let key = heap.key(pair).unwrap();
-        static PAIR: HostPropertyValidator =
-            HostPropertyValidator::new("test.pair", 1, |heap, host, _, _| {
-                let fields = heap.host_fields(host)?;
-                let a = heap.dict_entry(fields, 0)?.1.as_int().unwrap();
-                let b = heap.dict_entry(fields, 1)?.1.as_int().unwrap();
-                if a != b {
-                    Err(HeapError::TypeMismatch)
-                } else {
-                    Ok(())
-                }
-            });
+        static PAIR: HostPropertyValidator = HostPropertyValidator::new(|heap, host, _, _| {
+            let fields = heap.host_fields(host)?;
+            let a = heap.dict_entry(fields, 0)?.1.as_int().unwrap();
+            let b = heap.dict_entry(fields, 1)?.1.as_int().unwrap();
+            if a != b {
+                Err(HeapError::TypeMismatch)
+            } else {
+                Ok(())
+            }
+        });
         heap.metadata_mut(key).unwrap().host_validator = Some(&PAIR);
         for field in 0..2 {
             heap.bind_host_property(PropertyId { host: pair, field }, reference)

@@ -1,10 +1,6 @@
 pub mod support;
 use aside_host::{aside_compiler, aside_vm};
-use aside_vm::{
-    GcBudget, GcPhase, RootOwner, SessionEpoch, bytecode as bc,
-    executor::*,
-    snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot},
-};
+use aside_vm::{GcBudget, GcPhase, RootOwner, bytecode as bc, executor::*};
 use support::{
     Dispatch::ReadOnlyLeaves,
     ProgramFormat::{Asb, Direct},
@@ -31,7 +27,7 @@ fn main() {
     for index in 0..3 {
         if draw(min:0,max:1000)!=other.int(0,1000) || rng.float()!=other.float() {throw "stream state";}
     }
-    if wide - 1 != boundary || exact((wide,"test"))[0] != 140737488355328 {throw "boxed restore";}
+    if wide - 1 != boundary || exact((wide,"test"))[0] != 140737488355328 {throw "boxed integer";}
     let item={n:7};
     if rng.pick(items:(item,))!=item || rng.pick([item])!=item {throw "pick identity";}
     let path:Curve=motion(curve(({time:0,value:0},{time:1,value:10})));
@@ -51,44 +47,14 @@ fn main() {
 }
 "#;
 
-fn restore(vm: &mut Vm, task: TaskId, epoch: &mut u64) -> TaskId {
-    let mut registry = SnapshotRegistry::default();
-    aside_std::register_snapshots(&mut registry).unwrap();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    *epoch += 1;
-    let support = aside_host::runtime_support(
-        vm.program(),
-        &aside_std::contracts(),
-        aside_std::types(),
-        &[],
-    )
-    .unwrap();
-    let mut loading = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        support,
-        VmLimits::default(),
-        SessionEpoch(*epoch),
-        &registry,
-    )
-    .unwrap();
-    while !loading.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (loaded, map) = loading.finish().unwrap();
-    *vm = loaded;
-    map.task(task).unwrap()
-}
-
 #[test]
-fn standard_nominal_methods_and_generic_tuple_survive_asb_gc_and_every_slice_restore() {
+fn standard_nominal_methods_and_generic_tuple_survive_asb_and_gc() {
     let script = Script::compile(SOURCE);
     let entry = function_id(&script.program, "main");
-    for (format, snapshots) in [(Direct, false), (Asb, true)] {
-        let (mut vm, mut library) = script.load(format, ReadOnlyLeaves, VmLimits::default());
-        let mut epoch = 1;
+    for format in [Direct, Asb] {
+        let (mut vm, library) = script.load(format, ReadOnlyLeaves, VmLimits::default());
         for function in [script.initializer, entry] {
-            let mut task = vm
+            let task = vm
                 .start(function, &[], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
             let mut budget = SliceBudget {
@@ -140,10 +106,6 @@ fn standard_nominal_methods_and_generic_tuple_survive_asb_gc_and_every_slice_res
                     ..Default::default()
                 })
                 .unwrap();
-                if snapshots {
-                    task = restore(&mut vm, task, &mut epoch);
-                    library = aside_std::StandardLibrary::new(vm.program());
-                }
                 assert!(step < 99_999, "execution must make progress");
             }
         }

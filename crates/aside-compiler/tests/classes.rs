@@ -307,8 +307,7 @@ fn class_payload_charges_match_capacity_growth_and_inheritance() {
 }
 
 #[test]
-fn snapshots_resume_instruction_work_and_exception_cleanup_without_replaying_code() {
-    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
+fn class_initialization_and_exception_cleanup_run_once_across_slices() {
     let source = r#"
         let mut writes = 0;
         class CounterBase {
@@ -376,7 +375,6 @@ fn snapshots_resume_instruction_work_and_exception_cleanup_without_replaying_cod
             .position(|f| package.symbols[f.name.index()] == "main")
             .unwrap() as u32,
     );
-    let registry = SnapshotRegistry::default();
     let mut vm = Vm::load(
         compiled.program,
         bc::RuntimeSupport::default(),
@@ -388,56 +386,8 @@ fn snapshots_resume_instruction_work_and_exception_cleanup_without_replaying_cod
         .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
     finish(&mut vm, init, false);
-    let mut task = vm
+    let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
-    let mut budget = SliceBudget {
-        instructions: 1,
-        work: 1,
-        allocation_bytes: 0,
-        deadline_ns: None,
-    };
-    let mut epochs = 1;
-    loop {
-        let outcome = vm.run_slice(task, budget, || 0).unwrap();
-        if let RunOutcome::BudgetYield(usage) = outcome {
-            budget.work = usage.required_work.max(1);
-            budget.allocation_bytes = usage.required_allocation;
-        }
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-        let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-        epochs += 1;
-        assert!(
-            epochs < 4000,
-            "execution must make progress across restores"
-        );
-        let mut restoring = Vm::restore_begin(
-            &image,
-            bc::verify(package.clone(), bc::Limits::default()).unwrap(),
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(epochs),
-            &registry,
-        )
-        .unwrap();
-        while !restoring.step(SnapshotBudget::default()).unwrap().complete {}
-        let (loaded, map) = restoring.finish().unwrap();
-        vm = loaded;
-        task = map.task(task).unwrap();
-        match outcome {
-            RunOutcome::Returned(id) => {
-                assert_eq!(
-                    vm.delivery_value(map.delivery(id).unwrap())
-                        .unwrap()
-                        .as_int(),
-                    Some(42)
-                );
-                break;
-            }
-            RunOutcome::BudgetYield(_) => (),
-            other => panic!("unexpected snapshot execution outcome: {other:?}"),
-        }
-    }
-    eprintln!("restored at {} separate execution boundaries", epochs - 1);
+    assert_eq!(finish(&mut vm, task, true).as_int(), Some(42));
 }

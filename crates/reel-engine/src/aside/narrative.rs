@@ -599,7 +599,7 @@ pub(super) struct Narrative {
 use super::observable::{array, publish, record};
 
 pub(super) static AUTO_CONDITION: aside_vm::HostPropertyValidator =
-    aside_vm::HostPropertyValidator::new("reel.auto-condition", 1, auto_condition_validator);
+    aside_vm::HostPropertyValidator::new(auto_condition_validator);
 
 pub(super) fn auto_condition_validator(
     _: &aside_vm::PropertyRead<'_>,

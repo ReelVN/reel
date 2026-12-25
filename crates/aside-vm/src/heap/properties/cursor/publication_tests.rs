@@ -1,7 +1,6 @@
 use super::*;
 
-static SELECTION: HostPropertyValidator =
-    HostPropertyValidator::new("test.selection", 1, selection);
+static SELECTION: HostPropertyValidator = HostPropertyValidator::new(selection);
 
 fn selection(view: &PropertyRead<'_>, host: Value, _: u32, _: Value) -> Result<(), HeapError> {
     let length = view.read(PropertyId { host, field: 0 })?.as_int().unwrap();
@@ -69,17 +68,16 @@ fn prepare(
 
 #[test]
 fn property_validator_reads_recheck_a_peer_before_single_field_publication() {
-    static LIMIT: HostPropertyValidator =
-        HostPropertyValidator::new("test.limit", 1, |view, host, _, value| {
-            let limit = view.read(PropertyId {
-                host: view.host_payload(host, 0)?,
-                field: 0,
-            })?;
-            if value.as_int().unwrap() > limit.as_int().unwrap() {
-                return Err(HeapError::TypeMismatch);
-            }
-            Ok(())
-        });
+    static LIMIT: HostPropertyValidator = HostPropertyValidator::new(|view, host, _, value| {
+        let limit = view.read(PropertyId {
+            host: view.host_payload(host, 0)?,
+            field: 0,
+        })?;
+        if value.as_int().unwrap() > limit.as_int().unwrap() {
+            return Err(HeapError::TypeMismatch);
+        }
+        Ok(())
+    });
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let peer = super::tests::host(&mut heap, 10);
     let fields = heap.alloc_dict().unwrap();
@@ -244,9 +242,7 @@ fn publication_preserves_validation_and_binding_permissions_across_restarts() {
 }
 
 #[test]
-fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
-    use crate::heap::snapshot::test_support::roundtrip_heap;
-    use crate::snapshot::SnapshotRegistry;
+fn publication_permission_and_original_inputs_survive_gc() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = service(&mut heap);
     let follower = super::tests::host(&mut heap, 0);
@@ -282,28 +278,11 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
     while heap.phase() != GcPhase::Idle {
         heap.gc_step(crate::GcBudget::default()).unwrap();
     }
-    let mut registry = SnapshotRegistry::default();
-    registry.register_validator(&SELECTION).unwrap();
-    let (mut restored, map) = roundtrip_heap(&heap, &registry);
-    let source = map.value(source).unwrap();
-    let mapped = map.value(mapped).unwrap();
-    let follower = PropertyId {
-        host: map.value(follower.host).unwrap(),
-        field: 0,
-    };
-    assert_eq!(
-        restored.property_argument(mapped).unwrap().as_float(),
-        Some(1.)
-    );
-    let plan = PropertyBatch::from_value(map.value(plan.value()).unwrap());
-    let update = writes(source, 12, 10);
-    assert_eq!(values(&restored, source), [0, 0]);
-    let (required, _) = prepare(&mut restored, plan, &update).unwrap();
-    restored.commit_property_batch(plan, required).unwrap();
-    assert_eq!(values(&restored, source), [12, 10]);
-    assert_eq!(
-        restored.host_property(follower).unwrap().as_float(),
-        Some(-19.)
-    );
-    assert!(!restored.property_source(follower).unwrap().1);
+    assert_eq!(heap.property_argument(mapped).unwrap().as_float(), Some(1.));
+    assert_eq!(values(&heap, source), [0, 0]);
+    let (required, _) = prepare(&mut heap, plan, &update).unwrap();
+    heap.commit_property_batch(plan, required).unwrap();
+    assert_eq!(values(&heap, source), [12, 10]);
+    assert_eq!(heap.host_property(follower).unwrap().as_float(), Some(-19.));
+    assert!(!heap.property_source(follower).unwrap().1);
 }

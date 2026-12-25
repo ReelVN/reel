@@ -2,7 +2,7 @@
 //! and destination versions cover mutations by other tasks between slices.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) enum CaptureKind {
     Elements,
     PositionalArguments,
@@ -10,7 +10,7 @@ pub(in crate::executor) enum CaptureKind {
     Children,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct SpreadCapture {
     pub kind: CaptureKind,
     pub index: u32,
@@ -19,7 +19,7 @@ pub(in crate::executor) struct SpreadCapture {
     pub destination_version: u64,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) enum DictFinish {
     Instruction,
     Build {
@@ -29,7 +29,7 @@ pub(in crate::executor) enum DictFinish {
     },
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(in crate::executor) struct DictSpread {
     pub source: Reg,
     pub index: u32,

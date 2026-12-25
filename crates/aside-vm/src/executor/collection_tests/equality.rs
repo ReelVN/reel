@@ -1,6 +1,5 @@
 //! Exercise byte equality, bounded yields, and resumable cursors.
 use super::*;
-use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
 fn comparison(left: Const, right: Const, negated: bool) -> BytecodePackage {
     package(
@@ -166,63 +165,5 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
     p.functions[0].code[1].operands[1] = 4;
     for deadline in [false, true] {
         exercise_comparison(&p, true, 31, deadline, false);
-    }
-}
-
-fn pause(vm: &mut Vm, task: TaskId) -> ScriptFrame {
-    for _ in 0..10000 {
-        if let Some(Frame::Script(frame)) = vm.active.frames.data.last().copied()
-            && matches!(frame.pending, Some(Pending::Equality { .. }))
-            && vm
-                .active
-                .equality_cursors
-                .data
-                .first()
-                .copied()
-                .unwrap_or(0)
-                > 0
-        {
-            return frame;
-        }
-        assert!(matches!(tick(vm, task), RunOutcome::BudgetYield(_)));
-    }
-    panic!("long comparison must yield with a retained cursor");
-}
-
-#[test]
-fn partial_byte_comparison_restores_its_existing_snapshot_cursor() {
-    for bytes in [false, true] {
-        let text = "中文🙂".repeat(256);
-        let value = if bytes {
-            Const::Bytes(text.into_bytes())
-        } else {
-            Const::Utf8(text)
-        };
-        let mut vm = load(comparison(value.clone(), value, false));
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
-            .unwrap();
-        pause(&mut vm, task);
-        let cursor = vm.active.equality_cursors.data.clone();
-        let registry = SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            vm.program().clone(),
-            RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(82),
-            &registry,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored, map) = restore.finish().unwrap();
-        assert_eq!(restored.active.equality_cursors.data, cursor);
-        assert_eq!(
-            returned(&mut restored, map.task(task).unwrap()).as_bool(),
-            Some(true)
-        );
     }
 }

@@ -1,7 +1,7 @@
 //! Public VM execution slice, rooted delivery, and native response contract.
 use crate::bytecode::{self, *};
 use crate::{HeapError, HeapId, HeapLimits, HeapStats, RootOwner, SessionEpoch, Value};
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskId {
@@ -9,14 +9,14 @@ pub struct TaskId {
     pub(super) epoch: SessionEpoch,
     pub(super) serial: u64,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModuleInstanceId(pub u32);
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodeRef {
     pub function: FunctionId,
     pub version: u64,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Location {
     pub code: CodeRef,
     pub pc: Pc,
@@ -45,7 +45,7 @@ pub struct WaitId {
     pub(super) epoch: SessionEpoch,
     pub(super) serial: u64,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeInput {
     Entry,
     Continue { version: u64, stage: u64 },
@@ -55,7 +55,7 @@ pub enum NativeInput {
     WaitingReturned,
     WaitingFault,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContextFlags {
     pub no_wait: bool,
     pub init: bool,
@@ -70,7 +70,7 @@ impl From<Context> for ContextFlags {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContinuationState {
     pub version: u64,
     pub stage: u64,
@@ -202,7 +202,7 @@ impl Default for SliceBudget {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SliceUsage {
     pub instructions: u32,
     pub work: u64,
@@ -227,7 +227,7 @@ pub enum RunOutcome {
     Fault(DeliveryId),
     ResourceBlocked(ResourceBlocked),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockedResource {
     HeapObjects,
     CatchRecords,
@@ -236,7 +236,7 @@ pub enum BlockedResource {
     WindowValues,
     HeapBytes,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceBlocked {
     pub task: TaskId,
     pub resource: BlockedResource,
@@ -248,7 +248,6 @@ pub struct ResourceBlocked {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-#[derive(serde::Serialize, serde::Deserialize)]
 pub enum FaultKind {
     Thrown = 0,
     Type = 1,
@@ -348,24 +347,24 @@ pub struct VmStats {
     pub unwinds: u32,
     pub comparison_depth: u32,
     pub native_entries: u64,
-    /// Live weak method bindings reused by this VM; reset on restore.
+    /// Live weak method bindings reused by this VM.
     pub native_binding_hits: u64,
-    /// Binding cache misses or values rejected by the GC cutoff; reset on restore.
+    /// Binding cache misses or values rejected by the GC cutoff.
     pub native_binding_misses: u64,
-    /// Live script method bindings reused from the shared weak cache; reset on restore.
+    /// Live script method bindings reused from the shared weak cache.
     pub script_binding_hits: u64,
-    /// Script binding misses or GC-unconfirmed values recreated; reset on restore.
+    /// Script binding misses or GC-unconfirmed values recreated.
     pub script_binding_misses: u64,
     pub native_resumes: u64,
     pub slices: u64,
-    /// Instructions admitted by completed run_slice calls; reset on restore.
+    /// Instructions admitted by completed run_slice calls.
     pub cumulative_instructions: u64,
-    /// Work admitted by completed run_slice calls; reset on restore.
+    /// Work admitted by completed run_slice calls.
     pub cumulative_work: u64,
-    /// Successfully started scheduled or lazy observer recomputations; reset on restore.
+    /// Successfully started scheduled or lazy observer recomputations.
     /// Initial observer construction is excluded.
     pub derived_starts: u64,
-    /// Standard derived outputs registered successfully by respond_derive; reset on restore.
+    /// Standard derived outputs registered successfully by respond_derive.
     pub derived_outputs: u64,
     pub usage: SliceUsage,
     pub heap: HeapStats,

@@ -1,4 +1,4 @@
-//! Shared native methods retain ordinary binder, ownership and snapshot contracts.
+//! Shared native methods use the ordinary binder and live receiver ownership.
 use aside_compiler::{AnalysisOptions, analyze_module, semantic::*};
 use aside_host::{CallContext, Error, NativeBinding, native, source::*};
 use aside_vm::{
@@ -174,14 +174,7 @@ fn fixture(source: &str) -> Fixture {
     }
 }
 
-fn drive(
-    vm: &mut Vm,
-    mut task: TaskId,
-    fixture: &Fixture,
-    tiny: bool,
-    restore: bool,
-) -> Result<Value, FaultKind> {
-    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
+fn drive(vm: &mut Vm, task: TaskId, fixture: &Fixture, tiny: bool) -> Result<Value, FaultKind> {
     let mut budget = if tiny {
         SliceBudget {
             instructions: 1,
@@ -192,7 +185,6 @@ fn drive(
     } else {
         SliceBudget::default()
     };
-    let mut epochs = 1;
     for _ in 0..100_000 {
         match vm.run_slice(task, budget, || 0).unwrap() {
             RunOutcome::BudgetYield(usage) => {
@@ -231,26 +223,6 @@ fn drive(
                 ..Default::default()
             })
             .unwrap();
-        }
-        if restore {
-            let registry = SnapshotRegistry::default();
-            let mut capture = vm.snapshot_begin(&registry).unwrap();
-            while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-            let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-            epochs += 1;
-            let mut loading = Vm::restore_begin(
-                &image,
-                fixture.program.clone(),
-                fixture.support.clone(),
-                VmLimits::default(),
-                SessionEpoch(epochs),
-                &registry,
-            )
-            .unwrap();
-            while !loading.step(SnapshotBudget::default()).unwrap().complete {}
-            let (loaded, map) = loading.finish().unwrap();
-            *vm = loaded;
-            task = map.task(task).unwrap();
         }
     }
     panic!("shared method execution made no progress");
@@ -301,14 +273,12 @@ fn shared_methods_cover_dynamic_typed_inherited_and_frozen_receivers() {
             let init = vm
                 .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
                 .unwrap();
-            drive(&mut vm, init, &fixture, tiny, false).unwrap();
+            drive(&mut vm, init, &fixture, tiny).unwrap();
             let main = vm
                 .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
             assert_eq!(
-                drive(&mut vm, main, &fixture, tiny, false)
-                    .unwrap()
-                    .as_int(),
+                drive(&mut vm, main, &fixture, tiny).unwrap().as_int(),
                 Some(42)
             );
         }
@@ -346,12 +316,12 @@ fn missing_readonly_and_retired_methods_report_language_faults() {
         let init = vm
             .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
             .unwrap();
-        drive(&mut vm, init, &fixture, true, false).unwrap();
+        drive(&mut vm, init, &fixture, true).unwrap();
         let main = vm
             .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
         assert_eq!(
-            drive(&mut vm, main, &fixture, true, false).unwrap_err(),
+            drive(&mut vm, main, &fixture, true).unwrap_err(),
             expected,
             "{operation}"
         );
@@ -393,26 +363,26 @@ fn retired_receivers_keep_shared_method_identity_without_exposing_instance_field
         let init = vm
             .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
             .unwrap();
-        drive(&mut vm, init, &fixture, true, true).unwrap();
+        drive(&mut vm, init, &fixture, true).unwrap();
         let main = vm
             .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
         assert_eq!(
-            drive(&mut vm, main, &fixture, true, true).unwrap().as_int(),
+            drive(&mut vm, main, &fixture, true).unwrap().as_int(),
             Some(42)
         );
     }
 }
 
 #[test]
-fn extracted_methods_restore_with_the_original_receiver_across_every_slice() {
+fn extracted_methods_keep_the_original_receiver_across_yields() {
     let fixture = fixture(
         r#"
     fn main(){
         let object=make(2,immutable:true);
         let method=object["read"];
         let identity=object.identity;
-        if identity()!=object || method()!=42 {throw "restored receiver";}
+        if identity()!=object || method()!=42 {throw "lost receiver";}
         method(extra:0)
     }
 "#,
@@ -427,12 +397,12 @@ fn extracted_methods_restore_with_the_original_receiver_across_every_slice() {
     let init = vm
         .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
-    drive(&mut vm, init, &fixture, true, false).unwrap();
+    drive(&mut vm, init, &fixture, true).unwrap();
     let main = vm
         .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
     assert_eq!(
-        drive(&mut vm, main, &fixture, true, true).unwrap().as_int(),
+        drive(&mut vm, main, &fixture, true).unwrap().as_int(),
         Some(42)
     );
 }
@@ -450,7 +420,7 @@ fn method_retry_charges_lookup_and_rejects_changed_fields() {
     let init = vm
         .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
-    drive(&mut vm, init, &fixture, false, false).unwrap();
+    drive(&mut vm, init, &fixture, false).unwrap();
     for word in vm.program().package().functions[fixture.main.index()]
         .code
         .words()
@@ -589,53 +559,6 @@ fn weak_method_bindings_reuse_live_values_without_resurrecting_gc_or_retired_rec
 }
 
 #[test]
-fn restored_method_bindings_keep_their_receiver_and_rebuild_weak_cache_cold() {
-    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry};
-    let fixture = fixture("fn main(){make().read()}");
-    let mut vm = Vm::load(
-        fixture.program.clone(),
-        fixture.support.clone(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let fields = vm.heap_mut().alloc_dict().unwrap();
-    let host = vm
-        .heap_mut()
-        .alloc_host(fields, &[Value::int(40)], None)
-        .unwrap();
-    let ty = vm.heap().host_type("sample::types::Base").unwrap();
-    vm.heap_mut().set_host_type(host, ty).unwrap();
-    let method = vm.bind_host_method(host, "read").unwrap().unwrap();
-    vm.heap_mut()
-        .add_root(RootOwner(7), aside_vm::RootKind::Host, method)
-        .unwrap();
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-    let image = capture.finish().unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        fixture.program,
-        fixture.support,
-        VmLimits::default(),
-        SessionEpoch(2),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored, map) = restore.finish().unwrap();
-    let host = map.value(host).unwrap();
-    let method = map.value(method).unwrap();
-    assert!(restored.heap().info(method).is_ok());
-    let before = restored.heap().stats().live_objects;
-    restored.bind_host_method(host, "read").unwrap().unwrap();
-    assert_eq!(restored.heap().stats().live_objects, before + 1);
-    restored.bind_host_method(host, "read").unwrap().unwrap();
-    assert_eq!(restored.heap().stats().live_objects, before + 1);
-}
-
-#[test]
 fn shared_method_tables_are_charged_once_and_add_no_per_object_graph() {
     let fixture = fixture("fn main(){42}");
     let growth = [true, false].map(|methods| {
@@ -701,16 +624,14 @@ fn direct_method_calls_release_receivers_and_bindings() {
     let init = vm
         .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
-    drive(&mut vm, init, &fixture, false, false).unwrap();
+    drive(&mut vm, init, &fixture, false).unwrap();
     let mut retained = None;
     for _ in 0..2 {
         let task = vm
             .start(fixture.main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
         assert_eq!(
-            drive(&mut vm, task, &fixture, false, false)
-                .unwrap()
-                .as_int(),
+            drive(&mut vm, task, &fixture, false).unwrap().as_int(),
             Some(42)
         );
         collect(&mut vm);
@@ -724,8 +645,7 @@ fn direct_method_calls_release_receivers_and_bindings() {
 }
 
 #[test]
-fn method_admission_checks_native_identity_receiver_and_snapshot_fingerprint() {
-    use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry};
+fn method_admission_checks_native_identity_and_receiver() {
     let fixture = fixture("fn main(){42}");
     for mutation in 0..4 {
         let mut support = fixture.support.clone();
@@ -749,37 +669,6 @@ fn method_admission_checks_native_identity_receiver_and_snapshot_fingerprint() {
             .is_err(),
             "mutation={mutation}"
         );
-    }
-    let vm = Vm::load(
-        fixture.program.clone(),
-        fixture.support.clone(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget::default()).unwrap().complete {}
-    let snapshot = capture.finish().unwrap();
-    let mut support = fixture.support.clone();
-    support.host_types[0].methods[0].native = "sample::child_read".into();
-    let mut loading = Vm::restore_begin(
-        &snapshot,
-        fixture.program.clone(),
-        support,
-        VmLimits::default(),
-        SessionEpoch(2),
-        &registry,
-    )
-    .unwrap();
-    loop {
-        match loading.step(SnapshotBudget::default()) {
-            Err(_) => break,
-            Ok(progress) => assert!(
-                !progress.complete,
-                "a changed method table must reject the saved registration fingerprint"
-            ),
-        }
     }
     // Broad host registries may accompany a package that links no methods.
     let minimal = bc::verify(

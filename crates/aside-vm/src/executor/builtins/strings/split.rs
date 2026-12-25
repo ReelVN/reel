@@ -1,7 +1,7 @@
 //! Streaming literal matching and splitting over the VM's chunked UTF-8 storage.
 use super::*;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) enum SplitWork {
     Prefix {
         index: u32,
@@ -27,7 +27,7 @@ pub(super) enum SplitWork {
     },
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) enum Resume {
     Scan(u32),
     Empty(u32),

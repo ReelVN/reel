@@ -89,8 +89,7 @@ fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
 }
 
 #[test]
-fn partially_indexed_dict_restores_and_finishes_with_the_same_order() {
-    use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
+fn partially_indexed_dict_finishes_with_the_same_order() {
     let mut vm = load(literal(64, false));
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
@@ -122,31 +121,11 @@ fn partially_indexed_dict_restores_and_finishes_with_the_same_order() {
         }
     }
     assert!(indexed);
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(82),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored, map) = restore.finish().unwrap();
-    let result = returned(&mut restored, map.task(task).unwrap());
-    assert_eq!(restored.heap.dict_len(result).unwrap(), 64);
+    let result = returned(&mut vm, task);
+    assert_eq!(vm.heap.dict_len(result).unwrap(), 64);
     for position in 0..64 {
         assert_eq!(
-            restored
-                .heap
-                .dict_entry(result, position)
-                .unwrap()
-                .1
-                .as_int(),
+            vm.heap.dict_entry(result, position).unwrap().1.as_int(),
             Some(if position == 7 {
                 64
             } else {

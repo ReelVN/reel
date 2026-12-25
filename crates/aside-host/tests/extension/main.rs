@@ -57,7 +57,7 @@ enum Field {
 #[native(symbol = "sample::gauge")]
 fn gauge(#[aside(context)] context: &mut CallContext<'_, Host>) -> Result<Value, Error> {
     static VALIDATOR: aside_vm::HostPropertyValidator =
-        aside_vm::HostPropertyValidator::new("test.gauge", 1, Field::validate_host);
+        aside_vm::HostPropertyValidator::new(Field::validate_host);
     let heap = context.vm.heap_mut();
     let fields = heap.alloc_dict()?;
     for (index, property) in Field::PROPERTIES.iter().enumerate() {

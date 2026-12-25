@@ -10,7 +10,7 @@ mod prepare;
 mod publication_tests;
 
 /// A private proposal retained in the calling native's continuation values.
-/// The root preserves work across GC. Restoring a snapshot restarts preparation.
+/// The root preserves work across GC.
 #[derive(Clone, Copy, Debug)]
 pub struct PropertyBatch(Value);
 impl PropertyBatch {

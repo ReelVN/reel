@@ -298,7 +298,7 @@ impl Results {
     }
 }
 pub(super) static READONLY: aside_vm::HostPropertyValidator =
-    aside_vm::HostPropertyValidator::new("reel.result", 1, readonly);
+    aside_vm::HostPropertyValidator::new(readonly);
 
 pub(super) fn readonly(
     heap: &aside_vm::PropertyRead<'_>,

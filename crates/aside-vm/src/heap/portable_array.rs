@@ -4,17 +4,8 @@ use super::*;
 use crate::HeapReservation;
 use crate::bytecode::{BuiltinType, TypeDef, TypeId};
 use crate::typed_data::{DataType, Registry, SchemaError, data_type};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct ArrayShape {
-    pub(super) element: DataType,
-    package_types: BTreeMap<DataType, TypeId>,
-}
-
 pub(super) struct PortableArrayItem {
-    pub(super) shape: ArrayShape,
+    pub(super) element: DataType,
     pub(super) work: u64,
     node: Check,
     _charge: HeapReservation,
@@ -99,25 +90,11 @@ impl Heap {
         if let Some(item) = self.match_package_type(element, registry) {
             return Ok(item);
         }
-        self.restore_array_shape(
-            ArrayShape {
-                element: element.clone(),
-                package_types: BTreeMap::new(),
-            },
-            registry,
-        )
-    }
-
-    pub(super) fn restore_array_shape(
-        &mut self,
-        mut shape: ArrayShape,
-        registry: Option<&Registry>,
-    ) -> Result<TypeId, SchemaError> {
         let base = self.typed_array_base();
         if let Some(index) = self
             .portable_arrays
             .iter()
-            .position(|item| item.shape.element == shape.element)
+            .position(|item| item.element == *element)
         {
             return Ok(TypeId(
                 u32::try_from(base + index).map_err(|_| SchemaError::Allocation)?,
@@ -130,22 +107,15 @@ impl Heap {
         if id.0 == u32::MAX {
             return Err(SchemaError::Allocation);
         }
-        let mut charge = self.budget_usage().reserve(
-            (2 * size_of::<PortableArrayItem>() + shape.element.retained_bytes()) as u64,
-        )?;
-        let (node, work) = Check::build(
-            self,
-            &shape.element,
-            &mut shape.package_types,
-            registry,
-            &mut charge,
-            0,
-        )?;
+        let mut charge = self
+            .budget_usage()
+            .reserve((2 * size_of::<PortableArrayItem>() + element.retained_bytes()) as u64)?;
+        let (node, work) = Check::build(self, element, registry, &mut charge, 0)?;
         self.portable_arrays
             .try_reserve(1)
             .map_err(|_| SchemaError::Allocation)?;
         self.portable_arrays.push(PortableArrayItem {
-            shape,
+            element: element.clone(),
             work,
             node,
             _charge: charge,
@@ -164,7 +134,6 @@ impl Check {
     fn build(
         heap: &Heap,
         ty: &DataType,
-        package_types: &mut BTreeMap<DataType, TypeId>,
         registry: Option<&Registry>,
         charge: &mut HeapReservation,
         depth: usize,
@@ -175,30 +144,13 @@ impl Check {
             ));
         }
         charge.resize(charge.bytes() + size_of::<Check>() as u64)?;
-        let attached = if let Some(&id) = package_types.get(ty) {
-            Some(id)
-        } else if let Some(id) = heap.match_package_type(ty, registry) {
-            charge.resize(
-                charge.bytes() + (size_of::<DataType>() + ty.retained_bytes() + 128) as u64,
-            )?;
-            package_types.insert(ty.clone(), id);
-            Some(id)
-        } else {
-            None
-        };
-        if let Some(id) = attached {
-            let code = heap
-                .code
-                .as_ref()
-                .ok_or(SchemaError::Contract("array restore requires code"))?;
-            if id.index() >= code.package().types.len() {
-                return Err(SchemaError::Contract(
-                    "array snapshot type is outside the code package",
-                ));
-            }
+        if depth != 0
+            && let Some(code) = &heap.code
+            && let Some(id) = heap.match_package_type(ty, registry)
+        {
             return Ok((Self::Package(id), code.checks.extra(id) + 1));
         }
-        let mut child = |ty| Self::build(heap, ty, package_types, registry, charge, depth + 1);
+        let mut child = |ty| Self::build(heap, ty, registry, charge, depth + 1);
         Ok(match ty {
             DataType::Builtin(kind) => (Self::Builtin(*kind), 1),
             DataType::StringLiteral(text) => {
@@ -208,15 +160,7 @@ impl Check {
             DataType::Array(element) => {
                 let bytes = element.retained_bytes() as u64;
                 charge.resize(charge.bytes() + bytes)?;
-                let package_type = if let Some(&ty) = package_types.get(element.as_ref()) {
-                    Some(ty)
-                } else if let Some(ty) = heap.match_package_type(element, registry) {
-                    charge.resize(charge.bytes() + bytes + 128)?;
-                    package_types.insert((**element).clone(), ty);
-                    Some(ty)
-                } else {
-                    None
-                };
+                let package_type = heap.match_package_type(element, registry);
                 (
                     Self::Array {
                         saved: (**element).clone(),
@@ -300,7 +244,7 @@ impl Check {
                 package_type.is_some_and(|expected| heap.matching_array_item(item, expected))
                     || heap
                         .portable_item(item)
-                        .is_some_and(|item| item.shape.element == *saved)
+                        .is_some_and(|item| item.element == *saved)
             })),
             Self::Tuple(items) => {
                 if !heap.accepts_builtin(BuiltinType::Tuple, value)?

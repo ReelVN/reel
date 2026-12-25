@@ -28,7 +28,7 @@ fn leaf(_: &Heap, args: &[Value]) -> Option<Value> {
     Some(Value::int(args[0].as_int()? + 1))
 }
 
-fn started(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, RuntimeSupport) {
+fn started(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId) {
     CALLS.set(0);
     let mut package = fixtures::helper_native();
     let mut support = review_tests::echo_registry();
@@ -37,7 +37,7 @@ fn started(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, Runtime
     support.natives[0].read_only_leaf = Some(ReadOnlyLeaf { work: 1, invoke });
     let mut vm = Vm::load(
         verify(package, Limits::default()).unwrap(),
-        support.clone(),
+        support,
         VmLimits::default(),
         SessionEpoch(1),
     )
@@ -45,11 +45,11 @@ fn started(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, Runtime
     let task = vm
         .start(fixtures::ENTRY, &[], RootOwner(1), Context::Ordinary)
         .unwrap();
-    (vm, task, support)
+    (vm, task)
 }
 
-fn prepared(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, RuntimeSupport) {
-    let (mut vm, task, support) = started(invoke);
+fn prepared(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId) {
+    let (mut vm, task) = started(invoke);
     loop {
         if matches!(vm.active.frames.data.last(), Some(Frame::Native(n))
             if matches!(n.action,NativeAction::Invoke(NativeInput::Entry)))
@@ -67,13 +67,13 @@ fn prepared(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, Runtim
             RunOutcome::BudgetYield(_)
         ));
     }
-    (vm, task, support)
+    (vm, task)
 }
 
 #[test]
 fn a_leaf_obeys_the_same_stack_limit_at_any_slice_size() {
     for tiny in [true, false] {
-        let (mut vm, task, _) = started(leaf);
+        let (mut vm, task) = started(leaf);
         vm.limits.max_stack_values = 12;
         let mut budget = if tiny {
             review_tests::tiny()
@@ -112,8 +112,8 @@ fn returned(vm: &mut Vm, task: TaskId) {
 }
 
 #[test]
-fn read_only_leaf_obeys_work_and_restores_the_committed_result_once() {
-    let (mut vm, task, support) = prepared(leaf);
+fn read_only_leaf_obeys_work_and_commits_once() {
+    let (mut vm, task) = prepared(leaf);
     assert!(matches!(
         vm.run_slice(
             task,
@@ -140,14 +140,13 @@ fn read_only_leaf_obeys_work_and_restores_the_committed_result_once() {
     assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
     assert_eq!(CALLS.get(), 1);
     review_tests::collect(&mut vm);
-    let (mut vm, task) = review_tests::restore(vm, task, support);
     returned(&mut vm, task);
     assert_eq!(CALLS.get(), 1);
 }
 
 #[test]
 fn read_only_leaf_keeps_entry_and_return_clock_boundaries() {
-    let (mut vm, task, _) = prepared(leaf);
+    let (mut vm, task) = prepared(leaf);
     let budget = SliceBudget {
         deadline_ns: Some(1),
         ..Default::default()
@@ -175,7 +174,7 @@ fn read_only_leaf_keeps_entry_and_return_clock_boundaries() {
 
 #[test]
 fn rejected_leaf_input_issues_the_original_ticket_and_consumes_one_work() {
-    let (mut vm, task, _) = prepared(|_, _| None);
+    let (mut vm, task) = prepared(|_, _| None);
     let RunOutcome::HostCall(ticket) = vm
         .run_slice(
             task,

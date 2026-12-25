@@ -29,7 +29,7 @@ pub(crate) enum DerivedSlot {
 
 // Dispatch reserves the output for this task. Evaluation zero owns no reads
 // until the native chooses tracked evaluation or untracked construction.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(crate) struct Capture {
     pub slot: usize,
     pub output: Value,
@@ -1131,9 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn dependency_snapshot_rebuilds_remapped_indexes_and_nested_captures() {
-        use crate::heap::snapshot::test_support::roundtrip_heap;
-        use crate::snapshot::SnapshotRegistry;
+    fn nested_captures_reuse_edges_and_reject_binding_cycles() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let source = model_fields(&mut heap, 97);
         let idle = heap.alloc_derived(Value::NULL).unwrap();
@@ -1151,40 +1149,29 @@ mod tests {
         }
         heap.begin_derived(inner).unwrap();
         heap.observe_read(source, Some(1)).unwrap();
-        let registry = SnapshotRegistry::default();
-        let (mut restored, map) = roundtrip_heap(&heap, &registry);
-        let source2 = map.value(source).unwrap();
-        let idle = map.value(idle).unwrap();
-        let scratch = restored
-            .host_payload(idle, DerivedSlot::Candidate as u32)
-            .unwrap();
-        assert_eq!(restored.sequence_len(scratch).unwrap(), 0);
-        assert_ne!(source.object_key().unwrap(), source2.object_key().unwrap());
-        let outer = map.value(outer).unwrap();
-        let inner = map.value(inner).unwrap();
-        restored.observe_read(source2, Some(1)).unwrap();
-        assert_eq!(capture_len(&restored, inner), 2);
+        heap.observe_read(source, Some(1)).unwrap();
+        assert_eq!(capture_len(&heap, inner), 2);
         assert_eq!(
-            restored.observe_write(source2, Some(1)),
+            heap.observe_write(source, Some(1)),
             Err(HeapError::BindingCycle)
         );
-        restored.commit_derived(inner, Value::int(1)).unwrap();
+        heap.commit_derived(inner, Value::int(1)).unwrap();
         for field in 0..80 {
-            restored.observe_read(source2, Some(field)).unwrap();
+            heap.observe_read(source, Some(field)).unwrap();
         }
-        assert_eq!(capture_len(&restored, outer), 160);
-        restored.observe_read(source2, Some(80)).unwrap();
-        assert_eq!(capture_len(&restored, outer), 162);
-        restored.commit_derived(outer, Value::int(2)).unwrap();
-        assert!(!restored.reactive_evaluating());
-        restored.invalidate_reactive(source2, Some(0)).unwrap();
-        assert!(restored.next_derived().unwrap().unwrap().same_bits(outer));
-        assert!(restored.next_derived().unwrap().is_none());
-        let before = restored.stats().live_objects;
-        restored.begin_derived(idle).unwrap();
-        restored.observe_read(source2, Some(1)).unwrap();
-        restored.commit_derived(idle, Value::int(1)).unwrap();
-        assert_eq!(restored.stats().live_objects, before);
+        assert_eq!(capture_len(&heap, outer), 160);
+        heap.observe_read(source, Some(80)).unwrap();
+        assert_eq!(capture_len(&heap, outer), 162);
+        heap.commit_derived(outer, Value::int(2)).unwrap();
+        assert!(!heap.reactive_evaluating());
+        heap.invalidate_reactive(source, Some(0)).unwrap();
+        assert!(heap.next_derived().unwrap().unwrap().same_bits(outer));
+        assert!(heap.next_derived().unwrap().is_none());
+        let before = heap.stats().live_objects;
+        heap.begin_derived(idle).unwrap();
+        heap.observe_read(source, Some(1)).unwrap();
+        heap.commit_derived(idle, Value::int(1)).unwrap();
+        assert_eq!(heap.stats().live_objects, before);
     }
 
     fn collect(heap: &mut Heap) {

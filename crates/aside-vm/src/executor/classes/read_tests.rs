@@ -1,6 +1,5 @@
 //! Class plans remain local to one admission/execute attempt.
 use super::*;
-use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 mod clock;
 
 #[test]
@@ -298,31 +297,14 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     (vm, task, cell)
 }
 
-#[derive(Debug, PartialEq)]
-struct Observation {
-    usage: SliceUsage,
-    frames: Vec<u8>,
-    values: Vec<u8>,
-    clocks: u32,
-}
-
-fn trace(
-    encoded: bool,
-    case: u8,
-    derived: bool,
-    work: u64,
-    deadline: bool,
-    hints: bool,
-) -> Vec<Observation> {
+fn run_case(encoded: bool, case: u8, derived: bool, work: u64, deadline: bool) {
     let (mut vm, task, cell) = loaded(encoded, case, derived);
-    vm.class_member_hints.identities = hints;
     let mut budget = SliceBudget {
         instructions: 1,
         work,
         allocation_bytes: 0,
         deadline_ns: deadline.then_some(1),
     };
-    let mut observations = Vec::new();
     let mut changed = false;
     for _ in 0..10000 {
         let mut clocks = 0;
@@ -333,26 +315,6 @@ fn trace(
                 now
             })
             .unwrap();
-        let values = vm
-            .active
-            .frames
-            .data
-            .iter()
-            .map(|frame| {
-                let Frame::Script(frame) = frame else {
-                    unreachable!()
-                };
-                (0..3)
-                    .map(|reg| vm.value(frame.regs, reg).ok())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        observations.push(Observation {
-            usage: vm.last_usage,
-            frames: postcard::to_allocvec(&vm.active.frames.data).unwrap(),
-            values: postcard::to_allocvec(&values).unwrap(),
-            clocks,
-        });
         match outcome {
             RunOutcome::BudgetYield(usage) => {
                 if case == 7
@@ -384,7 +346,7 @@ fn trace(
                 } else {
                     assert_eq!(value.as_int(), Some(if changed { 99 } else { 42 }));
                 }
-                return observations;
+                return;
             }
             RunOutcome::Fault(delivery) => {
                 assert_eq!(
@@ -397,7 +359,7 @@ fn trace(
                         _ => panic!("unexpected class fault"),
                     }
                 );
-                return observations;
+                return;
             }
             other => panic!("unexpected class read outcome {other:?}"),
         }
@@ -406,97 +368,16 @@ fn trace(
 }
 
 #[test]
-fn position_hints_preserve_the_shared_plan_with_cache_disabled() {
+fn class_reads_respect_budget_deadline_and_effects() {
     for encoded in [false, true] {
         for case in 0..11 {
             for derived in [false, true] {
                 for work in [1, 31, 64, 4096] {
                     for deadline in [false, true] {
-                        assert_eq!(
-                            trace(encoded, case, derived, work, deadline, true),
-                            trace(encoded, case, derived, work, deadline, false),
-                            "case={case} encoded={encoded} derived={derived} work={work} deadline={deadline}"
-                        );
+                        run_case(encoded, case, derived, work, deadline);
                     }
                 }
             }
-        }
-    }
-}
-
-#[test]
-fn a_plan_is_discarded_at_budget_yield_and_snapshot_restore() {
-    let (mut vm, task, _) = loaded(true, 0, false);
-    let RunOutcome::BudgetYield(usage) = vm
-        .run_slice(
-            task,
-            SliceBudget {
-                instructions: 1,
-                work: 1,
-                allocation_bytes: 0,
-                deadline_ns: None,
-            },
-            || 0,
-        )
-        .unwrap()
-    else {
-        panic!("must stop before member admission")
-    };
-    assert_eq!(usage.instructions, 0);
-    assert!(usage.required_work >= 12);
-    let registry = SnapshotRegistry::default();
-    let mut capture = vm.snapshot_begin(&registry).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = Vm::restore_begin(
-        &image,
-        vm.program().clone(),
-        RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(72),
-        &registry,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored, map) = restore.finish().unwrap();
-    let Frame::Script(frame) = *restored.active.frames.data.last().unwrap() else {
-        unreachable!()
-    };
-    let object = restored.value(frame.regs, 0).unwrap();
-    let class = restored
-        .heap
-        .read_object(object)
-        .and_then(|r| r.instance_class())
-        .unwrap();
-    let members = restored
-        .heap
-        .get_field(class, ClassSlot::Members as u32)
-        .unwrap();
-    assert!(
-        restored
-            .class_member_hints
-            .get(
-                FunctionId(0),
-                Pc(0),
-                members,
-                restored.heap.info(members).unwrap().content_version
-            )
-            .is_none()
-    );
-    loop {
-        match restored
-            .run_slice(map.task(task).unwrap(), SliceBudget::default(), || 0)
-            .unwrap()
-        {
-            RunOutcome::BudgetYield(_) => {}
-            RunOutcome::Returned(delivery) => {
-                assert_eq!(
-                    restored.delivery_value(delivery).unwrap().as_int(),
-                    Some(42)
-                );
-                break;
-            }
-            other => panic!("unexpected restored class outcome {other:?}"),
         }
     }
 }

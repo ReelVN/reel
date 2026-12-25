@@ -206,7 +206,6 @@ fn spread_destination_overwrite_and_odd_append_invalidate_resume() {
 
 #[test]
 fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() {
-    use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
     for observed in [false, true] {
         for action in 0..3 {
             let mut p = method_package("remove");
@@ -231,7 +230,7 @@ fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() 
                 len: 1,
             });
             let mut vm = load(p);
-            let mut dict = vm.heap_mut().alloc_dict().unwrap();
+            let dict = vm.heap_mut().alloc_dict().unwrap();
             for n in 0..130 {
                 let child = vm.heap_mut().alloc_array(&[Value::int(n)]).unwrap();
                 vm.heap_mut()
@@ -241,11 +240,11 @@ fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() 
             if observed {
                 vm.heap_mut().observe_model_object(dict).unwrap();
             }
-            let mut root = vm
+            let root = vm
                 .heap_mut()
                 .add_root(RootOwner(8), RootKind::Host, dict)
                 .unwrap();
-            let mut task = vm
+            let task = vm
                 .start(
                     FunctionId(0),
                     &[dict, Value::int(64)],
@@ -265,33 +264,6 @@ fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() 
                     assert_eq!(vm.heap().dict_len(dict).unwrap(), 130);
                     break;
                 }
-            }
-            if action == 0 {
-                let registry = SnapshotRegistry::default();
-                let mut capture = vm.snapshot_begin(&registry).unwrap();
-                while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                let image = capture.finish().unwrap();
-                let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-                let mut restore = Vm::restore_begin(
-                    &image,
-                    vm.program().clone(),
-                    RuntimeSupport {
-                        host_types: Vec::new(),
-                        opcodes: vec![],
-                        capabilities: vec![],
-                        natives: vec![],
-                    },
-                    VmLimits::default(),
-                    SessionEpoch(82),
-                    &registry,
-                )
-                .unwrap();
-                while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                let (restored, map) = restore.finish().unwrap();
-                dict = map.value(dict).unwrap();
-                root = map.root(root).unwrap();
-                task = map.task(task).unwrap();
-                vm = restored;
             }
             match action {
                 0 => {

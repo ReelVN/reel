@@ -27,7 +27,7 @@ macro_rules! methods {
     ($($variant:ident: $name:literal [$($receiver:ident),+] ($($parameter:literal : $ty:literal = $default:expr),*), $rest:expr => $result:literal, $mutates:literal, $documentation:literal;)+) => {
         /// Runtime bound methods. Variant order is the stored method identity;
         /// lookup, argument binding and editor contracts use the same declarations.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(i64)]
         pub enum BuiltinMethod { $($variant,)+ }
 

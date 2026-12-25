@@ -468,9 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn model_dict_remove_mapping_and_connections_survive_snapshot_rebinding() {
-        use crate::heap::snapshot::test_support::roundtrip_heap;
-        use crate::snapshot::SnapshotRegistry;
+    fn removed_model_fields_keep_stable_connections() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let dict = model(&mut heap, &[10, 20, 30]);
         let reference = reference(&mut heap, dict, 2);
@@ -487,22 +485,12 @@ mod tests {
         let held = heap.alloc_array(&[dict, consumer, reference]).unwrap();
         heap.add_root(RootOwner(0), RootKind::Host, held).unwrap();
         collect(&mut heap);
-        let registry = SnapshotRegistry::default();
-        let (mut restored, map) = roundtrip_heap(&heap, &registry);
-        let dict = map.value(dict).unwrap();
-        let consumer = map.value(consumer).unwrap();
-        let reference = map.value(reference).unwrap();
-        assert_eq!(restored.property_ref(reference).unwrap().0.field, 2);
-        restored
-            .dict_store(dict, 1, Value::int(2), Value::int(42))
+        assert_eq!(heap.property_ref(reference).unwrap().0.field, 2);
+        heap.dict_store(dict, 1, Value::int(2), Value::int(42))
             .unwrap();
-        assert_eq!(
-            restored.dict_entry(consumer, 0).unwrap().1.as_int(),
-            Some(42)
-        );
-        restored
-            .dict_store(dict, 2, Value::int(1), Value::int(99))
+        assert_eq!(heap.dict_entry(consumer, 0).unwrap().1.as_int(), Some(42));
+        heap.dict_store(dict, 2, Value::int(1), Value::int(99))
             .unwrap();
-        assert_eq!(restored.model_field(dict, 2).unwrap(), 3);
+        assert_eq!(heap.model_field(dict, 2).unwrap(), 3);
     }
 }

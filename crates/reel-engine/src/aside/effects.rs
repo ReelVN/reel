@@ -289,7 +289,7 @@ fn type_code(ty: EffectType) -> i64 {
 }
 
 pub(super) static PARAMETER: aside_vm::HostPropertyValidator =
-    aside_vm::HostPropertyValidator::new("reel.effect", 1, validate_parameter);
+    aside_vm::HostPropertyValidator::new(validate_parameter);
 
 pub(super) fn validate_parameter(
     read: &PropertyRead<'_>,

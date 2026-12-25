@@ -56,25 +56,9 @@ fn expired_vm() -> (Vm, TaskId) {
 }
 
 #[test]
-fn an_expired_borrow_restores_and_observes_hard_and_cooperative_cancellation() {
+fn expired_borrows_observe_hard_and_cooperative_cancellation() {
     for cancel in [None, Some(false), Some(true)] {
-        let (vm, task) = expired_vm();
-        let registry = SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let image = VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-        let mut restore = Vm::restore_begin(
-            &image,
-            vm.program().clone(),
-            RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(74),
-            &registry,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut vm, map) = restore.finish().unwrap();
-        let task = map.task(task).unwrap();
+        let (mut vm, task) = expired_vm();
         match cancel {
             Some(true) => vm.cancel_task(task).unwrap(),
             Some(false) => vm.cancel_cooperatively(task).unwrap(),

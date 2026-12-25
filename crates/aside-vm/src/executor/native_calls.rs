@@ -529,7 +529,6 @@ impl Vm {
             has_defaults,
             roots,
             argument_count: count,
-            receiver: receiver.is_some(),
             continuation_len: 0,
             continuation_active: false,
             continuation_version: 0,
