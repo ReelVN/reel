@@ -50,7 +50,8 @@ fn editing_policy_uses_shared_schema_bindings() {
         try { editor.selection_color = "bad"; } catch _ { rejected += 1; }
         try { editor.caret_color = "#nope00"; } catch _ { rejected += 1; }
         try { editor.with(password: true, caret_color: "bad"); } catch _ { rejected += 1; }
-        if rejected != 3 || editor.password || data.hidden { throw "invalid configuration accepted"; }
+        try { editor.select_bytes(281474976710656); } catch _ { rejected += 1; }
+        if rejected != 4 || editor.password || data.hidden { throw "invalid configuration accepted"; }
         narrator("waiting");
     }"##;
 
@@ -108,7 +109,7 @@ fn editing_policy_uses_shared_schema_bindings() {
 }
 
 #[test]
-fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
+fn insufficient_budget_leaves_undo_untouched_then_commits_once() {
     let mut vm = models::prepared(
         r#"fn opening() {
             let status = text("status");
@@ -116,9 +117,6 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
             stage.replace(column { editor; status;
                 button("undo", on_click: || editor.undo());
                 button("redo", on_click: || editor.redo());
-                button("interrupted", on_click: || {
-                    try { editor.undo(); } catch _ { status.y = 1; }
-                });
             });
             narrator("waiting");
         }"#,
@@ -140,72 +138,27 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
     };
     vm.click(button(&vm, "undo")).unwrap();
     let entry = next_call(&mut vm);
-    assert_eq!(
-        vm.dispatch(&mut None, entry, "en", NativeBudget::Exact(64))
-            .unwrap(),
-        NativeDispatch::Decoding { work: 64 }
-    );
-    // The first 16 bytes end inside the last character. Both remaining bytes
-    // must be copied once, even if the same ticket is retried several times.
-    let resumed = next_call(&mut vm);
-    for grant in [0, 31, 32, 48] {
-        assert_eq!(
-            vm.dispatch(&mut None, resumed, "en", NativeBudget::Exact(grant))
-                .unwrap(),
-            NativeDispatch::BudgetYield {
-                work: 0,
-                required_work: 49
-            }
-        );
-        assert_eq!(next_call(&mut vm), resumed);
-    }
-    assert_eq!(
-        vm.dispatch(&mut None, resumed, "en", NativeBudget::Exact(49))
-            .unwrap(),
-        NativeDispatch::Decoding { work: 49 }
-    );
-    let last = next_call(&mut vm);
-    assert_eq!(
-        vm.dispatch(&mut None, last, "en", NativeBudget::RetryMinimum(0))
-            .unwrap(),
-        NativeDispatch::Decoding { work: 49 }
-    );
+    let NativeDispatch::BudgetYield {
+        work: 0,
+        required_work,
+    } = vm
+        .dispatch(&mut None, entry, "en", NativeBudget::Exact(0))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(next_call(&mut vm), entry);
+    assert_eq!(text_x(&vm, "status"), 1.);
+    vm.dispatch(&mut None, entry, "en", NativeBudget::Exact(required_work))
+        .unwrap();
     drive(&mut vm);
     assert!(matches!(&vm.stage().node(node).unwrap().kind,
         NodeKind::TextInput { value, .. } if value.as_ref() == "甲乙丙丁戊己"));
     assert_eq!(text_x(&vm, "status"), 2.);
-
     vm.click(button(&vm, "redo")).unwrap();
-    let empty = next_call(&mut vm);
-    assert_eq!(
-        vm.dispatch(&mut None, empty, "en", NativeBudget::Exact(64))
-            .unwrap(),
-        NativeDispatch::Decoding { work: 32 }
-    );
     drive(&mut vm);
     assert!(matches!(&vm.stage().node(node).unwrap().kind,
         NodeKind::TextInput { value, .. } if value.is_empty()));
-    assert_eq!(text_x(&vm, "status"), 3.);
-
-    // A replacement published between slices retires the old journal. Its
-    // suspended undo must report a conflict, even if the new journal is empty.
-    vm.click(button(&vm, "interrupted")).unwrap();
-    let entry = next_call(&mut vm);
-    assert_eq!(
-        vm.dispatch(&mut None, entry, "en", NativeBudget::Exact(64))
-            .unwrap(),
-        NativeDispatch::Decoding { work: 64 }
-    );
-    let host = vm.stage.value(vm.vm.heap(), node).unwrap();
-    let heap = vm.vm.heap_mut();
-    let replacement = heap.alloc_string("new").unwrap();
-    heap.publish_host_properties(&[(aside_vm::PropertyId { host, field: 0 }, replacement)])
-        .unwrap();
-    vm.stage.sync(heap).unwrap();
-    drive(&mut vm);
-    assert!(matches!(&vm.stage().node(node).unwrap().kind,
-        NodeKind::TextInput { value, .. } if value.as_ref() == "new"));
-    assert_eq!(node_y(&vm, "status"), 1.);
     assert_eq!(text_x(&vm, "status"), 3.);
 }
 

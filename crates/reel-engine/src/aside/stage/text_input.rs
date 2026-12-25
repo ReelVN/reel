@@ -1,249 +1,30 @@
-//! Committed text is written through the same property binding as other controls.
+//! Shared stage state for the reel-text editor in reel-ui.
 use super::*;
+use aside_vm::executor::TaskId;
 use reel_ui::{
     stage::{NodeText, TextInputOptions},
-    widgets::{TextInputEvent, TextSelection},
+    widgets::{
+        TextEdit, TextEditKind, TextInputEvent, TextInputIntent, TextInputReplay,
+        TextInputReplayId, TextSelection,
+    },
 };
-pub(in crate::aside) mod filter;
-mod history;
-mod queue;
+use std::collections::VecDeque;
+
 mod runtime;
-pub(super) use history::History;
 pub(super) use runtime::describe;
 pub(in crate::aside) use runtime::{Command, bindings, dispatch};
 
-/// UI batches and editor transactions can commit at different times. Both
-/// handles are weak, even while an older frame still displays its own string.
-#[derive(Clone, Copy)]
-pub(super) struct Source {
-    displayed: Option<RootHandle>,
-    published: RootHandle,
-}
-
-impl Source {
-    pub(super) fn displayed(value: RootHandle) -> Self {
-        Self {
-            displayed: Some(value),
-            published: value,
-        }
-    }
-}
-
-impl NodeBinding {
-    fn text_source(&self) -> Option<Source> {
-        match self.source {
-            NodeSource::TextInput(source) => Some(source),
-            _ => None,
-        }
-    }
-
-    fn text_model_current(&self, value: RootHandle) -> bool {
-        self.text_source()
-            .is_some_and(|source| source.published == value)
-    }
-
-    fn commit_text_value(&mut self, value: RootHandle) {
-        self.source = NodeSource::TextInput(Source {
-            displayed: self.text_source().and_then(|source| source.displayed),
-            published: value,
-        });
-    }
-
-    pub(super) fn project_text_input(
-        &mut self,
-        heap: &mut Heap,
-        host: Value,
-        fields: Value,
-        previous: &Arc<str>,
-        multiline: bool,
-        previous_options: &TextInputOptions,
-    ) -> Result<(NodeKind, NodeSource), AdapterError> {
-        let current = heap
-            .dict_entry(fields, TextInputField::Value.index() as u32)?
-            .1;
-        let handle = heap.handle(current)?;
-        let displayed = self.text_source().and_then(|source| source.displayed);
-        let value = if displayed == Some(handle)
-            || displayed.is_none() && text::matches_string(heap, current, previous)?
-        {
-            previous.clone()
-        } else {
-            Arc::from(text::read_string(heap, current)?)
-        };
-        if !self.text_model_current(handle) {
-            let reset = SelectionReset::prepare(heap, host, current, None)?;
-            publish(heap, host, None, reset.selection, false, false)?;
-            reset.commit(heap, host, self, handle)?;
-        }
-        let mut kind = NodeKind::TextInput {
-            multiline,
-            options: options(heap, fields, Some(previous_options))?,
-            value,
-        };
-        project(heap, host, &mut kind)?;
-        queue::project(self.text_history.as_deref(), &mut kind);
-        Ok((kind, NodeSource::TextInput(Source::displayed(handle))))
-    }
-}
-
-fn byte_boundary(
-    heap: &Heap,
-    value: Value,
-    length: usize,
-    offset: usize,
-) -> Result<bool, HeapError> {
-    Ok(offset == length
-        || offset < length && heap.byte_segment(value, offset as u32)?[0] & 0xc0 != 0x80)
-}
-
-struct SelectionReset {
-    selection: TextSelection,
-    revision: u64,
-}
-
-impl SelectionReset {
-    fn prepare(
-        heap: &Heap,
-        host: Value,
-        current: Value,
-        resumed: Option<TextSelection>,
-    ) -> Result<Self, HeapError> {
-        let selection = if let Some(requested) = resumed {
-            requested
-        } else {
-            let mut selected = selection(heap, host)?;
-            let length = heap.info(current)?.len as usize;
-            for offset in [&mut selected.anchor, &mut selected.focus] {
-                *offset = (*offset).min(length);
-                while !byte_boundary(heap, current, length, *offset)? {
-                    *offset -= 1;
-                }
-            }
-            selected
-        };
-        let revision = revision(heap, host)?
-            .checked_add(1)
-            .ok_or(HeapError::IdentityExhausted)?;
-        Ok(Self {
-            selection,
-            revision,
-        })
-    }
-
-    // Both synchronous projection and a resumable native command publish the
-    // metric writes first. Only an accepted publication retires the journal.
-    fn commit(
-        self,
-        heap: &mut Heap,
-        host: Value,
-        binding: &mut NodeBinding,
-        value: RootHandle,
-    ) -> Result<(), HeapError> {
-        set_revision(heap, host, self.revision)?;
-        binding.text_history = None;
-        binding.commit_text_value(value);
-        Ok(())
-    }
-}
-
-pub(super) const METRICS: [&str; 4] = [
-    "selection_anchor",
-    "selection_focus",
-    "can_undo",
-    "can_redo",
+pub(super) const METRICS: [(&str, &str); 4] = [
+    ("selection_anchor", "Selection anchor in UTF-8 bytes."),
+    ("selection_focus", "Selection focus in UTF-8 bytes."),
+    ("can_undo", "An earlier edit can be restored."),
+    ("can_redo", "An undone edit can be reapplied."),
 ];
 pub(super) fn metrics() -> u32 {
     (TextInputField::PROPERTIES.len()
         + NodeProperty::PROPERTIES.len()
         + interaction::Field::NAMES.len()) as u32
 }
-fn selection(heap: &Heap, host: Value) -> Result<TextSelection, HeapError> {
-    Ok(TextSelection {
-        anchor: heap
-            .host_property(PropertyId {
-                host,
-                field: metrics(),
-            })?
-            .as_int()
-            .unwrap() as usize,
-        focus: heap
-            .host_property(PropertyId {
-                host,
-                field: metrics() + 1,
-            })?
-            .as_int()
-            .unwrap() as usize,
-    })
-}
-fn revision(heap: &Heap, host: Value) -> Result<u64, HeapError> {
-    Ok(heap
-        .host_payload(host, node_payload::COUNTER)?
-        .as_int()
-        .unwrap() as u64)
-}
-fn set_revision(heap: &mut Heap, host: Value, revision: u64) -> Result<(), HeapError> {
-    heap.set_host_payload(host, node_payload::COUNTER, Value::int(revision as i64))
-}
-pub(super) fn project(heap: &Heap, host: Value, kind: &mut NodeKind) -> Result<(), HeapError> {
-    if let NodeKind::TextInput { options, .. } = kind {
-        options.selection = selection(heap, host)?;
-        options.selection_revision = revision(heap, host)?;
-    }
-    Ok(())
-}
-
-fn value_property(host: Value) -> PropertyId {
-    PropertyId {
-        host,
-        field: TextInputField::Value.index() as u32,
-    }
-}
-
-fn metric_writes(
-    host: Value,
-    selection: TextSelection,
-    undo: bool,
-    redo: bool,
-) -> [(PropertyId, Value); METRICS.len()] {
-    let metric = |offset| PropertyId {
-        host,
-        field: metrics() + offset,
-    };
-    [
-        (metric(0), Value::int(selection.anchor as i64)),
-        (metric(1), Value::int(selection.focus as i64)),
-        (metric(2), Value::bool(undo)),
-        (metric(3), Value::bool(redo)),
-    ]
-}
-
-fn edit_writes(
-    host: Value,
-    value: Value,
-    selection: TextSelection,
-    undo: bool,
-    redo: bool,
-) -> [(PropertyId, Value); METRICS.len() + 1] {
-    let [anchor, focus, undo, redo] = metric_writes(host, selection, undo, redo);
-    [anchor, focus, undo, redo, (value_property(host), value)]
-}
-
-fn publish(
-    heap: &mut Heap,
-    host: Value,
-    value: Option<Value>,
-    selection: TextSelection,
-    undo: bool,
-    redo: bool,
-) -> Result<(), HeapError> {
-    match value {
-        Some(value) => {
-            heap.publish_host_properties(&edit_writes(host, value, selection, undo, redo))
-        }
-        None => heap.publish_host_properties(&metric_writes(host, selection, undo, redo)),
-    }
-}
-
 #[derive(aside_host::Properties)]
 pub(in crate::aside) enum TextInputField {
     /// Committed text. Bind a writable string to share it with other controls.
@@ -275,7 +56,7 @@ pub(in crate::aside) enum TextInputField {
     /// after its replacement. IME preedit, undo/redo and script assignments bypass it.
     /// Filtering may yield to the execution budget, but cannot wait. Faults commit
     /// nothing. on_change runs once after an accepted transaction.
-    #[aside(name = "edit_filter", ty = Any, doc_type = filter::source_type(), default = null, validate = validate_callback)]
+    #[aside(name = "edit_filter", ty = Any, doc_type = runtime::source_type(), default = null, validate = validate_callback)]
     EditFilter,
 
     /// Display one bullet per Unicode grapheme, including IME preedit. The value,
@@ -307,55 +88,37 @@ pub(super) fn validate(
     multiline: bool,
 ) -> Result<(), HeapError> {
     let count = TextInputField::PROPERTIES.len() as u32;
-    if index == count + NodeProperty::TextGradient.index() as u32 && value.tag() != ValueTag::Null {
+    if index >= metrics() {
+        // These four observed properties are published only by this editor.
+        return Ok(());
+    }
+    if multiline && index == TextInputField::Value.index() as u32 {
+        return (heap.info(value)?.kind == ObjectKind::String)
+            .then_some(())
+            .ok_or(HeapError::TypeMismatch);
+    }
+    if index < count {
+        return TextInputField::validate(heap, index, value);
+    }
+    let field = index - count;
+    if field == NodeProperty::TextGradient.index() as u32 && value.tag() != ValueTag::Null
+        || field == NodeProperty::WritingMode.index() as u32
+            && writing_mode(heap, value)?.is_vertical()
+    {
         return Err(HeapError::TypeMismatch);
     }
-    if (metrics()..metrics() + 4).contains(&index) {
-        if index < metrics() + 2 {
-            if value.as_int().is_some_and(|n| n >= 0) {
-                Ok(())
-            } else {
-                Err(HeapError::TypeMismatch)
-            }
-        } else if value.as_bool().is_some() {
-            Ok(())
-        } else {
-            Err(HeapError::TypeMismatch)
-        }
-    } else if multiline && index == TextInputField::Value.index() as u32 {
-        if heap.info(value)?.kind == ObjectKind::String {
-            Ok(())
-        } else {
-            Err(HeapError::TypeMismatch)
-        }
-    } else if index < count {
-        TextInputField::validate(heap, index, value)
-    } else {
-        if index - count == NodeProperty::WritingMode.index() as u32
-            && super::writing_mode(heap, value)?.is_vertical()
-        {
-            return Err(HeapError::TypeMismatch);
-        }
-        validate_layout_property(heap, index - count, value)
-    }
+    validate_layout_property(heap, field, value)
 }
+
 pub(super) fn kind(heap: &Heap, fields: Value, multiline: bool) -> Result<NodeKind, AdapterError> {
-    let gradient = heap
-        .dict_entry(
-            fields,
-            (TextInputField::PROPERTIES.len() + NodeProperty::TextGradient.index()) as u32,
-        )?
-        .1;
-    if gradient.tag() != ValueTag::Null {
-        return Err(AdapterError::Input(
-            "text_gradient for editable text must be null",
-        ));
-    }
-    for index in 0..TextInputField::PROPERTIES.len() as u32 {
-        validate(heap, index, heap.dict_entry(fields, index)?.1, multiline)?;
+    let dict = heap.dict_read(fields)?;
+    let count = TextInputField::PROPERTIES.len() as u32;
+    let gradient = count + NodeProperty::TextGradient.index() as u32;
+    for i in (0..count).chain([gradient]) {
+        validate(heap, i, dict.value(i)?, multiline)?;
     }
     Ok(NodeKind::TextInput {
-        value: text::read_string(heap, heap.dict_entry(fields, 0)?.1)?.into(),
+        value: text::read_string(heap, dict.value(0)?)?.into(),
         multiline,
         options: options(heap, fields, None)?,
     })
@@ -364,278 +127,406 @@ pub(super) fn kind(heap: &Heap, fields: Value, multiline: bool) -> Result<NodeKi
 fn options(
     heap: &Heap,
     fields: Value,
-    previous: Option<&TextInputOptions>,
+    old: Option<&Arc<str>>,
 ) -> Result<TextInputOptions, AdapterError> {
-    let get = |field: TextInputField| -> Result<Value, HeapError> {
-        Ok(heap.dict_entry(fields, field.index() as u32)?.1)
+    use TextInputField::*;
+    let dict = heap.dict_read(fields)?;
+    let get = |f: TextInputField| dict.value(f.index() as u32);
+    let hint = get(Placeholder)?;
+    let placeholder = match old {
+        _ if heap.info(hint)?.len == 0 => None,
+        Some(old) => Some(text::read_shared_string(heap, hint, old)?),
+        None => Some(text::read_string(heap, hint)?.into()),
     };
-    let hint = get(TextInputField::Placeholder)?;
-    // An unchanged hint shares the existing Arc instead of copying text on every sync.
-    let placeholder = if heap.info(hint)?.len == 0 {
-        None
-    } else if let Some(old) = previous.and_then(|old| old.placeholder.as_ref())
-        && text::matches_string(heap, hint, old)?
-    {
-        Some(old.clone())
-    } else {
-        Some(text::read_string(heap, hint)?.into())
-    };
-    let caret = get(TextInputField::CaretColor)?;
+    let caret = get(CaretColor)?;
     Ok(TextInputOptions {
         placeholder,
-        read_only: boolean(get(TextInputField::ReadOnly)?)?,
-        password: boolean(get(TextInputField::Password)?)?,
-        selection_color: color(heap, get(TextInputField::SelectionColor)?)?,
-        caret_color: if caret.tag() == ValueTag::Null {
-            None
-        } else {
-            Some(color(heap, caret)?)
-        },
-        selection: Default::default(),
-        selection_revision: 0,
-        pending_edit: false,
-        filter_edits: get(TextInputField::EditFilter)?.tag() != ValueTag::Null,
-        replay: None,
+        read_only: boolean(get(ReadOnly)?)?,
+        password: boolean(get(Password)?)?,
+        selection_color: color(heap, get(SelectionColor)?)?,
+        caret_color: (caret.tag() != ValueTag::Null)
+            .then(|| color(heap, caret))
+            .transpose()?,
+        filter_edits: get(EditFilter)?.tag() != ValueTag::Null,
+        ..Default::default()
     })
 }
 
-pub(in crate::aside) enum InputAction {
-    Ignored,
-    Applied,
-    Notify {
-        target: Value,
-        callback: Value,
-        value: Value,
-    },
-    History {
-        target: Value,
-        redo: bool,
-    },
-    Filter {
-        target: Value,
-        proposal: Value,
-        filter: Value,
-    },
+fn read(heap: &Heap, host: Value, f: TextInputField) -> Result<Value, HeapError> {
+    heap.host_property(PropertyId {
+        host,
+        field: f.index() as u32,
+    })
+}
+
+// The widget owns caret layout and IME preedit. The stage owns committed text only.
+#[derive(Default)]
+pub(super) struct Editor {
+    model: Option<RootHandle>,
+    text: Arc<str>,
+    selection: TextSelection,
+    revision: u64,
+    entries: Vec<Delta>,
+    cursor: usize,
+    typing: bool,
+    active: Option<(TaskId, Option<TextEdit>)>,
+    pending: VecDeque<Arc<TextInputReplay>>,
+    generation: u64,
+    sequence: u64,
+}
+
+impl Editor {
+    pub(super) fn new(
+        heap: &Heap,
+        host: Value,
+        kind: &NodeKind,
+    ) -> Result<Option<Box<Self>>, HeapError> {
+        let NodeKind::TextInput { value, .. } = kind else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(Self {
+            model: Some(heap.handle(read(heap, host, TextInputField::Value)?)?),
+            text: value.clone(),
+            ..Self::default()
+        })))
+    }
+    fn sync(&mut self, heap: &mut Heap, host: Value) -> Result<(), AdapterError> {
+        let current = read(heap, host, TextInputField::Value)?;
+        let model = Some(heap.handle(current)?);
+        if self.model != model {
+            let text = text::read_string(heap, current)?;
+            let anchor = text.floor_char_boundary(self.selection.anchor);
+            let focus = text.floor_char_boundary(self.selection.focus);
+            let revision = self.revision + 1;
+            let mut replacement = Self {
+                model,
+                text: text.into(),
+                revision,
+                generation: revision,
+                ..Default::default()
+            };
+            replacement.publish(heap, host, None, TextSelection { anchor, focus }, (0, 0))?;
+            *self = replacement;
+        }
+        Ok(())
+    }
+    pub(super) fn project(
+        &mut self,
+        heap: &mut Heap,
+        host: Value,
+        fields: Value,
+        multiline: bool,
+        previous: &TextInputOptions,
+    ) -> Result<NodeKind, AdapterError> {
+        self.sync(heap, host)?;
+        let mut options = options(heap, fields, previous.placeholder.as_ref())?;
+        options.selection = self.selection;
+        options.selection_revision = self.revision;
+        options.pending_edit = self.active.is_some() || !self.pending.is_empty();
+        if self.active.is_none() {
+            options.replay = self.pending.front().cloned();
+        }
+        Ok(NodeKind::TextInput {
+            value: self.text.clone(),
+            multiline,
+            options,
+        })
+    }
+
+    fn publish(
+        &mut self,
+        heap: &mut Heap,
+        host: Value,
+        text: Option<Arc<str>>,
+        selected: TextSelection,
+        (cursor, len): (usize, usize),
+    ) -> Result<Value, HeapError> {
+        let displayed = text.as_deref().unwrap_or(&self.text);
+        if !displayed.is_char_boundary(selected.anchor)
+            || !displayed.is_char_boundary(selected.focus)
+        {
+            return Err(HeapError::OutOfBounds);
+        }
+        let metric = |i| PropertyId {
+            host,
+            field: metrics() + i,
+        };
+        let a = (metric(0), Value::int(selected.anchor as i64));
+        let b = (metric(1), Value::int(selected.focus as i64));
+        let c = (metric(2), Value::bool(cursor > 0));
+        let d = (metric(3), Value::bool(cursor < len));
+        let mut value = Value::NULL;
+        if let Some(text) = text {
+            value = heap.alloc_string(&text)?;
+            let property = PropertyId {
+                host,
+                field: TextInputField::Value.index() as u32,
+            };
+            heap.publish_host_properties(&[a, b, c, d, (property, value)])?;
+            self.model = Some(heap.handle(value)?);
+            self.text = text;
+        } else {
+            heap.publish_host_properties(&[a, b, c, d])?;
+        }
+        self.selection = selected;
+        self.cursor = cursor;
+        self.typing = false;
+        Ok(value)
+    }
+}
+
+struct Delta {
+    edit: TextEdit,
+    removed: String,
+    inserted: String,
+    _memory: aside_vm::HeapReservation,
+}
+
+impl Editor {
+    fn replacement<'a>(&self, next: &'a str, edit: &TextEdit) -> Result<&'a str, HeapError> {
+        let start = edit.range.start;
+        if !self.text.is_char_boundary(edit.before.focus)
+            || !self.text.is_char_boundary(edit.before.anchor)
+        {
+            return Err(HeapError::OutOfBounds);
+        }
+        self.text
+            .get(edit.range.clone())
+            .ok_or(HeapError::OutOfBounds)?;
+        let end = next
+            .len()
+            .checked_sub(self.text.len() - edit.range.end)
+            .ok_or(HeapError::OutOfBounds)?;
+        let new = next.get(start..end).ok_or(HeapError::OutOfBounds)?;
+        if next[..start] != self.text[..start] || next[end..] != self.text[edit.range.end..] {
+            return Err(HeapError::TypeMismatch);
+        }
+        Ok(new)
+    }
+    fn replace(
+        &mut self,
+        heap: &mut Heap,
+        host: Value,
+        mut edit: TextEdit,
+        next: Arc<str>,
+    ) -> Result<Value, AdapterError> {
+        let start = edit.range.start;
+        let new = self.replacement(&next, &edit)?;
+        let old = &self.text[edit.range.clone()];
+        let (removed_len, added_len) = (old.len(), new.len());
+        let merge = self.entries.last().filter(|d| {
+            self.typing
+                && d.edit.after == edit.before
+                && d.edit.kind == edit.kind
+                && match edit.kind {
+                    TextEditKind::Insert => {
+                        old.is_empty() && start == d.edit.range.start + d.inserted.len()
+                    }
+                    TextEditKind::Delete => new.is_empty() && start == d.edit.range.start,
+                    TextEditKind::Backspace => {
+                        new.is_empty() && edit.range.end == d.edit.range.start
+                    }
+                    TextEditKind::Transaction => false,
+                }
+        });
+        let cursor = self.cursor + usize::from(merge.is_none());
+        let extra = merge.map_or(0, |d| d.removed.len() + d.inserted.len());
+        let bytes = size_of::<Delta>() + old.len() + new.len() + extra;
+        let memory = heap.budget_usage().reserve(bytes as u64)?;
+        let (removed, inserted) = if let Some(prior) = merge {
+            edit.before = prior.edit.before;
+            edit.range.start = start.min(prior.edit.range.start);
+            let r = prior.removed.as_str();
+            let removed = if edit.kind == TextEditKind::Backspace {
+                [old, r].concat()
+            } else {
+                [r, old].concat()
+            };
+            (removed, [prior.inserted.as_str(), new].concat())
+        } else {
+            (old.to_owned(), new.to_owned())
+        };
+        let value = self.publish(heap, host, Some(next), edit.after, (cursor, cursor))?;
+        self.entries.truncate(cursor - 1);
+        self.typing =
+            edit.before.anchor == edit.before.focus && (removed.is_empty() || inserted.is_empty());
+        self.entries.push(Delta {
+            edit,
+            removed,
+            inserted,
+            _memory: memory,
+        });
+        self.remap(start, removed_len, added_len);
+        Ok(value)
+    }
+    fn remap(&mut self, start: usize, old: usize, new: usize) {
+        for item in &mut self.pending {
+            if let TextInputIntent::Selection { mut selection } = *item.intent {
+                for p in [&mut selection.anchor, &mut selection.focus] {
+                    *p = if *p > start && *p >= start + old {
+                        *p - old + new
+                    } else {
+                        (*p).min(start + new)
+                    };
+                }
+                Arc::make_mut(item).intent = Arc::new(TextInputIntent::Selection { selection });
+            }
+        }
+    }
 }
 
 impl StageBinding {
-    #[cfg(test)]
-    pub(in crate::aside) fn text_history_entries(
-        &self,
-        node: reel_ui::stage::NodeId,
-    ) -> Option<usize> {
-        self.handles
-            .get(&node)?
-            .text_history
-            .as_ref()
-            .map(|h| h.entries.len())
+    pub(in crate::aside) fn retire_text_operation(&mut self, node: NodeId, task: TaskId) {
+        if let Some(e) = self.handles.get_mut(&node).and_then(|b| b.editor.as_mut())
+            && e.active.take_if(|(owner, _)| *owner == task).is_some()
+        {
+            self.invalidate_projection(node);
+        }
     }
-    pub(in crate::aside) fn text_input(
-        &mut self,
-        heap: &mut Heap,
-        input: &NodeText,
-    ) -> Result<InputAction, AdapterError> {
-        let node = input.node;
-        let replay = input.event.replay_id();
-        if let Some(id) = replay
-            && !self.text_replay_current(node, id)
+}
+
+impl crate::aside::Session {
+    /// Publish committed editor state. Composition stays in the focused widget.
+    pub(in crate::aside) fn text_input(&mut self, input: &NodeText) -> Result<bool, AdapterError> {
+        use crate::aside::CallbackTarget;
+        use TextInputEvent::*;
+        use aside_vm::bytecode::Context;
+        use reel_core::result::{RejectCode, RejectReason};
+        self.live()?;
+        let id = input.node;
+        let cleanup = matches!(input.event, CompositionCancelled | ReplayCompleted(_));
+        if !self.stage.handles.contains_key(&id)
+            || !cleanup && !self.stage.permits_input(self.vm.heap(), id)?
         {
-            return Ok(InputAction::Ignored);
+            return Ok(false);
         }
-        match &input.event {
-            TextInputEvent::CompositionCancelled => {
-                self.cancel_text_composition(node);
-                return Ok(InputAction::Applied);
-            }
-            TextInputEvent::ReplayCompleted(id) => {
-                self.complete_text_replay(node, *id);
-                return Ok(InputAction::Applied);
-            }
-            _ => {}
-        }
-        if !self
-            .scene
-            .node(node)
-            .is_some_and(|node| matches!(node.kind, NodeKind::TextInput { .. }))
-            || !self.permits_input(heap, node)?
-        {
-            return Ok(InputAction::Ignored);
-        }
-        let target = self.value(heap, node)?;
-        let property = |field: TextInputField| PropertyId {
-            host: target,
-            field: field.index() as u32,
+        let host = self.stage.value(self.vm.heap(), id)?;
+        let Some(e) = self.stage.handles.get_mut(&id).unwrap().editor.as_mut() else {
+            return Ok(false);
         };
-        if matches!(
-            input.event,
-            TextInputEvent::Changed { .. }
-                | TextInputEvent::Undo { .. }
-                | TextInputEvent::Redo { .. }
-        ) && heap
-            .host_property(property(TextInputField::ReadOnly))?
-            .as_bool()
-            == Some(true)
-        {
-            return Ok(InputAction::Ignored);
-        }
-        let current_value =
-            |baseline: &str, requested: Option<u64>| -> Result<Option<Value>, AdapterError> {
-                if let Some(requested) = requested
-                    && requested != revision(heap, target)?
+        let heap = self.vm.heap_mut();
+        e.sync(heap, host)?;
+        let replay = input.event.replay_id();
+        let mut notify = None;
+        match &input.event {
+            CompositionCancelled => e
+                .pending
+                .retain(|p| !matches!(*p.intent, TextInputIntent::Preedit { .. })),
+            ReplayCompleted(token) => {
+                if e.pending.front().is_some_and(|p| p.id == *token) {
+                    e.pending.pop_front();
+                }
+            }
+            Deferred { intent, revision } => {
+                if *revision < e.generation
+                    || *revision > e.revision
+                    || *revision != e.revision
+                        && matches!(**intent, TextInputIntent::Selection { .. })
                 {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                let current = heap.host_property(value_property(target))?;
-                Ok(text::matches_string(heap, current, baseline)?.then_some(current))
-            };
-        let action = match &input.event {
-            TextInputEvent::Deferred {
-                intent,
-                revision: requested,
-            } => {
-                return self.queue_text_intent(
-                    heap,
-                    node,
-                    intent,
-                    *requested,
-                    revision(heap, target)?,
-                );
-            }
-            TextInputEvent::Undo {
-                value, revision, ..
-            }
-            | TextInputEvent::Redo {
-                value, revision, ..
-            } => {
-                if current_value(value, Some(*revision))?.is_none() {
-                    return Ok(InputAction::Ignored);
+                let limits = self.stage.editing_limits;
+                let bytes: usize = e.pending.iter().map(|p| p.intent.text_bytes()).sum();
+                if e.pending.len() >= limits.max_events
+                    || intent.text_bytes() > limits.max_text_bytes.saturating_sub(bytes)
+                {
+                    return Err(AdapterError::InputQueue(RejectReason::new(
+                        RejectCode::Busy,
+                        "editing queue full",
+                    )));
                 }
-                return Ok(InputAction::History {
-                    target,
-                    redo: matches!(input.event, TextInputEvent::Redo { .. }),
-                });
+                e.sequence += 1;
+                let id = TextInputReplayId {
+                    generation: e.generation,
+                    sequence: e.sequence,
+                };
+                e.pending.push_back(Arc::new(TextInputReplay {
+                    id,
+                    intent: intent.clone(),
+                }));
             }
-            TextInputEvent::Selection {
-                value: baseline,
+            _ if e.active.is_some() || replay != e.pending.front().map(|p| p.id) => {
+                return Ok(false);
+            }
+            Submitted { value, .. } if *value == e.text => {
+                e.typing = false;
+                notify = Some((
+                    TextInputField::OnSubmit,
+                    read(heap, host, TextInputField::Value)?,
+                ));
+            }
+            Selection {
+                value,
                 selection,
                 revision,
                 ..
-            } => {
-                if current_value(baseline, Some(*revision))?.is_none() {
-                    return Ok(InputAction::Ignored);
-                }
-                validate_selection(baseline, *selection)?;
-                let history = self.handles.get_mut(&node).unwrap().text_history.as_mut();
-                let (undo, redo) = history
-                    .as_ref()
-                    .map_or((false, false), |h| (h.can_undo(), h.can_redo()));
-                publish(heap, target, None, *selection, undo, redo)?;
-                if let Some(history) = history {
-                    history.split();
-                }
-                InputAction::Applied
+            } if *revision == e.revision && *value == e.text => {
+                e.publish(heap, host, None, *selection, (e.cursor, e.entries.len()))?;
             }
-            TextInputEvent::Changed {
-                edit,
+            _ if read(heap, host, TextInputField::ReadOnly)?.as_bool() == Some(true) => {
+                return Ok(false);
+            }
+            Changed {
+                previous,
                 value,
-                previous: baseline,
-            } => {
-                let Some(current) = current_value(baseline, Some(edit.revision))? else {
-                    return Ok(InputAction::Ignored);
+                edit,
+            } if *previous == e.text && edit.revision == e.revision => {
+                let filter = read(heap, host, TextInputField::EditFilter)?;
+                if filter.tag() == ValueTag::Null {
+                    let value = e.replace(heap, host, edit.clone(), value.clone())?;
+                    notify = Some((TextInputField::OnChange, value));
+                } else {
+                    let inserted = e.replacement(value, edit)?;
+                    let proposal = runtime::proposal(heap, host, value, edit, inserted)?;
+                    let method = self
+                        .vm
+                        .bind_native(host, self.natives.text_filter.unwrap())?;
+                    let task = self.scheduler.start_callback(
+                        &mut self.vm,
+                        &mut self.reading,
+                        CallbackTarget::Node(id),
+                        method,
+                        &[proposal, filter],
+                        Context::NoWait,
+                    )?;
+                    e.active = Some((task, Some(edit.clone())));
+                }
+            }
+            Undo {
+                value, revision, ..
+            }
+            | Redo {
+                value, revision, ..
+            } if *revision == e.revision && *value == e.text => {
+                let name = if matches!(input.event, Redo { .. }) {
+                    "redo"
+                } else {
+                    "undo"
                 };
-                let (removed, inserted) = replacement(baseline, value, edit)?;
-                let filter = heap.host_property(property(TextInputField::EditFilter))?;
-                if filter.tag() != ValueTag::Null {
-                    let proposal = filter::alloc_proposal(heap, current, value, inserted, edit)?;
-                    return Ok(InputAction::Filter {
-                        target,
-                        proposal,
-                        filter,
-                    });
-                }
-                let value = heap.alloc_string(value)?;
-                let expected = heap.handle(current)?;
-                let binding = self.handles.get_mut(&node).unwrap();
-                let mut candidate =
-                    if binding.text_history.is_none() || !binding.text_model_current(expected) {
-                        Some(History::new(heap)?)
-                    } else {
-                        None
-                    };
-                let history = candidate
-                    .as_deref_mut()
-                    .unwrap_or_else(|| binding.text_history.as_deref_mut().unwrap());
-                let prepared = history.prepare(edit, removed, inserted)?;
-                if let Err(error) = publish(heap, target, Some(value), edit.after, true, false) {
-                    history.abort(prepared);
-                    return Err(error.into());
-                }
-                history.commit(prepared, edit, removed, inserted);
-                binding.commit_text_value(heap.handle(value)?);
-                if let Some(candidate) = candidate {
-                    binding.text_history = Some(candidate);
-                }
-                InputAction::Notify {
-                    target,
-                    callback: heap.host_property(property(TextInputField::OnChange))?,
-                    value,
-                }
+                let method = self.vm.bind_host_method(host, name)?.unwrap();
+                let task = self.scheduler.start_callback(
+                    &mut self.vm,
+                    &mut self.reading,
+                    CallbackTarget::Node(id),
+                    method,
+                    &[],
+                    Context::Ordinary,
+                )?;
+                e.active = Some((task, None));
             }
-            TextInputEvent::Submitted { value, .. } => {
-                let Some(current) = current_value(value, None)? else {
-                    return Ok(InputAction::Ignored);
-                };
-                if let Some(history) = self.handles.get_mut(&node).unwrap().text_history.as_mut() {
-                    history.split();
-                }
-                InputAction::Notify {
-                    target,
-                    callback: heap.host_property(property(TextInputField::OnSubmit))?,
-                    value: current,
-                }
-            }
-            TextInputEvent::ReplayCompleted(_) | TextInputEvent::CompositionCancelled => {
-                unreachable!("queue event already handled")
-            }
-        };
-        if let Some(id) = replay {
-            self.complete_text_replay(node, id);
+            _ => return Ok(false),
         }
-        Ok(action)
+        if replay.is_some() {
+            e.pending.pop_front();
+        }
+        self.stage.invalidate_projection(id);
+        self.stage
+            .record_change(crate::aside::stage::ProjectionOrigin::Authored);
+        self.sync_stage()?;
+        if let Some((field, value)) = notify {
+            let callback = read(self.vm.heap(), host, field)?;
+            self.start_text_callback(id, host, callback, value)?;
+        }
+        Ok(true)
     }
-}
-
-fn validate_selection(value: &str, selection: TextSelection) -> Result<(), HeapError> {
-    if value.is_char_boundary(selection.anchor) && value.is_char_boundary(selection.focus) {
-        Ok(())
-    } else {
-        Err(HeapError::OutOfBounds)
-    }
-}
-
-/// Validate the single replacement emitted by the shared editor. Both filtered
-/// and immediate publication use these same UTF-8 and proposal checks.
-fn replacement<'a>(
-    baseline: &'a str,
-    value: &'a str,
-    edit: &reel_ui::widgets::TextEdit,
-) -> Result<(&'a str, &'a str), HeapError> {
-    let removed = baseline
-        .get(edit.range.clone())
-        .ok_or(HeapError::OutOfBounds)?;
-    let inserted_end = value
-        .len()
-        .checked_sub(baseline.len() - edit.range.end)
-        .ok_or(HeapError::OutOfBounds)?;
-    let inserted = value
-        .get(edit.range.start..inserted_end)
-        .ok_or(HeapError::OutOfBounds)?;
-    if baseline[..edit.range.start] != value[..edit.range.start]
-        || baseline[edit.range.end..] != value[inserted_end..]
-    {
-        return Err(HeapError::TypeMismatch);
-    }
-    validate_selection(baseline, edit.before)?;
-    validate_selection(value, edit.after)?;
-    Ok((removed, inserted))
 }

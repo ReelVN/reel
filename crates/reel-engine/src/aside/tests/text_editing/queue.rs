@@ -123,6 +123,46 @@ fn value(vm: &Session, node: NodeId) -> &str {
     value
 }
 
+#[test]
+fn filtered_typing_merges_and_restores_utf8_selection_on_redo() {
+    let mut vm = models::prepared(
+        r#"fn opening() {
+        let editor=text_input(edit_filter:|e:TextEdit|{
+            if e.text=="a" { return "甲"; }
+            if e.text=="!" { return null; }
+            return e.text;
+        });
+        stage.replace(column { editor; button("redo", on_click:||editor.redo());
+            button("replace",on_click:||{editor.value="xy";}); });
+        narrator("wait");
+    }"#,
+    );
+    drive(&mut vm);
+    let node = editor_id(&vm);
+    let mut editor = Editor::focused(&vm, node);
+    for key in ["a", "b", "!"] {
+        editor
+            .ui
+            .handle_text_event(TextEvent::key_down(Key::Character(key.into())));
+        editor.send(&mut vm);
+        drive(&mut vm);
+        editor.sync(&vm);
+    }
+    assert_eq!(value(&vm, node), "甲b");
+    editor.ui.handle_text_event(command("z"));
+    editor.send(&mut vm);
+    drive(&mut vm);
+    assert_eq!(value(&vm, node), "");
+    vm.click(button(&vm, "redo")).unwrap();
+    drive(&mut vm);
+    assert_eq!(value(&vm, node), "甲b");
+    assert_eq!(input_options(&vm, node).selection.focus, 4);
+    vm.click(button(&vm, "replace")).unwrap();
+    drive(&mut vm);
+    assert_eq!(value(&vm, node), "xy");
+    assert_eq!(input_options(&vm, node).selection.focus, 2);
+}
+
 #[track_caller]
 fn replay_id(vm: &Session, node: NodeId) -> TextInputReplayId {
     input_options(vm, node).replay.as_ref().unwrap().id
@@ -134,7 +174,8 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
     for cancel in [false, true] {
         let mut vm = models::prepared(
             r#"fn opening(){
-                stage.replace(column { text_input(value:"committed"); text("unchanged"); });
+                let editor = text_input(value:"committed");
+                stage.replace(column { editor; button("disable",on_click:||{editor.enabled=false;}); });
                 narrator("wait");
             }"#,
         );
@@ -160,6 +201,8 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             );
         }
         let first = replay_id(&vm, node);
+        vm.click(button(&vm, "disable")).unwrap();
+        drive(&mut vm);
         let before = vm.vm.heap().mutation_revision();
         assert!(
             vm.text_input(&NodeText {
@@ -215,11 +258,6 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
         max_text_bytes: 2,
     });
     let node = editor_id(&vm);
-    assert_eq!(
-        vm.stage.text_history_entries(node),
-        None,
-        "unused input has no journal"
-    );
     let host = vm.stage.value(vm.vm.heap(), node).unwrap();
     assert!(
         vm.vm
@@ -271,7 +309,6 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
     vm.click(button(&vm, "close")).unwrap();
     drive(&mut vm);
     assert_eq!(vm.stage().nodes().count(), 1);
-    assert_eq!(vm.stage.text_history_entries(node), None);
     drop(editor);
     assert!(accepted.upgrade().is_none());
 }
@@ -325,7 +362,6 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
     );
     drive(&mut vm);
     assert_eq!(value(&vm, node), "é");
-    assert_eq!(vm.stage.text_history_entries(node), None);
     let options = input_options(&vm, node);
     assert_eq!(
         options.selection,
@@ -380,8 +416,6 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
     );
 }
 
-impl Editor {}
-
 #[test]
 fn edit_filter_fault_and_wait_rejection_preserve_value_and_history() {
     for (setup, body) in [
@@ -423,7 +457,6 @@ fn edit_filter_fault_and_wait_rejection_preserve_value_and_history() {
         assert!(faulted);
         drive(&mut vm);
         assert_eq!(value(&vm, node), "old");
-        assert_eq!(vm.stage.text_history_entries(node), Some(0));
         let options = input_options(&vm, node);
         assert!(!options.pending_edit);
     }

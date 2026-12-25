@@ -297,60 +297,6 @@ impl Session {
         Ok(true)
     }
 
-    /// Composition stays in the widget; only committed values enter script state.
-    pub(super) fn text_input(
-        &mut self,
-        input: &reel_ui::stage::NodeText,
-    ) -> Result<bool, AdapterError> {
-        self.live()?;
-        use stage::text_input::InputAction;
-        let callback = match self.stage.text_input(self.vm.heap_mut(), input)? {
-            InputAction::Ignored => return Ok(false),
-            InputAction::Applied => None,
-            InputAction::Notify {
-                target,
-                callback,
-                value,
-            } => Some((target, callback, value)),
-            InputAction::History { target, redo } => {
-                let method = self
-                    .vm
-                    .bind_host_method(target, if redo { "redo" } else { "undo" })?
-                    .expect("registered editor method");
-                if !self.start_text_operation(input, method, &[], Context::Ordinary)? {
-                    return Ok(false);
-                }
-                None
-            }
-            InputAction::Filter {
-                target,
-                proposal,
-                filter,
-            } => {
-                let function = self
-                    .natives
-                    .text_filter
-                    .ok_or(AdapterError::Input("missing editor filter adapter"))?;
-                let method = self.vm.bind_native(target, function)?;
-                if !self.start_text_operation(
-                    input,
-                    method,
-                    &[proposal, filter],
-                    Context::NoWait,
-                )? {
-                    return Ok(false);
-                }
-                None
-            }
-        };
-        self.stage.record_change(stage::ProjectionOrigin::Authored);
-        self.sync_stage()?;
-        if let Some((target, closure, value)) = callback {
-            self.start_text_callback(input.node, target, closure, value)?;
-        }
-        Ok(true)
-    }
-
     pub(super) fn start_text_callback(
         &mut self,
         node: NodeId,

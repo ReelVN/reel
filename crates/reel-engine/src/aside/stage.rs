@@ -345,7 +345,7 @@ struct NodeBinding {
     projection_dirty: bool,
     overrides: bool,
     input: Option<Box<input::State>>,
-    text_history: Option<Box<text_input::History>>,
+    editor: Option<Box<text_input::Editor>>,
     source: NodeSource,
     warp_source: Option<Box<warp::Stamp>>,
 }
@@ -412,7 +412,7 @@ impl StageBinding {
         }
         heap.observe_host_properties(value, offset, interaction::Field::NAMES.len() as u32)?;
         if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
-            for (i, name) in text_input::METRICS.into_iter().enumerate() {
+            for (i, (name, _)) in text_input::METRICS.into_iter().enumerate() {
                 let key = self.property_key(heap, name)?;
                 heap.dict_store(
                     fields,
@@ -800,7 +800,7 @@ impl StageBinding {
         }
         let input = input::initialize(heap, value, fields, input_declaration)?;
         controls::project_group(heap, value, &mut kind)?;
-        text_input::project(heap, value, &mut kind)?;
+        let editor = text_input::Editor::new(heap, value, &kind)?;
         self.scene.create(kind, props, children)?;
         if shape == shape::Shape::PageStack {
             self.page_stacks.insert(id);
@@ -823,7 +823,7 @@ impl StageBinding {
                 projection_dirty: false,
                 overrides: false,
                 input,
-                text_history: None,
+                editor,
                 source,
                 warp_source,
             },

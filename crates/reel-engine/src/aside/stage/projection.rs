@@ -32,7 +32,6 @@ pub(super) enum NodeSource {
         handle: RootHandle,
         listening: bool,
     },
-    TextInput(text_input::Source),
     Image(RootHandle),
     Skin {
         handle: RootHandle,
@@ -60,10 +59,6 @@ impl NodeSource {
                     listening: dict.value(TextField::OnLink.index() as u32)?.tag()
                         != ValueTag::Null,
                 }
-            }
-            Shape::TextInput | Shape::TextArea => {
-                let value = get(text_input::TextInputField::Value.index())?;
-                Self::TextInput(text_input::Source::displayed(heap.handle(value)?))
             }
             Shape::Image | Shape::Video => {
                 let raw = get(ImageField::Source.index())?;
@@ -231,16 +226,12 @@ impl StageBinding {
                         })
                     }
                     NodeKind::TextInput {
-                        value: previous,
-                        multiline,
-                        options,
-                    } => {
-                        let (kind, source) = binding.project_text_input(
-                            heap, value, fields, previous, *multiline, options,
-                        )?;
-                        source_update = source;
-                        kind
-                    }
+                        multiline, options, ..
+                    } => binding
+                        .editor
+                        .as_mut()
+                        .unwrap()
+                        .project(heap, value, fields, *multiline, options)?,
                     NodeKind::Particles(batch) => {
                         let mut batch = batch.clone();
                         batch.size_scale = nonnegative(heap, heap.dict_entry(fields, 2)?.1)?;
