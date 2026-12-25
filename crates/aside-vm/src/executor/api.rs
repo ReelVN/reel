@@ -101,14 +101,13 @@ pub struct HostTicket {
 #[derive(Clone, Copy)]
 pub struct ProvidedArguments<'a> {
     pub(super) values: &'a [Value],
-    pub(super) positions: Option<&'a [u32]>,
     pub(super) positional_start: Option<u32>,
 }
 
 impl ProvidedArguments<'_> {
     pub fn len(&self) -> usize {
         self.positional_start.map_or_else(
-            || self.positions.map_or(self.values.len() / 2, |p| p.len()),
+            || self.values.len() / 2,
             |start| self.values.len() - start as usize,
         )
     }
@@ -123,10 +122,6 @@ impl ProvidedArguments<'_> {
                 .values
                 .get(position)
                 .map(|value| (position as u32, *value));
-        }
-        if let Some(positions) = self.positions {
-            let position = *positions.get(index)?;
-            return Some((position, self.values[position as usize]));
         }
         let pair = self
             .values

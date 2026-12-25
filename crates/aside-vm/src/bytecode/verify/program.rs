@@ -388,9 +388,7 @@ pub(super) fn validate_program(
     }
     b.release(member_bits);
     let module_bindings = module_bindings(p, &mut b)?;
-    let native_calls = native_calls::build(p, &mut b)?;
     let derived_capacity_bytes = slots.blocks.capacity() * size_of::<TupleBlock>()
-        + native_calls.capacity_bytes()
         + native_functions.capacity() * std::mem::size_of::<Option<FunctionId>>()
         + parameter_modes.capacity() * size_of::<ParameterMode>()
         + module_bindings.offsets.capacity() * std::mem::size_of::<u32>()
@@ -425,7 +423,6 @@ pub(super) fn validate_program(
             opcode_uses,
             writes_linked_globals,
             member_symbols,
-            native_calls,
         },
     ))
 }

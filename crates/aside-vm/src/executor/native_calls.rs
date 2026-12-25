@@ -38,29 +38,15 @@ impl NativeFrame {
             .window(stack, Self::CONTINUATION_START, self.continuation_len)
     }
 
-    fn provided_arguments<'a>(
-        &self,
-        stack: &'a [Value],
-        program: &'a VerifiedProgram,
-    ) -> Result<ProvidedArguments<'a>, VmError> {
-        let values = if self.argument_plan.is_some() {
-            self.bound_arguments(stack)?
+    fn provided_arguments<'a>(&self, stack: &'a [Value]) -> Result<ProvidedArguments<'a>, VmError> {
+        let values = if let Some(start) = self.positional_start {
+            &self.bound_arguments(stack)?[..(start + self.argument_count) as usize]
         } else {
             self.args.window(stack, 0, self.args.len)?
         };
-        let positions = if let Some(NativeArgumentPlan::Fixed(plan)) = self.argument_plan {
-            program.native_call_slots(plan)
-        } else {
-            None
-        };
         Ok(ProvidedArguments {
             values,
-            positions,
-            positional_start: matches!(
-                self.argument_plan,
-                Some(NativeArgumentPlan::PositionalReceiver)
-            )
-            .then_some(1),
+            positional_start: self.positional_start,
         })
     }
 }
@@ -447,27 +433,8 @@ impl Vm {
         }
         let sig = &self.program.package().signatures[signature.index()];
         let has_defaults = self.native_parameters.data[native.index()].has_defaults;
-        let argument_plan = if receiver.is_none() {
-            if let ArgSource::Caller { frame, descriptor } = source {
-                let Frame::Script(caller) = self.active.frames.data[self.index(frame)?] else {
-                    unreachable!()
-                };
-                self.program
-                    .native_call_plan(caller.code.function, descriptor)
-                    .map(NativeArgumentPlan::Fixed)
-            } else {
-                None
-            }
-        } else if sig.rest.is_none()
-            && sig.parameters.len() == count as usize + 1
-            && self.positional_native_source(self.active.frames.data.last(), source, count)
-        {
-            Some(NativeArgumentPlan::PositionalReceiver)
-        } else {
-            None
-        };
-        // A planned binding reads its admitted caller directly.
-        let layout = NativeLayout::new(sig, if argument_plan.is_some() { 0 } else { count });
+        let positional_start = self.native_window(native, source, count, receiver.is_some());
+        let layout = NativeLayout::new(sig, if positional_start.is_some() { 0 } else { count });
         if receiver.is_some() && layout.parameters == 0 {
             return Err(HeapError::OutOfBounds.into());
         }
@@ -495,7 +462,7 @@ impl Vm {
         }
         self.active.frames.data.push(Frame::Native(NativeFrame {
             faults,
-            argument_plan,
+            positional_start,
             id,
             await_activation: matches!(source, ArgSource::Await { .. }).then_some(id.0),
             native,
@@ -525,24 +492,34 @@ impl Vm {
         }));
         Ok(())
     }
-    pub(super) fn positional_native_source(
+    pub(super) fn native_window(
         &self,
-        parent: Option<&Frame>,
+        native: NativeId,
         source: ArgSource,
         count: u32,
-    ) -> bool {
+        receiver: bool,
+    ) -> Option<u32> {
         let ArgSource::Caller { frame, descriptor } = source else {
-            return false;
+            return None;
         };
-        let Some(Frame::Script(caller)) = parent.filter(|p| p.id() == frame) else {
-            return false;
+        let Frame::Script(caller) = self.active.frames.data.last().filter(|p| p.id() == frame)?
+        else {
+            return None;
         };
-        let code = &self.program.package().functions[caller.code.function.index()];
-        let Some(Descriptor::Call(call)) = code.descriptors.get(descriptor.index()) else {
-            return false;
+        let package = self.program.package();
+        let Descriptor::Call(call) =
+            &package.functions[caller.code.function.index()].descriptors[descriptor.index()]
+        else {
+            return None;
         };
-        call.names.is_empty()
-            && matches!(call.arguments, Arguments::Window(window) if window.len == count)
+        let signature = &package.signatures[package.natives[native.index()].signature.index()];
+        let start = u32::from(receiver);
+        (signature.rest.is_none()
+            && signature.property_bag_tail.is_none()
+            && count as usize + start as usize <= signature.parameters.len()
+            && call.names.is_empty()
+            && matches!(call.arguments, Arguments::Window(_)))
+        .then_some(start)
     }
     /// Borrow the bound native arguments, including defaults and any receiver.
     pub fn host_arguments(&self, ticket: HostTicket) -> Result<&[Value], VmError> {
@@ -569,7 +546,7 @@ impl Vm {
         ticket: HostTicket,
     ) -> Result<ProvidedArguments<'_>, VmError> {
         let (n, stack) = self.ticket_stack(ticket)?;
-        n.provided_arguments(stack, &self.program)
+        n.provided_arguments(stack)
     }
 
     /// Split the existing argument roots from mutable heap access for a native
@@ -582,7 +559,7 @@ impl Vm {
         let n = self
             .select_ticket(ticket)
             .map_err(|_| VmError::InvalidTicket)?;
-        let provided = n.provided_arguments(&self.active.stack, &self.program)?;
+        let provided = n.provided_arguments(&self.active.stack)?;
         Ok(body(&mut self.heap, provided))
     }
     pub fn host_continuation(&self, ticket: HostTicket) -> Result<&[Value], VmError> {

@@ -63,7 +63,6 @@ struct VerifiedData {
     opcode_uses: Vec<OpcodeUse>,
     writes_linked_globals: bool,
     member_symbols: Vec<SymbolId>,
-    native_calls: native_calls::NativeCallPlans,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +97,6 @@ struct DerivedLayouts {
     opcode_uses: Vec<OpcodeUse>,
     writes_linked_globals: bool,
     member_symbols: Vec<SymbolId>,
-    native_calls: native_calls::NativeCallPlans,
 }
 impl VerifiedProgram {
     /// Imports resolve to their original cell; access costs are independent of
@@ -499,7 +497,6 @@ fn publish(
             opcode_uses: layouts.opcode_uses,
             writes_linked_globals: layouts.writes_linked_globals,
             member_symbols: layouts.member_symbols,
-            native_calls: layouts.native_calls,
         }),
         None,
     ))
@@ -995,7 +992,6 @@ fn module_bindings(
 }
 
 mod functions;
-mod native_calls;
 use functions::validate_function;
 
 mod control_flow;

@@ -124,10 +124,10 @@ impl Vm {
             },
             Frame::Native(n) => n.bound,
         };
-        // A verified native call has a source-order slot table and no packed arguments.
+        // Fixed positional native calls bind directly from the caller window.
         // Admit all source reads before the first type check, including uninitialized reads.
         if let Frame::Native(n) = frame
-            && let Some(plan) = n.argument_plan
+            && let Some(start) = n.positional_start
         {
             let index = c.binding.index;
             if index < count {
@@ -160,12 +160,7 @@ impl Vm {
                         return Ok(Ready(Err(heap_fault(e))));
                     }
                 }
-                let slot = match plan {
-                    NativeArgumentPlan::Fixed(plan) => {
-                        self.program.native_call_slots(plan).unwrap()[index as usize]
-                    }
-                    NativeArgumentPlan::PositionalReceiver => index + 1,
-                };
+                let slot = start + index;
                 let value = self.argument(c.source, index)?.1;
                 if let Err(kind) = self.check_type(sig.parameters[slot as usize].ty, value) {
                     return Ok(Ready(Err(kind)));

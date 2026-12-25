@@ -204,18 +204,11 @@ impl Vm {
             _ => None,
         };
         let (work, bytes) = if let Some((id, receiver)) = native {
-            let fixed = receiver.is_none()
-                && self
-                    .program
-                    .native_call_plan(s.code.function, descriptor)
-                    .is_some();
+            let fixed = self
+                .native_window(id, source, count, receiver.is_some())
+                .is_some();
             let (work, bytes) = self.native_push_cost(id, if fixed { 0 } else { count });
-            (
-                work + 2 * self.program.native_call_lookup_work()
-                    + self.active.unwinds.data.len() as u64
-                    + 1,
-                bytes,
-            )
+            (work + self.active.unwinds.data.len() as u64 + 1, bytes)
         } else {
             match target {
                 Target::Function(function, closure, receiver) => {

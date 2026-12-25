@@ -210,8 +210,7 @@ impl Vm {
                         } else {
                             s.regs.len.saturating_sub(c) as u64
                         }
-                        + 1
-                        + 2 * self.program.native_call_lookup_work(),
+                        + 1,
                     cost.1,
                 )
             }

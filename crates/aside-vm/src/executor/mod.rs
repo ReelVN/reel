@@ -320,13 +320,8 @@ enum NativeAction {
     Return,
 }
 #[derive(Clone, Copy)]
-enum NativeArgumentPlan {
-    Fixed(u32),
-    PositionalReceiver,
-}
-#[derive(Clone, Copy)]
 struct NativeFrame {
-    argument_plan: Option<NativeArgumentPlan>,
+    positional_start: Option<u32>,
     id: FrameId,
     native: NativeId,
     signature: SignatureId,
