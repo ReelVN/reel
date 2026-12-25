@@ -1,19 +1,72 @@
-use super::{ReadFile, ReadHandle, directory, failure, file::File, io_error};
+use super::{ReadFile, ReadHandle, directory, failure, file::File};
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, BudgetTicket},
     identity::{AssetSource, ContentVersion},
     io::{AssetInfo, IoError, IoErrorCode},
 };
 use reel_package::archive::{self, ArchiveIndex, EntryStorage, ReadScratch};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-struct VolumeIndex {
-    index: ArchiveIndex,
-    _metadata: BudgetTicket,
+/// An ordered set of open files with the indexes parsed from exactly those handles.
+pub struct Archives {
+    pub(crate) files: Vec<File>,
+    pub(crate) volumes: Vec<ArchiveIndex>,
+    bytes: u64,
 }
+
+impl std::fmt::Debug for Archives {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Archives")
+            .field("volumes", &self.volumes.len())
+            .field("bytes", &self.bytes)
+            .finish()
+    }
+}
+
+impl Archives {
+    /// Open standalone archives once, checking aggregate index memory before allocation.
+    pub fn open(paths: &[PathBuf], limit: u64) -> io::Result<Self> {
+        Self::read(paths, limit, |path| File::open(path))
+    }
+
+    pub(crate) fn read(
+        paths: &[PathBuf],
+        limit: u64,
+        mut open: impl FnMut(&Path) -> io::Result<File>,
+    ) -> io::Result<Self> {
+        let mut bytes = paths.len() as u64 * (size_of::<File>() + size_of::<ArchiveIndex>()) as u64;
+        if bytes > limit {
+            return Err(io::Error::other("archive mount exceeds index memory limit"));
+        }
+        let mut files = Vec::with_capacity(paths.len());
+        let mut volumes = Vec::with_capacity(paths.len());
+        for path in paths {
+            let mut file = open(path)?;
+            let index = ArchiveIndex::read_with_admission(&mut file, |needed| {
+                if needed > limit - bytes {
+                    return Err(io::Error::other("archive index exceeds memory limit"));
+                }
+                Ok(())
+            })
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            bytes += index.capacity_bytes();
+            files.push(file);
+            volumes.push(index);
+        }
+        Ok(Self {
+            files,
+            volumes,
+            bytes,
+        })
+    }
+}
+
 pub(super) struct MountedIndexes {
-    volumes: Vec<VolumeIndex>,
-    // Includes the file list and fixed IO workspace of this mount.
+    volumes: Vec<ArchiveIndex>,
     _storage: BudgetTicket,
 }
 struct Workspace {
@@ -34,103 +87,30 @@ pub(super) struct Location {
     entry: usize,
 }
 
-fn reserve_mount<T>(mounts: &mut Vec<T>, storage: &mut BudgetTicket) -> Result<(), IoError> {
-    if mounts.len() < mounts.capacity() {
-        return Ok(());
-    }
-    let capacity = mounts.capacity().saturating_mul(2).max(1);
-    let bytes = capacity
-        .checked_mul(size_of::<T>())
-        .filter(|bytes| *bytes <= isize::MAX as usize)
-        .ok_or_else(|| failure("archive mounts exceed addressable memory"))? as u64;
-    let previous = storage.bytes();
-    let old = (mounts.capacity() * size_of::<T>()) as u64;
-    let overlap = previous
-        .checked_add(bytes)
-        .ok_or_else(|| failure("archive mount metadata overflow"))?;
-    storage
-        .resize(overlap)
-        .map_err(|e| failure(format!("archive mount metadata: {}", e.message)))?;
-    mounts
-        .try_reserve_exact(capacity - mounts.len())
-        .map_err(|e| failure(format!("archive mounts: {e}")))?;
-    let retained = (previous - old)
-        .checked_add((mounts.capacity() * size_of::<T>()) as u64)
-        .ok_or_else(|| failure("archive mount metadata overflow"))?;
-    storage
-        .resize(retained)
-        .map_err(|e| failure(format!("archive mount metadata: {}", e.message)))
-}
-
 impl Files {
     #[cfg(test)]
     pub(super) fn seek_calls(&self) -> usize {
         self.files.iter().map(File::seek_calls).sum()
     }
     pub(super) fn open(
-        paths: impl IntoIterator<Item = PathBuf>,
+        archives: Archives,
         overlay: Option<directory::Files>,
         temporary: &BudgetPool,
         metadata: &BudgetPool,
     ) -> Result<Self, IoError> {
-        let volumes = paths.into_iter().map(|path| {
-            let file = File::open(&path).map_err(io_error)?;
-            Ok((path, file))
-        });
-        Self::mount(volumes, overlay, temporary, metadata)
-    }
-
-    pub(super) fn mount(
-        archives: impl IntoIterator<Item = Result<(PathBuf, File), IoError>>,
-        overlay: Option<directory::Files>,
-        temporary: &BudgetPool,
-        metadata: &BudgetPool,
-    ) -> Result<Self, IoError> {
-        let mut storage = metadata
-            .reserve((size_of::<MountedIndexes>() + 2 * size_of::<usize>()) as u64)
-            .map_err(|e| failure(format!("archive mount metadata: {}", e.message)))?;
-        if storage.category() != BudgetCategory::Metadata {
-            return Err(failure("archive indexes require a metadata budget"));
-        }
-        let mut files = Vec::new();
-        let mut volumes = Vec::new();
-        for archive in archives {
-            let (path, mut file) = archive?;
-            reserve_mount(&mut files, &mut storage)?;
-            reserve_mount(&mut volumes, &mut storage)?;
-            let mut ticket = metadata
-                .reserve(0)
-                .map_err(|e| failure(format!("archive index metadata: {}", e.message)))?;
-            let index = ArchiveIndex::read_with_admission(&mut file, |bytes| {
-                ticket.resize(bytes).map_err(|error| {
-                    std::io::Error::other(format!(
-                        "archive index metadata requires {bytes} bytes: {}",
-                        error.message
-                    ))
-                })
-            })
-            .map_err(|error| failure(format!("{}: {error}", path.display())))?;
-            files.push(file);
-            volumes.push(VolumeIndex {
-                index,
-                _metadata: ticket,
-            });
-        }
-        let workspace = if volumes
-            .iter()
-            .any(|archive| archive.index.has_block_entries())
-        {
+        let Archives {
+            files,
+            volumes,
+            bytes,
+        } = archives;
+        let storage = metadata.reserve(bytes).map_err(|e| failure(e.message))?;
+        let workspace = if volumes.iter().any(ArchiveIndex::has_block_entries) {
             let ticket = temporary
                 .reserve(archive::SCRATCH_BYTES as u64)
                 .map_err(|e| failure(format!("archive workspace: {}", e.message)))?;
             if ticket.category() != BudgetCategory::Temporary {
                 return Err(failure("archive workspace requires a temporary budget"));
             }
-            storage
-                .resize(storage.bytes() + size_of::<Workspace>() as u64)
-                .map_err(|error| {
-                    failure(format!("archive workspace metadata: {}", error.message))
-                })?;
             Some(Box::new(Workspace {
                 scratch: ReadScratch::new(),
                 source: None,
@@ -213,7 +193,6 @@ impl MountedIndexes {
 
     fn entry(&self, location: Location) -> archive::Entry<'_> {
         self.volumes[location.archive]
-            .index
             .entry_at(location.entry)
             .expect("resolved archive entry")
     }
@@ -225,7 +204,6 @@ impl MountedIndexes {
             .rev()
             .find_map(|(archive, mount)| {
                 mount
-                    .index
                     .index_of(&source.key.0)
                     .map(|entry| Location { archive, entry })
             })

@@ -6,7 +6,7 @@ fn fixture() -> Vec<u8> {
     for name in ["z/卡.png", "a/image", "middle"] {
         writer.add_raw(name, &mut &b"content"[..]).unwrap();
     }
-    writer.finish().unwrap().into_inner()
+    writer.finish().unwrap().0.into_inner()
 }
 
 struct Counted<'a> {

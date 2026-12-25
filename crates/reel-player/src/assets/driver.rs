@@ -441,7 +441,7 @@ impl Load {
                 }
                 self.source.version = Some(read.version);
                 if self.kind == AssetKind::Bytes {
-                    return Ok(Phase::Bytes(Arc::new(read.bytes)));
+                    return Ok(Phase::Bytes(read.bytes));
                 }
                 if described_version.is_none()
                     && let Some(lease) = origins.shared(self)

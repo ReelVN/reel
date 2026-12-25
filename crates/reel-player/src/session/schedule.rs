@@ -115,9 +115,6 @@ impl Game {
         if ready || cleanup {
             return SessionTurn::Local(WakeSource::Maintenance);
         }
-        if adapter.capture_results_pending() {
-            return SessionTurn::Local(WakeSource::Capture);
-        }
         if adapter.asset_reads_need_work() {
             return SessionTurn::Local(WakeSource::AssetRead);
         }
@@ -463,10 +460,6 @@ impl Game {
     }
 
     fn maintain_live_services(&mut self) -> Result<(), Error> {
-        if self.session.capture_results_pending() {
-            self.session.maintain_capture_results(64)?;
-            self.external_progress();
-        }
         let media_changed = {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMedia);
             self.session.maintain_media(&mut self.media)?

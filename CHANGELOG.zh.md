@@ -4,6 +4,10 @@
 
 ## 未发布
 
+- 请重新导出为 ASB 2.1。即使文件同名同长，播放器也会拒绝混用不同发行版本的 RTP 和 RPK 卷。Rust 的 `AssetLoader::read` 仅接收路径，`poll` 直接返回 `OwnedBytes`。资源读取和截图结果在一轮内将缓冲区交给 VM。
+- Web 播放器与原生宿主读取同一份 RPK 文件索引。请使用配套播放器与 `game.web.json` v2 重新导出站点。截图宿主通过 `Step::Captured` 交付 `OwnedBytes`。
+- `reel-dev package-size --resources` 直接报告已挂载索引的实际容量。移除了按旧加载器布局推算的 Vita 内存数据。
+
 - 编辑器按所选目标平台报告音频和效果错误，包括导入的着色器函数中未保存的改动。
 
 - Rust `Session` 统一推进脚本、阅读与舞台。播放器持有输入、呈现和媒体服务。会话诊断改为运行普通 Aside 场景。

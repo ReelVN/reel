@@ -9,6 +9,7 @@ pub(crate) mod file;
 #[cfg(target_arch = "wasm32")]
 mod memory;
 mod pack;
+pub use pack::Archives;
 use file::File;
 #[cfg(target_arch = "wasm32")]
 pub(super) use memory::MemoryIo;
@@ -168,21 +169,9 @@ pub enum ArchiveOverlay {
 }
 
 impl PackIo {
-    #[cfg(target_os = "android")]
-    pub(crate) fn from_files(
-        files: Vec<(PathBuf, File)>,
-        temporary: &BudgetPool,
-        metadata: &BudgetPool,
-        limits: QueueLimits,
-        wake: WakeSignal,
-    ) -> Result<Self, IoError> {
-        let volumes = pack::Files::mount(files.into_iter().map(Ok), None, temporary, metadata)?;
-        Ok(Self(FileIo::new(Files::Pack(volumes), limits, wake)))
-    }
-
     #[cfg(test)]
     pub(super) fn observed(
-        paths: impl IntoIterator<Item = PathBuf>,
+        archives: Archives,
         temporary: &BudgetPool,
         metadata: &BudgetPool,
         limits: QueueLimits,
@@ -190,20 +179,18 @@ impl PackIo {
         observer: ReadObserver,
     ) -> Result<Self, IoError> {
         Ok(Self(FileIo::build(
-            Files::Pack(pack::Files::open(paths, None, temporary, metadata)?),
+            Files::Pack(pack::Files::open(archives, None, temporary, metadata)?),
             limits,
             wake,
             Some(observer),
         )))
     }
-    /// Mount only archive indexes. Paths missing from the overlay fall through
-    /// to the selected archive entry.
+    /// Transfer already opened volumes and the optional directory overlay to the worker.
     /// Compressed entries share one fixed workspace charged to `temporary` until
     /// the IO worker exits. Raw-only mounts allocate no decoding workspace.
-    /// `metadata` admits index/mount capacities and parsing peak before allocation;
-    /// the worker and foreground share one immutable archive index allocation.
+    /// The worker and foreground share the same immutable archive indexes.
     pub fn open(
-        paths: impl IntoIterator<Item = PathBuf>,
+        archives: Archives,
         overlay: ArchiveOverlay,
         temporary: &BudgetPool,
         metadata: &BudgetPool,
@@ -218,7 +205,7 @@ impl PackIo {
             }
             ArchiveOverlay::Prepared(files) => Some(directory::Files::selected(files, capacity)),
         };
-        let files = pack::Files::open(paths, overlay, temporary, metadata)?;
+        let files = pack::Files::open(archives, overlay, temporary, metadata)?;
         Ok(Self(FileIo::new(Files::Pack(files), limits, wake)))
     }
 }

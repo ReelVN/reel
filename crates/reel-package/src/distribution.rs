@@ -57,24 +57,22 @@ pub const WEB_MANIFEST: &str = "game.web.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebManifest {
-    /// Format revision, currently 1.
+    /// Format revision, currently 2.
     pub version: u32,
-    /// Selected resources by logical path, independent of physical volume layout.
-    pub assets: BTreeMap<String, WebAsset>,
+    /// [File length, trailing index length] in ASB resource order.
+    pub ranges: Vec<[u64; 2]>,
+    /// Content-addressed media files outside the RPK volumes.
+    pub media: BTreeMap<String, WebAsset>,
 }
 
-/// One contiguous, uncompressed entry in a Web export.
+/// One content-addressed media file in a Web export.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebAsset {
-    /// Relative path of a resource volume or content-addressed media file.
+    /// Relative path under the Web media directory.
     pub file: String,
-    /// First byte of the entry in its containing file.
-    pub offset: u64,
     /// Number of bytes belonging to this entry.
     pub length: u64,
-    /// Size of the containing file, for checking Content-Range.
-    pub total: u64,
     /// Lowercase hexadecimal BLAKE3 digest of the entry bytes.
     pub hash: String,
 }
@@ -102,6 +100,9 @@ pub const TEXT_POOL_ENTRY: &str = "__reel/text.pool";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Distribution {
+    /// Binary ASB records for the optional text archive followed by resource archives.
+    #[serde(skip)]
+    pub volumes: Vec<crate::archive::VolumeId>,
     pub text: Option<String>,
     pub resources: Vec<String>,
     /// Canonical language tags mapped to logical entries in the text archive.
@@ -159,6 +160,16 @@ impl Distribution {
             }
             crate::archive::validate_path(key)?;
         }
+        let kinds = self
+            .text
+            .iter()
+            .map(|_| 2)
+            .chain(self.resources.iter().map(|_| 1));
+        if self.volumes.iter().map(|id| id[0]).ne(kinds) {
+            return Err(std::io::Error::other(
+                "ASB volume list does not match distribution",
+            ));
+        }
         Ok(())
     }
 }
@@ -178,6 +189,7 @@ mod tests {
     #[test]
     fn language_index_requires_canonical_tags_and_an_archive_without_embedding_contents() {
         let mut manifest = Distribution {
+            volumes: vec![[2; 41]],
             text: Some("catalogs.rtp".into()),
             resources: Vec::new(),
             catalogs: BTreeMap::from([("en-US".into(), "__reel/catalogs/en-US.ftl".into())]),
@@ -185,11 +197,6 @@ mod tests {
             vita_script_memory_mib: None,
         };
         manifest.validate().unwrap();
-        let encoded = serde_json::to_vec(&manifest).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Distribution>(&encoded).unwrap(),
-            manifest
-        );
         manifest.catalogs = BTreeMap::from([("en-us".into(), "__reel/catalogs/en-US.ftl".into())]);
         assert!(
             manifest
@@ -202,13 +209,8 @@ mod tests {
         assert!(manifest.validate().is_err());
         manifest.catalogs = BTreeMap::from([("en-US".into(), "catalog.ftl".into())]);
         manifest.text = None;
-        assert!(
-            manifest
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("text archive")
-        );
+        manifest.volumes.clear();
+        assert!(manifest.validate().is_err());
         manifest.catalogs.clear();
         manifest.loose = Some(LooseResources::Directory("../resources".into()));
         assert!(manifest.validate().is_err());

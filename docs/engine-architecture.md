@@ -57,6 +57,8 @@ The v2 host boundary has one owner per layer. A live game uses the same path as 
 
 - **Resource resolution** (case-sensitive): desktop checks `resources/@<target>/` → `resources/@desktop/` → `resources/`; Vita and other targets check `resources/@<target>/` → `resources/`.
 - **Releases**: Code ships in `game.asb`, externalized UTF-8 text and locale catalogs in `game.rtp`, and packed assets in `resources*.rpk` (or raw range-served entries with `game.web.json` on Web).
+- **Volume identity.** ASB 2.1 lists the text volume, if present, followed by resource volumes in manifest order. Each record contains the kind, byte length and BLAKE3 digest of the encoded index. Mounting checks those records before publishing any assets. Native playback reuses the mounted files and indexes for text and subsequent reads.
+- **Byte ownership.** Asset loaders return a single owned buffer. The VM admits its capacity as immutable bytes, then the loader's input reservation is released. Capture responses use the same heap transfer. Failure or cancellation drops the buffer.
 - **Audio & video**: Native audio streams large tracks and keeps small clips static. Video clocks follow actual PCM playback (or session time for silent video) across 0.25×–4× speed.
 
 ## 7. Story saves, history jump, and rollback

@@ -983,6 +983,19 @@ impl Heap {
     pub fn alloc_bytes(&mut self, value: &[u8]) -> Result<Value, HeapError> {
         self.allocate_bytes(ObjectKind::Bytes, value)
     }
+    /// Take an entire immutable byte allocation and charge its actual capacity.
+    pub fn adopt_bytes(&mut self, bytes: Vec<u8>) -> Result<Value, HeapError> {
+        u32::try_from(bytes.len()).map_err(|_| HeapError::OutOfBounds)?;
+        self.ensure_object_slot()?;
+        let charge = bytes.capacity() as u64;
+        self.ensure_bytes(charge)?;
+        Ok(self.allocate(
+            ObjectKind::Bytes,
+            Payload::Bytes(Bytes::Owned(bytes)),
+            None,
+            charge,
+        ))
+    }
     pub fn alloc_text_buffer(&mut self, value: &str) -> Result<Value, HeapError> {
         self.allocate_bytes(ObjectKind::TextBuffer, value.as_bytes())
     }

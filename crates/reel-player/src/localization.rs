@@ -13,7 +13,7 @@ struct Parse {
     id: u64,
     locale: String,
     source: String,
-    bytes: Arc<OwnedBytes>,
+    bytes: OwnedBytes,
 }
 struct Parsed {
     id: u64,
@@ -247,7 +247,8 @@ mod tests {
         story.catalogs = Default::default();
         let assets = Assets::packaged(
             AssetOptions::default(),
-            [archive],
+            crate::assets::Archives::open(&[archive], AssetOptions::default().metadata_bytes)
+                .unwrap(),
             crate::assets::ArchiveOverlay::None,
         )
         .unwrap();

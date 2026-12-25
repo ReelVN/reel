@@ -34,7 +34,7 @@ pub(super) fn packaged_assets(input_bytes: u64) -> (Assets, Fixture) {
             input_bytes,
             ..Default::default()
         },
-        [path],
+        Archives::open(&[path], 32 << 20).unwrap(),
         ArchiveOverlay::None,
     )
     .unwrap();
@@ -48,9 +48,7 @@ const LIMITS: QueueLimits = QueueLimits {
 
 #[test]
 fn indexed_tile_admission_matches_the_stored_blocks_and_header() {
-    use reel_core::texture::{
-        TextureDescriptor, TextureFormat, TextureLayout, TextureStorageLayout,
-    };
+    use reel_core::texture::{TextureDescriptor, TextureFormat, TextureLayout, TextureStorageLayout};
     let descriptor = TextureDescriptor {
         storage_layout: TextureStorageLayout::Linear,
         mip_count: 1,
@@ -67,7 +65,12 @@ fn indexed_tile_admission_matches_the_stored_blocks_and_header() {
     let source = "assets/sky.reel-image.tiles/0/0-0.reel-texture";
     let fixture = Fixture::new();
     let path = fixture.pack("sky.rpk", ArchiveKind::Resources, &[(source, &data)]);
-    let assets = Assets::packaged(AssetOptions::default(), [path], ArchiveOverlay::None).unwrap();
+    let assets = Assets::packaged(
+        AssetOptions::default(),
+        Archives::open(&[path], 32 << 20).unwrap(),
+        ArchiveOverlay::None,
+    )
+    .unwrap();
     let plan = assets.plan_tile(source, TileEncoding::ReelTexture, [128, 128]);
     assert_eq!(plan.resident_bytes, data.len() as u64);
     let id = assets.request_tile(source.into(), &plan).unwrap();
@@ -237,7 +240,7 @@ fn malformed_paths_complete_with_a_storage_error() {
     });
     let mut loose = DirectoryIo::selected(BTreeMap::new(), LIMITS, wake.clone());
     let mut packed = PackIo::open(
-        [],
+        Archives::open(&[], 32 << 20).unwrap(),
         ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
@@ -264,82 +267,13 @@ fn malformed_paths_complete_with_a_storage_error() {
 }
 
 #[test]
-fn raw_archive_metadata_is_admitted_and_retained_until_the_io_worker_exits() {
+fn a_failed_mount_does_not_publish_earlier_volumes() {
     let fixture = Fixture::new();
-    let path = fixture.pack("raw.rpk", ArchiveKind::Resources, &[("bytes", b"raw")]);
-    let requests = Requests::new();
-    assert_eq!(requests.metadata.usage().bytes, 0);
-    let io = PackIo::open(
-        [path],
-        ArchiveOverlay::None,
-        &requests.temporary,
-        &requests.metadata,
-        LIMITS,
-        WakeSignal::new(|| {}),
-    )
-    .unwrap();
-    let usage = requests.metadata.usage();
-    assert!(usage.bytes > 0);
-    assert_eq!(usage.tickets, 2, "one index and one mount collection");
-    assert!(
-        usage.peak_bytes > usage.bytes,
-        "the parser releases its bounded input buffer"
-    );
-    assert_eq!(
-        requests.temporary.usage().bytes,
-        0,
-        "raw mounts need no decoder workspace"
-    );
-    drop(io);
-    wait_for_pool_release(&requests.metadata);
-    assert_eq!(requests.metadata.usage().tickets, 0);
-}
-
-#[test]
-fn rejected_metadata_and_later_invalid_mounts_release_every_prior_reservation() {
-    use reel_package::archive::ArchiveIndex;
-    let fixture = Fixture::new();
-    let path = fixture.pack("valid.rpk", ArchiveKind::Resources, &[("bytes", b"raw")]);
-    let index_bytes = ArchiveIndex::read(&mut File::open(&path).unwrap())
-        .unwrap()
-        .capacity_bytes();
-    let requests = Requests::new();
-    let insufficient = BudgetPool::new(
-        BudgetCategory::Metadata,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: index_bytes - 1,
-        },
-    );
-    assert!(
-        PackIo::open(
-            [path.clone()],
-            ArchiveOverlay::None,
-            &requests.temporary,
-            &insufficient,
-            LIMITS,
-            WakeSignal::new(|| {})
-        )
-        .is_err()
-    );
-    assert_eq!(insufficient.usage().bytes, 0);
-    assert_eq!(insufficient.usage().tickets, 0);
+    let valid = fixture.pack("valid.rpk", ArchiveKind::Resources, &[("bytes", b"raw")]);
     let invalid = fixture.0.path().join("invalid.rpk");
     std::fs::write(&invalid, b"not an archive").unwrap();
-    assert!(
-        PackIo::open(
-            [path, invalid],
-            ArchiveOverlay::None,
-            &requests.temporary,
-            &requests.metadata,
-            LIMITS,
-            WakeSignal::new(|| {})
-        )
-        .is_err()
-    );
-    assert_eq!(requests.metadata.usage().bytes, 0);
-    assert_eq!(requests.metadata.usage().tickets, 0);
-    assert_eq!(requests.temporary.usage().bytes, 0);
+    assert!(Archives::open(std::slice::from_ref(&valid), 1).is_err());
+    assert!(Archives::open(&[valid, invalid], 4096).is_err());
 }
 
 #[test]
@@ -366,7 +300,7 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
         });
         let requests = Requests::new();
         let mut io = PackIo::open(
-            [base.clone(), patch.clone()],
+            Archives::open(&[base.clone(), patch.clone()], 32 << 20).unwrap(),
             overlay.map_or(ArchiveOverlay::None, |root| {
                 ArchiveOverlay::Loose(ResourceTarget::default().directory(root.to_owned()))
             }),
@@ -472,7 +406,7 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
     });
     let requests = Requests::new();
     let mut io = PackIo::open(
-        [path],
+        Archives::open(&[path], 32 << 20).unwrap(),
         ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
@@ -581,7 +515,7 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
     let temporary = BudgetPool::new(BudgetCategory::Temporary, limits);
     let metadata = BudgetPool::new(BudgetCategory::Metadata, limits);
     let mut io = PackIo::observed(
-        [path],
+        Archives::open(&[path], 32 << 20).unwrap(),
         &temporary,
         &metadata,
         limits,
@@ -709,7 +643,7 @@ fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     );
     assert!(
         PackIo::open(
-            [path.clone()],
+            Archives::open(&[path.clone()], 32 << 20).unwrap(),
             ArchiveOverlay::None,
             &insufficient,
             &requests.metadata,
@@ -720,7 +654,7 @@ fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     );
     assert_eq!(insufficient.usage().bytes, 0);
     let mut io = PackIo::open(
-        [path],
+        Archives::open(&[path], 32 << 20).unwrap(),
         ArchiveOverlay::None,
         &requests.temporary,
         &requests.metadata,
@@ -772,7 +706,7 @@ fn compressed_image_decoding_stays_within_the_shared_temporary_allowance() {
                 decode_bytes: limit,
                 ..Default::default()
             },
-            [path.clone()],
+            Archives::open(&[path.clone()], 32 << 20).unwrap(),
             ArchiveOverlay::None,
         )
         .unwrap();

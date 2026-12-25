@@ -269,6 +269,27 @@ function mediaSession(document, code, files, signal, options) {
     return { getAudioContext, getMediaElement, playMedia };
 }
 
+async function archiveIndexes(code, names, ranges, limit, signal) {
+    if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Expected Web index v2");
+    let remaining = limit;
+    for (const [size, length] of ranges) {
+        remaining -= 32 + length;
+        if (!Number.isSafeInteger(size) || !Number.isSafeInteger(length) ||
+            length < 0 || length > size - 32 || remaining < 0) throw new Error("Invalid Web index range");
+    }
+    const indexes = [];
+    for (const [i, file] of names.entries()) {
+        const [fileSize, length] = ranges[i];
+        const read = (fileOffset, length) => downloadRange(code, { file, fileSize, fileOffset, length }, signal);
+        const [header, tail] = await Promise.all([read(0, 32), length ? read(fileSize - length, length) : new Uint8Array()]);
+        const bytes = new Uint8Array(32 + length);
+        bytes.set(header);
+        bytes.set(tail, 32);
+        indexes.push(bytes);
+    }
+    return indexes;
+}
+
 export async function mountGame(canvas, options = {}) {
     const { code = "game.asb", locale, onError, onExit, onProgress } = options;
     const url = new URL(code, canvas.ownerDocument.baseURI);
@@ -291,11 +312,12 @@ export async function mountGame(canvas, options = {}) {
         const progress = { loaded: 0, notify: onProgress };
         const limit = WebGame.bootFileLimit();
         game = new WebGame(await downloadGameFile(url, signal, limit, progress));
-        const [text] = game.archiveNames();
+        const [text, ...volumes] = game.archiveNames();
         const rtp = await downloadGameFile(gameFile(url, text), signal, limit, progress);
         const index = await downloadGameFile(gameFile(url, "game.web.json"), signal, WebGame.manifestLimit(), progress);
         const json = new TextDecoder("utf-8", { fatal: true }).decode(index);
-        game.setResources(rtp, json, rangeLoader(url, signal));
+        const indexes = await archiveIndexes(url, volumes, JSON.parse(json).ranges, WebGame.manifestLimit(), signal);
+        game.setResources(rtp, json, indexes, rangeLoader(url, signal));
         const media = mediaSession(canvas.ownerDocument, url, game.mediaFiles(), signal, options);
         await mountPlayer(canvas, {
             locale, signal,

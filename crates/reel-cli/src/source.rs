@@ -188,7 +188,7 @@ impl Run {
             reel_cli::prepare_effects::Target::for_export(args.resource_target.as_str()),
         )
         .and_then(|effects| reel_cli::prepare_effects::archive(&effects, &directory))
-        .and_then(|effects| distribution::build_manifest(&catalogs, effects.as_deref()))
+        .and_then(|effects| distribution::build_manifest(&catalogs, effects.as_ref()))
         .map_err(|error| self.failed(1, "effects", Some(SOURCE), error))?;
         let artifact = self.source_result(&loaded, code.finish(manifest.as_ref()))?;
 

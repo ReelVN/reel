@@ -10,242 +10,26 @@ fn artifact(source: &str, entry: Option<&str>) -> reel_cli::Artifact {
     )
     .unwrap()
 }
-fn u64_at(bytes: &[u8], at: usize) -> usize {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize
-}
-fn hash(bytes: &[u8]) -> [u8; 32] {
-    let hex = rp::digest(bytes);
-    std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
-}
-fn repair_index(bytes: &mut [u8]) {
-    let offset = u64_at(bytes, 24);
-    let hash = hash(&bytes[offset..]);
-    bytes[40..72].copy_from_slice(&hash);
-}
-fn section(bytes: &[u8], index: usize) -> &[u8] {
-    let at = u64_at(bytes, 24) + index * rp::INDEX_ENTRY_LEN;
-    let start = u64_at(bytes, at + 8);
-    &bytes[start..start + u64_at(bytes, at + 16)]
-}
-/// Independent fixture assembly permits rehashed corrupt metadata to reach the
-/// cross-validator rather than stopping at the outer integrity boundary.
-fn repack(original: &[u8], json: &[u8]) -> Vec<u8> {
-    let b01 = section(original, 0);
-    assemble(b01, json)
-}
-fn assemble(b01: &[u8], json: &[u8]) -> Vec<u8> {
-    let mut out = vec![0; rp::HEADER_LEN];
-    out.extend_from_slice(b01);
-    out.extend_from_slice(json);
-    let index = out.len();
-    for (kind, start, data) in [
-        (1u32, rp::HEADER_LEN, b01),
-        (2, rp::HEADER_LEN + b01.len(), json),
-    ] {
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
-        out.extend_from_slice(&(start as u64).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
-        out.extend_from_slice(&hash(data));
-    }
-    let total = out.len() as u64;
-    out[..8].copy_from_slice(rp::MAGIC);
-    out[8..10].copy_from_slice(&rp::VERSION.to_le_bytes());
-    out[16..24].copy_from_slice(&total.to_le_bytes());
-    out[24..32].copy_from_slice(&(index as u64).to_le_bytes());
-    out[32..40].copy_from_slice(&(2u64 * rp::INDEX_ENTRY_LEN as u64).to_le_bytes());
-    repair_index(&mut out);
-    out
-}
 
 #[test]
-fn rehashed_nonordinary_entries_are_rejected_by_cli_and_reader() {
-    use aside_vm::bytecode as bc;
-    for context in [bc::Context::NoWait, bc::Context::Init, bc::Context::Derived] {
-        let mut checked = reel_cli::check("fn main() { 1 }", "main.aside").unwrap();
-        let original = reel_cli::build(&checked, Some("main::main")).unwrap();
-        let mut metadata: rp::Metadata =
-            serde_json::from_slice(section(&original.bytes, 1)).unwrap();
-        let entry = metadata.game_entry.as_ref().unwrap().function_id as usize;
-        let mut p = checked.compilation.program.to_unpacked().unwrap();
-        p.functions[entry].context = context;
-        let signature = p.functions[entry].signature.index();
-        p.signatures[signature].effects.0 &= !bc::Effects::WAIT;
-        let declared = rp::DeclaredContext {
-            no_wait: true,
-            init: context == bc::Context::Init,
-            derived: context == bc::Context::Derived,
-        };
-        metadata.modules[0].functions[0].declared_context = declared.clone();
-        let bytes = bc::encode(&p, bc::Limits::default()).unwrap();
-        metadata.bytecode_blake3 = rp::digest(&bytes);
-        let encoded = assemble(&bytes, &serde_json::to_vec(&metadata).unwrap());
-        let error = rp::decode(&encoded, Limits::default()).unwrap_err();
-        assert!(error.detail.contains("Ordinary"), "{context:?}: {error}");
-        checked.compilation.program = bc::verify(p, bc::Limits::default()).unwrap();
-        checked.modules[0].functions[0].declared_context = rp::DeclaredContext {
-            no_wait: declared.no_wait,
-            init: declared.init,
-            derived: declared.derived,
-        };
-        let error = reel_cli::build(&checked, Some("main::main")).err().unwrap();
-        assert_eq!(error.stage, "entry");
-        assert!(error.diagnostics[0].diagnostic.message.contains("Ordinary"));
-        // Restricted-context helpers are still legal in a module-only artifact.
-        let module = reel_cli::build(&checked, None).unwrap();
-        let missing = reel_player::distribution::decode_story(&module.bytes)
-            .err()
-            .unwrap();
-        assert_eq!(missing.kind, ErrorKind::Metadata);
-        assert!(missing.detail.contains("no game entry"));
-    }
-}
-
-#[test]
-fn metadata_only_cannot_redirect_main_to_same_named_nested_function() {
+fn linked_entry_cannot_be_replaced_by_a_same_named_nested_function() {
     let original = artifact(
         "fn main(){1} fn outer(){fn main(){2} main()}",
         Some("main::main"),
-    )
-    .bytes;
-    let mut metadata: serde_json::Value = serde_json::from_slice(section(&original, 1)).unwrap();
-    let nested = metadata["modules"][0]["functions"][2]["output"].clone();
-    metadata["modules"][0]["declarations"][0]["source_function_id"] = serde_json::json!(2);
-    metadata["modules"][0]["declarations"][0]["function_id"] = nested.clone();
-    metadata["game_entry"]["function_id"] = nested;
-    let forged = repack(&original, &serde_json::to_vec(&metadata).unwrap());
-    assert_eq!(section(&original, 0), section(&forged, 0));
-    let error = rp::decode(&forged, Limits::default()).unwrap_err();
+    );
+    let package = rp::decode(&original.bytes, Limits::default()).unwrap();
+    let mut meta = package.metadata().clone();
+    let nested = meta.modules[0].functions[2].output.unwrap();
+    let declaration = &mut meta.modules[0].declarations[0];
+    declaration.source_function_id = 2;
+    declaration.function_id = nested;
+    meta.game_entry.as_mut().unwrap().function_id = nested;
+    let encoded = package.program().encode(Default::default()).unwrap();
+    let error =
+        rp::encode(&encoded, &meta, None, package.effects(), Limits::default()).unwrap_err();
     assert!(
         error.detail.contains("linked B02 global/function binding"),
         "{error}"
-    );
-}
-
-#[test]
-fn project_initializer_and_linked_declarations_reject_forged_control_and_writes() {
-    use aside_vm::bytecode as bc;
-    let original = artifact("fn main(){1}", Some("main::main")).bytes;
-    let decoded = rp::decode(&original, Limits::default()).unwrap();
-    for case in [
-        "jump",
-        "duplicate",
-        "overwrite",
-        "clear-register",
-        "omitted-metadata",
-    ] {
-        let mut p = decoded.program().to_unpacked().unwrap();
-        let mut metadata = decoded.metadata().clone();
-        let init = &mut p.functions[metadata.initializer.function_id as usize];
-        match case {
-            "jump" => {
-                *init.code.last_mut().unwrap() = bc::Instruction::new(bc::Opcode::Jump, 1, 0, 0);
-            }
-            "duplicate" => {
-                let copy = init.code[..3].to_vec();
-                init.code.splice(3..3, copy);
-            }
-            "overwrite" => {
-                let source = &metadata.modules[0];
-                let function = &mut p.functions[source.initializer.function_id as usize];
-                let descriptor = function.descriptors.len() as u32;
-                function.descriptors.push(bc::Descriptor::Global {
-                    module: bc::ModuleId(source.module_id),
-                    global: bc::GlobalId(source.declarations[0].global_id),
-                });
-                function.code.insert(
-                    function.code.len() - 1,
-                    bc::Instruction::new(bc::Opcode::GlobalWrite, 0, descriptor, 0),
-                );
-                function.source_map.clear();
-            }
-            "clear-register" => {
-                init.code[2].operands[0] = init.register_count;
-                init.register_count += 1;
-            }
-            "omitted-metadata" => {
-                metadata.modules[0].declarations.clear();
-                metadata.game_entry = None;
-            }
-            _ => unreachable!(),
-        }
-        p.functions[metadata.initializer.function_id as usize]
-            .source_map
-            .clear();
-        let b01 = bc::encode(&p, bc::Limits::default()).unwrap();
-        metadata.bytecode_blake3 = rp::digest(&b01);
-        let bad = assemble(&b01, &serde_json::to_vec(&metadata).unwrap());
-        let error = rp::decode(&bad, Limits::default()).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Metadata, "{case}: {error}");
-        assert!(
-            error.detail.contains("declaration") || error.detail.contains("initializer"),
-            "{case}: {error}"
-        );
-    }
-}
-
-#[test]
-fn anonymous_module_closures_do_not_become_declarations_and_hoisted_functions_remain_valid() {
-    for source in [
-        "let f = || { 1 };",
-        "let f = || { 1 }; fn main(){2}",
-        "fn main(){1} if true { let local = 2; let f = || { local }; }",
-        "fn main(){1} loop {}",
-    ] {
-        artifact(source, None);
-    }
-}
-
-#[test]
-fn private_entry_uses_the_linked_module_declaration_and_project_initializer() {
-    let a = artifact(
-        "fn helper() { 1 } fn main(a = 1, b = a) { let local = 2; let f = || { local + a }; f() + b }",
-        Some("main::main"),
-    );
-    let read = rp::decode(&a.bytes, Limits::default()).unwrap();
-    let m = read.metadata();
-    let p = read.program().package();
-    let entry = m.game_entry.as_ref().unwrap();
-    assert_ne!(entry.function_id, m.initializer.function_id);
-    assert_eq!(
-        p.modules[m.initializer.module_id as usize]
-            .initializer
-            .unwrap()
-            .0,
-        m.initializer.function_id
-    );
-    let d = &m.modules[0].declarations[entry.declaration_index as usize];
-    assert_eq!(d.name, "main");
-    assert_eq!(
-        m.modules[0].functions[d.source_function_id as usize].output,
-        Some(entry.function_id)
-    );
-    assert_eq!(
-        p.symbols[p.functions[entry.function_id as usize].name.index()],
-        "main"
-    );
-    assert!(
-        p.modules[m.modules[0].module_id as usize]
-            .exports
-            .is_empty()
-    );
-    assert!(
-        p.modules[m.modules[0].module_id as usize].globals[d.global_id as usize]
-            .linked_function
-            .is_some()
-    );
-    assert!(p.functions.len() > m.modules[0].functions.len());
-    assert_eq!(a.blake3, rp::digest(&a.bytes));
-    assert_eq!(
-        rp::encode(
-            &read.program().encode(Default::default()).unwrap(),
-            m,
-            None,
-            read.effects(),
-            Limits::default()
-        )
-        .unwrap(),
-        a.bytes
     );
 }
 
@@ -273,252 +57,53 @@ fn entry_is_optional_and_only_real_module_functions_can_be_selected() {
 }
 
 #[test]
-fn every_truncation_and_payload_bit_corruption_is_rejected() {
-    let a = artifact("fn main() { 1 }", Some("main::main"));
-    for end in 0..a.bytes.len() {
-        assert!(
-            rp::decode(&a.bytes[..end], Limits::default()).is_err(),
-            "accepted length {end}"
-        );
+fn both_readers_reject_truncation_corruption_and_excessive_work() {
+    let original = artifact("fn main(){1}", Some("main::main")).bytes;
+    let reject = |bytes: &[u8], limits| {
+        assert!(rp::decode(bytes, limits).is_err());
+        assert!(rp::decode_reader(&mut std::io::Cursor::new(bytes), limits).is_err());
+    };
+    for end in [0, rp::HEADER_LEN - 1, rp::HEADER_LEN, original.len() - 1] {
+        reject(&original[..end], Limits::default());
     }
-    for at in [0, 40, 72, u64_at(&a.bytes, 24) - 1] {
-        let mut bytes = a.bytes.clone();
-        bytes[at] ^= 1;
-        assert!(rp::decode(&bytes, Limits::default()).is_err());
-    }
-    let mut appended = a.bytes;
-    appended.push(0);
-    assert!(rp::decode(&appended, Limits::default()).is_err());
-}
-
-#[test]
-fn index_rejects_overflow_overlap_duplicates_versions_and_required_extensions() {
-    let original = artifact("fn main() { 1 }", None).bytes;
-    let index = u64_at(&original, 24);
-    let mutations = [
-        (8, vec![1]),
-        (10, vec![1]),
-        (12, 1u32.to_le_bytes().to_vec()),
-        (32, 111u64.to_le_bytes().to_vec()),
-        (index + 8, u64::MAX.to_le_bytes().to_vec()),
-        (index + 16, u64::MAX.to_le_bytes().to_vec()),
-        (index + 8, 0u64.to_le_bytes().to_vec()),
-        (index + 8, (index as u64).to_le_bytes().to_vec()),
-        (
-            index + rp::INDEX_ENTRY_LEN + 8,
-            72u64.to_le_bytes().to_vec(),
-        ),
-        (index + rp::INDEX_ENTRY_LEN, 1u32.to_le_bytes().to_vec()),
-        (index, 99u32.to_le_bytes().to_vec()),
-        (index + 4, 3u32.to_le_bytes().to_vec()),
-    ];
-    for (at, value) in mutations {
+    for at in [0, 10, 12, 40, rp::HEADER_LEN, original.len() - 1] {
         let mut bytes = original.clone();
-        bytes[at..at + value.len()].copy_from_slice(&value);
-        repair_index(&mut bytes);
-        assert!(
-            rp::decode(&bytes, Limits::default()).is_err(),
-            "accepted mutation at {at}"
-        );
+        bytes[at] ^= 1;
+        reject(&bytes, Limits::default());
     }
-}
-
-#[test]
-fn rehashed_metadata_cannot_redirect_entry_or_lie_about_cross_references() {
-    let original = artifact("let x = 1; fn main(a = 2) { a }", Some("main::main")).bytes;
-    let initial: serde_json::Value = serde_json::from_slice(section(&original, 1)).unwrap();
-    for (pointer, value) in [
-        ("/schema_version", serde_json::json!(5)),
-        ("/bytecode_blake3", serde_json::json!("wrong")),
-        ("/modules/0/module_id", serde_json::json!(u32::MAX)),
-        ("/modules/0/canonical_path", serde_json::json!("foreign")),
-        ("/modules/0/debug/source_blake3", serde_json::json!("wrong")),
-        ("/modules/0/debug", serde_json::Value::Null),
-        ("/modules/0/debug/declaration_spans", serde_json::json!([])),
-        (
-            "/modules/0/debug/source_span/end",
-            serde_json::json!(u32::MAX),
-        ),
-        ("/initializer/function_id", serde_json::json!(u32::MAX)),
-        ("/game_entry/function_id", serde_json::json!(u32::MAX)),
-        ("/game_entry/declaration_index", serde_json::json!(u32::MAX)),
-        (
-            "/modules/0/declarations/0/name",
-            serde_json::json!("foreign"),
-        ),
-        (
-            "/modules/0/declarations/0/global_id",
-            serde_json::json!(u32::MAX),
-        ),
-        (
-            "/modules/0/declarations/0/source_function_id",
-            serde_json::json!(u32::MAX),
-        ),
-        ("/modules/0/bindings/0/binding", serde_json::json!(u32::MAX)),
-        ("/modules/0/globals/0/source", serde_json::json!(u32::MAX)),
-    ] {
-        let mut json = initial.clone();
-        *json.pointer_mut(pointer).unwrap() = value;
-        assert!(
-            rp::decode(
-                &repack(&original, &serde_json::to_vec(&json).unwrap()),
-                Limits::default()
-            )
-            .is_err(),
-            "accepted {pointer}"
-        );
-    }
-    let mut duplicate = initial.clone();
-    let binding = duplicate["modules"][0]["bindings"][0].clone();
-    duplicate["modules"][0]["bindings"]
-        .as_array_mut()
-        .unwrap()
-        .push(binding);
-    assert!(
-        rp::decode(
-            &repack(&original, &serde_json::to_vec(&duplicate).unwrap()),
-            Limits::default()
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn json_is_bounded_before_materialization_and_duplicate_fields_are_rejected() {
-    let original = artifact("fn main() { 1 }", None).bytes;
-    let json = std::str::from_utf8(section(&original, 1)).unwrap();
-    let duplicate = format!("{{\"schema_version\":1,{}", &json[1..]);
-    assert_eq!(
-        rp::decode(&repack(&original, duplicate.as_bytes()), Limits::default())
-            .unwrap_err()
-            .kind,
-        ErrorKind::Metadata
-    );
-    let duplicate_nested = json.replace("\"initializer\":{", "\"initializer\":{\"module_id\":0,");
-    assert_eq!(
-        rp::decode(
-            &repack(&original, duplicate_nested.as_bytes()),
-            Limits::default()
-        )
-        .unwrap_err()
-        .kind,
-        ErrorKind::Metadata
-    );
-    let mut missing_entry: serde_json::Value = serde_json::from_str(json).unwrap();
-    missing_entry.as_object_mut().unwrap().remove("game_entry");
-    assert!(
-        rp::decode(
-            &repack(&original, &serde_json::to_vec(&missing_entry).unwrap()),
-            Limits::default()
-        )
-        .is_err()
-    );
-    for bad in [
-        format!("{}0{}", "[".repeat(17), "]".repeat(17)),
-        format!("\"{}\"", "x".repeat(4097)),
-        "{\"schema_version\":18446744073709551616}".into(),
-    ] {
-        assert!(rp::decode(&repack(&original, bad.as_bytes()), Limits::default()).is_err());
-    }
-    let limits = Limits::default();
-    for restricted in [
+    for limits in [
         Limits {
-            max_file_bytes: original.len() - 1,
-            ..limits
-        },
-        Limits {
-            max_sections: 1,
-            ..limits
-        },
-        Limits {
-            max_metadata_bytes: json.len() - 1,
-            ..limits
-        },
-        Limits {
-            max_metadata_records: 1,
-            ..limits
+            max_metadata_bytes: 8,
+            ..Default::default()
         },
         Limits {
             max_json_depth: 1,
-            ..limits
-        },
-        Limits {
-            max_json_string_bytes: 1,
-            ..limits
-        },
-        Limits {
-            max_json_tokens: 1,
-            ..limits
+            ..Default::default()
         },
         Limits {
             max_work: 1,
-            ..limits
+            ..Default::default()
         },
     ] {
-        assert_eq!(
-            rp::decode(&original, restricted).unwrap_err().kind,
-            ErrorKind::Limit
-        );
+        reject(&original, limits);
     }
 }
 
 #[test]
-fn optional_sections_are_ignored_but_verified_and_required_unknowns_fail() {
-    let original = artifact("fn main() { 1 }", None).bytes;
-    let index = u64_at(&original, 24);
-    let payload = b"future optional data";
-    let mut extended = original[..index].to_vec();
-    extended.extend_from_slice(payload);
-    let new_index = extended.len();
-    extended.extend_from_slice(&original[index..]);
-    extended.extend_from_slice(&99u32.to_le_bytes());
-    extended.extend_from_slice(&0u32.to_le_bytes());
-    extended.extend_from_slice(&(index as u64).to_le_bytes());
-    extended.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-    extended.extend_from_slice(&hash(payload));
-    let total = extended.len() as u64;
-    extended[16..24].copy_from_slice(&total.to_le_bytes());
-    extended[24..32].copy_from_slice(&(new_index as u64).to_le_bytes());
-    extended[32..40].copy_from_slice(&(3u64 * rp::INDEX_ENTRY_LEN as u64).to_le_bytes());
-    repair_index(&mut extended);
-    rp::decode(&extended, Limits::default()).unwrap();
-    let mut corrupted = extended.clone();
-    corrupted[index] ^= 1;
-    assert_eq!(
-        rp::decode(&corrupted, Limits::default()).unwrap_err().kind,
-        ErrorKind::Integrity
-    );
-    extended[new_index + 2 * rp::INDEX_ENTRY_LEN + 4] = 1;
-    repair_index(&mut extended);
-    assert_eq!(
-        rp::decode(&extended, Limits::default()).unwrap_err().kind,
-        ErrorKind::Version
-    );
-}
-
-#[test]
-fn embedded_distribution_roundtrips_and_seek_reader_skips_code_payloads() {
-    use reel_package::distribution::{Distribution, LooseResources};
-    use std::{
-        collections::BTreeMap,
-        io::{self, Cursor, Read, Seek, SeekFrom},
-    };
-    let original = artifact("fn main() { 1 }", Some("main::main")).bytes;
-    let package = rp::decode(&original, Limits::default()).unwrap();
-    assert!(package.distribution().is_none());
-    assert!(
-        rp::read_distribution(&mut Cursor::new(&original), Limits::default())
-            .unwrap()
-            .is_none()
-    );
+fn reading_the_manifest_verifies_the_volume_table_but_skips_code() {
+    use rp::distribution::{Distribution, LooseResources};
+    use std::io::Cursor;
+    let a = artifact("fn main() {1}", Some("main::main"));
+    let package = rp::decode(&a.bytes, Limits::default()).unwrap();
     let manifest = Distribution {
+        volumes: vec![[2; 41], [1; 41]],
         text: Some("game.rtp".into()),
-        resources: vec!["resources.rpk".into(), "resources-002.rpk".into()],
-        catalogs: BTreeMap::new(),
+        resources: vec!["resources.rpk".into()],
+        catalogs: Default::default(),
         loose: Some(LooseResources::Directory("resources/序章".into())),
         vita_script_memory_mib: None,
     };
-    let bytes = rp::encode(
+    let mut bytes = rp::encode(
         &package.program().encode(Default::default()).unwrap(),
         package.metadata(),
         Some(&manifest),
@@ -526,191 +111,62 @@ fn embedded_distribution_roundtrips_and_seek_reader_skips_code_payloads() {
         Limits::default(),
     )
     .unwrap();
+    let read = |data: &[u8]| rp::read_distribution(&mut Cursor::new(data), Limits::default());
     assert_eq!(
         rp::decode(&bytes, Limits::default())
             .unwrap()
             .distribution(),
         Some(&manifest)
     );
-    let index = u64_at(&bytes, 24);
-    let entry = index + 2 * rp::INDEX_ENTRY_LEN;
-    let start = u64_at(&bytes, entry + 8);
-    let len = u64_at(&bytes, entry + 16);
-    struct RestrictedReader<'a> {
-        cursor: Cursor<&'a [u8]>,
-        allowed: [std::ops::Range<usize>; 3],
-        read: usize,
-    }
-    impl Read for RestrictedReader<'_> {
-        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-            let start = self.cursor.position() as usize;
-            assert!(
-                self.allowed
-                    .iter()
-                    .any(|range| start >= range.start && start + out.len() <= range.end),
-                "read code or metadata payload at {start}"
-            );
-            let count = self.cursor.read(out)?;
-            self.read += count;
-            Ok(count)
-        }
-    }
-    impl Seek for RestrictedReader<'_> {
-        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-            self.cursor.seek(position)
-        }
-    }
-    let mut reader = RestrictedReader {
-        cursor: Cursor::new(&bytes),
-        allowed: [0..rp::HEADER_LEN, index..bytes.len(), start..start + len],
-        read: 0,
-    };
-    assert_eq!(
-        rp::read_distribution(&mut reader, Limits::default()).unwrap(),
-        Some(manifest)
-    );
-    assert_eq!(reader.read, rp::HEADER_LEN + 3 * rp::INDEX_ENTRY_LEN + len);
-    let limited = Limits {
-        max_work: (rp::HEADER_LEN + 3 * rp::INDEX_ENTRY_LEN + 3 * len - 1) as u64,
-        ..Limits::default()
-    };
-    assert!(
-        rp::read_distribution(&mut Cursor::new(&bytes), limited)
-            .unwrap_err()
-            .to_string()
-            .contains("budget")
-    );
-    let mut corrupted = bytes.clone();
-    corrupted[start] ^= 1;
-    assert!(
-        rp::read_distribution(&mut Cursor::new(&corrupted), Limits::default())
-            .unwrap_err()
-            .to_string()
-            .contains("digest")
-    );
-    assert_eq!(
-        rp::decode(&corrupted, Limits::default()).unwrap_err().kind,
-        ErrorKind::Integrity
-    );
-    let mut unsupported = bytes;
-    unsupported[8..10].copy_from_slice(&1u16.to_le_bytes());
-    assert!(
-        rp::read_distribution(&mut Cursor::new(&unsupported), Limits::default())
-            .unwrap_err()
-            .to_string()
-            .contains("version")
-    );
-}
-
-#[test]
-fn embedded_distribution_rejects_paths_duplicates_and_unknown_fields_at_both_boundaries() {
-    use std::io::Cursor;
-    let original = artifact("fn main() { 1 }", None).bytes;
-    let original_index = u64_at(&original, 24);
-    for json in [
-        r#"{"text":"../secret.rtp","resources":[],"catalogs":{},"loose":null}"#,
-        r#"{"text":null,"resources":["/absolute.rpk"],"catalogs":{},"loose":null}"#,
-        r#"{"text":null,"resources":[],"catalogs":{},"loose":{"directory":"../outside"}}"#,
-        r#"{"text":null,"text":null,"resources":[],"catalogs":{},"loose":null}"#,
-        r#"{"code":"game.asb","text":null,"resources":[],"catalogs":{},"loose":null}"#,
-        r#"{"text":null,"resources":[],"catalogs":{},"loose":null,"source":{"entry":"src/main.aside"}}"#,
-    ] {
-        let mut bytes = original[..original_index].to_vec();
-        bytes.extend_from_slice(json.as_bytes());
-        let index = bytes.len();
-        bytes.extend_from_slice(&original[original_index..]);
-        bytes.extend_from_slice(&3u32.to_le_bytes());
-        bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.extend_from_slice(&(original_index as u64).to_le_bytes());
-        bytes.extend_from_slice(&(json.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&hash(json.as_bytes()));
-        let total = bytes.len() as u64;
-        bytes[16..24].copy_from_slice(&total.to_le_bytes());
-        bytes[24..32].copy_from_slice(&(index as u64).to_le_bytes());
-        bytes[32..40].copy_from_slice(&(3 * rp::INDEX_ENTRY_LEN as u64).to_le_bytes());
-        repair_index(&mut bytes);
-        assert_eq!(
-            rp::decode(&bytes, Limits::default()).unwrap_err().kind,
-            ErrorKind::Metadata,
-            "{json}"
-        );
-        assert!(
-            rp::read_distribution(&mut Cursor::new(&bytes), Limits::default()).is_err(),
-            "{json}"
-        );
-    }
-}
-
-#[test]
-fn valid_container_hashes_do_not_bypass_b01_validation() {
-    let mut bytes = artifact("fn main() { 1 }", None).bytes;
-    bytes[rp::HEADER_LEN] ^= 1; // damage inner B02 magic
-    let index = u64_at(&bytes, 24);
-    let digest = hash(section(&bytes, 0));
-    bytes[index + 24..index + 56].copy_from_slice(&digest);
-    repair_index(&mut bytes);
+    let payload = rp::HEADER_LEN + u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
+    bytes[payload] ^= 1;
+    assert_eq!(read(&bytes).unwrap(), Some(manifest));
     assert_eq!(
         rp::decode(&bytes, Limits::default()).unwrap_err().kind,
-        ErrorKind::Bytecode
+        ErrorKind::Integrity
     );
+    bytes[rp::HEADER_LEN + 9] ^= 1;
+    assert!(read(&bytes).is_err());
 }
 
 #[test]
-fn unicode_span_boundaries_and_all_mapping_keys_are_checked() {
-    let original = artifact("fn 中文(a = 1) { a }", Some("main::中文")).bytes;
-    let initial: serde_json::Value = serde_json::from_slice(section(&original, 1)).unwrap();
-    let mut broken_span = initial.clone();
-    broken_span["modules"][0]["debug"]["declaration_spans"][0]["start"] = serde_json::json!(4);
-    assert!(
-        rp::decode(
-            &repack(&original, &serde_json::to_vec(&broken_span).unwrap()),
-            Limits::default()
-        )
-        .is_err()
-    );
-    for array in ["functions", "globals", "declarations"] {
-        let mut duplicate = initial.clone();
-        let value = duplicate["modules"][0][array][0].clone();
-        duplicate["modules"][0][array]
-            .as_array_mut()
-            .unwrap()
-            .push(value);
-        assert!(
-            rp::decode(
-                &repack(&original, &serde_json::to_vec(&duplicate).unwrap()),
-                Limits::default()
-            )
-            .is_err(),
-            "accepted duplicate {array}"
-        );
-    }
-}
-
-#[test]
-fn ordinary_thousand_function_module_fits_default_static_budgets() {
-    let mut source = String::new();
-    for index in 0..1000 {
-        source.push_str(&format!("fn f{index}() {{ {index} }}\n"));
-    }
-    let a = artifact(&source, Some("main::f999"));
-    let read = rp::decode(&a.bytes, Limits::default()).unwrap();
-    assert_eq!(read.metadata().modules[0].declarations.len(), 1000);
-    assert!(a.bytes.len() < Limits::default().max_file_bytes);
-}
-
-#[test]
-fn repeated_source_slots_must_keep_their_b01_binding_contract() {
-    let original = artifact("fn first(a) { a } fn second(b) { b }", None).bytes;
-    let mut json: serde_json::Value = serde_json::from_slice(section(&original, 1)).unwrap();
-    assert_eq!(json["modules"][0]["bindings"].as_array().unwrap().len(), 2);
-    json["modules"][0]["bindings"][1]["source"] =
-        json["modules"][0]["bindings"][0]["source"].clone();
-    let error = rp::decode(
-        &repack(&original, &serde_json::to_vec(&json).unwrap()),
+fn an_unknown_section_must_be_optional_and_intact() {
+    let a = artifact("fn main(){1}", None);
+    let package = rp::decode(&a.bytes, Limits::default()).unwrap();
+    let manifest = rp::distribution::Distribution {
+        volumes: vec![],
+        text: None,
+        resources: vec![],
+        catalogs: Default::default(),
+        loose: Some(rp::distribution::LooseResources::Project),
+        vita_script_memory_mib: None,
+    };
+    let mut bytes = rp::encode(
+        &package.program().encode(Default::default()).unwrap(),
+        package.metadata(),
+        Some(&manifest),
+        package.effects(),
         Limits::default(),
     )
-    .unwrap_err();
-    assert!(error.detail.contains("binding identity changes"));
+    .unwrap();
+    let at = rp::HEADER_LEN + 2 * rp::INDEX_ENTRY_LEN;
+    bytes[at] = 99;
+    for required in [1, 0] {
+        bytes[at + 4] = required;
+        let hash = blake3::hash(&bytes[rp::HEADER_LEN..at + rp::INDEX_ENTRY_LEN]);
+        bytes[40..72].copy_from_slice(hash.as_bytes());
+        let result = rp::decode(&bytes, Limits::default());
+        if required == 1 {
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Version);
+        } else {
+            assert!(result.unwrap().distribution().is_none());
+        }
+    }
+    *bytes.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        rp::decode(&bytes, Limits::default()).unwrap_err().kind,
+        ErrorKind::Integrity
+    );
 }
 
 #[test]

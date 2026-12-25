@@ -17,7 +17,7 @@ fn fixture(kind: ArchiveKind) -> Vec<u8> {
         .add("locales/zh-CN/第一章.ftl", &mut &b"chapter = hello"[..])
         .unwrap();
     writer.add("empty", &mut io::empty()).unwrap();
-    writer.finish().unwrap().into_inner()
+    writer.finish().unwrap().0.into_inner()
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn high_compression_writer_emits_level_nine_blocks_readable_by_the_standard_deco
     let mut writer =
         ArchiveWriter::new_lz4hc(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("image", &mut payload.as_slice()).unwrap();
-    let archive = writer.finish().unwrap().into_inner();
+    let archive = writer.finish().unwrap().0.into_inner();
     let mut input = Cursor::new(&archive);
     let index = ArchiveIndex::read(&mut input).unwrap();
     let entry = index.get("image").unwrap();
@@ -92,7 +92,7 @@ fn malformed_index_and_nonportable_names_are_rejected_at_mount() {
     }
     writer.add("a", &mut &b"one"[..]).unwrap();
     assert!(writer.add("a", &mut io::empty()).is_err());
-    let bytes = writer.finish().unwrap().into_inner();
+    let bytes = writer.finish().unwrap().0.into_inner();
     let index_offset = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
     let bad = |mut bytes: Vec<u8>, at: usize, value: &[u8]| {
         bytes[at..at + value.len()].copy_from_slice(value);
@@ -161,7 +161,7 @@ impl Seek for IndexOnly {
 fn mount_reads_only_index_and_preserves_offsets_beyond_four_gib() {
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("video/long.mp4", &mut io::empty()).unwrap();
-    let bytes = writer.finish().unwrap().into_inner();
+    let bytes = writer.finish().unwrap().0.into_inner();
     let offset = 1u64 << 34;
     let mut input = IndexOnly {
         position: 0,
@@ -228,7 +228,7 @@ fn compressed_fixture() -> (Vec<u8>, Vec<u8>) {
             },
         )
         .unwrap();
-    let bytes = writer.finish().unwrap().into_inner();
+    let bytes = writer.finish().unwrap().0.into_inner();
     assert!(bytes.len() as u64 <= upper_bound);
     (bytes, payload)
 }
@@ -254,7 +254,7 @@ fn failed_append_resumes_at_the_actual_stream_position() {
     let data = vec![9; BLOCK_BYTES];
     let entry = writer.add("kept", &mut data.as_slice()).unwrap();
     assert_eq!(entry.offset, HEADER_LEN + BLOCK_BYTES as u64);
-    let mut output = writer.finish().unwrap();
+    let mut output = writer.finish().unwrap().0;
     assert!(output.get_ref().len() as u64 <= upper_bound);
     let index = ArchiveIndex::read(&mut output).unwrap();
     assert!(index.get("failed").is_none());
@@ -352,7 +352,7 @@ fn raw_fallback_and_explicit_bypass_preserve_direct_storage() {
         .add("incompressible", &mut &incompressible[..])
         .unwrap();
     writer.add_raw("bypass", &mut payload.as_slice()).unwrap();
-    let mut input = writer.finish().unwrap();
+    let mut input = writer.finish().unwrap().0;
     let index = ArchiveIndex::read(&mut input).unwrap();
     let mut scratch = ReadScratch::new();
     for (name, expected) in [
@@ -674,7 +674,7 @@ fn decoded_cache_tracks_content_and_retires_identity_before_failed_decodes() {
     other_payload[..BLOCK_BYTES].fill(b'B');
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("other", &mut other_payload.as_slice()).unwrap();
-    let other_bytes = writer.finish().unwrap().into_inner();
+    let other_bytes = writer.finish().unwrap().0.into_inner();
     let other_index = ArchiveIndex::read(&mut Cursor::new(&other_bytes)).unwrap();
     let other_entry = other_index.get("other").unwrap();
     assert_ne!(entry.version, other_entry.version);
@@ -778,7 +778,7 @@ fn sequential_blocks_batch_directory_reads_and_preserve_small_range_cache() {
     payload.extend_from_slice(&[42; 17]);
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("large", &mut payload.as_slice()).unwrap();
-    let bytes = writer.finish().unwrap().into_inner();
+    let bytes = writer.finish().unwrap().0.into_inner();
     let index = ArchiveIndex::read(&mut Cursor::new(&bytes)).unwrap();
     let entry = index.get("large").unwrap();
     let mut input = SparseArchive {

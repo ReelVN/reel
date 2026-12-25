@@ -1,9 +1,7 @@
 //! Frame capture requests. The host supplies pixels; the language owns no GPU handles.
-use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
-use super::{AdapterError, HostTicket, Session, data, results};
-use aside_vm::{Heap, RootKind, RootToken, Value, ValueTag, executor::Vm};
-use std::sync::Arc;
+use super::{AdapterError, HostTicket, Session, results};
+use aside_vm::{Heap, RootKind, RootToken, Value, ValueTag};
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -31,18 +29,10 @@ pub struct CaptureRequest {
     pub height: Option<u32>,
 }
 
-// The script result owns cancellation and terminal status. Maintenance retires
-// the request and its roots once that result is no longer pending.
-enum RequestState {
-    Queued,
-    Claimed,
-    Restoring(data::Restore),
-}
-
 struct Pending {
     request: CaptureRequest,
     root: RootToken,
-    state: RequestState,
+    claimed: bool,
 }
 #[derive(Default)]
 pub(super) struct Captures {
@@ -59,13 +49,7 @@ impl Captures {
 impl Session {
     /// Whether a capture is queued for the host to claim.
     pub fn has_capture_requests(&self) -> bool {
-        self.active()
-            && self
-                .requests
-                .captures
-                .pending
-                .iter()
-                .any(|p| matches!(p.state, RequestState::Queued))
+        self.active() && self.requests.captures.pending.iter().any(|p| !p.claimed)
     }
     pub(super) fn dispatch_capture(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         if ticket.context.no_wait || ticket.context.init || ticket.context.derived {
@@ -106,7 +90,7 @@ impl Session {
                 height,
             },
             root,
-            state: RequestState::Queued,
+            claimed: false,
         });
         self.respond_ready(ticket, value)
     }
@@ -116,17 +100,19 @@ impl Session {
         if !self.active() {
             return Ok(None);
         }
-        self.maintain_capture_results(0)?;
+        self.requests
+            .captures
+            .retire_cancelled(self.vm.heap_mut())?;
         let Some(pending) = self
             .requests
             .captures
             .pending
             .iter_mut()
-            .find(|p| matches!(p.state, RequestState::Queued))
+            .find(|p| !p.claimed)
         else {
             return Ok(None);
         };
-        pending.state = RequestState::Claimed;
+        pending.claimed = true;
         Ok(Some(pending.request.clone()))
     }
 
@@ -148,45 +134,16 @@ impl Session {
     pub(super) fn complete_capture_request(
         &mut self,
         id: CaptureId,
-        result: Result<Vec<u8>, String>,
+        result: Result<reel_core::budget::OwnedBytes, String>,
     ) -> Result<bool, AdapterError> {
         let Some((index, object)) = self.claimed_capture(id)? else {
             return Ok(false);
         };
-        let result = result.and_then(|bytes| {
-            data::Restore::new(
-                self.vm.heap_mut(),
-                self.root_owner,
-                Arc::new(data::DataDocument::from_bytes(bytes)),
-            )
-            .map_err(|e| e.to_string())
-        });
-        match result {
-            Ok(restore) => {
-                self.requests.captures.pending[index].state = RequestState::Restoring(restore)
-            }
-            Err(message) => {
-                self.reject_result(object, &message)?;
-            }
-        }
+        let heap = self.vm.heap_mut();
+        results::finish_bytes(heap, object, result)?;
+        self.results.changed();
+        self.requests.captures.release(heap, index)?;
         Ok(true)
-    }
-
-    /// Whether the VM still has accepted capture bytes to rebuild or release.
-    pub fn capture_results_pending(&self) -> bool {
-        self.requests
-            .captures
-            .pending
-            .iter()
-            .any(|p| matches!(p.state, RequestState::Restoring(_)))
-    }
-
-    /// Advance one accepted response and retire settled or cancelled captures.
-    /// A zero work budget only performs retirement.
-    pub fn maintain_capture_results(&mut self, work: u32) -> Result<(), AdapterError> {
-        self.requests
-            .captures
-            .maintain(&mut self.vm, &mut self.results, work)
     }
 }
 
@@ -196,7 +153,7 @@ impl Captures {
     }
 
     fn claimed(
-        &self,
+        &mut self,
         heap: &mut Heap,
         id: CaptureId,
     ) -> Result<Option<(usize, Value)>, AdapterError> {
@@ -204,59 +161,32 @@ impl Captures {
             .pending
             .iter()
             .enumerate()
-            .find(|(_, p)| p.request.id == id && matches!(p.state, RequestState::Claimed))
+            .find(|(_, p)| p.request.id == id && p.claimed)
         else {
             return Ok(None);
         };
         let object = heap.root_value(pending.root)?;
-        Ok(results::pending(heap, object)?.then_some((index, object)))
+        if results::pending(heap, object)? {
+            return Ok(Some((index, object)));
+        }
+        self.release(heap, index)?;
+        Ok(None)
     }
 
-    fn maintain(
-        &mut self,
-        vm: &mut Vm,
-        results: &mut results::Results,
-        work: u32,
-    ) -> Result<(), AdapterError> {
-        let chunk = transfer_bytes(vm);
-        let heap = vm.heap_mut();
-        let mut remaining = work;
-        let count = self.pending.len();
-        for _ in 0..count {
-            let pending = &mut self.pending[0];
-            let object = heap.root_value(pending.root)?;
-            let mut keep = results::pending(heap, object)?;
-            if keep
-                && remaining != 0
-                && let RequestState::Restoring(restore) = &mut pending.state
-            {
-                let outcome = restore.step(heap, remaining, chunk);
-                remaining = 0;
-                match outcome {
-                    Ok(None) => {}
-                    Ok(Some(value)) => {
-                        results::finish_task(heap, object, results::TaskResult::Returned(value))?;
-                        keep = false;
-                    }
-                    Err(error) => {
-                        let value = heap.alloc_string(&error.to_string())?;
-                        results::finish_task(heap, object, results::TaskResult::Rejected(value))?;
-                        keep = false;
-                    }
-                }
-            }
-            if keep {
-                self.pending.rotate_front();
-            } else {
-                let pending = self.pending.pop_front().unwrap();
-                if let RequestState::Restoring(restore) = pending.state {
-                    restore.release(heap)?;
-                }
-                heap.release_root(pending.root)?;
-                results.changed();
+    fn retire_cancelled(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
+        for i in (0..self.pending.len()).rev() {
+            let object = heap.root_value(self.pending[i].root)?;
+            if !results::pending(heap, object)? {
+                self.release(heap, i)?;
             }
         }
+        Ok(())
+    }
+
+    fn release(&mut self, heap: &mut Heap, index: usize) -> Result<(), AdapterError> {
+        let pending = self.pending.remove(index).unwrap();
         self.pending.release_if_empty();
+        heap.release_root(pending.root)?;
         Ok(())
     }
 }

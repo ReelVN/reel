@@ -228,10 +228,7 @@ impl<C> CaptureService<C> {
             {
                 changed |= matches!(
                     adapter.step(
-                        reel_engine::aside::Step::Captured(
-                            event.id,
-                            event.result.map(|bytes| bytes.into_parts().0),
-                        ),
+                        reel_engine::aside::Step::Captured(event.id, event.result),
                         || 0
                     )?,
                     reel_engine::aside::Progress::Wake

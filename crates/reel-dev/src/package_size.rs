@@ -8,8 +8,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod resource_indexes;
-
 #[derive(Default)]
 struct ModuleSize {
     functions: u64,
@@ -113,7 +111,33 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
         ]
     });
     if let Some(root) = resources {
-        report["resource_indexes"] = resource_indexes::report(input, root)?;
+        ensure!(
+            root.canonicalize()? == distribution.root,
+            "--resources must be the directory containing the ASB"
+        );
+        ensure!(
+            distribution.loose.is_none(),
+            "--resources requires an archive-only distribution"
+        );
+        let volumes = distribution
+            .packages
+            .iter()
+            .zip(distribution.indexes())
+            .map(|(path, index)| {
+                json!({
+                    "archive": path.strip_prefix(&distribution.root).unwrap(),
+                    "entries": index.entries().len(),
+                    "utf8_path_bytes": index.entries().map(|e| e.path.len()).sum::<usize>(),
+                    "index_capacity_bytes": index.capacity_bytes(),
+                    "has_compressed_blocks": index.has_block_entries(),
+                })
+            })
+            .collect::<Vec<_>>();
+        report["resource_indexes"] = json!({
+            "schema_version": 2, "volumes": volumes,
+            "entries": distribution.indexes().iter().map(|v| v.entries().len()).sum::<usize>(),
+            "index_capacity_bytes": distribution.indexes().iter().map(|v| v.capacity_bytes()).sum::<u64>(),
+        });
     }
     if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;

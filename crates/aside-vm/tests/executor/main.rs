@@ -650,7 +650,13 @@ fn text_bytes_and_nested_tuple_equality_use_rooted_resumable_stages() {
         let left = v.heap_mut().alloc_string("中文🙂").unwrap();
         let right = v.heap_mut().alloc_string("中文🙂").unwrap();
         let bytes_left = v.heap_mut().alloc_bytes(&[1, 2, 3]).unwrap();
-        let bytes_right = v.heap_mut().alloc_bytes(&[1, 2, 3]).unwrap();
+        let mut input = Vec::with_capacity(8193);
+        input.extend_from_slice(&[1, 2, 3]);
+        let (ptr, capacity) = (input.as_ptr(), input.capacity());
+        let before = v.heap().stats().payload_bytes;
+        let bytes_right = v.heap_mut().adopt_bytes(input).unwrap();
+        assert_eq!(v.heap().byte_segment(bytes_right, 0).unwrap().as_ptr(), ptr);
+        assert_eq!(v.heap().stats().payload_bytes - before, capacity as u64);
         let integer = v.heap_mut().int(9_007_199_254_740_992).unwrap();
         let a = v
             .heap_mut()

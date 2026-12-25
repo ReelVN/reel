@@ -268,7 +268,10 @@ pub fn merge(
 
 /// Publish shaders next to a portable ASB using the existing seekable resource
 /// archive. Earlier ASBs retain their immutable archives across later builds.
-pub fn archive(prepared: &Prepared, output: &Path) -> io::Result<Option<PathBuf>> {
+pub fn archive(
+    prepared: &Prepared,
+    output: &Path,
+) -> io::Result<Option<crate::distribution::PublishedArchive>> {
     if prepared.files.is_empty() {
         return Ok(None);
     }
@@ -284,14 +287,9 @@ pub fn archive(prepared: &Prepared, output: &Path) -> io::Result<Option<PathBuf>
         hash.update(&entry.length.to_le_bytes());
         hash.update(&entry.version);
     }
-    writer.finish()?.sync_all()?;
+    let (_, identity) = writer.finish()?;
     let path = output.join(format!("effects-{}.rpk", hash.finalize().to_hex()));
-    match candidate.persist_noclobber(&path) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.error),
-    }
-    Ok(Some(path))
+    crate::distribution::PublishedArchive::publish(path, candidate, identity).map(Some)
 }
 
 #[cfg(test)]

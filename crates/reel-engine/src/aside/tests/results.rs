@@ -14,7 +14,7 @@ fn click(vm: &mut Session, label: &str) {
 }
 
 #[test]
-fn capture_keeps_the_first_response_and_releases_its_restore_root() {
+fn capture_keeps_the_first_response_and_releases_its_request_root() {
     let code = r#"fn opening() {
         let image = await stage.capture();
         if image[0] != 17 { throw "the captured image was replaced"; }
@@ -24,22 +24,22 @@ fn capture_keeps_the_first_response_and_releases_its_restore_root() {
     drive(&mut vm, false);
     let id = vm.take_capture_request().unwrap().unwrap().id;
     assert!(vm.capture_pending(id).unwrap());
-    assert!(vm.complete_capture_request(id, Ok(vec![17])).unwrap());
+    use reel_core::budget::{OwnedBytes, BudgetPool, BudgetCategory, QueueLimits};
+    let pool = BudgetPool::new(
+        BudgetCategory::CpuInput,
+        QueueLimits {
+            max_requests: 1,
+            max_bytes: 1,
+        },
+    );
+    let byte = |n| Ok(OwnedBytes::new(vec![n], pool.reserve(1).unwrap()).unwrap());
+    assert!(vm.complete_capture_request(id, byte(17)).unwrap());
     assert!(!vm.capture_pending(id).unwrap());
-    vm.maintain_capture_results(1).unwrap();
-    assert!(vm.capture_results_pending());
-    let duplicate = vm.complete_capture_request(id, Ok(vec![99])).unwrap();
-    let late_failure = vm
-        .complete_capture_request(id, Err("late error".into()))
-        .unwrap();
+    assert!(!vm.complete_capture_request(id, byte(99)).unwrap());
+    assert_eq!(pool.available_bytes(), 1);
 
     collect(&mut vm);
-    vm.maintain_capture_results(64).unwrap();
-    assert!(!vm.capture_results_pending());
     assert_eq!(vm.vm.heap().stats().roots, roots);
-    assert!(!duplicate);
-    assert!(!late_failure);
-    assert!(!vm.complete_capture_request(id, Ok(vec![88])).unwrap());
     drive(&mut vm, false);
     assert!(vm.task().is_none());
 }

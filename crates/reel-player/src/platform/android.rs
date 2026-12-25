@@ -4,14 +4,12 @@
 mod host;
 use super::{native, winit::TouchInput};
 use crate::{
-    assets::{Assets, PackIo},
     distribution,
     hal::{Host, PlatformHost},
-    player::{Player, PlayerOptions},
+    player::Player,
 };
 use host::{AndroidHost, Window};
 use reel_core::clock::Clock;
-use reel_engine::aside::source::CompiledStory;
 use reel_render::{
     RenderBackend,
     gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, SurfaceFailure, WgpuBackend},
@@ -38,11 +36,7 @@ type Error = Box<dyn std::error::Error>;
 pub use crate::assets::file::File as GameFile;
 
 /// Decoded game and still-open archives ready for the Android event thread.
-pub struct LoadedGame {
-    story: CompiledStory,
-    options: PlayerOptions,
-    archives: Vec<(PathBuf, GameFile)>,
-}
+pub type LoadedGame = distribution::FileStory;
 
 /// Load a release from package-relative files. Archive ownership transfers to
 /// the asset worker when the activity acquires a window.
@@ -50,24 +44,19 @@ pub fn load_game(
     saves: PathBuf,
     mut source: impl FnMut(&str) -> io::Result<GameFile>,
 ) -> io::Result<LoadedGame> {
-    let mut open = |path: &Path| source(path.to_str().ok_or(io::ErrorKind::InvalidInput)?);
-    let loaded = distribution::load_from(PathBuf::new(), Path::new("game.asb"), None, &mut open)?;
-    let mut archives = Vec::with_capacity(loaded.packages.len());
-    for path in loaded.packages {
-        let file = open(&path)?;
-        archives.push((path, file));
+    let loaded = distribution::load_from(PathBuf::new(), Path::new("game.asb"), None, |path| {
+        source(path.to_str().ok_or(io::ErrorKind::InvalidInput)?)
+    })?;
+    if loaded.loose.is_some() {
+        return Err(io::Error::other("Android requires a packaged release"));
     }
-    let story = distribution::story_from_package(loaded.package).map_err(io::Error::other)?;
-    let options = PlayerOptions {
-        catalogs: loaded.catalogs.into(),
-        save_directory: Some(saves),
-        ..Default::default()
-    };
-    Ok(LoadedGame {
-        story,
-        options,
-        archives,
-    })
+    let target = reel_package::resource_target::ResourceTarget::parse("android")
+        .map_err(io::Error::other)?;
+    let mut game = loaded
+        .into_file_story(target, None)
+        .map_err(io::Error::other)?;
+    game.options.save_directory = Some(saves);
+    Ok(game)
 }
 
 /// Load the package on a worker while servicing NativeActivity callbacks.
@@ -277,14 +266,9 @@ impl RunningGame {
         let LoadedGame {
             story,
             options,
-            archives,
+            files,
         } = loaded;
-        let assets = Assets::with_io(Default::default(), |limits, wake, temporary, metadata| {
-            Ok(Box::new(PackIo::from_files(
-                archives, temporary, metadata, limits, wake,
-            )?))
-        });
-        let driver = native::prepare_story(story, &options, assets)?;
+        let driver = native::prepare_story(story, &options, files.open())?;
         let story = native::attach_services(driver, &options, host.wake.clone())?;
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window)?;

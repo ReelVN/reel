@@ -1,4 +1,4 @@
-//! ASB 2.0 containers for linked source graphs and embedded distribution metadata.
+//! ASB 2.1 containers for linked source graphs and embedded distribution metadata.
 pub mod archive;
 mod codec;
 mod effects;

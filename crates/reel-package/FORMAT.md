@@ -1,11 +1,12 @@
 # Reel ASB v2
 
-ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `2.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
+ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `2.1`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
 
 ## Container layout
 
 All integers are little-endian.
-- **72-byte header**: `REELASB\0`, `major:u16`, `minor:u16`, `flags:u32` (`0`), `total_len:u64`, `index_offset:u64`, `index_len:u64`, and 32-byte BLAKE3 index digest.
+- The 72-byte header contains `REELASB\0`, `major:u16` (2), `minor:u16` (1), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (72), `index_len:u64` and a 32-byte BLAKE3 digest over both tables that follow.
+- The index begins with `volume_count` records of 41 bytes each. Each stores `kind:u8` (2 for RTP, 1 for RPK), `byte_len:u64` and the 32-byte BLAKE3 digest of the archive's on-disk index. The optional text volume comes first, then the resource volumes in manifest order. Mounting rejects mismatches before playback.
 - **56-byte index records**: `kind:u32`, `flags:u32`, `offset:u64` (file-relative), `length:u64`, and 32-byte BLAKE3 payload digest.
 
 | Kind | Payload | Presence |
@@ -49,8 +50,8 @@ Storage modes:
 
 Mounting loads only the header and main index; range reads fetch addressed directory records and blocks into a reusable 128 KiB workspace while checking cancellation between chunks.
 
-## Web resource index (`game.web.json` v1)
+## Web resources (`game.web.json` v2)
 
-A Web release adds a UTF-8 JSON object with `version: 1` and `assets` keyed by logical path. Each value specifies `file`, `offset`, `length`, `total` and `hash`. The byte offset, entry length and containing file size must be nonnegative safe JavaScript integers. The hash is the lowercase hexadecimal BLAKE3 digest of the logical bytes.
+The UTF-8 JSON object contains `version` (2), ordered `ranges` and `media`. Each range gives the file length and index length of the corresponding ASB resource volume. The browser fetches its 32-byte header and exact index range in parallel and uses the ordinary RPK reader and ASB volume check. Entries use raw storage for subsequent HTTP range requests.
 
-Ordinary entries use raw storage in a volume declared by the ASB. Media files use `media/<hash>.<extension>`, offset zero and `length == total`. Equal media contents with the same extension share a file. The RTP still stores the text pool and catalogs. The browser admits the resource index separately from the text index and rejects overlapping logical paths.
+Media entries map logical names to a relative `file` (`media/<hash>.<extension>`), `length` and lowercase BLAKE3 `hash`. Equal media contents with the same extension share a file. The RTP stores the text pool and catalogs. All lengths must be nonnegative safe JavaScript integers. Logical names must be unique across volumes, media and text.

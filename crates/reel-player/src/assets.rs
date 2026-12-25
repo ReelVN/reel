@@ -16,7 +16,7 @@ pub use stream::{AssetStream, StreamControl};
 pub(crate) mod tests;
 
 use hashbrown::HashMap;
-pub use io::{ArchiveOverlay, DirectoryIo, PackIo};
+pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo};
 use reel_core::{
     budget::{BudgetCategory, BudgetGroup, BudgetPool, COMPLETION_BYTES, OwnedBytes, QueueLimits},
     identity::{AssetKey, AssetSource, IoId, ResourceVersion, Scope, WorkId},
@@ -24,9 +24,7 @@ use reel_core::{
     result::{RejectCode, RejectReason, Terminal},
     wake::WakeSignal,
 };
-use reel_core::{
-    prepared_image::TileEncoding, prepared_raster::RasterHeader, texture::TextureHeader,
-};
+use reel_core::{prepared_image::TileEncoding, prepared_raster::RasterHeader, texture::TextureHeader};
 use reel_package::resource_target::ResourceDirectory;
 use reel_ui::{
     frame::{RetainedAsset, RetainedAssetKind},
@@ -46,8 +44,8 @@ pub struct AssetOptions {
     /// Decoded source payload budget: 512 MiB on desktop hosts and 256 MiB
     /// elsewhere by default. Vita shares this allowance with archive metadata.
     pub resident_bytes: u64,
-    /// Shared descriptor and archive metadata ceiling, including the archive parsing peak.
-    /// The default 32 MiB is a limit; mounts reserve their actual capacities.
+    /// Retained descriptors and archive indexes. Initial ASB mounting admits
+    /// the parsing peak against the default 32 MiB before service creation.
     pub metadata_bytes: u64,
     /// Total encoded input ceiling. Streaming reserves min(128 KiB, one quarter)
     /// within this ceiling; ordinary resources must fit the remaining capacity.
@@ -143,7 +141,7 @@ enum Phase {
     /// The consumer must still confirm that this version is needed.
     Reloaded(OwnedResource),
     Done(Result<ResourceLease, String>),
-    Bytes(Arc<OwnedBytes>),
+    Bytes(OwnedBytes),
     ImageManifest(reel_core::prepared_image::PreparedImage),
     AtlasResolve(atlas::ViewRequest),
     AtlasWait(atlas::ViewRequest),
@@ -394,12 +392,12 @@ impl Assets {
     /// Mount archives and their optional loose directory or prepared selection.
     pub fn packaged(
         options: AssetOptions,
-        paths: impl IntoIterator<Item = PathBuf>,
+        archives: Archives,
         overlay: ArchiveOverlay,
     ) -> Result<Self, IoError> {
         Self::with_io(options, |limits, wake, temporary, metadata| {
             Ok(Box::new(PackIo::open(
-                paths, overlay, temporary, metadata, limits, wake,
+                archives, overlay, temporary, metadata, limits, wake,
             )?))
         })
     }
@@ -833,10 +831,7 @@ impl Assets {
     }
     /// Take one completed raw byte request after [`Self::maintain`].
     /// Returns `None` while pending without advancing any workers.
-    pub fn take_bytes(
-        &self,
-        id: LoadId,
-    ) -> Result<Option<(ResourceVersion, Arc<OwnedBytes>)>, String> {
+    pub fn take_bytes(&self, id: LoadId) -> Result<Option<(ResourceVersion, OwnedBytes)>, String> {
         let mut service = self.0.borrow_mut();
         let Some(load) = service.loads.get(&id) else {
             return Err("asset request no longer active".into());

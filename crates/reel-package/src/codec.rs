@@ -2,12 +2,14 @@ use super::{
     Budget, CodePackage, EffectProducts, Error, ErrorKind, Limits, Metadata,
     distribution::Distribution, require,
 };
+use crate::archive::VolumeId;
 use aside_vm::bytecode as bc;
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
 pub const VERSION: u16 = 2;
+const MINOR: u16 = 1;
 pub const HEADER_LEN: usize = 72;
 pub const INDEX_ENTRY_LEN: usize = 56;
 const BYTECODE: u32 = 1;
@@ -43,6 +45,7 @@ pub fn encode(
     };
     let json = json_bytes(metadata, limits)?;
     budget.charge(json.len())?;
+    let volumes = distribution.map_or(&[][..], |d| d.volumes.as_slice());
     let distribution = distribution
         .map(|distribution| {
             distribution
@@ -67,14 +70,18 @@ pub fn encode(
         ErrorKind::Limit,
         "section count budget exceeded",
     )?;
-    let index_offset = sections
+    let records = volumes.as_flattened();
+    require(
+        records.len() <= limits.max_metadata_bytes,
+        ErrorKind::Limit,
+        "volume table too large",
+    )?;
+    let index_len = records.len() + section_count * INDEX_ENTRY_LEN;
+    let total = sections
         .clone()
-        .try_fold(HEADER_LEN, |offset, (_, bytes)| {
+        .try_fold(HEADER_LEN + index_len, |offset, (_, bytes)| {
             offset.checked_add(bytes.len())
         })
-        .ok_or_else(|| Error::new(ErrorKind::Limit, "container size overflow"))?;
-    let total = index_offset
-        .checked_add(section_count * INDEX_ENTRY_LEN)
         .ok_or_else(|| Error::new(ErrorKind::Limit, "container size overflow"))?;
     require(
         total <= limits.max_file_bytes,
@@ -86,11 +93,9 @@ pub fn encode(
     out.try_reserve_exact(total)
         .map_err(|e| Error::new(ErrorKind::Limit, e.to_string()))?;
     out.resize(HEADER_LEN, 0);
-    for (_, bytes) in sections.clone() {
-        out.extend_from_slice(bytes);
-    }
-    let mut offset = HEADER_LEN;
-    for (kind, bytes) in sections {
+    out.extend_from_slice(records);
+    let mut offset = HEADER_LEN + index_len;
+    for (kind, bytes) in sections.clone() {
         let hash = if kind == BYTECODE {
             bytecode_hash
         } else {
@@ -101,12 +106,16 @@ pub fn encode(
     }
     out[..8].copy_from_slice(MAGIC);
     out[8..10].copy_from_slice(&VERSION.to_le_bytes());
-    // minor and reserved flags remain zero.
+    out[10..12].copy_from_slice(&MINOR.to_le_bytes());
+    out[12..16].copy_from_slice(&(volumes.len() as u32).to_le_bytes());
     out[16..24].copy_from_slice(&(total as u64).to_le_bytes());
-    out[24..32].copy_from_slice(&(index_offset as u64).to_le_bytes());
-    out[32..40].copy_from_slice(&((section_count * INDEX_ENTRY_LEN) as u64).to_le_bytes());
-    let index_hash = blake3::hash(&out[index_offset..]);
+    out[24..32].copy_from_slice(&(HEADER_LEN as u64).to_le_bytes());
+    out[32..40].copy_from_slice(&(index_len as u64).to_le_bytes());
+    let index_hash = blake3::hash(&out[HEADER_LEN..]);
     out[40..72].copy_from_slice(index_hash.as_bytes());
+    for (_, bytes) in sections {
+        out.extend_from_slice(bytes);
+    }
     Ok(out)
 }
 
@@ -135,8 +144,8 @@ pub fn decode(input: &[u8], limits: Limits) -> Result<CodePackage, Error> {
     let mut budget = Budget::new(limits);
     budget.charge(input.len())?;
     let index = parse_header(input, input.len(), limits)?;
-    let sections = parse_index(input, &input[index.clone()], index, input.len(), limits)?;
-    decode_sections(&sections, limits, &mut budget, |section| {
+    let directory = parse_index(input, &input[index.clone()], index, input.len(), limits)?;
+    decode_sections(directory, limits, &mut budget, |section| {
         Ok(Cow::Borrowed(&input[section.range.clone()]))
     })
 }
@@ -145,11 +154,9 @@ pub fn decode(input: &[u8], limits: Limits) -> Result<CodePackage, Error> {
 /// This applies the same limits and verification as decoding a byte slice.
 pub fn decode_reader(reader: &mut (impl Read + Seek), limits: Limits) -> io::Result<CodePackage> {
     let mut budget = Budget::new(limits);
-    let (total, sections) = read_index(reader, limits, &mut budget)?;
-    budget
-        .charge(total - HEADER_LEN - sections.len() * INDEX_ENTRY_LEN)
-        .map_err(io::Error::other)?;
-    decode_sections(&sections, limits, &mut budget, |section| {
+    let (payload_len, directory) = read_index(reader, limits, &mut budget)?;
+    budget.charge(payload_len).map_err(io::Error::other)?;
+    decode_sections(directory, limits, &mut budget, |section| {
         read_range(reader, section.range.clone())
             .map(Cow::Owned)
             .map_err(|error| Error::new(ErrorKind::Encoding, error.to_string()))
@@ -157,8 +164,13 @@ pub fn decode_reader(reader: &mut (impl Read + Seek), limits: Limits) -> io::Res
     .map_err(io::Error::other)
 }
 
+struct Directory {
+    sections: Vec<Section>,
+    volumes: Vec<VolumeId>,
+}
+
 fn decode_sections<'a>(
-    sections: &[Section],
+    mut directory: Directory,
     limits: Limits,
     budget: &mut Budget,
     mut read: impl FnMut(&Section) -> Result<Cow<'a, [u8]>, Error>,
@@ -169,7 +181,7 @@ fn decode_sections<'a>(
     let mut effects = EffectProducts::default();
     // The index is sorted by file offset. Verified code and metadata can be
     // decoded independently and linked after all the encoded buffers are gone.
-    for section in sections {
+    for section in &directory.sections {
         let bytes = read(section)?;
         check_digest(&bytes, &section.digest)?;
         match section.kind {
@@ -180,7 +192,14 @@ fn decode_sections<'a>(
                 program = Some((decoded, section.digest));
             }
             METADATA => metadata = Some(decode_json::<Metadata>(&bytes, limits, budget)?),
-            DISTRIBUTION => distribution = Some(decode_distribution(&bytes, limits, budget)?),
+            DISTRIBUTION => {
+                distribution = Some(decode_distribution(
+                    &bytes,
+                    std::mem::take(&mut directory.volumes),
+                    limits,
+                    budget,
+                )?)
+            }
             EFFECTS => effects = EffectProducts::decode(&bytes, limits, budget)?,
             _ => (),
         }
@@ -203,8 +222,12 @@ pub fn read_distribution(
     limits: Limits,
 ) -> io::Result<Option<Distribution>> {
     let mut budget = Budget::new(limits);
-    let (_, sections) = read_index(reader, limits, &mut budget)?;
-    let Some(section) = sections.iter().find(|section| section.kind == DISTRIBUTION) else {
+    let (_, directory) = read_index(reader, limits, &mut budget)?;
+    let Some(section) = directory
+        .sections
+        .iter()
+        .find(|section| section.kind == DISTRIBUTION)
+    else {
         return Ok(None);
     };
     budget
@@ -212,7 +235,7 @@ pub fn read_distribution(
         .map_err(io::Error::other)?;
     let json = read_range(reader, section.range.clone())?;
     check_digest(&json, &section.digest).map_err(io::Error::other)?;
-    decode_distribution(&json, limits, &mut budget)
+    decode_distribution(&json, directory.volumes, limits, &mut budget)
         .map(Some)
         .map_err(io::Error::other)
 }
@@ -221,7 +244,7 @@ fn read_index(
     reader: &mut (impl Read + Seek),
     limits: Limits,
     budget: &mut Budget,
-) -> io::Result<(usize, Vec<Section>)> {
+) -> io::Result<(usize, Directory)> {
     let total = usize::try_from(reader.seek(SeekFrom::End(0))?).map_err(io::Error::other)?;
     reader.seek(SeekFrom::Start(0))?;
     let mut header = [0; HEADER_LEN];
@@ -229,9 +252,10 @@ fn read_index(
     reader.read_exact(&mut header)?;
     let index_range = parse_header(&header, total, limits).map_err(io::Error::other)?;
     budget.charge(index_range.len()).map_err(io::Error::other)?;
+    let payload_len = total - index_range.end;
     let index = read_range(reader, index_range.clone())?;
     parse_index(&header, &index, index_range, total, limits)
-        .map(|sections| (total, sections))
+        .map(|directory| (payload_len, directory))
         .map_err(io::Error::other)
 }
 
@@ -271,25 +295,34 @@ fn parse_header(
     require(input.len() >= HEADER_LEN, Encoding, "truncated ASB header")?;
     require(&input[..8] == MAGIC, Encoding, "invalid ASB magic")?;
     require(
-        input[8..10] == VERSION.to_le_bytes() && input[10..12] == [0, 0],
+        input[8..10] == VERSION.to_le_bytes() && input[10..12] == MINOR.to_le_bytes(),
         Version,
         "unsupported ASB version",
     )?;
-    require(u32_at(input, 12) == 0, Version, "unknown header flags")?;
     require(
         u64_at(input, 16) == total as u64,
         Encoding,
         "total length mismatch",
     )?;
     let index = range(u64_at(input, 24), u64_at(input, 32), total)?;
+    let ids = u64::from(u32_at(input, 12)) * size_of::<VolumeId>() as u64;
     require(
-        index.start >= HEADER_LEN
-            && !index.is_empty()
-            && index.len().is_multiple_of(INDEX_ENTRY_LEN),
-        Encoding,
-        "invalid index range/alignment",
+        ids <= limits.max_metadata_bytes as u64,
+        Limit,
+        "volume table too large",
     )?;
-    let count = index.len() / INDEX_ENTRY_LEN;
+    require(
+        index.start == HEADER_LEN && ids < index.len() as u64,
+        Encoding,
+        "invalid index range",
+    )?;
+    let section_bytes = index.len() - ids as usize;
+    require(
+        section_bytes.is_multiple_of(INDEX_ENTRY_LEN),
+        Encoding,
+        "invalid index alignment",
+    )?;
+    let count = section_bytes / INDEX_ENTRY_LEN;
     require(
         count <= limits.max_sections,
         Limit,
@@ -304,13 +337,14 @@ fn parse_index(
     index: std::ops::Range<usize>,
     total: usize,
     limits: Limits,
-) -> Result<Vec<Section>, Error> {
+) -> Result<Directory, Error> {
     use ErrorKind::{Encoding, Integrity, Limit, Version};
     require(
         blake3::hash(bytes).as_bytes() == &header[40..72],
         Integrity,
         "index digest mismatch",
     )?;
+    let (ids, bytes) = bytes.split_at(u32_at(header, 12) as usize * size_of::<VolumeId>());
     let count = bytes.len() / INDEX_ENTRY_LEN;
     let mut sections: Vec<Section> = Vec::new();
     sections
@@ -328,11 +362,7 @@ fn parse_index(
             require(flags == 0, Version, "unknown required section")?;
         }
         let section = range(u64_at(entry, 8), u64_at(entry, 16), total)?;
-        require(
-            !section.is_empty() && section.start >= HEADER_LEN && !overlaps(&section, &index),
-            Encoding,
-            "section overlaps header/index or is empty",
-        )?;
+        require(!section.is_empty(), Encoding, "empty section")?;
         if kind == BYTECODE {
             require(
                 section.len() <= limits.bytecode.max_bytes,
@@ -358,13 +388,21 @@ fn parse_index(
         Encoding,
         "missing metadata section",
     )?;
+    require(
+        ids.is_empty() || kinds.contains(&DISTRIBUTION),
+        Encoding,
+        "orphan volume records",
+    )?;
     sections.sort_unstable_by_key(|section| section.range.start);
-    let mut end = HEADER_LEN;
+    let mut end = index.end;
     for section in &sections {
         require(section.range.start >= end, Encoding, "overlapping sections")?;
         end = section.range.end;
     }
-    Ok(sections)
+    Ok(Directory {
+        sections,
+        volumes: ids.as_chunks::<41>().0.to_vec(),
+    })
 }
 
 fn check_digest(bytes: &[u8], digest: &[u8; 32]) -> Result<(), Error> {
@@ -393,10 +431,12 @@ fn decode_json<T: serde::de::DeserializeOwned>(
 
 fn decode_distribution(
     json: &[u8],
+    volumes: Vec<VolumeId>,
     limits: Limits,
     budget: &mut Budget,
 ) -> Result<Distribution, Error> {
-    let distribution: Distribution = decode_json(json, limits, budget)?;
+    let mut distribution: Distribution = decode_json(json, limits, budget)?;
+    distribution.volumes = volumes;
     distribution
         .validate()
         .map_err(|e| Error::new(ErrorKind::Metadata, e.to_string()))?;
@@ -423,10 +463,6 @@ fn range(offset: u64, len: u64, total: usize) -> Result<std::ops::Range<usize>, 
         .map_err(|_| Error::new(ErrorKind::Encoding, "end does not fit usize"))?;
     Ok(start..end)
 }
-fn overlaps(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
-    a.start < b.end && b.start < a.end
-}
-
 /// Allocation-free lexical admission. Byte scan work is at most the explicit
 /// metadata-byte limit; tokens/containers/strings are bounded before serde runs.
 fn preflight_json(bytes: &[u8], limits: Limits) -> Result<(), Error> {

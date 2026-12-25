@@ -1,7 +1,7 @@
 //! A self-contained static site with separate cache identities for the game and player.
 use super::{Exported, copy, package_revision};
 use reel_package::{
-    archive::{ArchiveIndex, validate_path},
+    archive::validate_path,
     distribution::{
         MAIN_PACKAGE, WEB_BOOT_FILE_BYTES, WEB_MANIFEST, WEB_MANIFEST_BYTES, WebAsset, WebManifest,
         web_media_type,
@@ -40,42 +40,17 @@ pub(super) fn stage_media(
         let length = copy(path, &destination)?;
         (length, length)
     };
-    index.assets.insert(
-        name.into(),
-        WebAsset {
-            file,
-            offset: 0,
-            length,
-            total: length,
-            hash,
-        },
-    );
+    index
+        .media
+        .insert(name.into(), WebAsset { file, length, hash });
     Ok(Some(added))
 }
 
-// Read each finished volume's existing directory once. This includes the exact
-// final file size and all payload digests without rereading any payload bytes.
-pub(super) fn write_index(
-    mut index: WebManifest,
-    staging: &Path,
-    volumes: &[String],
-) -> io::Result<u64> {
-    for volume in volumes {
-        let mut file = fs::File::open(staging.join(volume))?;
-        let total = file.metadata()?.len();
-        let archive = ArchiveIndex::read(&mut file)?;
-        for entry in archive.entries() {
-            index.assets.insert(
-                entry.path.into(),
-                WebAsset {
-                    file: volume.clone(),
-                    offset: entry.offset,
-                    length: entry.length,
-                    total,
-                    hash: blake3::Hash::from_bytes(entry.version).to_hex().to_string(),
-                },
-            );
-        }
+pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64> {
+    if index.ranges.iter().map(|range| range[1] + 32).sum::<u64>() > WEB_MANIFEST_BYTES as u64 {
+        return Err(io::Error::other(
+            "Web archive indexes exceed the startup limit",
+        ));
     }
     let mut file = BufWriter::new(fs::File::create_new(staging.join(WEB_MANIFEST))?);
     serde_json::to_writer(&mut file, &index)?;

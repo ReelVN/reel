@@ -1,11 +1,8 @@
 //! Publish compiler-generated languages through the ordinary text archive.
+use crate::distribution::PublishedArchive;
 use reel_engine::aside::source::CatalogProducts;
 use reel_package::archive::{ArchiveKind, ArchiveWriter};
-use std::{
-    collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 /// A published immutable language archive and its small runtime lookup index.
 #[derive(Default)]
@@ -13,7 +10,7 @@ pub struct PreparedCatalogs {
     /// Canonical language tags mapped to text-archive entry keys.
     pub catalogs: BTreeMap<String, String>,
     /// Published content-addressed archive; absent for untranslated projects.
-    pub archive: Option<PathBuf>,
+    pub archive: Option<PublishedArchive>,
 }
 
 /// Check generated catalog asset names before creating any output.
@@ -77,21 +74,18 @@ pub fn prepare_project(
         identity.update(blake3::hash(text.as_bytes()).as_bytes());
     }
     let archive = output.join(format!("catalogs-{}.rtp", identity.finalize().to_hex()));
-    if !archive.is_file() {
+    let archive = if archive.is_file() {
+        PublishedArchive::existing(archive)?
+    } else {
         fs::create_dir_all(output)?;
         let mut candidate = tempfile::NamedTempFile::new_in(output)?;
         let mut writer = ArchiveWriter::new(candidate.as_file_mut(), ArchiveKind::Text)?;
         for (key, text) in &bundles.files {
             writer.add(key, &mut text.as_bytes())?;
         }
-        writer.finish()?.sync_all()?;
-        match candidate.persist_noclobber(&archive) {
-            Ok(_) => {}
-            Err(error)
-                if error.error.kind() == io::ErrorKind::AlreadyExists && archive.is_file() => {}
-            Err(error) => return Err(error.error),
-        }
-    }
+        let (_, id) = writer.finish()?;
+        PublishedArchive::publish(archive, candidate, id)?
+    };
     Ok(PreparedCatalogs {
         catalogs: bundles.catalogs,
         archive: Some(archive),

@@ -16,7 +16,7 @@ use reel_package::resource_target::ResourceTarget;
 use reel_player::{
     session::{Game, StoryState},
     assets::{ArchiveOverlay, AssetOptions, Assets},
-    distribution::{FileAssets, FileSource, FileStory},
+    distribution::{FileSource, FileStory},
     player::PlayerOptions,
     saves::{DirectorySaves, SaveService, SaveStorage},
 };
@@ -132,12 +132,17 @@ fn execute_project_with_capture(
     let entry = reel_cli::project::ENTRY;
     let package_directory = tempfile::tempdir().unwrap();
     let (source, packaged) = if let Some(path) = std::env::var_os("REEL_SCENARIO_PACKAGE") {
-        let distribution = reel_player::distribution::load(Path::new(&path), None).unwrap();
-        eprintln!("scenario release assets: {:?}", distribution.packages);
-        let packaged = reel_player::distribution::story_from_package(distribution.package).unwrap();
-        let catalogs = Arc::new(distribution.catalogs);
-        let launch = |story: reel_engine::aside::source::CompiledStory| {
-            let overlay = if let Some(resources) = &distribution.loose {
+        let launch = |source: Option<reel_engine::aside::source::CompiledStory>| {
+            let distribution = reel_player::distribution::load(Path::new(&path), None).unwrap();
+            let loose = distribution.loose.clone();
+            let mut game = distribution
+                .into_file_story(ResourceTarget::default(), None)
+                .unwrap();
+            if let Some(story) = source {
+                game.story = story;
+            }
+            let story = &game.story;
+            let overlay = if let Some(resources) = &loose {
                 let preview = reel_cli::playback::prepare_story_assets(
                     &loaded.project_root,
                     Some(resources.clone()),
@@ -166,25 +171,18 @@ fn execute_project_with_capture(
                 .unwrap();
                 ArchiveOverlay::Prepared(shaders.files)
             };
-            FileStory {
-                story,
-                files: FileAssets {
-                    options: AssetOptions::default(),
-                    source: FileSource::Archives {
-                        root: distribution.root.clone(),
-                        paths: distribution.packages.clone(),
-                        overlay,
-                    },
-                },
-                options: PlayerOptions {
-                    catalogs: catalogs.clone(),
-                    ..Default::default()
-                },
-            }
+            let FileSource::Archives {
+                overlay: target, ..
+            } = &mut game.files.source
+            else {
+                unreachable!()
+            };
+            *target = overlay;
+            game
         };
         (
-            launch(reel_cli::into_story(checked, entry).unwrap()),
-            launch(packaged),
+            launch(Some(reel_cli::into_story(checked, entry).unwrap())),
+            launch(None),
         )
     } else {
         let artifact =

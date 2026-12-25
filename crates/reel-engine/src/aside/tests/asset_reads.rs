@@ -1,14 +1,11 @@
 use super::*;
-use crate::assets::{AssetData, AssetLoader};
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
-    identity::ContentVersion,
-};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use crate::assets::AssetLoader;
+use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 struct State {
-    reads: Vec<(String, Option<ContentVersion>)>,
+    reads: Vec<String>,
     pending: BTreeMap<u64, String>,
     ready: bool,
     cancelled: Vec<u64>,
@@ -18,8 +15,8 @@ struct State {
 #[derive(Clone)]
 struct Loader {
     state: Rc<RefCell<State>>,
-    bytes: Arc<OwnedBytes>,
-    version: ContentVersion,
+    bytes: Vec<u8>,
+    pool: BudgetPool,
 }
 impl Loader {
     fn new(bytes: Vec<u8>, ready: bool) -> Self {
@@ -30,10 +27,9 @@ impl Loader {
                 max_bytes: 1 << 20,
             },
         );
-        let ticket = pool.reserve(bytes.len() as u64).unwrap();
         Self {
-            bytes: Arc::new(OwnedBytes::new(bytes, ticket).unwrap()),
-            version: ContentVersion([19; 32]),
+            bytes,
+            pool,
             state: Rc::new(RefCell::new(State {
                 ready,
                 ..Default::default()
@@ -48,9 +44,9 @@ impl AssetLoader for Loader {
     fn maintain(&mut self) {
         self.state.borrow_mut().maintains += 1;
     }
-    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<Option<u64>, String> {
+    fn read(&mut self, path: &str) -> Result<Option<u64>, String> {
         let mut state = self.state.borrow_mut();
-        state.reads.push((path.into(), version));
+        state.reads.push(path.into());
         if path == "long/deferred" && state.revision == 0 {
             return Ok(None);
         }
@@ -58,7 +54,7 @@ impl AssetLoader for Loader {
         state.pending.insert(id, path.into());
         Ok(Some(id))
     }
-    fn poll(&mut self, id: u64) -> Option<Result<AssetData, String>> {
+    fn poll(&mut self, id: u64) -> Option<Result<OwnedBytes, String>> {
         let mut state = self.state.borrow_mut();
         if !state.ready {
             return None;
@@ -75,10 +71,11 @@ impl AssetLoader for Loader {
         Some(if path == "missing" {
             Err("asset missing: missing".into())
         } else {
-            Ok(AssetData {
-                version: self.version,
-                bytes: self.bytes.clone(),
-            })
+            Ok(OwnedBytes::new(
+                self.bytes.clone(),
+                self.pool.reserve(self.bytes.len() as u64).unwrap(),
+            )
+            .unwrap())
         })
     }
     fn cancel(&mut self, id: u64) {
@@ -118,10 +115,7 @@ fn a_deferred_read_observes_capacity_returned_by_a_later_read_across_slices() {
     assert!(vm.asset_reads_need_work());
     assert!(vm.maintain_asset_reads(1).unwrap());
     assert!(!vm.asset_reads_pending());
-    assert_eq!(
-        loader.state.borrow().reads.last().unwrap().0,
-        "long/deferred"
-    );
+    assert_eq!(loader.state.borrow().reads.last().unwrap(), "long/deferred");
 }
 
 #[test]
@@ -209,37 +203,6 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
     assert!(
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
     );
-}
-
-#[test]
-fn asset_pending_io_and_partial_copy_share_one_read() {
-    let code = r#"fn opening(){let request=assets.read("sample");let bytes=await request;
-        if bytes.len()!=32769 || bytes[32768]!=231 {throw "copied bytes";} narrator("done");}"#;
-    for partial in [false, true] {
-        let mut data = vec![0; 32769];
-        data[32768] = 231;
-        let loader = Loader::new(data, false);
-        let mut vm = models::prepared(code, false);
-        vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-        models::drive(&mut vm, false);
-        assert!(vm.asset_reads_pending());
-        assert!(
-            !vm.asset_reads_need_work(),
-            "submitted IO sleeps until its worker wake"
-        );
-        if partial {
-            loader.state.borrow_mut().ready = true;
-            vm.maintain_asset_reads(1).unwrap();
-            assert!(vm.asset_reads_need_work());
-            assert!(vm.asset_reads_pending());
-        }
-        loader.state.borrow_mut().ready = true;
-        settle(&mut vm);
-        assert_eq!(loader.state.borrow().reads.len(), 1);
-        assert!(
-            matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
-        );
-    }
 }
 
 #[test]

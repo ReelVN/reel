@@ -1,16 +1,7 @@
 //! Owned raw resource data supplied through the host's ordinary asset service.
-use reel_core::{budget::OwnedBytes, identity::ContentVersion};
-use std::sync::Arc;
-
-/// An immutable input buffer keeps its resource budget ticket until VM copying
-/// finishes or its owner cancels the request.
-pub struct AssetData {
-    pub version: ContentVersion,
-    pub bytes: Arc<OwnedBytes>,
-}
+use reel_core::budget::OwnedBytes;
 
 /// Nonblocking access to the same logical assets used by images and media.
-/// Restored requests may pin a content version already read before capture.
 pub trait AssetLoader {
     /// Whether a submitted request needs a host turn for local work or delivery.
     /// Keep this check nonblocking. Loaders driven entirely by explicit host
@@ -28,7 +19,9 @@ pub trait AssetLoader {
     /// Submit one read. `Ok(None)` means temporary pressure, with no ownership
     /// transfer. The loader must arrange a wake or report `needs_poll` when
     /// admission can resume. Each accepted ID ends in one result or cancellation.
-    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<Option<u64>, String>;
-    fn poll(&mut self, id: u64) -> Option<Result<AssetData, String>>;
+    fn read(&mut self, path: &str) -> Result<Option<u64>, String>;
+    /// Take the complete buffer and its input reservation on success.
+    fn poll(&mut self, id: u64) -> Option<Result<OwnedBytes, String>>;
+    /// Discard the pending request and release its resources.
     fn cancel(&mut self, id: u64);
 }

@@ -1,7 +1,7 @@
 //! Build a relocatable author export through the ordinary ASB/AssetIo path.
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_conversion, resource_files};
 use reel_package::{
-    archive::{ArchiveKind, ArchiveWriter},
+    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter},
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
     resource_target::ResourceTarget,
 };
@@ -67,22 +67,58 @@ fn read_section<T: DeserializeOwned>(project: &Path, section: &str) -> io::Resul
         .transpose()
 }
 
+/// The path and ASB identity of a published standalone build archive.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PublishedArchive {
+    /// Content-addressed file on disk.
+    pub path: PathBuf,
+    identity: reel_package::archive::VolumeId,
+}
+
+impl PublishedArchive {
+    pub(crate) fn existing(path: PathBuf) -> io::Result<Self> {
+        let identity = ArchiveIndex::read(&mut File::open(&path)?)?.identity;
+        Ok(Self { path, identity })
+    }
+
+    pub(crate) fn publish(
+        path: PathBuf,
+        file: tempfile::NamedTempFile,
+        identity: reel_package::archive::VolumeId,
+    ) -> io::Result<Self> {
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(&path) {
+            Ok(_) => Ok(Self { path, identity }),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Self::existing(path),
+            Err(e) => Err(e.error),
+        }
+    }
+}
+
 /// Resolve the content-addressed sidecars for a standalone ASB build.
 pub fn build_manifest(
     catalogs: &crate::localization::PreparedCatalogs,
-    effects: Option<&Path>,
+    effects: Option<&PublishedArchive>,
 ) -> io::Result<Option<Distribution>> {
     if catalogs.archive.is_none() && effects.is_none() {
         return Ok(None);
     }
-    let name = |path: &Path| {
-        path.file_name()
+    let name = |archive: &PublishedArchive| {
+        archive
+            .path
+            .file_name()
             .and_then(|s| s.to_str())
             .map(str::to_owned)
             .ok_or_else(|| io::Error::other("archive filename must be UTF-8"))
     };
     Ok(Some(Distribution {
-        text: catalogs.archive.as_deref().map(name).transpose()?,
+        volumes: catalogs
+            .archive
+            .iter()
+            .chain(effects)
+            .map(|archive| archive.identity)
+            .collect(),
+        text: catalogs.archive.as_ref().map(name).transpose()?,
         resources: effects.map(name).transpose()?.into_iter().collect(),
         catalogs: catalogs.catalogs.clone(),
         loose: Some(LooseResources::Project),
@@ -233,21 +269,45 @@ fn volume_name(number: usize) -> String {
     }
 }
 
+fn finish_volume(writer: ArchiveWriter<File>, manifest: &mut Distribution) -> io::Result<()> {
+    let (file, id) = writer.finish()?;
+    file.sync_all()?;
+    manifest.volumes.push(id);
+    Ok(())
+}
+
+fn finish_resources(
+    writer: ArchiveWriter<File>,
+    manifest: &mut Distribution,
+    web: &mut Option<reel_package::distribution::WebManifest>,
+) -> io::Result<()> {
+    let len = writer.index_len();
+    finish_volume(writer, manifest)?;
+    if let Some(web) = web {
+        let id = manifest.volumes.last().unwrap();
+        web.ranges
+            .push([u64::from_le_bytes(id[1..9].try_into().unwrap()), len]);
+    }
+    Ok(())
+}
+
 fn resource_volumes(
+    manifest: &mut Distribution,
     files: &BTreeMap<String, PathBuf>,
     staging: &Path,
     target: u64,
     web: bool,
-) -> io::Result<(Vec<String>, u64)> {
-    let mut names = vec![volume_name(1)];
+) -> io::Result<u64> {
+    manifest.resources.push(volume_name(1));
     let mut writer = ArchiveWriter::new_lz4hc(
-        File::create(staging.join(&names[0]))?,
+        File::create(staging.join(&manifest.resources[0]))?,
         ArchiveKind::Resources,
     )?;
     let mut bytes = 0;
     let mut index = web.then(|| reel_package::distribution::WebManifest {
-        version: 1,
-        assets: BTreeMap::new(),
+        version: 2,
+        media: BTreeMap::new(),
+        ranges: Vec::new(),
     });
     for (name, path) in files {
         if let Some(index) = &mut index
@@ -258,13 +318,13 @@ fn resource_volumes(
         }
         let mut file = File::open(path)?;
         if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
-            writer.finish()?.sync_all()?;
-            let volume = volume_name(names.len() + 1);
+            finish_resources(writer, manifest, &mut index)?;
+            let volume = volume_name(manifest.resources.len() + 1);
             writer = ArchiveWriter::new_lz4hc(
                 File::create(staging.join(&volume))?,
                 ArchiveKind::Resources,
             )?;
-            names.push(volume);
+            manifest.resources.push(volume);
         }
         let entry = if web
             || (resource_conversion::has_mp4_extension(path)
@@ -277,11 +337,11 @@ fn resource_volumes(
         };
         bytes += entry.length;
     }
-    writer.finish()?.sync_all()?;
+    finish_resources(writer, manifest, &mut index)?;
     if let Some(index) = index {
-        bytes += web::write_index(index, staging, &names)?;
+        bytes += web::write_index(index, staging)?;
     }
-    Ok((names, bytes))
+    Ok(bytes)
 }
 
 /// The layout published in a successful export's output directory.
@@ -735,6 +795,7 @@ fn stage_export(
     fs::create_dir_all(staging)?;
     let result = {
         let mut manifest = Distribution {
+            volumes: Vec::new(),
             text: None,
             resources: vec![],
             catalogs: catalogs.catalogs,
@@ -761,18 +822,17 @@ fn stage_export(
             for (name, text) in &catalogs.files {
                 asset_bytes += writer.add(name, &mut text.as_bytes())?.length;
             }
-            writer.finish()?.sync_all()?;
+            finish_volume(writer, &mut manifest)?;
             manifest.text = Some("game.rtp".into());
         }
         if release {
-            let (volumes, bytes) = resource_volumes(
+            asset_bytes += resource_volumes(
+                &mut manifest,
                 &resources,
                 staging,
                 options.pack_bytes.get().min(volume_cap.unwrap_or(u64::MAX)),
                 web_resources,
             )?;
-            manifest.resources = volumes;
-            asset_bytes += bytes;
         } else {
             fs::create_dir_all(staging.join("resources"))?;
             for (name, file) in resources.iter().chain(text.iter()) {

@@ -4,6 +4,10 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Re-export games for ASB 2.1. The player rejects mismatched RTP and RPK volumes even when names and sizes coincide. Rust `AssetLoader::read` takes the path alone and `poll` delivers `OwnedBytes` directly. Asset reads and captures hand their buffers to the VM in one turn.
+- The Web player mounts the same on-disk RPK indexes as native hosts. Re-export the site with the matching player and `game.web.json` v2. Capture hosts deliver `OwnedBytes` to `Step::Captured`.
+- `reel-dev package-size --resources` now reports capacities from the mounted indexes. The previous Vita layout projection was removed because it modeled the retired loader.
+
 - Report audio and effect errors for the selected target in the editor, including unsaved changes to imported shader functions.
 
 - Drive scripts, reading and the stage from one Rust `Session`. The player owns input, presentation and media. The session diagnostic runs an ordinary Aside scene.

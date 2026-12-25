@@ -43,17 +43,7 @@ Reads committed saves via `DirectorySaves::list/read` and prints JSON to stdout 
 
 Loads an ASB and writes JSON reporting file size, bytecode capacities, constant slot bytes, and per-module instruction bytes to a separate output path.
 
-Pass `--resources DATA_ROOT` when the ASB sits directly inside an exported data directory to include `resource_indexes`:
-- `host_native`: metadata reservations measured on the host (128 MiB cap).
-- `vita32_projection`: calibrated ARM32 layout projection (on Vita, archive metadata is capped at 32 MiB and shares a 96 MiB budget group with decoded assets).
-
-Check the JSON admission fields directly, as `package-size` measures static bytecode and archive indexes only. Each archive uses compact positions up to `u32::MAX` file bytes and wide positions above that. Both retain 64-bit logical lengths.
-
-To recalibrate the Vita projection after changing archive or mount storage, run this in a VitaSDK shell with the target C compiler and archiver configured. The report identifies the layout method under `calibration.method`.
-
-```sh
-cargo +nightly rustc '-Zbuild-std=std,panic_unwind' --target armv7-sony-vita-newlibeabihf --locked --release -p reel-player --lib --no-default-features --features vita -- -Zprint-type-sizes
-```
+Pass `--resources DATA_ROOT` when the ASB sits directly inside an exported data directory. The `resource_indexes` section reports entry counts and actual index capacities for each opened volume on the host. It excludes file handles, decoder scratch buffers and device allocations.
 
 ### `frame-cost`
 

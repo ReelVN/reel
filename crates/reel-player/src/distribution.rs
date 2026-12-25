@@ -1,7 +1,7 @@
 //! Runtime ASB loading and relocatable resource resolution, shared by platform hosts.
 //! Author project discovery and source compilation belong to the CLI.
 use crate::{
-    assets::{ArchiveOverlay, AssetOptions, Assets, file::File},
+    assets::{ArchiveOverlay, Archives, AssetOptions, Assets, file::File},
     player::PlayerOptions,
 };
 use aside_vm::bytecode::{self as bc, TextPool};
@@ -85,6 +85,7 @@ pub struct LoadedDistribution {
     pub root: PathBuf,
     /// Text archive followed by resource volumes, in declared lookup order.
     pub packages: Vec<PathBuf>,
+    archives: Archives,
     /// Optional loose-resource directory; `None` keeps archive-only resolution.
     pub loose: Option<PathBuf>,
     /// Canonical language tags mapped to logical text-archive entries.
@@ -125,7 +126,7 @@ pub enum FileSource {
         /// ASB directory used to identify default saves, independent of overrides.
         root: PathBuf,
         /// Text archive followed by resource volumes. Later archives take precedence.
-        paths: Vec<PathBuf>,
+        archives: Archives,
         /// How development resources take precedence over archive entries.
         overlay: ArchiveOverlay,
     },
@@ -151,14 +152,19 @@ impl FileAssets {
                 directory,
                 prepared,
             )),
-            FileSource::Archives { paths, overlay, .. } => {
-                Assets::packaged(self.options, paths, overlay)
-            }
+            FileSource::Archives {
+                archives, overlay, ..
+            } => Assets::packaged(self.options, archives, overlay),
         }
     }
 }
 
 impl LoadedDistribution {
+    /// Already mounted indexes in manifest order, shared with subsequent playback.
+    pub fn indexes(&self) -> &[ArchiveIndex] {
+        &self.archives.volumes
+    }
+
     /// Prepare a file-backed launch. A supplied selection replaces loose lookup,
     /// including when the selection is empty. Archives remain available in both modes.
     pub fn into_file_story(
@@ -177,7 +183,7 @@ impl LoadedDistribution {
                 options: AssetOptions::default(),
                 source: FileSource::Archives {
                     root: self.root,
-                    paths: self.packages,
+                    archives: self.archives,
                     overlay,
                 },
             },
@@ -248,28 +254,37 @@ pub(crate) fn load_from(
     mut open: impl FnMut(&Path) -> io::Result<File>,
 ) -> io::Result<LoadedDistribution> {
     let mut package = reel_package::decode_reader(&mut open(path)?, Default::default())?;
-    let manifest = package
+    let mut manifest = package
         .distribution()
         .cloned()
         .unwrap_or_else(|| Distribution {
+            volumes: Vec::new(),
             text: None,
             resources: vec![],
             catalogs: BTreeMap::new(),
             loose: Some(LooseResources::Project),
             vita_script_memory_mib: None,
         });
-    if let Some(text) = &manifest.text {
-        let path = root.join(text);
-        let mut file = open(&path)?;
-        let index = ArchiveIndex::read(&mut file)?;
-        package = bind_text_archive(package, &index, &mut file)?;
+    let ids = std::mem::take(&mut manifest.volumes);
+    let has_text = manifest.text.is_some();
+    let context = resource_context(&root, manifest, project_resources);
+    let mut archives = Archives::read(
+        &context.packages,
+        AssetOptions::default().metadata_bytes,
+        open,
+    )?;
+    if archives.volumes.iter().map(|v| v.identity).ne(ids) {
+        return Err(io::Error::other("archive volume does not match ASB"));
+    }
+    if has_text {
+        package = bind_text_archive(package, &archives.volumes[0], &mut archives.files[0])?;
     } else if package.program().package().text_pool.is_some() {
         return Err(io::Error::other("ASB requires a text package"));
     }
-    let context = resource_context(&root, manifest, project_resources);
     Ok(LoadedDistribution {
         package,
         root,
+        archives,
         packages: context.packages,
         loose: context.loose,
         catalogs: context.catalogs,

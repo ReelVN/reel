@@ -78,10 +78,11 @@ impl WebGame {
         &mut self,
         text_rtp: Vec<u8>,
         manifest_json: &str,
+        indexes: js_sys::Array,
         loader: RangeLoader,
     ) -> Result<(), JsValue> {
         let distribution = self.package.distribution().unwrap();
-        let resources = Resources::new(text_rtp, manifest_json, &distribution.resources, loader)
+        let resources = Resources::new(text_rtp, manifest_json, indexes, distribution, loader)
             .map_err(js_error)?;
         self.resources = Some(resources);
         Ok(())

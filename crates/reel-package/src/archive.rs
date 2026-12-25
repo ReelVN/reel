@@ -29,6 +29,20 @@ pub enum ArchiveKind {
     Text = 2,
 }
 
+/// ASB record containing the archive kind, file length and BLAKE3 index digest.
+pub type VolumeId = [u8; 41];
+
+impl ArchiveKind {
+    /// Identify this exact volume using its stored length and encoded index.
+    pub fn identity(self, length: u64, index: &blake3::Hasher) -> VolumeId {
+        let mut id = [0; 41];
+        id[0] = self as u8;
+        id[1..9].copy_from_slice(&length.to_le_bytes());
+        id[9..].copy_from_slice(index.finalize().as_bytes());
+        id
+    }
+}
+
 /// Borrowed immutable descriptor. Its path belongs to the index or writer that
 /// returned it; copying the view does not extend that owner's storage lifetime.
 /// ```compile_fail,E0515
@@ -51,6 +65,23 @@ pub struct Entry<'a> {
     pub stored_length: u64,
     /// Representation used to recover the logical content.
     pub storage: EntryStorage,
+}
+
+impl Entry<'_> {
+    /// Serialize the fixed part of a record. The UTF-8 path follows immediately.
+    fn index_record(&self) -> [u8; 72] {
+        let mut record = [0; 72];
+        record[..4].copy_from_slice(&(self.path.len() as u32).to_le_bytes());
+        record[4..12].copy_from_slice(&self.offset.to_le_bytes());
+        record[12..20].copy_from_slice(&self.length.to_le_bytes());
+        record[20..52].copy_from_slice(&self.version);
+        record[52..60].copy_from_slice(&self.stored_length.to_le_bytes());
+        if let EntryStorage::Blocks { directory_offset } = self.storage {
+            record[60..68].copy_from_slice(&directory_offset.to_le_bytes());
+            record[68] = 1;
+        }
+        record
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +145,8 @@ enum Records {
 
 #[derive(Debug)]
 pub struct ArchiveIndex {
+    /// Identity computed while reading the index, before sorting the in-memory records.
+    pub identity: VolumeId,
     kind: ArchiveKind,
     entries: Records,
     paths: String,
@@ -179,12 +212,53 @@ impl ArchiveIndex {
     /// returned owner drops and releases it on any read/admission failure.
     pub fn read_with_admission(
         input: &mut (impl Read + Seek),
-        mut admit: impl FnMut(u64) -> io::Result<()>,
+        admit: impl FnMut(u64) -> io::Result<()>,
     ) -> io::Result<Self> {
         let length = input.seek(SeekFrom::End(0))?;
         input.seek(SeekFrom::Start(0))?;
         let mut header = [0; HEADER_LEN as usize];
         input.read_exact(&mut header)?;
+        Self::parse(
+            &header,
+            length,
+            |offset| {
+                input.seek(SeekFrom::Start(offset))?;
+                Ok(input)
+            },
+            admit,
+        )
+    }
+
+    /// Read the concatenated header and index received from two HTTP byte ranges.
+    /// The caller verifies the range responses against the containing file length.
+    pub fn read_ranges(bytes: &[u8], length: u64, limit: u64) -> io::Result<Self> {
+        let (header, tail) = bytes
+            .split_first_chunk::<32>()
+            .ok_or_else(|| invalid("truncated archive header"))?;
+        Self::parse(
+            header,
+            length,
+            |offset| {
+                if length - offset != tail.len() as u64 {
+                    return Err(invalid("archive index range length mismatch"));
+                }
+                Ok(tail)
+            },
+            |size| {
+                if size > limit {
+                    return Err(invalid("Web index exceeds memory limit"));
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn parse<R: Read>(
+        header: &[u8; 32],
+        length: u64,
+        open: impl FnOnce(u64) -> io::Result<R>,
+        mut admit: impl FnMut(u64) -> io::Result<()>,
+    ) -> io::Result<Self> {
         if header[..8] != MAGIC || u32::from_le_bytes(header[8..12].try_into().unwrap()) != VERSION
         {
             return Err(invalid("unsupported Reel archive header"));
@@ -229,24 +303,38 @@ impl ArchiveIndex {
                 .checked_add(parsing_bytes)
                 .ok_or_else(|| invalid("archive index capacity overflow"))?,
         )?;
-        input.seek(SeekFrom::Start(index_offset))?;
+        let input = open(index_offset)?;
         let mut input = BufReader::with_capacity(parsing_bytes as usize, input.take(remaining));
         let mut paths = Vec::new();
         paths
             .try_reserve_exact(path_bytes)
             .map_err(io::Error::other)?;
         paths.resize(path_bytes, 0);
+        let mut hash = blake3::Hasher::new();
         let (entries, has_block_entries) = if compact {
-            let (entries, blocks) =
-                read_records(&mut input, index_offset, count, &mut paths, |n| n as u32)?;
+            let (entries, blocks) = read_records(
+                &mut input,
+                index_offset,
+                count,
+                &mut paths,
+                &mut hash,
+                |n| n as u32,
+            )?;
             (Records::Compact(entries), blocks)
         } else {
-            let (entries, blocks) =
-                read_records(&mut input, index_offset, count, &mut paths, |n| n)?;
+            let (entries, blocks) = read_records(
+                &mut input,
+                index_offset,
+                count,
+                &mut paths,
+                &mut hash,
+                |n| n,
+            )?;
             (Records::Wide(entries), blocks)
         };
         drop(input);
         let index = Self {
+            identity: kind.identity(length, &hash),
             kind,
             entries,
             paths: String::from_utf8(paths).map_err(|_| invalid("archive path is not UTF-8"))?,
@@ -262,6 +350,7 @@ fn read_records<Offset: Copy + Into<u64>>(
     index_offset: u64,
     count: usize,
     paths: &mut [u8],
+    hash: &mut blake3::Hasher,
     position: impl Fn(u64) -> Offset,
 ) -> io::Result<(Vec<IndexRecord<Offset>>, bool)> {
     let mut entries = Vec::new();
@@ -278,6 +367,7 @@ fn read_records<Offset: Copy + Into<u64>>(
             .filter(|end| *end <= paths.len())
             .ok_or_else(|| invalid("archive path exceeds index length"))?;
         input.read_exact(&mut paths[start..path_end])?;
+        hash.update(&fixed).update(&paths[start..path_end]);
         let path = std::str::from_utf8(&paths[start..path_end])
             .map_err(|_| invalid("archive path is not UTF-8"))?;
         validate_path(path)?;
@@ -372,6 +462,11 @@ impl<W: Write + Seek> ArchiveWriter<W> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+    /// Number of trailing index bytes to fetch for a Web mount.
+    pub fn index_len(&self) -> u64 {
+        self.index_bytes
+    }
+
     fn write_offset(&mut self) -> io::Result<u64> {
         self.payload_end
             .map_or_else(|| self.output.stream_position(), Ok)
@@ -438,18 +533,16 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         let (path, entry) = self.entries.get_key_value(path).unwrap();
         Ok(entry.view(path))
     }
-    pub fn finish(mut self) -> io::Result<W> {
+    /// Finalize the archive and return the writer with its ASB volume record.
+    pub fn finish(mut self) -> io::Result<(W, VolumeId)> {
         let index_offset = self.write_offset()?;
+        let mut hash = blake3::Hasher::new();
         {
             let mut index = BufWriter::new(&mut self.output);
             for (path, entry) in &self.entries {
-                index.write_all(&(path.len() as u32).to_le_bytes())?;
-                index.write_all(&entry.offset.to_le_bytes())?;
-                index.write_all(&entry.length.to_le_bytes())?;
-                index.write_all(&entry.version)?;
-                index.write_all(&entry.stored_length().to_le_bytes())?;
-                index.write_all(&entry.directory_offset.to_le_bytes())?;
-                index.write_all(&u32::from(entry.directory_offset != 0).to_le_bytes())?;
+                let fixed = entry.view(path).index_record();
+                hash.update(&fixed).update(path.as_bytes());
+                index.write_all(&fixed)?;
                 index.write_all(path.as_bytes())?;
             }
             index.flush()?;
@@ -462,8 +555,8 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         self.output
             .write_all(&(self.entries.len() as u64).to_le_bytes())?;
         self.output.flush()?;
-        self.output.seek(SeekFrom::End(0))?;
-        Ok(self.output)
+        let length = self.output.seek(SeekFrom::End(0))?;
+        Ok((self.output, self.kind.identity(length, &hash)))
     }
 }
 

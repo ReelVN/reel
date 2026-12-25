@@ -139,9 +139,7 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
             );
         } else {
             let mut names = Vec::new();
-            for archive in &loaded.packages {
-                let mut file = File::open(archive).unwrap();
-                let index = ArchiveIndex::read(&mut file).unwrap();
+            for index in loaded.indexes() {
                 if index.kind() == ArchiveKind::Resources {
                     names.extend(index.entries().map(|entry| entry.path.to_string()));
                 }
@@ -345,8 +343,33 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
                     );
                 }
             }
-            let decoded =
-                reel_player::distribution::load(&relocated.join("game.asb"), None).unwrap();
+            let asb = relocated.join("game.asb");
+            // Change an index entry's content version, leaving names, lengths,
+            // storage and the original text pool intact.
+            for name in ["game.rtp", "resources-002.rpk"] {
+                let file = relocated.join(name);
+                let mut bytes = fs::read(&file).unwrap();
+                let index = ArchiveIndex::read(&mut std::io::Cursor::new(&bytes)).unwrap();
+                let version = index
+                    .entries()
+                    .find(|entry| entry.path != TEXT_POOL_ENTRY)
+                    .unwrap()
+                    .version;
+                let pos = bytes.windows(32).rposition(|part| part == version).unwrap();
+                bytes[pos] ^= 1;
+                fs::write(&file, &bytes).unwrap();
+                assert!(
+                    reel_player::distribution::load(&asb, None)
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("does not match ASB"),
+                    "{name}"
+                );
+                bytes[pos] ^= 1;
+                fs::write(&file, bytes).unwrap();
+            }
+            let decoded = reel_player::distribution::load(&asb, None).unwrap();
             let program = decoded.package.program();
             assert!(program.package().sources.is_empty());
             assert!(
@@ -368,9 +391,16 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
                 read_line(&relocated.join("game.asb")),
                 "Packaged translation."
             );
-            drop(decoded);
-            // A translation-only package rebuild keeps the original text pool
-            // and execution identity, while changing the next evaluated text.
+            // Starting the worker must still work after all original paths disappear.
+            let game = decoded
+                .into_file_story(ResourceTarget::default(), None)
+                .unwrap();
+            let moved = relocated.join("moved.rtp");
+            fs::rename(relocated.join("game.rtp"), &moved).unwrap();
+            let assets = game.files.open().unwrap();
+            fs::rename(&moved, relocated.join("game.rtp")).unwrap();
+            drop(assets);
+            // Updating the translation and its ASB record preserves execution identity.
             let mut writer = ArchiveWriter::new(
                 File::create(relocated.join("game.rtp")).unwrap(),
                 ArchiveKind::Text,
@@ -392,7 +422,10 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
                     .as_bytes(),
                 )
                 .unwrap();
-            writer.finish().unwrap();
+            let (_, id) = writer.finish().unwrap();
+            let mut manifest = manifest;
+            manifest.volumes[0] = id;
+            fs::write(&asb, artifact.encode(Some(&manifest)).unwrap()).unwrap();
             assert_eq!(
                 reel_player::distribution::load(&relocated.join("game.asb"), None)
                     .unwrap()
@@ -486,16 +519,21 @@ fn web_release_separates_player_game_and_save_identity() {
     let first = publish();
     let index: reel_package::distribution::WebManifest =
         serde_json::from_slice(&fs::read(output.join("game.web.json")).unwrap()).unwrap();
-    let media = &index.assets["intro.MP4"];
-    assert_eq!(media.file, index.assets["alias.mp4"].file);
+    assert_eq!(index.version, 2);
+    let media = &index.media["intro.MP4"];
+    assert_eq!(media.file, index.media["alias.mp4"].file);
     assert_eq!(media.file, format!("media/{}.mp4", blake3::hash(clip)));
     assert_eq!(fs::read(output.join(&media.file)).unwrap(), clip);
-    let background = &index.assets["background.bin"];
-    let volume = fs::read(output.join(&background.file)).unwrap();
-    assert_eq!(background.total, volume.len() as u64);
+    let manifest = reel_player::distribution::read_manifest(&output.join("game.asb")).unwrap();
+    let volume = fs::read(output.join(&manifest.resources[0])).unwrap();
+    let [len, tail] = index.ranges[0];
+    assert_eq!(len, volume.len() as u64);
+    let ranges = [&volume[..32], &volume[volume.len() - tail as usize..]].concat();
+    let directory = ArchiveIndex::read_ranges(&ranges, len, 32 << 20).unwrap();
+    assert_eq!(directory.identity, manifest.volumes[1]);
+    let background = directory.get("background.bin").unwrap();
     let start = background.offset as usize;
     assert_eq!(volume[start..start + background.length as usize], [7; 4096]);
-    let directory = ArchiveIndex::read(&mut std::io::Cursor::new(volume)).unwrap();
     assert!(directory.get("intro.MP4").is_none());
     fs::write(root.join("resources/@web/logo.bin"), b"updated").unwrap();
     let second = publish();

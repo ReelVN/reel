@@ -348,9 +348,6 @@ pub(super) fn attach(heap: &mut Heap, result: Value, value: Value) -> Result<(),
     heap.set_host_payload(result, Slot::Attachment as u32, value)?;
     Ok(())
 }
-pub(super) fn attached(heap: &Heap, result: Value) -> Result<Value, AdapterError> {
-    Ok(heap.host_payload(result, Slot::Attachment as u32)?)
-}
 pub(super) fn asset_path(heap: &Heap, result: Value) -> Result<Value, AdapterError> {
     if kind(heap, result)? != Kind::AssetRead {
         return Err(AdapterError::Input("expected asset read result"));
@@ -361,8 +358,25 @@ pub(super) fn asset_path(heap: &Heap, result: Value) -> Result<Value, AdapterErr
     }
     Ok(value)
 }
-pub(super) fn asset_error(heap: &Heap, result: Value) -> Result<Value, AdapterError> {
-    Ok(heap.host_payload(result, Slot::Value as u32)?)
+pub(super) fn finish_bytes(
+    heap: &mut Heap,
+    object: Value,
+    input: Result<reel_core::budget::OwnedBytes, String>,
+) -> Result<(), AdapterError> {
+    let result = input.and_then(|input| {
+        let (data, ticket) = input.into_parts();
+        let value = heap.adopt_bytes(data).map_err(|e| e.to_string());
+        drop(ticket);
+        value
+    });
+    let outcome = match result {
+        Ok(value) => TaskResult::Returned(value),
+        Err(message) => {
+            let fallback = heap.host_payload(object, Slot::Value as u32)?;
+            TaskResult::Rejected(heap.alloc_string(&message).unwrap_or(fallback))
+        }
+    };
+    finish_task(heap, object, outcome)
 }
 pub(super) fn response(heap: &mut Heap, object: Value) -> Result<Option<Completion>, AdapterError> {
     let state = state(heap, object)?;
@@ -501,14 +515,6 @@ impl Results {
         let result = self.create(vm, owner, Kind::AssetRead)?;
         vm.heap_mut()
             .set_host_payload(result, Slot::Target as u32, path)?;
-        // A transfer can exhaust VM capacity. Preserve a catchable terminal
-        // message before IO begins, while constructing this result can fail
-        // through the ordinary native admission boundary.
-        let fallback = vm
-            .heap_mut()
-            .alloc_string("asset data could not be retained within the VM budget")?;
-        vm.heap_mut()
-            .set_host_payload(result, Slot::Value as u32, fallback)?;
         Ok(result)
     }
     fn create(&mut self, vm: &mut Vm, owner: Value, kind: Kind) -> Result<Value, AdapterError> {
@@ -524,11 +530,17 @@ impl Results {
         let heap = vm.heap_mut();
         let fields = heap.alloc_dict()?;
         let (tag, type_name) = kind.registration();
+        // A failed transfer must still have a catchable result on a full heap.
+        let fallback = if matches!(kind, Kind::AssetRead | Kind::Capture) {
+            heap.alloc_string("data could not be retained within the VM budget")?
+        } else {
+            Value::NULL
+        };
         let slots = [
             Value::int(tag as i64),
             Value::int(State::Pending as i64),
             owner,
-            Value::NULL,
+            fallback,
             Value::NULL,
             Value::NULL,
         ];
@@ -861,17 +873,6 @@ impl Session {
         self.respond(ticket, HostResponse::Pending(wait))?;
         self.results.waits.push_reserved((wait, object));
         Ok(())
-    }
-
-    pub(super) fn reject_result(
-        &mut self,
-        object: Value,
-        message: &str,
-    ) -> Result<Value, AdapterError> {
-        let error = self.vm.heap_mut().alloc_string(message)?;
-        finish_task(self.vm.heap_mut(), object, TaskResult::Rejected(error))?;
-        self.results.changed();
-        Ok(error)
     }
 
     fn cancel_task_result(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {

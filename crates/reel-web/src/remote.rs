@@ -15,11 +15,11 @@ use reel_core::{
     wake::WakeSignal,
 };
 use reel_package::{
-    archive::{self, ArchiveIndex, ArchiveKind, ReadScratch},
+    archive::{self, ArchiveIndex, ReadScratch},
     distribution::{WEB_BOOT_FILE_BYTES, WEB_MANIFEST_BYTES, WebManifest, web_media_type},
 };
 use reel_player::assets::{AssetOptions, Assets};
-use std::{cell::Cell, collections::BTreeMap, io::Cursor, rc::Rc};
+use std::{cell::Cell, io::Cursor, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, AbortSignal};
@@ -60,11 +60,10 @@ pub(super) struct Resources {
     metadata_bytes: u64,
 }
 
-// The manifest is already sorted by key. Keep its entries contiguous and
-// decode digests once, without retaining tree nodes or 64-byte hash strings.
+// A single sorted table covers packed assets and direct media URLs.
 struct RemoteAsset {
     key: String,
-    file: String,
+    file: Rc<str>,
     hash: blake3::Hash,
     offset: u64,
     length: u64,
@@ -82,7 +81,7 @@ impl RemoteAsset {
         // asset so they survive repacking. Manifest admission bounds both offsets.
         let range = Object::new();
         for (name, value) in [
-            ("file", self.file.as_str().into()),
+            ("file", self.file.as_ref().into()),
             (
                 "fileOffset",
                 JsValue::from_f64((self.offset + asset_offset) as f64),
@@ -106,59 +105,87 @@ impl Resources {
     pub fn new(
         text: Vec<u8>,
         json: &str,
-        volumes: &[String],
+        indexes: js_sys::Array,
+        distribution: &reel_package::distribution::Distribution,
         loader: RangeLoader,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         if text.len() > WEB_BOOT_FILE_BYTES || json.len() > WEB_MANIFEST_BYTES {
             return Err("Web text archive or index exceeds its startup limit".into());
         }
         let manifest: WebManifest = serde_json::from_str(json)?;
-        if manifest.version != 1 {
-            return Err("Unsupported Web resource manifest version".into());
+        if manifest.version != 2
+            || manifest.ranges.len() != distribution.resources.len()
+            || indexes.length() as usize != manifest.ranges.len()
+        {
+            return Err("Expected Web resource manifest v2 for this ASB".into());
         }
-        let mut sizes: BTreeMap<&str, Option<u64>> =
-            volumes.iter().map(|name| (name.as_str(), None)).collect();
-        let mut assets = Vec::new();
-        assets.try_reserve_exact(manifest.assets.len())?;
-        let mut metadata_bytes = (assets.capacity() * size_of::<RemoteAsset>()) as u64;
-        for (name, asset) in manifest.assets {
-            archive::validate_path(&name)?;
-            let hash = blake3::Hash::from_hex(&asset.hash)
-                .map_err(|_| format!("Invalid Web resource hash for {name}"))?;
-            if asset.hash.bytes().any(|byte| byte.is_ascii_uppercase())
-                || asset.total > MAX_SAFE_INTEGER
-                || asset
-                    .offset
-                    .checked_add(asset.length)
-                    .is_none_or(|end| end > asset.total)
-            {
-                return Err(format!("Invalid Web resource range or hash for {name}").into());
-            }
-            if let Some(media) = asset.file.strip_prefix("media/") {
-                let valid_name = media.split_once('.').is_some_and(|(stem, extension)| {
-                    stem == asset.hash && web_media_type(extension).is_some()
+        let mut assets = Vec::with_capacity(manifest.media.len());
+        for (key, asset) in manifest.media {
+            archive::validate_path(&key)?;
+            let hash = blake3::Hash::from_hex(&asset.hash)?;
+            let valid = asset
+                .file
+                .strip_prefix("media/")
+                .and_then(|s| s.split_once('.'))
+                .is_some_and(|(stem, ext)| {
+                    stem == hash.to_hex().as_str() && web_media_type(ext).is_some()
                 });
-                if !valid_name || asset.offset != 0 || asset.length != asset.total {
-                    return Err(format!("Invalid Web media descriptor for {name}").into());
-                }
-            } else {
-                let size = sizes
-                    .get_mut(asset.file.as_str())
-                    .ok_or_else(|| format!("Undeclared Web resource volume for {name}"))?;
-                if *size.get_or_insert(asset.total) != asset.total {
-                    return Err(format!("Inconsistent volume size for {name}").into());
-                }
+            if !valid || asset.length > MAX_SAFE_INTEGER {
+                return Err(format!("Invalid Web media descriptor for {key}").into());
             }
-            metadata_bytes += (name.capacity() + asset.file.capacity()) as u64;
             assets.push(RemoteAsset {
-                key: name,
-                file: asset.file,
+                key,
+                file: asset.file.into(),
                 hash,
-                offset: asset.offset,
+                offset: 0,
                 length: asset.length,
-                total: asset.total,
+                total: asset.length,
             });
         }
+        let mut file_bytes = assets.iter().map(|a| a.file.len()).sum::<usize>();
+        let mut remaining = WEB_MANIFEST_BYTES;
+        for (i, raw) in indexes.iter().enumerate() {
+            let [total, len] = manifest.ranges[i];
+            let bytes = raw
+                .dyn_into::<Uint8Array>()
+                .map_err(|_| "Expected Web archive index")?;
+            if total > MAX_SAFE_INTEGER || len.checked_add(32) != Some(u64::from(bytes.length())) {
+                return Err("Invalid Web index length".into());
+            }
+            remaining = remaining
+                .checked_sub(bytes.length() as usize)
+                .ok_or("Web index limit exceeded")?;
+            let index = ArchiveIndex::read_ranges(
+                &bytes.to_vec(),
+                total,
+                AssetOptions::default().metadata_bytes,
+            )?;
+            if index.identity != distribution.volumes[i + 1] || index.has_block_entries() {
+                return Err(
+                    "Web resource archive does not match ASB or requires decompression".into(),
+                );
+            }
+            let file: Rc<str> = distribution.resources[i].as_str().into();
+            file_bytes += file.len();
+            assets.try_reserve_exact(index.entries().len())?;
+            for entry in index.entries() {
+                assets.push(RemoteAsset {
+                    key: entry.path.to_owned(),
+                    file: file.clone(),
+                    hash: entry.version.into(),
+                    offset: entry.offset,
+                    length: entry.length,
+                    total,
+                });
+            }
+        }
+        assets.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        if assets.windows(2).any(|pair| pair[0].key == pair[1].key) {
+            return Err("Duplicate Web asset".into());
+        }
+        let mut metadata_bytes = (assets.capacity() * size_of::<RemoteAsset>()) as u64
+            + file_bytes as u64
+            + assets.iter().map(|a| a.key.capacity() as u64).sum::<u64>();
         let index = ArchiveIndex::read_with_admission(&mut Cursor::new(&text), |bytes| {
             if metadata_bytes.saturating_add(bytes) > AssetOptions::default().metadata_bytes {
                 return Err(std::io::Error::other(
@@ -167,8 +194,8 @@ impl Resources {
             }
             Ok(())
         })?;
-        if index.kind() != ArchiveKind::Text {
-            return Err("Expected a text archive for the Web game".into());
+        if index.identity != distribution.volumes[0] {
+            return Err("Web text archive does not match ASB".into());
         }
         if let Some(entry) = index.entries().find(|entry| {
             assets
@@ -191,7 +218,7 @@ impl Resources {
         self.assets
             .iter()
             .filter(|asset| asset.file.starts_with("media/"))
-            .map(|asset| (asset.key.as_str(), asset.file.as_str()))
+            .map(|asset| (asset.key.as_str(), asset.file.as_ref()))
     }
 
     pub fn mount(self, options: AssetOptions) -> Result<Assets, String> {

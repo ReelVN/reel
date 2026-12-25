@@ -54,7 +54,7 @@ fn resumable_directory_windows_survive_interleaving_and_validate_cursor_identity
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("large", &mut payload.as_slice()).unwrap();
     writer.add("media", &mut &b"music"[..]).unwrap();
-    let bytes = writer.finish().unwrap().into_inner();
+    let bytes = writer.finish().unwrap().0.into_inner();
     let index = ArchiveIndex::read(&mut Cursor::new(&bytes)).unwrap();
     let entry = index.get("large").unwrap();
     let media = index.get("media").unwrap();
@@ -144,7 +144,7 @@ fn adjacent_payload_windows_reduce_physical_reads_for_independent_media_requests
         .collect();
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("stream", &mut payload.as_slice()).unwrap();
-    let bytes = writer.finish().unwrap().into_inner();
+    let bytes = writer.finish().unwrap().0.into_inner();
     let index = ArchiveIndex::read(&mut Cursor::new(&bytes)).unwrap();
     let entry = index.get("stream").unwrap();
     let mut results = Vec::new();
@@ -197,7 +197,7 @@ fn invalid_last_record_stops_read_ahead_without_failing_its_neighbor() {
     let payload = vec![17; 2 * BLOCK_BYTES];
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
     writer.add("stream", &mut payload.as_slice()).unwrap();
-    let mut bytes = writer.finish().unwrap().into_inner();
+    let mut bytes = writer.finish().unwrap().0.into_inner();
     let index = ArchiveIndex::read(&mut Cursor::new(&bytes)).unwrap();
     let entry = index.get("stream").unwrap();
     let EntryStorage::Blocks { directory_offset } = entry.storage else {

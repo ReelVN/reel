@@ -1,7 +1,10 @@
 //! Raw script data shares the image/media asset service and its IO budget.
 use super::{AssetKind, Assets, Load, LoadId, MaintenanceOwner, Phase};
-use reel_core::identity::{AssetKey, AssetSource, ContentVersion};
-use reel_engine::assets::{AssetData, AssetLoader};
+use reel_core::{
+    budget::OwnedBytes,
+    identity::{AssetKey, AssetSource},
+};
+use reel_engine::assets::AssetLoader;
 use std::collections::BTreeSet;
 
 /// A session owns only the reads it accepted on the shared asset service.
@@ -51,10 +54,10 @@ impl AssetLoader for AssetDataLoader {
     fn admission_revision(&self) -> u64 {
         self.assets.0.borrow().retired()
     }
-    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<Option<u64>, String> {
+    fn read(&mut self, path: &str) -> Result<Option<u64>, String> {
         let source = AssetSource {
             key: AssetKey(path.into()),
-            version,
+            version: None,
         };
         match self.assets.enqueue(Load::new(source, AssetKind::Bytes)) {
             Ok(load) => {
@@ -65,19 +68,13 @@ impl AssetLoader for AssetDataLoader {
             Err(error) => Err(error.message),
         }
     }
-    fn poll(&mut self, id: u64) -> Option<Result<AssetData, String>> {
+    fn poll(&mut self, id: u64) -> Option<Result<OwnedBytes, String>> {
         let load = *self.pending.get(&LoadId(id))?;
         match self.assets.take_bytes(load) {
             Ok(None) => None,
             result => {
                 self.pending.remove(&load);
-                Some(result.map(|value| {
-                    let (version, bytes) = value.expect("completed asset bytes");
-                    AssetData {
-                        version: version.version,
-                        bytes,
-                    }
-                }))
+                Some(result.map(|value| value.expect("completed asset bytes").1))
             }
         }
     }
@@ -102,7 +99,7 @@ mod tests {
     use crate::{session::Game, assets::AssetOptions};
     use reel_core::{
         budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
-        identity::ResourceVersion,
+        identity::{ContentVersion, ResourceVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use reel_engine::{
@@ -117,7 +114,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    fn poll(loader: &mut AssetDataLoader, id: u64) -> Result<AssetData, String> {
+    fn poll(loader: &mut AssetDataLoader, id: u64) -> Result<OwnedBytes, String> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             loader.maintain();
@@ -129,7 +126,7 @@ mod tests {
         }
     }
     #[test]
-    fn raw_data_uses_loose_and_packaged_io_with_version_and_budget_ownership() {
+    fn raw_data_uses_loose_and_packaged_io_with_input_ownership() {
         let bytes: Vec<u8> = (0..8193).map(|i| (i % 256) as u8).collect();
         for packaged in [false, true] {
             let fixture = tempfile::tempdir().unwrap();
@@ -149,7 +146,9 @@ mod tests {
                     .add("data/sample.bin", &mut bytes.as_slice())
                     .unwrap();
                 writer.finish().unwrap();
-                Assets::packaged(options, [path], crate::assets::ArchiveOverlay::None).unwrap()
+                let archives =
+                    crate::assets::Archives::open(&[path], options.metadata_bytes).unwrap();
+                Assets::packaged(options, archives, crate::assets::ArchiveOverlay::None).unwrap()
             } else {
                 Assets::directory(
                     options,
@@ -158,29 +157,18 @@ mod tests {
                 )
             };
             let mut loader = AssetDataLoader::new(assets.clone());
-            let request = loader.read("data/sample.bin", None).unwrap().unwrap();
+            let request = loader.read("data/sample.bin").unwrap().unwrap();
             let result = poll(&mut loader, request).unwrap();
-            assert_eq!(result.bytes.as_slice(), bytes);
+            assert_eq!(result.as_slice(), bytes);
             assert_eq!(
                 assets.0.borrow().storage.input.usage().bytes,
                 bytes.len() as u64
             );
-            let version = result.version;
             drop(result);
             assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
-            let pinned = loader
-                .read("data/sample.bin", Some(version))
-                .unwrap()
-                .unwrap();
-            assert_eq!(poll(&mut loader, pinned).unwrap().bytes.as_slice(), bytes);
-            let wrong = loader
-                .read("data/sample.bin", Some(ContentVersion([7; 32])))
-                .unwrap()
-                .unwrap();
-            assert!(poll(&mut loader, wrong).is_err());
-            let missing = loader.read("missing.bin", None).unwrap().unwrap();
+            let missing = loader.read("missing.bin").unwrap().unwrap();
             assert!(poll(&mut loader, missing).is_err());
-            let cancelled = loader.read("data/sample.bin", None).unwrap().unwrap();
+            let cancelled = loader.read("data/sample.bin").unwrap().unwrap();
             loader.maintain();
             loader.cancel(cancelled);
             assert!(loader.poll(cancelled).is_none());
@@ -199,10 +187,7 @@ mod tests {
                 reel_package::resource_target::ResourceTarget::default().directory(root.to_owned()),
             );
             let mut limited_loader = AssetDataLoader::new(limited.clone());
-            let over_budget = limited_loader
-                .read("data/sample.bin", None)
-                .unwrap()
-                .unwrap();
+            let over_budget = limited_loader.read("data/sample.bin").unwrap().unwrap();
             let error = poll(&mut limited_loader, over_budget).err().unwrap();
             assert!(
                 error.contains("ordinary input capacity is 768")
@@ -247,7 +232,7 @@ mod tests {
         let mut other = AssetDataLoader::new(assets.clone());
         let settled = crate::images::Images::new(assets.clone());
         let requests: Vec<_> = (0..65)
-            .map(|_| batch.read("missing.bin", None).unwrap().unwrap())
+            .map(|_| batch.read("missing.bin").unwrap().unwrap())
             .collect();
         assert!(batch.needs_poll());
         batch.maintain();
@@ -257,7 +242,7 @@ mod tests {
             assets.maintain();
         }
 
-        let blocked = other.read("data/sample.bin", None).unwrap().unwrap();
+        let blocked = other.read("data/sample.bin").unwrap().unwrap();
         other.maintain();
         assert!(!other.needs_poll());
         assert!(batch.needs_poll());

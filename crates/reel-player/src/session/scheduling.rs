@@ -297,28 +297,22 @@ fn window_tick(runtime: &mut Game) -> u64 {
 fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
     use reel_core::{
         budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
-        identity::ContentVersion,
     };
-    use reel_engine::assets::{AssetData, AssetLoader};
-    use std::{cell::Cell, rc::Rc, sync::Arc};
+    use reel_engine::assets::AssetLoader;
+    use std::{cell::Cell, rc::Rc};
     struct Loader {
         ready: Rc<Cell<bool>>,
-        bytes: Arc<OwnedBytes>,
+        bytes: Option<OwnedBytes>,
     }
     impl AssetLoader for Loader {
         fn admission_revision(&self) -> u64 {
             0
         }
-        fn read(&mut self, _: &str, _: Option<ContentVersion>) -> Result<Option<u64>, String> {
+        fn read(&mut self, _: &str) -> Result<Option<u64>, String> {
             Ok(Some(1))
         }
-        fn poll(&mut self, _: u64) -> Option<Result<AssetData, String>> {
-            self.ready.get().then(|| {
-                Ok(AssetData {
-                    version: ContentVersion([1; 32]),
-                    bytes: self.bytes.clone(),
-                })
-            })
+        fn poll(&mut self, _: u64) -> Option<Result<OwnedBytes, String>> {
+            self.ready.get().then(|| Ok(self.bytes.take().unwrap()))
         }
         fn cancel(&mut self, _: u64) {}
     }
@@ -330,7 +324,7 @@ fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
             max_bytes: 16,
         },
     );
-    let bytes = Arc::new(OwnedBytes::new(vec![1, 2, 3], pool.reserve(3).unwrap()).unwrap());
+    let bytes = Some(OwnedBytes::new(vec![1, 2, 3], pool.reserve(3).unwrap()).unwrap());
     let mut story = runtime(
         r#"use reel::*; fn main(){
         if (await assets.read("sample")).len()!=3 {throw "asset completion";}

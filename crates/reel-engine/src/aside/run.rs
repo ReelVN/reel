@@ -37,7 +37,10 @@ pub enum Step<'a> {
     /// Storage completion for the originating request.
     Saved(saves::SaveRequestId, saves::SaveResult),
     /// Frame readback or a capture failure.
-    Captured(capture::CaptureId, Result<Vec<u8>, String>),
+    Captured(
+        capture::CaptureId,
+        Result<reel_core::budget::OwnedBytes, String>,
+    ),
     /// Capture the accepted drawing for a transition, or report why it failed.
     Retained(
         transitions::TransitionId,

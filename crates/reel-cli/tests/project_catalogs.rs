@@ -84,7 +84,7 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
     ));
     let output = root.join("build/debug");
     let first = prepare_project(root, &artifact.catalogs, &output).unwrap();
-    let archive = first.archive.as_ref().unwrap();
+    let archive = &first.archive.as_ref().unwrap().path;
     let modified = fs::metadata(archive).unwrap().modified().unwrap();
     let unchanged = prepare_project(root, &artifact.catalogs, &output).unwrap();
     assert_eq!(first.archive, unchanged.archive);
@@ -181,8 +181,11 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
             .collect::<Vec<_>>()
     );
     assert!(
-        translation(second.archive.as_ref().unwrap(), &after.catalogs["en-US"])
-            .contains("Updated localized body.")
+        translation(
+            &second.archive.as_ref().unwrap().path,
+            &after.catalogs["en-US"]
+        )
+        .contains("Updated localized body.")
     );
     assert!(translation(archive, &first.catalogs["en-US"]).contains("Old localized body."));
 }
