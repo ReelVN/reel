@@ -61,7 +61,7 @@ fn frame(pool: &BudgetPool, color: YuvColor, layout: Yuv420Layout, id: u8) -> Re
     };
     let owned = planes
         .into_iter()
-        .map(|bytes| OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).map_err(error))
+        .map(|bytes| OwnedBytes::new(bytes, pool, Domain::Image).map_err(error))
         .collect::<Result<Vec<_>>>()?;
     let image = Yuv420Image::with_layout([32, 8], color, layout, strides, Arc::new(Planes(owned)))
         .map_err(error)?;

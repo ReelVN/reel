@@ -39,7 +39,7 @@ impl RegionalInstances {
         })
     }
 
-    pub(super) fn frame(&self, index: usize, pool: &BudgetPool) -> Result<RenderFrame> {
+    pub(super) fn frame(&self, index: usize) -> Result<RenderFrame> {
         let mut scene = Scene::new();
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,

@@ -35,12 +35,11 @@ pub(super) fn frame(
     let mut widget = r01_fixture::RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let pool = r01_fixture::pool();
     bridge
         .record(FrameId(id))
         .map_err(error)?
         .compile(
-            r01_fixture::empty_snapshot(&pool),
+            r01_fixture::empty_snapshot(),
             FrameInfo {
                 logical_size: size.map(f64::from),
                 physical_size: size,

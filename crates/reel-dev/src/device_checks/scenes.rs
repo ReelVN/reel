@@ -116,11 +116,7 @@ impl Assets {
                     &mut self.handles,
                 )?);
             }
-            return self
-                .regional_instances
-                .as_ref()
-                .unwrap()
-                .frame(index, &self.pool);
+            return self.regional_instances.as_ref().unwrap().frame(index);
         }
         if matches!(case, "text" | "text_plain" | "text_styled") {
             if self.text.is_none() {
@@ -131,12 +127,11 @@ impl Assets {
                     case,
                 )?);
             }
-            return self.text.as_mut().unwrap().frame(
-                index,
-                &self.registry,
-                &self.handles,
-                &self.pool,
-            );
+            return self
+                .text
+                .as_mut()
+                .unwrap()
+                .frame(index, &self.registry, &self.handles);
         }
         let mut scene = Scene::new();
         if case == "offscreen" {

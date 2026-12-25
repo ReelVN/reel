@@ -141,7 +141,6 @@ impl TextScene {
         index: usize,
         registry: &ResourceRegistry,
         handles: &[ResourceHandle],
-        pool: &BudgetPool,
     ) -> Result<RenderFrame> {
         let visible = index.saturating_add(1).min(LINE.len());
         if visible != self.visible {
@@ -214,8 +213,7 @@ fn texture(
             bytes.push(alpha);
         }
     }
-    let bytes = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image)
-        .map_err(|e| error(e.reason))?;
+    let bytes = OwnedBytes::new(bytes, pool, Domain::Image).map_err(|e| error(e.reason))?;
     let handle = registry
         .register_image(
             version(index),

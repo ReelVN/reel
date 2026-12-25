@@ -20,7 +20,6 @@ use std::sync::Arc;
 const SIZE: [u32; 2] = [16, 8];
 fn frame(
     lease: ResourceLease,
-    pool: &BudgetPool,
     adjustment: ImageColorAdjustment,
     packed: bool,
     crop: Option<Rect>,
@@ -122,7 +121,6 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                         renderer,
                         frame(
                             registry.acquire(handle).map_err(error)?,
-                            &pool,
                             ImageColorAdjustment::IDENTITY,
                             packed,
                             crop,
@@ -169,7 +167,6 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                             renderer,
                             frame(
                                 registry.acquire(handle).map_err(error)?,
-                                &pool,
                                 adjustment,
                                 packed,
                                 crop,
