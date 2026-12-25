@@ -92,13 +92,83 @@ impl Shared {
         self.deadline.pause(true);
         let reader = self.reader.lock().unwrap().take();
         drop(reader);
+        self.leave_admission();
         self.admission
             .lock()
             .unwrap()
             .readers
             .retain(|reader| !std::ptr::eq(reader.as_ptr(), self) && reader.strong_count() != 0);
-        self.leave_admission();
         self.wake.wake();
+    }
+    fn submit(
+        self: &Arc<Self>,
+        request: Request,
+    ) -> Result<Option<reel_core::identity::IoId>, RejectReason> {
+        let mut admission = self.admission.lock().unwrap();
+        let selected = if matches!(request, Request::Read { .. }) {
+            let Some((index, reader)) = admission.next(self.input.available(Domain::Archive))
+            else {
+                return Ok(None);
+            };
+            if !Arc::ptr_eq(&reader, self) {
+                // Pause or rate changes can reorder waiters after the last capacity wake.
+                drop(admission);
+                reader.wake.wake();
+                return Ok(None);
+            }
+            Some(index)
+        } else {
+            None
+        };
+        let output = if let Request::Read { len, .. } = request {
+            Some(OwnedBytes::with_capacity(
+                len as usize,
+                &self.input,
+                Domain::Archive,
+            )?)
+        } else {
+            None
+        };
+        let source = {
+            let state = self.state.lock().unwrap();
+            if state.closed {
+                return Err(closed_reason());
+            }
+            state.source.clone()
+        };
+        let mut endpoint = self.reader.lock().unwrap();
+        let reader = endpoint.as_mut().ok_or_else(closed_reason)?;
+        let result = match request {
+            Request::Describe => reader
+                .describe(DescribeRequest {
+                    resource: source,
+                    scope: Scope::Process,
+                    priority: Priority::Realtime,
+                })
+                .map_err(|e| e.reason),
+            Request::Read { offset, len } => reader
+                .read(ReadRequest {
+                    deadline: Some(self.deadline.clone()),
+                    resource: source,
+                    offset,
+                    len,
+                    scope: Scope::Process,
+                    priority: Priority::Realtime,
+                    output: output.unwrap(),
+                })
+                .map_err(|e| e.reason),
+        };
+        if result.is_ok()
+            && let Some(index) = selected
+        {
+            admission.admitted(index);
+        }
+        drop(endpoint);
+        drop(admission);
+        if result.is_ok() {
+            self.wake_next();
+        }
+        result.map(Some)
     }
 }
 /// Cancelling wakes the decoder and cancels its client without a host pump.
@@ -127,7 +197,6 @@ impl StreamControl {
 }
 pub struct AssetStream {
     shared: Arc<Shared>,
-    input: BudgetPool,
     events: Vec<IoEvent>,
     position: u64,
     length: Option<u64>,
@@ -142,86 +211,22 @@ impl AssetStream {
         self.length = Some(length);
         Ok(length)
     }
-    fn submit(&self, request: Request) -> Result<Option<reel_core::identity::IoId>, RejectReason> {
-        let mut admission = self.shared.admission.lock().unwrap();
-        let selected = if matches!(request, Request::Read { .. }) {
-            let Some((index, reader)) = admission.next(self.input.available(Domain::Archive))
-            else {
-                return Ok(None);
-            };
-            if !Arc::ptr_eq(&reader, &self.shared) {
-                return Ok(None);
-            }
-            Some(index)
-        } else {
-            None
-        };
-        let output = if let Request::Read { len, .. } = request {
-            Some(OwnedBytes::with_capacity(
-                len as usize,
-                &self.input,
-                Domain::Archive,
-            )?)
-        } else {
-            None
-        };
-        let source = {
-            let state = self.shared.state.lock().unwrap();
-            if state.closed {
-                return Err(closed_reason());
-            }
-            state.source.clone()
-        };
-        let mut endpoint = self.shared.reader.lock().unwrap();
-        let reader = endpoint.as_mut().ok_or_else(closed_reason)?;
-        let result = match request {
-            Request::Describe => reader
-                .describe(DescribeRequest {
-                    resource: source,
-                    scope: Scope::Process,
-                    priority: Priority::Realtime,
-                })
-                .map_err(|e| e.reason),
-            Request::Read { offset, len } => reader
-                .read(ReadRequest {
-                    deadline: Some(self.shared.deadline.clone()),
-                    resource: source,
-                    offset,
-                    len,
-                    scope: Scope::Process,
-                    priority: Priority::Realtime,
-                    output: output.unwrap(),
-                })
-                .map_err(|e| e.reason),
-        };
-        if result.is_ok()
-            && let Some(index) = selected
-        {
-            admission.admitted(index);
-        }
-        drop(endpoint);
-        drop(admission);
-        if result.is_ok() {
-            self.shared.wake_next();
-        }
-        result.map(Some)
-    }
     fn transact(&mut self, request: Request) -> io::Result<Response> {
         if let Request::Read { len, .. } = request {
-            self.shared
-                .admission
-                .lock()
-                .unwrap()
-                .waiters
-                .push_back(Waiter {
-                    reader: Arc::downgrade(&self.shared),
-                    len,
-                    bypasses: 0,
-                });
-            self.shared.wake_next();
+            let mut admission = self.shared.admission.lock().unwrap();
+            if self.shared.state.lock().unwrap().closed {
+                return Err(closed());
+            }
+            admission.waiters.push_back(Waiter {
+                reader: Arc::downgrade(&self.shared),
+                len,
+                bypasses: 0,
+            });
         }
         let result = self.transact_inner(request);
-        self.shared.leave_admission();
+        if result.is_err() {
+            self.shared.leave_admission();
+        }
         result
     }
     fn transact_inner(&mut self, request: Request) -> io::Result<Response> {
@@ -232,7 +237,7 @@ impl AssetStream {
                 return Err(closed());
             }
             if active.is_none() {
-                match self.submit(request) {
+                match self.shared.submit(request) {
                     Ok(id) => active = id,
                     Err(reason) if reason.code == RejectCode::Busy => {}
                     Err(reason) => return Err(io::Error::other(reason.message)),
@@ -392,21 +397,19 @@ impl Admission {
 #[derive(Default)]
 pub(super) struct Streams(Arc<Mutex<Admission>>);
 impl Streams {
-    pub(super) fn create(
-        &mut self,
+    fn reader(
+        &self,
         source: String,
-        io: &dyn AssetIo,
         input: BudgetPool,
-        chunk: u32,
-    ) -> Result<(StreamControl, AssetStream), String> {
+        deadline: ReadDeadline,
+    ) -> Result<Arc<Shared>, String> {
         #[cfg(target_os = "vita")]
         let ready = Wake::new().map_err(|error| error.to_string())?;
-        let deadline = ReadDeadline::default();
-        let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
+        Ok(Arc::new_cyclic(|weak: &Weak<Shared>| {
             let target = weak.clone();
             Shared {
                 deadline,
-                input: input.clone(),
+                input,
                 state: Mutex::new(State {
                     source: AssetSource {
                         key: AssetKey(source),
@@ -426,7 +429,17 @@ impl Streams {
                     }
                 }),
             }
-        });
+        }))
+    }
+
+    pub(super) fn create(
+        &mut self,
+        source: String,
+        io: &dyn AssetIo,
+        input: BudgetPool,
+        chunk: u32,
+    ) -> Result<(StreamControl, AssetStream), String> {
+        let shared = self.reader(source, input, ReadDeadline::default())?;
         *shared.reader.lock().unwrap() = Some(
             io.background_reader(shared.wake.clone())
                 .map_err(|reason| reason.message)?,
@@ -444,7 +457,6 @@ impl Streams {
             StreamControl(shared.clone()),
             AssetStream {
                 shared,
-                input,
                 events: Vec::with_capacity(1),
                 position: 0,
                 length: None,
@@ -463,26 +475,8 @@ impl Streams {
 #[cfg(all(test, not(target_os = "vita")))]
 mod tests {
     use super::*;
-    use reel_core::budget::Domain;
     use std::time::{Duration, Instant};
 
-    fn reader(deadline: ReadDeadline, input: &BudgetPool) -> Arc<Shared> {
-        Arc::new(Shared {
-            deadline,
-            input: input.clone(),
-            state: Mutex::new(State {
-                source: AssetSource {
-                    key: AssetKey("stream".into()),
-                    version: None,
-                },
-                closed: false,
-            }),
-            reader: Mutex::new(None),
-            admission: Default::default(),
-            ready: Condvar::new(),
-            wake: WakeSignal::new(|| {}),
-        })
-    }
     fn queue(admission: &mut Admission, reader: &Arc<Shared>, len: u32) {
         admission.waiters.push_back(Waiter {
             reader: Arc::downgrade(reader),
@@ -495,9 +489,19 @@ mod tests {
         let input = BudgetPool::new(12);
         let occupied = OwnedBytes::with_capacity(8, &input, Domain::Archive).unwrap();
         let now = Instant::now();
-        let large = reader(ReadDeadline::at(now), &input);
-        let late = reader(ReadDeadline::at(now + Duration::from_secs(2)), &input);
-        let urgent = reader(ReadDeadline::at(now + Duration::from_secs(1)), &input);
+        let streams = Streams::default();
+        let reader = |offset| {
+            streams
+                .reader(
+                    "stream".into(),
+                    input.clone(),
+                    ReadDeadline::at(now + Duration::from_secs(offset)),
+                )
+                .unwrap()
+        };
+        let large = reader(0);
+        let late = reader(2);
+        let urgent = reader(1);
         let mut admission = Admission::default();
         queue(&mut admission, &large, 8);
         queue(&mut admission, &late, 4);
@@ -514,15 +518,24 @@ mod tests {
         let (index, selected) = admission.next(input.available(Domain::Archive)).unwrap();
         assert!(Arc::ptr_eq(&selected, &large));
         admission.admitted(index);
+        // Both older requests have used their four bypasses. Admit the second
+        // one too before its next read competes by deadline again.
+        let (index, selected) = admission.next(input.available(Domain::Archive)).unwrap();
+        assert!(Arc::ptr_eq(&selected, &late));
+        admission.admitted(index);
+        queue(&mut admission, &late, 4);
+        *streams.0.lock().unwrap() = admission;
+        large.wake_next();
+        assert!(urgent.wake.acknowledge());
         urgent.deadline.pause(true);
-        assert!(Arc::ptr_eq(
-            &admission.next(input.available(Domain::Archive)).unwrap().1,
-            &late
-        ));
-        drop(late);
-        assert!(Arc::ptr_eq(
-            &admission.next(input.available(Domain::Archive)).unwrap().1,
-            &urgent
-        ));
+        assert!(
+            urgent
+                .submit(Request::Read { offset: 0, len: 4 })
+                .unwrap()
+                .is_none()
+        );
+        assert!(late.wake.acknowledge());
+        late.cancel();
+        assert!(urgent.wake.is_pending());
     }
 }
