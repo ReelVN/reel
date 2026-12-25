@@ -188,9 +188,11 @@ impl Run {
             reel_cli::prepare_effects::Target::for_export(args.resource_target.as_str()),
         )
         .and_then(|effects| reel_cli::prepare_effects::archive(&effects, &directory))
-        .and_then(|effects| distribution::build_manifest(&catalogs, effects.as_ref()))
+        .and_then(|effects| {
+            distribution::build_manifest(&loaded.project_root, &catalogs, effects.as_ref())
+        })
         .map_err(|error| self.failed(1, "effects", Some(SOURCE), error))?;
-        let artifact = self.source_result(&loaded, code.finish(manifest.as_ref()))?;
+        let artifact = self.source_result(&loaded, code.finish(Some(&manifest)))?;
 
         self.progress.phase("Writing build");
         let published = reel_cli::output::write(
@@ -237,9 +239,6 @@ impl Run {
             resources,
             text: args.text,
             resource_target: args.resource_target,
-            pack_bytes: args
-                .pack_bytes
-                .unwrap_or(std::num::NonZeroU64::new(2 << 30).unwrap()),
             runtime,
         };
         self.progress.phase("Packing resources");

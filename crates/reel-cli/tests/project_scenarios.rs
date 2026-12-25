@@ -74,7 +74,6 @@ fn scenario_files(path: &Path, package_directory: &Path) -> (FileStory, FileStor
             },
             text: Vec::new(),
             resource_target: ResourceTarget::default(),
-            pack_bytes: (64 << 20).try_into().unwrap(),
             runtime: None,
         },
     )

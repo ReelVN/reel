@@ -4,11 +4,13 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Releases group resources by kind in `image.rpk`, `audio.rpk`, `video.rpk` and `data.rpk`. Only platform size limits create numbered volumes. Set `game_id` in `distribution.toml` to keep the same identity when moving a project. The `--pack-bytes` option is removed.
+
 - Export and preview convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.
 
 - Re-export artwork for lossless WebP with optional resizing and transparent-edge trimming. Layout uses the original canvas. `ResourceRegistry::register_image` takes RGBA8 pixels and drops the format argument. Image byte sources, `stage.capture` and save thumbnails use plain WebP. Texture, atlas and tile recipes and the `prepare-image` and `prepare-texture` commands have been removed.
 
-- Re-export games for ASB 3 and B02 revision 4. Native and Web players load function bodies on first use. Class definitions remain available after eviction. Rust hosts load complete images with `VerifiedProgram::decode` and range-backed images with `VerifiedProgram::decode_directory`.
+- Re-export games for ASB 4 and B02 revision 4. Native and Web players load function bodies on first use. Class definitions remain available after eviction. Rust hosts load complete images with `VerifiedProgram::decode` and range-backed images with `VerifiedProgram::decode_directory`.
 - Rust hosts use a function-local `Vec<Descriptor>` for editable and verified bytecode. The `SharedDescriptors` and `DescriptorSequence` types have been removed.
 - Players read dialogue from `game.rtp` on demand through a 128 KiB page cache. Re-export packages with the raw text pool.
 - Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables.

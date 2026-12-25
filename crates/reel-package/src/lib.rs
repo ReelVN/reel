@@ -1,4 +1,4 @@
-//! ASB 3 containers for linked source graphs and embedded distribution metadata.
+//! ASB 4 containers for linked source graphs and embedded distribution metadata.
 pub mod archive;
 mod codec;
 mod effects;

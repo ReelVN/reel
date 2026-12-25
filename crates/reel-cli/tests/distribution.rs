@@ -102,7 +102,6 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
             }],
             text: vec![],
             resource_target: vita.clone(),
-            pack_bytes: 4096.try_into().unwrap(),
             runtime: None,
         };
         let artifact = build_export(&checked, project::ENTRY, profile).unwrap();
@@ -258,7 +257,6 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
         resource_target: ResourceTarget::default(),
         output: None,
         overwrite: false,
-        pack_bytes: std::num::NonZeroU64::new(256).unwrap(),
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
         resources: vec![Mount {
             prefix: "assets".into(),
@@ -316,20 +314,12 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
             assert!(!relocated.join("src").exists());
             assert!(!relocated.join("locales").exists());
             assert!(!relocated.join("assets").exists());
-            assert_eq!(
-                manifest.resources,
-                ["resources.rpk", "resources-002.rpk", "resources-003.rpk"]
-            );
+            assert_eq!(manifest.resources, ["data.rpk"]);
             for name in &manifest.resources {
                 let mut file = File::open(relocated.join(name)).unwrap();
                 let index = ArchiveIndex::read(&mut file).unwrap();
-                assert_eq!(index.entries().len(), 1);
+                assert_eq!(index.entries().len(), 3);
                 for entry in index.entries() {
-                    if entry.length > options.pack_bytes.get() {
-                        assert_eq!(entry.path, "assets/01-large.bin");
-                    } else {
-                        assert!(file.metadata().unwrap().len() <= options.pack_bytes.get());
-                    }
                     let mut content = vec![0; entry.length.try_into().unwrap()];
                     entry
                         .read_range(&mut file, 0, &mut content, &mut ReadScratch::new(), || {
@@ -346,7 +336,7 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
             let asb = relocated.join("game.asb");
             // Change an index entry's content version, leaving names, lengths,
             // storage and the original text pool intact.
-            for name in ["game.rtp", "resources-002.rpk"] {
+            for name in ["game.rtp", "data.rpk"] {
                 let file = relocated.join(name);
                 let mut bytes = fs::read(&file).unwrap();
                 let index = ArchiveIndex::read(&mut std::io::Cursor::new(&bytes)).unwrap();
@@ -462,7 +452,7 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
             "Packaged translation."
         );
     }
-    let archive = root.join("relocated-release/resources-003.rpk");
+    let archive = root.join("relocated-release/data.rpk");
     let index = ArchiveIndex::read(&mut File::open(archive).unwrap()).unwrap();
     assert_eq!(index.get("assets/sample.bin").unwrap().length, 23);
 }
@@ -477,6 +467,11 @@ fn web_release_separates_player_game_and_save_identity() {
     fs::write(root.join("src/main.aside"), "fn main() { 1 }").unwrap();
     fs::write(root.join("resources/@web/logo.bin"), b"small").unwrap();
     fs::write(root.join("resources/background.bin"), [7; 4096]).unwrap();
+    fs::write(
+        root.join("resources/tone.wav"),
+        include_bytes!("../../../tests/fixtures/assets/chime.wav"),
+    )
+    .unwrap();
     let clip = include_bytes!("../../reel-media/tests/fixtures/baseline-aac.mp4");
     fs::write(root.join("resources/intro.MP4"), clip).unwrap();
     fs::write(root.join("resources/alias.mp4"), clip).unwrap();
@@ -545,6 +540,14 @@ fn web_release_separates_player_game_and_save_identity() {
         })
         .unwrap();
     assert!(package.program().is_paged());
+    let audio = &index.media["tone.wav"];
+    assert!(audio.file.ends_with(".ogg"));
+    assert!(
+        fs::read(output.join(&audio.file))
+            .unwrap()
+            .windows(8)
+            .any(|tag| tag == b"OpusHead")
+    );
     let media = &index.media["intro.MP4"];
     assert_eq!(media.file, index.media["alias.mp4"].file);
     assert_eq!(media.file, format!("media/{}.mp4", blake3::hash(clip)));
@@ -739,7 +742,7 @@ fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
 }
 
 #[test]
-fn release_mp4_keeps_original_bytes_in_a_seekable_raw_entry() {
+fn release_separates_media_and_keeps_mp4_seekable() {
     use reel_package::archive::EntryStorage;
 
     let temporary = tempfile::tempdir().unwrap();
@@ -749,7 +752,22 @@ fn release_mp4_keeps_original_bytes_in_a_seekable_raw_entry() {
     fs::create_dir(root.join("resources")).unwrap();
     let clip = include_bytes!("../../reel-media/tests/fixtures/baseline-aac.mp4");
     fs::write(root.join("resources/clip.mp4"), clip).unwrap();
-    fs::write(root.join("resources/not-a-video.mp4"), [9; 1024]).unwrap();
+    fs::write(root.join("resources/data.bin"), [9; 1024]).unwrap();
+    fs::write(
+        root.join("distribution.toml"),
+        "game_id = 'com.example.reel'",
+    )
+    .unwrap();
+    fs::write(
+        root.join("resources/bg.png"),
+        include_bytes!("../../../tests/fixtures/assets/panels.png"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("resources/tone.wav"),
+        include_bytes!("../../../tests/fixtures/assets/chime.wav"),
+    )
+    .unwrap();
 
     let exported = std::process::Command::new(env!("CARGO_BIN_EXE_reel"))
         .current_dir(root)
@@ -757,7 +775,7 @@ fn release_mp4_keeps_original_bytes_in_a_seekable_raw_entry() {
             "export",
             "--release",
             "--resource-target",
-            "vita",
+            "windows",
             "--data-only",
         ])
         .output()
@@ -767,7 +785,14 @@ fn release_mp4_keeps_original_bytes_in_a_seekable_raw_entry() {
         "{}",
         String::from_utf8_lossy(&exported.stderr)
     );
-    let mut archive = File::open(root.join("dist/vita/release/resources.rpk")).unwrap();
+    let output = root.join("dist/windows/release");
+    let manifest = reel_player::distribution::read_manifest(&output.join("game.asb")).unwrap();
+    assert_eq!(manifest.game_id, "com.example.reel");
+    assert_eq!(
+        manifest.resources,
+        ["image.rpk", "audio.rpk", "video.rpk", "data.rpk"]
+    );
+    let mut archive = File::open(output.join("video.rpk")).unwrap();
     let index = ArchiveIndex::read(&mut archive).unwrap();
     let entry = index.get("clip.mp4").unwrap();
     assert_eq!(entry.storage, EntryStorage::Raw);
@@ -787,8 +812,10 @@ fn release_mp4_keeps_original_bytes_in_a_seekable_raw_entry() {
             .unwrap();
         assert_eq!(bytes, clip[offset..offset + bytes.len()]);
     }
+    let mut archive = File::open(output.join("data.rpk")).unwrap();
+    let index = ArchiveIndex::read(&mut archive).unwrap();
     assert!(matches!(
-        index.get("not-a-video.mp4").unwrap().storage,
+        index.get("data.bin").unwrap().storage,
         EntryStorage::Blocks { .. }
     ));
 }
@@ -813,7 +840,6 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
         resource_target: ResourceTarget::default(),
         output: Some(root.join("release")),
         overwrite: false,
-        pack_bytes: std::num::NonZeroU64::new(1024).unwrap(),
         resources: vec![],
         text: vec![],
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
@@ -855,7 +881,7 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
     files.sort();
-    assert_eq!(files, ["game.asb", "game.rtp", "resources.rpk"]);
+    assert_eq!(files, ["game.asb", "game.rtp"]);
     fs::create_dir(&legacy).unwrap();
     fs::write(legacy.join("release.json"), r#"{"code":"game.asb"}"#).unwrap();
     options.output = Some(legacy.clone());

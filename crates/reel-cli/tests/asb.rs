@@ -21,7 +21,7 @@ fn both_readers_reject_truncation_corruption_and_excessive_work() {
     for end in [0, rp::HEADER_LEN - 1, rp::HEADER_LEN, original.len() - 1] {
         reject(&original[..end], Limits::default());
     }
-    for at in [0, 10, 12, 40, rp::HEADER_LEN] {
+    for at in [0, 10, 12, 40, 72, rp::HEADER_LEN] {
         let mut bytes = original.clone();
         bytes[at] ^= 1;
         reject(&bytes, Limits::default());

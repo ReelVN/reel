@@ -10,7 +10,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
-    num::{NonZeroU32, NonZeroU64},
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -23,7 +23,23 @@ mod web;
 
 /// Check the names of the platform sections before a full export is needed.
 pub fn check_config(project: &Path) -> io::Result<()> {
-    read_config(project).map(|_| ())
+    game_id(project).map(|_| ())
+}
+
+/// Resolve the stable project identity used by every target and patch.
+pub fn game_id(project: &Path) -> io::Result<String> {
+    let table = read_config(project)?;
+    let id = match table.get("game_id") {
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| io::Error::other("distribution.toml game_id must be a string"))?,
+        None => project
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    };
+    reel_package::distribution::validate_game_id(id)?;
+    Ok(id.to_owned())
 }
 
 fn read_config(project: &Path) -> io::Result<toml::Table> {
@@ -38,6 +54,9 @@ fn read_config(project: &Path) -> io::Result<toml::Table> {
         )
     })?;
     for (key, section) in &table {
+        if key == "game_id" {
+            continue;
+        }
         if !matches!(key.as_str(), "desktop" | "vita" | "web" | "android") || !section.is_table() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -97,12 +116,10 @@ impl PublishedArchive {
 
 /// Resolve the content-addressed sidecars for a standalone ASB build.
 pub fn build_manifest(
+    project: &Path,
     catalogs: &crate::localization::PreparedCatalogs,
     effects: Option<&PublishedArchive>,
-) -> io::Result<Option<Distribution>> {
-    if catalogs.archive.is_none() && effects.is_none() {
-        return Ok(None);
-    }
+) -> io::Result<Distribution> {
     let name = |archive: &PublishedArchive| {
         archive
             .path
@@ -111,7 +128,8 @@ pub fn build_manifest(
             .map(str::to_owned)
             .ok_or_else(|| io::Error::other("archive filename must be UTF-8"))
     };
-    Ok(Some(Distribution {
+    Ok(Distribution {
+        game_id: game_id(project)?,
         volumes: catalogs
             .archive
             .iter()
@@ -123,7 +141,7 @@ pub fn build_manifest(
         catalogs: catalogs.catalogs.clone(),
         loose: Some(LooseResources::Project),
         vita_script_memory_mib: None,
-    }))
+    })
 }
 
 pub fn player_path(cli: &Path) -> PathBuf {
@@ -238,8 +256,6 @@ pub struct ExportOptions {
     pub text: Vec<Mount>,
     /// Source-resource variants to select before writing either export profile.
     pub resource_target: ResourceTarget,
-    /// Maximum requested size of each resource volume, including the index.
-    pub pack_bytes: NonZeroU64,
     /// Package this runtime in release builds. `None` exports game data.
     pub runtime: Option<Runtime>,
 }
@@ -261,12 +277,28 @@ impl ExportOptions {
     }
 }
 
-fn volume_name(number: usize) -> String {
+const KINDS: [&str; 4] = ["image", "audio", "video", "data"];
+
+fn volume_name(kind: &str, number: usize) -> String {
     if number == 1 {
-        "resources.rpk".to_owned()
+        format!("{kind}.rpk")
     } else {
-        format!("resources-{number:03}.rpk")
+        format!("{kind}_{number:02}.rpk")
     }
+}
+
+/// Accept only the canonical resource filenames produced by release export.
+pub fn is_volume_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".rpk") else {
+        return false;
+    };
+    let Some((kind, suffix)) = stem.split_once('_') else {
+        return KINDS.contains(&stem);
+    };
+    KINDS.contains(&kind)
+        && suffix
+            .parse::<usize>()
+            .is_ok_and(|n| n >= 2 && name == volume_name(kind, n))
 }
 
 fn finish_volume(
@@ -292,13 +324,8 @@ fn resource_volumes(
     target: u64,
     index: &mut Option<reel_package::distribution::WebManifest>,
 ) -> io::Result<u64> {
-    manifest.resources.push(volume_name(1));
-    let mut writer = ArchiveWriter::new_lz4hc(
-        File::create(staging.join(&manifest.resources[0]))?,
-        ArchiveKind::Resources,
-    )?;
+    let mut groups = KINDS.map(|_| Vec::new());
     let mut bytes = 0;
-
     for (name, path) in files {
         if let Some(index) = index
             && let Some(length) = web::stage_media(index, staging, name, path)?
@@ -306,29 +333,58 @@ fn resource_volumes(
             bytes += length;
             continue;
         }
-        let mut file = File::open(path)?;
-        if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
-            finish_volume(writer, manifest, index)?;
-            let volume = volume_name(manifest.resources.len() + 1);
-            writer = ArchiveWriter::new_lz4hc(
-                File::create(staging.join(&volume))?,
-                ArchiveKind::Resources,
-            )?;
-            manifest.resources.push(volume);
-        }
-        let entry = if index.is_some()
-            || resource_conversion::webp::matches(path)
-            || (resource_conversion::has_mp4_extension(path)
-                && resource_conversion::has_mp4_header(&mut file)?)
+        let kind = if resource_conversion::webp::matches(path) {
+            0
+        } else if crate::prepare_audio::matches(name)
+            || path.extension().is_some_and(|ext| ext == "opus")
         {
-            // Web byte ranges and native MP4 seeks address the payload directly.
-            writer.add_raw(name, &mut file)?
+            1
+        } else if resource_conversion::has_mp4_extension(path)
+            && resource_conversion::has_mp4_header(&mut File::open(path)?)?
+        {
+            2
         } else {
-            writer.add(name, &mut file)?
+            3
         };
-        bytes += entry.length;
+        groups[kind].push((name, path));
     }
-    finish_volume(writer, manifest, index)?;
+    for (kind, files) in KINDS.into_iter().zip(groups) {
+        if files.is_empty() {
+            continue;
+        }
+        let mut number = 0;
+        let mut start = |manifest: &mut Distribution| {
+            number += 1;
+            let name = volume_name(kind, number);
+            let file = File::create_new(staging.join(&name))?;
+            manifest.resources.push(name);
+            ArchiveWriter::new_lz4hc(file, ArchiveKind::Resources)
+        };
+        let mut writer = start(manifest)?;
+        for (name, path) in files {
+            let mut file = File::open(path)?;
+            let length = file.metadata()?.len();
+            if !writer.is_empty()
+                && target < u64::MAX
+                && writer.raw_len_after(name, length)? > target
+            {
+                finish_volume(writer, manifest, index)?;
+                writer = start(manifest)?;
+            }
+            bytes += if index.is_some() || kind != "data" {
+                writer.add_raw(name, &mut file)?
+            } else {
+                writer.add(name, &mut file)?
+            }
+            .length;
+            if target < u64::MAX && writer.encoded_len()? > target {
+                return Err(io::Error::other(format!(
+                    "{name} exceeds the platform volume limit"
+                )));
+            }
+        }
+        finish_volume(writer, manifest, index)?;
+    }
     Ok(bytes)
 }
 
@@ -783,6 +839,7 @@ fn stage_export(
     fs::create_dir_all(staging)?;
     let result = {
         let mut manifest = Distribution {
+            game_id: game_id(&loaded.project_root)?,
             volumes: Vec::new(),
             text: None,
             resources: vec![],
@@ -828,7 +885,11 @@ fn stage_export(
                 &mut manifest,
                 &resources,
                 staging,
-                options.pack_bytes.get().min(volume_cap.unwrap_or(u64::MAX)),
+                volume_cap.unwrap_or(if target.as_str() == "vita" {
+                    u64::from(u32::MAX)
+                } else {
+                    u64::MAX
+                }),
                 &mut index,
             )?;
         } else {

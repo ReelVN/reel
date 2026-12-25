@@ -171,7 +171,6 @@ mod tests {
             resources: vec![],
             text: vec![],
             resource_target: ResourceTarget::default(),
-            pack_bytes: 4096.try_into().unwrap(),
             runtime: None,
         };
         let (output, _) = crate::distribution::export(&project, &artifact, &options).unwrap();

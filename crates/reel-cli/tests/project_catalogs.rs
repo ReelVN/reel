@@ -90,7 +90,9 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
     assert_eq!(first.archive, unchanged.archive);
     assert_eq!(fs::metadata(archive).unwrap().modified().unwrap(), modified);
     let old_bytes = artifact
-        .encode(distribution::build_manifest(&first, None).unwrap().as_ref())
+        .encode(Some(
+            &distribution::build_manifest(root, &first, None).unwrap(),
+        ))
         .unwrap();
     let old = output.join("old.asb");
     fs::write(&old, &old_bytes).unwrap();
@@ -134,11 +136,9 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
     let second = prepare_project(root, &next.catalogs, &output).unwrap();
     assert_ne!(first.archive, second.archive);
     let updated_bytes = next
-        .encode(
-            distribution::build_manifest(&second, None)
-                .unwrap()
-                .as_ref(),
-        )
+        .encode(Some(
+            &distribution::build_manifest(root, &second, None).unwrap(),
+        ))
         .unwrap();
     assert!(reel_cli::output::write(&old, &loaded.input, &updated_bytes, false).is_err());
     assert_eq!(fs::read(&old).unwrap(), old_bytes);
@@ -179,7 +179,6 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
         overwrite: false,
         resources: vec![],
         text: vec![],
-        pack_bytes: 4096.try_into().unwrap(),
         runtime: Some(distribution::Runtime::Executable(
             root.join("platform-player"),
         )),

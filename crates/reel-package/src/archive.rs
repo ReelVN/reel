@@ -471,15 +471,28 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         self.payload_end
             .map_or_else(|| self.output.stream_position(), Ok)
     }
+    /// Physical file length including the index if finalized now.
+    pub fn encoded_len(&mut self) -> io::Result<u64> {
+        self.write_offset()?
+            .checked_add(self.index_bytes)
+            .ok_or_else(|| invalid("archive exceeds format width"))
+    }
+    /// Exact final size after appending a contiguous payload.
+    pub fn raw_len_after(&mut self, path: &str, length: u64) -> io::Result<u64> {
+        self.encoded_len()?
+            .checked_add(ENTRY_FIXED_LEN + path.len() as u64)
+            .and_then(|n| n.checked_add(length))
+            .ok_or_else(|| invalid("archive exceeds format width"))
+    }
     /// Conservative final size for an automatically compressed entry, including
     /// its main-index record and worst-case block directory. Raw storage and
     /// compression may make the completed archive smaller.
     pub fn encoded_len_after(&mut self, path: &str, length: u64) -> io::Result<u64> {
-        self.write_offset()?
-            .checked_add(self.index_bytes)
-            .and_then(|n| n.checked_add(ENTRY_FIXED_LEN + path.len() as u64))
-            .and_then(|n| n.checked_add(length))
-            .and_then(|n| n.checked_add(blocks::directory_bytes(length)?))
+        self.raw_len_after(path, length)?
+            .checked_add(
+                blocks::directory_bytes(length)
+                    .ok_or_else(|| invalid("archive exceeds format width"))?,
+            )
             .ok_or_else(|| invalid("archive exceeds format width"))
     }
     /// Streams an unknown-length input as independent 64 KiB LZ4 blocks, retaining

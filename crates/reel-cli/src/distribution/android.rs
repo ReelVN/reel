@@ -2,7 +2,7 @@
 mod play;
 
 use super::{
-    ANDROID_APK, ANDROID_BUNDLE, ExportKind, Exported, MAIN_PACKAGE, read_manifest, volume_name,
+    ANDROID_APK, ANDROID_BUNDLE, ExportKind, Exported, MAIN_PACKAGE, read_manifest, is_volume_name,
 };
 use serde::Deserialize;
 use std::{
@@ -311,18 +311,17 @@ pub(super) fn validate_output(output: &Path) -> io::Result<()> {
             bundle = true;
         } else if entry.file_name() == "data" && kind.is_dir() {
             data = true;
-            let mut names = std::collections::BTreeSet::new();
-            for volume in fs::read_dir(entry.path())? {
+            let mut volumes = fs::read_dir(entry.path())?.peekable();
+            if volumes.peek().is_none() {
+                return Err(unexpected());
+            }
+            for volume in volumes {
                 let volume = volume?;
-                if !volume.file_type()?.is_file() {
+                if !volume.file_type()?.is_file()
+                    || !volume.file_name().to_str().is_some_and(is_volume_name)
+                {
                     return Err(unexpected());
                 }
-                names.insert(volume.file_name());
-            }
-            if names.is_empty()
-                || !(1..=names.len()).all(|n| names.contains(std::ffi::OsStr::new(&volume_name(n))))
-            {
-                return Err(unexpected());
             }
         } else {
             return Err(unexpected());
@@ -548,7 +547,7 @@ title = '?Time & "Rain" <雪>'"#,
             let output = root.join("release");
             fs::create_dir(&data).unwrap();
             fs::create_dir(&output).unwrap();
-            for name in ["game.asb", "game.rtp", "resources.rpk", "resources-002.rpk"] {
+            for name in ["game.asb", "game.rtp", "audio.rpk", "audio_02.rpk"] {
                 fs::write(data.join(name), b"bytes").unwrap();
             }
             let delivery = if external {
@@ -556,12 +555,12 @@ title = '?Time & "Rain" <雪>'"#,
             } else {
                 Delivery::Auto
             };
-            let names = [volume_name(1), volume_name(2)];
+            let names = ["audio.rpk".to_owned(), "audio_02.rpk".to_owned()];
             let payload = stage_assets(delivery, &data, root, &output, &[], &names).unwrap();
             let assets = root.join("assets/reel");
             assert!(assets.join("game.asb").is_file() && assets.join("game.rtp").is_file());
             assert_eq!(payload, external.then_some(10));
-            for name in ["resources.rpk", "resources-002.rpk"] {
+            for name in ["audio.rpk", "audio_02.rpk"] {
                 assert_eq!(assets.join(name).exists(), !external);
                 assert_eq!(output.join("data").join(name).is_file(), external);
             }
@@ -574,7 +573,7 @@ title = '?Time & "Rain" <雪>'"#,
             fs::rename(output.join(ANDROID_BUNDLE), output.join(ANDROID_APK)).unwrap();
             if external {
                 let volumes = fs::read_to_string(root.join("assets/reel.volumes")).unwrap();
-                assert_eq!(volumes, "resources.rpk 5\nresources-002.rpk 5\n");
+                assert_eq!(volumes, "audio.rpk 5\naudio_02.rpk 5\n");
                 fs::write(output.join("data/key.jks"), b"private").unwrap();
             } else {
                 fs::write(output.join("signed.apk"), b"signed").unwrap();

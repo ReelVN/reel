@@ -183,9 +183,6 @@ pub struct Export {
     /// Export code, text and resources without a player or install package.
     #[arg(long, requires = "release", conflicts_with = "runtime")]
     pub data_only: bool,
-    /// Target resource volume size including index; defaults to 2147483648 (2 GiB).
-    #[arg(long, value_name = "BYTES", requires = "release")]
-    pub pack_bytes: Option<std::num::NonZeroU64>,
     #[arg(long, value_enum, default_value = "human")]
     pub format: Format,
 }

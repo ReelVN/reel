@@ -93,9 +93,25 @@ pub fn web_media_type(extension: &str) -> Option<&'static str> {
 /// Reserved text-archive entry containing the original bytecode text pool.
 pub const TEXT_POOL_ENTRY: &str = "__reel/text.pool";
 
+/// Byte width of the game identifier in an ASB header.
+pub const GAME_ID_BYTES: usize = 128;
+
+/// Check a project ID before using it in the ASB or a resource patch.
+pub fn validate_game_id(id: &str) -> std::io::Result<()> {
+    if id.trim().is_empty() || id.contains('\0') || id.len() > GAME_ID_BYTES {
+        return Err(std::io::Error::other(
+            "game_id must contain 1–128 UTF-8 bytes without NUL",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Distribution {
+    /// Stable identifier from the ASB header, shared with this game's patches.
+    #[serde(skip)]
+    pub game_id: String,
     /// Binary ASB records for the optional text archive followed by resource archives.
     #[serde(skip)]
     pub volumes: Vec<crate::archive::VolumeId>,
@@ -124,6 +140,7 @@ pub enum LooseResources {
 
 impl Distribution {
     pub fn validate(&self) -> std::io::Result<()> {
+        validate_game_id(&self.game_id)?;
         for path in
             self.text
                 .iter()
@@ -185,6 +202,7 @@ mod tests {
     #[test]
     fn language_index_requires_canonical_tags_and_an_archive_without_embedding_contents() {
         let mut manifest = Distribution {
+            game_id: "example".into(),
             volumes: vec![[2; 41]],
             text: Some("catalogs.rtp".into()),
             resources: Vec::new(),

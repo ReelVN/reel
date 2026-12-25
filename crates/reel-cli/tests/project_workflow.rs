@@ -327,12 +327,11 @@ fn export_allows_project_build_but_protects_imported_sources_and_resource_trees(
         ],
         text: vec![],
         resource_target: ResourceTarget::default(),
-        pack_bytes: 4096.try_into().unwrap(),
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
     };
     let artifact = build_export(&checked, "main::main", BuildProfile::Release).unwrap();
     let (output, _) = distribution::export(&loaded, &artifact, &options).unwrap();
-    assert!(output.join("resources.rpk").is_file());
+    assert!(output.join("data.rpk").is_file());
     assert_eq!(
         fs::read_to_string(output.join(distribution::exported_player_name())).unwrap(),
         "player fixture"

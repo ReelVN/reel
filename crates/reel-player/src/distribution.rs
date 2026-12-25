@@ -258,6 +258,7 @@ pub(crate) fn load_from(
         .distribution()
         .cloned()
         .unwrap_or_else(|| Distribution {
+            game_id: String::new(),
             volumes: Vec::new(),
             text: None,
             resources: vec![],

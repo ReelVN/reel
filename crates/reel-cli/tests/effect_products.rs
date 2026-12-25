@@ -72,6 +72,7 @@ fn source_function_bindings_survive_debug_release_and_reencoding() {
             );
         }
         let distribution = package::distribution::Distribution {
+            game_id: "effect-test".into(),
             volumes: vec![],
             text: None,
             resources: vec![],

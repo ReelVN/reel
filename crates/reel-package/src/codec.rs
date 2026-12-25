@@ -8,9 +8,9 @@ use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 const MINOR: u16 = 0;
-pub const HEADER_LEN: usize = 72;
+pub const HEADER_LEN: usize = 72 + crate::distribution::GAME_ID_BYTES;
 pub const INDEX_ENTRY_LEN: usize = 56;
 const BYTECODE: u32 = 1;
 const METADATA: u32 = 2;
@@ -47,6 +47,7 @@ pub fn encode(
     let json = json_bytes(metadata, limits)?;
     budget.charge(json.len())?;
     let volumes = distribution.map_or(&[][..], |d| d.volumes.as_slice());
+    let game_id = distribution.map_or("", |d| d.game_id.as_str());
     let distribution = distribution
         .map(|distribution| {
             distribution
@@ -113,7 +114,8 @@ pub fn encode(
     out[16..24].copy_from_slice(&(total as u64).to_le_bytes());
     out[24..32].copy_from_slice(&(HEADER_LEN as u64).to_le_bytes());
     out[32..40].copy_from_slice(&(index_len as u64).to_le_bytes());
-    let index_hash = blake3::hash(&out[HEADER_LEN..]);
+    out[72..72 + game_id.len()].copy_from_slice(game_id.as_bytes());
+    let index_hash = blake3::hash(&out[72..]);
     out[40..72].copy_from_slice(index_hash.as_bytes());
     for (_, bytes) in sections {
         out.extend_from_slice(bytes);
@@ -233,6 +235,7 @@ pub fn decode_reader(
 
 struct Directory {
     sections: Vec<Section>,
+    game_id: String,
     volumes: Vec<VolumeId>,
 }
 
@@ -255,6 +258,7 @@ fn decode_sections<'a>(
             DISTRIBUTION => {
                 distribution = Some(decode_distribution(
                     &bytes,
+                    std::mem::take(&mut directory.game_id),
                     std::mem::take(&mut directory.volumes),
                     limits,
                     budget,
@@ -300,9 +304,15 @@ pub fn read_distribution(
         .map_err(io::Error::other)?;
     let json = read_range(reader, section.range.clone())?;
     check_digest(&json, &section.digest).map_err(io::Error::other)?;
-    decode_distribution(&json, directory.volumes, limits, &mut budget)
-        .map(Some)
-        .map_err(io::Error::other)
+    decode_distribution(
+        &json,
+        directory.game_id,
+        directory.volumes,
+        limits,
+        &mut budget,
+    )
+    .map(Some)
+    .map_err(io::Error::other)
 }
 
 fn read_index(
@@ -404,7 +414,12 @@ fn parse_index(
 ) -> Result<Directory, Error> {
     use ErrorKind::{Encoding, Integrity, Limit, Version};
     require(
-        blake3::hash(bytes).as_bytes() == &header[40..72],
+        blake3::Hasher::new()
+            .update(&header[72..HEADER_LEN])
+            .update(bytes)
+            .finalize()
+            .as_bytes()
+            == &header[40..72],
         Integrity,
         "index digest mismatch",
     )?;
@@ -469,6 +484,10 @@ fn parse_index(
         "B02 must end the directory",
     )?;
     Ok(Directory {
+        game_id: std::str::from_utf8(&header[72..HEADER_LEN])
+            .map_err(|_| Error::new(Encoding, "invalid ASB game_id"))?
+            .trim_end_matches('\0')
+            .to_owned(),
         sections,
         volumes: ids.as_chunks::<41>().0.to_vec(),
     })
@@ -500,11 +519,13 @@ fn decode_json<T: serde::de::DeserializeOwned>(
 
 fn decode_distribution(
     json: &[u8],
+    game_id: String,
     volumes: Vec<VolumeId>,
     limits: Limits,
     budget: &mut Budget,
 ) -> Result<Distribution, Error> {
     let mut distribution: Distribution = decode_json(json, limits, budget)?;
+    distribution.game_id = game_id;
     distribution.volumes = volumes;
     distribution
         .validate()

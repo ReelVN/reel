@@ -193,7 +193,6 @@ fn export_prepares_destination_formats_and_reuses_gxp_binary_for_new_defaults() 
         }],
         text: vec![],
         resource_target: ResourceTarget::parse("vita").unwrap(),
-        pack_bytes: 1_048_576.try_into().unwrap(),
         runtime: None,
     };
     let (directory, _) = reel_cli::distribution::export(&loaded, &artifact, &options).unwrap();

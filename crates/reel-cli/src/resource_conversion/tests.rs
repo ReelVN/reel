@@ -374,7 +374,6 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
             }],
             text: Vec::new(),
             resource_target: target.clone(),
-            pack_bytes: (4 << 20).try_into().unwrap(),
             runtime: None,
         };
         let (output, _) = crate::distribution::export(&project, &artifact, &options).unwrap();

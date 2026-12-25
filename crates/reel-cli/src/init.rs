@@ -57,6 +57,13 @@ fn create(project: &Path) -> io::Result<()> {
             Err(error) => return Err(io::Error::new(error.kind(), format!("{relative}: {error}"))),
         }
     }
+    let config = project.join("distribution.toml");
+    if !config.try_exists()? {
+        let id = reel_cli::distribution::game_id(&project.canonicalize()?)?;
+        let value = toml::Value::String(id);
+        reel_storage::publish(&config, false, |file| writeln!(file, "game_id = {value}"))
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+    }
     for &(relative, bytes) in FILES {
         let published =
             reel_storage::publish(&project.join(relative), false, |file| file.write_all(bytes))

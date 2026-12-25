@@ -211,11 +211,8 @@ fn content_type(path: &str) -> Option<&'static str> {
             }
             web_media_type(extension)
         }
-        "game.asb" | "game.rtp" | "resources.rpk" => Some(BINARY),
-        _ if path.starts_with("resources-") => {
-            let number = path.strip_prefix("resources-")?.strip_suffix(".rpk")?;
-            (number.len() >= 3 && number.bytes().all(|b| b.is_ascii_digit())).then_some(BINARY)
-        }
+        "game.asb" | "game.rtp" => Some(BINARY),
+        _ if reel_cli::distribution::is_volume_name(path) => Some(BINARY),
         _ => {
             let (hash, file) = path.strip_prefix("player-")?.split_once('/')?;
             if !valid_hash(hash) {
@@ -249,7 +246,7 @@ mod tests {
     #[test]
     fn range_reads_address_exact_bytes_without_falling_back_to_a_full_volume() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("resources.rpk"), b"0123456789").unwrap();
+        std::fs::write(root.path().join("image.rpk"), b"0123456789").unwrap();
         let root = root.path().canonicalize().unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
@@ -258,7 +255,7 @@ mod tests {
             let mut client = TcpStream::connect(address).unwrap();
             write!(
                 client,
-                "GET /resources.rpk?v=1 HTTP/1.1\r\nHost: {address}\r\nRange: bytes={range}\r\n\r\n"
+                "GET /image.rpk?v=1 HTTP/1.1\r\nHost: {address}\r\nRange: bytes={range}\r\n\r\n"
             )
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
