@@ -30,7 +30,7 @@ fn target_selects_code_closures_translations_and_shader_products() {
             if build.target == "vita" {
                 let create = || effect(tint);
                 let message = tr("portable", { "zh-CN": "掌机" });
-                (create(), message, 11223)
+                (create(), message, 112233)
             } else {
                 let message = tr("desktop", { "zh-CN": "桌面" });
                 let reveal = mask.gray("desktop-mask.png");
@@ -39,8 +39,8 @@ fn target_selects_code_closures_translations_and_shader_products() {
         }
     "#;
     for (target, kept, removed, text, has_mask) in [
-        ("vita", 11223, 33445, "portable", false),
-        ("windows", 33445, 11223, "desktop", true),
+        ("vita", 112233, 33445, "portable", false),
+        ("windows", 33445, 112233, "desktop", true),
     ] {
         let checked = check(source, target).unwrap();
         assert_eq!(checked.catalogs.messages.len(), 1);

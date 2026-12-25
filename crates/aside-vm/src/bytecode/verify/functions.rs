@@ -92,7 +92,7 @@ pub(super) fn validate_function(
         if f.regions.is_empty() && text_matches::is_case(&p.types, i) {
             literal_checks += 1;
         }
-        if matches!(i.opcode, op if op == Opcode::MemberGet as u16 || op == Opcode::MemberSet as u16)
+        if matches!(i.opcode, op if op == Opcode::GetFieldIC as u16 || op == Opcode::SetFieldIC as u16)
         {
             let symbol = i.operands[2] as usize;
             uses.members[symbol / 32] |= 1 << (symbol % 32);

@@ -499,11 +499,40 @@ impl FunctionBuilder<'_, '_> {
             self.release(left)?;
             return Ok(None);
         };
+        self.binary_op(opcode, left, right, n).map(Some)
+    }
+
+    pub(super) fn binary_op(
+        &mut self,
+        opcode: bc::Opcode,
+        left: bc::Reg,
+        right: bc::Reg,
+        n: h::NodeId,
+    ) -> Result<bc::Reg, Box<Error>> {
+        let span = self.span(n);
+        if matches!(opcode, bc::Opcode::Add | bc::Opcode::Lt)
+            && let Some(block) = self.current
+            && let Some(last) = self.ir.blocks[block.0 as usize].operations.last_mut()
+            && last.instruction.opcode == bc::Opcode::LoadInt16 as u16
+            && last.instruction.operands[0] == right.operand()
+            && let Ok(imm) = i8::try_from(last.instruction.operands[1] as i16)
+        {
+            let op = if opcode == bc::Opcode::Add {
+                bc::Opcode::AddIntImm
+            } else {
+                bc::Opcode::LtIntImm
+            };
+            last.instruction =
+                bc::Instruction::new(op, right.operand(), left.operand(), imm as u8 as u32);
+            last.span = span;
+            self.release(left)?;
+            return Ok(right);
+        }
         let out = self.temp()?;
         self.op(opcode, out.operand(), left.operand(), right.operand(), n)?;
         self.release(left)?;
         self.release(right)?;
-        Ok(Some(out))
+        Ok(out)
     }
     fn return_value(
         &mut self,

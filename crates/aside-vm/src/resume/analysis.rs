@@ -194,7 +194,7 @@ pub(crate) fn prepare_flow<'a>(
         }
         new_block = spec.flow != bc::Flow::Next;
         let [a, d, _] = op.instruction.operands.map(|value| value as usize);
-        if matches!(spec.opcode, bc::Opcode::Call | bc::Opcode::CallNoWait)
+        if spec.opcode.is_call()
             && let bc::Descriptor::Call(call) = &f.descriptors[d]
             && let bc::CallTarget::Register(reg) = call.target
         {
@@ -387,11 +387,7 @@ impl<'a> FlowAnalysis<'a> {
     pub fn call_sites(&self) -> impl Iterator<Item = Pc> {
         self.ops.iter().filter_map(|op| {
             let opcode = bc::instruction_spec(op.instruction.opcode).unwrap().opcode;
-            matches!(
-                opcode,
-                bc::Opcode::Call | bc::Opcode::CallNoWait | bc::Opcode::Await
-            )
-            .then_some(op.pc)
+            (opcode.is_call() || opcode == bc::Opcode::Await).then_some(op.pc)
         })
     }
 
@@ -499,10 +495,8 @@ impl<'a> FlowAnalysis<'a> {
         b.work(2 * u64::from(ops.len().checked_ilog2().unwrap_or(0) + 1))?;
         let call_index = locate(call)?;
         let call_op = ops[call_index].instruction;
-        if !matches!(
-            bc::instruction_spec(call_op.opcode).unwrap().opcode,
-            bc::Opcode::Call | bc::Opcode::CallNoWait | bc::Opcode::Await
-        ) {
+        let opcode = bc::instruction_spec(call_op.opcode).unwrap().opcode;
+        if !opcode.is_call() && opcode != bc::Opcode::Await {
             return Err(ResumeError::new(
                 "resume site must identify a call or await instruction",
             ));
@@ -702,7 +696,7 @@ fn readonly(
 ) -> Result<(), ResumeError> {
     let instruction = &op.instruction;
     let spec = bc::instruction_spec(instruction.opcode).unwrap();
-    if matches!(spec.opcode, bc::Opcode::Call | bc::Opcode::CallNoWait) {
+    if spec.opcode.is_call() {
         let bc::Descriptor::Call(call) = &f.descriptors[instruction.operands[1] as usize] else {
             unreachable!()
         };
@@ -737,13 +731,16 @@ fn readonly(
     if matches!(
         spec.opcode,
         bc::Opcode::LoadConst
+            | bc::Opcode::LoadInt16
+            | bc::Opcode::AddIntImm
+            | bc::Opcode::LtIntImm
             | bc::Opcode::Move
             | bc::Opcode::Clear
             | bc::Opcode::Clear2
             | bc::Opcode::Clear3
             | bc::Opcode::BindRead
             | bc::Opcode::GlobalRead
-            | bc::Opcode::MemberGet
+            | bc::Opcode::GetFieldIC
             | bc::Opcode::IndexGet
             | bc::Opcode::PatternField
             | bc::Opcode::CheckType

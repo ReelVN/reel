@@ -28,7 +28,7 @@ fn setup() -> (
     };
     let operations = [
         bc::Instruction::new(bc::Opcode::BindRead, 2, 0, 0),
-        bc::Instruction::new(bc::Opcode::MemberGet, 3, 2, 0),
+        bc::Instruction::new(bc::Opcode::GetFieldIC, 3, 2, 0),
         bc::Instruction::new(bc::Opcode::Clear, 2, 0, 0),
     ]
     .into_iter()
@@ -62,7 +62,7 @@ fn immutable_parameter_reads_reuse_the_original_root_and_consumer_span() {
     assert_eq!(operations.len(), 1);
     assert_eq!(
         operations[0].instruction,
-        bc::Instruction::new(bc::Opcode::MemberGet, 3, 0, 0)
+        bc::Instruction::new(bc::Opcode::GetFieldIC, 3, 0, 0)
     );
     assert_eq!(operations[0].span, span);
 }
@@ -75,7 +75,7 @@ fn unknown_old_temporary_roots_are_cleared_before_the_original_consumer() {
     function.blocks = vec![
         Block {
             operations: vec![Operation {
-                instruction: bc::Instruction::new(bc::Opcode::MemberGet, 2, 0, 0),
+                instruction: bc::Instruction::new(bc::Opcode::GetFieldIC, 2, 0, 0),
                 span,
             }],
             terminator: Some((Terminator::Jump(BlockId(1)), span)),
@@ -92,7 +92,7 @@ fn unknown_old_temporary_roots_are_cleared_before_the_original_consumer() {
     );
     assert_eq!(
         ops[1].instruction,
-        bc::Instruction::new(bc::Opcode::MemberGet, 3, 0, 0)
+        bc::Instruction::new(bc::Opcode::GetFieldIC, 3, 0, 0)
     );
 
     // When the predecessor leaves the temporary empty, the successor skips Clear.
@@ -110,7 +110,7 @@ fn unknown_old_temporary_roots_are_cleared_before_the_original_consumer() {
     assert_eq!(function.blocks[1].operations.len(), 1);
     assert_eq!(
         function.blocks[1].operations[0].instruction,
-        bc::Instruction::new(bc::Opcode::MemberGet, 3, 0, 0)
+        bc::Instruction::new(bc::Opcode::GetFieldIC, 3, 0, 0)
     );
 }
 
@@ -144,7 +144,7 @@ fn mutable_frame_local_reads_borrow_the_initialized_slot() {
     assert_eq!(function.blocks[0].operations.len(), 1);
     assert_eq!(
         function.blocks[0].operations[0].instruction,
-        bc::Instruction::new(bc::Opcode::MemberGet, 3, 0, 0)
+        bc::Instruction::new(bc::Opcode::GetFieldIC, 3, 0, 0)
     );
 }
 
@@ -435,7 +435,7 @@ fn prepared_cells_and_reentered_blocks_keep_their_initial_clear() {
             }
             1 => {
                 function.blocks[0].operations.push(Operation {
-                    instruction: bc::Instruction::new(bc::Opcode::MemberGet, 2, 0, 0),
+                    instruction: bc::Instruction::new(bc::Opcode::GetFieldIC, 2, 0, 0),
                     span,
                 });
                 function.blocks[0].terminator = Some((Terminator::Jump(BlockId(0)), span));
@@ -445,7 +445,7 @@ fn prepared_cells_and_reentered_blocks_keep_their_initial_clear() {
                 function.blocks = vec![
                     Block {
                         operations: vec![Operation {
-                            instruction: bc::Instruction::new(bc::Opcode::MemberGet, 2, 0, 0),
+                            instruction: bc::Instruction::new(bc::Opcode::GetFieldIC, 2, 0, 0),
                             span,
                         }],
                         terminator: Some((Terminator::Jump(BlockId(1)), span)),
@@ -671,10 +671,10 @@ fn proven_scalar_operands_eliminate_temporary_clears_but_keep_bindings_and_equal
     let constants = [bc::Const::Int(1)];
     let span = function.span;
 
-    // MemberGet -> Mul -> Clear eliminates Clear of the temporary.
+    // GetFieldIC -> Mul -> Clear eliminates Clear of the temporary.
     function.blocks[0].operations = [
-        Instruction::new(MemberGet, 2, 0, 0),
-        Instruction::new(MemberGet, 3, 0, 0),
+        Instruction::new(GetFieldIC, 2, 0, 0),
+        Instruction::new(GetFieldIC, 3, 0, 0),
         Instruction::new(Mul, 4, 2, 3),
         Instruction::new(Clear, 2, 0, 0),
         Instruction::new(Clear, 3, 0, 0),
@@ -694,10 +694,10 @@ fn proven_scalar_operands_eliminate_temporary_clears_but_keep_bindings_and_equal
     // Add(scalar, tmp) proves tmp is scalar; Add(unknown, tmp) does not.
     function.blocks[0].operations = [
         Instruction::new(LoadConst, 1, 0, 0),
-        Instruction::new(MemberGet, 2, 0, 0),
+        Instruction::new(GetFieldIC, 2, 0, 0),
         Instruction::new(Add, 3, 1, 2),
         Instruction::new(Clear, 2, 0, 0),
-        Instruction::new(MemberGet, 4, 0, 0),
+        Instruction::new(GetFieldIC, 4, 0, 0),
         Instruction::new(Add, 3, 0, 4),
         Instruction::new(Clear, 4, 0, 0),
     ]
@@ -715,7 +715,7 @@ fn proven_scalar_operands_eliminate_temporary_clears_but_keep_bindings_and_equal
 
     // Eq accepts objects, and binding registers (r0) never become discardable.
     function.blocks[0].operations = [
-        Instruction::new(MemberGet, 2, 0, 0),
+        Instruction::new(GetFieldIC, 2, 0, 0),
         Instruction::new(Eq, 3, 0, 2),
         Instruction::new(Clear, 2, 0, 0),
         Instruction::new(Mul, 4, 0, 3),
@@ -733,11 +733,11 @@ fn proven_scalar_operands_eliminate_temporary_clears_but_keep_bindings_and_equal
         .collect();
     assert_eq!(clears, [2, 0]);
 
-    // MemberGet -> BranchBool -> Clear in successor eliminates Clear.
+    // GetFieldIC -> BranchBool -> Clear in successor eliminates Clear.
     function.blocks = vec![
         Block {
             operations: vec![Operation {
-                instruction: Instruction::new(MemberGet, 2, 0, 0),
+                instruction: Instruction::new(GetFieldIC, 2, 0, 0),
                 span,
             }],
             terminator: Some((

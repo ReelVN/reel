@@ -499,9 +499,9 @@ fn snapshot_restores_shared_graph_cells_classes_faults_waits_and_rejects_stale_c
     let changed = wrong
         .constants
         .iter_mut()
-        .find(|c| **c == bc::Const::Int(40))
+        .find(|c| matches!(c, bc::Const::Utf8(s) if s == "producer failed"))
         .unwrap();
-    *changed = bc::Const::Int(41);
+    *changed = bc::Const::Utf8("producer stopped".into());
     assert!(matches!(
         Vm::restore_begin(
             &image,

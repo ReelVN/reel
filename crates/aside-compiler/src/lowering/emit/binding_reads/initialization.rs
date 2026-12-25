@@ -30,7 +30,9 @@ fn build_cfg(
         let mut edge = |target: BlockId| budget.push(&mut edges, (id, target.0 as usize));
         match block.terminator.as_ref().map(|(term, _)| term) {
             Some(Terminator::Jump(target)) => edge(*target)?,
-            Some(Terminator::BranchBool { yes, no, .. }) => {
+            Some(
+                Terminator::BranchBool { yes, no, .. } | Terminator::ForRangeStep { yes, no, .. },
+            ) => {
                 edge(*yes)?;
                 edge(*no)?;
             }
@@ -253,7 +255,10 @@ fn scalar_entries(
             };
             match terminator {
                 Some(Terminator::Jump(target)) => intersect(*target)?,
-                Some(Terminator::BranchBool { yes, no, .. }) => {
+                Some(
+                    Terminator::BranchBool { yes, no, .. }
+                    | Terminator::ForRangeStep { yes, no, .. },
+                ) => {
                     intersect(*yes)?;
                     intersect(*no)?;
                 }

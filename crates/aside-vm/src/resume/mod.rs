@@ -126,7 +126,7 @@ pub struct ResumeLayout {
 pub struct ResumePoint {
     pub key: PointKey,
     pub prepare: Pc,
-    /// Current word PC of the ordinary Call, CallNoWait or Await instruction.
+    /// Current word PC of the call or await instruction.
     pub call: Pc,
     pub after_call: Pc,
     pub result: Reg,

@@ -274,7 +274,7 @@ fn extensions_cannot_be_branch_targets_region_edges_or_source_locations() {
     let mut p = fixtures::exception_regions();
     p.symbols
         .extend((p.symbols.len()..=256).map(|i| format!("member{i}")));
-    p.functions[0].code[0] = Instruction::new(Opcode::MemberGet, 0, 1, 256);
+    p.functions[0].code[0] = Instruction::new(Opcode::GetFieldIC, 0, 1, 256);
     let bytes = encode(&p, limits()).unwrap();
     let program = VerifiedProgram::decode(&bytes, limits()).unwrap();
     let f = &program.package().functions[0];
@@ -582,9 +582,9 @@ fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
 
     let mut package = fixtures::helper_native();
     package.functions[0].code.extend([
-        Instruction::new(Opcode::MemberGet, 0, 0, 9),
-        Instruction::new(Opcode::MemberGet, 0, 0, 9),
-        Instruction::new(Opcode::MemberSet, 0, 0, 4),
+        Instruction::new(Opcode::GetFieldIC, 0, 0, 9),
+        Instruction::new(Opcode::GetFieldIC, 0, 0, 9),
+        Instruction::new(Opcode::SetFieldIC, 0, 0, 4),
         Instruction::new(Opcode::Return, 0, 0, 0),
     ]);
     let bytes = encode(&package, limits()).unwrap();
@@ -632,7 +632,7 @@ fn pattern_outputs_and_argument_order_remain_runtime_conditional() {
         SemanticRule::BindingWrite
     );
     assert_eq!(
-        Opcode::MemberGet.spec().semantic_rule,
+        Opcode::GetFieldIC.spec().semantic_rule,
         SemanticRule::MemberLookup
     );
     let duplicate = verify(fixtures::duplicate_arguments(), limits()).unwrap();
@@ -735,7 +735,21 @@ fn gallery(op: Opcode) -> BytecodePackage {
             function: FunctionId(1),
             captures: vec![],
         },
-        Descriptor::Call(call.clone()),
+        Descriptor::Call(match op {
+            Opcode::CallNamed => CallDesc {
+                target: CallTarget::Register(Reg(2)),
+                names: vec![NamedArg {
+                    name: SymbolId(4),
+                    offset: 0,
+                }],
+                ..call.clone()
+            },
+            Opcode::CallMethodIC => CallDesc {
+                target: CallTarget::Register(Reg(2)),
+                ..call.clone()
+            },
+            _ => call.clone(),
+        }),
         Descriptor::Sequence(
             RegWindow {
                 start: Reg(1),
@@ -813,7 +827,9 @@ fn gallery(op: Opcode) -> BytecodePackage {
         },
     ];
     let operands = op.spec().operands.map(|kind| match kind {
-        OperandKind::ReadReg | OperandKind::ReadWriteReg => 1,
+        OperandKind::ReadReg => 1,
+        OperandKind::ReadWriteReg if matches!(op, Opcode::ForRangeStep | Opcode::ForRangeInit) => 0,
+        OperandKind::ReadWriteReg => 1,
         OperandKind::WriteReg => 0,
         OperandKind::Const | OperandKind::Type => 1,
         OperandKind::Symbol => 4,
@@ -832,6 +848,21 @@ fn gallery(op: Opcode) -> BytecodePackage {
     }
     p
 }
+#[test]
+fn range_windows_and_call_forms_are_checked_before_execution() {
+    for (op, operand, value, expected) in [
+        (Opcode::ForRangeInit, 2, 2, ErrorKind::Encoding),
+        (Opcode::ForRangeStep, 0, 1, ErrorKind::Index),
+        (Opcode::CallMethodIC, 0, 0, ErrorKind::Signature),
+        (Opcode::CallNamed, 0, 0, ErrorKind::Signature),
+    ] {
+        let mut p = gallery(if op.is_call() { Opcode::CallFast } else { op });
+        p.functions[0].code[0].opcode = op as u16;
+        p.functions[0].code[0].operands[operand] = value;
+        assert_eq!(verify(p, limits()).unwrap_err().kind, expected);
+    }
+}
+
 #[test]
 fn every_opcode_and_descriptor_family_has_a_real_wire_and_disassembly_contract() {
     for opcode in 0..=u16::MAX {

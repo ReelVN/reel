@@ -25,7 +25,7 @@ fn source_run(
 // when layout cannot put that block immediately after the condition.
 fn bridge(term: &Terminator, next: Option<&BlockId>) -> Option<BlockId> {
     let target = match term {
-        Terminator::BranchBool { yes, .. } => yes,
+        Terminator::BranchBool { yes, .. } | Terminator::ForRangeStep { yes, .. } => yes,
         Terminator::BranchNull { value_block, .. } => value_block,
         _ => return None,
     };
@@ -93,6 +93,12 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 Terminator::BranchBool { value, no, .. } => bc::Instruction::new(
                     bc::Opcode::BranchBool,
                     value.operand(),
+                    target(&pcs, no, b)?,
+                    0,
+                ),
+                Terminator::ForRangeStep { base, no, .. } => bc::Instruction::new(
+                    bc::Opcode::ForRangeStep,
+                    base.operand(),
                     target(&pcs, no, b)?,
                     0,
                 ),

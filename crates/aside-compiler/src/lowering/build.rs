@@ -1142,9 +1142,21 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         Ok(id)
     }
     fn constant(&mut self, constant: bc::Const, n: h::NodeId) -> Result<bc::Reg, Box<Error>> {
-        let id = self.constant_id(constant)?;
         let out = self.temp()?;
-        self.op(bc::Opcode::LoadConst, out.operand(), id.0, 0, n)?;
+        if let bc::Const::Int(value) = constant
+            && let Ok(imm) = i16::try_from(value)
+        {
+            self.op(
+                bc::Opcode::LoadInt16,
+                out.operand(),
+                imm as u16 as u32,
+                0,
+                n,
+            )?;
+        } else {
+            let id = self.constant_id(constant)?;
+            self.op(bc::Opcode::LoadConst, out.operand(), id.0, 0, n)?;
+        }
         Ok(out)
     }
     fn constant_id(&mut self, constant: bc::Const) -> Result<bc::ConstId, Box<Error>> {

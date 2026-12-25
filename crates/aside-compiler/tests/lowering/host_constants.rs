@@ -37,12 +37,12 @@ fn imported_constants_select_branches_and_preserve_shadowing_and_dynamic_conditi
         use platform;
         use platform::target as selected;
         fn selected_branch() {
-            if platform.target == "vita" && !(selected != "vita") { 117 } else { 229 }
+            if platform.target == "vita" && !(selected != "vita") { 99117 } else { 99229 }
         }
-        fn dynamic(flag: bool) { if flag { 331 } else { 443 } }
+        fn dynamic(flag: bool) { if flag { 99331 } else { 99443 } }
         fn shadowed() {
             let platform = { target: "desktop" };
-            if platform.target == "vita" { 557 } else { 661 }
+            if platform.target == "vita" { 99557 } else { 99661 }
         }
     "#;
     let environment = platform("desktop");
@@ -63,14 +63,14 @@ fn imported_constants_select_branches_and_preserve_shadowing_and_dynamic_conditi
         .override_constant("platform", "target", vita)
         .unwrap();
     for (resolver, present, absent) in [
-        (selected, 117, 229),
-        (environment.resolver(&aliases), 229, 117),
+        (selected, 99117, 99229),
+        (environment.resolver(&aliases), 99229, 99117),
     ] {
         let compiled = compile_with(source, resolver);
         let constants = &compiled.program.package().constants;
         assert!(constants.contains(&bc::Const::Int(present)));
         assert!(!constants.contains(&bc::Const::Int(absent)));
-        for value in [331, 443, 557, 661] {
+        for value in [99331, 99443, 99557, 99661] {
             assert!(constants.contains(&bc::Const::Int(value)));
         }
     }
@@ -83,7 +83,7 @@ fn constant_conditions_keep_boolean_short_circuit_and_float_equality() {
         use platform;
         fn fail() { throw "called"; }
         fn main() {
-            if (platform.target == "vita" || fail()) && -0.0 == 0.0 { 773 } else { 887 }
+            if (platform.target == "vita" || fail()) && -0.0 == 0.0 { 99773 } else { 99887 }
         }
     "#,
         "vita",
@@ -93,14 +93,14 @@ fn constant_conditions_keep_boolean_short_circuit_and_float_equality() {
             .program
             .package()
             .constants
-            .contains(&bc::Const::Int(773))
+            .contains(&bc::Const::Int(99773))
     );
     assert!(
         !compiled
             .program
             .package()
             .constants
-            .contains(&bc::Const::Int(887))
+            .contains(&bc::Const::Int(99887))
     );
 }
 
@@ -122,14 +122,14 @@ fn source_aliases_keep_runtime_initialization_and_reads() {
         use platform;
         fn main() {
             let selected = platform.target;
-            if selected == "vita" { 11223 } else { 33445 }
+            if selected == "vita" { 9911223 } else { 9933445 }
         }
     "#,
         "vita",
     );
     let constants = &compiled.program.package().constants;
-    assert!(constants.contains(&bc::Const::Int(11223)));
-    assert!(constants.contains(&bc::Const::Int(33445)));
+    assert!(constants.contains(&bc::Const::Int(9911223)));
+    assert!(constants.contains(&bc::Const::Int(9933445)));
 }
 
 #[test]
@@ -139,12 +139,12 @@ fn unselected_closures_classes_and_defaults_have_no_executable_or_constant_paylo
         use platform;
         fn main() {
             if platform.target == "vita" {
-                let call = || 11111;
+                let call = || 9911111;
                 call()
             } else {
-                fn discarded(arg = 22222) { 33333 }
-                class Unused { fn sample(self) { 44444 } }
-                let closure = || 55555;
+                fn discarded(arg = 9922222) { 9933333 }
+                class Unused { fn sample(self) { 9944444 } }
+                let closure = || 9955555;
                 (discarded(), Unused(), closure())
             }
         }
@@ -152,8 +152,8 @@ fn unselected_closures_classes_and_defaults_have_no_executable_or_constant_paylo
         "vita",
     );
     let package = compiled.program.package();
-    assert!(package.constants.contains(&bc::Const::Int(11111)));
-    for value in [22222, 33333, 44444, 55555] {
+    assert!(package.constants.contains(&bc::Const::Int(9911111)));
+    for value in [9922222, 9933333, 9944444, 9955555] {
         assert!(
             !package.constants.contains(&bc::Const::Int(value)),
             "{value}"

@@ -8,8 +8,8 @@ fn member_symbols_and_string_indices_remain_distinct() {
     let c = compiled("fn f(){let t={分数:0};t.分数=1;t.分数+=2;(t.分数,t[\"分数\"])}");
     let p = c.program.package();
     let f = function(p, "f");
-    let gets = pcs(f, bc::Opcode::MemberGet);
-    let sets = pcs(f, bc::Opcode::MemberSet);
+    let gets = pcs(f, bc::Opcode::GetFieldIC);
+    let sets = pcs(f, bc::Opcode::SetFieldIC);
     assert_eq!((gets.len(), sets.len()), (2, 2));
     assert_eq!(pcs(f, bc::Opcode::IndexGet).len(), 1);
     assert!(pcs(f, bc::Opcode::IndexSet).is_empty());
@@ -21,7 +21,7 @@ fn member_symbols_and_string_indices_remain_distinct() {
         assert_eq!(text(p, f, pc), "t.分数");
     }
     assert_eq!(
-        bc::Opcode::MemberGet.spec().semantic_rule,
+        bc::Opcode::GetFieldIC.spec().semantic_rule,
         bc::SemanticRule::MemberLookup
     );
 }
@@ -34,11 +34,11 @@ fn nested_member_index_receivers_are_evaluated_once_in_source_order() {
     let p = c.program.package();
     let f = function(p, "f");
     assert_eq!(calls(p, f), ["receiver(a)", "key()", "rhs()"]);
-    let cp = pcs(f, bc::Opcode::Call);
-    let member = pcs(f, bc::Opcode::MemberGet)[0];
+    let cp = call_sites(f);
+    let member = pcs(f, bc::Opcode::GetFieldIC)[0];
     let index = pcs(f, bc::Opcode::IndexGet)[0];
-    let set = pcs(f, bc::Opcode::MemberSet)[0];
-    assert_eq!(pcs(f, bc::Opcode::MemberGet).len(), 1);
+    let set = pcs(f, bc::Opcode::SetFieldIC)[0];
+    assert_eq!(pcs(f, bc::Opcode::GetFieldIC).len(), 1);
     assert!(cp[0] < member && member < cp[1] && cp[1] < index && index < cp[2]);
     assert_eq!(
         f.code.instruction(member).unwrap().unwrap().operands[1],
@@ -88,9 +88,9 @@ fn mixed_chain_keeps_all_positions_and_reverses_member_index_cell_global_writes(
     let p = c.program.package();
     let f = function(p, "$closure");
     assert_eq!(calls(p, f), ["obj(a)", "obj(b)", "key()", "rhs()"]);
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     let index = pcs(f, bc::Opcode::IndexSet)[0];
-    let member = pcs(f, bc::Opcode::MemberSet)[0];
+    let member = pcs(f, bc::Opcode::SetFieldIC)[0];
     let cell = pcs(f, bc::Opcode::CellWrite)[0];
     let global = pcs(f, bc::Opcode::GlobalWrite)[0];
     let rhs = f.code.instruction(cp[3]).unwrap().unwrap().operands[0];
@@ -116,7 +116,7 @@ fn mixed_chain_keeps_all_positions_and_reverses_member_index_cell_global_writes(
         f.code.instruction(global).unwrap().unwrap().operands[0],
         rhs
     );
-    assert!(pcs(f, bc::Opcode::MemberGet).is_empty());
+    assert!(pcs(f, bc::Opcode::GetFieldIC).is_empty());
     assert!(pcs(f, bc::Opcode::IndexGet).is_empty());
     for (from, to) in [
         (cp[0], member),
@@ -148,8 +148,8 @@ fn rhs_rebinding_uses_the_saved_object_value_for_simple_and_compound_writes() {
             f.bindings[receiver].storage,
             bc::BindingStorage::Cell(_)
         ));
-        let call = pcs(f, bc::Opcode::Call)[0];
-        let set = pcs(f, bc::Opcode::MemberSet)[0];
+        let call = call_sites(f)[0];
+        let set = pcs(f, bc::Opcode::SetFieldIC)[0];
         let saved = f.code.instruction(set).unwrap().unwrap().operands[0];
         let prepare = definition(f, saved, call);
         assert_eq!(
@@ -163,7 +163,7 @@ fn rhs_rebinding_uses_the_saved_object_value_for_simple_and_compound_writes() {
         assert!(prepare < call && call < set);
         assert_live(f, saved, prepare, set);
         assert_cleared(f, saved, set);
-        let gets = pcs(f, bc::Opcode::MemberGet);
+        let gets = pcs(f, bc::Opcode::GetFieldIC);
         assert_eq!(gets.len(), usize::from(operator == "+="));
         if let Some(&get) = gets.first() {
             assert!(prepare < get && get < call);
@@ -227,10 +227,10 @@ fn all_ten_member_compounds_read_before_rhs_and_write_the_original_receiver() {
         let p = c.program.package();
         let f = function(p, "f");
         assert_eq!(calls(p, f), ["obj(a)", "rhs()"]);
-        let cp = pcs(f, bc::Opcode::Call);
-        let get = pcs(f, bc::Opcode::MemberGet)[0];
+        let cp = call_sites(f);
+        let get = pcs(f, bc::Opcode::GetFieldIC)[0];
         let op = pcs(f, opcode)[0];
-        let set = pcs(f, bc::Opcode::MemberSet)[0];
+        let set = pcs(f, bc::Opcode::SetFieldIC)[0];
         assert!(cp[0] < get && get < cp[1] && cp[1] < op && op < set);
         assert_eq!(
             f.code.instruction(get).unwrap().unwrap().operands[1],
@@ -283,8 +283,8 @@ fn member_callees_precede_arguments_and_do_not_inject_self() {
     let c = compiled(source);
     let p = c.program.package();
     let f = function(p, "f");
-    let cp = pcs(f, bc::Opcode::Call);
-    let gets = pcs(f, bc::Opcode::MemberGet);
+    let cp = call_sites(f);
+    let gets = pcs(f, bc::Opcode::GetFieldIC);
     assert_eq!(cp.len(), 4);
     assert_eq!(gets.len(), 2);
     assert!(gets[0] < cp[0] && cp[0] < cp[1] && cp[1] < cp[2] && cp[2] < gets[1]);
@@ -343,9 +343,9 @@ fn member_callees_precede_arguments_and_do_not_inject_self() {
     );
     let c = compiled("fn f(obj){obj.callback=|self,x|x;obj.callback(1,2)}");
     let f = function(c.program.package(), "f");
-    assert_eq!(pcs(f, bc::Opcode::MemberSet).len(), 1);
-    let get = pcs(f, bc::Opcode::MemberGet)[0];
-    let pc = pcs(f, bc::Opcode::Call)[0];
+    assert_eq!(pcs(f, bc::Opcode::SetFieldIC).len(), 1);
+    let get = pcs(f, bc::Opcode::GetFieldIC)[0];
+    let pc = call_sites(f)[0];
     let bc::Descriptor::Call(call) =
         &f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
     else {
@@ -372,9 +372,12 @@ fn defaults_and_initializer_captures_keep_member_operations_and_binding_identity
         &p.functions[function_default(&p.signatures[f.signature.index()].parameters[0]).index()];
     assert_eq!(default.context, bc::Context::NoWait);
     assert_eq!(default.captures, f.captures);
-    assert_eq!(pcs(default, bc::Opcode::MemberGet).len(), 1);
-    assert_eq!(pcs(function(p, "$closure"), bc::Opcode::MemberGet).len(), 1);
-    assert_eq!(pcs(function(p, "$module"), bc::Opcode::MemberSet).len(), 1);
+    assert_eq!(pcs(default, bc::Opcode::GetFieldIC).len(), 1);
+    assert_eq!(
+        pcs(function(p, "$closure"), bc::Opcode::GetFieldIC).len(),
+        1
+    );
+    assert_eq!(pcs(function(p, "$module"), bc::Opcode::SetFieldIC).len(), 1);
     assert!(p.modules[0].globals.is_empty());
 }
 
@@ -393,11 +396,11 @@ fn terminal_member_receiver_or_rhs_has_no_pending_writes_or_calls() {
         ));
         let p = c.program.package();
         let f = function(p, "f");
-        assert!(pcs(f, bc::Opcode::MemberSet).is_empty());
+        assert!(pcs(f, bc::Opcode::SetFieldIC).is_empty());
         assert!(pcs(f, bc::Opcode::IndexSet).is_empty());
         assert!(calls(p, f).iter().all(|&s| s == "cleanup()"));
         assert_eq!(
-            pcs(f, bc::Opcode::MemberGet).len(),
+            pcs(f, bc::Opcode::GetFieldIC).len(),
             usize::from(statement.contains("+=") || statement.starts_with("a.method"))
         );
         let id =
@@ -428,9 +431,9 @@ fn conditional_paths_dominate_member_uses_and_keep_cleanup_edges() {
     let f = function(p, "f");
     let id = bc::FunctionId(p.functions.iter().position(|d| std::ptr::eq(d, f)).unwrap() as u32);
     let dom = super::initializer_locals::dominators(&c, id);
-    let get = pcs(f, bc::Opcode::MemberGet)[0];
+    let get = pcs(f, bc::Opcode::GetFieldIC)[0];
     let add = pcs(f, bc::Opcode::Add)[0];
-    let set = pcs(f, bc::Opcode::MemberSet)[0];
+    let set = pcs(f, bc::Opcode::SetFieldIC)[0];
     let receiver = f.code.instruction(set).unwrap().unwrap().operands[0];
     let prepare = definition(f, receiver, get);
     assert!(dom[get][prepare] && dom[set][prepare] && dom[add][get]);
@@ -582,12 +585,12 @@ fn member_positions_and_symbols_obey_register_work_capacity_and_depth_limits() {
         f.register_count,
         function(once.program.package(), "f").register_count
     );
-    assert_eq!(pcs(f, bc::Opcode::MemberSet).len(), 900);
+    assert_eq!(pcs(f, bc::Opcode::SetFieldIC).len(), 900);
     assert_eq!(pcs(f, bc::Opcode::IndexSet).len(), 300);
-    for opcode in [bc::Opcode::MemberGet, bc::Opcode::MemberSet] {
+    for opcode in [bc::Opcode::GetFieldIC, bc::Opcode::SetFieldIC] {
         for pc in pcs(f, opcode) {
             let receiver = f.code.instruction(pc).unwrap().unwrap().operands[if opcode
-                == bc::Opcode::MemberGet
+                == bc::Opcode::GetFieldIC
             {
                 1
             } else {
@@ -692,8 +695,8 @@ fn resolved_native_members_keep_trusted_linkage_for_calls_and_values() {
             Some(bc::ParameterDefault::Function(bc::FunctionId(0)))
         );
         let f = function(p, "f");
-        assert!(pcs(f, bc::Opcode::MemberGet).is_empty());
-        let call_pcs = pcs(f, bc::Opcode::Call);
+        assert!(pcs(f, bc::Opcode::GetFieldIC).is_empty());
+        let call_pcs = call_sites(f);
         assert_eq!(call_pcs.len(), 1);
         let pc = call_pcs[0];
         assert_eq!(text(p, f, pc), expression);
@@ -883,8 +886,8 @@ fn resolved_native_members_keep_trusted_linkage_for_calls_and_values() {
     }
     let c = compiled("fn f(){let native={run:|a|a};native.run(3)}");
     let f = function(c.program.package(), "f");
-    assert_eq!(pcs(f, bc::Opcode::MemberGet).len(), 1);
-    let call = pcs(f, bc::Opcode::Call)[0];
+    assert_eq!(pcs(f, bc::Opcode::GetFieldIC).len(), 1);
+    let call = call_sites(f)[0];
     assert!(
         matches!(&f.descriptors[f.code.instruction(call).unwrap().unwrap().operands[1] as usize],
         bc::Descriptor::Call(c) if matches!(c.target, bc::CallTarget::Register(_)))

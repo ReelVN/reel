@@ -14,10 +14,7 @@ pub(super) fn text<'a>(p: &'a bc::RuntimePackage, f: &bc::RuntimeFunction, pc: u
     &p.sources[span.file.index()].text[span.start as usize..span.end as usize]
 }
 pub(super) fn calls<'a>(p: &'a bc::RuntimePackage, f: &bc::RuntimeFunction) -> Vec<&'a str> {
-    pcs(f, bc::Opcode::Call)
-        .into_iter()
-        .map(|pc| text(p, f, pc))
-        .collect()
+    call_sites(f).into_iter().map(|pc| text(p, f, pc)).collect()
 }
 fn writes(f: &bc::RuntimeFunction, pc: usize, reg: u32) -> bool {
     if !f.code.is_boundary(pc) {
@@ -156,7 +153,7 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     let f = function(c.program.package(), "f");
     assert_eq!(calls(c.program.package(), f), ["after()", "after()"]);
     assert!(
-        pcs(f, bc::Opcode::Call)
+        call_sites(f)
             .into_iter()
             .all(|pc| pc < pcs(f, bc::Opcode::MakeDict)[0])
     );
@@ -210,7 +207,7 @@ fn index_reads_prepare_receiver_then_key_once_and_keep_nested_results() {
     let p = c.program.package();
     let f = function(p, "f");
     assert_eq!(calls(p, f), ["receiver(a)", "key(0)", "key(1)"]);
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     let get = pcs(f, bc::Opcode::IndexGet);
     assert_eq!(get.len(), 2);
     assert_eq!(
@@ -263,7 +260,7 @@ fn mixed_chain_prepares_left_to_right_and_writes_right_to_left() {
         calls(p, f),
         ["obj(a)", "key(0)", "obj(b)", "key(1)", "rhs()"]
     );
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     let set = pcs(f, bc::Opcode::IndexSet);
     let bind = pcs(f, bc::Opcode::BindWrite);
     assert_eq!(set.len(), 2);
@@ -359,7 +356,7 @@ fn index_compound_reads_old_value_before_rhs_and_writes_original_position() {
         let p = c.program.package();
         let f = function(p, "f");
         assert_eq!(calls(p, f), ["obj(a)", "key()", "rhs()"]);
-        let cp = pcs(f, bc::Opcode::Call);
+        let cp = call_sites(f);
         let get = pcs(f, bc::Opcode::IndexGet)[0];
         let op = pcs(f, opcode)[0];
         let set = pcs(f, bc::Opcode::IndexSet)[0];
@@ -590,7 +587,7 @@ fn final_record_spread_uses_the_call_window() {
     ] {
         assert!(pcs(f, op).is_empty());
     }
-    assert_eq!(pcs(f, bc::Opcode::Call).len(), 1);
+    assert_eq!(call_sites(f).len(), 1);
 
     let duplicate = compiled("fn f(send, x) { send(...{x, x: 1}) }");
     let f = function(duplicate.program.package(), "f");

@@ -5,6 +5,7 @@ use crate::bytecode::{Const, ConstId, Descriptor, DictSource, FunctionId, Opcode
 #[derive(Clone)]
 enum Node {
     Constant(ConstId),
+    Integer(i16),
     Array(Vec<u32>, Option<TypeId>),
     Append { array: u32, item: u32 },
     Tuple(Vec<u32>),
@@ -202,6 +203,10 @@ impl Proof {
         let [a, b, c] = i.operands;
         let op = crate::bytecode::instruction_spec(i.opcode).unwrap().opcode;
         match op {
+            Opcode::LoadInt16 => {
+                let id = self.node(Node::Integer(b as i16));
+                self.registers.insert(a, id);
+            }
             Opcode::LoadConst => {
                 let id = self.node(Node::Constant(ConstId(b)));
                 self.registers.insert(a, id);
@@ -448,6 +453,11 @@ impl DefaultBuild {
                 return Ok(true);
             }
             let node = &plan.nodes[self.node];
+            if let Node::Integer(n) = *node {
+                heap.array_push(values, Value::int(i64::from(n)))?;
+                self.node += 1;
+                continue;
+            }
             if let Node::Constant(id) = node {
                 if self.constant(heap, *id, values)?.is_some() {
                     self.node += 1;

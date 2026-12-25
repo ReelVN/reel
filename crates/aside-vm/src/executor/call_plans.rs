@@ -1,4 +1,4 @@
-//! One admission and publication point for script Call and CallNoWait.
+//! One admission and publication point for all call instructions.
 use super::*;
 
 pub(super) enum InstructionPlan {
@@ -16,23 +16,81 @@ enum Target {
     Builtin(Value),
 }
 
+/// Argument address and receiver are valid only during this call admission.
+#[derive(Clone, Copy)]
+pub(super) struct ScriptCall {
+    pub receiver: Option<Value>,
+    pub window: Option<(u32, bool)>,
+}
+
+// Weak cache. The callable on the guest stack owns the immutable closure
+// and receiver. A collected callable cannot match its replacement's generation.
+const SITES: usize = 64;
+#[derive(Clone, Copy)]
+struct Site {
+    caller: FunctionId,
+    pc: Pc,
+    callable: Value,
+    function: FunctionId,
+    receiver: Option<Value>,
+}
+
+pub(super) struct CallSites([std::cell::Cell<Option<Site>>; SITES]);
+
+impl Default for CallSites {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| std::cell::Cell::new(None)))
+    }
+}
+
 impl Vm {
     #[inline(always)]
-    fn call_target(&self, caller: &ScriptFrame, target: CallTarget) -> Result<Target, FaultKind> {
+    fn call_target(
+        &self,
+        caller: &ScriptFrame,
+        target: CallTarget,
+        op: Opcode,
+    ) -> Result<Target, FaultKind> {
         match target {
             CallTarget::Native(native) => Ok(Target::Native(native)),
             CallTarget::Function(id) => Ok(Target::Function(id, None, None)),
-            CallTarget::Register(reg) => self.dynamic_target(self.read(caller.regs, reg)?),
+            CallTarget::Register(reg) => {
+                let value = self.read(caller.regs, reg)?;
+                let site =
+                    (op == Opcode::CallMethodIC).then_some((caller.code.function, caller.pc));
+                self.dynamic_target(value, site)
+            }
         }
     }
 
     #[inline(always)]
-    fn dynamic_target(&self, value: Value) -> Result<Target, FaultKind> {
+    fn dynamic_target(
+        &self,
+        value: Value,
+        site: Option<(FunctionId, Pc)>,
+    ) -> Result<Target, FaultKind> {
         let object = self.heap.read_object(value).map_err(|_| FaultKind::Type)?;
         match object.kind() {
             ObjectKind::Class => return Ok(Target::Class(value)),
             ObjectKind::BoundBuiltin => return Ok(Target::Builtin(value)),
             _ => {}
+        }
+        let site = site
+            .filter(|_| matches!(object.kind(), ObjectKind::Closure | ObjectKind::BoundScript))
+            .map(|(caller, pc)| {
+                let index = member_hints::slot::<SITES>(caller, pc, value.object_key().unwrap());
+                (caller, pc, &self.call_sites.0[index])
+            });
+        if let Some((caller, pc, slot)) = site
+            && let Some(hit) = slot.get()
+            && hit.caller == caller
+            && hit.pc == pc
+            && value.same_bits(hit.callable)
+        {
+            if let Some(receiver) = hit.receiver {
+                self.class_alive(receiver)?;
+            }
+            return Ok(Target::Function(hit.function, Some(value), hit.receiver));
         }
         let read = self
             .read_callee_from(value, object)
@@ -45,6 +103,15 @@ impl Vm {
             self.callable_receiver_from(value, read.target)
                 .map_err(vm_fault)?
         } else {
+            if let Some((caller, pc, slot)) = site {
+                slot.set(Some(Site {
+                    caller,
+                    pc,
+                    callable: value,
+                    function: read.function,
+                    receiver: read.script_receiver,
+                }));
+            }
             read.script_receiver
         };
         Ok(Target::Function(read.function, Some(value), receiver))
@@ -91,14 +158,18 @@ impl Vm {
         let Descriptor::Call(call) = &code.descriptors[descriptor.index()] else {
             unreachable!()
         };
-        let count = match call.arguments {
-            Arguments::Window(window) => window.len,
-            Arguments::Packed(reg) => {
+        let (count, contract) = match (op, call.arguments) {
+            (Opcode::CallFast, Arguments::Window(w)) => (w.len, None),
+            (_, Arguments::Window(w)) => (w.len, call.contract),
+            (_, Arguments::Packed(reg)) => {
                 let packed = self.read(s.regs, reg)?;
-                self.heap.packed_array_len(packed).map_err(heap_fault)? / 2
+                (
+                    self.heap.packed_array_len(packed).map_err(heap_fault)? / 2,
+                    call.contract,
+                )
             }
         };
-        let source = if let Some(contract) = call.contract {
+        let source = if let Some(contract) = contract {
             let TypeDef::Function { parameters, .. } =
                 &self.program.package().types[contract.index()]
             else {
@@ -120,7 +191,7 @@ impl Vm {
                 descriptor,
             }
         };
-        let target = self.call_target(s, call.target)?;
+        let target = self.call_target(s, call.target, op)?;
         let native = match target {
             Target::Native(native) => Some((native, None)),
             Target::Function(function, _, receiver) => {
@@ -197,7 +268,16 @@ impl Vm {
                     context,
                     s.effects,
                     ret,
-                    Some(receiver),
+                    Some(ScriptCall {
+                        receiver,
+                        window: self.argument_window(
+                            op,
+                            call,
+                            s.regs.base,
+                            function,
+                            receiver.is_some(),
+                        ),
+                    }),
                 )
                 .map_err(vm_fault)?,
             Target::Native(native) => {

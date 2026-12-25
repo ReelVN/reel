@@ -94,7 +94,7 @@ impl Heap {
         )
     }
 
-    /// Zero-allocation lookup by `&str` key (used by `MemberGet`, `MemberSet`, and host reads).
+    /// Zero-allocation lookup by `&str` key (used by `GetFieldIC`, `SetFieldIC`, and host reads).
     #[inline]
     pub(crate) fn dict_fast_find_str(&self, dict: &Dict, name: &str) -> Option<u32> {
         let bytes = name.as_bytes();
@@ -209,6 +209,7 @@ impl Heap {
         key: Value,
         name: Option<&str>,
         write: bool,
+        cached: Option<u32>,
     ) -> Option<(u32, Option<Value>)> {
         let object = read.object;
         if object.observable(&self.changes)
@@ -220,6 +221,12 @@ impl Heap {
         let Payload::Dict(dict) = &object.payload else {
             unreachable!()
         };
+        if let Some(position) = cached {
+            return Some((
+                position,
+                dict.entries.get(position as usize).map(|entry| entry.1),
+            ));
+        }
         let pos = match name {
             Some(name) => self.dict_fast_find_str(dict, name),
             None => self.dict_fast_find(dict, key)?,

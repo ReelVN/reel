@@ -402,10 +402,10 @@ fn member_set_operand_order_and_missing_null_are_distinct() {
     let mut p = dict_package(vec![Const::Utf8("x".into())], vec![Const::Null]);
     p.functions[0].code.pop();
     p.functions[0].code.extend([
-        op(Opcode::MemberGet, 0, 2, 4),
+        op(Opcode::GetFieldIC, 0, 2, 4),
         op(Opcode::LoadConst, 1, 0, 0),
-        op(Opcode::MemberSet, 2, 1, 4),
-        op(Opcode::MemberGet, 0, 2, 4),
+        op(Opcode::SetFieldIC, 2, 1, 4),
+        op(Opcode::GetFieldIC, 0, 2, 4),
         op(Opcode::Return, 0, 0, 0),
     ]);
     let f = &mut p.functions[0];
@@ -688,7 +688,7 @@ fn optional_null_branch_skips_missing_member_but_nonnull_missing_faults() {
         vec![
             op(Opcode::LoadConst, 0, 0, 0),
             op(Opcode::BranchNull, 0, 3, 0),
-            op(Opcode::MemberGet, 0, 0, 4),
+            op(Opcode::GetFieldIC, 0, 0, 4),
             op(Opcode::Return, 0, 0, 0),
         ],
         vec![],
@@ -788,7 +788,7 @@ fn uninitialized_dict_operands_enter_catch_and_finally_instead_of_escaping_slice
         };
         match case {
             2 => code.push(op(Opcode::IndexSet, 6, 3, 4)),
-            3 => code.push(op(Opcode::MemberSet, 6, 4, 4)),
+            3 => code.push(op(Opcode::SetFieldIC, 6, 4, 4)),
             _ => {}
         }
         code.push(op(Opcode::Return, 6, 0, 0));
@@ -987,7 +987,7 @@ fn method_package(method: &str) -> BytecodePackage {
     let mut p = package(
         vec![],
         vec![
-            op(Opcode::MemberGet, 1, 0, 0),
+            op(Opcode::GetFieldIC, 1, 0, 0),
             op(Opcode::Call, 2, 0, 0),
             op(Opcode::Return, 2, 0, 0),
         ],
@@ -1030,7 +1030,7 @@ fn point_lookup_package(indexed: bool, write: bool) -> BytecodePackage {
         } else {
             vec![
                 op(Opcode::LoadConst, 1, 0, 0),
-                op(Opcode::MemberSet, 0, 1, symbol),
+                op(Opcode::SetFieldIC, 0, 1, symbol),
                 op(Opcode::Return, 1, 0, 0),
             ]
         };

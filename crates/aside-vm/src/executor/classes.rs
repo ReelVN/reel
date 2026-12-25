@@ -106,7 +106,7 @@ impl Vm {
         };
         Ok(desc)
     }
-    fn class_alive(&self, value: Value) -> Result<(), FaultKind> {
+    pub(super) fn class_alive(&self, value: Value) -> Result<(), FaultKind> {
         class_alive_in(&self.heap, value)
     }
     pub(super) fn abort_class(&mut self, s: &ScriptFrame) -> Result<(), VmError> {
@@ -671,14 +671,15 @@ impl Vm {
                 phase: BuildPhase::StaticResult,
                 index,
                 ..
-            } => self
-                .heap
-                .cell_info(
-                    self.heap
-                        .get_field(self.class_slot(class, ClassSlot::Statics)?, index)?,
-                )?
-                .contract
-                .type_id,
+            } => {
+                self.heap
+                    .cell_info(
+                        self.heap
+                            .get_field(self.class_slot(class, ClassSlot::Statics)?, index)?,
+                    )?
+                    .contract
+                    .type_id
+            }
             ClassStep::Construct {
                 phase: ConstructPhase::FieldResult,
                 index,
@@ -979,8 +980,11 @@ impl Vm {
                     let module = self.program.package().functions[function].module;
                     contracts.push(self.contract(module, field.ty, field.mutable));
                 }
-                self.heap
-                    .set_class_fields(class, contracts.into_boxed_slice(), has_initializers)?;
+                self.heap.set_class_fields(
+                    class,
+                    contracts.into_boxed_slice(),
+                    has_initializers,
+                )?;
                 self.heap.set_field(
                     class,
                     ClassSlot::State as u32,
@@ -1050,7 +1054,8 @@ impl Vm {
                 let value = self.value(s.env, 2)?;
                 self.check_cell_type(contract, value)
                     .map_err(|_| VmError::Heap(HeapError::TypeMismatch))?;
-                self.heap.initialize_instance_field(instance, index, value)?;
+                self.heap
+                    .initialize_instance_field(instance, index, value)?;
                 self.clear(s.env, 2)?;
                 next = ConstructPhase::Fields;
             }

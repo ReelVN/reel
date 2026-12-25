@@ -22,7 +22,7 @@ Reel 让创作者用同一种语言（`Aside`）自由表达视觉小说、自�
 | **音频与媒体** | `reel-audio`, `reel-media` | 无锁实时混音（基于 Kira）、CPAL / Vita `AudioOut`、软件解码与 Vita 硬件（`AvPlayer` NV12）视频解码。 |
 | **播放器与工具** | `reel-player`, `reel-cli`, `reel-editor`, `reel-web`, `reel-android`, `reel-dev` | 平台适配、主循环、资源加载、打包导出 CLI、WebGPU 与 Android 入口，以及基准与校验工具。 |
 
-- 编译器产物和发行包使用 B02，加载器仅接收此格式。执行、源码位置和异常处理共用指令边界。
+- 编译器产物和发行包使用 B02，加载器仅接收此格式。执行、源码位置和异常处理共用指令边界。内联缓存属于正在执行的 VM，接收者布局变化、结构编辑和恢复 VM 后都不得复用失效的查找结果。
 - 平台适配层持有原生句柄。`aside-vm` 和 `reel-ui` 当前均禁止使用不安全 Rust。
 - 借用的上游基底（`reel-ui` 源自 Masonry、`reel-text` 源自 Parley、`reel-audio` 源自 Kira、`aside-syntax` 源自 Rowan）保留在独立 crate 中并维护原始许可证与出处说明。
 

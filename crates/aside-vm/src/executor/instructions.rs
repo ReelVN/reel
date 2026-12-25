@@ -442,7 +442,7 @@ impl Vm {
                 self.generator_yield(s, r(a), r(b))?;
                 return Ok(false);
             }
-            Opcode::Call | Opcode::CallNoWait | Opcode::Return => {
+            op if op.is_call() || op == Opcode::Return => {
                 unreachable!("the body loop owns calls and returns")
             }
             Opcode::PatternRequire => {

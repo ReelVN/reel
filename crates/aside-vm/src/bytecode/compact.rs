@@ -113,7 +113,7 @@ const FORMS: [Form; 128] = {
             [Binding | BindingInit | BindingWrite | Region, _, _] => Form::AbxReversed,
             [
                 _,
-                Const | Descriptor(_) | Capture | Type | BindingRead | Symbol,
+                Const | Descriptor(_) | Capture | Type | BindingRead | Symbol | Imm16,
                 Unused,
             ] => Form::Abx,
             _ => Form::Abc,
@@ -402,9 +402,12 @@ impl CompactCode {
                                     | OperandKind::ReadReg
                                     | OperandKind::WriteReg
                                     | OperandKind::ReadWriteReg
+                                    | OperandKind::Imm8
                             )
                     }
-                    Form::Abx | Form::AbxReversed => (1..=65535).contains(&high),
+                    Form::Abx | Form::AbxReversed => {
+                        spec.operands[1] != OperandKind::Imm16 && (1..=65535).contains(&high)
+                    }
                     Form::Asbx => high <= 65535 && ordinal_len(pc, &i)? == 2,
                     Form::Sax => high <= 255 && ordinal_len(pc, &i)? == 2,
                 };
@@ -773,7 +776,7 @@ mod tests {
             Instruction::new(Opcode::Add, 254, 2, 1),
             Instruction::new(Opcode::LoadConst, 1, 65535, 0),
             Instruction::new(Opcode::LoadConst, 2, 65536, 0),
-            Instruction::new(Opcode::MemberGet, 3, 0, u32::MAX),
+            Instruction::new(Opcode::GetFieldIC, 3, 0, u32::MAX),
             Instruction::new(Opcode::BranchBool, 1, 0, 0),
             Instruction::new(Opcode::Return, 1, 0, 0),
         ];

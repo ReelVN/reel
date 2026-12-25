@@ -312,7 +312,7 @@ pub(super) fn proven_scalar_reads(
         .expect("lowered opcode")
         .opcode
     {
-        Neg | Pos | Not | BitNot => [Some(bc::Reg(b as u8)), None],
+        Neg | Pos | Not | BitNot | AddIntImm | LtIntImm => [Some(bc::Reg(b as u8)), None],
         Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Lt | Le | Gt | Ge => {
             [Some(bc::Reg(b as u8)), Some(bc::Reg(c as u8))]
         }
@@ -350,7 +350,7 @@ pub(super) fn scalar_write(
         // IterAdvance always writes a bool to operand 0; operand 2 may hold an object.
         IterAdvance => register.operand() == first,
         Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Eq | Ne | Lt | Le | Gt
-        | Ge | Neg | Pos | Not | BitNot | Is | EqNumber => true,
+        | Ge | Neg | Pos | Not | BitNot | Is | EqNumber | AddIntImm | LtIntImm | LoadInt16 => true,
         _ => false,
     }
 }

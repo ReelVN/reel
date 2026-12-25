@@ -934,7 +934,7 @@ fn rebase_frame(
                 let (instruction, end) =
                     code.code.fetch(frame.pc.index()).map_err(VmError::from)?;
                 frame.instruction_end = Pc(end as u32);
-                frame.member_symbol=matches!(instruction.opcode,value if value==Opcode::MemberGet as u16||value==Opcode::MemberSet as u16).then_some(SymbolId(instruction.operands[2]));
+                frame.member_symbol=matches!(instruction.opcode,value if value==Opcode::GetFieldIC as u16||value==Opcode::SetFieldIC as u16).then_some(SymbolId(instruction.operands[2]));
                 frame.instruction = Some(instruction);
                 frame.instruction_pc = frame.pc;
             }

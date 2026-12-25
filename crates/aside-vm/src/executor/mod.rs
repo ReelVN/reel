@@ -301,7 +301,6 @@ impl StackSlice {
     }
 }
 
-
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ScriptFrame {
     id: FrameId,
@@ -438,7 +437,6 @@ struct TaskIdentity {
     owner: RootOwner,
 }
 
-
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Cancellation {
     None,
@@ -525,6 +523,7 @@ pub struct Vm {
     dict_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
     class_ic: member_hints::ClassIc,
+    call_sites: call_plans::CallSites,
     method_bindings: method_bindings::MethodBindings,
     heap: Heap,
     limits: VmLimits,

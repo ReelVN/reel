@@ -235,10 +235,11 @@ pub(super) fn instruction_target(
             b,
         );
     }
-    if !matches!(
-        bc::instruction_spec(instruction.opcode).unwrap().opcode,
-        bc::Opcode::Call | bc::Opcode::CallNoWait
-    ) {
+    if !bc::instruction_spec(instruction.opcode)
+        .unwrap()
+        .opcode
+        .is_call()
+    {
         return Err(ResumeError::new("resume PC does not identify a call"));
     }
     let bc::Descriptor::Call(call) = &f.descriptors[instruction.operands[1] as usize] else {

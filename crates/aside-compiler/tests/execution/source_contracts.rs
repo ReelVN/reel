@@ -633,6 +633,36 @@ fn ranges_dicts_and_control_flow() {
             6,
         ),
         (
+            r#"fn main() {
+                let mut bound = -2;
+                fn upper() { bound = 100; 1 }
+                let mut sum = 0;
+                for n in bound..upper() { sum += n + 127; }
+                if bound != 100 || sum != 378 || 3.5 + 1 != 4.5 { throw "range"; }
+                let min = -32768;
+                if min + 32768 == 0 && min < -128 && min + -128 == -32896 { 42 } else { 0 }
+            }"#,
+            42,
+        ),
+        (
+            r#"fn step(d) {
+                d.x = d.x + 1;
+                d.run(d.x)
+            }
+            fn main() {
+                let a = {x: 1, run: |x| x + 10};
+                let b = {run: |x| x + 20, x: 3};
+                if step(a) != 12 || step(b) != 24 || step(a) != 13 { throw "lookup"; }
+                a.clear();
+                a.run = |x| x + 30;
+                a.x = 3;
+                fn replace() { a.run = |x| x + 40; 5 }
+                if a.run(replace()) != 35 || step(b) != 25 { throw "order"; }
+                step(a)
+            }"#,
+            44,
+        ),
+        (
             "fn main() { let mut a=[1,2]; let append=a.append; let pop=a.pop; a=[]; append(...[3,4]); pop()*10+pop() }",
             43,
         ),

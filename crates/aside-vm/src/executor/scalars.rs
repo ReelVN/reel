@@ -13,6 +13,9 @@ pub(super) enum ScalarStep {
 
 // Opcode byte constants for single jump-table dispatch.
 const OP_LOAD_CONST: u8 = Opcode::LoadConst as u8;
+const OP_LOAD_INT16: u8 = Opcode::LoadInt16 as u8;
+const OP_ADD_INT_IMM: u8 = Opcode::AddIntImm as u8;
+const OP_LT_INT_IMM: u8 = Opcode::LtIntImm as u8;
 const OP_MOVE: u8 = Opcode::Move as u8;
 const OP_CLEAR: u8 = Opcode::Clear as u8;
 const OP_CLEAR2: u8 = Opcode::Clear2 as u8;
@@ -26,6 +29,8 @@ const OP_GLOBAL_READ: u8 = Opcode::GlobalRead as u8;
 const OP_JUMP: u8 = Opcode::Jump as u8;
 const OP_BRANCH_BOOL: u8 = Opcode::BranchBool as u8;
 const OP_BRANCH_NULL: u8 = Opcode::BranchNull as u8;
+const OP_FOR_RANGE_INIT: u8 = Opcode::ForRangeInit as u8;
+const OP_FOR_RANGE_STEP: u8 = Opcode::ForRangeStep as u8;
 const OP_ADD: u8 = Opcode::Add as u8;
 const OP_SUB: u8 = Opcode::Sub as u8;
 const OP_MUL: u8 = Opcode::Mul as u8;
@@ -47,13 +52,11 @@ const OP_NEG: u8 = Opcode::Neg as u8;
 const OP_POS: u8 = Opcode::Pos as u8;
 const OP_NOT: u8 = Opcode::Not as u8;
 const OP_BIT_NOT: u8 = Opcode::BitNot as u8;
-const OP_MEMBER_GET: u8 = Opcode::MemberGet as u8;
-const OP_MEMBER_SET: u8 = Opcode::MemberSet as u8;
+const OP_GET_FIELD_IC: u8 = Opcode::GetFieldIC as u8;
+const OP_SET_FIELD_IC: u8 = Opcode::SetFieldIC as u8;
 const OP_INDEX_GET: u8 = Opcode::IndexGet as u8;
 const OP_INDEX_SET: u8 = Opcode::IndexSet as u8;
 const OP_ITER_ADVANCE: u8 = Opcode::IterAdvance as u8;
-const OP_CALL: u8 = Opcode::Call as u8;
-const OP_CALL_NO_WAIT: u8 = Opcode::CallNoWait as u8;
 const OP_RETURN: u8 = Opcode::Return as u8;
 
 #[inline(always)]
@@ -229,11 +232,35 @@ impl Vm {
             let op_u8 = word.opcode();
             let next_pc = word.end(pc);
             let [a, b, c] = word.registers();
+            // A boxed integer pays for its instruction and allocation together.
+            // Keep both the cursor and the destination intact on a budget yield.
+            macro_rules! wide_int {
+                ($number:expr) => {{
+                    flush_fuel!();
+                    if !meter.take(1, 1, self.heap.object_allocation_bytes(1)) {
+                        sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
+                        return Ok(ScalarStep::Budget);
+                    }
+                    meter.clock_steps = 0;
+                    first_step = false;
+                    fuel = 0;
+                    match self.heap.int($number) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            sync_frame_pc!(None, next_pc, None);
+                            return self.finish_fault(heap_fault(error));
+                        }
+                    }
+                }};
+            }
             match op_u8 {
                 _ if budget_starved => {
                     if matches!(
                         op_u8,
                         OP_ADD
+                            | OP_LOAD_INT16
+                            | OP_ADD_INT_IMM
+                            | OP_LT_INT_IMM
                             | OP_SUB
                             | OP_MUL
                             | OP_DIV
@@ -256,6 +283,8 @@ impl Vm {
                             | OP_CLEAR
                             | OP_BRANCH_BOOL
                             | OP_BRANCH_NULL
+                            | OP_FOR_RANGE_INIT
+                            | OP_FOR_RANGE_STEP
                             | OP_JUMP
                             | OP_BIND_READ
                             | OP_CELL_READ
@@ -344,6 +373,15 @@ impl Vm {
                         Err(Exit::Budget) => unreachable!("already admitted"),
                     }
                 }
+                OP_LOAD_INT16 => {
+                    write_val(
+                        &mut self.active.stack,
+                        reg_base,
+                        a,
+                        Value::int(word.bx() as i16 as i64),
+                    );
+                    advance!(next_pc);
+                }
                 OP_LOAD_CONST => {
                     let val = match self.program.package().constants[word.bx() as usize] {
                         Const::Null => Some(Value::NULL),
@@ -381,12 +419,69 @@ impl Vm {
                         next_pc
                     });
                 }
+                OP_FOR_RANGE_INIT => {
+                    let start = read!(a);
+                    let end = read!(b);
+                    if start.tag() != ValueTag::Int || end.tag() != ValueTag::Int {
+                        fault!(FaultKind::Type);
+                    }
+                    let base = reg_base + a as usize;
+                    self.active.stack[base + 1] = end;
+                    self.active.stack[base + 2] = Value::bool(c != 0);
+                    self.active.stack[base + 3] = Value::NULL;
+                    advance!(next_pc);
+                }
+                OP_FOR_RANGE_STEP => {
+                    let cursor = read!(a);
+                    let base = reg_base + a as usize;
+                    if cursor.tag() == ValueTag::Null {
+                        self.active.stack[base + 3] = Value::NULL;
+                        advance!(word.branch(pc));
+                    }
+                    let (Some(n), Some(end), Some(inclusive)) = (
+                        self.heap.as_int(cursor),
+                        self.heap.as_int(read!(a + 1)),
+                        read!(a + 2).as_bool(),
+                    ) else {
+                        fault!(FaultKind::Type);
+                    };
+                    if n > end || (n == end && !inclusive) {
+                        self.active.stack[base + 3] = Value::NULL;
+                        advance!(word.branch(pc));
+                    }
+                    let next = if n == end {
+                        Value::NULL
+                    } else if let Some(next) = Value::try_int(n + 1) {
+                        next
+                    } else {
+                        let next = wide_int!(n + 1);
+                        self.active.stack[base] = next;
+                        self.active.stack[base + 3] = cursor;
+                        pc = next_pc;
+                        continue;
+                    };
+                    self.active.stack[base] = next;
+                    self.active.stack[base + 3] = cursor;
+                    advance!(next_pc);
+                }
                 OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR
                 | OP_BIT_XOR | OP_SHL | OP_SHR | OP_LT | OP_LE | OP_GT | OP_GE | OP_NEG
-                | OP_POS | OP_NOT | OP_BIT_NOT => {
+                | OP_POS | OP_NOT | OP_BIT_NOT | OP_ADD_INT_IMM | OP_LT_INT_IMM => {
                     let left = read!(b);
                     let result = if matches!(op_u8, OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT) {
                         unary(&self.heap, op_u8, left)
+                    } else if matches!(op_u8, OP_ADD_INT_IMM | OP_LT_INT_IMM) {
+                        let imm = Value::int(c as i8 as i64);
+                        binary(
+                            &self.heap,
+                            if op_u8 == OP_ADD_INT_IMM {
+                                OP_ADD
+                            } else {
+                                OP_LT
+                            },
+                            left,
+                            imm,
+                        )
                     } else {
                         let right = read!(c);
                         if op_u8 == OP_ADD
@@ -407,29 +502,13 @@ impl Vm {
                             advance!(next_pc);
                         }
                         Ok(Scalar::Wide(n)) => {
-                            flush_fuel!();
-                            if !meter.take(1, 1, self.heap.object_allocation_bytes(1)) {
-                                sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
-                                return Ok(ScalarStep::Budget);
-                            }
-                            meter.clock_steps = 0;
-                            first_step = false;
-                            fuel = 0;
-                            self.heap.int(n).map_err(heap_fault)
+                            wide_int!(n)
                         }
                         Err(kind) => fault!(kind),
                     };
-                    match result {
-                        Ok(value) => {
-                            write_val(&mut self.active.stack, reg_base, a, value);
-                            pc = next_pc;
-                            continue;
-                        }
-                        Err(kind) => {
-                            sync_frame_pc!(None, next_pc, None);
-                            return self.finish_fault(kind);
-                        }
-                    }
+                    write_val(&mut self.active.stack, reg_base, a, result);
+                    pc = next_pc;
+                    continue;
                 }
                 OP_EQ | OP_NE => {
                     let left = read!(b);
@@ -516,17 +595,13 @@ impl Vm {
                 }
             }
             first_step = false;
-            if matches!(op_u8, OP_CALL | OP_CALL_NO_WAIT | OP_RETURN) {
+            let op = instruction_spec(instruction.opcode).unwrap().opcode;
+            if op.is_call() || op_u8 == OP_RETURN {
                 frame.pc = Pc(pc);
                 frame.instruction_pc = Pc(pc);
                 frame.instruction = Some(instruction);
                 frame.instruction_end = Pc(next_pc);
                 frame.member_symbol = None;
-                let op = match op_u8 {
-                    OP_CALL => Opcode::Call,
-                    OP_CALL_NO_WAIT => Opcode::CallNoWait,
-                    _ => Opcode::Return,
-                };
                 let capacity = self.active.stack.capacity();
                 let progressed = if op == Opcode::Return {
                     self.return_step(&mut frame, Reg(a as u8), meter)?
@@ -558,7 +633,7 @@ impl Vm {
             }
             if matches!(
                 op_u8,
-                OP_MEMBER_GET | OP_MEMBER_SET | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE
+                OP_GET_FIELD_IC | OP_SET_FIELD_IC | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE
             ) {
                 let top = self.active.frames.data.len() - 1;
                 frame.pc = Pc(pc);
@@ -566,7 +641,7 @@ impl Vm {
                 frame.instruction = None;
                 frame.instruction_end = Pc(next_pc);
                 frame.member_symbol =
-                    matches!(op_u8, OP_MEMBER_GET | OP_MEMBER_SET).then_some(SymbolId(c));
+                    matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
                 let before = meter.usage.instructions;
                 let step = self.access(&mut frame, meter, op_u8, [a, b, c]);
                 match step {
@@ -592,7 +667,6 @@ impl Vm {
                 sync_frame_pc!(Some(instruction), next_pc, frame.member_symbol);
                 return Ok(ScalarStep::Budget);
             }
-            let op = instruction_spec(instruction.opcode).unwrap().opcode;
             sync_frame_pc!(Some(instruction), next_pc, None);
             return Ok(ScalarStep::Body(op));
         }

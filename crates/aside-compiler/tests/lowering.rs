@@ -235,13 +235,14 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
 
 #[test]
 fn repeated_value_constants_share_slots_without_merging_object_constants() {
-    let compiled = compiled("fn f(){[null,null,true,true,false,false,42,42,1.25,1.25,(1,),(1,)]}");
+    let compiled =
+        compiled("fn f(){[null,null,true,true,false,false,100042,100042,1.25,1.25,(1,),(1,)]}");
     let constants = &compiled.program.package().constants;
     for expected in [
         bc::Const::Null,
         bc::Const::Bool(true),
         bc::Const::Bool(false),
-        bc::Const::Int(42),
+        bc::Const::Int(100042),
         bc::Const::FloatBits(1.25f64.to_bits()),
     ] {
         assert_eq!(
@@ -263,6 +264,20 @@ fn repeated_value_constants_share_slots_without_merging_object_constants() {
         2
     );
 }
+fn call_sites(f: &bc::RuntimeFunction) -> Vec<usize> {
+    f.code
+        .indexed_iter()
+        .map(Result::unwrap)
+        .filter_map(|(pc, i)| {
+            bc::instruction_spec(i.opcode)
+                .unwrap()
+                .opcode
+                .is_call()
+                .then_some(pc)
+        })
+        .collect()
+}
+
 fn function<'a, C, S, D>(
     p: &'a bc::BytecodePackage<C, S, D>,
     name: &str,
@@ -323,7 +338,7 @@ fn dynamic_calls_have_contiguous_windows_and_preserve_live_values() {
         .code
         .iter()
         .map(Result::unwrap)
-        .filter(|i| i.opcode == bc::Opcode::Call as u16)
+        .filter(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
         .map(|i| {
             let bc::Descriptor::Call(call) = &f.descriptors[i.operands[1] as usize] else {
                 panic!()
@@ -342,7 +357,7 @@ fn dynamic_calls_have_contiguous_windows_and_preserve_live_values() {
         .code
         .indexed_iter()
         .map(Result::unwrap)
-        .filter(|(_, i)| i.opcode == bc::Opcode::Call as u16)
+        .filter(|(_, i)| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
         .map(|(pc, _)| pc)
         .collect();
     let spans: Vec<_> = pcs
@@ -428,7 +443,7 @@ fn terminal_value_subexpressions_preserve_return_and_short_circuit_edges() {
             .code
             .iter()
             .map(Result::unwrap)
-            .any(|i| i.opcode == bc::Opcode::Call as u16)
+            .any(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
     );
     let in_eq = function(p, "in_eq");
     assert!(
@@ -490,7 +505,7 @@ fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
             .map(Result::unwrap)
             .find(|(_, i)| {
                 if cell {
-                    i.opcode == bc::Opcode::Call as u16
+                    bc::instruction_spec(i.opcode).unwrap().opcode.is_call()
                 } else {
                     i.opcode == bc::Opcode::BindRead as u16 && i.operands[1] == binding as u32
                 }
@@ -1307,7 +1322,7 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
             !f.code
                 .iter()
                 .map(Result::unwrap)
-                .any(|i| i.opcode == bc::Opcode::Call as u16),
+                .any(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call()),
             "unreachable call in {name}"
         );
     }
@@ -1342,8 +1357,8 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
             .instruction(jump.operands[0] as usize)
             .unwrap()
             .unwrap();
-        assert_eq!(next.opcode, bc::Opcode::LoadConst as u16);
-        assert_eq!(p.constants[next.operands[1] as usize], bc::Const::Int(7));
+        assert_eq!(next.opcode, bc::Opcode::LoadInt16 as u16);
+        assert_eq!(next.operands[1], 7);
     }
     let cleanup = function(p, "cleanup");
     assert!(

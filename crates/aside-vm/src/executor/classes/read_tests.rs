@@ -111,16 +111,16 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     f.register_count = 3;
     f.code = if case == 3 {
         vec![
-            Instruction::new(Opcode::MemberGet, 1, 0, 4),
+            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
             Instruction::new(Opcode::Move, 2, 1, 0),
-            Instruction::new(Opcode::MemberGet, 1, 0, 4),
+            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
             Instruction::new(Opcode::Return, 1, 0, 0),
         ]
     } else if case == 11 {
         vec![
-            Instruction::new(Opcode::MemberGet, 1, 0, 4),
+            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
             Instruction::new(Opcode::Move, 2, 1, 0),
-            Instruction::new(Opcode::MemberGet, 1, 0, 4),
+            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
             Instruction::new(Opcode::Eq, 2, 1, 2),
             Instruction::new(Opcode::Return, 1, 0, 0),
         ]
@@ -131,7 +131,7 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
         ]
     } else {
         vec![
-            Instruction::new(Opcode::MemberGet, 1, 0, 4),
+            Instruction::new(Opcode::GetFieldIC, 1, 0, 4),
             Instruction::new(Opcode::Return, 1, 0, 0),
         ]
     };

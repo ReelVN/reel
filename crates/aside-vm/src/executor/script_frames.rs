@@ -77,9 +77,44 @@ impl Vm {
         )
     }
 
-    // A cached receiver is valid only inside the originating Call admission.
-    // Some(None) proves there is no receiver; None resolves at the original
-    // point. Resolve failures use the ordinary wrapper, retaining quota order.
+    /// Named windows can only be copied in order when every name already
+    /// occupies its parameter slot. Otherwise the ordinary binder owns them.
+    #[inline]
+    pub(super) fn argument_window(
+        &self,
+        op: Opcode,
+        call: &CallDesc,
+        base: u32,
+        function: FunctionId,
+        receiver: bool,
+    ) -> Option<(u32, bool)> {
+        let Arguments::Window(args) = call.arguments else {
+            return None;
+        };
+        let start = base + args.start.operand();
+        if op == Opcode::CallFast {
+            return Some((start, true));
+        }
+        if call.contract.is_some() {
+            return None;
+        }
+        if op != Opcode::CallNamed && call.names.is_empty() {
+            return Some((start, true));
+        }
+        let package = self.program.package();
+        let signature = package.functions[function.index()].signature;
+        let parameters = &package.signatures[signature.index()].parameters;
+        if self.program.parameter_mode(function) == ParameterMode::Bind
+            || parameters.len() != args.len as usize + usize::from(receiver)
+        {
+            return None;
+        }
+        call.names
+            .iter()
+            .all(|arg| parameters[arg.offset as usize + usize::from(receiver)].name == arg.name)
+            .then_some((start, false))
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn push_script_with_receiver(
@@ -91,13 +126,14 @@ impl Vm {
         context: ContextFlags,
         effects: Effects,
         ret: ReturnTo,
-        receiver: Option<Option<Value>>,
+        site: Option<call_plans::ScriptCall>,
     ) -> Result<(), VmError> {
         if self.active.frames.data.len() == self.limits.max_frames as usize
             || count > self.limits.max_arguments
         {
             return Err(VmError::Limit);
         }
+        let receiver = site.map(|call| call.receiver);
         let f = &self.program.package().functions[function.index()];
         if let FunctionKind::Native(native) = f.kind {
             let site = self.native_site(function, context, effects, ret)?;
@@ -144,26 +180,28 @@ impl Vm {
         );
         let prefix = u32::from(receiver.is_some());
         let mode = self.program.parameter_mode(function);
-        let window = if mode != ParameterMode::Bind
-            && count.checked_add(prefix) == Some(layout.parameters)
-            && let ArgSource::Caller { frame, descriptor } = source
+        let window = if mode == ParameterMode::Bind
+            || count.checked_add(prefix) != Some(layout.parameters)
+        {
+            None
+        } else if let Some(call) = site {
+            call.window
+        } else if let ArgSource::Caller { frame, descriptor } = source
             && let Some(Frame::Script(parent)) = self.active.frames.data.last()
             && parent.id == frame
             && let Descriptor::Call(call) = &self.program.package().functions
                 [parent.code.function.index()]
             .descriptors[descriptor.index()]
-            && call.contract.is_none()
-            && let Arguments::Window(args) = call.arguments
-            && args.len == count
+            && matches!(call.arguments, Arguments::Window(w) if w.len == count)
         {
-            let parameters = &self.program.package().signatures[signature.index()].parameters;
-            call.names
-                .iter()
-                .all(|arg| parameters[(arg.offset + prefix) as usize].name == arg.name)
-                .then_some((
-                    parent.regs.base + args.start.operand(),
-                    call.names.is_empty(),
-                ))
+            // A deferred constructor enters through its class frame.
+            self.argument_window(
+                Opcode::Call,
+                call,
+                parent.regs.base,
+                function,
+                receiver.is_some(),
+            )
         } else {
             None
         };

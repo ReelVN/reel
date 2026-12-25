@@ -92,12 +92,12 @@ fn null_result(c: &lowering::Compilation, f: &bc::RuntimeFunction, guards: &[usi
 #[test]
 fn three_optional_forms_guard_gets_keys_arguments_and_return_null() {
     for (expr, get, call_count) in [
-        ("a?.中文", bc::Opcode::MemberGet, 0),
+        ("a?.中文", bc::Opcode::GetFieldIC, 0),
         ("a?[key()]", bc::Opcode::IndexGet, 1),
-        ("a?(arg(),中文:named())", bc::Opcode::Call, 3),
-        ("a.method?(arg())", bc::Opcode::Call, 2),
-        ("null?(arg())", bc::Opcode::Call, 2),
-        ("false?.中文", bc::Opcode::MemberGet, 0),
+        ("a?(arg(),中文:named())", bc::Opcode::CallNamed, 3),
+        ("a.method?(arg())", bc::Opcode::CallMethodIC, 2),
+        ("null?(arg())", bc::Opcode::CallFast, 2),
+        ("false?.中文", bc::Opcode::GetFieldIC, 0),
         ("0?[key()]", bc::Opcode::IndexGet, 1),
     ] {
         let c = compiled(&format!(
@@ -107,17 +107,14 @@ fn three_optional_forms_guard_gets_keys_arguments_and_return_null() {
         let f = function(p, "f");
         let guards = pcs(f, bc::Opcode::BranchNull);
         assert_eq!(guards.len(), 1);
-        assert_eq!(pcs(f, bc::Opcode::Call).len(), call_count);
+        assert_eq!(call_sites(f).len(), call_count);
         assert!(!pcs(f, get).is_empty());
         assert!(pcs(f, bc::Opcode::BranchBool).is_empty());
         assert!(pcs(f, bc::Opcode::Eq).is_empty());
-        let operations: Vec<_> = pcs(f, get)
-            .into_iter()
-            .chain(pcs(f, bc::Opcode::Call))
-            .collect();
+        let operations: Vec<_> = pcs(f, get).into_iter().chain(call_sites(f)).collect();
         under_guard(&c, f, guards[0], &operations);
         null_result(&c, f, &guards);
-        if get == bc::Opcode::MemberGet {
+        if get == bc::Opcode::GetFieldIC {
             assert_eq!(
                 p.symbols[f
                     .code
@@ -149,9 +146,9 @@ fn continuous_mixed_chain_has_only_explicit_optional_guards() {
             "receiver(a).base?.中文[key()](arg())"
         ]
     );
-    let members = pcs(f, bc::Opcode::MemberGet);
+    let members = pcs(f, bc::Opcode::GetFieldIC);
     assert_eq!(members.len(), 3);
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     let index = pcs(f, bc::Opcode::IndexGet)[0];
     assert!(cp[0] < members[0] && members[0] < guards[0] && guards[0] < members[1]);
     assert!(
@@ -173,8 +170,8 @@ fn later_guards_share_a_separate_null_result_after_successful_segments() {
     let guards = pcs(f, bc::Opcode::BranchNull);
     assert_eq!(guards.len(), 3);
     null_result(&c, f, &guards);
-    let get = pcs(f, bc::Opcode::MemberGet);
-    let cp = pcs(f, bc::Opcode::Call);
+    let get = pcs(f, bc::Opcode::GetFieldIC);
+    let cp = call_sites(f);
     let index = pcs(f, bc::Opcode::IndexGet)[0];
     assert!(get[0] < guards[1] && index < guards[2]);
     under_guard(&c, f, guards[1], &[cp[0], index, cp[1], cp[2], get[1]]);
@@ -204,7 +201,7 @@ fn nested_argument_and_index_chains_have_independent_joins() {
         f.code.instruction(g[2]).unwrap().unwrap().operands[1],
         f.code.instruction(g[3]).unwrap().unwrap().operands[1]
     );
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     under_guard(&c, f, g[0], &[g[1], cp[0], g[2], g[3], cp[1], cp[2], cp[3]]);
     under_guard(&c, f, g[1], &[cp[0]]);
     under_guard(&c, f, g[2], &[g[3], cp[1], cp[2], cp[3]]);
@@ -224,12 +221,12 @@ fn group_ends_propagation_and_an_outer_question_starts_a_new_chain() {
             f.code.instruction(g[0]).unwrap().unwrap().operands[1] as usize,
         );
         let outer = match expr.chars().last().unwrap() {
-            'c' => pcs(f, bc::Opcode::MemberGet)[1],
+            'c' => pcs(f, bc::Opcode::GetFieldIC)[1],
             ']' => pcs(f, bc::Opcode::IndexGet)[0],
-            _ => *pcs(f, bc::Opcode::Call).last().unwrap(),
+            _ => *call_sites(f).last().unwrap(),
         };
         assert!(null[outer]);
-        for pc in pcs(f, bc::Opcode::Call) {
+        for pc in call_sites(f) {
             assert!(null[pc]);
         }
     }
@@ -248,10 +245,10 @@ fn group_ends_propagation_and_an_outer_question_starts_a_new_chain() {
                 f.code.instruction(g[0]).unwrap().unwrap().operands[1] as usize
             )[g[1]]
         );
-        let ops: Vec<_> = pcs(f, bc::Opcode::Call)
+        let ops: Vec<_> = call_sites(f)
             .into_iter()
             .chain(pcs(f, bc::Opcode::IndexGet))
-            .chain(pcs(f, bc::Opcode::MemberGet).into_iter().skip(1))
+            .chain(pcs(f, bc::Opcode::GetFieldIC).into_iter().skip(1))
             .collect();
         under_guard(&c, f, g[1], &ops);
     }
@@ -266,7 +263,7 @@ fn null_coalescing_begins_after_chain_join_and_guards_its_own_rhs() {
     assert_eq!(g.len(), 3);
     let chain_join = f.code.instruction(g[0]).unwrap().unwrap().operands[1] as usize;
     assert!(reachable(f, chain_join)[g[1]]);
-    let rhs = pcs(f, bc::Opcode::Call)[0];
+    let rhs = call_sites(f)[0];
     let index = pcs(f, bc::Opcode::IndexGet)[0];
     assert!(
         reachable(
@@ -325,7 +322,7 @@ fn optional_call_preserves_callee_named_offsets_and_live_windows_across_rebindin
     );
     let p = c.program.package();
     let f = function(p, "f");
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     assert_eq!(
         calls(p, f),
         ["change()", "key()", "a?.method(change(),中文:b?[key()])"]
@@ -345,7 +342,7 @@ fn optional_call_preserves_callee_named_offsets_and_live_windows_across_rebindin
     assert_eq!(call.names.len(), 1);
     assert_eq!(call.names[0].offset, 1);
     assert_eq!(p.symbols[call.names[0].name.index()], "中文");
-    let get = pcs(f, bc::Opcode::MemberGet)[0];
+    let get = pcs(f, bc::Opcode::GetFieldIC)[0];
     let saved = definition(f, callee.operand(), cp[2]);
     assert_eq!(
         f.code.instruction(saved).unwrap().unwrap().opcode,
@@ -377,16 +374,16 @@ fn grouped_chain_receivers_remain_saved_locations_across_a_rebinding_rhs() {
     );
     let p = c.program.package();
     let f = function(p, "f");
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     assert_eq!(calls(p, f), ["key()", "key()", "rhs()"]);
-    let ms = pcs(f, bc::Opcode::MemberSet)[0];
+    let ms = pcs(f, bc::Opcode::SetFieldIC)[0];
     let ix = pcs(f, bc::Opcode::IndexSet)[0];
     assert!(cp[2] < ix && ix < ms);
     assert_eq!(
         f.code.instruction(ix).unwrap().unwrap().operands[2],
         f.code.instruction(ms).unwrap().unwrap().operands[1]
     );
-    assert_eq!(pcs(f, bc::Opcode::MemberGet).len(), 1); // no premature read of final 中文
+    assert_eq!(pcs(f, bc::Opcode::GetFieldIC).len(), 1); // no premature read of final 中文
     for reg in [
         f.code.instruction(ms).unwrap().unwrap().operands[0],
         f.code.instruction(ix).unwrap().unwrap().operands[0],
@@ -412,7 +409,7 @@ fn terminal_base_emits_no_guard_and_terminal_nonnull_segments_keep_null_fallthro
     let c = compiled("fn f(flag){(if flag{return 1;}else{throw 2;})?.x}");
     let f = function(c.program.package(), "f");
     assert!(pcs(f, bc::Opcode::BranchNull).is_empty());
-    assert!(pcs(f, bc::Opcode::MemberGet).is_empty());
+    assert!(pcs(f, bc::Opcode::GetFieldIC).is_empty());
     for expr in [
         "a?[if flag{return 1;}else{throw 2;}].x",
         "a?.method(if flag{return 1;}else{throw 2;},after()).x",
@@ -424,9 +421,9 @@ fn terminal_base_emits_no_guard_and_terminal_nonnull_segments_keep_null_fallthro
         let g = pcs(f, bc::Opcode::BranchNull);
         assert_eq!(g.len(), 1);
         assert!(pcs(f, bc::Opcode::IndexGet).is_empty());
-        assert!(pcs(f, bc::Opcode::Call).is_empty());
+        assert!(call_sites(f).is_empty());
         assert_eq!(
-            pcs(f, bc::Opcode::MemberGet).len(),
+            pcs(f, bc::Opcode::GetFieldIC).len(),
             usize::from(expr.contains("method"))
         );
         null_result(&c, f, &g);
@@ -450,9 +447,9 @@ fn partial_return_throw_and_loop_exits_keep_existing_cleanup_routes() {
         assert_eq!(f.regions.len(), 1);
         let pending: Vec<_> = pcs(f, bc::Opcode::IndexGet)
             .into_iter()
-            .chain(pcs(f, bc::Opcode::MemberGet))
+            .chain(pcs(f, bc::Opcode::GetFieldIC))
             .chain(
-                pcs(f, bc::Opcode::Call)
+                call_sites(f)
                     .into_iter()
                     .filter(|&pc| text(p, f, pc) != "cleanup()"),
             )
@@ -489,7 +486,7 @@ fn partial_return_throw_and_loop_exits_keep_existing_cleanup_routes() {
     let f = function(p, "f");
     let fid = id(p, f);
     assert!(pcs(f, bc::Opcode::IndexGet).is_empty());
-    assert!(pcs(f, bc::Opcode::MemberGet).is_empty());
+    assert!(pcs(f, bc::Opcode::GetFieldIC).is_empty());
     for pc in pcs(f, bc::Opcode::Leave)
         .into_iter()
         .filter(|&pc| matches!(text(p, f, pc), "break;" | "continue;"))
@@ -529,11 +526,11 @@ fn getters_and_calls_keep_throwing_semantics_without_synthetic_catches() {
     let f = function(p, "f");
     let fid = id(p, f);
     assert_eq!(f.regions.len(), 1);
-    for pc in pcs(f, bc::Opcode::MemberGet)
+    for pc in pcs(f, bc::Opcode::GetFieldIC)
         .into_iter()
         .chain(pcs(f, bc::Opcode::IndexGet))
         .chain(
-            pcs(f, bc::Opcode::Call)
+            call_sites(f)
                 .into_iter()
                 .filter(|&pc| text(p, f, pc) != "cleanup()"),
         )
@@ -553,7 +550,7 @@ fn getters_and_calls_keep_throwing_semantics_without_synthetic_catches() {
         );
     }
     assert_eq!(
-        bc::Opcode::MemberGet.spec().semantic_rule,
+        bc::Opcode::GetFieldIC.spec().semantic_rule,
         bc::SemanticRule::MemberLookup
     );
     let plain = compiled("fn f(a){a?.missing[0](1)}");
@@ -785,10 +782,10 @@ fn sequential_chains_clear_temporaries_and_reuse_registers() {
         function(once.program.package(), "f").register_count
     );
     assert_eq!(pcs(f, bc::Opcode::BranchNull).len(), 1200);
-    for pc in pcs(f, bc::Opcode::MemberSet) {
+    for pc in pcs(f, bc::Opcode::SetFieldIC) {
         assert_cleared(f, f.code.instruction(pc).unwrap().unwrap().operands[0], pc);
     }
-    for pc in pcs(f, bc::Opcode::Call) {
+    for pc in call_sites(f) {
         let bc::Descriptor::Call(v) =
             &f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
         else {
@@ -874,7 +871,7 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
             .unwrap();
             let p = c.program.package();
             let f = function(p, "f");
-            let cp = pcs(f, bc::Opcode::Call);
+            let cp = call_sites(f);
             assert_eq!(cp.len(), 1);
             assert_eq!(p.natives[0], seed.package().natives[0]);
             assert_eq!(p.functions[0], seed.package().functions[0]);
@@ -888,7 +885,7 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
             assert_eq!(g.len(), 1);
             assert!(cp[0] < g[0]);
             null_result(&c, f, &g);
-            assert_eq!(pcs(f, bc::Opcode::MemberGet).len(), 1);
+            assert_eq!(pcs(f, bc::Opcode::GetFieldIC).len(), 1);
             let e = lowering::lower(&m, &Linkage::default(), Options::default()).unwrap_err();
             assert_eq!(e.kind, lowering::ErrorKind::MissingLink);
             assert_eq!(e.stats.capacity_bytes, 0);

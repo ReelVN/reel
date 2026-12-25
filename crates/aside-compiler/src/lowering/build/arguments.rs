@@ -143,6 +143,32 @@ impl FunctionBuilder<'_, '_> {
         }
         Ok(())
     }
+    pub(super) fn emit_call(
+        &mut self,
+        node: h::NodeId,
+        out: bc::Reg,
+        call: bc::CallDesc,
+    ) -> Result<(), Box<Error>> {
+        let opcode = if self.no_wait {
+            bc::Opcode::CallNoWait
+        } else if matches!(call.arguments, bc::Arguments::Packed(_)) {
+            bc::Opcode::Call
+        } else if !call.names.is_empty() {
+            bc::Opcode::CallNamed
+        } else if matches!(call.target, bc::CallTarget::Register(_))
+            && let Form::Call { callee, .. } = self.l.m.hir().node(node).form
+            && self.l.m.hir().node(callee).kind == H::Member
+        {
+            bc::Opcode::CallMethodIC
+        } else if call.contract.is_none() {
+            bc::Opcode::CallFast
+        } else {
+            bc::Opcode::Call
+        };
+        let descriptor = self.descriptor(bc::Descriptor::Call(call))?;
+        self.op(opcode, out.operand(), descriptor.0, 0, node)
+    }
+
     /// The caller owns the callee register across every source-order argument.
     pub(super) fn call_with_target(
         &mut self,
@@ -289,14 +315,17 @@ impl FunctionBuilder<'_, '_> {
         };
         self.l.b.release(values);
         let contract = self.call_contract(n)?;
-        let descriptor = self.descriptor(bc::Descriptor::Call(bc::CallDesc {
-            contract,
-            target,
-            arguments: bc::Arguments::Window(window),
-            names,
-        }))?;
         let out = if len == 0 { self.temp()? } else { window.start };
-        self.op(self.call_opcode(), out.operand(), descriptor.0, 0, n)?;
+        self.emit_call(
+            n,
+            out,
+            bc::CallDesc {
+                contract,
+                target,
+                arguments: bc::Arguments::Window(window),
+                names,
+            },
+        )?;
         self.check_call_result(n, out, contract)?;
         if len > 1 {
             self.release_window(
@@ -407,14 +436,17 @@ impl FunctionBuilder<'_, '_> {
         }
         self.l.b.span = self.span(n);
         let contract = self.call_contract(n)?;
-        let descriptor = self.descriptor(bc::Descriptor::Call(bc::CallDesc {
-            contract,
-            target,
-            arguments: bc::Arguments::Packed(builder),
-            names: Vec::new(),
-        }))?;
         let out = self.temp()?;
-        self.op(self.call_opcode(), out.operand(), descriptor.0, 0, n)?;
+        self.emit_call(
+            n,
+            out,
+            bc::CallDesc {
+                contract,
+                target,
+                arguments: bc::Arguments::Packed(builder),
+                names: Vec::new(),
+            },
+        )?;
         self.check_call_result(n, out, contract)?;
         self.release(builder)?;
         Ok(Some(out))

@@ -6,6 +6,10 @@ pub enum OperandKind {
     ReadReg,
     WriteReg,
     ReadWriteReg,
+    /// Raw two's-complement byte.
+    Imm8,
+    /// Raw two's-complement half word.
+    Imm16,
     Const,
     Symbol,
     Type,
@@ -155,9 +159,14 @@ instructions! {
     TextFinish = 0x0027 => [WriteReg, ReadReg, Unused], Next, true, None;
     CheckType = 0x0028 => [ReadReg, Type, Unused], Next, true, None;
     EqNumber = 0x0029 => [WriteReg, ReadReg, Const], Next, true, None;
+    LoadInt16 = 0x002a => [WriteReg, Imm16, Unused], Next, false, None;
+    AddIntImm = 0x002b => [WriteReg, ReadReg, Imm8], Next, true, None;
+    LtIntImm = 0x002c => [WriteReg, ReadReg, Imm8], Next, true, None;
     Jump = 0x0030 => [Pc, Unused, Unused], Jump, false, None;
     BranchBool = 0x0031 => [ReadReg, Pc, Unused], Branch, true, None;
     BranchNull = 0x0032 => [ReadReg, Pc, Unused], Branch, false, None;
+    ForRangeInit = 0x0033 => [ReadWriteReg, ReadReg, Imm8], Next, true, None;
+    ForRangeStep = 0x0034 => [ReadWriteReg, Pc, Unused], Branch, true, None;
     MakeClosure = 0x0040 => [WriteReg, Descriptor(D::Closure), Unused], Next, true, None;
     Call = 0x0041 => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
     Return = 0x0042 => [ReadReg, Unused, Unused], Return, true, None;
@@ -167,13 +176,16 @@ instructions! {
     ArgsSpread = 0x0046 => [ReadReg, ReadReg, Unused], Next, true, None;
     ArgsNamedSpread = 0x0047 => [ReadReg, ReadReg, Unused], Next, true, None;
     CallNoWait = 0x0048 => [WriteReg, Descriptor(D::Call), Unused], Next, true, None;
+    CallFast = 0x0049 => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
+    CallNamed = 0x004a => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
+    CallMethodIC = 0x004b => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
     MakeTuple = 0x0050 => [WriteReg, Descriptor(D::Sequence), Unused], Next, true, None;
     MakeArray = 0x0051 => [WriteReg, Descriptor(D::Sequence), Unused], Next, true, None;
     MakeDict = 0x0052 => [WriteReg, Descriptor(D::Dict), Unused], Next, true, None;
     IndexGet = 0x0053 => [WriteReg, ReadReg, ReadReg], Next, true, None;
     IndexSet = 0x0054 => [ReadReg, ReadReg, ReadReg], Next, true, None;
-    MemberGet = 0x0055 => [WriteReg, ReadReg, Symbol], Next, true, None;
-    MemberSet = 0x0056 => [ReadReg, ReadReg, Symbol], Next, true, None;
+    GetFieldIC = 0x0055 => [WriteReg, ReadReg, Symbol], Next, true, None;
+    SetFieldIC = 0x0056 => [ReadReg, ReadReg, Symbol], Next, true, None;
     DictSpread = 0x0057 => [ReadReg, ReadReg, Unused], Next, true, None;
     ArraySpread = 0x0058 => [ReadReg, ReadReg, Unused], Next, true, None;
     MakeClass = 0x0059 => [WriteReg, Descriptor(D::Class), Unused], Next, true, None;
@@ -209,6 +221,15 @@ instructions! {
     ThreadSuspend = 0x007a => [WriteReg, ReadReg, Unused], Next, true, Thread;
     ThreadClose = 0x007b => [ReadReg, Unused, Unused], Next, true, None;
 }
+impl Opcode {
+    /// True for all caller instructions that publish a return destination.
+    pub const fn is_call(self) -> bool {
+        matches!(
+            self,
+            Self::Call | Self::CallNoWait | Self::CallFast | Self::CallMethodIC | Self::CallNamed
+        )
+    }
+}
 /// Finds a specification through the frozen opcode domain in constant time.
 /// Unknown values and unused opcode slots return `None`.
 #[inline]
@@ -228,7 +249,7 @@ const fn semantic_rule(op: Opcode) -> SemanticRule {
         | Opcode::ArraySpread
         | Opcode::ChildrenSpread => SemanticRule::SpreadSnapshot,
         Opcode::Match => SemanticRule::PatternCommit,
-        Opcode::MemberGet => SemanticRule::MemberLookup,
+        Opcode::GetFieldIC => SemanticRule::MemberLookup,
         Opcode::EndFinally => SemanticRule::ActiveFinally,
         _ => SemanticRule::Ordinary,
     }
@@ -292,6 +313,20 @@ impl InstructionSpec {
                     .visit_registers(f, &mut visitor)?,
                 _ => {}
             }
+        }
+        if matches!(self.opcode, Opcode::ForRangeInit | Opcode::ForRangeStep) {
+            let base = i.operands[0];
+            if base + 4 > MAX_REGISTERS {
+                return Err(Error::new(ErrorKind::Index, "range register window"));
+            }
+            let bound = if self.opcode == Opcode::ForRangeInit {
+                Access::Write
+            } else {
+                Access::Read
+            };
+            visitor.emit(Reg((base + 1) as u8), bound)?;
+            visitor.emit(Reg((base + 2) as u8), bound)?;
+            visitor.emit(Reg((base + 3) as u8), Access::Write)?;
         }
         Ok(())
     }

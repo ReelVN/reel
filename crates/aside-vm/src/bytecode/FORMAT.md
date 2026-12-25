@@ -53,6 +53,10 @@ B02 uses little-endian 32-bit words. The low seven bits select the opcode. Bit 7
 
 Index extensions supply high bits of a u32. A short jump uses a signed two’s-complement displacement in words from its head. Extended jumps combine the low bits in the head with the high bits of an i32 in ExtraArg. Assembly reserves an extension if doubling the ordinal displacement could exceed the short range, so layout needs no relaxation loop. Each function uses at most 255 registers numbered 0 through 254. A zero-length window may start at the end of the function’s register range.
 
+Integer immediates use two’s-complement field bits without extensions. A range window holds the next integer, the upper bound, an inclusive flag and the current body value. The final inclusive i64 maximum exhausts the cursor without adding one. General iterator expressions keep their normal close protocol.
+
+Field sites cache positions and method resolution. Named arguments use the same binding rules as packed arguments. A call site must check the identity of a dynamically resolved callable before reusing a target. Caches do not keep guest objects alive.
+
 Editable instructions use ordinal labels. Assembly rebases branches, exception ranges and source runs to word PCs together. The boundary bitmap admits heads and the exclusive end of a range. No target may enter an extension. The current store compresses the stream with an 8 MiB page cache per verified program.
 
 Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b` `BindingId`, `c` `CaptureId`, `q` typed descriptor, `p` `Pc`. Suspend column: `W` external wait, `Y` generator yield, `T` thread suspend.
@@ -82,9 +86,15 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0026 | TextPush | x,y | append scalar/string to builder | yes | - |
 | 0027 | TextFinish | d,x | validate and seal UTF-8 builder | yes | - |
 | 0028 | CheckType | x,TypeId | next (Type on mismatch) | yes | - |
+| 0029 | EqNumber | d,x,k | numeric equality | yes | - |
+| 002a | LoadInt16 | d,i16 | signed 16-bit integer | no | - |
+| 002b | AddIntImm | d,x,i8 | add a signed byte with normal numeric rules | yes | - |
+| 002c | LtIntImm | d,x,i8 | compare with a signed byte | yes | - |
 | 0030 | Jump | p | jump | no | - |
 | 0031 | BranchBool | x,p | jump on false, strict bool | yes | - |
 | 0032 | BranchNull | x,p | jump on null | no | - |
+| 0033 | ForRangeInit | base,end,inclusive | check the lower bound in base and set up a four-register window | yes | - |
+| 0034 | ForRangeStep | base,p | write the current element or jump when exhausted | yes | - |
 | 0040 | MakeClosure | d,q:Closure(function,capture sources) | next | yes | - |
 | 0041 | Call | d,q:Call(target,window/packed args,names,optional positional contract) | next after return/resume | yes | W |
 | 0042 | Return | x | return through cleanup | yes | - |
@@ -94,13 +104,16 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0046 | ArgsSpread | x,y | next (capture elements now) | yes | - |
 | 0047 | ArgsNamedSpread | x,y | next (capture string-keyed entries now) | yes | - |
 | 0048 | CallNoWait | d,q:Call | next after synchronous return; callees inherit NoWait | yes | - |
+| 0049 | CallFast | d,q:Call | invoke a positional window with no call-site type contract | yes | W |
+| 004a | CallNamed | d,q:Call | bind a window with named arguments | yes | W |
+| 004b | CallMethodIC | d,q:Call | invoke a resolved member from a positional window | yes | W |
 | 0050 | MakeTuple | d,q:Sequence(window, no element type) | next | yes | - |
 | 0051 | MakeArray | d,q:Sequence(window, optional element type) | next | yes | - |
 | 0052 | MakeDict | d,q:Dict/DictSources(ordered entries) | next | yes | - |
 | 0053 | IndexGet | d,x,y | next | yes | - |
 | 0054 | IndexSet | x,y,z | next | yes | - |
-| 0055 | MemberGet | d,x,s | next (bind class methods only; dictionary closures remain plain functions) | yes | - |
-| 0056 | MemberSet | x,y,s | next | yes | - |
+| 0055 | GetFieldIC | d,x,s | next (bind class methods only; dictionary closures remain plain functions) | yes | - |
+| 0056 | SetFieldIC | x,y,s | next | yes | - |
 | 0057 | DictSpread | x,y | next (own slots snapshot) | yes | - |
 | 0058 | ArraySpread | x,y | next (elements snapshot) | yes | - |
 | 0059 | MakeClass | d,q:Class(nominal type,base,fields,methods,initializers) | next | yes | - |

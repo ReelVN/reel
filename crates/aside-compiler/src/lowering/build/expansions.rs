@@ -174,14 +174,17 @@ impl<'a> FunctionBuilder<'_, 'a> {
             )?;
         }
         self.l.b.span = self.span(call);
-        let descriptor = self.descriptor(bc::Descriptor::Call(bc::CallDesc {
-            contract: None,
-            target,
-            arguments: bc::Arguments::Window(window),
-            names,
-        }))?;
         let out = self.temp()?;
-        self.op(self.call_opcode(), out.operand(), descriptor.0, 0, call)?;
+        self.emit_call(
+            call,
+            out,
+            bc::CallDesc {
+                contract: None,
+                target,
+                arguments: bc::Arguments::Window(window),
+                names,
+            },
+        )?;
         self.release_window(window, call)?;
         Ok(Some(out))
     }

@@ -8,6 +8,13 @@
 //! the member array's content version and recheck symbol/static keys.
 use super::*;
 use std::cell::Cell;
+// Mix the object index with the site so alternating shapes can coexist.
+// The complete generational identity is still part of every hit.
+#[inline]
+pub(super) fn slot<const N: usize>(function: FunctionId, pc: Pc, identity: u64) -> usize {
+    let site = function.0.wrapping_mul(0x9e37_79b9) ^ pc.0.wrapping_mul(0x85eb_ca6b);
+    (site ^ (identity as u32).wrapping_mul(0xc2b2_ae35)) as usize & (N - 1)
+}
 
 const SLOTS: usize = 256;
 pub(super) const CLASS_SLOTS: usize = 64;
@@ -65,12 +72,6 @@ impl Default for ClassIc {
 
 impl ClassIc {
     #[inline]
-    fn slot(function: FunctionId, pc: Pc) -> usize {
-        (function.0.wrapping_mul(0x9e37_79b9) ^ pc.0.wrapping_mul(0x85eb_ca6b)) as usize
-            & (CLASS_IC_SLOTS - 1)
-    }
-
-    #[inline]
     pub(in crate::executor) fn get(
         &self,
         function: FunctionId,
@@ -79,7 +80,7 @@ impl ClassIc {
         layout_version: u64,
         name: u32,
     ) -> Option<ClassIcSlot> {
-        let entry = self.entries[Self::slot(function, pc)].get();
+        let entry = self.entries[slot::<CLASS_IC_SLOTS>(function, pc, class_raw)].get();
         (entry.function == function.0
             && entry.pc == pc.0
             && entry.class_raw == class_raw
@@ -90,7 +91,8 @@ impl ClassIc {
 
     #[inline]
     pub(in crate::executor) fn remember(&self, slot: ClassIcSlot) {
-        let idx = Self::slot(FunctionId(slot.function), Pc(slot.pc));
+        let idx =
+            self::slot::<CLASS_IC_SLOTS>(FunctionId(slot.function), Pc(slot.pc), slot.class_raw);
         self.entries[idx].set(slot);
     }
 }
@@ -130,10 +132,6 @@ impl<const N: usize> Default for MemberHints<N> {
 }
 
 impl<const N: usize> MemberHints<N> {
-    fn slot(function: FunctionId, pc: Pc) -> usize {
-        (function.0.wrapping_mul(0x9e37_79b9) ^ pc.0.wrapping_mul(0x85eb_ca6b)) as usize & (N - 1)
-    }
-
     pub(super) fn get(
         &self,
         function: FunctionId,
@@ -141,8 +139,9 @@ impl<const N: usize> MemberHints<N> {
         dict: Value,
         version: u64,
     ) -> Option<(u32, bool)> {
-        let hint = self.entries[Self::slot(function, pc)].get();
-        let trusted = hint.dict == dict.object_key().unwrap() && hint.version == version;
+        let identity = dict.object_key()?;
+        let hint = self.entries[slot::<N>(function, pc, identity)].get();
+        let trusted = hint.dict == identity && hint.version == version;
         #[cfg(test)]
         let trusted = trusted && self.identities;
         (hint.function == function.0 && hint.pc == pc.0).then_some((hint.entry, trusted))
@@ -156,11 +155,12 @@ impl<const N: usize> MemberHints<N> {
         dict: Value,
         version: u64,
     ) {
-        self.entries[Self::slot(function, pc)].set(Hint {
+        let identity = dict.object_key().unwrap();
+        self.entries[slot::<N>(function, pc, identity)].set(Hint {
             function: function.0,
             pc: pc.0,
             entry,
-            dict: dict.object_key().unwrap(),
+            dict: identity,
             version,
         });
     }
@@ -195,34 +195,6 @@ const _: () = assert!(std::mem::size_of::<[Cell<Hint>; CLASS_SLOTS]>() == 2_048)
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn class_positions_cannot_evict_the_original_dict_slot_domain() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let dict = heap.alloc_dict().unwrap();
-        let members = heap.alloc_array(&[]).unwrap();
-        let dicts = MemberHints::<SLOTS>::default();
-        let classes = MemberHints::<CLASS_SLOTS>::default();
-        for slot in 0..SLOTS {
-            let pc = Pc(slot as u32);
-            let expected_slot = pc.0.wrapping_mul(0x85eb_ca6b) as usize & 255;
-            assert_eq!(MemberHints::<SLOTS>::slot(FunctionId(0), pc), expected_slot);
-            dicts.remember(FunctionId(0), pc, slot as u32, dict, 7);
-        }
-        // Each of these sites collides with an occupied dictionary slot under the
-        // old shared store. Replacing every class position leaves dictionaries intact.
-        for pc in 0..1024 {
-            classes.remember(FunctionId(0), Pc(pc), pc, members, 11);
-        }
-        for slot in 0..SLOTS {
-            assert_eq!(
-                dicts.get(FunctionId(0), Pc(slot as u32), dict, 7),
-                Some((slot as u32, true))
-            );
-        }
-        assert_eq!(std::mem::size_of_val(&dicts.entries), 8192);
-        assert_eq!(std::mem::size_of_val(&classes.entries), 2048);
-    }
-
     #[test]
     fn identity_proofs_include_generation_and_structure_without_rooting_receivers() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();

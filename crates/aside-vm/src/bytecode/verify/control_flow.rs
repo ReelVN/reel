@@ -147,6 +147,16 @@ pub(super) fn validate_instruction(
                 }
                 work += 1;
             }
+            Imm8 => check(
+                value <= u8::MAX as u32,
+                ErrorKind::Encoding,
+                "8-bit immediate",
+            )?,
+            Imm16 => check(
+                value <= u16::MAX as u32,
+                ErrorKind::Encoding,
+                "16-bit immediate",
+            )?,
             Const => {
                 let constant = get(&p.constants, value, "instruction constant")?;
                 if spec.opcode == Opcode::EqNumber {
@@ -197,6 +207,19 @@ pub(super) fn validate_instruction(
                         "tuple cannot specify an array type",
                     ));
                 }
+                if let super::super::Descriptor::Call(call) = descriptor {
+                    let window = matches!(call.arguments, Arguments::Window(_));
+                    let positional = window && call.names.is_empty();
+                    let valid = match spec.opcode {
+                        Opcode::CallFast => positional && call.contract.is_none(),
+                        Opcode::CallNamed => window && !call.names.is_empty(),
+                        Opcode::CallMethodIC => {
+                            positional && matches!(call.target, CallTarget::Register(_))
+                        }
+                        _ => true,
+                    };
+                    check(valid, ErrorKind::Signature, "incompatible call descriptor")?;
+                }
                 // Pattern outputs are the only conditional writes in descriptors.
                 if matches!(descriptor, super::super::Descriptor::Pattern(_)) {
                     writes(Reg(0));
@@ -204,6 +227,21 @@ pub(super) fn validate_instruction(
                 descriptor.charge_registers(f, |units| b.work(units))?;
             }
         }
+    }
+    if matches!(spec.opcode, Opcode::ForRangeInit | Opcode::ForRangeStep) {
+        // A is already a write. All implicit writes lie above it, so none
+        // can touch a shared parameter prefix unless A already does.
+        check(
+            i.operands[0] + 4 <= f.register_count,
+            ErrorKind::Index,
+            "range register window",
+        )?;
+        check(
+            i.operands[2] <= 1,
+            ErrorKind::Encoding,
+            "range inclusive flag",
+        )?;
+        work += 3;
     }
     b.work(work)?;
     let region_count = f.regions.len();

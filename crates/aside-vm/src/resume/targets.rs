@@ -82,7 +82,7 @@ fn register_target(
                 return Ok(function);
             }
         }
-        if op == bc::Opcode::MemberGet && instruction.operands[0] == reg.operand() {
+        if op == bc::Opcode::GetFieldIC && instruction.operands[0] == reg.operand() {
             let receiver =
                 receiver_type(f, Reg(instruction.operands[1] as u8), Pc(start as u32), b)?;
             let member = SymbolId(instruction.operands[2]);

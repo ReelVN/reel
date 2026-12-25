@@ -4,7 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- Rebuild compiled Aside programs and ASB packages for B02. The interpreter accepts only the new 32-bit encoding. Each function has a 255-register limit. Array literals append elements in source order and stop on the first failed element check.
+- Rebuild compiled Aside programs and ASB packages for B02. The interpreter accepts only the new 32-bit encoding. Each function has a 255-register limit. Rust bytecode producers now use `GetFieldIC` and `SetFieldIC` in place of `MemberGet` and `MemberSet`. Array literals append elements in source order and stop on the first failed element check.
 
 - Replaced `Heap::try_write_host_properties` with `Heap::configure_host_properties`. Keep the returned batch rooted across budget yields and resume it with the same writes. `commit_property_batch` takes the batch and the work grant. It uses the values captured during preparation.
 

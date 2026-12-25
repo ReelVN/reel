@@ -71,7 +71,7 @@ impl FunctionBuilder<'_, '_> {
             }
         } else {
             self.op(
-                bc::Opcode::MemberGet,
+                bc::Opcode::GetFieldIC,
                 out.operand(),
                 receiver.operand(),
                 name.0,
@@ -157,7 +157,7 @@ impl FunctionBuilder<'_, '_> {
         self.start(read)?;
         let name = self.l.name("value")?;
         self.op(
-            bc::Opcode::MemberGet,
+            bc::Opcode::GetFieldIC,
             out.operand(),
             value.operand(),
             name.0,
@@ -418,7 +418,7 @@ impl FunctionBuilder<'_, '_> {
                     self.check_member_value(value, ty, node)?;
                 }
                 self.op(
-                    bc::Opcode::MemberSet,
+                    bc::Opcode::SetFieldIC,
                     object.operand(),
                     value.operand(),
                     symbol.0,
@@ -486,17 +486,7 @@ impl FunctionBuilder<'_, '_> {
                 self.release_locations(targets)?;
                 return Ok(());
             };
-            let out = self.temp()?;
-            self.op(
-                opcode,
-                out.operand(),
-                left.operand(),
-                right.operand(),
-                current,
-            )?;
-            self.release(left)?;
-            self.release(right)?;
-            out
+            self.binary_op(opcode, left, right, current)?
         } else {
             let Some(value) = self.value(rhs, depth)? else {
                 self.release_locations(targets)?;

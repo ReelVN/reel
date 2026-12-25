@@ -79,8 +79,7 @@ impl Vm {
         match step {
             Ok(true) => {
                 // Call/await committed this cursor before pushing the successor.
-                if matches!(op, Opcode::Call | Opcode::CallNoWait | Opcode::Await)
-                    && self.active.frames.data.len() != top + 1
+                if (op.is_call() || op == Opcode::Await) && self.active.frames.data.len() != top + 1
                 {
                     return Ok(true);
                 }

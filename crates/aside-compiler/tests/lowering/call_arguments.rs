@@ -49,7 +49,7 @@ fn shared_operand_metadata_keeps_calls_sources_and_fresh_container_constructions
             "f({a:3,b:4})"
         ]
     );
-    let call_pcs = pcs(run, bc::Opcode::Call);
+    let call_pcs = call_sites(run);
     let ids: Vec<_> = call_pcs
         .iter()
         .map(|&pc| run.code.instruction(pc).unwrap().unwrap().operands[1])
@@ -111,7 +111,7 @@ fn packed_arguments_capture_in_source_order_and_keep_callee_builder_live() {
     let new = pcs(f, bc::Opcode::ArgsNew);
     assert_eq!(new.len(), 1);
     let builder = f.code.instruction(new[0]).unwrap().unwrap().operands[0];
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     let final_pc = *cp.last().unwrap();
     let desc = descriptor(f, final_pc);
     assert_eq!(
@@ -167,7 +167,7 @@ fn source_mutation_follows_capture_and_no_spread_keeps_window() {
     );
     let p = c.program.package();
     let f = function(p, "f");
-    let cp = pcs(f, bc::Opcode::Call);
+    let cp = call_sites(f);
     let spread = pcs(f, bc::Opcode::ArgsSpread)[0];
     assert!(spread < cp[0]);
     assert_eq!(text(p, f, spread), "...xs");
@@ -175,7 +175,7 @@ fn source_mutation_follows_capture_and_no_spread_keeps_window() {
     let ordinary = function(p, "ordinary");
     assert!(pcs(ordinary, bc::Opcode::ArgsNew).is_empty());
     assert!(matches!(
-        descriptor(ordinary, pcs(ordinary, bc::Opcode::Call)[0]).arguments,
+        descriptor(ordinary, call_sites(ordinary)[0]).arguments,
         bc::Arguments::Window(bc::RegWindow { len: 2, .. })
     ));
     let take = function(p, "take");
@@ -276,7 +276,7 @@ fn optional_calls_guard_builder_and_all_argument_operations() {
             .into_iter()
             .chain(pcs(f, bc::Opcode::ArgsSpread))
             .chain(pcs(f, bc::Opcode::ArgsPush))
-            .chain(pcs(f, bc::Opcode::Call))
+            .chain(call_sites(f))
         {
             assert!(
                 !null[pc] && nonnull[pc],
@@ -303,7 +303,7 @@ fn terminal_arguments_stop_append_call_and_preserve_shared_cleanup() {
     let f = function(p, "f");
     let id = bc::FunctionId(p.functions.iter().position(|v| std::ptr::eq(v, f)).unwrap() as u32);
     let new = pcs(f, bc::Opcode::ArgsNew)[0];
-    let cp = pcs(f, bc::Opcode::Call)[0];
+    let cp = call_sites(f)[0];
     let dom = dominators(&c, id);
     assert!(dom[cp][new]);
     for pc in pcs(f, bc::Opcode::ArgsSpread) {
@@ -387,7 +387,7 @@ fn terminal_spread_sources_omit_pending_append_call_and_preserve_cleanup() {
         let id =
             bc::FunctionId(p.functions.iter().position(|v| std::ptr::eq(v, f)).unwrap() as u32);
         let dom = dominators(&c, id);
-        let cp = pcs(f, bc::Opcode::Call);
+        let cp = call_sites(f);
         assert!(dom[cp[0]][spread] && dom[cp[1]][spread]);
         let pc = pcs(f, bc::Opcode::BranchBool)[0];
         let then = reachable(f, f.code.next_pc(pc).unwrap().unwrap());
@@ -431,7 +431,7 @@ fn sequential_builders_clear_and_reuse_registers_without_argument_windows() {
         function(once.program.package(), "f").register_count
     );
     assert_eq!(pcs(f, bc::Opcode::ArgsNew).len(), 600);
-    for pc in pcs(f, bc::Opcode::Call) {
+    for pc in call_sites(f) {
         let bc::Arguments::Packed(builder) = descriptor(f, pc).arguments else {
             panic!("packed")
         };
@@ -669,7 +669,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         .kind,
         lowering::ErrorKind::LinkContract
     );
-    for pc in pcs(function(p, "f"), bc::Opcode::Call) {
+    for pc in call_sites(function(p, "f")) {
         let d = descriptor(function(p, "f"), pc);
         assert_eq!(d.target, bc::CallTarget::Native(bc::NativeId(0)));
         assert!(matches!(d.arguments, bc::Arguments::Packed(_)) && d.names.is_empty());
@@ -805,8 +805,8 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         assert_eq!(p.natives, seed.package().natives);
         assert_eq!(p.signatures[1], seed.package().signatures[1]);
         let f = function(p, "f");
-        assert!(pcs(f, bc::Opcode::MemberGet).is_empty());
-        let pc = pcs(f, bc::Opcode::Call)[0];
+        assert!(pcs(f, bc::Opcode::GetFieldIC).is_empty());
+        let pc = call_sites(f)[0];
         assert_eq!(text(p, f, pc), expression);
         let d = descriptor(f, pc);
         assert_eq!(d.target, bc::CallTarget::Native(bc::NativeId(0)));

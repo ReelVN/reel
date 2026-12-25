@@ -76,8 +76,8 @@ impl Vm {
         if opcode == OP_ITER_ADVANCE {
             return self.iter_advance(frame, [a, b, c], meter);
         }
-        let write = matches!(opcode, OP_MEMBER_SET | OP_INDEX_SET);
-        let named = matches!(opcode, OP_MEMBER_GET | OP_MEMBER_SET);
+        let write = matches!(opcode, OP_SET_FIELD_IC | OP_INDEX_SET);
+        let named = matches!(opcode, OP_GET_FIELD_IC | OP_SET_FIELD_IC);
         let receiver = Reg((if write { a } else { b }) as u8);
         let object = self.read(frame.regs, receiver)?;
         if write
@@ -242,7 +242,22 @@ impl Vm {
             if lookup != 0 && !meter.admits(1, work, 0) {
                 return Err(Exit::Budget);
             }
-            if let Some((position, current)) = self.heap.dict_point(read, index, name, write) {
+            let version = named.then(|| read.info().structure_version);
+            let cached = version.and_then(|v| {
+                let (entry, trusted) =
+                    self.member_hints
+                        .get(frame.code.function, frame.pc, object, v)?;
+                trusted.then_some(entry)
+            });
+            if let Some((position, current)) =
+                self.heap.dict_point(read, index, name, write, cached)
+            {
+                if cached.is_none()
+                    && let Some(v) = version
+                {
+                    self.member_hints
+                        .remember(frame.code.function, frame.pc, position, object, v);
+                }
                 if let Some(value) = current {
                     admit(meter, work, 0)?;
                     if write {
@@ -408,7 +423,7 @@ impl Vm {
             ObjectKind::Dict if write => (object, DictAction::Set(data)),
             ObjectKind::Dict if named => (
                 object,
-                DictAction::MemberGet {
+                DictAction::GetFieldIC {
                     dest: data,
                     symbol: SymbolId(c),
                 },

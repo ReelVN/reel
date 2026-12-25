@@ -22,7 +22,7 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 | **Audio & media** | `reel-audio`, `reel-media` | Real-time lock-free audio mixing (Kira-based), CPAL / Vita `AudioOut`, software and Vita hardware (`AvPlayer` NV12) video decoding. |
 | **Player & tooling** | `reel-player`, `reel-cli`, `reel-editor`, `reel-web`, `reel-android`, `reel-dev` | Platform adapters, main loop, resource loading, packaging/export CLI, WebGPU & Android entry points, and benchmark/validation tools. |
 
-- Compiler output and packaged programs use B02. The loader admits only this format. Execution, source spans, and exception handlers share instruction boundaries.
+- Compiler output and packaged programs use B02. The loader admits only this format. Execution, source spans, and exception handlers share instruction boundaries. Inline caches belong to the running VM. A different receiver layout, a structural edit or a restored VM must never reuse an invalid lookup.
 - Platform adapters own native handles. `aside-vm` and `reel-ui` currently forbid unsafe Rust.
 - Borrowed upstream bases (`reel-ui` from Masonry, `reel-text` from Parley, `reel-audio` from Kira, `aside-syntax` from Rowan) stay in dedicated crates with preserved licenses and provenance.
 

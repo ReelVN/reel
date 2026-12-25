@@ -357,7 +357,7 @@ pub(super) enum DictAction {
         object: Reg,
         writable: bool,
     },
-    MemberGet {
+    GetFieldIC {
         dest: Reg,
         symbol: SymbolId,
     },
@@ -530,7 +530,7 @@ impl Vm {
         match action {
             DictAction::Get(_)
             | DictAction::PatternRead { .. }
-            | DictAction::MemberGet { .. }
+            | DictAction::GetFieldIC { .. }
             | DictAction::GetDefault { .. }
             | DictAction::GetHost { .. }
             | DictAction::EntryOrInsert { .. }
@@ -633,7 +633,7 @@ impl Vm {
                     | DictAction::PatternRead { .. }
                     | DictAction::GetDefault { .. }
                     | DictAction::GetHost { .. }
-                    | DictAction::MemberGet { .. }
+                    | DictAction::GetFieldIC { .. }
                     | DictAction::HasOwn(_)
                     | DictAction::EntryOrInsert { filled: false, .. }
                     | DictAction::Remove(_)
@@ -641,7 +641,7 @@ impl Vm {
         let fallback = scan
             && work.entry == len
             && !work.matched
-            && matches!(work.action, DictAction::MemberGet { symbol, .. } if Builtin::lookup(ObjectKind::Dict, &self.program.package().symbols[symbol.index()]).is_some());
+            && matches!(work.action, DictAction::GetFieldIC { symbol, .. } if Builtin::lookup(ObjectKind::Dict, &self.program.package().symbols[symbol.index()]).is_some());
         let extra = if (work.matched
             && matches!(work.action, DictAction::Remove(_))
             && self.heap.is_model_dict(dict)?)
@@ -715,7 +715,7 @@ impl Vm {
                 DictAction::Get(_)
                 | DictAction::PatternRead { .. }
                 | DictAction::GetDefault { .. }
-                | DictAction::MemberGet { .. }
+                | DictAction::GetFieldIC { .. }
                     if self.heap.is_model_dict(dict)? =>
                 {
                     Some(crate::PropertyId {
@@ -868,7 +868,7 @@ impl Vm {
             self.dict_queries
                 .remember(&self.heap, dict, key, work.version, work.entry);
         }
-        if (work.matched || matches!(work.action, DictAction::MemberGet { .. }))
+        if (work.matched || matches!(work.action, DictAction::GetFieldIC { .. }))
             && let Some(symbol) = s.member_symbol
             && self.program.package().symbols[symbol.index()].len() <= member_hints::MAX_KEY_BYTES
         {
@@ -979,7 +979,7 @@ impl Vm {
             DictAction::Get(dest)
             | DictAction::PatternRead { dest, .. }
             | DictAction::GetDefault { dest, .. }
-            | DictAction::MemberGet { dest, .. } => {
+            | DictAction::GetFieldIC { dest, .. } => {
                 let value = if work.matched {
                     let Some(value) = self.read_matched_member(s, dict, work.entry, None)? else {
                         return Ok(());
@@ -1010,7 +1010,7 @@ impl Vm {
                 } else if matches!(work.action, DictAction::PatternRead { .. }) {
                     self.heap.observe_read(dict, None)?;
                     Value::NULL
-                } else if let DictAction::MemberGet { symbol, .. } = work.action {
+                } else if let DictAction::GetFieldIC { symbol, .. } = work.action {
                     let Some(method) = Builtin::lookup(
                         ObjectKind::Dict,
                         &self.program.package().symbols[symbol.index()],

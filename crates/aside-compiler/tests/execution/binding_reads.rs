@@ -113,7 +113,7 @@ fn immutable_member_receivers_survive_snapshot_at_every_small_slice() {
                     .code
                     .instruction(location.pc.index())
                     .unwrap()
-                    .is_some_and(|instruction| instruction.opcode == bc::Opcode::MemberGet as u16)
+                    .is_some_and(|instruction| instruction.opcode == bc::Opcode::GetFieldIC as u16)
             }) {
                 member_yields += 1;
             }
