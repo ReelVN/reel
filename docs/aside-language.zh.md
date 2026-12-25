@@ -50,8 +50,6 @@ Aside 解释执行经验证的寄存器字节码，不使用 JIT。B02 使用 32
 
 只有经验证只读的形参才能共享调用方的栈顶窗口。实参必须同序按位置传递，且无需展开或转换。开放捕获变量（upvalue）通过任务和栈偏移访问。发生返回、异常退出或取消时，存储单元关闭并保留最后的值。
 
-后续 v2 目标包括改为带扩展字的紧凑指令，以及删除 VM 持久化接口。
-
 ## 6. 宿主集成
 
 宿主通过 [aside-host](aside-host.md)（`#[native]`、`#[derive(Properties)]`）注册原生函数、可观察属性、名义类型与 `Awaitable`。`HostCall` 交出 `HostTicket`，宿主以 `Ready`、`Pending`、`CallScript`、`Continue` 或 `Error` 响应；纯叶原生函数直接在 VM 切片内执行。调度和读取触发的观察者共用原生回调入口，标准 `derive` 通过 `Vm::respond_derive` 提交结果。

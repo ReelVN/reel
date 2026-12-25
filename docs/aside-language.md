@@ -50,8 +50,6 @@ Aside executes verified register bytecode in an interpreter. It has no JIT. B02 
 
 Only verified, read-only parameters can share the caller’s stack suffix. Arguments must be positional, in order and require no spread or conversion. An open cell addresses its task and stack offset. Returning, unwinding or cancelling closes it over the last value.
 
-Remaining v2 targets include compact instructions with an extension word and removal of VM persistence APIs.
-
 ## 6. Host integration
 
 Hosts register native functions, observable properties, nominal types, and `Awaitable`s via [aside-host](aside-host.md) (`#[native]`, `#[derive(Properties)]`). `HostCall` hands a `HostTicket` to the host, which responds with `Ready`, `Pending`, `CallScript`, `Continue`, or `Error`. Pure leaf natives execute inline inside VM slices. Scheduled and read-triggered observers resume through the same native callback and commit their result through `Vm::respond_derive` for the standard `derive` function.

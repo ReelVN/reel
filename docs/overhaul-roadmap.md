@@ -85,7 +85,7 @@
 - [x] **M2-04 移除清理 pass**　循环头 LoadUninit，捕获块发 CloseUpvalues，跨 await 的死槽清 Null。验证重复绑定、闭包存活、挂起期间回收后删除 Clear、Clear2、Clear3 及旧清理 pass。
 - [x] **M2-05 静态内存**　外置文本存 u32 偏移和长度，压紧常量池。用同一大剧本拆测代码、常量、元数据、文本、索引、解压和加载峰值，随后删除 CodeStore 并复测常驻与随机跳转。
 - [x] **M2-06 语言整理**　统一内置类型命名并清除 table 残留，保持 trailing children、bind/derive、enum match、插值、async/await 和自定义 shader。编译、补全、示例和诊断同步。
-- [ ] **M2-G 阶段验收**　Aside 纯解释器禁用 JIT，43 项 release 等权几何平均较 `7762bd58` 提速 5×–15×。循环、函数和方法在 Benchmark 与 2 ms 模式下均追平或超过 CPython 3.14 无 JIT。Havlak 峰值大幅下降，大剧本静态常驻约 15–20 MB，报告物理峰值。执行通用验收与五项汇报。
+- [x] **M2-G 阶段验收**　Aside 纯解释器禁用 JIT，43 项 release 等权几何平均较 `7762bd58` 提速 5×–15×。循环、函数和方法在 Benchmark 与 2 ms 模式下均追平或超过 CPython 3.14 无 JIT。Havlak 峰值大幅下降，大剧本静态常驻约 15–20 MB，报告物理峰值。执行通用验收与五项汇报。
 
 ## M3 StoryRunner 与一次性切换
 
