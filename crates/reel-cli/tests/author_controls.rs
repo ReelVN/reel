@@ -552,6 +552,7 @@ fn main() {
             let mut show = |driver: &mut Game, bridge: &mut reel_ui::bridge::PresentationBridge| {
                 frame += 1;
                 present(driver, bridge, root, frame);
+                assert_eq!(bridge.accepted_key().unwrap().frame_id().0, frame);
             };
             show(&mut driver, &mut bridge);
             for kind in [PointerType::Mouse, PointerType::Touch] {
@@ -657,6 +658,19 @@ fn main() {
                 assert_eq!(clicks(&driver), 4.);
                 show(&mut driver, &mut bridge);
                 click_at(&mut driver, &mut bridge, x, 25.);
+                // Applying new permissions can publish a second change through
+                // bind(control.disabled). It cannot activate an unpresented button.
+                driver.sync(&mut bridge, root).unwrap();
+                if disabled {
+                    for down in [true, false] {
+                        driver
+                            .handle_pointer(&mut bridge, pointer(PointerType::Mouse, Some(down)))
+                            .unwrap();
+                        assert!(!visible(&driver, "pressed"));
+                    }
+                    settle(&mut driver);
+                    assert_eq!(clicks(&driver), 4.);
+                }
                 show(&mut driver, &mut bridge);
             }
             driver

@@ -1007,13 +1007,18 @@ where
         sync: bool,
     ) -> Result<(), Error> {
         let game = self.content.as_deref_mut().unwrap();
-        if sync && let Err(error) = game.sync_input(&mut self.presentation.bridge, self.root_id) {
+        let result = if sync {
+            game.sync_input(&mut self.presentation.bridge, self.root_id)
+        } else {
+            Ok(())
+        };
+        game.wake_input();
+        if let Err(error) = result {
             if self.presentation.defer_budget(&error) {
                 return Ok(());
             }
             return Err(error);
         }
-        game.wake_input();
         if before != game.projection_stamp()
             || self.presentation.bridge.root().needs_paint()
             || self.presentation.bridge.root().needs_accessibility()
