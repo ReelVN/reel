@@ -16,6 +16,8 @@ fn frame_local_reads_survive_calls_and_later_writes() {
             let saved = value + (if true { value = 9; 1 } else { 0 });
             let second = if flag { 5 } else { 3 };
             if saved != second || value != 9 { throw "read before write"; }
+            value += (if flag { value = 15; 2 } else { 2 });
+            if value != 11 { throw "compound read before write"; }
             let mut left = 0;
             let mut right = 5;
             while right - left > 1 {

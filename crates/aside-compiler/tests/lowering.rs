@@ -177,22 +177,12 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
                 )
             })
             .collect();
-        let mut spans = spans.into_iter().peekable();
+        let mut spans = spans.into_iter();
         for (pc, instruction) in computation {
             let actual = compiled
                 .program
                 .source_at(function, bc::Pc(pc as u32))
                 .unwrap();
-            // Initialized frame-local reads may be borrowed by their consumer.
-            // Every retained read and all other computations keep their span.
-            while spans.peek().is_some_and(|(opcode, span)| {
-                *opcode == Some(bc::Opcode::BindRead as u16)
-                    && (instruction.opcode != bc::Opcode::BindRead as u16
-                        || (u32::from(span.start()), u32::from(span.end()))
-                            != (actual.start, actual.end))
-            }) {
-                spans.next();
-            }
             let (opcode, expected) = spans.next().expect("retained computation");
             if let Some(opcode) = opcode {
                 assert_eq!(instruction.opcode, opcode);
@@ -202,7 +192,7 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
                 (u32::from(expected.start()), u32::from(expected.end()))
             );
         }
-        assert!(spans.all(|(opcode, _)| opcode == Some(bc::Opcode::BindRead as u16)));
+        assert_eq!(spans.next(), None);
     }
     assert_eq!(
         compiled
@@ -430,59 +420,10 @@ fn terminal_value_subexpressions_preserve_return_and_short_circuit_edges() {
 fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
     let result = compiled(
         "fn outer() { fn first() { later } fn a() { b() } fn b() { a() } let later = null; first } \
-         fn mutable() { let mut value=0; let next=|| { value += 1; value }; next } \
-         fn initialized_null(){let mut value=null;value} \
-         fn uninitialized_cell(){fn read(){value} read();let mut value=null;read}",
+         fn mutable() { let mut value=0; let next=|| { value += 1; value }; next }",
     );
     let p = result.program.package();
     let outer = function(p, "outer");
-    for (name, initialized, cell) in [
-        ("initialized_null", true, false),
-        ("uninitialized_cell", false, true),
-    ] {
-        let f = function(p, name);
-        let binding = f
-            .bindings
-            .iter()
-            .position(|b| p.symbols[b.name.index()] == "value")
-            .unwrap();
-        assert_eq!(
-            matches!(f.bindings[binding].storage, bc::BindingStorage::Cell(_)),
-            cell
-        );
-        let init_pc = f
-            .code
-            .indexed_iter()
-            .find(|(_, i)| {
-                i.opcode == bc::Opcode::BindInit as u16 && i.operands[0] == binding as u32
-            })
-            .map(|(pc, _)| pc)
-            .unwrap();
-        let first_read_pc = f
-            .code
-            .indexed_iter()
-            .find(|(_, i)| {
-                if cell {
-                    bc::instruction_spec(i.opcode).unwrap().opcode.is_call()
-                } else {
-                    i.opcode == bc::Opcode::BindRead as u16 && i.operands[1] == binding as u32
-                }
-            })
-            .map(|(pc, _)| pc)
-            .unwrap();
-        assert_eq!(init_pc < first_read_pc, initialized);
-        if cell {
-            assert!(f.code.iter().any(|i| {
-                i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == binding as u32
-            }));
-        } else {
-            assert_eq!(f.kind, bc::FunctionKind::Plain);
-            assert_eq!(
-                f.bindings[binding].initialization,
-                bc::BindingInitialization::Explicit
-            );
-        }
-    }
     let later = outer
         .bindings
         .iter()

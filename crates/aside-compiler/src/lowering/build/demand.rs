@@ -92,7 +92,7 @@ impl FunctionBuilder<'_, '_> {
                 self.logical_branch(node, yes, no, depth)
             }
             _ => {
-                let Some(value) = self.value(node, depth)? else {
+                let Some(value) = self.operand(node, depth)? else {
                     return Ok(Reach::NONE);
                 };
                 // Retain strict bool validation at the original logical or
@@ -200,7 +200,7 @@ impl FunctionBuilder<'_, '_> {
         right: h::NodeId,
         depth: usize,
     ) -> Result<(), Box<Error>> {
-        let Some(value) = self.value(left, depth)? else {
+        let Some(value) = self.operand(left, depth)? else {
             return Ok(());
         };
         let rhs = self.block()?;

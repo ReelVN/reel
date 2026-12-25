@@ -171,11 +171,9 @@ pub(super) fn validate_instruction(
                 symbol(p, SymbolId(value))?;
             }
             Type => ty(p, TypeId(value))?,
-            Binding | BindingRead | BindingWrite | BindingInit => {
+            Binding | BindingWrite | BindingInit => {
                 let binding = get(&f.bindings, value, "instruction binding")?;
-                if !matches!(kind, BindingRead) {
-                    writes(binding.storage.reg());
-                }
+                writes(binding.storage.reg());
                 work += 1;
             }
             Capture => {

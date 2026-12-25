@@ -73,7 +73,7 @@ impl FunctionBuilder<'_, '_> {
                     self.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?
                 }
                 bc::BindingStorage::Value(reg) => {
-                    self.op(bc::Opcode::LoadUninit, reg.operand(), 0, 0, node)?
+                    return self.op(bc::Opcode::Move, reg.operand(), value.operand(), 0, node);
                 }
             }
         }

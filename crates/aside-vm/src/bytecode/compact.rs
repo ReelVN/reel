@@ -97,7 +97,7 @@ const FORMS: [Form; 128] = {
             [Binding | BindingInit | BindingWrite | Region, _, _] => Form::AbxReversed,
             [
                 _,
-                Const | Descriptor(_) | Capture | Type | BindingRead | Symbol | Imm16,
+                Const | Descriptor(_) | Capture | Type | Symbol | Imm16,
                 Unused,
             ] => Form::Abx,
             _ => Form::Abc,

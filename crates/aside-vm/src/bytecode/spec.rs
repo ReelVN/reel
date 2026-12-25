@@ -14,7 +14,6 @@ pub enum OperandKind {
     Symbol,
     Type,
     Binding,
-    BindingRead,
     BindingWrite,
     BindingInit,
     Capture,
@@ -119,10 +118,9 @@ use OperandKind::Pc;
 use OperandKind::*;
 instructions! {
     LoadConst = 0x0001 => [WriteReg, Const, Unused], Next, true, None;
-    Move = 0x0002 => [WriteReg, ReadReg, Unused], Next, false, None;
+    Move = 0x0002 => [WriteReg, ReadReg, Unused], Next, true, None;
     LoadUninit = 0x0003 => [WriteReg, Unused, Unused], Next, false, None;
     BindInit = 0x0004 => [BindingInit, ReadReg, Unused], Next, true, None;
-    BindRead = 0x0005 => [WriteReg, BindingRead, Unused], Next, true, None;
     BindWrite = 0x0006 => [BindingWrite, ReadReg, Unused], Next, true, None;
     CellNew = 0x0007 => [Binding, Unused, Unused], Next, true, None;
     CellRead = 0x0008 => [WriteReg, ReadReg, Unused], Next, true, None;
@@ -161,9 +159,12 @@ instructions! {
     LoadInt16 = 0x002a => [WriteReg, Imm16, Unused], Next, false, None;
     AddIntImm = 0x002b => [WriteReg, ReadReg, Imm8], Next, true, None;
     LtIntImm = 0x002c => [WriteReg, ReadReg, Imm8], Next, true, None;
+    MulIntImm = 0x002d => [WriteReg, ReadReg, Imm8], Next, true, None;
+    RemIntImm = 0x002e => [WriteReg, ReadReg, Imm8], Next, true, None;
+    SubIntImm = 0x002f => [WriteReg, ReadReg, Imm8], Next, true, None;
     Jump = 0x0030 => [Pc, Unused, Unused], Jump, false, None;
     BranchBool = 0x0031 => [ReadReg, Pc, Unused], Branch, true, None;
-    BranchNull = 0x0032 => [ReadReg, Pc, Unused], Branch, false, None;
+    BranchNull = 0x0032 => [ReadReg, Pc, Unused], Branch, true, None;
     ForRangeInit = 0x0033 => [ReadWriteReg, ReadReg, Imm8], Next, true, None;
     ForRangeStep = 0x0034 => [ReadWriteReg, Pc, Unused], Branch, true, None;
     BranchProvided = 0x0035 => [ReadReg, Pc, Unused], Branch, false, None;
@@ -241,7 +242,7 @@ pub fn instruction_spec(opcode: u16) -> Option<&'static InstructionSpec> {
 }
 const fn semantic_rule(op: Opcode) -> SemanticRule {
     match op {
-        Opcode::BindRead | Opcode::CellRead | Opcode::GlobalRead => SemanticRule::BindingRead,
+        Opcode::CellRead | Opcode::GlobalRead => SemanticRule::BindingRead,
         Opcode::BindInit | Opcode::GlobalInit => SemanticRule::BindingInit,
         Opcode::BindWrite | Opcode::CellWrite | Opcode::GlobalWrite => SemanticRule::BindingWrite,
         Opcode::CellNew => SemanticRule::CellContract,
@@ -298,14 +299,14 @@ impl InstructionSpec {
                     };
                     visitor.emit(Reg(operand as u8), access)?;
                 }
-                BindingRead | BindingWrite | BindingInit => {
+                BindingWrite | BindingInit => {
                     let binding = f
                         .bindings
                         .get(operand as usize)
                         .ok_or_else(|| Error::new(ErrorKind::Index, "binding"))?;
-                    let access = match (kind, binding.storage) {
-                        (BindingRead, _) | (_, BindingStorage::Cell(_)) => Access::Read,
-                        _ => Access::Write,
+                    let access = match binding.storage {
+                        BindingStorage::Cell(_) => Access::Read,
+                        BindingStorage::Value(_) => Access::Write,
                     };
                     visitor.emit(binding.storage.reg(), access)?;
                 }

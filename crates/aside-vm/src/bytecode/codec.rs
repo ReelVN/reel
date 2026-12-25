@@ -697,7 +697,7 @@ fn check_instruction_indices(
             Const => r.index(value, r.counts[2])?,
             Symbol => r.index(value, r.counts[0])?,
             Type => r.index(value, r.counts[1])?,
-            Binding | BindingRead | BindingWrite | BindingInit => r.index(value, r.bindings)?,
+            Binding | BindingWrite | BindingInit => r.index(value, r.bindings)?,
             Capture => r.index(value, r.captures)?,
             Pc => r.index(value, r.code)?,
             Region => r.index(value, r.regions)?,

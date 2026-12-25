@@ -1119,7 +1119,9 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         self.registers.temp(&mut self.l.b)
     }
     fn release(&mut self, reg: bc::Reg) {
-        self.registers.release(bc::RegWindow { start: reg, len: 1 });
+        if reg.index() >= self.def.bindings.len() {
+            self.registers.release(bc::RegWindow { start: reg, len: 1 });
+        }
     }
     fn descriptor(&mut self, descriptor: bc::Descriptor) -> Result<bc::DescriptorId, Box<Error>> {
         let id = bc::DescriptorId(self.def.descriptors.len() as u32);
@@ -1173,6 +1175,28 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             .ok()
             .map(|i| self.captures[i].1))
     }
+    // Only borrow a local when the next operation consumes the value. A call
+    // or another expression can change a mutable local before the next read.
+    fn local_operand(&mut self, n: h::NodeId) -> Result<Option<bc::Reg>, Box<Error>> {
+        if self.l.m.hir().node(n).kind == H::Name
+            && let Some(symbol) = self.l.m.facts()[n.0 as usize].symbol
+            && let Some(id) = self.local(symbol)?
+            && let bc::BindingStorage::Value(reg) = self.def.bindings[id.index()].storage
+        {
+            return Ok(Some(reg));
+        }
+        Ok(None)
+    }
+    fn operand(&mut self, n: h::NodeId, depth: usize) -> Result<Option<bc::Reg>, Box<Error>> {
+        if let Some(reg) = self.local_operand(n)? {
+            self.expression_depth(n, depth)?;
+            return Ok(Some(reg));
+        }
+        self.value(n, depth)
+    }
+    fn plain_operand(&mut self, n: h::NodeId) -> Result<bool, Box<Error>> {
+        Ok(self.l.m.hir().node(n).kind == H::Literal || self.local_operand(n)?.is_some())
+    }
     fn read(
         &mut self,
         symbol: h::SymbolId,
@@ -1181,7 +1205,14 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     ) -> Result<bc::Reg, Box<Error>> {
         let out = self.destination(demand)?;
         if let Some(id) = self.local(symbol)? {
-            self.op(bc::Opcode::BindRead, out.operand(), id.0, 0, n)?;
+            match self.def.bindings[id.index()].storage {
+                bc::BindingStorage::Value(reg) => {
+                    self.op(bc::Opcode::Move, out.operand(), reg.operand(), 0, n)?
+                }
+                bc::BindingStorage::Cell(reg) => {
+                    self.op(bc::Opcode::CellRead, out.operand(), reg.operand(), 0, n)?
+                }
+            }
         } else if let Some(global) = self.l.globals[symbol.0 as usize] {
             let desc = self.descriptor(bc::Descriptor::Global {
                 module: self.l.module,

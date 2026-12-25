@@ -89,7 +89,28 @@ impl FunctionBuilder<'_, '_> {
                     }
                     callee
                 }
-                _ => break self.value(base, depth)?,
+                _ => {
+                    let borrow = match segments
+                        .last()
+                        .copied()
+                        .map(|id| self.l.m.hir().node(id).form)
+                    {
+                        Some(Form::Member { .. }) => true,
+                        Some(Form::Binary {
+                            operator, right, ..
+                        }) => {
+                            !matches!(operator.kind, K::AndAnd | K::OrOr | K::QuestionQuestion)
+                                && self.plain_operand(right)?
+                        }
+                        Some(Form::Index { index, .. }) => self.plain_operand(index)?,
+                        _ => false,
+                    };
+                    break if borrow {
+                        self.operand(base, depth)?
+                    } else {
+                        self.value(base, depth)?
+                    };
+                }
             };
             self.l.b.push(&mut segments, base)?;
             base = receiver;
@@ -118,7 +139,7 @@ impl FunctionBuilder<'_, '_> {
                     Some(out)
                 }
                 Form::Index { index, .. } => {
-                    if let Some(key) = self.value(index, depth)? {
+                    if let Some(key) = self.operand(index, depth)? {
                         let out = self.destination(dest)?;
                         self.op(
                             bc::Opcode::IndexGet,

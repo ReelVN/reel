@@ -11,7 +11,7 @@ fn cancellation_while_binding_bypasses_the_callee_catch() {
     f.source_map.clear();
     let i = Instruction::new;
     f.code = vec![
-        i(Opcode::BindRead, 2, 0, 0),
+        i(Opcode::CellRead, 2, 0, 0),
         i(Opcode::Leave, 4, 0, 0),
         i(Opcode::LoadConst, 2, 2, 0),
         i(Opcode::Return, 2, 0, 0),

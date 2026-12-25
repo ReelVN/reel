@@ -191,7 +191,7 @@ pub fn cell_closures() -> BytecodePackage {
             instruction(Opcode::BindInit, 0, 0, 0),
             instruction(Opcode::MakeClosure, 2, 0, 0),
             instruction(Opcode::MakeClosure, 3, 0, 0),
-            instruction(Opcode::BindRead, 0, 0, 0),
+            instruction(Opcode::CellRead, 0, 1, 0),
             instruction(Opcode::Return, 2, 0, 0),
         ],
     );

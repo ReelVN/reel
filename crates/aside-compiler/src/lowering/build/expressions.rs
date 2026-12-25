@@ -472,7 +472,7 @@ impl FunctionBuilder<'_, '_> {
                     .error(ErrorKind::Unsupported, "yield requires generator lowering"));
             }
         };
-        let Some(input) = self.value(value, depth)? else {
+        let Some(input) = self.operand(value, depth)? else {
             return Ok(None);
         };
         let top = if opcode == bc::Opcode::Await {
@@ -544,7 +544,7 @@ impl FunctionBuilder<'_, '_> {
                 "binary operator awaits later lowering",
             )
         })?;
-        let Some(right) = self.value(right, depth)? else {
+        let Some(right) = self.operand(right, depth)? else {
             self.release(left);
             return Ok(None);
         };
@@ -560,18 +560,21 @@ impl FunctionBuilder<'_, '_> {
         demand: Demand,
     ) -> Result<bc::Reg, Box<Error>> {
         let span = self.span(n);
-        if matches!(opcode, bc::Opcode::Add | bc::Opcode::Lt)
+        let immediate = match opcode {
+            bc::Opcode::Add => Some(bc::Opcode::AddIntImm),
+            bc::Opcode::Lt => Some(bc::Opcode::LtIntImm),
+            bc::Opcode::Mul => Some(bc::Opcode::MulIntImm),
+            bc::Opcode::Rem => Some(bc::Opcode::RemIntImm),
+            bc::Opcode::Sub => Some(bc::Opcode::SubIntImm),
+            _ => None,
+        };
+        if let Some(op) = immediate
             && let Some(block) = self.current
             && let Some(last) = self.ir.blocks[block.0 as usize].operations.last_mut()
             && last.instruction.opcode == bc::Opcode::LoadInt16 as u16
             && last.instruction.operands[0] == right.operand()
             && let Ok(imm) = i8::try_from(last.instruction.operands[1] as i16)
         {
-            let op = if opcode == bc::Opcode::Add {
-                bc::Opcode::AddIntImm
-            } else {
-                bc::Opcode::LtIntImm
-            };
             let out = if let Demand::Into(dest) = demand {
                 dest
             } else {
@@ -600,7 +603,7 @@ impl FunctionBuilder<'_, '_> {
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let value = match value {
             Some(value) => {
-                let Some(value) = self.value(value, depth)? else {
+                let Some(value) = self.operand(value, depth)? else {
                     return Ok(None);
                 };
                 value

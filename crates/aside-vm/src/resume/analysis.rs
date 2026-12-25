@@ -231,9 +231,6 @@ pub(crate) fn prepare_flow<'a>(
                     },
                 )
             }
-            bc::Opcode::BindRead if !f.bindings[d].mutable => {
-                (a, known[f.bindings[d].storage.reg().index()])
-            }
             bc::Opcode::BindInit => (f.bindings[a].storage.reg().index(), known[d]),
             _ => (registers, Known::Unknown),
         };
@@ -691,6 +688,15 @@ fn readonly(
 ) -> Result<(), ResumeError> {
     let instruction = &op.instruction;
     let spec = bc::instruction_spec(instruction.opcode).unwrap();
+    if spec.operands[0] == bc::OperandKind::WriteReg {
+        b.work(f.bindings.len() as u64)?;
+        if f.bindings
+            .iter()
+            .any(|binding| binding.storage.reg().operand() == instruction.operands[0])
+        {
+            return Err(ResumeError::new("point arguments cannot overwrite a local"));
+        }
+    }
     if spec.opcode.is_call() {
         let bc::Descriptor::Call(call) = &f.descriptors[instruction.operands[1] as usize] else {
             unreachable!()
@@ -729,9 +735,12 @@ fn readonly(
             | bc::Opcode::LoadInt16
             | bc::Opcode::AddIntImm
             | bc::Opcode::LtIntImm
+            | bc::Opcode::MulIntImm
+            | bc::Opcode::RemIntImm
+            | bc::Opcode::SubIntImm
             | bc::Opcode::Move
+            | bc::Opcode::CellRead
             | bc::Opcode::CloseUpvalues
-            | bc::Opcode::BindRead
             | bc::Opcode::GlobalRead
             | bc::Opcode::GetFieldIC
             | bc::Opcode::IndexGet

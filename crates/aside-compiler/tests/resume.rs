@@ -606,6 +606,7 @@ fn point_after_for_closes_iterator_before_resume_boundary() {
 #[test]
 fn unsupported_live_values_and_regions_report_source_diagnostics() {
     for body in [
+        r#"fn main(){flow("x");let mut x=0;point("p");wait(if true {x+=1;x} else {0});}"#,
         "fn main(){flow(\"x\");let read:fn()->int=||1;point(\"p\");let answer=wait(1);read()+answer}",
         "fn main(){flow(\"x\");try {point(\"p\");wait(1);}catch error {0}}",
         "fn helper(){prefixes+=1;1} fn main(){flow(\"x\");point(\"p\");let answer=wait(helper());answer}",

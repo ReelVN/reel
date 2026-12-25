@@ -36,6 +36,7 @@ Tuple constants and structural tuple/union/function types reference earlier reco
 - A `Signature` holds ordinary parameters, optional `rest`, result type, effects, and optional `PropertyBagTail`.
 - Script defaults use `Inline`. Each missing parameter starts uninitialized. The entry code evaluates its expression in declaration order under `NoWait` and stores the result with `BindInit`. Native defaults use `Constant`.
 - Parameter registers form a prefix (`0..n`). A declared parameter binding uses its parameter index for the binding and register. Explicit locals start after the prefix. A captured parameter and its defaults share the same lexical binding.
+- Plain local reads consume the register or use `Move` to preserve evaluation order. Shared cells use `CellRead`.
 - `CellNew` addresses an explicit binding or an omitted inline parameter. `BindInit` initializes once. Writes check initialization, type and mutability.
 - `NativeDef` declares canonical symbol, signature, ABI, and capabilities; `Native` `FunctionDef`s reuse that signature with `Ordinary` context.
 - `rest` packs surplus positional values into a fresh array; packed name entries hold `-1`, a static `SymbolId`, or a GC-traced immutable string. `ArgsSpread` captures sequences positionally and `ArgsNamedSpread` captures string-keyed own dictionary slots.
@@ -64,10 +65,9 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | Hex | Opcode | Operands / descriptor | Flow | Throw | Suspend |
 |---|---|---|---|---|---|
 | 0001 | LoadConst | d,k | next | yes | - |
-| 0002 | Move | d,x | next | no | - |
+| 0002 | Move | d,x | next | yes | - |
 | 0003 | LoadUninit | d | next (reset a loop binding) | no | - |
 | 0004 | BindInit | b,x | next (one-time initialization) | yes | - |
-| 0005 | BindRead | d,b | next | yes | - |
 | 0006 | BindWrite | b,x | next (runtime mutable check) | yes | - |
 | 0007 | CellNew | b | next (allocate uninitialized cell with BindingDef contract) | yes | - |
 | 0008 | CellRead | d,x | next | yes | - |
@@ -89,9 +89,12 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 002a | LoadInt16 | d,i16 | signed 16-bit integer | no | - |
 | 002b | AddIntImm | d,x,i8 | add a signed byte with normal numeric rules | yes | - |
 | 002c | LtIntImm | d,x,i8 | compare with a signed byte | yes | - |
+| 002d | MulIntImm | d,x,i8 | multiply by a signed byte | yes | - |
+| 002e | RemIntImm | d,x,i8 | remainder by a signed byte | yes | - |
+| 002f | SubIntImm | d,x,i8 | subtract a signed byte | yes | - |
 | 0030 | Jump | p | jump | no | - |
 | 0031 | BranchBool | x,p | jump on false, strict bool | yes | - |
-| 0032 | BranchNull | x,p | jump on null | no | - |
+| 0032 | BranchNull | x,p | jump on null | yes | - |
 | 0033 | ForRangeInit | base,end,inclusive | check the lower bound in base and set up a four-register window | yes | - |
 | 0034 | ForRangeStep | base,p | write the current element or jump when exhausted | yes | - |
 | 0035 | BranchProvided | x,p | jump for a supplied parameter, including null | no | - |

@@ -145,7 +145,7 @@ fn rhs_rebinding_uses_the_saved_object_value_for_simple_and_compound_writes() {
         let prepare = definition(f, saved, call);
         assert_eq!(
             f.code.instruction(prepare).unwrap().opcode,
-            bc::Opcode::BindRead as u16
+            bc::Opcode::CellRead as u16
         );
         assert_eq!(
             f.code.instruction(prepare).unwrap().operands[1],

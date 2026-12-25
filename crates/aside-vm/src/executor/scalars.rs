@@ -16,10 +16,12 @@ const OP_LOAD_CONST: u8 = Opcode::LoadConst as u8;
 const OP_LOAD_INT16: u8 = Opcode::LoadInt16 as u8;
 const OP_ADD_INT_IMM: u8 = Opcode::AddIntImm as u8;
 const OP_LT_INT_IMM: u8 = Opcode::LtIntImm as u8;
+const OP_MUL_INT_IMM: u8 = Opcode::MulIntImm as u8;
+const OP_REM_INT_IMM: u8 = Opcode::RemIntImm as u8;
+const OP_SUB_INT_IMM: u8 = Opcode::SubIntImm as u8;
 const OP_MOVE: u8 = Opcode::Move as u8;
 const OP_LOAD_UNINIT: u8 = Opcode::LoadUninit as u8;
 const OP_BIND_INIT: u8 = Opcode::BindInit as u8;
-const OP_BIND_READ: u8 = Opcode::BindRead as u8;
 const OP_BIND_WRITE: u8 = Opcode::BindWrite as u8;
 const OP_CELL_READ: u8 = Opcode::CellRead as u8;
 const OP_CAPTURE_READ: u8 = Opcode::CaptureRead as u8;
@@ -223,6 +225,9 @@ impl Vm {
                             | OP_LOAD_INT16
                             | OP_ADD_INT_IMM
                             | OP_LT_INT_IMM
+                            | OP_MUL_INT_IMM
+                            | OP_REM_INT_IMM
+                            | OP_SUB_INT_IMM
                             | OP_SUB
                             | OP_MUL
                             | OP_DIV
@@ -249,7 +254,6 @@ impl Vm {
                             | OP_FOR_RANGE_INIT
                             | OP_FOR_RANGE_STEP
                             | OP_JUMP
-                            | OP_BIND_READ
                             | OP_CELL_READ
                             | OP_EQ
                             | OP_NE
@@ -425,22 +429,20 @@ impl Vm {
                 }
                 OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR
                 | OP_BIT_XOR | OP_SHL | OP_SHR | OP_LT | OP_LE | OP_GT | OP_GE | OP_NEG
-                | OP_POS | OP_NOT | OP_BIT_NOT | OP_ADD_INT_IMM | OP_LT_INT_IMM => {
+                | OP_POS | OP_NOT | OP_BIT_NOT | OP_ADD_INT_IMM | OP_LT_INT_IMM
+                | OP_MUL_INT_IMM | OP_REM_INT_IMM | OP_SUB_INT_IMM => {
                     let left = read!(b);
                     let result = if matches!(op_u8, OP_NEG | OP_POS | OP_NOT | OP_BIT_NOT) {
                         unary(&self.heap, op_u8, left)
-                    } else if matches!(op_u8, OP_ADD_INT_IMM | OP_LT_INT_IMM) {
-                        let imm = Value::int(c as i8 as i64);
-                        binary(
-                            &self.heap,
-                            if op_u8 == OP_ADD_INT_IMM {
-                                OP_ADD
-                            } else {
-                                OP_LT
-                            },
-                            left,
-                            imm,
-                        )
+                    } else if matches!(op_u8, OP_ADD_INT_IMM..=OP_SUB_INT_IMM) {
+                        let op = match op_u8 {
+                            OP_ADD_INT_IMM => OP_ADD,
+                            OP_LT_INT_IMM => OP_LT,
+                            OP_MUL_INT_IMM => OP_MUL,
+                            OP_REM_INT_IMM => OP_REM,
+                            _ => OP_SUB,
+                        };
+                        binary(&self.heap, op, left, Value::int(c as i8 as i64))
                     } else {
                         let right = read!(c);
                         if op_u8 == OP_ADD
@@ -522,20 +524,11 @@ impl Vm {
                     write_val(&mut self.active.stack, reg_base, a, Value::bool(matched));
                     advance!(next_pc);
                 }
-                OP_BIND_READ | OP_CELL_READ => {
-                    let storage = if op_u8 == OP_CELL_READ {
-                        BindingStorage::Cell(Reg(b as u8))
-                    } else {
-                        self.program.package().functions[func_idx].bindings[word.bx() as usize]
-                            .storage
-                    };
-                    let raw = read!(storage.reg().0);
-                    let value = match storage {
-                        BindingStorage::Value(_) => raw,
-                        BindingStorage::Cell(_) => match self.read_upvalue(raw) {
-                            Ok(v) => v,
-                            Err(e) => fault!(heap_fault(e)),
-                        },
+                OP_CELL_READ => {
+                    let raw = read!(b);
+                    let value = match self.read_upvalue(raw) {
+                        Ok(v) => v,
+                        Err(e) => fault!(heap_fault(e)),
                     };
                     write_val(&mut self.active.stack, reg_base, a, value);
                     advance!(next_pc);

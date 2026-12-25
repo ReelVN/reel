@@ -92,13 +92,6 @@ fn register_target(
             b.last_method = Some((receiver, member, target));
             return Ok(target);
         }
-        if op == bc::Opcode::BindRead && instruction.operands[0] == reg.operand() {
-            let binding = &f.bindings[instruction.operands[1] as usize];
-            if !binding.mutable {
-                reg = binding.storage.reg();
-                continue;
-            }
-        }
         if op == bc::Opcode::BindInit
             && f.bindings[instruction.operands[0] as usize].storage.reg() == reg
         {
@@ -279,8 +272,7 @@ fn receiver_type(
                 continue;
             }
             match spec.opcode {
-                bc::Opcode::BindRead => return Ok(f.bindings[instruction.operands[1] as usize].ty),
-                bc::Opcode::Move => {
+                bc::Opcode::CellRead | bc::Opcode::Move => {
                     reg = Reg(instruction.operands[1] as u8);
                     pc = Pc(start as u32);
                     continue 'resolve;

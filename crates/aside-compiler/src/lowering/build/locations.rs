@@ -480,13 +480,37 @@ impl FunctionBuilder<'_, '_> {
             self.l.b.span = self.span(current);
             let opcode = binary(operator)
                 .ok_or_else(|| self.l.b.error(ErrorKind::Unsupported, "compound operator"))?;
-            let left = self.read_location(*targets.last().expect("assignment target"))?;
-            let Some(right) = self.value(rhs, depth)? else {
+            let location = *targets.last().unwrap();
+            let slot = if let PreparedLocation::Name { node, .. } = location {
+                self.local_operand(node)?
+            } else {
+                None
+            };
+            let left = if let Some(reg) = slot
+                && self.plain_operand(rhs)?
+            {
+                reg
+            } else {
+                self.read_location(location)?
+            };
+            let Some(right) = self.operand(rhs, depth)? else {
                 self.release(left);
                 self.release_locations(targets)?;
                 return Ok(());
             };
-            self.binary_op(opcode, left, right, current, Demand::Value)?
+            // A private, untyped mutable local already had its initialization
+            // checked by the read. Store the arithmetic result in its register.
+            let dest = if let Some(reg) = slot
+                && self.def.bindings[reg.index()].mutable
+                && self.l.package.types[self.def.bindings[reg.index()].ty.index()]
+                    == bc::TypeDef::Builtin(bc::BuiltinType::Any)
+            {
+                targets.pop();
+                Demand::Into(reg)
+            } else {
+                Demand::Value
+            };
+            self.binary_op(opcode, left, right, current, dest)?
         } else {
             let Some(value) = self.value(rhs, depth)? else {
                 self.release_locations(targets)?;

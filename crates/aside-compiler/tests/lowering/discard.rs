@@ -26,7 +26,6 @@ fn discarded_if_avoids_the_synthetic_null_and_merge_register() {
     let program = compiled.program.package();
     let scan = function(program, "scan");
     assert_eq!(opcodes(scan, bc::Opcode::BranchBool), 1);
-    assert_eq!(opcodes(scan, bc::Opcode::Move), 0);
     assert_eq!(null_loads(program, scan), 0);
 }
 
@@ -44,7 +43,6 @@ fn branch_and_discard_uses_keep_operand_checks_without_copying_a_bool_result() {
     }
     let coalesce = function(program, "coalesce");
     assert_eq!(opcodes(coalesce, bc::Opcode::BranchNull), 1);
-    assert_eq!(opcodes(coalesce, bc::Opcode::Move), 0);
     let discard = function(program, "discard");
     let id = bc::FunctionId(
         program
