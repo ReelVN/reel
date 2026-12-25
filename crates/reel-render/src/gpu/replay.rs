@@ -45,11 +45,11 @@ pub(super) struct Context<'a> {
     pub(super) coverage_pipeline: Option<Arc<wgpu::RenderPipeline>>,
     pub(super) retained_cache:
         &'a crate::common::retained::Cache<super::retained::TransitionOutput, Quality>,
-    pub(super) selection: Arc<crate::common::retained::Plan>,
+    pub(super) selection: crate::common::retained::Plan,
     pub(super) transition_reads: Vec<super::retained::TransitionRead>,
     pub(super) target_bytes: u64,
     pub(super) target_allocations: super::target_cache::Checkout,
-    pub(super) available_targets: Vec<Target>,
+    pub(super) available_targets: crate::common::target_cache::Scratch<Target>,
     pub(super) target_writes: crate::common::target_writes::TargetWrites,
     pub(super) instance_batch: Option<super::draw::InstanceBatch>,
     pub(super) paint_batch: Option<super::draw::PaintBatch>,

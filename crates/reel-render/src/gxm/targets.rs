@@ -35,8 +35,8 @@ impl Context<'_> {
                 })
                 && target.view.target_storage() == Some(layout.storage)
         };
-        let mut target = if let Some(index) = self.available_targets.iter().rposition(matches) {
-            self.available_targets.swap_remove(index)
+        let mut target = if let Some(target) = self.available_targets.take(matches) {
+            target
         } else {
             self.target_bytes = self
                 .target_bytes
@@ -107,7 +107,7 @@ impl Context<'_> {
     }
     pub(super) fn recycle_target(&mut self, target: Target) -> Result<(), GpuError> {
         if !target.is_pinned() {
-            self.available_targets.push(target);
+            self.available_targets.recycle(target, None);
         }
         Ok(())
     }

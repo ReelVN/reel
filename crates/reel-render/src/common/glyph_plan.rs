@@ -57,7 +57,7 @@ impl Plan {
         prepare: &mut impl Prepare,
     ) -> Result<Self, GpuError> {
         let mut plan = Self::default();
-        let mut streams = Vec::new();
+        let mut streams = smallvec::SmallVec::<[Stream; 4]>::new();
         // Auxiliary mask and transition streams use the work stack. Primary
         // drawings already have an iterator in the replay's reverse order.
         let mut frames = frames.rev();
@@ -87,7 +87,7 @@ impl Plan {
             })
         }) {
             let mut outer = stream.outer;
-            let mut scopes: Vec<Scope<'_>> = Vec::new();
+            let mut scopes = smallvec::SmallVec::<[Scope; 4]>::new();
             let mut clip_depth = 0usize;
             let mut next = 0;
             let mut transition = stream.drawing.transitions().partition_point(|definition| {

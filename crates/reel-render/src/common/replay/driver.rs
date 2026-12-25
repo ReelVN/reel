@@ -299,7 +299,12 @@ impl<'a, T: Clone> Stream<'a, T> {
         }
         let scissor = backend.state().scissor;
         if let Some(mask) = group.mask {
-            let child = self.begin_mask(mask, &group, output, scissor, at)?;
+            let (child, mask) = self.begin_mask(mask, &group, output, scissor, at)?;
+            if let Some(coverage) = backend.scratch().mask(mask.key) {
+                self.finish_mask(mask, coverage, backend)?;
+                return Ok(None);
+            }
+            self.pending = Some(Pending::Mask(mask));
             return backend.start_stream(child, self.feedback_live).map(Some);
         }
         backend.combine_group(

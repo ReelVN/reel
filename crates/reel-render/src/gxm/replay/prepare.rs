@@ -54,7 +54,7 @@ pub(in crate::gxm) fn prepare(
         retained_inputs: Vec::new(),
         warm,
         targets: Vec::new(),
-        available_targets: Vec::new(),
+        available_targets: Default::default(),
         target_writes: Default::default(),
         target_bytes: 0,
         geometry_cache,

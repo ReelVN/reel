@@ -55,7 +55,7 @@ pub(super) struct Context<'a> {
     pub retained_inputs: Vec<Target>,
     pub warm: Option<usize>,
     pub targets: Vec<Target>,
-    pub available_targets: Vec<Target>,
+    pub available_targets: crate::common::target_cache::Scratch<Target>,
     pub target_writes: crate::common::target_writes::TargetWrites,
     pub target_bytes: u64,
     pub geometry_cache: &'a mut super::geometry::Cache,

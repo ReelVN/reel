@@ -147,8 +147,8 @@ pub(crate) enum OpaquePaint {
 }
 pub struct Mesh {
     pub(crate) bounded_color: super::precision::BoundedColor,
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
+    pub vertices: smallvec::SmallVec<[Vertex; 4]>,
+    pub indices: smallvec::SmallVec<[u32; 6]>,
 }
 impl Mesh {
     pub(crate) fn from_geometry(
@@ -156,11 +156,11 @@ impl Mesh {
         indices: Vec<u32>,
         bounded_color: super::precision::BoundedColor,
     ) -> Self {
-        let mut mesh = Self::new();
-        mesh.vertices = vertices;
-        mesh.indices = indices;
-        mesh.bounded_color = bounded_color;
-        mesh
+        Self {
+            vertices: vertices.into(),
+            indices: indices.into(),
+            bounded_color,
+        }
     }
     /// Solid glyph color uses the atlas's linear coverage channel directly.
     /// Gradient or adjusted brushes retain their existing color operations.
@@ -293,15 +293,15 @@ impl Mesh {
     pub(crate) fn new() -> Self {
         Self {
             bounded_color: super::precision::BoundedColor::UNKNOWN,
-            vertices: Vec::new(),
-            indices: Vec::new(),
+            vertices: Default::default(),
+            indices: Default::default(),
         }
     }
     /// Build an unpainted local mesh from an existing fill tessellation.
     pub(crate) fn from_fill(positions: &[[f32; 2]], indices: &[u32]) -> Self {
         Self {
             vertices: positions.iter().copied().map(Vertex::fill).collect(),
-            indices: indices.to_vec(),
+            indices: smallvec::SmallVec::from_slice(indices),
             ..Self::new()
         }
     }

@@ -19,10 +19,10 @@ impl Context<'_> {
         } else {
             self.quality
         };
-        let mut target = if let Some(index) = self.available_targets.iter().rposition(|target| {
+        let mut target = if let Some(target) = self.available_targets.take(|target| {
             target.storage_size() == size && target.texture.format() == quality.format
         }) {
-            self.available_targets.swap_remove(index)
+            target
         } else {
             let cost = target_bytes(size, quality)?;
             self.target_bytes = self
@@ -69,7 +69,7 @@ impl Context<'_> {
         if target.is_pinned() {
             return Ok(());
         }
-        self.available_targets.push(target);
+        self.available_targets.recycle(target, None);
         Ok(())
     }
 }

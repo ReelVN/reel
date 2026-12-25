@@ -77,6 +77,29 @@ impl<'a, T> Stream<'a, T> {
         (self.size, scissor, parent.mesh_clip)
     }
 
+    pub(super) fn finish_mask(
+        &self,
+        mask: super::MaskComposition<'a, T>,
+        finished: T,
+        backend: &mut (impl ChildOutput<Target = T> + GroupEffects),
+    ) -> Result<(), GpuError> {
+        let target = self.scopes.last().target();
+        match mask.paint {
+            MaskPaint::Effect(terminal) => backend.terminal_effect(
+                self.cursor.drawing,
+                target,
+                &mask.source,
+                terminal,
+                Some((&finished, false)),
+            )?,
+            MaskPaint::Group(paint, mode) => {
+                backend.combine_group(target, &mask.source, Some((&finished, mode)), paint)?;
+            }
+        }
+        backend.scratch().recycle(finished, Some(mask.key));
+        backend.recycle_source(mask.source)
+    }
+
     /// Only a warm-up transfers the finished child directly to the caller.
     /// All other passes resume the parent or replace the child with its next pass.
     pub(crate) fn resume_child(
@@ -86,28 +109,7 @@ impl<'a, T> Stream<'a, T> {
     ) -> Result<Option<T>, GpuError> {
         let parent = streams.last_mut().expect("parent stream");
         match parent.pending.take().expect("suspended composition") {
-            Pending::Mask(mask) => {
-                let target = parent.scopes.last().target();
-                match mask.paint {
-                    MaskPaint::Effect(terminal) => backend.terminal_effect(
-                        parent.cursor.drawing,
-                        target,
-                        &mask.source,
-                        terminal,
-                        Some((&finished, false)),
-                    )?,
-                    MaskPaint::Group(paint, mode) => {
-                        backend.combine_group(
-                            target,
-                            &mask.source,
-                            Some((&finished, mode)),
-                            paint,
-                        )?;
-                    }
-                }
-                backend.recycle_source(mask.source)?;
-                backend.recycle_source(finished)?;
-            }
+            Pending::Mask(mask) => parent.finish_mask(mask, finished, backend)?,
             Pending::Transition(Transition::Warm) => return Ok(Some(finished)),
             Pending::Transition(Transition::Previous(definition)) => {
                 let pass = parent.cursor.incoming(

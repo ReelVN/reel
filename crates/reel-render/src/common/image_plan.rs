@@ -37,7 +37,7 @@ pub(crate) fn collect<'a>(
         masks: Vec::new(),
     };
     let mut seen = HashSet::new();
-    let mut drawings = Vec::new();
+    let mut drawings = smallvec::SmallVec::<[_; 2]>::new();
     let mut visited_drawings = HashSet::new();
     for frame in frames {
         let at = frame.commands().get(0).map_or(
@@ -59,7 +59,7 @@ pub(crate) fn collect<'a>(
         let mut visited = HashSet::new();
         let mut used = Vec::new();
         let mut used_handles = HashSet::new();
-        let mut streams = Vec::new();
+        let mut streams = smallvec::SmallVec::<[_; 4]>::new();
         streams.push((frame.commands(), Some(0)));
         for transition in frame.transitions() {
             if !selection.transition_needed(transition) || capture && !transition.capture_included {
@@ -186,7 +186,7 @@ pub(crate) fn collect<'a>(
             if size.contains(&0) || size.iter().any(|&n| n > max_dimension) {
                 return Err(GpuError::InvalidSize);
             }
-            plan.images.push(Required {source, at});
+            plan.images.push(Required { source, at });
         }
     }
     Ok(plan)

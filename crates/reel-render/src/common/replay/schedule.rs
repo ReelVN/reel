@@ -23,6 +23,7 @@ impl<'a, T> Stream<'a, T> {
 
 pub(crate) trait ParentReplay {
     type Target;
+    fn scratch(&mut self) -> &mut crate::common::target_cache::Scratch<Self::Target>;
 
     fn selection(&self) -> &retained::Plan;
     /// Write one image batch or one ordinary draw, returning the number of commands used.

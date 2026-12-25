@@ -1,6 +1,9 @@
 use super::*;
 impl ParentReplay for Context<'_> {
     type Target = Target;
+    fn scratch(&mut self) -> &mut crate::common::target_cache::Scratch<Target> {
+        &mut self.available_targets
+    }
 
     fn selection(&self) -> &crate::common::retained::Plan {
         &self.selection

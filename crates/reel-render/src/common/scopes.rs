@@ -3,13 +3,14 @@ use super::{GpuError, mesh::RectClip, scissor::Scissor};
 pub(crate) use cull::invisible_group;
 use reel_ui::frame::{CommandOrigin, FrameDraw, FrameGroup, FrameOp, LocalId, RecordLocation};
 use reel_ui::{imaging::record::Clip, kurbo::Affine};
+use smallvec::SmallVec;
 use std::ops::Range;
 
 /// Proves source-over isolation redundant once per command stream. The compact
 /// result is independent of the backend and preserves command/capture identities.
 pub(crate) struct GroupPlan {
-    inline: Vec<u8>,
-    source_child: Vec<u8>,
+    inline: SmallVec<[u8; 16]>,
+    source_child: SmallVec<[u8; 16]>,
 }
 struct PlannedGroup {
     start: usize,
@@ -31,14 +32,14 @@ impl GroupPlan {
             .any(|c| matches!(c.op, FrameOp::PushGroup(_)))
         {
             return Self {
-                inline: Vec::new(),
-                source_child: Vec::new(),
+                inline: SmallVec::new(),
+                source_child: SmallVec::new(),
             };
         }
         let bytes = commands.len().div_ceil(8);
-        let mut inline = vec![0; bytes];
-        let mut source_child = vec![0; bytes];
-        let mut stack: Vec<PlannedGroup> = Vec::new();
+        let mut inline = smallvec::smallvec![0; bytes];
+        let mut source_child = smallvec::smallvec![0; bytes];
+        let mut stack = SmallVec::<[PlannedGroup; 8]>::new();
         let mut transitions = transitions.peekable();
         let mut capture_exclusions = capture_exclusions.peekable();
         for (index, command) in commands.iter().enumerate() {

@@ -121,6 +121,7 @@ enum MaskPaint<'a> {
 }
 
 struct MaskComposition<'a, T> {
+    key: super::target_cache::MaskKey,
     source: T,
     scissor: Scissor,
     paint: MaskPaint<'a>,
@@ -363,25 +364,36 @@ impl<'a, T> Stream<'a, T> {
         parent.target.replace(source).expect("clip source")
     }
 
-    pub(crate) fn begin_mask(
+    fn begin_mask(
         &mut self,
         mask: MaskUse,
         group: &Scope<'a, T>,
         output: GroupOutput<'a, T>,
         scissor: Scissor,
         at: RecordLocation,
-    ) -> Result<StreamSource<'a>, GpuError> {
-        let (child, mode) = self.cursor.mask(mask, self.transform, scissor, at)?;
+    ) -> Result<(StreamSource<'a>, MaskComposition<'a, T>), GpuError> {
+        let (child, mode) = self
+            .cursor
+            .mask(mask, self.transform, Scissor::full(self.size), at)?;
         let paint = match output.terminal {
             Some(effect) => MaskPaint::Effect(effect),
             None => MaskPaint::Group(group.paint(), mode),
         };
-        self.pending = Some(Pending::Mask(MaskComposition {
-            source: output.source,
-            scissor,
-            paint,
-        }));
-        Ok(child)
+        let key = super::target_cache::MaskKey {
+            drawing: std::ptr::from_ref(self.cursor.drawing) as usize,
+            id: mask.mask,
+            size: self.size,
+            transform: child.transform,
+        };
+        Ok((
+            child,
+            MaskComposition {
+                key,
+                source: output.source,
+                scissor,
+                paint,
+            },
+        ))
     }
 
     /// Restore the parent raster after local mask processing. Only an isolated

@@ -454,7 +454,6 @@ impl Renderer {
         self.gpu.check()?;
         self.images.prune();
         self.glyphs.prune();
-        let selection = Arc::new(selection);
         let mut plan = super::image_plan::collect(
             std::iter::once(frame).chain(second.map(|(frame, _)| frame)),
             self.gpu.device.limits().max_texture_dimension_2d,
@@ -601,7 +600,7 @@ impl Renderer {
             transition_reads: Vec::new(),
             target_bytes,
             target_allocations: self.targets.checkout(),
-            available_targets: Vec::new(),
+            available_targets: Default::default(),
             target_writes: Default::default(),
             paint_batch: None,
             instance_batch: None,

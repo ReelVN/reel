@@ -67,7 +67,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     )
     .unwrap();
     assert_eq!(mesh.vertices.len(), 6);
-    assert_eq!(mesh.indices, [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
+    assert_eq!(mesh.indices.as_slice(), [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
     // The top middle vertex moved from (50, 20) to (60, 30) before stage transforms.
     assert_eq!(mesh.vertices[1].position, [0., 0.]);
     assert_eq!(mesh.vertices[1].uv, [16. / 128., -10. / 64.]);
@@ -119,7 +119,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     draw.transform = Affine::translate((0., 50.));
     let hidden = project(&draw).unwrap();
     assert!(hidden.indices.is_empty());
-    assert_eq!(hidden.vertices.capacity(), 0);
+    assert!(hidden.vertices.is_empty());
     // A discarded row may still have an invalid source transform.
     draw.brush_transform = Affine::scale_non_uniform(1., f64::from(f32::MAX) * 64. / 58.);
     assert!(matches!(project(&draw), Err(GpuError::Unsupported { .. })));

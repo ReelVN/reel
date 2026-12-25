@@ -133,7 +133,7 @@ fn packing_rebases_adjacent_meshes_at_the_u16_boundary() {
         let mut first = Mesh::new();
         first.quad(Rect::new(1., 1., 3., 3.), Rect::ZERO).unwrap();
         first.vertices.resize(n - 4, first.vertices[0]);
-        first.indices = vec![0, 1, (n - 5) as u32];
+        first.indices = smallvec::smallvec![0, 1, (n - 5) as u32];
         let mut second = Mesh::new();
         second.quad(Rect::new(4., 5., 6., 7.), Rect::ZERO).unwrap();
         let last = second

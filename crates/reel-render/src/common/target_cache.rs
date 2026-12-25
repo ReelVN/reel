@@ -36,3 +36,38 @@ impl<T> TargetPool<T> {
         self.0.retain(|(_, target)| !idle(target));
     }
 }
+
+/// A mask belongs to one immutable drawing and one physical raster.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct MaskKey {
+    pub drawing: usize,
+    pub id: u32,
+    pub size: [u32; 2],
+    pub transform: reel_ui::kurbo::Affine,
+}
+
+/// Already consumed targets are immediately writable. A mask can be read again
+/// before its next write without pinning storage or extending the frame budget.
+pub(crate) struct Scratch<T>(smallvec::SmallVec<[(Option<MaskKey>, T); 4]>);
+
+impl<T> Default for Scratch<T> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<T> Scratch<T> {
+    pub fn take(&mut self, fits: impl Fn(&T) -> bool) -> Option<T> {
+        let index = self.0.iter().rposition(|(_, target)| fits(target))?;
+        Some(self.0.swap_remove(index).1)
+    }
+
+    pub fn mask(&mut self, key: MaskKey) -> Option<T> {
+        let index = self.0.iter().position(|(tag, _)| *tag == Some(key))?;
+        Some(self.0.swap_remove(index).1)
+    }
+
+    pub fn recycle(&mut self, target: T, mask: Option<MaskKey>) {
+        self.0.push((mask, target));
+    }
+}
