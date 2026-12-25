@@ -221,6 +221,15 @@ fn epoch_fault_preserves_settled_terminal_and_fails_live_activity_once() {
         .unwrap();
     assert_eq!(epoch, MediaEpoch(8));
     assert_eq!(
+        rig.service().announce(active, 1).unwrap_err().kind,
+        AudioErrorKind::Unavailable
+    );
+    let incoming = rig.request(1, false).sound;
+    let bytes = incoming.resident_bytes();
+    let rejected = rig.service().queue(active, 1, incoming).unwrap_err();
+    assert_eq!(rejected.reason.code, RejectCode::Unavailable);
+    assert_eq!(rejected.request.resident_bytes(), bytes);
+    assert_eq!(
         rig.service()
             .fail_output(AudioErrorKind::DeviceFailure)
             .unwrap(),

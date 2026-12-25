@@ -349,19 +349,11 @@ impl AudioActivityService {
         })
     }
     pub fn announce(&mut self, id: MediaId, index: u64) -> Result<(), AudioError> {
-        let entry = Entry::active(&mut self.entries, id)
-            .ok_or_else(|| AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended"))?;
-        entry.playback.announce(index)
+        self.live_mut(id)?.playback.announce(index)
     }
     /// Release a held activity and report whether the mixer accepted startup.
     pub fn start(&mut self, id: MediaId) -> bool {
-        if self.failed.is_some() {
-            return false;
-        }
-        let Some(entry) = Entry::active(&mut self.entries, id) else {
-            return false;
-        };
-        entry.playback.start()
+        self.live_mut(id).is_ok_and(|entry| entry.playback.start())
     }
     pub fn queue(
         &mut self,
@@ -369,13 +361,20 @@ impl AudioActivityService {
         index: u64,
         sound: DecodedSound,
     ) -> Result<(), Rejected<DecodedSound>> {
-        let Some(entry) = Entry::active(&mut self.entries, id) else {
-            return Err(Rejected {
+        match self.live_mut(id) {
+            Ok(entry) => entry.playback.queue(index, sound),
+            Err(error) => Err(Rejected {
                 request: sound,
-                reason: RejectReason::new(RejectCode::InvalidRequest, "audio has ended"),
-            });
-        };
-        entry.playback.queue(index, sound)
+                reason: RejectReason::new(
+                    if error.kind == AudioErrorKind::Unavailable {
+                        RejectCode::Unavailable
+                    } else {
+                        RejectCode::InvalidRequest
+                    },
+                    error.message,
+                ),
+            }),
+        }
     }
     /// False means absent or already settled; an existing terminal is immutable.
     pub fn stop(&mut self, id: MediaId) -> bool {
@@ -507,12 +506,9 @@ impl AudioActivityService {
             needs_turn,
         }
     }
-    /// Called after the output faults or is stopped permanently. Advances the
-    /// service generation, but never rewrites accepted request identities or
-    /// settled terminals. Live activities receive Failed with their ORIGINAL
-    /// epoch during bounded maintenance, so existing exact waits can settle.
-    /// This is NOT recovery. Host must fence/drop old fill.
-    /// Repeated faults are idempotent; exhaustion refuses without wrapping.
+    /// Close admission and advance the epoch after an output failure.
+    /// Maintenance settles pending activities with the epoch used at admission.
+    /// The host closes the old output separately.
     pub fn fail_output(&mut self, reason: AudioErrorKind) -> Result<MediaEpoch, AudioError> {
         if self.failed.is_some() {
             return Ok(self.epoch);
