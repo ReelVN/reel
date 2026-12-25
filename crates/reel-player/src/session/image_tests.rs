@@ -444,24 +444,8 @@ fn author_image_gpu_fit_alpha_and_clip_pixels() {
     let limits = GpuLimits::default();
     let gpu =
         pollster::block_on(Gpu::request(&instance, None, DeviceGeneration(1), limits)).unwrap();
-    eprintln!("adapter={:?}", gpu.adapter.get_info());
     let mut renderer = Renderer::new(gpu);
     let prepared = renderer.prepare(&first_frame).unwrap();
-    eprintln!(
-        "frame commands={}, groups={}, clips={}, prepared={:?}",
-        first_frame.commands().len(),
-        first_frame
-            .commands()
-            .iter()
-            .filter(|command| matches!(command.op, FrameOp::PushGroup(_)))
-            .count(),
-        first_frame
-            .commands()
-            .iter()
-            .filter(|command| matches!(command.op, FrameOp::PushClip(_)))
-            .count(),
-        renderer.usage()
-    );
     let pixels = renderer.readback(prepared).unwrap();
     fn linear(byte: u8) -> f32 {
         let c = f32::from(byte) / 255.;
@@ -481,45 +465,48 @@ fn author_image_gpu_fit_alpha_and_clip_pixels() {
     ];
     // Uncovered stage pixels and translucent images composite over opaque black.
     let background = [0., 0., 0., 1.];
-    let over_background = |pixel: [f32; 4]| -> [f32; 4] {
-        std::array::from_fn(|channel| pixel[channel] + background[channel] * (1. - pixel[3]))
-    };
-    for (x, y, expected) in [
-        (20, 20, red),
-        (120, 20, blue),
-        (170, 20, [0.; 4]),
-        (190, 20, red),
-        (250, 20, blue),
-        (190, 55, [0.; 4]),
-        (290, 20, red),
-        (350, 20, blue),
-        (290, 55, [0.; 4]),
-        (20, 130, [0.; 4]),
-        (20, 150, red),
-        (80, 150, blue),
-        (20, 195, [0.; 4]),
-        (110, 150, [0.; 4]),
-        (140, 150, red.map(|c| c * 0.5)),
-        (200, 150, blue.map(|c| c * 0.5)),
-        (230, 150, [0.; 4]),
-        (140, 215, [0.; 4]),
-        (260, 130, red),
-        (320, 130, blue),
-        (350, 150, [0.; 4]),
-    ] {
-        let expected = over_background(expected);
-        let actual = pixels[y * 640 + x];
-        for channel in 0..4 {
+    let check = |pixels: &[[f32; 4]], points: &[(usize, usize, [f32; 4])]| {
+        for &(x, y, mut expected) in points {
+            expected[3] = 1.;
+            let actual = pixels[y * 640 + x];
             assert!(
-                (actual[channel] - expected[channel]).abs() < 0.006,
+                actual
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| (a - b).abs() < 0.006),
                 "({x},{y}) actual={actual:?} expected={expected:?}"
             );
         }
-    }
+    };
+    check(
+        &pixels,
+        &[
+            (20, 20, red),
+            (120, 20, blue),
+            (170, 20, [0.; 4]),
+            (190, 20, red),
+            (250, 20, blue),
+            (190, 55, [0.; 4]),
+            (290, 20, red),
+            (350, 20, blue),
+            (290, 55, [0.; 4]),
+            (20, 130, [0.; 4]),
+            (20, 150, red),
+            (80, 150, blue),
+            (20, 195, [0.; 4]),
+            (110, 150, [0.; 4]),
+            (140, 150, red.map(|c| c * 0.5)),
+            (200, 150, blue.map(|c| c * 0.5)),
+            (230, 150, [0.; 4]),
+            (140, 215, [0.; 4]),
+            (260, 130, red),
+            (320, 130, blue),
+            (350, 150, [0.; 4]),
+        ],
+    );
     assert!(!renderer.has_pending());
     let pooled_targets = renderer.usage().targets;
-    // Exercise the same author's source edit through the live widget projection,
-    // not a renderer-only replacement of the PNG brush.
+    // Edit the source through the author script and live widget projection.
     let mut id = 1;
     advance(&mut driver, &mut bridge, root, &mut id);
     drive(&mut driver);
@@ -528,24 +515,17 @@ fn author_image_gpu_fit_alpha_and_clip_pixels() {
     let changed_pixels = renderer
         .readback(renderer.prepare(&changed_frame).unwrap())
         .unwrap();
-    let jpeg_background = [linear(20), linear(48), linear(88), 1.];
-    let jpeg_center = [linear(255), linear(200), linear(48), 1.];
-    for (x, y, expected, tolerance) in [
-        (5, 5, jpeg_background, 0.025),
-        (40, 40, jpeg_center, 0.025),
-        (20, 85, background, 0.006),
-        (120, 20, background, 0.006),
-        (190, 20, red, 0.006),
-        (250, 20, over_background(blue), 0.006),
-    ] {
-        let actual = changed_pixels[y * 640 + x];
-        for channel in 0..4 {
-            assert!(
-                (actual[channel] - expected[channel]).abs() < tolerance,
-                "changed ({x},{y}) actual={actual:?} expected={expected:?}"
-            );
-        }
-    }
+    check(
+        &changed_pixels,
+        &[
+            (5, 5, [linear(20), linear(48), linear(88), 1.]),
+            (40, 40, [linear(255), linear(200), linear(48), 1.]),
+            (20, 85, background),
+            (120, 20, background),
+            (190, 20, red),
+            (250, 20, blue),
+        ],
+    );
     assert_eq!(renderer.usage().targets, pooled_targets);
     let window_frame = frame_with_info(
         &mut driver,
@@ -560,7 +540,6 @@ fn author_image_gpu_fit_alpha_and_clip_pixels() {
     let prepared = renderer
         .prepare(&window_frame)
         .expect("the default window extent must fit default GPU budgets");
-    eprintln!("default window 960x540 prepared={:?}", renderer.usage());
     let window_pixels = renderer.readback(prepared).unwrap();
     assert_eq!(window_pixels.len(), 960 * 540);
     assert!(!renderer.has_pending());

@@ -27,19 +27,27 @@ fn packaged_image(size: [u32; 2], pixels: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) static PANELS: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    let pixels = (0..160 * 90)
-        .flat_map(|i| {
-            if i % 160 < 80 {
-                [224, 64, 48, 255]
-            } else {
-                [32, 112, 224, 128]
-            }
+    let pixels = image::RgbaImage::from_fn(160, 90, |x, _| {
+        image::Rgba(if x < 80 {
+            [224, 64, 48, 255]
+        } else {
+            [32, 112, 224, 128]
         })
-        .collect::<Vec<_>>();
+    });
     packaged_image([160, 90], &pixels)
 });
-static SUN: LazyLock<Vec<u8>> =
-    LazyLock::new(|| packaged_image([96, 96], &[244, 172, 32, 255].repeat(96 * 96)));
+static SUN: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let pixels = image::RgbaImage::from_fn(96, 96, |x, y| {
+        image::Rgba(
+            if x.abs_diff(48).pow(2) + y.abs_diff(48).pow(2) <= 32 * 32 {
+                [255, 200, 48, 255]
+            } else {
+                [20, 48, 88, 255]
+            },
+        )
+    });
+    packaged_image([96, 96], &pixels)
+});
 pub(crate) mod memory_reader;
 mod packed;
 mod streaming;
@@ -68,6 +76,18 @@ pub(crate) fn fixture_directory() -> ResourceDirectory {
         std::fs::write(assets.join("panels.png"), &*PANELS).unwrap();
         std::fs::write(assets.join("sun.jpg"), &*SUN).unwrap();
         std::fs::write(assets.join("chime.wav"), CHIME).unwrap();
+        for font in [
+            "fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf",
+            "fonts/reel-shaping/ReelShaping-Regular.ttf",
+        ] {
+            let path = dir.path().join(font);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(
+                std::path::Path::new("../../tests/fixtures").join(font),
+                path,
+            )
+            .unwrap();
+        }
         dir
     });
     ResourceTarget::default().directory(ROOT.path().to_owned())
