@@ -169,7 +169,7 @@ impl Vm {
         let validation = if !changed && work.index < work.len {
             item_work
         } else if !changed && removing_dict {
-            // Compact the private connection/version arrays at publication, after
+            // Compact the connection metadata at publication, after
             // bindings added during the sliced dictionary copy have been accounted for.
             self.heap.model_dict_remove_work(receiver, work.offset)?
         } else {

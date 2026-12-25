@@ -79,14 +79,11 @@ impl Heap {
             .object(self.key(prepared)?)?
             .extras(&self.changes)
             .model_metadata;
-        for slot in [ModelSlot::Properties, ModelSlot::Versions] {
-            let array = self.model_slot(dict, slot)?;
-            if !array.same_bits(Value::NULL) {
-                self.remove_model_metadata_position(array, removed)?;
-            }
-            self.set_field(metadata, slot as u32, array)?;
+        let array = self.model_slot(dict, ModelSlot::Properties)?;
+        if !array.same_bits(Value::NULL) {
+            self.remove_model_metadata_position(array, removed)?;
         }
-        Ok(())
+        self.set_field(metadata, ModelSlot::Properties as u32, array)
     }
 
     pub(crate) fn model_dict_remove_work(
@@ -97,17 +94,14 @@ impl Heap {
         if !self.is_model_dict(dict)? {
             return Ok(0);
         }
-        let mut work = 0;
-        for slot in [ModelSlot::Properties, ModelSlot::Versions] {
-            let array = self.model_slot(dict, slot)?;
-            if !array.same_bits(Value::NULL) {
-                let len = self.sequence_len(array)?;
-                if removed < len {
-                    work += u64::from(len - removed - 1) * 2 + 1;
-                }
+        let array = self.model_slot(dict, ModelSlot::Properties)?;
+        if !array.same_bits(Value::NULL) {
+            let len = self.sequence_len(array)?;
+            if removed < len {
+                return Ok(u64::from(len - removed - 1) * 2 + 1);
             }
         }
-        Ok(work)
+        Ok(0)
     }
 
     fn remove_model_metadata_position(
@@ -253,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn model_dict_remove_preserves_bindings_versions_and_claims_added_between_slices() {
+    fn model_dict_remove_preserves_bindings_and_claims_added_between_slices() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let dict = model(&mut heap, &[10, 20, 30]);
         let prepared = prepare_remove(&mut heap, dict, 0);
@@ -269,7 +263,6 @@ mod tests {
             field: 0,
         };
         heap.bind_host_property(retained, reference).unwrap();
-        heap.track_host_writes(dict).unwrap();
         let claim = heap.alloc_array(&[Value::int(42)]).unwrap();
         heap.set_property_claim(retained, claim).unwrap();
         heap.set_property_claim(removed, claim).unwrap();
@@ -280,11 +273,14 @@ mod tests {
         heap.commit_dict_remove(dict, prepared, 0).unwrap();
         assert!(heap.property_claim(retained).unwrap().same_bits(claim));
         assert!(heap.property_claim(removed).unwrap().same_bits(Value::NULL));
-        assert_eq!(heap.host_write_version(dict, 1).unwrap(), 0);
         heap.dict_store(upstream, 0, Value::int(0), Value::int(21))
             .unwrap();
         assert_eq!(heap.dict_entry(dict, 0).unwrap().1.as_int(), Some(21));
-        assert_eq!(heap.host_write_version(dict, 1).unwrap(), 1);
+        assert!(
+            heap.property_claim(retained)
+                .unwrap()
+                .same_bits(Value::NULL)
+        );
     }
 
     fn collect(heap: &mut Heap) {
@@ -303,7 +299,6 @@ mod tests {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let dict = model(&mut heap, &[0; 64]);
         heap.add_root(RootOwner(0), RootKind::Host, dict).unwrap();
-        heap.track_host_writes(dict).unwrap();
         let mut early = None;
         for iteration in 0..2048 {
             remove(&mut heap, dict, 0);
@@ -315,7 +310,6 @@ mod tests {
                 field: heap.model_field(dict, 63).unwrap(),
             };
             heap.set_property_claim(property, Value::int(next)).unwrap();
-            heap.record_host_write(dict, property.field).unwrap();
             if iteration % 64 == 63 {
                 collect(&mut heap);
                 if early.is_none() {
@@ -330,7 +324,6 @@ mod tests {
         assert_eq!(after.payload_bytes, early.payload_bytes);
         assert_eq!(heap.dict_len(dict).unwrap(), 64);
         assert_eq!(heap.model_field(dict, 63).unwrap(), 2111);
-        assert_eq!(heap.host_write_version(dict, 2111).unwrap(), 1);
     }
 
     #[test]

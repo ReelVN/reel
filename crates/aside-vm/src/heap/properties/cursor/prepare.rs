@@ -357,8 +357,7 @@ impl Batch {
         } else {
             u64::from(heap.sequence_len(entry.reactive)?)
         };
-        self.commit_work +=
-            48 + notifications * 8 + heap.property_storage_work(property, self.script)?;
+        self.commit_work += 48 + notifications * 8;
         self.cursor += 1;
         Ok(())
     }

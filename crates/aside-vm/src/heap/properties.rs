@@ -617,14 +617,10 @@ impl Heap {
         result
     }
 
-    fn prepare_properties(&mut self, script: bool) -> Result<(), HeapError> {
+    fn prepare_properties(&mut self) -> Result<(), HeapError> {
         for i in 0..self.property_work.len() {
             let (property, value) = self.property_work[i];
-            let host = property.host;
-            if script && !self.property_versions(host)?.same_bits(Value::NULL) {
-                self.track_host_writes(host)?;
-            }
-            self.adopt_model_value(host, value)?;
+            self.adopt_model_value(property.host, value)?;
         }
         Ok(())
     }
@@ -665,7 +661,7 @@ impl Heap {
             }
         }
         if script {
-            self.record_host_write(property.host, property.field)?;
+            self.release_script_claim(property)?;
         }
         Ok(())
     }
@@ -692,7 +688,7 @@ impl Heap {
         }
         self.collect_properties(source, value)?;
         self.validate_properties()?;
-        self.prepare_properties(false)?;
+        self.prepare_properties()?;
         self.commit_prepared_properties(false)
     }
 
@@ -732,7 +728,10 @@ impl Heap {
             let fields = self.property_fields(property.host)?;
             let key = self.dict_entry(fields, property.field)?.0;
             self.store_dict_entry(fields, property.field, key, value)?;
-            return self.record_host_write(property.host, property.field);
+            if script {
+                self.release_script_claim(property)?;
+            }
+            return Ok(());
         }
         let (source, writable) = self.property_source(property)?;
         if !writable {
@@ -740,7 +739,7 @@ impl Heap {
         }
         self.collect_properties(source, value)?;
         self.validate_properties()?;
-        self.prepare_properties(script)?;
+        self.prepare_properties()?;
         self.commit_prepared_properties(script)
     }
 
@@ -805,7 +804,7 @@ impl Heap {
     fn unbind_target(&mut self, target: PropertyId) -> Result<Value, HeapError> {
         let value = self.host_property(target)?;
         self.collect_properties(target, value)?;
-        self.prepare_properties(true)?;
+        self.prepare_properties()?;
         self.detach_property(target)?;
         self.commit_prepared_properties(true)?;
         Ok(value)
@@ -820,10 +819,31 @@ impl Heap {
         self.set_field(entry, Slot::RequiresWrite as u32, Value::bool(true))
     }
 
+    fn release_script_claim(&mut self, property: PropertyId) -> Result<(), HeapError> {
+        let entry = self.property_metadata(property)?;
+        if !entry.same_bits(Value::NULL)
+            && !self
+                .sequence_get(entry, Slot::Claim as u32)?
+                .same_bits(Value::NULL)
+        {
+            self.set_field(entry, Slot::Claim as u32, Value::NULL)?;
+            self.claim_revision = self.claim_revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Prepare storage before taking over several fields, returning the current owner.
+    pub fn prepare_property_claim(&mut self, property: PropertyId) -> Result<Value, HeapError> {
+        let entry = self.ensure_property_metadata(property)?;
+        self.sequence_get(entry, Slot::Claim as u32)
+    }
+
+    /// Returns the current owner, or null after a committed script write.
     pub fn property_claim(&self, property: PropertyId) -> Result<Value, HeapError> {
         self.property_metadata_slot(property, Slot::Claim)
     }
 
+    /// Installs a host owner. Only committed script writes clear it automatically.
     pub fn set_property_claim(
         &mut self,
         property: PropertyId,

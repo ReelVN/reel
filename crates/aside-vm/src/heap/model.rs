@@ -8,7 +8,6 @@ pub(in crate::heap) use adoption::ModelAdoptionProgress;
 #[repr(u32)]
 enum ModelSlot {
     Properties,
-    Versions,
     Fields,
 }
 
@@ -60,7 +59,7 @@ impl Heap {
         let key = self.key(value)?;
         let mut metadata = self.object(key)?.extras(&self.changes).model_metadata;
         if metadata.same_bits(Value::NULL) {
-            metadata = self.alloc_array(&[Value::NULL; 3])?;
+            metadata = self.alloc_array(&[Value::NULL; 2])?;
             self.barrier(metadata)?;
             self.metadata_mut(key)?.model_metadata = metadata;
         }
@@ -86,7 +85,7 @@ impl Heap {
             receiver.model_slot(self, ModelSlot::Properties)
         } else {
             receiver.host_fields()?;
-            receiver.field(3)
+            receiver.field(2)
         }
     }
 
@@ -99,29 +98,7 @@ impl Heap {
             let storage = self.model_metadata(value)?;
             self.set_field(storage, ModelSlot::Properties as u32, metadata)
         } else {
-            self.set_field(value, 3, metadata)
-        }
-    }
-
-    pub(super) fn property_versions(&self, value: Value) -> Result<Value, HeapError> {
-        let receiver = self.read_object(value)?;
-        if receiver.uses_model_properties() {
-            receiver.model_slot(self, ModelSlot::Versions)
-        } else {
-            receiver.field(2)
-        }
-    }
-
-    pub(super) fn set_property_versions(
-        &mut self,
-        value: Value,
-        versions: Value,
-    ) -> Result<(), HeapError> {
-        if self.read_object(value)?.uses_model_properties() {
-            let storage = self.model_metadata(value)?;
-            self.set_field(storage, ModelSlot::Versions as u32, versions)
-        } else {
-            self.set_field(value, 2, versions)
+            self.set_field(value, 2, metadata)
         }
     }
 

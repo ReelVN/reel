@@ -34,41 +34,6 @@ fn get(heap: &Heap, host: Value, field: u32) -> i64 {
 }
 
 #[test]
-fn wide_tracked_host_commits_field_and_version_under_a_full_budget() {
-    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let target = host(&mut heap, &[0; 255], true, None);
-    heap.track_host_writes(target).unwrap();
-    let plan = heap.begin_property_batch(true).unwrap();
-    let writes = [(id(target, 254), Value::int(7))];
-    let PropertyBatchProgress::Prepared {
-        required_commit_work,
-        ..
-    } = heap.step_property_batch(plan, &writes, u64::MAX).unwrap()
-    else {
-        panic!()
-    };
-    while heap.changes.details.len() < heap.changes.details.capacity() {
-        let spare = heap.alloc_array(&[]).unwrap();
-        heap.metadata_mut(heap.key(spare).unwrap()).unwrap();
-    }
-    let usage = heap.budget_usage();
-    let _charge = usage.reserve(usage.remaining_bytes()).unwrap();
-    let result = heap.commit_property_batch(plan, required_commit_work);
-    assert_eq!(
-        (
-            get(&heap, target, 254),
-            heap.host_write_version(target, 254).unwrap()
-        ),
-        (7, 1),
-        "{result:?}"
-    );
-    assert!(matches!(
-        result,
-        Ok(PropertyBatchProgress::Committed { .. })
-    ));
-}
-
-#[test]
 fn invalid_late_field_cannot_publish_an_earlier_assignment() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let target = host(&mut heap, &[1], true, None);

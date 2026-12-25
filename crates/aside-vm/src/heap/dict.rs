@@ -164,7 +164,7 @@ impl Heap {
         a.payload = payload;
         for key in [target, prepared] {
             let object = self.objects.get_mut(key).unwrap();
-            self.changes.record_write(key, object, true);
+            self.changes.record_write(key, object, true, None);
             if self.gc.phase == crate::GcPhase::Mark {
                 if self.gray.front() == Some(&key) {
                     self.gc.reset_scan();
@@ -334,7 +334,7 @@ impl Heap {
         if append && model {
             self.append_model_position(dict)?;
         }
-        let object = self.begin_write(key, append)?;
+        let object = self.begin_slot_write(key, append, (!append).then_some(position))?;
         let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
         };
@@ -375,7 +375,7 @@ impl Heap {
         let key = self.key(dict)?;
         let field = self.model_field(dict, position)?;
         self.barrier(value)?;
-        let object = self.begin_write(key, false)?;
+        let object = self.begin_slot_write(key, false, Some(position))?;
         let Payload::Dict(dict_data) = &mut object.payload else {
             unreachable!()
         };

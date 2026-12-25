@@ -48,13 +48,6 @@ fn tick(vm: &mut Session, time: f64) {
     super::super::activities::advance_clock(vm, time, 64);
     drive(vm);
 }
-fn position(vm: &Session) -> aside_vm::PropertyId {
-    let (_, owner) = ids(vm);
-    aside_vm::PropertyId {
-        host: vm.stage.value(vm.vm.heap(), owner).unwrap(),
-        field: stage::scroll::ScrollField::Y.index() as u32,
-    }
-}
 fn scroll(vm: &mut Session, input: bool, actual: f64, content: f64) {
     let (_, owner) = ids(vm);
     let event = NodeScroll {
@@ -67,27 +60,6 @@ fn scroll(vm: &mut Session, input: bool, actual: f64, content: f64) {
     };
     vm.interactions(&[NodeEvent::Scroll(event)]).unwrap();
     drive(vm);
-}
-
-#[test]
-fn unchanged_virtual_anchor_feedback_does_not_publish_an_author_write() {
-    let mut vm = setup(false);
-    let property = position(&vm);
-    vm.vm.heap_mut().track_host_writes(property.host).unwrap();
-    let version = vm
-        .vm
-        .heap()
-        .host_write_version(property.host, property.field)
-        .unwrap();
-    feedback(&mut vm, 0., 300., &[]);
-    assert_eq!(
-        vm.vm
-            .heap()
-            .host_write_version(property.host, property.field)
-            .unwrap(),
-        version
-    );
-    assert_eq!(offset(&vm), 0.);
 }
 
 #[test]
@@ -147,21 +119,8 @@ fn layout_clamp_keeps_author_activity_ownership_and_manual_scroll_takes_it_over(
         let mut vm = setup(bound);
         click(&mut vm, "start");
         tick(&mut vm, 0.2);
-        let property = position(&vm);
-        let version = vm
-            .vm
-            .heap()
-            .host_write_version(property.host, property.field)
-            .unwrap();
         scroll(&mut vm, false, 120., 240.);
         assert_eq!(offset(&vm), 120.);
-        assert_eq!(
-            vm.vm
-                .heap()
-                .host_write_version(property.host, property.field)
-                .unwrap(),
-            version
-        );
         tick(&mut vm, 0.3);
         assert!((offset(&vm) - 240.).abs() < 1e-7);
         assert!(phase(&vm, "down"));

@@ -248,12 +248,21 @@ impl Heap {
         key: ObjRef,
         structural: bool,
     ) -> Result<&mut Object, HeapError> {
+        self.begin_slot_write(key, structural, None)
+    }
+    #[inline]
+    pub(crate) fn begin_slot_write(
+        &mut self,
+        key: ObjRef,
+        structural: bool,
+        field: Option<u32>,
+    ) -> Result<&mut Object, HeapError> {
         let object = self.objects.get_mut(key).ok_or(HeapError::InvalidHandle)?;
         if object.spills_on_write(&self.changes, structural) {
             self.changes
                 .reserve_details(&self.usage, &mut self.reserved)?;
         }
-        self.changes.record_write(key, object, structural);
+        self.changes.record_write(key, object, structural, field);
         Ok(object)
     }
 }

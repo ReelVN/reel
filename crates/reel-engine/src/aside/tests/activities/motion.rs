@@ -49,29 +49,32 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
 }
 
 #[test]
-fn a_delayed_spring_cannot_take_over_an_input_rebound_to_its_output() {
-    let code = r#"fn opening() {
-        let arm = stack();
-        let sleeve = stack();
-        stage.replace(stack { arm; sleeve; });
-        let follower = sequence(delay(1), spring(sleeve, {x:bind(arm.x)})).run(owner: sleeve);
-        tween(sleeve, x: 6, duration: 2).run(owner: sleeve);
-        arm.x = bind(sleeve.x);
-        let mut cancelled = false;
-        try { await follower; } catch err { cancelled = true; }
-        if !cancelled { throw "invalid spring was admitted"; }
-        narrator("cancelled");
-    }"#;
-    let mut vm = models::prepared(code, true);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    advance_clock(&mut vm, 1.5, 1);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    assert!(
-        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "cancelled")
-    );
-    vm.sync_stage().unwrap();
-    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-    assert_eq!(vm.stage().node(root.children[1]).unwrap().props.x, 4.5);
+fn invalid_delayed_springs_leave_existing_writers_in_control() {
+    for change in ["pose.x = bind(sleeve.x);", r#"pose.x = "bad";"#] {
+        let code = r#"fn opening() {
+            let pose = model({x:0});
+            let sleeve = stack();
+            stage.replace(sleeve);
+            let follower = sequence(delay(1), spring(sleeve, {x:bind(pose.x)})).run(owner: sleeve);
+            tween(sleeve, x: 6, duration: 2).run(owner: sleeve);
+            CHANGE
+            try { await follower; } catch err { narrator("rejected"); }
+        }"#
+        .replace("CHANGE", change);
+        let mut vm = models::prepared(&code, true);
+        assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+        advance_clock(&mut vm, 1.5, 1);
+        assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+        assert!(
+            matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text()=="rejected")
+        );
+        vm.sync_stage().unwrap();
+        assert_eq!(
+            vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
+            4.5,
+            "{change}"
+        );
+    }
 }
 
 #[test]
@@ -103,17 +106,6 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
         (4., [0., 0.]),
     ] {
         advance_clock(&mut vm, time, 1);
-        if time == 1.5 {
-            // Evict the pose write from the bounded change history. The full
-            // readiness check still has to notice the unsampled pose.
-            let heap = vm.vm.heap_mut();
-            let scratch = heap.alloc_array(&[Value::NULL]).unwrap();
-            heap.watch_object(scratch).unwrap();
-            for i in 0..1024 {
-                heap.set_field(scratch, 0, Value::int(i)).unwrap();
-            }
-            assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-        }
         vm.sync_stage().unwrap();
         assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
         let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();

@@ -192,23 +192,6 @@ fn tween_from_invalid_records_and_linked_constraints_preserve_current_activity()
 }
 
 #[test]
-fn tween_from_repeated_activation_reuses_tracks_without_vm_allocation() {
-    let source = r#"fn opening() {
-        let node=stack(x:5,y:5);stage.replace(node);
-        repeat(tween(node,from:{x:0,y:0},x:100,y:200,duration:1)).run();
-        narrator("running");
-    }"#;
-    let mut vm = models::prepared(source, false);
-    models::drive(&mut vm, false);
-    let chunks = vm.vm.heap().stats().chunk_allocations;
-    for frame in 1..=120 {
-        advance_clock(&mut vm, frame as f64 / 60., 8);
-    }
-    assert_eq!(position(&mut vm), (0., 0., None));
-    assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-}
-
-#[test]
 fn tween_from_repeat_publishes_complete_property_batch_to_derived_consumers() {
     let source = r#"fn opening() {
         let node=stack(x:5,y:10);

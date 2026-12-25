@@ -1,6 +1,5 @@
 //! Scope-owned property override layers applied dynamically over base node properties.
 use super::*;
-use aside_vm::HeapReservation;
 
 const TAG: i64 = crate::aside::host_tag::HostTag::Override as i64;
 const TARGET: u32 = 1;
@@ -67,88 +66,10 @@ pub(super) fn validate(
     )
 }
 
-pub(super) struct Cache {
-    versions: Vec<u64>,
-    _charge: HeapReservation,
-}
-impl Cache {
-    pub(super) fn new(heap: &Heap, offsets: usize) -> Result<Box<Self>, AdapterError> {
-        let len = COUNT + offsets;
-        let mut charge = heap
-            .budget_usage()
-            .reserve((size_of::<Self>() + len * size_of::<u64>()) as u64)?;
-        let mut versions = Vec::new();
-        versions
-            .try_reserve_exact(len)
-            .map_err(|_| AdapterError::Allocation)?;
-        charge.resize((size_of::<Self>() + versions.capacity() * size_of::<u64>()) as u64)?;
-        versions.resize(len, 0);
-        Ok(Box::new(Self {
-            versions,
-            _charge: charge,
-        }))
-    }
-    fn reserve_offsets(&mut self, heap: &Heap, offsets: usize) -> Result<(), AdapterError> {
-        let len = COUNT + offsets;
-        if len > self.versions.capacity() {
-            let capacity = len.max(self.versions.capacity() * 2);
-            // Keep both storage charges while the replacement is allocated.
-            let mut charge = heap
-                .budget_usage()
-                .reserve((size_of::<Self>() + capacity * size_of::<u64>()) as u64)?;
-            let mut versions = Vec::new();
-            versions
-                .try_reserve_exact(capacity)
-                .map_err(|_| AdapterError::Allocation)?;
-            charge.resize((size_of::<Self>() + versions.capacity() * size_of::<u64>()) as u64)?;
-            versions.extend_from_slice(&self.versions);
-            self.versions = versions;
-            self._charge = charge;
-        }
-        self.versions.resize(len, 0);
-        Ok(())
-    }
-    pub(super) fn changed(&self, heap: &Heap, node: Value) -> Result<bool, HeapError> {
-        let state = heap.host_payload(node, node_payload::OVERRIDES)?;
-        let selected = heap.sequence_get(state, SELECTED)?;
-        if heap.sequence_len(heap.sequence_get(state, LAYERS)?)? != 0 {
-            for (index, old) in self.versions[..COUNT].iter().enumerate() {
-                if *old != version(heap, selected, index as u32)? {
-                    return Ok(true);
-                }
-            }
-        }
-        let offsets = heap.sequence_get(state, OFFSETS)?;
-        for index in 0..heap.sequence_len(offsets)? {
-            if self.versions[COUNT + index as usize]
-                != offset_version(heap, heap.sequence_get(offsets, index)?)?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-    pub(super) fn accept(&mut self, heap: &Heap, node: Value) -> Result<(), HeapError> {
-        let state = heap.host_payload(node, node_payload::OVERRIDES)?;
-        let selected = heap.sequence_get(state, SELECTED)?;
-        for (index, old) in self.versions[..COUNT].iter_mut().enumerate() {
-            *old = version(heap, selected, index as u32)?;
-        }
-        let offsets = heap.sequence_get(state, OFFSETS)?;
-        for index in 0..heap.sequence_len(offsets)? {
-            self.versions[COUNT + index as usize] =
-                offset_version(heap, heap.sequence_get(offsets, index)?)?;
-        }
-        Ok(())
-    }
-}
-fn offset_version(heap: &Heap, token: Value) -> Result<u64, HeapError> {
-    Ok(heap.info(heap.host_fields(token)?)?.content_version)
-}
 pub(super) fn visit_dependencies(
     heap: &mut Heap,
     node: Value,
-    mut visit: impl FnMut(&mut Heap, Value) -> Result<(), AdapterError>,
+    mut visit: impl FnMut(&mut Heap, Value, u32, usize) -> Result<(), AdapterError>,
 ) -> Result<(), AdapterError> {
     let state = heap.host_payload(node, node_payload::OVERRIDES)?;
     let selected = heap.sequence_get(state, SELECTED)?;
@@ -157,13 +78,20 @@ pub(super) fn visit_dependencies(
             let reference = heap.sequence_get(selected, index)?;
             if reference.tag() != ValueTag::Null {
                 let property = heap.property_ref(reference)?.0;
-                visit(heap, heap.host_fields(property.host)?)?;
+                visit(
+                    heap,
+                    heap.host_fields(property.host)?,
+                    property.field,
+                    index as usize,
+                )?;
             }
         }
     }
     let offsets = heap.sequence_get(state, OFFSETS)?;
     for index in 0..heap.sequence_len(offsets)? {
-        visit(heap, heap.host_fields(heap.sequence_get(offsets, index)?)?)?;
+        let fields = heap.host_fields(heap.sequence_get(offsets, index)?)?;
+        visit(heap, fields, 0, NodeProperty::X.index())?;
+        visit(heap, fields, 1, NodeProperty::Y.index())?;
     }
     Ok(())
 }
@@ -171,27 +99,23 @@ pub(super) fn apply_offsets(
     heap: &Heap,
     node: Value,
     props: &mut NodeProps,
+    dirty: u128,
 ) -> Result<(), AdapterError> {
     let state = heap.host_payload(node, node_payload::OVERRIDES)?;
     if state.tag() != ValueTag::Null {
         let offsets = heap.sequence_get(state, OFFSETS)?;
         for index in 0..heap.sequence_len(offsets)? {
             let fields = heap.host_fields(heap.sequence_get(offsets, index)?)?;
-            props.x += number(heap, heap.dict_entry(fields, 0)?.1)?;
-            props.y += number(heap, heap.dict_entry(fields, 1)?.1)?;
+            if dirty & NodeProperty::X.bit() != 0 {
+                props.x += number(heap, heap.dict_entry(fields, 0)?.1)?;
+            }
+            if dirty & NodeProperty::Y.bit() != 0 {
+                props.y += number(heap, heap.dict_entry(fields, 1)?.1)?;
+            }
         }
     }
     Ok(())
 }
-fn version(heap: &Heap, selected: Value, index: u32) -> Result<u64, HeapError> {
-    let reference = heap.sequence_get(selected, index)?;
-    if reference.tag() == ValueTag::Null {
-        return Ok(0);
-    }
-    let property = heap.property_ref(reference)?.0;
-    Ok(heap.info(heap.host_fields(property.host)?)?.content_version)
-}
-
 pub(super) fn selection(heap: &Heap, node: Value) -> Result<Value, HeapError> {
     let state = heap.host_payload(node, node_payload::OVERRIDES)?;
     if state.tag() == ValueTag::Null {
@@ -371,22 +295,11 @@ impl StageBinding {
             }
         }
         let mut state = heap.host_payload(node, node_payload::OVERRIDES)?;
-        let mut cache = None;
         if state.tag() == ValueTag::Null {
             let selected = heap.alloc_array(&[Value::NULL; COUNT])?;
             let layers = heap.alloc_array(&[])?;
             let offsets = heap.alloc_array(&[])?;
             state = heap.alloc_array(&[selected, layers, offsets])?;
-            cache = Some(Cache::new(heap, usize::from(kind == Kind::Offset))?);
-        } else if kind == Kind::Offset {
-            let count = heap.sequence_len(heap.sequence_get(state, OFFSETS)?)? as usize + 1;
-            self.handles
-                .get_mut(&id)
-                .unwrap()
-                .overrides
-                .as_mut()
-                .unwrap()
-                .reserve_offsets(heap, count)?;
         }
         let mut owned = heap.host_payload(scope, 3)?;
         if owned.tag() == ValueTag::Null {
@@ -419,10 +332,7 @@ impl StageBinding {
             }
         }
         heap.set_host_payload(node, node_payload::OVERRIDES, state)?;
-        let binding = self.handles.get_mut(&id).unwrap();
-        if cache.is_some() {
-            binding.overrides = cache;
-        }
+        self.handles.get_mut(&id).unwrap().overrides = true;
         self.invalidate_dependencies(id);
         Ok(token)
     }
@@ -472,19 +382,11 @@ impl StageBinding {
             }
         }
         let binding = self.handles.get_mut(&id).unwrap();
-        if is_offset {
-            binding
-                .overrides
-                .as_mut()
-                .unwrap()
-                .versions
-                .truncate(COUNT + len as usize - 1);
-        }
         if heap.sequence_len(heap.sequence_get(state, LAYERS)?)? == 0
             && heap.sequence_len(heap.sequence_get(state, OFFSETS)?)? == 0
         {
             heap.set_host_payload(node, node_payload::OVERRIDES, Value::NULL)?;
-            binding.overrides = None;
+            binding.overrides = false;
         }
         self.invalidate_dependencies(id);
         heap.retire_host(token)?;

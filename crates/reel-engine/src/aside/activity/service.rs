@@ -9,11 +9,7 @@ impl Activities {
     ) -> Result<HostResponse<'static>, AdapterError> {
         let clock = vm.host_arguments(ticket)?[0];
         tagged(vm.heap(), clock, ACTIVITY)?;
-        if action::kind(
-            vm.heap(),
-            root_get(vm.heap(), clock, RootSlot::Description)?,
-        )? != action::Kind::Clock
-        {
+        if vm.heap().dict_len(vm.heap().host_fields(clock)?)? != CLOCK_FIELD_COUNT {
             return Err(AdapterError::Input("next requires a clock"));
         }
         if terminal(state(vm.heap(), clock)?) {
@@ -71,11 +67,10 @@ impl Activities {
             && skip_finishes(heap, policy)?
             && action::duration(heap, action)?.is_finite()
         {
-            heap.int(reading.0 as i64)?
+            Some(reading)
         } else {
-            Value::NULL
+            None
         };
-        let graph = heap.alloc_array(&[])?;
         let results = Self::alloc_terminal_results(heap)?;
         let fields = heap.alloc_dict()?;
         let clock = action::kind(heap, action)? == action::Kind::Clock;
@@ -87,27 +82,22 @@ impl Activities {
             .checked_add(1)
             .ok_or(AdapterError::Input("activity identity exhausted"))?;
         self.serial = serial;
-        let mut slots = [Value::NULL; RootSlot::SkipReading as usize + 1];
+        let mut slots = [Value::NULL; RootSlot::Serial as usize + 1];
         slots[RootSlot::Tag as usize] = Value::int(ACTIVITY);
-        slots[RootSlot::State as usize] = Value::int(if paused {
-            State::Paused
-        } else {
-            State::Running
-        } as i64);
+        slots[RootSlot::State as usize] = Value::int(State::Running as i64);
         slots[RootSlot::Description as usize] = action;
         slots[RootSlot::Owner as usize] = owner;
-        slots[RootSlot::Graph as usize] = graph;
         slots[RootSlot::Results as usize] = results;
         slots[RootSlot::Serial as usize] = heap.int(serial as i64)?;
-        slots[RootSlot::PausedAt as usize] = Value::float(self.time);
-        slots[RootSlot::Forcing as usize] = Value::bool(false);
-        slots[RootSlot::SkipReading as usize] = skip_reading;
         let activity = alloc_activity_host(heap, fields, &slots, clock)?;
         let root = heap.add_root(root_owner, RootKind::Host, activity)?;
         self.native = Some(NativeWork {
             task,
             root,
-            phase: NativePhase::Building(graph::Build::new(activity)),
+            phase: NativePhase::Building(graph::Build::new(
+                paused.then_some(self.time),
+                skip_reading,
+            )),
         });
         Ok(())
     }
@@ -137,6 +127,18 @@ impl Activities {
                 "continuous activity has no final value; use stop",
             ));
         }
+        let serial = serial(heap, activity)?;
+        if !terminal(old) {
+            if !self
+                .live
+                .get(&serial)
+                .is_some_and(|run| run.activity.same_bits(activity))
+            {
+                return Err(AdapterError::Input(
+                    "activity belongs to a different session",
+                ));
+            }
+        }
         let root = heap.add_root(root_owner, RootKind::Host, activity)?;
         self.native = Some(NativeWork {
             task,
@@ -144,63 +146,7 @@ impl Activities {
             phase: NativePhase::Control(requested),
         });
         if !terminal(old) {
-            let scan = match command {
-                Command::Pause if old == State::Running => {
-                    root_set(
-                        heap,
-                        activity,
-                        RootSlot::State,
-                        Value::int(State::Paused as i64),
-                    )?;
-                    root_set(heap, activity, RootSlot::PausedAt, Value::float(self.time))?;
-                    Some(0.)
-                }
-                Command::Resume if old == State::Paused => {
-                    root_set(
-                        heap,
-                        activity,
-                        RootSlot::State,
-                        Value::int(State::Running as i64),
-                    )?;
-                    if let Some(reading) = self.skipping
-                        && heap.as_int(root_get(heap, activity, RootSlot::SkipReading)?)
-                            == Some(reading.0 as i64)
-                    {
-                        self.reconciled_hosts = None;
-                    }
-                    Some(
-                        self.time
-                            - root_get(heap, activity, RootSlot::PausedAt)?
-                                .as_float()
-                                .unwrap(),
-                    )
-                }
-                Command::Finish => {
-                    if old == State::Paused {
-                        root_set(
-                            heap,
-                            activity,
-                            RootSlot::State,
-                            Value::int(State::Running as i64),
-                        )?;
-                    }
-                    root_set(heap, activity, RootSlot::Forcing, Value::bool(true))?;
-                    Some(0.)
-                }
-                Command::Stop => {
-                    self.begin_cleanup(heap, activity, State::Stopped, None)?;
-                    None
-                }
-                _ => None,
-            };
-            if let Some(shift) = scan {
-                self.control = Some(Control {
-                    activity,
-                    command,
-                    index: 0,
-                    shift,
-                });
-            }
+            self.command(heap, serial, command)?;
         }
         self.begin_round(self.time);
         Ok(())
@@ -221,35 +167,31 @@ impl Activities {
         let activity = vm.heap().root_value(operation.root)?;
         let mut work = 0;
         if let NativePhase::Building(build) = &mut operation.phase {
-            let (done, cost) = build.step(vm.heap_mut(), stage, budget)?;
+            let (done, cost) = build.step(vm.heap(), stage, activity, budget)?;
             work += cost;
             if !done {
                 return Ok(NativeDispatch::Decoding { work });
             }
-            // Allocate scheduling roots before committing any property takeover.
-            let heap = vm.heap_mut();
-            if self.jobs.is_none() {
-                self.jobs = Some(heap.add_root(owner, RootKind::Host, Value::NULL)?);
-            }
-            if self.head.is_none() {
-                self.head = Some(heap.add_root(owner, RootKind::Host, Value::NULL)?);
-            }
-            let first = self.first(heap)?;
-            root_set(heap, activity, RootSlot::Next, first)?;
-            if present(first) {
-                root_set(heap, first, RootSlot::Previous, activity)?;
-            }
-            heap.set_root(self.head.unwrap(), activity)?;
-            self.reconciled_hosts = None;
-            self.native.as_mut().unwrap().phase = NativePhase::Started;
-            if state(heap, activity)? == State::Running {
-                self.queue(
-                    heap,
-                    graph::node(heap, activity, 0)?,
-                    graph::Job::Activate,
-                    self.time,
-                    false,
-                )?;
+            let serial = serial(vm.heap(), activity)?;
+            let root = vm.heap_mut().add_root(owner, RootKind::Host, activity)?;
+            let paused = build.paused;
+            let skip = build.skip;
+            self.live.insert(
+                serial,
+                Run {
+                    root,
+                    activity,
+                    parts: std::mem::take(&mut build.parts),
+                    active: smallvec::SmallVec::new(),
+                    paused,
+                    skip,
+                    started: false,
+                    forcing: paused.is_none() && skip.is_some() && self.skipping == skip,
+                },
+            );
+            operation.phase = NativePhase::Started;
+            if paused.is_none() {
+                self.queue(serial, 0, self.time, Job::Activate);
             }
             self.begin_round(self.time);
         }
@@ -277,12 +219,6 @@ impl Activities {
         let vm = call.vm;
         let operation = self.native.take().unwrap();
         vm.heap_mut().release_root(operation.root)?;
-        if self.head.is_none()
-            && !present(self.job_head(vm.heap())?)
-            && let Some(root) = self.jobs.take()
-        {
-            vm.heap_mut().release_root(root)?;
-        }
         Ok(NativeDispatch::Ready { work })
     }
 
@@ -332,7 +268,7 @@ impl Activities {
                 }),
                 cause: None,
             }),
-            State::Running | State::Paused | State::Cleaning => {
+            State::Running => {
                 unreachable!("only terminal activities deliver results")
             }
         })
@@ -427,11 +363,8 @@ impl Activities {
             heap.release_root(operation.root)?;
             self.native = None;
         }
-        for slot in [&mut self.head, &mut self.jobs] {
-            if let Some(root) = *slot {
-                heap.release_root(root)?;
-                *slot = None;
-            }
+        while let Some((&serial, _)) = self.live.first_key_value() {
+            self.retire(heap, serial, State::Cancelled, None)?;
         }
         // The media service still samples logical time while draining.
         *self = Self {

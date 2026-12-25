@@ -4,7 +4,6 @@ mod object;
 pub(crate) use object::Object;
 use object::ObjectExtras;
 mod model;
-pub use changes::ChangeCursor;
 mod properties;
 mod reactive;
 mod read;
@@ -13,6 +12,8 @@ pub(crate) use read::ObjectRead;
 mod storage;
 pub(crate) use reactive::{Capture, DerivedSlot};
 mod dict;
+
+const HOST_HEADER: u32 = 3;
 use crate::HeapBudgetUsage;
 use crate::gc::Collector;
 use crate::payload::{Bytes, Dict, Payload, Values};
@@ -307,7 +308,7 @@ pub struct Heap {
     freshness_walk: u64,
     pub(crate) changes: changes::Changes,
     host_retirement_revision: u64,
-    host_write_revision: u64,
+    claim_revision: u64,
     validating_properties: bool,
     pub(crate) limits: HeapLimits,
     reserved: u64,
@@ -384,7 +385,7 @@ impl Heap {
             freshness_walk: 0,
             changes: Default::default(),
             host_retirement_revision: 0,
-            host_write_revision: 0,
+            claim_revision: 0,
             validating_properties: false,
             limits,
             reserved: estimate,
@@ -717,12 +718,7 @@ impl Heap {
         validator: Option<&'static HostPropertyValidator>,
     ) -> Result<Value, HeapError> {
         self.dict_len(fields)?;
-        let header = [
-            fields,
-            Value::int(i64::from(composable)),
-            Value::NULL,
-            Value::NULL,
-        ];
+        let header = [fields, Value::int(i64::from(composable)), Value::NULL];
         let host = self.allocate_values(ObjectKind::Host, [&header, payload])?;
         if let Some(validator) = validator {
             let key = self.key(host)?;
@@ -815,7 +811,7 @@ impl Heap {
         let Payload::Values(values, _) = &mut object.payload else {
             unreachable!("validated host storage")
         };
-        values.set(index + 4, value);
+        values.set(index + HOST_HEADER, value);
         Ok(())
     }
     pub(crate) fn validate_host_property(
@@ -873,7 +869,7 @@ impl Heap {
     }
     pub fn retire_host(&mut self, host: Value) -> Result<(), HeapError> {
         let key = self.key(host)?;
-        let slots = self.host_payload_len(host)? + 4;
+        let slots = self.host_payload_len(host)? + HOST_HEADER;
         self.disconnect_reactive_source(host)?;
         self.disconnect_host_properties(host)?;
         let object = self.begin_write(key, false)?;
@@ -896,10 +892,9 @@ impl Heap {
         self.host_retirement_revision
     }
 
-    /// Revision of writes recorded by per-field host write tracking.
-    /// Samples published by host services do not record script writes.
-    pub fn host_write_revision(&self) -> u64 {
-        self.host_write_revision
+    /// Advances on successful script writes that release a host property claim.
+    pub fn claim_revision(&self) -> u64 {
+        self.claim_revision
     }
 
     /// Revision of binding connections and disconnections. Consumers that
@@ -908,54 +903,6 @@ impl Heap {
         self.binding_revision
     }
 
-    fn host_write_count(&self, host: Value) -> Result<u32, HeapError> {
-        let receiver = self.read_object(host)?;
-        let fields = receiver.property_fields(host)?;
-        match receiver.kind() {
-            ObjectKind::Cell => Ok(1),
-            ObjectKind::Dict => Ok(receiver.len()),
-            _ => self.dict_len(fields),
-        }
-    }
-
-    /// Opt into per-field script write tracking. Storage is a traced, budgeted
-    /// array; a host's own dict_store updates do not count as script writes.
-    pub fn track_host_writes(&mut self, host: Value) -> Result<(), HeapError> {
-        let count = self.host_write_count(host)?;
-        let mut versions = self.property_versions(host)?;
-        if versions.same_bits(Value::NULL) {
-            versions = self.alloc_array(&[])?;
-            self.set_property_versions(host, versions)?;
-        }
-        while self.sequence_len(versions)? < count {
-            let remaining = count - self.sequence_len(versions)?;
-            let added = self.array_append_repeated(versions, Value::int(0), remaining)?;
-            self.property_traversal_work
-                .set(self.property_traversal_work.get() + added as u64 * 4);
-        }
-        self.prepare_write(self.key(versions)?, false)
-    }
-    pub fn host_write_version(&self, host: Value, field: u32) -> Result<u64, HeapError> {
-        self.property_fields(host)?;
-        let position = self.model_position(PropertyId { host, field })?;
-        self.as_int(self.sequence_get(self.property_versions(host)?, position)?)
-            .map(|v| v as u64)
-            .ok_or(HeapError::WrongKind)
-    }
-    pub(crate) fn record_host_write(&mut self, host: Value, field: u32) -> Result<(), HeapError> {
-        let versions = self.property_versions(host)?;
-        if !versions.same_bits(Value::NULL) {
-            let position = self.model_position(PropertyId { host, field })?;
-            while self.sequence_len(versions)? <= position {
-                self.array_push(versions, Value::int(0))?;
-            }
-            let version = self.as_int(self.sequence_get(versions, position)?).unwrap();
-            let next = self.int(version.wrapping_add(1))?;
-            self.set_field(versions, position, next)?;
-            self.host_write_revision = self.host_write_revision.wrapping_add(1);
-        }
-        Ok(())
-    }
     fn allocate_bytes(&mut self, kind: ObjectKind, input: &[u8]) -> Result<Value, HeapError> {
         u32::try_from(input.len()).map_err(|_| HeapError::OutOfBounds)?;
         self.ensure_object_slot()?;

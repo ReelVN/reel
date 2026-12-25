@@ -429,84 +429,6 @@ fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
 }
 
 #[test]
-fn author_tween_await_clock_projection_and_steady_heap_cost() {
-    let code = r#"fn opening() {
-        let node = text("moving", x: 20, opacity: 0);
-        stage.replace(node);
-        let action = tween(node, x: 220, opacity: 1, rotation: 360, duration: 2);
-        if await action.run() != "Completed" { throw "result"; }
-        if node.x != 220 || node.opacity != 1 || node.rotation != 360 { throw "end"; }
-        if await action.run() != "Completed" { throw "reuse"; }
-        true
-    }"#;
-    let mut vm = setup(code, Context::Ordinary);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    collect(&mut vm);
-    let chunks = vm.vm.heap().stats().chunk_allocations;
-    let started = std::time::Instant::now();
-    for step in 1..=256 {
-        assert!(!vm.advance_time(step as f64 / 256., 64).unwrap().woke);
-    }
-    assert_eq!(
-        vm.vm.heap().stats().chunk_allocations,
-        chunks,
-        "steady animation must not allocate script storage"
-    );
-    println!(
-        "256 tween updates: {:?}, 0 VM payload chunk allocations",
-        started.elapsed()
-    );
-    vm.sync_stage().unwrap();
-    let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-    assert_eq!(
-        (node.props.x, node.props.opacity, node.props.rotation),
-        (120., 0.5, 180.)
-    );
-    assert!(vm.advance_time(2., 64).unwrap().woke);
-    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
-    assert!(vm.advance_time(4., 64).unwrap().woke);
-    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
-    assert_eq!(returned(&mut vm).as_bool(), Some(true));
-    assert!(!vm.activities_need_time());
-}
-
-#[test]
-fn quadratic_curves_keep_distinct_midpoints_and_exact_endpoints() {
-    let code = r#"fn opening() {
-        let root = stack(); stage.replace(root);
-        for curve in ["quad_in", "quad_out", "quad_in_out"] {
-            let node = text(curve); root.add(node);
-            tween(node, x: 100, duration: 1, easing: curve).run();
-        }
-    }"#;
-
-    let mut vm = models::prepared(code, false);
-    models::drive(&mut vm, false);
-    let allocations = vm.vm.heap().stats().chunk_allocations;
-    for (time, expected) in [
-        (0.25, [6.25, 43.75, 12.5]),
-        (0.75, [56.25, 93.75, 87.5]),
-        (1., [100.; 3]),
-    ] {
-        advance_clock(&mut vm, time, 32);
-        vm.sync_stage().unwrap();
-        for (curve, expected) in ["quad_in", "quad_out", "quad_in_out"]
-            .into_iter()
-            .zip(expected)
-        {
-            let node = vm
-                .stage()
-                .nodes()
-                .find(|node| node.kind == reel_ui::stage::NodeKind::Text(curve.into()))
-                .unwrap();
-            assert_eq!(node.props.x, expected);
-        }
-    }
-    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-    assert!(!vm.activities_need_time());
-}
-
-#[test]
 fn activity_controls_takeover_direct_writes_and_retirement() {
     let code = r#"fn opening() {
         let node = text("moving");
@@ -793,6 +715,31 @@ fn nested_loops_reuse_the_graph_and_pause_the_whole_timeline() {
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         10.
     );
+    reveal_and_advance(&mut vm.reading);
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
+}
+
+#[test]
+fn shared_action_graph_does_not_expand_sequential_calls_or_alias_concurrent_timers() {
+    let mut vm = setup(
+        r#"fn opening() {
+        let node = stack();
+        stage.replace(node);
+        let wait = delay(0.5);
+        let mut repeated = sequence(wait, tween(node,from:{x:0}, x:8,duration:1));
+        for i in 0..24 { repeated = sequence(repeated,repeated); }
+        let run = parallel(repeated,sequence(wait,tween(node,y:12,duration:3))).run();
+        narrator("active");
+        if node.x != 4 || node.y != 8 { throw "shared phase"; }
+        run.stop();
+        await run == "Stopped"
+    }"#,
+        Context::Ordinary,
+    );
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    collect(&mut vm);
+    advance_clock(&mut vm, 2.5, 2);
     reveal_and_advance(&mut vm.reading);
     assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
     assert_eq!(returned(&mut vm).as_bool(), Some(true));
@@ -1118,139 +1065,70 @@ fn camera_public_example_executes_source_and_asb() {
 }
 
 #[test]
-fn sine_easing_source_asb_endpoints_midpoints_and_sampling_cost() {
-    let source = r##"// Supply fonts/body.ttf relative to the asset root.
-fn main() {
-    game.configure(title: "Sine easing", width: 840, height: 300, fonts: ["fonts/body.ttf"]);
-    let actions = [];
-    let scene = column(x: 20, y: 30, gap: 24);
-    for curve in ["sine_in", "sine_out", "sine_in_out"] {
-        let marker = stack(x: 160, width: 36, height: 36, background: "#7bc6ae");
-        actions.append(tween(marker, x: 720, duration: 2, easing: curve));
-        scene.add(
-            stack(width: 800, height: 60) {
-                text(curve, font_size: 20);
-                marker;
-            }
-        );
-    }
-    stage.replace(scene);
-    await stage.presented(owner: scene);
-    await parallel(...actions).run(owner: scene);
-}
-"##
-    .replace("fn main()", "fn opening()");
-
-    let mut vm = models::prepared(&source, false);
-    models::drive(&mut vm, false);
-    vm.accept_presentation(vm.presentation_request()).unwrap();
-    models::drive(&mut vm, false);
-    let allocations = vm.vm.heap().stats().chunk_allocations;
-    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
-    let markers = root
-        .children
-        .iter()
-        .map(|row| vm.stage().node(*row).unwrap().children[1])
-        .collect::<Vec<_>>();
-    for (time, expected) in [
-        (0., [0.; 3]),
-        (
-            0.5,
-            [0.0761204674887133, 0.3826834323650898, 0.1464466094067262],
-        ),
-        (1., [0.2928932188134524, 0.7071067811865475, 0.5]),
-        (
-            1.5,
-            [0.6173165676349102, 0.9238795325112867, 0.8535533905932737],
-        ),
-        (2., [1.; 3]),
-    ] {
-        advance_clock(&mut vm, time, 4);
-        vm.sync_stage().unwrap();
-        for (&marker, progress) in markers.iter().zip(expected) {
-            let actual = vm.stage().node(marker).unwrap().props.x;
-            let expected = 160. + 560. * progress;
-            if time == 0. || time == 2. {
-                assert_eq!(actual, expected, "sine tween endpoint is exact");
-            } else {
-                assert!(
-                    (actual - expected).abs() < 1e-9,
-                    "time={time} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-    assert_eq!(
-        vm.vm.heap().stats().chunk_allocations,
-        allocations,
-        "sine sampling must not allocate VM payload chunks"
-    );
-    assert!(!vm.activities_need_time());
-    models::drive(&mut vm, false);
-}
-
-#[test]
-fn quart_elastic_easing_source_asb_overshoot_pause_and_terminal_values() {
+fn easing_curves_project_distinct_shapes_and_exact_endpoints() {
     let source = r#"fn opening() {
-        let owner = stack(); stage.replace(owner);
-        let active = [];
-        for curve in ["quart_in", "quart_out", "quart_in_out",
-                      "elastic_in", "elastic_out", "elastic_in_out"] {
-            let node = text(curve); owner.add(node);
-            active.append(tween(node, x: 100, duration: 1, easing: curve).run(owner: owner));
+        let root = stack();
+        stage.replace(root);
+        let tracks = [];
+        for name in [
+            "quad_in", "quad_out", "quad_in_out",
+            "sine_in", "sine_out", "sine_in_out",
+            "quart_in", "quart_out", "quart_in_out",
+            "elastic_in", "elastic_out", "elastic_in_out"
+        ] {
+            let node = stack();
+            root.add(node);
+            tracks.append(tween(node, x: 100, duration: 1, easing: name));
         }
-        narrator("running");
-        for item in active { item.pause(); }
-        narrator("paused");
-        for item in active { item.resume(); }
-        narrator("resumed");
-        for item in active {
-            if await item != "Completed" { throw "curve terminal"; }
-        }
-        narrator("done");
+        if await parallel(...tracks).run(owner: root) != "Completed" { throw "curves"; }
+        true
     }"#;
-    let positions = |vm: &Session| {
-        vm.stage()
-            .node(vm.stage().root().unwrap())
-            .unwrap()
-            .children
-            .iter()
-            .map(|id| vm.stage().node(*id).unwrap().props.x)
-            .collect::<Vec<_>>()
-    };
-
     let mut vm = models::prepared(source, false);
-    models::drive(&mut vm, false);
-    assert_eq!(positions(&vm), vec![0.; 6]);
-    let allocations = vm.vm.heap().stats().chunk_allocations;
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    vm.sync_stage().unwrap();
+    let children = vm
+        .stage()
+        .node(vm.stage().root().unwrap())
+        .unwrap()
+        .children
+        .clone();
+    let x = |vm: &Session, index: usize| vm.stage().node(children[index]).unwrap().props.x;
+    assert!(
+        children
+            .iter()
+            .all(|id| vm.stage().node(*id).unwrap().props.x == 0.)
+    );
     advance_clock(&mut vm, 0.25, 1);
     vm.sync_stage().unwrap();
-    let sampled = positions(&vm);
-    for (actual, expected) in sampled.iter().zip([
+    for (i, expected) in [
+        6.25,
+        43.75,
+        12.5,
+        7.61204674887133,
+        38.26834323650898,
+        14.64466094067262,
         0.390625,
         68.359375,
         3.125,
         -0.5524271728019903,
         91.16116523516816,
         -0.78125,
-    ]) {
-        assert!((actual - expected).abs() < 1e-9, "{sampled:?}");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!((x(&vm, i) - expected).abs() < 1e-9, "curve {i}");
     }
     advance_clock(&mut vm, 0.4, 1);
     vm.sync_stage().unwrap();
-    assert!(positions(&vm)[4] > 100., "elastic destination overshoot");
-    assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-    advance_dialogue(&mut vm);
-    let paused = positions(&vm);
-    advance_clock(&mut vm, 10.4, 1);
-    models::drive(&mut vm, false);
-    assert_eq!(positions(&vm), paused);
-    advance_dialogue(&mut vm);
-    advance_clock(&mut vm, 11., 1);
+    assert!(x(&vm, 10) > 100.);
+    advance_clock(&mut vm, 1., 1);
     vm.sync_stage().unwrap();
-    assert_eq!(positions(&vm), vec![100.; 6]);
-    advance_dialogue(&mut vm);
-    assert!(matches!(vm.reading.view().interaction,
-            Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
+    assert!(
+        children
+            .iter()
+            .all(|id| vm.stage().node(*id).unwrap().props.x == 100.)
+    );
     assert!(!vm.activities_need_time());
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
 }

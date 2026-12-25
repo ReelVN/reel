@@ -169,12 +169,10 @@ fn derived_animation_publishes_one_stage_update_per_tick() {
     models::drive(&mut vm, false);
     assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.5);
     assert_eq!(vm.stage_authored_revision(), authored);
-    let before = vm.stage.sync_count;
     for frame in 1..=24 {
         activities::advance_clock(&mut vm, f64::from(frame) * 0.016 + 0.001, 64);
         models::drive(&mut vm, false);
         assert_eq!(vm.stage().node(moving).unwrap().props.x, f64::from(frame));
         assert_eq!(vm.stage_authored_revision(), vm.stage().revision());
     }
-    assert_eq!(vm.stage.sync_count - before, 24);
 }

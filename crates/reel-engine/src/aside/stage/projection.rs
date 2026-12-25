@@ -11,8 +11,6 @@ pub(in crate::aside) enum ProjectionOrigin {
 }
 
 pub(super) struct Published {
-    heap: aside_vm::HeapId,
-    epoch: aside_vm::SessionEpoch,
     mutation: u64,
     revision: u64,
     authored: u64,
@@ -20,10 +18,7 @@ pub(super) struct Published {
 
 impl Published {
     fn matches(&self, heap: &Heap, scene: &Stage) -> bool {
-        self.heap == heap.id()
-            && self.epoch == heap.epoch()
-            && self.mutation == heap.mutation_revision()
-            && self.revision == scene.revision()
+        self.mutation == heap.mutation_revision() && self.revision == scene.revision()
     }
 }
 
@@ -123,6 +118,11 @@ struct Update {
 }
 
 impl StageBinding {
+    // A parked stage does not consume the active stage's VM notifications.
+    pub(in crate::aside) fn invalidate_mounted_fields(&mut self) {
+        self.projection_index.invalid = true;
+    }
+
     pub(super) fn invalidate_projection(&mut self, node: NodeId) {
         if let Some(binding) = self.handles.get_mut(&node) {
             binding.projection_dirty = true;
@@ -142,24 +142,18 @@ impl StageBinding {
     ) -> Result<(), AdapterError> {
         self.projection_index.invalid = true;
         self.projection_index.pending.clear();
-        self.projection_index.push_node(heap, root)?;
+        self.projection_index.pending.push((root, index::FULL));
         self.sync_nodes(heap, true)
     }
 
-    fn prepare_nodes(
-        &mut self,
-        heap: &mut Heap,
-        visit_children: bool,
-    ) -> Result<Option<Update>, AdapterError> {
-        // Keep one update on the stack. Only a batch needs reusable heap storage.
-        let mut first_update = None;
+    fn prepare_nodes(&mut self, heap: &mut Heap, visit_children: bool) -> Result<(), AdapterError> {
         let index = &mut self.projection_index;
         // A full traversal uses the pending vector as a DFS stack. Incremental
         // work is already sorted and closed to new entries during decoding.
         // Keep it intact until acceptance so a rejected batch can be retried.
         let mut next = 0;
         loop {
-            let id = if visit_children {
+            let (id, mut dirty) = if visit_children {
                 let Some(id) = index.pending.pop() else {
                     break;
                 };
@@ -171,182 +165,138 @@ impl StageBinding {
                 next += 1;
                 id
             };
-            #[cfg(test)]
-            {
-                self.projection_visits += 1;
-            }
             let node = self
                 .scene
                 .node(id)
                 .ok_or(AdapterError::Input("retired stage node"))?;
             if visit_children {
                 for &child in &node.children {
-                    index.push_node(heap, child)?;
+                    index.pending.push((child, index::FULL));
                 }
             }
             let binding = self.handles.get_mut(&id).unwrap();
             let value = heap.import_handle(binding.handle)?;
             let fields = heap.host_fields(value)?;
             let version = heap.info(fields)?.content_version;
-            let mut selected_skin = None;
-            if !matches!(node.kind, NodeKind::ScrollBar(_))
-                && !binding.properties_changed(heap, value, version)?
-            {
-                if warp::pose_changed(heap, binding.warp_source.as_deref())? {
-                    // A shared pose changes independently of the image fields.
-                    // Reuse the validated fit and properties unless a skin can
-                    // also switch the source. Publish with the rest of the batch.
-                    if let NodeSource::Image(_) = binding.source {
-                        let mut kind = node.kind.clone();
-                        if let NodeKind::Image { warp, .. } = &mut kind {
-                            let dict = heap.dict_read(fields)?;
-                            let (updated, stamp) = warp::project(
-                                heap,
-                                &self.projection_pool,
-                                dict.value(ImageField::Warp.index() as u32)?,
-                                dict.value(ImageField::WarpWeight.index() as u32)?,
-                                true,
-                                warp.as_ref().zip(binding.warp_source.as_deref()),
-                            )?;
-                            *warp = updated;
-                            index.queue_update(
-                                heap,
-                                &mut first_update,
-                                Update {
-                                    id,
-                                    kind,
-                                    props: node.props.clone(),
-                                    version,
-                                    properties: binding.properties,
-                                    source: binding.source,
-                                    warp_source: stamp,
-                                },
-                            )?;
-                            continue;
-                        }
-                    }
-                } else {
-                    let NodeSource::Skin {
-                        handle: skin,
-                        selected,
-                    } = binding.source
-                    else {
-                        continue;
-                    };
-                    let fallback = heap
-                        .dict_entry(fields, ImageField::SourceRect.index() as u32)?
-                        .1;
-                    let selection = image_skin::select(heap, heap.import_handle(skin)?, fallback)?;
-                    if selected == Some(heap.handle(selection.0)?)
-                        && let NodeKind::Image { source_rect, .. } = &node.kind
-                        && *source_rect == read_source_rect(heap, selection.1)?
-                    {
-                        continue;
-                    }
-                    selected_skin = Some(selection);
+            if visit_children && !binding.properties_changed(heap, version)? {
+                if !matches!(node.kind, NodeKind::ScrollBar(_))
+                    && binding.source.skin().is_none()
+                    && !warp::pose_changed(heap, binding.warp_source.as_deref())?
+                {
+                    continue;
                 }
+                dirty = index::KIND;
             }
             let mut source_update = NodeSource::None;
             let mut warp_update = None;
-            let mut kind = match &node.kind {
-                NodeKind::Stack => NodeKind::Stack,
-                NodeKind::VirtualList(_) => {
-                    NodeKind::VirtualList(super::super::lists::virtualized::project(heap, value)?)
-                }
-                NodeKind::Input { bindings, .. } => {
-                    let state = binding.input.as_mut().unwrap();
-                    let bindings = input::replace(heap, value, fields, bindings, state)?;
-                    input::kind(heap, fields, bindings)?
-                }
-                NodeKind::Popup(view) => popup::kind(heap, fields, view.hint)?,
-                NodeKind::Radio { revision, .. } => {
-                    let option = heap
-                        .dict_entry(fields, controls::RadioField::Option.index() as u32)?
-                        .1;
-                    source_update = NodeSource::Radio(option);
-                    let changed = !binding.source.matches_radio(option);
-                    controls::radio_kind(heap, fields, revision.wrapping_add(u64::from(changed)))?
-                }
-                NodeKind::Text(text) => {
-                    let dict = heap.dict_read(fields)?;
-                    let raw = dict.value(TextField::Value.index() as u32)?;
-                    let handle = heap.handle(raw)?;
-                    source_update = NodeSource::Text {
-                        handle,
-                        listening: dict.value(TextField::OnLink.index() as u32)?.tag()
-                            != ValueTag::Null,
-                    };
-                    NodeKind::Text(if binding.source.shows_text(handle) {
-                        text.clone()
-                    } else {
-                        super::super::rich_text::read_or_reuse(heap, raw, text)?
-                    })
-                }
-                NodeKind::TextInput {
-                    value: previous,
-                    multiline,
-                    options,
-                } => {
-                    let (kind, source) = binding
-                        .project_text_input(heap, value, fields, previous, *multiline, options)?;
-                    source_update = source;
-                    kind
-                }
-                NodeKind::Particles(batch) => {
-                    let mut batch = batch.clone();
-                    batch.size_scale = nonnegative(heap, heap.dict_entry(fields, 2)?.1)?;
-                    NodeKind::Particles(batch)
-                }
-                NodeKind::Image {
-                    source,
-                    origin,
-                    corners,
-                    warp,
-                    ..
-                } => {
-                    let dict = heap.dict_read(fields)?;
-                    let raw_source = dict.value(ImageField::Source.index() as u32)?;
-                    let raw_rect = dict.value(ImageField::SourceRect.index() as u32)?;
-                    let skin = binding.shape == shape::Shape::Image
-                        && image_skin::is_skin(heap, raw_source);
-                    let (asset, rect) = if let Some(selection) = selected_skin {
-                        selection
-                    } else if skin {
-                        image_skin::select(heap, raw_source, raw_rect)?
-                    } else {
-                        (raw_source, raw_rect)
-                    };
-                    let asset_handle = heap.handle(asset)?;
-                    let skin_handle = skin.then(|| heap.handle(raw_source)).transpose()?;
-                    let selected_source = if binding.shape == shape::Shape::Video
-                        || binding.source.asset() == Some(asset_handle)
-                    {
-                        source.clone()
-                    } else {
-                        read_source(heap, asset)?
-                    };
-                    let (geometry, warp_source) = image::Geometry::read(
-                        heap,
-                        &dict,
-                        &self.projection_pool,
-                        corners.as_ref(),
-                        warp.as_ref().zip(binding.warp_source.as_deref()),
-                    )?;
-                    source_update = match skin_handle {
-                        Some(handle) => NodeSource::Skin {
+            let kind = if dirty & index::KIND == 0 {
+                node.kind.clone()
+            } else {
+                let mut kind = match &node.kind {
+                    NodeKind::Stack => NodeKind::Stack,
+                    NodeKind::VirtualList(_) => NodeKind::VirtualList(
+                        super::super::lists::virtualized::project(heap, value)?,
+                    ),
+                    NodeKind::Input { bindings, .. } => {
+                        let state = binding.input.as_mut().unwrap();
+                        let bindings = input::replace(heap, value, fields, bindings, state)?;
+                        input::kind(heap, fields, bindings)?
+                    }
+                    NodeKind::Popup(view) => popup::kind(heap, fields, view.hint)?,
+                    NodeKind::Radio { revision, .. } => {
+                        let option = heap
+                            .dict_entry(fields, controls::RadioField::Option.index() as u32)?
+                            .1;
+                        source_update = NodeSource::Radio(option);
+                        let changed = !binding.source.matches_radio(option);
+                        controls::radio_kind(
+                            heap,
+                            fields,
+                            revision.wrapping_add(u64::from(changed)),
+                        )?
+                    }
+                    NodeKind::Text(text) => {
+                        let dict = heap.dict_read(fields)?;
+                        let raw = dict.value(TextField::Value.index() as u32)?;
+                        let handle = heap.handle(raw)?;
+                        source_update = NodeSource::Text {
                             handle,
-                            selected: Some(asset_handle),
-                        },
-                        None => NodeSource::Image(asset_handle),
-                    };
-                    warp_update = warp_source;
-                    geometry.into_kind(heap, &dict, selected_source, rect, origin.clone())?
-                }
-                // Stateless controls use the same decoder on construction and updates.
-                _ => binding.shape.project_fields(heap, fields)?,
+                            listening: dict.value(TextField::OnLink.index() as u32)?.tag()
+                                != ValueTag::Null,
+                        };
+                        NodeKind::Text(if binding.source.shows_text(handle) {
+                            text.clone()
+                        } else {
+                            super::super::rich_text::read_or_reuse(heap, raw, text)?
+                        })
+                    }
+                    NodeKind::TextInput {
+                        value: previous,
+                        multiline,
+                        options,
+                    } => {
+                        let (kind, source) = binding.project_text_input(
+                            heap, value, fields, previous, *multiline, options,
+                        )?;
+                        source_update = source;
+                        kind
+                    }
+                    NodeKind::Particles(batch) => {
+                        let mut batch = batch.clone();
+                        batch.size_scale = nonnegative(heap, heap.dict_entry(fields, 2)?.1)?;
+                        NodeKind::Particles(batch)
+                    }
+                    NodeKind::Image {
+                        source,
+                        origin,
+                        corners,
+                        warp,
+                        ..
+                    } => {
+                        let dict = heap.dict_read(fields)?;
+                        let raw_source = dict.value(ImageField::Source.index() as u32)?;
+                        let raw_rect = dict.value(ImageField::SourceRect.index() as u32)?;
+                        let skin = binding.shape == shape::Shape::Image
+                            && image_skin::is_skin(heap, raw_source);
+                        let (asset, rect) = if skin {
+                            image_skin::select(heap, raw_source, raw_rect)?
+                        } else {
+                            (raw_source, raw_rect)
+                        };
+                        let asset_handle = heap.handle(asset)?;
+                        let skin_handle = skin.then(|| heap.handle(raw_source)).transpose()?;
+                        let selected_source = if binding.shape == shape::Shape::Video
+                            || binding.source.asset() == Some(asset_handle)
+                        {
+                            source.clone()
+                        } else {
+                            read_source(heap, asset)?
+                        };
+                        let (geometry, warp_source) = image::Geometry::read(
+                            heap,
+                            &dict,
+                            &self.projection_pool,
+                            corners.as_ref(),
+                            warp.as_ref().zip(binding.warp_source.as_deref()),
+                        )?;
+                        source_update = match skin_handle {
+                            Some(handle) => NodeSource::Skin {
+                                handle,
+                                selected: Some(asset_handle),
+                            },
+                            None => NodeSource::Image(asset_handle),
+                        };
+                        warp_update = warp_source;
+                        geometry.into_kind(heap, &dict, selected_source, rect, origin.clone())?
+                    }
+                    // Stateless controls use the same decoder on construction and updates.
+                    _ => binding.shape.project_fields(heap, fields)?,
+                };
+                controls::project_group(heap, value, &mut kind)?;
+                kind
             };
-            controls::project_group(heap, value, &mut kind)?;
-            let selected = if binding.overrides.is_some() {
+            dirty &= !index::KIND;
+            let selected = if binding.overrides {
                 overrides::selection(heap, value)?
             } else {
                 Value::NULL
@@ -358,13 +308,14 @@ impl StageBinding {
                 selected,
                 property_values::PropertyContext {
                     previous: Some((&node.props, binding.properties)),
+                    dirty,
                     appearance_origin: node.props.appearance_origin.clone(),
                     effects: &self.effect_products,
                     effect_projection: &mut self.effect_projection,
                 },
             )?;
-            if binding.overrides.is_some() {
-                overrides::apply_offsets(heap, value, &mut props)?;
+            if binding.overrides && dirty & (NodeProperty::X.bit() | NodeProperty::Y.bit()) != 0 {
+                overrides::apply_offsets(heap, value, &mut props, dirty)?;
             }
             super::super::pages::semantics(binding.shape, &kind, &mut props);
             validate_text_props(&kind, &props)?;
@@ -374,7 +325,6 @@ impl StageBinding {
             // A host field can change without changing the stage. Acknowledge
             // that version without retaining an otherwise empty batch of updates.
             if matches!(source_update, NodeSource::None)
-                && binding.overrides.is_none()
                 && binding.properties == properties
                 && node.kind == kind
                 && node.props == props
@@ -388,28 +338,23 @@ impl StageBinding {
             } else {
                 version
             };
-            index.queue_update(
-                heap,
-                &mut first_update,
-                Update {
-                    id,
-                    kind,
-                    props,
-                    version,
-                    properties,
-                    source: source_update,
-                    warp_source: warp_update,
-                },
-            )?;
+            index.updates.push(Update {
+                id,
+                kind,
+                props,
+                version,
+                properties,
+                source: source_update,
+                warp_source: warp_update,
+            });
         }
-        Ok(first_update)
+        Ok(())
     }
 
     fn sync_nodes(&mut self, heap: &mut Heap, visit_children: bool) -> Result<(), AdapterError> {
-        let first_update = self.prepare_nodes(heap, visit_children);
-        // Start draining before propagating errors so a failed batch immediately
-        // releases all of its decoded resources without publishing any node.
-        let remaining_updates = self.projection_index.updates.drain(..);
+        let result = self.prepare_nodes(heap, visit_children);
+        let updates = self.projection_index.updates.drain(..);
+        result?;
         for Update {
             id,
             kind,
@@ -418,7 +363,7 @@ impl StageBinding {
             properties,
             source,
             warp_source,
-        } in first_update?.into_iter().chain(remaining_updates)
+        } in updates
         {
             let binding = self.handles.get_mut(&id).unwrap();
             if matches!(source, NodeSource::Image(_) | NodeSource::Skin { .. }) {
@@ -440,9 +385,6 @@ impl StageBinding {
             binding.properties = properties;
             binding.fields_version = version;
             binding.projection_dirty = false;
-            if let Some(cache) = &mut binding.overrides {
-                cache.accept(heap, heap.import_handle(binding.handle)?)?;
-            }
         }
         Ok(())
     }
@@ -492,12 +434,17 @@ impl StageBinding {
         if !self.projection_current(heap) {
             let before = self.scene.revision();
             let authored = self.authored_revision();
-            self.project_changes(heap)?;
+            // Text controls may publish a clamped selection while projecting.
+            // Finish its followers before advancing the stage watermark.
+            loop {
+                self.project_changes(heap)?;
+                if heap.watched_changes().next().is_none() {
+                    break;
+                }
+            }
             let revision = self.scene.revision();
             let feedback = matches!(self.pending_origin, Some(ProjectionOrigin::Feedback));
             self.last_sync = Some(Published {
-                heap: heap.id(),
-                epoch: heap.epoch(),
                 mutation: heap.mutation_revision(),
                 revision,
                 authored: if revision == before || feedback {
@@ -516,31 +463,24 @@ impl StageBinding {
     }
 
     fn project_changes(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
-        #[cfg(test)]
-        {
-            self.sync_count += 1;
-        }
         let incremental =
-            self.last_sync.is_some() && self.projection_index.collect(heap, &self.scene)?;
+            self.last_sync.is_some() && self.projection_index.collect(heap, &self.scene);
+        // Incremental changes now reside in pending until sync_nodes succeeds.
+        // A failed tree rebuild leaves the index invalid for the next attempt.
+        heap.accept_changes();
         if incremental {
             self.sync_nodes(heap, false)?;
         } else if let Some(root) = self.scene.root() {
             self.sync_tree(heap, root)?;
         }
-        let liveness = (heap.id(), heap.epoch(), heap.collection_liveness_revision());
+        let liveness = heap.collection_liveness_revision();
         if self.checked_detached_roots != Some(liveness) {
             // Every node keeps its component alive. GC can invalidate its weak
             // handle, while explicit removal updates the stage immediately.
             let lost = self
                 .scene
                 .detached_roots()
-                .filter(|id| {
-                    #[cfg(test)]
-                    {
-                        self.detached_root_checks += 1;
-                    }
-                    heap.import_handle(self.handles[id].handle).is_err()
-                })
+                .filter(|id| heap.import_handle(self.handles[id].handle).is_err())
                 .collect::<Vec<_>>();
             for root in lost {
                 let retired = self.scene.discard(root)?;
@@ -552,7 +492,7 @@ impl StageBinding {
             self.projection_index
                 .rebuild(heap, &self.scene, &self.handles)?;
         } else {
-            self.projection_index.accept(heap);
+            self.projection_index.pending.clear();
         }
         Ok(())
     }

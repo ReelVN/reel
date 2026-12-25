@@ -50,7 +50,7 @@ use aside_host::{CallContext, NativeBinding};
 use aside_vm::bytecode::Effects;
 
 /// One host schema feeds construction, writes and animation; NodeProps remains in reel-ui.
-#[derive(aside_host::Properties)]
+#[derive(aside_host::Properties, Clone, Copy)]
 pub(super) enum NodeProperty {
     /// Share the remaining row/column space by weight. Zero keeps natural or explicit
     /// sizing; a positive weight starts at zero on the flow axis and honors max size.
@@ -291,6 +291,15 @@ pub(super) enum NodeProperty {
     FeedbackPaused,
 }
 
+impl NodeProperty {
+    const ALL: u128 = (1 << Self::PROPERTIES.len()) - 1;
+    const INTERACTION: u128 = 1 << 126;
+    const fn bit(self) -> u128 {
+        1 << self.index()
+    }
+}
+const _: () = assert!(NodeProperty::PROPERTIES.len() <= 126);
+
 struct NodeFields {
     dict: Value,
     bindings: smallvec::SmallVec<[u32; 4]>,
@@ -309,15 +318,9 @@ pub(super) mod node_payload {
 }
 
 pub(super) struct StageBinding {
-    #[cfg(test)]
-    pub(super) sync_count: u64,
-    #[cfg(test)]
-    pub(super) projection_visits: u64,
-    #[cfg(test)]
-    pub(super) detached_root_checks: u64,
     last_sync: Option<projection::Published>,
     pending_origin: Option<ProjectionOrigin>,
-    checked_detached_roots: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64)>,
+    checked_detached_roots: Option<u64>,
     projection_index: projection::Index,
     /// Immutable UI payloads can outlive the VM node that produced them.
     pub(super) projection_pool: BudgetPool,
@@ -343,7 +346,7 @@ struct NodeBinding {
     properties: property_values::PropertyState,
     fields_version: u64,
     projection_dirty: bool,
-    overrides: Option<Box<overrides::Cache>>,
+    overrides: bool,
     input: Option<Box<input::State>>,
     text_history: Option<Box<text_input::History>>,
     source: NodeSource,
@@ -364,11 +367,8 @@ impl NodeBinding {
                 heap.disconnect_derived(view)?;
             }
         }
-        // An interrupted load may still own this payload slot for pending
-        // connections. Only a binding with an override cache owns layers.
-        if self.overrides.is_some() {
+        if self.overrides {
             overrides::retire(heap, node)?;
-            self.overrides = None;
         }
         // Subscribers keep the final value when a host is retired.
         interaction::publish(
@@ -381,12 +381,7 @@ impl NodeBinding {
         Ok(())
     }
 
-    fn properties_changed(
-        &self,
-        heap: &Heap,
-        host: Value,
-        version: u64,
-    ) -> Result<bool, HeapError> {
+    fn properties_changed(&self, heap: &Heap, version: u64) -> Result<bool, HeapError> {
         if self.projection_dirty || version != self.fields_version {
             return Ok(true);
         }
@@ -395,10 +390,7 @@ impl NodeBinding {
                 return Ok(true);
             }
         }
-        match &self.overrides {
-            Some(cache) => cache.changed(heap, host),
-            None => Ok(false),
-        }
+        Ok(self.overrides)
     }
 }
 
@@ -501,16 +493,10 @@ impl StageBinding {
         effect_products: Arc<super::source::EffectProducts>,
     ) -> Result<Self, AdapterError> {
         Ok(Self {
-            #[cfg(test)]
-            sync_count: 0,
-            #[cfg(test)]
-            projection_visits: 0,
-            #[cfg(test)]
-            detached_root_checks: 0,
             last_sync: None,
             pending_origin: None,
             checked_detached_roots: None,
-            projection_index: projection::Index::new(heap)?,
+            projection_index: Default::default(),
             projection_pool,
             scene: Stage::default(),
             effect_products,
@@ -678,7 +664,7 @@ impl StageBinding {
             let value = heap.import_handle(binding.handle)?;
             let version = heap.info(heap.host_fields(value)?)?.content_version;
             if binding.source.skin().is_some()
-                || binding.properties_changed(heap, value, version)?
+                || binding.properties_changed(heap, version)?
                 || warp::pose_changed(heap, binding.warp_source.as_deref())?
             {
                 return Ok(false);
@@ -751,6 +737,7 @@ impl StageBinding {
             Value::NULL,
             property_values::PropertyContext {
                 previous: None,
+                dirty: NodeProperty::ALL,
                 appearance_origin,
                 effects: &self.effect_products,
                 effect_projection: &mut self.effect_projection,
@@ -841,6 +828,7 @@ impl StageBinding {
             let child = heap.sequence_get(references, index)?;
             heap.set_host_payload(child, node_payload::PARENT, value)?;
         }
+        heap.watch_object(fields)?;
         self.handles.insert(
             id,
             NodeBinding {
@@ -850,7 +838,7 @@ impl StageBinding {
                 properties,
                 fields_version: heap.info(fields)?.content_version,
                 projection_dirty: false,
-                overrides: None,
+                overrides: false,
                 input,
                 text_history: None,
                 source,

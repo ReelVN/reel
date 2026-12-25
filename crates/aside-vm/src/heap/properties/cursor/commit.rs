@@ -36,9 +36,9 @@ impl Batch {
             });
         }
         let traversal = heap.property_traversal_work.get();
-        for &(property, entry) in &self.entries.items {
+        for &(_, entry) in &self.entries.items {
             heap.charge_property_work(16);
-            heap.prepare_property_storage(property, entry.value, self.script)?;
+            heap.barrier(entry.value)?;
         }
         heap.property_bindings.clear();
         if let Err(error) = heap.prepare_batch_bindings(&self.assignments) {

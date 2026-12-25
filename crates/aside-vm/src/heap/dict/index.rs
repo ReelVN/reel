@@ -247,7 +247,7 @@ impl Heap {
     ) -> Result<(), HeapError> {
         self.barrier(value)?;
         let key = self.key(dict_value)?;
-        let obj = self.begin_write(key, false)?;
+        let obj = self.begin_slot_write(key, false, Some(position))?;
         let Payload::Dict(dict) = &mut obj.payload else {
             return Err(HeapError::WrongKind);
         };

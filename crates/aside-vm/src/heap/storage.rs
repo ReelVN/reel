@@ -49,7 +49,7 @@ impl Heap {
         value: Value,
     ) -> Result<(), HeapError> {
         self.barrier(value)?;
-        let object = self.begin_write(key, false)?;
+        let object = self.begin_slot_write(key, false, Some(position))?;
         match &mut object.payload {
             Payload::Values(values, _) => values.set(position, value),
             Payload::Instance { fields, .. } => fields[position as usize] = value,

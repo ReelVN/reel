@@ -161,7 +161,9 @@ impl<'a> ObjectRead<'a> {
         if self.kind() != ObjectKind::Host {
             return Err(HeapError::WrongKind);
         }
-        self.len().checked_sub(4).ok_or(HeapError::WrongKind)
+        self.len()
+            .checked_sub(HOST_HEADER)
+            .ok_or(HeapError::WrongKind)
     }
 
     #[inline]
@@ -169,7 +171,7 @@ impl<'a> ObjectRead<'a> {
         if index >= self.host_payload_len()? {
             return Err(HeapError::OutOfBounds);
         }
-        self.field(index + 4)
+        self.field(index + HOST_HEADER)
     }
 
     /// Callable hosts retain their ordinary fields/retirement check.

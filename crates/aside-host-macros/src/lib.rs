@@ -478,6 +478,7 @@ fn properties_impl(item: ItemEnum) -> Result<TokenStream, ParseError> {
     }
     let mut entries = Vec::new();
     let mut identities = Vec::new();
+    let mut variants = Vec::new();
     let mut documents = Vec::new();
     let mut property_names = Vec::new();
     let mut names = std::collections::BTreeSet::new();
@@ -548,6 +549,7 @@ fn properties_impl(item: ItemEnum) -> Result<TokenStream, ParseError> {
         ty: ::aside_host::aside_vm::bytecode::BuiltinType::{{ ty }}, default: || {{ default }},
         writable: {{ writable }}, animatable: {{ animated }}, validator: {{ validator }},
         doc_type: {{ doc_type }} } });
+        variants.push(moxy::template! { {{ &index }} => Some(Self::{{ ident }}), });
         identities.push(moxy::template! { Self::{{ ident }} => {{ index }}, });
     }
     let ident = &item.ident;
@@ -561,6 +563,10 @@ fn properties_impl(item: ItemEnum) -> Result<TokenStream, ParseError> {
         }
         impl {{ ident }} {
             pub const fn index(self) -> usize { match self { @for identity in &identities { {{ identity }} } } }
+            /// Resolve a storage slot through the same declaration as the property table.
+            pub const fn from_index(index: usize) -> Option<Self> {
+                match index { @for variant in &variants { {{ variant }} } _ => None }
+            }
         }
     })
 }

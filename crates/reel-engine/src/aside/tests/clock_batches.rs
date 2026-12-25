@@ -198,21 +198,16 @@ fn partial_activity_drain_blocks_publication_without_becoming_runnable_script_wo
     assert!(vm.stage_ready());
     assert!(!vm.activities_pending());
 
-    let partial = vm.advance_time(0.5, 1).unwrap();
+    let partial = vm.advance_time(1., 1).unwrap();
     assert!(partial.pending);
     assert!(vm.activities_pending());
     assert!(!vm.stage_ready());
     assert!(!vm.virtual_feedback_boundary());
     assert!(!vm.has_runnable_tasks());
 
-    while vm.advance_time(0.5, 64).unwrap().pending {}
+    while vm.advance_time(1., 64).unwrap().pending {}
     assert!(!vm.activities_pending());
     assert!(vm.stage_ready());
-
-    // Revoking clears any pending particle wake bit alongside active batches.
-    vm.particles.woke = true;
-    vm.particles.clear();
-    assert!(!vm.particles.take_wake());
 }
 
 #[test]

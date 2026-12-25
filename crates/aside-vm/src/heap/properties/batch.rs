@@ -162,32 +162,4 @@ impl Heap {
         self.property_validation_work.set(0);
         (result, work)
     }
-    pub(super) fn prepare_property_storage(
-        &mut self,
-        property: PropertyId,
-        value: Value,
-        script: bool,
-    ) -> Result<(), HeapError> {
-        self.barrier(value)?;
-        if script
-            && !self
-                .property_versions(property.host)?
-                .same_bits(Value::NULL)
-        {
-            self.track_host_writes(property.host)?;
-        }
-        Ok(())
-    }
-    pub(super) fn property_storage_work(
-        &self,
-        property: PropertyId,
-        script: bool,
-    ) -> Result<u64, HeapError> {
-        let versions = self.property_versions(property.host)?;
-        if !script || versions.same_bits(Value::NULL) {
-            return Ok(0);
-        }
-        let fields = self.host_write_count(property.host)?;
-        Ok(u64::from(fields.saturating_sub(self.sequence_len(versions)?)) * 4)
-    }
 }

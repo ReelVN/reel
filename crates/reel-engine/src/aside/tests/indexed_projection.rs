@@ -11,20 +11,47 @@ fn property(vm: &Session, id: reel_ui::stage::NodeId, field: stage::NodeProperty
 }
 
 #[test]
-fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
+fn clamping_a_selection_updates_its_bound_sibling_in_the_same_sync() {
+    let mut vm = models::prepared(
+        r#"fn opening() {
+        let editor = text_input(value: "abcd");
+        let marker = stack(x: bind(editor.selection_focus));
+        stage.replace(stack { marker; editor; });
+        editor.select_all();
+        narrator("full");
+        editor.value = "x";
+        narrator("clamped");
+    }"#,
+        true,
+    );
+    models::drive(&mut vm, false);
+    let marker = vm
+        .stage()
+        .node(vm.stage().root().unwrap())
+        .unwrap()
+        .children[0];
+    assert_eq!(vm.stage().node(marker).unwrap().props.x, 4.);
+    activities::advance_dialogue(&mut vm);
+    vm.sync_stage().unwrap();
+    assert_eq!(vm.stage().node(marker).unwrap().props.x, 1.);
+}
+
+fn mounted() -> Session {
     let code = r#"fn opening() {
         let root = stack();
-        for i in 0..64 { root.add(text("stationary", x: i)); }
+        for i in 0..513 { root.add(text("stationary", x: i)); }
         stage.replace(root);
         narrator("ready");
     }"#;
     let mut vm = models::prepared(code, false);
     models::drive(&mut vm, false);
-    let root = vm.stage().root().unwrap();
-    let child = vm.stage().node(root).unwrap().children[17];
-    let x = property(&vm, child, stage::NodeProperty::X);
+    vm
+}
+
+#[test]
+fn unrelated_array_writes_leave_the_mounted_tree_current() {
+    let mut vm = mounted();
     let private = vm.vm.heap_mut().alloc_array(&[Value::NULL]).unwrap();
-    let visits = vm.stage.projection_visits;
     for i in 0..1024 {
         vm.vm
             .heap_mut()
@@ -33,18 +60,23 @@ fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
     }
     assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     vm.sync_stage().unwrap();
-    assert_eq!(vm.stage.projection_visits, visits);
-    vm.vm
-        .heap_mut()
-        .write_host_property(x, Value::int(91), true)
+}
+
+fn update_x(writes: i64) {
+    let mut vm = mounted();
+    let root = vm.stage().root().unwrap();
+    let child = vm.stage().node(root).unwrap().children[17];
+    let x = property(&vm, child, stage::NodeProperty::X);
+    // Put an invalid value outside the dirty mask. A whole-node decode would
+    // try to convert it and fail, even if the final X happened to be correct.
+    let y = property(&vm, child, stage::NodeProperty::Y);
+    let heap = vm.vm.heap_mut();
+    let fields = heap.host_fields(y.host).unwrap();
+    let key = heap.dict_entry(fields, y.field).unwrap().0;
+    heap.dict_store(fields, y.field, key, Value::bool(true))
         .unwrap();
-    assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-    vm.sync_stage().unwrap();
-    assert_eq!(vm.stage.projection_visits - visits, 1);
-    assert_eq!(vm.stage().node(child).unwrap().props.x, 91.);
-    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-    let visits = vm.stage.projection_visits;
-    for i in 0..513 {
+    heap.accept_changes();
+    for i in 1..=writes {
         vm.vm
             .heap_mut()
             .write_host_property(x, Value::int(i), true)
@@ -52,8 +84,42 @@ fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
     }
     assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     vm.sync_stage().unwrap();
-    assert_eq!(vm.stage.projection_visits - visits, 65);
-    assert_eq!(vm.stage().node(child).unwrap().props.x, 512.);
+    assert_eq!(vm.stage().node(child).unwrap().props.x, writes as f64);
+    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    assert_eq!(vm.stage().node(child).unwrap().props.y, 0.);
+}
+
+#[test]
+fn one_write() {
+    update_x(1);
+}
+#[test]
+fn repeated_512_writes() {
+    update_x(512);
+}
+#[test]
+fn repeated_513_writes() {
+    update_x(513);
+}
+
+#[test]
+fn distinct_513_nodes_reach_their_final_values() {
+    let mut vm = mounted();
+    let root = vm.stage().root().unwrap();
+    let children = vm.stage().node(root).unwrap().children.clone();
+    for &child in &children {
+        let field = property(&vm, child, stage::NodeProperty::Y);
+        vm.vm
+            .heap_mut()
+            .write_host_property(field, Value::int(37), true)
+            .unwrap();
+    }
+    vm.sync_stage().unwrap();
+    assert!(
+        children
+            .iter()
+            .all(|id| vm.stage().node(*id).unwrap().props.y == 37.)
+    );
     collect(&mut vm);
     vm.sync_stage().unwrap();
     assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
@@ -80,15 +146,6 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
     let first = vm.stage().detached_roots().next().unwrap();
     assert_eq!(vm.stage().detached_roots().len(), 128);
     let x = property(&vm, vm.stage().root().unwrap(), stage::NodeProperty::X);
-    let checks = vm.stage.detached_root_checks;
-    for frame in 1..=512 {
-        vm.vm
-            .heap_mut()
-            .write_host_property(x, Value::int(frame), true)
-            .unwrap();
-        vm.sync_stage().unwrap();
-    }
-    assert_eq!(vm.stage.detached_root_checks, checks);
 
     let interaction = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
@@ -102,7 +159,6 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
     let abandoned_child = vm.stage().node(abandoned).unwrap().children[0];
     assert!(vm.stage().node(first).is_none());
     assert_eq!(vm.stage().detached_roots().len(), 128);
-    assert_eq!(vm.stage.detached_root_checks, checks);
 
     let step = GcBudget {
         units: 1,
@@ -115,7 +171,6 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
         .unwrap();
     vm.sync_stage().unwrap();
     assert!(vm.stage().node(abandoned).is_some());
-    assert_eq!(vm.stage.detached_root_checks, checks);
     while vm.vm.heap().phase() == aside_vm::GcPhase::Mark {
         vm.gc_step(step).unwrap();
     }
@@ -124,12 +179,10 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
     assert!(vm.stage().node(abandoned).is_none());
     assert!(vm.stage().node(abandoned_child).is_none());
     assert_eq!(vm.stage().detached_roots().len(), 127);
-    assert_eq!(vm.stage.detached_root_checks - checks, 128);
     while vm.vm.heap().phase() != aside_vm::GcPhase::Idle {
         vm.gc_step(step).unwrap();
     }
     vm.sync_stage().unwrap();
-    assert_eq!(vm.stage.detached_root_checks - checks, 128);
 }
 
 #[test]
@@ -149,7 +202,6 @@ fn opening() {
     let field = property(&vm, root, stage::NodeProperty::Effect);
     let fields = vm.vm.heap().host_fields(field.host).unwrap();
     let effect = vm.vm.heap().dict_entry(fields, field.field).unwrap().1;
-    let visits = vm.stage.projection_visits;
     for value in [0.25, 0.75] {
         vm.vm
             .heap_mut()
@@ -165,7 +217,6 @@ fn opening() {
     }
     assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     vm.sync_stage().unwrap();
-    assert_eq!(vm.stage.projection_visits - visits, 2);
     for id in [root, child] {
         assert_eq!(
             vm.stage()

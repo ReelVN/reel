@@ -167,7 +167,6 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             );
         }
         let first = replay_id(&vm, node);
-        let visits = vm.stage.projection_visits;
         let before = vm.vm.heap().mutation_revision();
         assert!(
             vm.text_input(&NodeText {
@@ -181,7 +180,6 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             .unwrap()
         );
         assert_eq!(vm.vm.heap().mutation_revision(), before);
-        assert_eq!(vm.stage.projection_visits - visits, 1);
         let projected = input_options(&vm, node).clone();
         assert!(projected.pending_edit);
         let next = projected.replay.unwrap();

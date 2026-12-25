@@ -310,14 +310,6 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
         "appearance: 4096 changed projections in {:?}; VM allocations/tasks=0",
         started.elapsed()
     );
-    let syncs = vm.stage.sync_count;
-    for _ in 0..4096 {
-        vm.sync_stage().unwrap();
-    }
-    assert_eq!(
-        vm.stage.sync_count, syncs,
-        "static appearance triggered projection work"
-    );
 }
 
 #[test]

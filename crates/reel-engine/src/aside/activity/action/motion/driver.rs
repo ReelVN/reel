@@ -1,7 +1,7 @@
 //! Continuous pose controls use ordinary action claims. The private tuple
 //! contains (weight, additive, base0, layer0, ...) or (Hz, damping, input0, ...).
 use super::*;
-use crate::aside::activity::graph::{Slot, Track, get, set, track};
+use crate::aside::activity::motion::Track;
 
 pub(super) fn blend(
     heap: &mut Heap,
@@ -201,89 +201,85 @@ impl SpringStep {
     }
 }
 
-fn read(heap: &Heap, inputs: Value, index: u32) -> Result<f64, AdapterError> {
-    stage::number(
-        heap,
-        heap.property_argument(heap.sequence_get(inputs, index)?)?,
-    )
+pub(in crate::aside::activity) struct Driver {
+    action: Value,
+    kind: Kind,
+    inputs: Vec<Value>,
 }
 
-pub(in crate::aside::activity) fn sample(
-    heap: &mut Heap,
-    leaf: Value,
-    kind: Kind,
-    time: f64,
-    earlier_driver: bool,
-) -> Result<bool, AdapterError> {
-    let action = get(heap, leaf, Slot::Action)?;
-    let target = payload(heap, action, TARGET)?;
-    let inputs = payload(heap, action, PARAMETERS)?;
-    let tracks = get(heap, leaf, Slot::Tracks)?;
-    let first = read(heap, inputs, 0)?;
-    let weight = first.clamp(0., 1.);
-    let additive = kind == Kind::Blend && heap.sequence_get(inputs, 1)?.as_bool() == Some(true);
-    let spring = if kind == Kind::Spring {
-        let previous = get(heap, leaf, Slot::StartedAt)?.as_float().unwrap();
-        let dt = (time - previous).max(0.);
-        if dt == 0. {
-            None
-        } else {
-            set(heap, leaf, Slot::StartedAt, Value::float(time))?;
-            Some(SpringStep::new(first, read(heap, inputs, 1)?, dt))
-        }
-    } else {
-        None
-    };
-
-    let mut moving = false;
-    for (channel, i) in (0..heap.sequence_len(tracks)?)
-        .step_by(Track::LEN)
-        .enumerate()
-    {
-        let field = track(heap, tracks, i, Track::Field)?.as_int().unwrap() as u32;
-        let property = PropertyId {
-            host: target,
-            field,
-        };
-        let current = heap.host_property(property)?;
-        let next = if kind == Kind::Spring {
-            let goal = read(heap, inputs, 2 + channel as u32)?;
-            // Continuous actions never interpolate from a fixed starting
-            // point. Retain velocity in its saved per-occurrence scalar.
-            let velocity = stage::number(heap, track(heap, tracks, i, Track::Start)?)?;
-            let Some(step) = &spring else {
-                // A script write wakes a settled follower without advancing its clock.
-                moving |= stage::number(heap, current)? != goal || velocity != 0.;
-                continue;
-            };
-            let (position, speed) = step.advance(stage::number(heap, current)?, velocity, goal);
-            if !speed.is_finite() {
-                return Err(AdapterError::Input("spring velocity overflow"));
-            }
-            if speed != velocity {
-                heap.set_field(tracks, i + Track::Start as u32, Value::float(speed))?;
-            }
-            moving |= position != goal || speed != 0.;
-            position
-        } else {
-            let base = read(heap, inputs, 2 + 2 * channel as u32)?;
-            let layer = read(heap, inputs, 3 + 2 * channel as u32)?;
-            if additive {
-                base + weight * layer
-            } else {
-                base * (1. - weight) + layer * weight
-            }
-        };
-        if !next.is_finite() {
-            return Err(AdapterError::Input("pose driver output overflow"));
-        }
-        let value = Value::float(next);
-        if !value.same_bits(current) {
-            heap.write_host_property(property, value, false)?;
-            // A driver sampled earlier in this pass may consume this output.
-            // Give it one more turn even when a late step landed at rest.
-            moving |= earlier_driver;
-        }
+impl Driver {
+    pub(in crate::aside::activity) fn decode(
+        heap: &Heap,
+        action: Value,
+        kind: Kind,
+    ) -> Result<Self, AdapterError> {
+        let tuple = payload(heap, action, PARAMETERS)?;
+        let inputs = (0..heap.sequence_len(tuple)?)
+            .map(|i| heap.sequence_get(tuple, i))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            action,
+            kind,
+            inputs,
+        })
     }
-    Ok(moving)
+
+    pub(in crate::aside::activity) fn check(&self, heap: &Heap) -> Result<(), AdapterError> {
+        check_inputs(heap, self.action, self.kind)
+    }
+
+    pub(in crate::aside::activity) fn sample(
+        &self,
+        heap: &mut Heap,
+        tracks: &mut [Track],
+        dt: f64,
+        earlier_driver: bool,
+    ) -> Result<bool, AdapterError> {
+        let read =
+            |heap: &Heap, i: usize| stage::number(heap, heap.property_argument(self.inputs[i])?);
+        let first = read(heap, 0)?;
+        let weight = first.clamp(0., 1.);
+        let additive = self.inputs[1].as_bool() == Some(true);
+        let spring = if self.kind == Kind::Spring && dt > 0. {
+            Some(SpringStep::new(first, read(heap, 1)?, dt))
+        } else {
+            None
+        };
+        let mut moving = false;
+        for (channel, track) in tracks.iter_mut().enumerate() {
+            let current = heap.host_property(track.property)?;
+            let next = if self.kind == Kind::Spring {
+                let goal = read(heap, 2 + channel)?;
+                let x = stage::number(heap, current)?;
+                let Some(step) = &spring else {
+                    moving |= x != goal || track.velocity != 0.;
+                    continue;
+                };
+                let (position, speed) = step.advance(x, track.velocity, goal);
+                if !speed.is_finite() {
+                    return Err(AdapterError::Input("spring velocity overflow"));
+                }
+                track.velocity = speed;
+                moving |= position != goal || speed != 0.;
+                position
+            } else {
+                let base = read(heap, 2 + 2 * channel)?;
+                let layer = read(heap, 3 + 2 * channel)?;
+                if additive {
+                    base + weight * layer
+                } else {
+                    base * (1. - weight) + layer * weight
+                }
+            };
+            if !next.is_finite() {
+                return Err(AdapterError::Input("pose driver output overflow"));
+            }
+            let value = Value::float(next);
+            if !value.same_bits(current) {
+                heap.write_host_property(track.property, value, false)?;
+                moving |= earlier_driver;
+            }
+        }
+        Ok(moving)
+    }
 }

@@ -107,6 +107,8 @@ pub(in crate::aside) fn validate(heap: &Heap, value: Value) -> Result<(), HeapEr
 pub(super) struct Selection {
     values: [Option<Value>; NodeProperty::PROPERTIES.len()],
     pub listens: bool,
+    pub active: u128,
+    pub enabled: bool,
 }
 impl Selection {
     pub(super) fn new(
@@ -118,6 +120,8 @@ impl Selection {
         let mut selection = Self {
             values: [None; NodeProperty::PROPERTIES.len()],
             listens: false,
+            active: 0,
+            enabled: false,
         };
         let appearance = overrides::get(
             heap,
@@ -129,6 +133,7 @@ impl Selection {
         if appearance.tag() == ValueTag::Null {
             return Ok(selection);
         }
+        selection.enabled = true;
         validate(heap, appearance)?;
         let interaction = (offset + NodeProperty::PROPERTIES.len()) as u32;
         let dict = heap.dict_read(fields)?;
@@ -165,6 +170,7 @@ impl Selection {
             }
             for index in (0..len).step_by(2) {
                 let property = heap.sequence_get(entries, index)?.as_int().unwrap() as usize;
+                selection.active |= 1 << property;
                 selection.values[property] = Some(heap.sequence_get(entries, index + 1)?);
             }
         }

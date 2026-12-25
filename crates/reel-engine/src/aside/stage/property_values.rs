@@ -720,6 +720,9 @@ enum MaskSource {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct PropertyState {
     mask: Option<MaskSource>,
+    appearance: bool,
+    active_paint: u128,
+    listens: bool,
     effect: Option<effects::InstanceKey>,
     pub interaction_listening: bool,
 }
@@ -740,6 +743,7 @@ impl PropertyState {
 
 pub(super) struct PropertyContext<'a> {
     pub previous: Option<(&'a NodeProps, PropertyState)>,
+    pub dirty: u128,
     pub appearance_origin: Option<Arc<str>>,
     pub effects: &'a crate::aside::source::EffectProducts,
     pub effect_projection: &'a mut crate::aside::effects::ProjectionCache,
@@ -752,178 +756,221 @@ pub(super) fn read_props(
     selected: Value,
     context: PropertyContext<'_>,
 ) -> Result<(NodeProps, PropertyState), AdapterError> {
+    use NodeProperty as P;
     let PropertyContext {
         previous,
+        mut dirty,
         appearance_origin,
         effects,
         effect_projection,
     } = context;
-    let appearance = interaction_appearance::Selection::new(heap, fields, offset, selected)?;
+    let (mut props, mut state) = match previous {
+        Some((props, state)) => (props.clone(), state),
+        None => (
+            NodeProps {
+                appearance_origin,
+                ..Default::default()
+            },
+            PropertyState::default(),
+        ),
+    };
+    let refresh_appearance = dirty & P::Appearance.bit() != 0
+        || state.appearance && dirty & (P::INTERACTION | P::Enabled.bit()) != 0;
+    dirty &= P::ALL;
+    if dirty == 0 && !refresh_appearance {
+        return Ok((props, state));
+    }
+    let appearance = if refresh_appearance || dirty & state.active_paint != 0 {
+        let next = interaction_appearance::Selection::new(heap, fields, offset, selected)?;
+        if refresh_appearance {
+            dirty |= state.active_paint | next.active | P::OnInteraction.bit();
+            state.active_paint = next.active;
+            state.appearance = next.enabled;
+            state.listens = next.listens;
+        }
+        Some(next)
+    } else {
+        None
+    };
+
     let dict = heap.dict_read(fields)?;
-    let get = |property: NodeProperty| -> Result<Value, AdapterError> {
+    let get = |property: P| -> Result<Value, AdapterError> {
         let index = property.index();
         if let Some(value) = overrides::selected_value(heap, selected, index)? {
             return Ok(value);
         }
-        Ok(match appearance.get(index) {
+        Ok(match appearance.as_ref().and_then(|s| s.get(index)) {
             Some(value) => value,
             None => dict.value((offset + index) as u32)?,
         })
     };
-    let background = get(NodeProperty::Background)?;
-    let callback = get(NodeProperty::OnInteraction)?;
-    validate_callback(heap, callback)?;
-    let interaction_listening = callback.tag() != ValueTag::Null || appearance.listens;
-
-    let raw_mask = get(NodeProperty::Mask)?;
-    let mut mask = None;
-    let mut mask_effect = None;
-    let mask_source = if raw_mask.tag() == ValueTag::Null {
-        None
-    } else if let Some((props, state)) = previous
-        && let Some(MaskSource::Fixed(handle)) = state.mask
-        && handle == heap.handle(raw_mask)?
-    {
-        mask = props.mask.clone();
-        state.mask
-    } else if effects::mask_effect(heap, raw_mask)? {
-        let key = effects::stamp(heap, raw_mask)?;
-        let instance = effect_projection.project(heap, key, effects)?;
-        let program = instance.program();
-        if program.nodes()[program.output().0 as usize].ty
-            != reel_ui::stage::effect::EffectType::Float
-        {
-            return Err(AdapterError::Input("mask requires a scalar effect"));
+    // Appearance is resolved above. Text fit and its minimum form a single UI value.
+    dirty &= !P::Appearance.bit();
+    if dirty & P::MinFontSize.bit() != 0 {
+        dirty = dirty & !P::MinFontSize.bit() | P::TextFit.bit();
+    }
+    let project_mask = dirty
+        & (P::Mask.bit()
+            | P::MaskProgress.bit()
+            | P::MaskSoftness.bit()
+            | P::MaskX.bit()
+            | P::MaskY.bit())
+        != 0;
+    while dirty != 0 {
+        let field = P::from_index(dirty.trailing_zeros() as usize).unwrap();
+        dirty &= dirty - 1;
+        let value = get(field)?;
+        match field {
+            P::EffectResolutionScale => {
+                props.effect_resolution_scale = effect_resolution_scale(heap, value)?
+            }
+            P::Flex => props.flex = nonnegative(heap, value)?,
+            P::X => props.x = number(heap, value)?,
+            P::Y => props.y = number(heap, value)?,
+            P::Width => props.width = dimension(heap, value)?,
+            P::Height => props.height = dimension(heap, value)?,
+            P::Stretch => props.stretch = stretch(heap, value)?,
+            P::MaxWidth => props.max_width = dimension(heap, value)?,
+            P::MaxHeight => props.max_height = dimension(heap, value)?,
+            P::AlignX => props.align_x = opacity(heap, value)?,
+            P::AlignY => props.align_y = opacity(heap, value)?,
+            P::Opacity => props.opacity = opacity(heap, value)?,
+            P::Invert => props.invert = invert(heap, value)?,
+            P::FeedbackAlpha => props.feedback_alpha = opacity(heap, value)?,
+            P::FeedbackPaused => props.feedback_paused = boolean(value)?,
+            P::Blend => props.blend = blend(heap, value)?,
+            P::Visible => props.visible = boolean(value)?,
+            P::CaptureIncluded => props.capture_included = boolean(value)?,
+            P::Enabled => props.enabled = boolean(value)?,
+            P::Modal => props.modal = boolean(value)?,
+            P::Clip => props.clip = boolean(value)?,
+            P::Decorated => props.decorated = boolean(value)?,
+            P::Reveal => props.reveal = heap.as_int(value).map(|v| v as usize),
+            P::RevealFade => {
+                props.reveal_fade = if value.tag() == ValueTag::Null {
+                    None
+                } else {
+                    Some(number(heap, value)?)
+                }
+            }
+            P::RevealFadeFrom => props.reveal_fade_from = heap.as_int(value).unwrap() as usize,
+            P::RevealFadeStep => props.reveal_fade_step = nonnegative(heap, value)?,
+            P::RevealFades => {
+                props.reveal_fades = super::text_fades::project(
+                    heap,
+                    value,
+                    previous.map(|(props, _)| &props.reveal_fades),
+                )?
+            }
+            P::Gap => props.gap = nonnegative(heap, value)?,
+            P::Padding => props.padding = nonnegative(heap, value)?,
+            P::FontSize => props.font_size = nonnegative(heap, value)?,
+            P::FontWeight => props.font_weight = font_weight(heap, value)?,
+            P::LetterSpacing => props.letter_spacing = text_spacing(heap, value)?,
+            P::WordSpacing => props.word_spacing = text_spacing(heap, value)?,
+            P::Font => props.font = text::read_shared_string(heap, value, &props.font)?,
+            P::TextAlign => {
+                props.text_align = text::enum_input(
+                    text_align(heap, value),
+                    "text_align must be start, end, left, right, center or justify",
+                )?
+            }
+            P::WritingMode => {
+                props.writing_mode = text::enum_input(
+                    writing_mode(heap, value),
+                    "writing_mode must be horizontal-tb, vertical-rl or vertical-lr",
+                )?
+            }
+            P::TextWrap => props.text_wrap = boolean(value)?,
+            P::LineHeight => props.line_height = nonnegative(heap, value)?,
+            P::TextFit => {
+                props.text_fit = match text::enum_input(
+                    text_fit(heap, value),
+                    "text_fit must be none, shrink or wrap_shrink",
+                )? {
+                    None => TextFit::None,
+                    Some(fit) => fit(nonnegative(heap, get(NodeProperty::MinFontSize)?)? as f32),
+                }
+            }
+            P::TextOutline => props.text_outline = nonnegative(heap, value)?,
+            P::TextOutlineColor => props.text_outline_color = color(heap, value)?,
+            P::TextShadowX => props.text_shadow_x = number(heap, value)?,
+            P::TextShadowY => props.text_shadow_y = number(heap, value)?,
+            P::TextShadowColor => props.text_shadow_color = color(heap, value)?,
+            P::Color => props.color = color(heap, value)?,
+            P::TextGradient => props.text_gradient = super::super::gradients::project(heap, value)?,
+            P::Background => {
+                props.background = if value.tag() == ValueTag::Null {
+                    None
+                } else {
+                    Some(color(heap, value)?)
+                }
+            }
+            P::BorderWidth => props.border_width = nonnegative(heap, value)?,
+            P::BorderColor => props.border_color = color(heap, value)?,
+            P::CornerRadius => props.corner_radius = nonnegative(heap, value)?,
+            P::Rotation => props.rotation = number(heap, value)?,
+            P::ScaleX => props.scale_x = number(heap, value)?,
+            P::ScaleY => props.scale_y = number(heap, value)?,
+            P::AnchorX => props.anchor_x = number(heap, value)?,
+            P::AnchorY => props.anchor_y = number(heap, value)?,
+            P::MaskProgress => props.mask_progress = mask_progress(heap, value)?,
+            P::MaskSoftness => props.mask_softness = nonnegative(heap, value)?,
+            P::MaskInvert => props.mask_invert = boolean(value)?,
+            P::MaskX => props.mask_x = mask_offset(heap, value)?,
+            P::MaskY => props.mask_y = mask_offset(heap, value)?,
+            P::OnInteraction => {
+                validate_callback(heap, value)?;
+                state.interaction_listening = value.tag() != ValueTag::Null || state.listens;
+            }
+            P::Effect => {
+                let source = if value.tag() == ValueTag::Null {
+                    None
+                } else {
+                    effects::validate(heap, value)?;
+                    Some(effects::stamp(heap, value)?)
+                };
+                if source != state.effect {
+                    props.effect = source
+                        .map(|key| effect_projection.project(heap, key, effects))
+                        .transpose()?;
+                    state.effect = source;
+                }
+            }
+            P::Mask => {
+                let mut mask = None;
+                let mut mask_effect = None;
+                state.mask = if value.tag() == ValueTag::Null {
+                    None
+                } else if let Some((props, state)) = previous
+                    && let Some(MaskSource::Fixed(handle)) = state.mask
+                    && handle == heap.handle(value)?
+                {
+                    mask = props.mask.clone();
+                    state.mask
+                } else if effects::mask_effect(heap, value)? {
+                    let key = effects::stamp(heap, value)?;
+                    let instance = effect_projection.project(heap, key, effects)?;
+                    let program = instance.program();
+                    if program.nodes()[program.output().0 as usize].ty
+                        != reel_ui::stage::effect::EffectType::Float
+                    {
+                        return Err(AdapterError::Input("mask requires a scalar effect"));
+                    }
+                    mask_effect = Some(instance);
+                    Some(MaskSource::Effect(key))
+                } else {
+                    validate_fixed_mask(heap, value)?;
+                    mask = Some(super::super::masks::project(heap, value)?);
+                    Some(MaskSource::Fixed(heap.handle(value)?))
+                };
+                props.mask = mask;
+                props.mask_effect = mask_effect;
+            }
+            P::MinFontSize | P::Appearance => unreachable!(),
         }
-        mask_effect = Some(instance);
-        Some(MaskSource::Effect(key))
-    } else {
-        validate_fixed_mask(heap, raw_mask)?;
-        mask = Some(super::super::masks::project(heap, raw_mask)?);
-        Some(MaskSource::Fixed(heap.handle(raw_mask)?))
-    };
-
-    let raw_effect = get(NodeProperty::Effect)?;
-    let effect_source = if raw_effect.tag() == ValueTag::Null {
-        None
-    } else {
-        effects::validate(heap, raw_effect)?;
-        Some(effects::stamp(heap, raw_effect)?)
-    };
-    let effect = match (effect_source, previous) {
-        (None, _) => None,
-        (Some(_), Some((props, state))) if state.effect == effect_source => props.effect.clone(),
-        (Some(key), _) => Some(effect_projection.project(heap, key, effects)?),
-    };
-    let state = PropertyState {
-        mask: mask_source,
-        effect: effect_source,
-        interaction_listening,
-    };
-    let default_font;
-    let font = if let Some((props, _)) = previous {
-        &props.font
-    } else {
-        default_font = NodeProps::default().font;
-        &default_font
-    };
-    let mut props = NodeProps {
-        semantics: reel_ui::stage::NodeSemantics::Generic,
-        effect,
-        effect_resolution_scale: effect_resolution_scale(
-            heap,
-            get(NodeProperty::EffectResolutionScale)?,
-        )?,
-        mask_effect,
-        flex: nonnegative(heap, get(NodeProperty::Flex)?)?,
-        x: number(heap, get(NodeProperty::X)?)?,
-        y: number(heap, get(NodeProperty::Y)?)?,
-        width: dimension(heap, get(NodeProperty::Width)?)?,
-        height: dimension(heap, get(NodeProperty::Height)?)?,
-        stretch: stretch(heap, get(NodeProperty::Stretch)?)?,
-        max_width: dimension(heap, get(NodeProperty::MaxWidth)?)?,
-        max_height: dimension(heap, get(NodeProperty::MaxHeight)?)?,
-        align_x: opacity(heap, get(NodeProperty::AlignX)?)?,
-        align_y: opacity(heap, get(NodeProperty::AlignY)?)?,
-        opacity: opacity(heap, get(NodeProperty::Opacity)?)?,
-        invert: invert(heap, get(NodeProperty::Invert)?)?,
-        feedback_alpha: opacity(heap, get(NodeProperty::FeedbackAlpha)?)?,
-        feedback_paused: boolean(get(NodeProperty::FeedbackPaused)?)?,
-        blend: blend(heap, get(NodeProperty::Blend)?)?,
-        visible: boolean(get(NodeProperty::Visible)?)?,
-        capture_included: boolean(get(NodeProperty::CaptureIncluded)?)?,
-        enabled: boolean(get(NodeProperty::Enabled)?)?,
-        modal: boolean(get(NodeProperty::Modal)?)?,
-        clip: boolean(get(NodeProperty::Clip)?)?,
-        decorated: boolean(get(NodeProperty::Decorated)?)?,
-        reveal: heap.as_int(get(NodeProperty::Reveal)?).map(|v| v as usize),
-        reveal_fade: if get(NodeProperty::RevealFade)?.tag() == ValueTag::Null {
-            None
-        } else {
-            Some(number(heap, get(NodeProperty::RevealFade)?)?)
-        },
-        reveal_fade_from: heap.as_int(get(NodeProperty::RevealFadeFrom)?).unwrap() as usize,
-        reveal_fade_step: nonnegative(heap, get(NodeProperty::RevealFadeStep)?)?,
-        reveal_fades: super::text_fades::project(
-            heap,
-            get(NodeProperty::RevealFades)?,
-            previous.map(|(props, _)| &props.reveal_fades),
-        )?,
-        gap: nonnegative(heap, get(NodeProperty::Gap)?)?,
-        padding: nonnegative(heap, get(NodeProperty::Padding)?)?,
-        font_size: nonnegative(heap, get(NodeProperty::FontSize)?)?,
-        font_weight: font_weight(heap, get(NodeProperty::FontWeight)?)?,
-        letter_spacing: text_spacing(heap, get(NodeProperty::LetterSpacing)?)?,
-        word_spacing: text_spacing(heap, get(NodeProperty::WordSpacing)?)?,
-        font: text::read_shared_string(heap, get(NodeProperty::Font)?, font)?,
-        text_align: text::enum_input(
-            text_align(heap, get(NodeProperty::TextAlign)?),
-            "text_align must be start, end, left, right, center or justify",
-        )?,
-        writing_mode: text::enum_input(
-            writing_mode(heap, get(NodeProperty::WritingMode)?),
-            "writing_mode must be horizontal-tb, vertical-rl or vertical-lr",
-        )?,
-        text_wrap: boolean(get(NodeProperty::TextWrap)?)?,
-        line_height: nonnegative(heap, get(NodeProperty::LineHeight)?)?,
-        text_fit: match text::enum_input(
-            text_fit(heap, get(NodeProperty::TextFit)?),
-            "text_fit must be none, shrink or wrap_shrink",
-        )? {
-            None => TextFit::None,
-            Some(fit) => fit(nonnegative(heap, get(NodeProperty::MinFontSize)?)? as f32),
-        },
-        text_outline: nonnegative(heap, get(NodeProperty::TextOutline)?)?,
-        text_outline_color: color(heap, get(NodeProperty::TextOutlineColor)?)?,
-        text_shadow_x: number(heap, get(NodeProperty::TextShadowX)?)?,
-        text_shadow_y: number(heap, get(NodeProperty::TextShadowY)?)?,
-        text_shadow_color: color(heap, get(NodeProperty::TextShadowColor)?)?,
-        color: color(heap, get(NodeProperty::Color)?)?,
-        text_gradient: super::super::gradients::project(heap, get(NodeProperty::TextGradient)?)?,
-        background: if background.tag() == ValueTag::Null {
-            None
-        } else {
-            Some(color(heap, background)?)
-        },
-        border_width: nonnegative(heap, get(NodeProperty::BorderWidth)?)?,
-        border_color: color(heap, get(NodeProperty::BorderColor)?)?,
-        corner_radius: nonnegative(heap, get(NodeProperty::CornerRadius)?)?,
-        rotation: number(heap, get(NodeProperty::Rotation)?)?,
-        scale_x: number(heap, get(NodeProperty::ScaleX)?)?,
-        scale_y: number(heap, get(NodeProperty::ScaleY)?)?,
-        anchor_x: number(heap, get(NodeProperty::AnchorX)?)?,
-        anchor_y: number(heap, get(NodeProperty::AnchorY)?)?,
-        mask,
-        appearance_origin,
-        mask_progress: mask_progress(heap, get(NodeProperty::MaskProgress)?)?,
-        mask_softness: nonnegative(heap, get(NodeProperty::MaskSoftness)?)?,
-        mask_invert: boolean(get(NodeProperty::MaskInvert)?)?,
-        mask_x: mask_offset(heap, get(NodeProperty::MaskX)?)?,
-        mask_y: mask_offset(heap, get(NodeProperty::MaskY)?)?,
-    };
-    if props.mask_effect.is_none()
-        && let Some(mask) = &props.mask
-    {
+    }
+    if project_mask && let Some(mask) = &props.mask {
         let unchanged = previous.and_then(|(prior, _)| {
             prior
                 .mask

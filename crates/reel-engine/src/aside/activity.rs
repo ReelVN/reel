@@ -1,5 +1,5 @@
-//! Reusable descriptions and traced execution graphs share the VM heap.
-//! Rust keeps only scheduling indexes and bounded traversal cursors.
+//! The VM owns immutable action descriptions and terminal handles.
+//! Live runs, their tracks, and scheduling are native Session state.
 pub(super) mod action;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -187,6 +187,7 @@ pub(super) fn describe_controls(api: &mut aside_host::source::Api) {
 
 pub(super) mod easing;
 mod graph;
+mod motion;
 mod runner;
 mod service;
 use super::{
@@ -197,7 +198,7 @@ use crate::reading::ReadingId;
 use aside_host::PropertySchema;
 use aside_vm::executor::{Completion, HostResponse, TaskId, Vm, WaitId};
 use aside_vm::{Heap, HeapError, PropertyId, RootKind, RootOwner, RootToken, Value, ValueTag};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const ACTION: i64 = super::host_tag::HostTag::Action as i64;
 const ACTIVITY: i64 = super::host_tag::HostTag::Activity as i64;
@@ -255,14 +256,8 @@ enum RootSlot {
     State,
     Description,
     Owner,
-    Graph,
-    Next,
-    Previous,
     Results,
     Serial,
-    PausedAt,
-    Forcing,
-    SkipReading,
 }
 
 pub(super) fn skip_type() -> aside_compiler::semantic::TypeHint {
@@ -300,8 +295,6 @@ pub(super) fn skip_finishes(heap: &Heap, policy: Value) -> Result<bool, AdapterE
 #[repr(i64)]
 enum State {
     Running,
-    Paused,
-    Cleaning,
     Completed,
     Stopped,
     Cancelled,
@@ -312,21 +305,16 @@ fn state(heap: &Heap, activity: Value) -> Result<State, AdapterError> {
     Ok(
         match root_get(heap, activity, RootSlot::State)?.as_int().unwrap() {
             0 => State::Running,
-            1 => State::Paused,
-            2 => State::Cleaning,
-            3 => State::Completed,
-            4 => State::Stopped,
-            5 => State::Cancelled,
-            6 => State::Failed,
+            1 => State::Completed,
+            2 => State::Stopped,
+            3 => State::Cancelled,
+            4 => State::Failed,
             _ => unreachable!("private activity schema"),
         },
     )
 }
 fn terminal(status: State) -> bool {
-    matches!(
-        status,
-        State::Completed | State::Stopped | State::Cancelled | State::Failed
-    )
+    status != State::Running
 }
 fn root_get(heap: &Heap, activity: Value, slot: RootSlot) -> Result<Value, AdapterError> {
     payload(heap, activity, slot as u32)
@@ -371,26 +359,52 @@ pub struct ActivityProgress {
     pub woke: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Scan {
-    activity: Value,
-    index: u32,
+fn serial(heap: &Heap, activity: Value) -> Result<u64, AdapterError> {
+    Ok(heap
+        .as_int(root_get(heap, activity, RootSlot::Serial)?)
+        .unwrap() as u64)
 }
+
+struct Run {
+    root: RootToken,
+    activity: Value,
+    parts: Vec<graph::Part>,
+    active: smallvec::SmallVec<[usize; 2]>,
+    skip: Option<ReadingId>,
+    paused: Option<f64>,
+    started: bool,
+    forcing: bool,
+}
+
 #[derive(Clone, Copy)]
 enum Round {
     CheckHosts,
-    Reconcile(Option<Scan>, Option<ReadingId>),
+    Reconcile {
+        serial: u64,
+        index: usize,
+        skipping: Option<ReadingId>,
+    },
     Events,
     Sample(Option<EventKey>),
-    SampleDone,
 }
 
-struct Cleanup {
-    activity: Value,
-    index: u32,
-    result: State,
-    freeze: Option<f64>,
+#[derive(Clone, Copy)]
+enum Job {
+    Activate,
+    Complete,
+    Pause,
+    Resume(f64),
+    Finish,
 }
+
+#[derive(Clone, Copy)]
+struct Work {
+    serial: u64,
+    index: usize,
+    time: f64,
+    job: Job,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
     Pause,
@@ -398,12 +412,6 @@ pub(super) enum Command {
     Stop,
     Finish,
     Await,
-}
-struct Control {
-    activity: Value,
-    command: Command,
-    index: u32,
-    shift: f64,
 }
 #[derive(Clone, Copy)]
 pub(super) enum Start {
@@ -454,7 +462,7 @@ struct EventKey {
     deadline: u64,
     phase: u8,
     serial: u64,
-    index: u32,
+    index: usize,
     timing: Timing,
 }
 
@@ -472,19 +480,15 @@ impl EventKey {
 pub(super) struct Activities {
     skipping: Option<ReadingId>,
     skip_pending: Option<ReadingId>,
-    head: Option<RootToken>,
-    jobs: Option<RootToken>,
-    job_tail: Option<Value>,
-    // Every indexed leaf is also traced through the active root's graph.
-    events: BTreeMap<EventKey, Value>,
+    live: BTreeMap<u64, Run>,
+    jobs: VecDeque<Work>,
+    events: BTreeSet<EventKey>,
     sampling: usize,
     drivers: usize,
     springs_moving: bool,
     clock_events: usize,
     deadline_cache: std::cell::Cell<Option<(u64, Option<f64>)>>,
     native: Option<NativeWork>,
-    cleanup: Option<Cleanup>,
-    control: Option<Control>,
     round: Option<Round>,
     reconciled_hosts: Option<(u64, u64, u64, Option<ReadingId>)>,
     clock_round: bool,

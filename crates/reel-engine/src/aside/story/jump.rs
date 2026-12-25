@@ -35,6 +35,7 @@ impl Foreground {
         swap(&mut self.chapter, &mut host.story.active);
         swap(&mut self.scheduler, &mut host.scheduler);
         swap(&mut self.stage, &mut host.stage);
+        host.stage.invalidate_mounted_fields();
         swap(&mut self.narratives, &mut host.narratives);
         swap(&mut self.scopes, &mut host.scopes);
         swap(&mut self.results, &mut host.results);

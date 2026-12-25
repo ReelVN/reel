@@ -185,14 +185,14 @@ fn rebind_publishes_to_the_subscriber_without_writing_the_animation_source() {
     let sibling = host(&mut heap, 0);
     let reference = heap.alloc_property_ref(source, true).unwrap();
     heap.bind_host_property(sibling, reference).unwrap();
-    heap.track_host_writes(source.host).unwrap();
-    heap.track_host_writes(target.host).unwrap();
-    heap.track_host_writes(sibling.host).unwrap();
+    for id in [source, target, sibling] {
+        heap.set_property_claim(id, Value::int(1)).unwrap();
+    }
     let writes = [(target, reference)];
     heap.write_host_properties(&writes, true).unwrap();
-    assert_eq!(heap.host_write_version(source.host, 0).unwrap(), 0);
-    assert_eq!(heap.host_write_version(sibling.host, 0).unwrap(), 0);
-    assert_eq!(heap.host_write_version(target.host, 0).unwrap(), 1);
+    assert_eq!(heap.property_claim(source).unwrap().as_int(), Some(1));
+    assert_eq!(heap.property_claim(sibling).unwrap().as_int(), Some(1));
+    assert!(heap.property_claim(target).unwrap().same_bits(Value::NULL));
     assert_eq!(heap.host_property(target).unwrap().as_int(), Some(7));
     heap.write_host_property(source, Value::int(9), false)
         .unwrap();
