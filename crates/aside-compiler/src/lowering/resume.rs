@@ -126,7 +126,7 @@ pub(super) fn call_nodes(
     Ok(calls)
 }
 
-fn flow_marker(module: &h::AnalyzedModule, function: &h::Function) -> Option<h::NodeId> {
+pub(super) fn flow_marker(module: &h::AnalyzedModule, function: &h::Function) -> Option<h::NodeId> {
     let (marker, intrinsic) = marker(module, module.hir().children(function.body).next()?)?;
     (intrinsic == Intrinsic::ResumeFlow).then_some(marker)
 }

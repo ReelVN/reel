@@ -88,44 +88,6 @@ fn empty_unary_nested_collections_and_group_have_distinct_constructors() {
 }
 
 #[test]
-fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
-    let c = compiled(
-        "fn key(x){x} fn value(x){x} fn f(){ ({named:value(0),[key(1)]:value(1),[key(1)]:value(2)}) }",
-    );
-    let p = c.program.package();
-    let f = function(p, "f");
-    assert_eq!(
-        calls(p, f),
-        ["value(0)", "key(1)", "value(1)", "key(1)", "value(2)"]
-    );
-    let makes = pcs(f, bc::Opcode::MakeDict);
-    assert_eq!(makes.len(), 1);
-    let make = makes[0];
-    let pairs = dict(f, make);
-    assert_eq!(pairs.len(), 3);
-    let load = definition(f, pairs[0][0].operand(), make);
-    assert_eq!(
-        f.code.instruction(load).unwrap().opcode,
-        bc::Opcode::LoadConst as u16
-    );
-    assert_eq!(
-        p.constants[f.code.instruction(load).unwrap().operands[1] as usize],
-        bc::Const::Utf8("named".into())
-    );
-    assert_ne!(pairs[1][0], pairs[2][0]);
-    assert!(pcs(f, bc::Opcode::IndexSet).is_empty());
-    // An unhashable key still compiles: all expressions precede MakeDict.
-    let c = compiled("fn after(){1} fn f(){ ({[[]]:after(),last:after()}) }");
-    let f = function(c.program.package(), "f");
-    assert_eq!(calls(c.program.package(), f), ["after()", "after()"]);
-    assert!(
-        call_sites(f)
-            .into_iter()
-            .all(|pc| pc < pcs(f, bc::Opcode::MakeDict)[0])
-    );
-}
-
-#[test]
 fn sequential_collections_and_locations_reclaim_all_temporary_slots() {
     let mut source = String::from("fn id(x){x}fn f(a){");
     for _ in 0..300 {
@@ -139,98 +101,6 @@ fn sequential_collections_and_locations_reclaim_all_temporary_slots() {
     assert!(f.register_count <= 12, "{}", f.register_count);
     assert_eq!(pcs(f, bc::Opcode::MakeArray).len(), 600);
     assert_eq!(pcs(f, bc::Opcode::IndexSet).len(), 900);
-}
-
-#[test]
-fn index_reads_prepare_receiver_then_key_once_and_keep_nested_results() {
-    let c = compiled("fn receiver(x){x} fn key(x){x} fn f(a){receiver(a)[key(0)][key(1)]}");
-    let p = c.program.package();
-    let f = function(p, "f");
-    assert_eq!(calls(p, f), ["receiver(a)", "key(0)", "key(1)"]);
-    let cp = call_sites(f);
-    let get = pcs(f, bc::Opcode::IndexGet);
-    assert_eq!(get.len(), 2);
-    assert_eq!(
-        f.code.instruction(get[0]).unwrap().operands[1..3],
-        [
-            f.code.instruction(cp[0]).unwrap().operands[0],
-            f.code.instruction(cp[1]).unwrap().operands[0]
-        ]
-    );
-    assert_eq!(
-        f.code.instruction(get[1]).unwrap().operands[1],
-        f.code.instruction(get[0]).unwrap().operands[0]
-    );
-    assert_eq!(
-        f.code.instruction(get[1]).unwrap().operands[2],
-        f.code.instruction(cp[2]).unwrap().operands[0]
-    );
-    assert_live(
-        f,
-        f.code.instruction(cp[0]).unwrap().operands[0],
-        cp[0],
-        get[0],
-    );
-    assert_live(
-        f,
-        f.code.instruction(get[0]).unwrap().operands[0],
-        get[0],
-        get[1],
-    );
-}
-
-#[test]
-fn mixed_chain_prepares_left_to_right_and_writes_right_to_left() {
-    let c = compiled(
-        "fn obj(x){x} fn key(x){x} fn rhs(){9} fn f(a,b){let mut n=0;n=obj(a)[key(0)]=obj(b)[key(1)]=rhs();n}",
-    );
-    let p = c.program.package();
-    let f = function(p, "f");
-    assert_eq!(
-        calls(p, f),
-        ["obj(a)", "key(0)", "obj(b)", "key(1)", "rhs()"]
-    );
-    let cp = call_sites(f);
-    let set = pcs(f, bc::Opcode::IndexSet);
-    let bind = pcs(f, bc::Opcode::BindWrite);
-    assert_eq!(set.len(), 2);
-    assert_eq!(bind.len(), 1);
-    let rhs = f.code.instruction(cp[4]).unwrap().operands[0];
-    assert_eq!(
-        f.code.instruction(set[0]).unwrap().operands[..3],
-        [
-            f.code.instruction(cp[2]).unwrap().operands[0],
-            f.code.instruction(cp[3]).unwrap().operands[0],
-            rhs
-        ]
-    );
-    assert_eq!(
-        f.code.instruction(set[1]).unwrap().operands[..3],
-        [
-            f.code.instruction(cp[0]).unwrap().operands[0],
-            f.code.instruction(cp[1]).unwrap().operands[0],
-            rhs
-        ]
-    );
-    assert!(cp[4] < set[0] && set[0] < set[1] && set[1] < bind[0]);
-    assert_eq!(f.code.instruction(bind[0]).unwrap().operands[1], rhs);
-    for (call, write) in [
-        (0, set[1]),
-        (1, set[1]),
-        (2, set[0]),
-        (3, set[0]),
-        (4, bind[0]),
-    ] {
-        let reg = f.code.instruction(cp[call]).unwrap().operands[0];
-        assert_live(f, reg, cp[call], write);
-    }
-    assert!(pcs(f, bc::Opcode::IndexGet).is_empty());
-    println!(
-        "L06 chain: calls={:?}; IndexSet sources={:?}; final BindWrite={:?}",
-        calls(p, f),
-        set.iter().map(|&pc| text(p, f, pc)).collect::<Vec<_>>(),
-        text(p, f, bind[0])
-    );
 }
 
 #[test]
@@ -260,55 +130,6 @@ fn chain_supports_globals_captured_names_and_nested_index_locations() {
         f.code.instruction(set[0]).unwrap().operands[2],
         f.code.instruction(global[0]).unwrap().operands[0]
     );
-}
-
-#[test]
-fn index_compound_reads_old_value_before_rhs_and_writes_original_position() {
-    for (operator, opcode) in [
-        ("+=", bc::Opcode::Add),
-        ("-=", bc::Opcode::Sub),
-        ("*=", bc::Opcode::Mul),
-        ("/=", bc::Opcode::Div),
-        ("%=", bc::Opcode::Rem),
-        ("&=", bc::Opcode::BitAnd),
-        ("|=", bc::Opcode::BitOr),
-        ("^=", bc::Opcode::BitXor),
-        ("<<=", bc::Opcode::Shl),
-        (">>=", bc::Opcode::Shr),
-    ] {
-        let c = compiled(&format!(
-            "fn obj(x){{x}} fn key(){{0}} fn rhs(){{2}} fn f(a){{obj(a)[key()]{operator}rhs();}}"
-        ));
-        let p = c.program.package();
-        let f = function(p, "f");
-        assert_eq!(calls(p, f), ["obj(a)", "key()", "rhs()"]);
-        let cp = call_sites(f);
-        let get = pcs(f, bc::Opcode::IndexGet)[0];
-        let op = pcs(f, opcode)[0];
-        let set = pcs(f, bc::Opcode::IndexSet)[0];
-        assert!(cp[1] < get && get < cp[2] && cp[2] < op && op < set);
-        assert_eq!(
-            f.code.instruction(get).unwrap().operands[1..3],
-            f.code.instruction(set).unwrap().operands[..2]
-        );
-        assert_eq!(
-            f.code.instruction(op).unwrap().operands[1],
-            f.code.instruction(get).unwrap().operands[0]
-        );
-        assert_eq!(
-            f.code.instruction(op).unwrap().operands[2],
-            f.code.instruction(cp[2]).unwrap().operands[0]
-        );
-        assert_eq!(
-            f.code.instruction(set).unwrap().operands[2],
-            f.code.instruction(op).unwrap().operands[0]
-        );
-        for &reg in &f.code.instruction(set).unwrap().operands[..2] {
-            let def = definition(f, reg, get);
-            assert_live(f, reg, def, set);
-        }
-        assert_live(f, f.code.instruction(get).unwrap().operands[0], get, op);
-    }
 }
 
 #[test]

@@ -4,7 +4,7 @@ use super::*;
 impl FunctionBuilder<'_, '_> {
     /// An immutable function declaration without a lexical environment has
     /// a fixed code identity. A variable holding a function remains dynamic.
-    fn module_function(&self, node: h::NodeId) -> Option<bc::FunctionId> {
+    fn module_function(&self, node: h::NodeId) -> Option<(h::FunctionId, bc::FunctionId)> {
         let module = self.l.m;
         if module.hir().node(node).kind != H::Name {
             return None;
@@ -20,11 +20,11 @@ impl FunctionBuilder<'_, '_> {
         let h::Type::Function(id) = module.types()[symbol.ty.0 as usize] else {
             return None;
         };
-        let id = self.l.outputs[id.0 as usize]?;
-        self.l.package.functions[id.index()]
+        let output = self.l.outputs[id.0 as usize]?;
+        self.l.package.functions[output.index()]
             .captures
             .is_empty()
-            .then_some(id)
+            .then_some((id, output))
     }
 
     /// Traverse the completed left side without growing the Rust stack. New
@@ -77,13 +77,22 @@ impl FunctionBuilder<'_, '_> {
                         }
                         _ => {}
                     }
+                    let dest = if base == root { demand } else { Demand::Value };
+                    let direct = self.module_function(callee);
+                    if children.is_none()
+                        && !self.preserve_expressions
+                        && let Some(args) = arguments
+                        && let Some(out) =
+                            self.inline_leaf(base, callee, args, direct.map(|p| p.0), dest)?
+                    {
+                        break Some(out);
+                    }
                     let target = self
                         .l
                         .native(callee)?
                         .map(bc::CallTarget::Native)
-                        .or_else(|| self.module_function(callee).map(bc::CallTarget::Function));
+                        .or_else(|| direct.map(|(_, id)| bc::CallTarget::Function(id)));
                     if let Some(target) = target {
-                        let dest = if base == root { demand } else { Demand::Value };
                         break self
                             .call_with_target(base, arguments, children, target, depth, dest)?;
                     }

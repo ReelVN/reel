@@ -20,6 +20,48 @@ enum PreparedLocation {
 }
 
 impl FunctionBuilder<'_, '_> {
+    // Only borrow a local when the next operation consumes the value. A call
+    // or another expression can change a mutable local before the next read.
+    pub(super) fn local_operand(&mut self, n: h::NodeId) -> Result<Option<bc::Reg>, Box<Error>> {
+        if self.l.m.hir().node(n).kind == H::Name
+            && let Some(symbol) = self.l.m.facts()[n.0 as usize].symbol
+            && let Some(id) = self.local(symbol)?
+            && let bc::BindingStorage::Value(reg) = self.def.bindings[id.index()].storage
+        {
+            return Ok(Some(reg));
+        }
+        Ok(None)
+    }
+    pub(super) fn operand(
+        &mut self,
+        n: h::NodeId,
+        depth: usize,
+    ) -> Result<Option<bc::Reg>, Box<Error>> {
+        if let Some(reg) = self.local_operand(n)? {
+            self.expression_depth(n, depth)?;
+            return Ok(Some(reg));
+        }
+        self.value(n, depth)
+    }
+    // Look through a straight arithmetic chain. A block, call, or other
+    // expression can change the left operand before it is consumed.
+    pub(super) fn plain_operand(&mut self, mut n: h::NodeId) -> Result<bool, Box<Error>> {
+        let hir = self.l.m.hir();
+        loop {
+            let node = hir.node(n);
+            self.l.b.work(1)?;
+            match (node.kind, node.form) {
+                (H::Group, Form::Single { child }) => n = child,
+                (H::Binary, Form::Binary { left, right, .. })
+                    if hir.node(right).kind == H::Literal =>
+                {
+                    n = left
+                }
+                (H::Literal, _) => return Ok(true),
+                _ => return Ok(self.local_operand(n)?.is_some()),
+            }
+        }
+    }
     pub(super) fn read_member(
         &mut self,
         out: bc::Reg,
@@ -27,6 +69,10 @@ impl FunctionBuilder<'_, '_> {
         name: bc::SymbolId,
         node: h::NodeId,
     ) -> Result<(), Box<Error>> {
+        if let Some(literal) = self.literal_field(node)? {
+            self.constant_to(literal, node, Demand::Into(out))?;
+            return Ok(());
+        }
         if let Some((ty, optional)) = self.record_member_type(node) {
             let key = self.l.b.string(&self.l.package.symbols[name.index()])?;
             let key = self.constant(bc::Const::Utf8(key.into()), node)?;

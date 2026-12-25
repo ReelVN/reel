@@ -195,7 +195,6 @@ impl Vm {
                 }
                 _ => (1 + self.type_checks.extra(TypeId(c)), 0),
             },
-            Opcode::CheckType => (1 + self.type_checks.extra(TypeId(b)), 0),
             Opcode::Await => {
                 let cost = self
                     .heap

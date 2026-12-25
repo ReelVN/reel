@@ -341,7 +341,6 @@ impl Vm {
                 let result = self.check_type(TypeId(c), v).is_ok();
                 self.write(s.regs, r(a), Value::bool(result))?;
             }
-            Opcode::CheckType => self.check_type(TypeId(b), self.read(s.regs, r(a))?)?,
             Opcode::Add => {
                 let (left, right) = self.read_pair(s.regs, b, c)?;
                 if self.is_text(left, ObjectKind::String) && self.is_text(right, ObjectKind::String)

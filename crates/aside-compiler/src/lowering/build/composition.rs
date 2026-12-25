@@ -161,6 +161,9 @@ impl FunctionBuilder<'_, '_> {
             self.bind_value(binding, index, depth, true)?;
         }
         self.bind_value(pattern, value, depth, true)?;
+        if range.is_some() {
+            self.note_local(pattern, LocalType::Int)?;
+        }
         if range.is_none() {
             self.release(value);
         }

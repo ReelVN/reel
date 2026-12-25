@@ -83,6 +83,56 @@ fn borrowed_values_keep_exception_and_finally_order() {
 }
 
 #[test]
+fn argument_order_and_prepared_locations_have_observable_effects() {
+    assert_source_result(
+        r#"
+        let mut log = 0;
+        fn mark(n, v) { log = log * 10 + n; v }
+        fn sum(a, b, c) { a + b + c }
+        fn fail(...values) { throw "unreachable"; }
+        fn stop() {
+            try { fail(1, ...(if true {return 1;} else {return 2;}), mark(9, 0)); }
+            finally { mark(7, 0); }
+        }
+        fn main() {
+            let items = [{x: 8}];
+            mark(1, items)[mark(2, 0)].x += mark(3, 4);
+            let values = [10];
+            let n = sum(mark(4, 4), ...mark(5, values), c: mark(6, 15));
+            let done = stop();
+            if log != 1234567 { throw log; }
+            items[0].x + n + done
+        }
+        "#,
+        42,
+    );
+}
+
+#[test]
+fn leaf_calls_keep_dynamic_receivers_and_return_contracts() {
+    assert_source_result(
+        r#"
+        class Base { let x: int = 2; fn amount(self) -> int { self.x + 1 } }
+        class Derived: Base { fn amount(self) -> int { self.x * 10 } }
+        class Counter { let mut x: int = 1; fn amount(self) -> int { self.x + 2 } }
+        fn dispatch(v: Base) -> int { v.amount() }
+        fn promised(n: any) -> int { n }
+        fn main() {
+            let base = Base();
+            let c = Counter();
+            let mut result = base.amount() + dispatch(Derived()) + c.amount();
+            c.x = 12;
+            result += c.amount();
+            let wrong: any = "bad";
+            try { promised(wrong); } catch err { result += 2; }
+            result
+        }
+        "#,
+        42,
+    );
+}
+
+#[test]
 fn immutable_member_receivers_survive_gc_at_every_small_slice() {
     let source = r#"
         class Reading {

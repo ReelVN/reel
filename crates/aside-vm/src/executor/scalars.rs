@@ -19,6 +19,7 @@ const OP_LT_INT_IMM: u8 = Opcode::LtIntImm as u8;
 const OP_MUL_INT_IMM: u8 = Opcode::MulIntImm as u8;
 const OP_REM_INT_IMM: u8 = Opcode::RemIntImm as u8;
 const OP_SUB_INT_IMM: u8 = Opcode::SubIntImm as u8;
+const OP_CHECK_TYPE: u8 = Opcode::CheckType as u8;
 const OP_MOVE: u8 = Opcode::Move as u8;
 const OP_LOAD_UNINIT: u8 = Opcode::LoadUninit as u8;
 const OP_BIND_INIT: u8 = Opcode::BindInit as u8;
@@ -68,12 +69,13 @@ pub(super) fn write_val(stack: &mut [Value], base: usize, r: u32, v: Value) {
 
 impl Vm {
     #[inline(always)]
-    fn local_work(&self, op: u8, function: usize, a: u32) -> u64 {
+    fn local_work(&self, op: u8, function: usize, [a, b, _]: [u32; 3]) -> u64 {
         match op {
             OP_BIND_INIT | OP_BIND_WRITE => {
                 let binding = &self.program.package().functions[function].bindings[a as usize];
                 1 + self.type_checks.extra(binding.ty)
             }
+            OP_CHECK_TYPE => 1 + self.type_checks.extra(TypeId(b)),
             OP_ITER_ADVANCE => iterators::ADVANCE_WORK,
             _ => 1,
         }
@@ -262,23 +264,20 @@ impl Vm {
                             | OP_EQ_NUMBER
                             | OP_BIND_INIT
                             | OP_BIND_WRITE
+                            | OP_CHECK_TYPE
                             | OP_CAPTURE_READ
                             | OP_GLOBAL_READ
                     ) {
                         let instruction = word.instruction(pc);
-                        meter.admits(
-                            1,
-                            self.local_work(op_u8, func_idx, instruction.operands[0]),
-                            0,
-                        );
+                        meter.admits(1, self.local_work(op_u8, func_idx, instruction.operands), 0);
                         sync_frame_pc!(Some(instruction), next_pc, None);
                         return Ok(ScalarStep::Budget);
                     }
                 }
-                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ => {
+                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ | OP_CHECK_TYPE => {
                     let instruction = word.instruction(pc);
                     let [a, b, _] = instruction.operands;
-                    let work = self.local_work(op_u8, func_idx, a);
+                    let work = self.local_work(op_u8, func_idx, instruction.operands);
                     if work > meter.budget.work - meter.usage.work - executed {
                         flush_fuel!();
                         meter.admits(1, work, 0);
@@ -289,6 +288,10 @@ impl Vm {
                     fuel = fuel.saturating_sub(work);
                     executed += 1;
                     let result = match op_u8 {
+                        OP_CHECK_TYPE => self
+                            .read(frame.regs, Reg(a as u8))
+                            .and_then(|value| self.check_type(TypeId(b), value))
+                            .map_err(Exit::Fault),
                         OP_BIND_INIT | OP_BIND_WRITE => {
                             let op = if op_u8 == OP_BIND_INIT {
                                 Opcode::BindInit

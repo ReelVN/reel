@@ -2,6 +2,7 @@ mod arguments;
 mod chains;
 mod classes;
 mod collections;
+mod inline;
 mod composition;
 pub(super) mod constants;
 mod demand;
@@ -25,6 +26,7 @@ use crate::{
 };
 use aside_vm::bytecode as bc;
 use demand::Demand;
+use inline::{Local, LocalType};
 use std::borrow::Cow;
 
 /// Admit the VM's editable clone and its temporary PC-remapping workspace.
@@ -185,6 +187,7 @@ pub(super) fn lower_prepared<'a>(
         type_cache: Vec::new(),
         resume_calls: Vec::new(),
         contracts: Vec::new(),
+        member_only: Vec::new(),
         globals: Vec::new(),
         outputs: Vec::new(),
         active: Vec::new(),
@@ -198,6 +201,7 @@ pub(super) fn lower_prepared<'a>(
     lower.type_cache = lower.b.filled(m.types().len(), None)?;
     lower.resume_calls = super::resume::call_nodes(m, &mut lower.b)?;
     lower.contracts = lower.b.filled(symbol_count, bc::TypeId(0))?;
+    lower.member_only = lower.b.filled(symbol_count, true)?;
     lower.globals = lower.b.filled(symbol_count, None)?;
     lower.owned = lower.b.filled(m.functions().len() + 1, Vec::new())?;
     let any = lower.builtin(bc::BuiltinType::Any)?;
@@ -225,6 +229,11 @@ pub(super) fn lower_prepared<'a>(
     }
     lower.b.work(m.hir().nodes.len() as u64)?;
     for (i, node) in m.hir().nodes.iter().enumerate() {
+        if node.kind == H::Name && let Some(symbol) = m.facts()[i].symbol
+            && !node.parent.is_some_and(|parent| matches!(m.hir().node(parent).form, Form::Member { object, .. } if object.0 as usize == i))
+        {
+            lower.member_only[symbol.0 as usize] = false;
+        }
         if let Some(id) = m.facts()[i].symbol
             && m.symbols()[id.0 as usize].kind == h::SymbolKind::Super
         {
@@ -402,6 +411,7 @@ pub(super) fn lower_prepared<'a>(
     }
     lower.b.release(lower.type_cache);
     lower.b.release(lower.contracts);
+    lower.b.release(lower.member_only);
     let mut global_identities = Vec::new();
     lower.b.work(lower.globals.len() as u64)?;
     for (i, &global) in lower.globals.iter().enumerate() {
@@ -587,6 +597,7 @@ struct Lowerer<'a> {
     type_cache: Vec<Option<bc::TypeId>>,
     resume_calls: Vec<bool>,
     contracts: Vec<bc::TypeId>,
+    member_only: Vec<bool>,
     globals: Vec<Option<bc::GlobalId>>,
     outputs: Vec<Option<bc::FunctionId>>,
     active: Vec<u8>,
@@ -850,11 +861,12 @@ struct FunctionBuilder<'b, 'a> {
     ir: Function,
     current: Option<BlockId>,
     registers: Registers,
-    locals: Vec<(h::SymbolId, bc::BindingId)>,
+    locals: Vec<Local>,
     captures: Vec<(h::SymbolId, bc::CaptureId)>,
     loops: Vec<LoopTarget>,
     collector: Option<bc::Reg>,
     no_wait: bool,
+    preserve_expressions: bool,
     protected_depth: usize,
 }
 
@@ -924,7 +936,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                         initialization: bc::BindingInitialization::Parameter(i as u32),
                     },
                 )?;
-                l.b.push(&mut locals, (param.symbol, id))?;
+                l.b.push(&mut locals, (param.symbol, id, LocalType::Unknown))?;
             }
             for (i, capture) in f.captures.iter().enumerate() {
                 l.b.push(&mut captures, (capture.symbol, bc::CaptureId(i as u32)))?;
@@ -959,13 +971,19 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                     initialization: bc::BindingInitialization::Explicit,
                 },
             )?;
-            l.b.push(&mut locals, (sym, id))?;
+            l.b.push(&mut locals, (sym, id, LocalType::Unknown))?;
         }
         let sort_work = (locals.len() + captures.len()) as u64 * (usize::BITS as u64);
         l.b.work(sort_work)?;
-        locals.sort_unstable_by_key(|(s, _)| *s);
+        locals.sort_unstable_by_key(|&(s, ..)| s);
         captures.sort_unstable_by_key(|(s, _)| *s);
         debug_assert_eq!(def.bindings.len(), fixed as usize);
+        // Schema defaults and old checkpoint sites inspect source-level expressions.
+        let preserve_expressions = owner.is_some_and(|id| {
+            let function = &l.m.functions()[id.0 as usize];
+            function.role == h::FunctionRole::FieldInitializer
+                || super::resume::flow_marker(l.m, function).is_some()
+        });
         let mut out = Self {
             l,
             def,
@@ -984,6 +1002,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             loops: Vec::new(),
             collector: None,
             no_wait: false,
+            preserve_expressions,
             protected_depth: 0,
         };
         let entry = out.block()?;
@@ -1162,13 +1181,15 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         self.l.b.push(&mut self.l.package.constants, constant)?;
         Ok(id)
     }
-    fn local(&mut self, symbol: h::SymbolId) -> Result<Option<bc::BindingId>, Box<Error>> {
+    fn find_local(&self, symbol: h::SymbolId) -> Option<usize> {
+        self.locals.binary_search_by_key(&symbol, |&(s, ..)| s).ok()
+    }
+    fn local_index(&mut self, symbol: h::SymbolId) -> Result<Option<usize>, Box<Error>> {
         self.l.b.work(usize::BITS as u64)?;
-        Ok(self
-            .locals
-            .binary_search_by_key(&symbol, |(s, _)| *s)
-            .ok()
-            .map(|i| self.locals[i].1))
+        Ok(self.find_local(symbol))
+    }
+    fn local(&mut self, symbol: h::SymbolId) -> Result<Option<bc::BindingId>, Box<Error>> {
+        Ok(self.local_index(symbol)?.map(|i| self.locals[i].1))
     }
     fn capture(&mut self, symbol: h::SymbolId) -> Result<Option<bc::CaptureId>, Box<Error>> {
         self.l.b.work(usize::BITS as u64)?;
@@ -1177,44 +1198,6 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             .binary_search_by_key(&symbol, |(s, _)| *s)
             .ok()
             .map(|i| self.captures[i].1))
-    }
-    // Only borrow a local when the next operation consumes the value. A call
-    // or another expression can change a mutable local before the next read.
-    fn local_operand(&mut self, n: h::NodeId) -> Result<Option<bc::Reg>, Box<Error>> {
-        if self.l.m.hir().node(n).kind == H::Name
-            && let Some(symbol) = self.l.m.facts()[n.0 as usize].symbol
-            && let Some(id) = self.local(symbol)?
-            && let bc::BindingStorage::Value(reg) = self.def.bindings[id.index()].storage
-        {
-            return Ok(Some(reg));
-        }
-        Ok(None)
-    }
-    fn operand(&mut self, n: h::NodeId, depth: usize) -> Result<Option<bc::Reg>, Box<Error>> {
-        if let Some(reg) = self.local_operand(n)? {
-            self.expression_depth(n, depth)?;
-            return Ok(Some(reg));
-        }
-        self.value(n, depth)
-    }
-    // Look through a straight arithmetic chain. A block, call, or other
-    // expression can change the left operand before it is consumed.
-    fn plain_operand(&mut self, mut n: h::NodeId) -> Result<bool, Box<Error>> {
-        let hir = self.l.m.hir();
-        loop {
-            let node = hir.node(n);
-            self.l.b.work(1)?;
-            match (node.kind, node.form) {
-                (H::Group, Form::Single { child }) => n = child,
-                (H::Binary, Form::Binary { left, right, .. })
-                    if hir.node(right).kind == H::Literal =>
-                {
-                    n = left
-                }
-                (H::Literal, _) => return Ok(true),
-                _ => return Ok(self.local_operand(n)?.is_some()),
-            }
-        }
     }
     fn read(
         &mut self,
@@ -1415,7 +1398,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         let first = self
             .locals
             .iter()
-            .filter_map(|&(symbol, id)| {
+            .filter_map(|&(symbol, id, _)| {
                 let binding = &self.def.bindings[id.index()];
                 let bc::BindingStorage::Cell(reg) = binding.storage else {
                     return None;
@@ -1441,7 +1424,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             .max_function_registers
             .max(self.registers.high);
         self.l.b.work(self.locals.len() as u64)?;
-        for &(source, binding) in &self.locals {
+        for &(source, binding, _) in &self.locals {
             self.l.b.push(
                 &mut self.l.binding_identities,
                 super::BindingIdentity {

@@ -419,6 +419,9 @@ impl FunctionBuilder<'_, '_> {
                 return Ok(None);
             };
             self.bind_value(pattern, value, depth, false)?;
+            if !self.preserve_expressions {
+                self.note_constructor(pattern, initializer)?;
+            }
             self.release(value);
         }
         Ok(None)
@@ -495,7 +498,7 @@ impl FunctionBuilder<'_, '_> {
         let mut dead = self.registers.dead_slots();
         let span = self.span(n);
         self.l.b.work(self.registers.high as u64)?;
-        for &(symbol, id) in &self.locals {
+        for &(symbol, id, _) in &self.locals {
             let symbol = &self.l.m.symbols()[symbol.0 as usize];
             let scope = self.l.m.scopes()[symbol.scope.0 as usize].span;
             if scope.end() <= span.start()
@@ -560,6 +563,51 @@ impl FunctionBuilder<'_, '_> {
         demand: Demand,
     ) -> Result<bc::Reg, Box<Error>> {
         let span = self.span(n);
+        // Fold two adjacent small integer loads only when the same B02
+        // immediate represents the result. Errors stay at the operator.
+        if !self.preserve_expressions
+            && left.index() >= self.def.bindings.len()
+            && right.index() >= self.def.bindings.len()
+            && let Some(block) = self.current
+            && let ops = &mut self.ir.blocks[block.0 as usize].operations
+            && let [.., lhs, rhs] = ops.as_mut_slice()
+            && lhs.instruction.opcode == bc::Opcode::LoadInt16 as u16
+            && lhs.instruction.operands[0] == left.operand()
+            && rhs.instruction.opcode == bc::Opcode::LoadInt16 as u16
+            && rhs.instruction.operands[0] == right.operand()
+        {
+            let a = lhs.instruction.operands[1] as i16;
+            let b = rhs.instruction.operands[1] as i16;
+            let value = match opcode {
+                bc::Opcode::Add => a.checked_add(b),
+                bc::Opcode::Sub => a.checked_sub(b),
+                bc::Opcode::Mul => a.checked_mul(b),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let out = if let Demand::Into(dest) = demand {
+                    dest
+                } else {
+                    left
+                };
+                lhs.instruction = bc::Instruction::new(
+                    bc::Opcode::LoadInt16,
+                    out.operand(),
+                    value as u16 as u32,
+                    0,
+                );
+                lhs.span = span;
+                ops.pop();
+                self.l.b.stats.instructions -= 1;
+                if out != left {
+                    self.release(left);
+                }
+                if out != right {
+                    self.release(right);
+                }
+                return Ok(out);
+            }
+        }
         let immediate = match opcode {
             bc::Opcode::Add => Some(bc::Opcode::AddIntImm),
             bc::Opcode::Lt => Some(bc::Opcode::LtIntImm),

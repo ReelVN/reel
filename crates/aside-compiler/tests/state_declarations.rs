@@ -323,6 +323,7 @@ fn declaration_contracts_reject_forged_locators_and_source_errors() {
             "fn make(){1}class S{let x:int=make();}state(S,\"s\");",
             "default requires",
         ),
+        ("class S{let x:int=1+2;}state(S,\"s\");", "default requires"),
         (
             "class Base{let x:int=1;}class S:Base{}state(S,\"s\");",
             "base class",
