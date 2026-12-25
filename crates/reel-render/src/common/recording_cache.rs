@@ -480,6 +480,7 @@ impl Triangles {
 
 #[derive(Default)]
 pub(crate) struct Shapes {
+    pub tessellators: mesh::Tessellators,
     projected: Cache<ShapeDependency, Arc<Mesh>>,
     rounded: smallvec::SmallVec<[RoundedFill; 4]>,
 }
@@ -494,6 +495,7 @@ impl Shapes {
     pub fn clear(&mut self) {
         self.projected.clear();
         self.rounded.clear();
+        self.tessellators = Default::default();
     }
 
     pub fn bytes(&self) -> u64 {
@@ -506,18 +508,21 @@ impl Shapes {
         self.projected.bytes() + local
     }
 
-    fn rounded_fill(&mut self, rect: RoundedRect, rule: Fill) -> Option<&mut RoundedFill> {
-        if let Some(index) = self
-            .rounded
+    fn rounded_fill(
+        rounded: &mut smallvec::SmallVec<[RoundedFill; 4]>,
+        rect: RoundedRect,
+        rule: Fill,
+    ) -> Option<&mut RoundedFill> {
+        if let Some(index) = rounded
             .iter()
             .position(|fill| fill.rect == rect && fill.rule == rule)
         {
-            let fill = &mut self.rounded[index];
+            let fill = &mut rounded[index];
             fill.used = true;
             return Some(fill);
         }
-        if self.rounded.len() < self.rounded.inline_size() {
-            self.rounded.push(RoundedFill {
+        if rounded.len() < rounded.inline_size() {
+            rounded.push(RoundedFill {
                 rect,
                 rule,
                 template: None,
@@ -551,7 +556,7 @@ impl Shapes {
             (Geometry::RoundedRect(rect), None)
                 if scope.enabled && frame.recording(origin).is_some() =>
             {
-                self.rounded_fill(*rect, fill)
+                Self::rounded_fill(&mut self.rounded, *rect, fill)
             }
             _ => None,
         };
@@ -559,7 +564,9 @@ impl Shapes {
         let mut mesh = if let Some(template) = template {
             mesh::Mesh::from_fill(&template.positions, &template.indices, allocation)?
         } else {
-            let mesh = mesh::tessellate(shape, fill, stroke, origin.at, allocation)?;
+            let mesh = self
+                .tessellators
+                .tessellate(shape, fill, stroke, origin.at, allocation)?;
             if !cache_projection && let Some(slot) = repeated {
                 slot.template = Triangles::copy(&mesh, &scope);
             }

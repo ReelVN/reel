@@ -9,6 +9,7 @@ use std::sync::{
 
 pub(super) struct Allocation {
     pub(super) target: Target,
+    pub(super) presentation: Mutex<Option<(wgpu::BindGroupLayout, wgpu::BindGroup)>>,
     pins: AtomicUsize,
     _resident: BudgetTicket,
 }
@@ -515,6 +516,7 @@ impl TargetCache {
             target.allocation = Some(owner.clone());
             Allocation {
                 target,
+                presentation: Mutex::default(),
                 pins: AtomicUsize::new(0),
                 _resident: resident,
             }

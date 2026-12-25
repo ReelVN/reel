@@ -62,7 +62,6 @@ impl Context<'_> {
             } else {
                 self.offscreen.requirements()
             };
-            let mut release_idle_bindings = true;
             let allocation = loop {
                 match cache.get(
                     self.gpu,
@@ -74,12 +73,6 @@ impl Context<'_> {
                     requirements,
                 ) {
                     Err(error @ GpuError::Pressure { .. }) => {
-                        if release_idle_bindings {
-                            release_idle_bindings = false;
-                            if self.effect_uniform_cache.release_target_bindings() != 0 {
-                                continue;
-                            }
-                        }
                         if !self.effect_results.reclaim_output() {
                             return Err(error);
                         }

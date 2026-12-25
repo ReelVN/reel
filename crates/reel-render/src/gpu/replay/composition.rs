@@ -36,10 +36,9 @@ impl ChildOutput for Context<'_> {
         if self.scissor.empty() {
             return Ok(());
         }
-        self.transient(super::super::pipeline::COMPOSITE_BYTES)?;
         self.ensure_sampled(&source.view);
         self.pipelines.composite(
-            self.gpu,
+            &mut self.uniforms,
             &mut self.encoder,
             target,
             super::super::pipeline::CompositeInputs {
@@ -57,7 +56,7 @@ impl ChildOutput for Context<'_> {
                 source_origin: view.origin(),
                 backdrop_origin: [0; 2],
             },
-        );
+        )?;
         Ok(())
     }
 
@@ -154,19 +153,13 @@ impl ChildOutput for Context<'_> {
                 super::super::mask::Pass::group(blend),
                 &self.budgets.resources,
             )?;
-            self.transient(
-                pipeline.parameter_cost(definition.images.len())
-                    + ((8 + definition.images.len()) * size_of::<wgpu::BindGroupEntry>()
-                        + definition.images.len() * size_of::<&wgpu::TextureView>())
-                        as u64,
-            )?;
             let images = definition
                 .images
                 .iter()
                 .map(|handle| self.images[handle].as_ref())
                 .collect();
             pipeline.draw(
-                &self.gpu.device,
+                &mut self.uniforms,
                 &mut self.encoder,
                 target,
                 super::super::mask::Inputs {
@@ -179,11 +172,10 @@ impl ChildOutput for Context<'_> {
                 definition,
                 uv,
                 &self.pipelines.samplers,
-            );
+            )?;
         } else {
-            self.transient(super::super::pipeline::COMPOSITE_BYTES)?;
             self.pipelines.composite(
-                self.gpu,
+                &mut self.uniforms,
                 &mut self.encoder,
                 target,
                 super::super::pipeline::CompositeInputs {
@@ -192,7 +184,7 @@ impl ChildOutput for Context<'_> {
                     backdrop: backdrop.as_ref().map_or(source, |b| &b.view),
                 },
                 params,
-            );
+            )?;
         }
         if let Some(backdrop) = backdrop {
             self.recycle_target(backdrop)?;
@@ -247,12 +239,6 @@ impl ChildOutput for Context<'_> {
             super::super::mask::Pass::Transition,
             &self.budgets.resources,
         )?;
-        self.transient(
-            pipeline.parameter_cost(definition.images.len())
-                + ((8 + definition.images.len()) * size_of::<wgpu::BindGroupEntry>()
-                    + definition.images.len() * size_of::<&wgpu::TextureView>())
-                    as u64,
-        )?;
         self.ensure_sampled(old);
         self.ensure_sampled(new);
         let images = definition
@@ -261,7 +247,7 @@ impl ChildOutput for Context<'_> {
             .map(|handle| self.images[handle].as_ref())
             .collect();
         pipeline.draw(
-            &self.gpu.device,
+            &mut self.uniforms,
             &mut self.encoder,
             target,
             super::super::mask::Inputs {
@@ -283,7 +269,7 @@ impl ChildOutput for Context<'_> {
             definition,
             uv,
             &self.pipelines.samplers,
-        );
+        )?;
         Ok(())
     }
 }

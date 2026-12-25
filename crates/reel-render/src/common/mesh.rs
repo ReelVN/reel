@@ -676,130 +676,141 @@ impl StrokeGeometryBuilder for Mesh {
     }
 }
 
-pub(crate) fn clip(
-    clip: &Clip,
-    outer: Affine,
-    size: [u32; 2],
-    at: RecordLocation,
-    allocation: Allocation,
-) -> Result<Mesh, GpuError> {
-    let (local, shape, fill, stroke) = match clip {
-        Clip::Fill {
-            transform,
-            shape,
-            fill_rule,
-        } => (*transform, shape, *fill_rule, None),
-        Clip::Stroke {
-            transform,
-            shape,
-            stroke,
-        } => (*transform, shape, Fill::NonZero, Some(stroke)),
-    };
-    let mut mesh = tessellate(shape, fill, stroke, at, allocation)?;
-    transform(
-        &mut mesh,
-        outer * local,
-        size,
-        Affine::IDENTITY,
-        [1.; 4],
-        at,
-    )?;
-    Ok(mesh)
+/// Lyon keeps path and sweep storage until the owning geometry cache is cleared.
+#[derive(Default)]
+pub(crate) struct Tessellators {
+    fill: FillTessellator,
+    stroke: StrokeTessellator,
 }
 
-pub fn tessellate(
-    shape: &Geometry,
-    fill: Fill,
-    stroke: Option<&Stroke>,
-    at: RecordLocation,
-    allocation: Allocation,
-) -> Result<Mesh, GpuError> {
-    let stroke_options = stroke.map(|s| stroke_options(s, at)).transpose()?;
-    if let (Geometry::Rect(rect), None) = (shape, stroke) {
-        let [mut x0, mut y0, mut x1, mut y1] =
-            [rect.x0, rect.y0, rect.x1, rect.y1].map(|v| v as f32);
-        if ![x0, y0, x1, y1].into_iter().all(f32::is_finite) {
-            return Err(GpuError::Unsupported {
-                at,
-                record: "geometry outside float32 range",
-            });
-        }
-        // Keep Lyon's exact vertex order, diagonal and winding so transformed
-        // UVs and rectangle clipping see the same mesh as the path route.
-        // Degenerate rectangles retain that route's vertex/error behavior.
-        if x0 != x1 && y0 != y1 {
-            if x0 > x1 {
-                std::mem::swap(&mut x0, &mut x1);
-            }
-            if y0 > y1 {
-                std::mem::swap(&mut y0, &mut y1);
-            }
-            return Mesh::from_fill(
-                &[[x0, y0], [x1, y0], [x0, y1], [x1, y1]],
-                &[1, 0, 2, 1, 2, 3],
-                allocation,
-            );
-        }
-    }
-    for e in elements(shape) {
-        let valid = |p: Point| (p.x as f32).is_finite() && (p.y as f32).is_finite();
-        let finite = match e {
-            PathEl::MoveTo(p) | PathEl::LineTo(p) => valid(p),
-            PathEl::QuadTo(a, b) => valid(a) && valid(b),
-            PathEl::CurveTo(a, b, c) => valid(a) && valid(b) && valid(c),
-            PathEl::ClosePath => true,
+impl Tessellators {
+    pub(crate) fn clip(
+        &mut self,
+        clip: &Clip,
+        outer: Affine,
+        size: [u32; 2],
+        at: RecordLocation,
+        allocation: Allocation,
+    ) -> Result<Mesh, GpuError> {
+        let (local, shape, fill, stroke) = match clip {
+            Clip::Fill {
+                transform,
+                shape,
+                fill_rule,
+            } => (*transform, shape, *fill_rule, None),
+            Clip::Stroke {
+                transform,
+                shape,
+                stroke,
+            } => (*transform, shape, Fill::NonZero, Some(stroke)),
         };
-        if !finite {
-            return Err(GpuError::Unsupported {
-                at,
-                record: "geometry outside float32 range",
-            });
-        }
-    }
-    let mut path = elements(shape);
-    if let Some(stroke) = stroke {
-        let period = stroke.dash_pattern.iter().sum::<f64>()
-            * if stroke.dash_pattern.len().is_multiple_of(2) {
-                1.
-            } else {
-                2.
-            };
-        if !period.is_finite() {
-            return Err(GpuError::Unsupported {
-                at,
-                record: "dash period outside finite float64 range",
-            });
-        }
-        if period > 0. {
-            path = Box::new(reel_ui::kurbo::dash(
-                path,
-                stroke.dash_offset,
-                &stroke.dash_pattern,
-            ));
-        }
-    }
-    let path = events(path);
-    let mut mesh = Mesh::new(allocation);
-    let result = if let Some(options) = stroke_options {
-        StrokeTessellator::new().tessellate(path, &options, &mut mesh)
-    } else {
-        FillTessellator::new().tessellate(
-            path,
-            &FillOptions::default().with_fill_rule(match fill {
-                Fill::NonZero => lyon_tessellation::FillRule::NonZero,
-                Fill::EvenOdd => lyon_tessellation::FillRule::EvenOdd,
-            }),
+        let mut mesh = self.tessellate(shape, fill, stroke, at, allocation)?;
+        transform(
             &mut mesh,
-        )
-    };
-    if let Some(error) = mesh.error.take() {
-        return Err(error);
+            outer * local,
+            size,
+            Affine::IDENTITY,
+            [1.; 4],
+            at,
+        )?;
+        Ok(mesh)
     }
-    result.map_err(|e| GpuError::Geometry {
-        at,
-        reason: e.to_string(),
-    })?;
-    Ok(mesh)
+
+    pub fn tessellate(
+        &mut self,
+        shape: &Geometry,
+        fill: Fill,
+        stroke: Option<&Stroke>,
+        at: RecordLocation,
+        allocation: Allocation,
+    ) -> Result<Mesh, GpuError> {
+        let stroke_options = stroke.map(|s| stroke_options(s, at)).transpose()?;
+        if let (Geometry::Rect(rect), None) = (shape, stroke) {
+            let [mut x0, mut y0, mut x1, mut y1] =
+                [rect.x0, rect.y0, rect.x1, rect.y1].map(|v| v as f32);
+            if ![x0, y0, x1, y1].into_iter().all(f32::is_finite) {
+                return Err(GpuError::Unsupported {
+                    at,
+                    record: "geometry outside float32 range",
+                });
+            }
+            // Keep Lyon's exact vertex order, diagonal and winding so transformed
+            // UVs and rectangle clipping see the same mesh as the path route.
+            // Degenerate rectangles retain that route's vertex/error behavior.
+            if x0 != x1 && y0 != y1 {
+                if x0 > x1 {
+                    std::mem::swap(&mut x0, &mut x1);
+                }
+                if y0 > y1 {
+                    std::mem::swap(&mut y0, &mut y1);
+                }
+                return Mesh::from_fill(
+                    &[[x0, y0], [x1, y0], [x0, y1], [x1, y1]],
+                    &[1, 0, 2, 1, 2, 3],
+                    allocation,
+                );
+            }
+        }
+        for e in elements(shape) {
+            let valid = |p: Point| (p.x as f32).is_finite() && (p.y as f32).is_finite();
+            let finite = match e {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => valid(p),
+                PathEl::QuadTo(a, b) => valid(a) && valid(b),
+                PathEl::CurveTo(a, b, c) => valid(a) && valid(b) && valid(c),
+                PathEl::ClosePath => true,
+            };
+            if !finite {
+                return Err(GpuError::Unsupported {
+                    at,
+                    record: "geometry outside float32 range",
+                });
+            }
+        }
+        let mut path = elements(shape);
+        if let Some(stroke) = stroke {
+            let period = stroke.dash_pattern.iter().sum::<f64>()
+                * if stroke.dash_pattern.len().is_multiple_of(2) {
+                    1.
+                } else {
+                    2.
+                };
+            if !period.is_finite() {
+                return Err(GpuError::Unsupported {
+                    at,
+                    record: "dash period outside finite float64 range",
+                });
+            }
+            if period > 0. {
+                path = Box::new(reel_ui::kurbo::dash(
+                    path,
+                    stroke.dash_offset,
+                    &stroke.dash_pattern,
+                ));
+            }
+        }
+        let path = events(path);
+        let mut mesh = Mesh::new(allocation);
+        let result = if let Some(options) = stroke_options {
+            self.stroke.tessellate(path, &options, &mut mesh)
+        } else {
+            self.fill.tessellate(
+                path,
+                &FillOptions::default().with_fill_rule(match fill {
+                    Fill::NonZero => lyon_tessellation::FillRule::NonZero,
+                    Fill::EvenOdd => lyon_tessellation::FillRule::EvenOdd,
+                }),
+                &mut mesh,
+            )
+        };
+        if let Some(error) = mesh.error.take() {
+            return Err(error);
+        }
+        result.map_err(|e| GpuError::Geometry {
+            at,
+            reason: e.to_string(),
+        })?;
+        Ok(mesh)
+    }
 }
 fn elements(shape: &Geometry) -> Box<dyn Iterator<Item = PathEl> + '_> {
     match shape {

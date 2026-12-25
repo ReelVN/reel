@@ -100,6 +100,7 @@ pub(super) struct GlyphCache {
     entries: hashbrown::HashMap<RunKey, CachedRun<Rc<Glyph>>>,
     pages: Vec<Weak<Page>>,
     raster: glyph::Rasterizer,
+    staging: crate::common::resources::UploadScratch,
     pending_glyphs: Vec<Rc<Glyph>>,
     failures: Vec<super::ownership::NativeTicket>,
 }
@@ -123,13 +124,14 @@ impl GlyphCache {
             |upload| {
                 let stride = upload.size[0] as usize;
                 let bytes = stride * upload.size[1] as usize;
-                let _staging = resources::reserve(
+                // Coalesced uploads include gaps and glyph borders. Clear all
+                // active rows, including bytes left by a larger previous patch.
+                let data = self.staging.get(
                     &device.budgets.transient,
-                    bytes as u64,
                     device.limits.transient_bytes,
-                    "glyph staging",
+                    bytes,
                 )?;
-                let mut data = vec![0; bytes];
+                data.fill(0);
                 upload.write_rows(stride, |start, source| {
                     data[start..start + source.len()].copy_from_slice(source)
                 });
@@ -137,7 +139,7 @@ impl GlyphCache {
                     &upload.owner.image.as_ref().unwrap().page.texture,
                     upload.origin,
                     upload.size,
-                    &data,
+                    data,
                     stride,
                 )?;
                 Ok(())
@@ -146,6 +148,7 @@ impl GlyphCache {
         )
     }
     pub fn prune_idle(&mut self) {
+        self.staging.clear();
         self.entries
             .retain(|_, run| run.retain(|glyph| Rc::strong_count(glyph) > 1));
         self.pages.retain(|page| page.strong_count() != 0);
@@ -446,7 +449,12 @@ impl Context<'_> {
         outer: Affine,
         at: RecordLocation,
     ) -> Result<(), GpuError> {
-        let mesh = mesh::clip(clip, outer, self.size, at, self.mesh_allocation())?;
+        let allocation = self.mesh_allocation();
+        let mesh = self
+            .geometry_cache
+            .shapes
+            .tessellators
+            .clip(clip, outer, self.size, at, allocation)?;
         self.paint_solid(target, mesh)
     }
     fn paint_solid(

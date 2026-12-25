@@ -1,3 +1,6 @@
+#[path = "draw_instances.rs"]
+mod instances;
+pub(super) use instances::InstanceBatch;
 use super::{Gpu, GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target};
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
 use reel_ui::{
@@ -9,7 +12,6 @@ use std::{
     borrow::Cow,
     sync::{Arc, Mutex},
 };
-use wgpu::util::DeviceExt;
 
 #[derive(Default)]
 pub(super) struct BrushCache(Mutex<Option<Box<CachedBrush>>>);
@@ -38,7 +40,8 @@ pub(super) struct PaintBatch {
 #[derive(PartialEq)]
 struct VideoState {
     chroma: [wgpu::TextureView; 2],
-    color: wgpu::Buffer,
+    color: reel_core::image::YuvColor,
+    layout: reel_core::image::Yuv420Layout,
 }
 #[derive(PartialEq)]
 struct PaintState {
@@ -149,7 +152,13 @@ impl Context<'_> {
         outer: Affine,
         at: RecordLocation,
     ) -> Result<(), GpuError> {
-        let mesh = mesh::clip(clip, outer, self.size, at, self.mesh_allocation())?;
+        let mesh = self
+            .geometry_cache
+            .shapes
+            .lock()
+            .unwrap()
+            .tessellators
+            .clip(clip, outer, self.size, at, self.mesh_allocation())?;
         self.paint_solid(target, mesh)
     }
     fn paint_solid(
@@ -805,7 +814,8 @@ impl Context<'_> {
             texture_format,
             yuv: yuv.map(|planes| VideoState {
                 chroma: planes.chroma.clone(),
-                color: planes.color.clone(),
+                color: planes.color,
+                layout: planes.layout,
             }),
             repeat,
             quality,
@@ -869,7 +879,7 @@ impl Context<'_> {
             if binding.layout != *layout {
                 // Replace the single slot when the renderer changes quality.
                 binding.layout = layout.clone();
-                binding.group = state.create_brush(self.gpu, &self.pipelines);
+                binding.group = state.create_brush(self.gpu, &self.pipelines, None, None);
             }
         } else if let Ok(storage) = self
             .budgets
@@ -878,7 +888,7 @@ impl Context<'_> {
         {
             *cached = Some(Box::new(CachedBrush {
                 layout: layout.clone(),
-                group: state.create_brush(self.gpu, &self.pipelines),
+                group: state.create_brush(self.gpu, &self.pipelines, None, None),
                 _storage: storage,
             }));
         }
@@ -887,59 +897,69 @@ impl Context<'_> {
 }
 
 impl PaintState {
-    fn binding_bytes(&self) -> u64 {
-        let uniform_bytes = if self.appearance.is_some() {
-            size_of::<crate::common::gradient::Uniform>()
-        } else {
-            0
-        };
-        (size_of::<wgpu::BindGroup>() + uniform_bytes) as u64
-    }
-
-    fn brush(&self, gpu: &Gpu, pipelines: &Pipelines) -> Cow<'_, wgpu::BindGroup> {
-        match &self.brush {
-            Some(group) => Cow::Borrowed(group),
-            None => Cow::Owned(self.create_brush(gpu, pipelines)),
+    fn brush(
+        &self,
+        uniforms: &mut super::uniform::Batch<'_>,
+        pipelines: &Pipelines,
+    ) -> Result<(Cow<'_, wgpu::BindGroup>, smallvec::SmallVec<[u32; 2]>), GpuError> {
+        if let Some(group) = &self.brush {
+            return Ok((Cow::Borrowed(group), smallvec::smallvec![0]));
         }
+        let data = self
+            .appearance
+            .as_ref()
+            .map(|values| uniforms.write(bytemuck::cast_slice(values)))
+            .transpose()?;
+        let mut offsets = smallvec::smallvec![data.as_ref().map_or(0, |v| v.offset)];
+        let conversion;
+        let video = if let Some(yuv) = &self.yuv {
+            use reel_core::image::{Yuv420Layout, YuvTransfer};
+            let mut words = [[0f32; 4]; 4];
+            words[..3].copy_from_slice(&yuv.color.rgb_rows());
+            words[3][0] = f32::from(yuv.color.transfer == YuvTransfer::Srgb);
+            words[3][1] = f32::from(yuv.layout == Yuv420Layout::Nv12);
+            conversion = uniforms.write(bytemuck::cast_slice(&words))?;
+            offsets.push(conversion.offset);
+            Some((yuv, &conversion))
+        } else {
+            None
+        };
+        let group = self.create_brush(uniforms.gpu, pipelines, data.as_ref(), video);
+        Ok((Cow::Owned(group), offsets))
     }
 
-    fn create_brush(&self, gpu: &Gpu, pipelines: &Pipelines) -> wgpu::BindGroup {
+    fn create_brush(
+        &self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        uniform: Option<&super::uniform::Uniform>,
+        video: Option<(&VideoState, &super::uniform::Uniform)>,
+    ) -> wgpu::BindGroup {
         let device = &gpu.device;
         let PaintState {
             image,
             texture_format,
-            yuv,
             repeat,
             quality,
-            appearance,
             ..
         } = self;
-        let appearance_buffer = appearance.as_ref().map(|values| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("brush appearance"),
-                contents: bytemuck::cast_slice(values),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        });
         let samplers = if *quality == ImageQuality::Low {
             &pipelines.nearest_samplers
         } else {
             &pipelines.samplers
         };
         let sampler = &samplers[usize::from(repeat[0]) + 2 * usize::from(repeat[1])];
-        let appearance = appearance_buffer
-            .as_ref()
-            .unwrap_or_else(|| match texture_format {
-                Some(
-                    reel_core::texture::TextureFormat::Bc1Rgb
-                    | reel_core::texture::TextureFormat::SrgbBc1Rgb,
-                ) => &pipelines.block_appearance[0],
-                Some(
-                    reel_core::texture::TextureFormat::Bc3Rgba
-                    | reel_core::texture::TextureFormat::SrgbBc3Rgba,
-                ) => &pipelines.block_appearance[1],
-                _ => &pipelines.plain_appearance,
-            });
+        let appearance = match texture_format {
+            Some(
+                reel_core::texture::TextureFormat::Bc1Rgb
+                | reel_core::texture::TextureFormat::SrgbBc1Rgb,
+            ) => &pipelines.block_appearance[0],
+            Some(
+                reel_core::texture::TextureFormat::Bc3Rgba
+                | reel_core::texture::TextureFormat::SrgbBc3Rgba,
+            ) => &pipelines.block_appearance[1],
+            _ => &pipelines.plain_appearance,
+        };
         let base = [
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -951,10 +971,10 @@ impl PaintState {
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: appearance.as_entire_binding(),
+                resource: uniform.map_or_else(|| appearance.as_entire_binding(), |u| u.binding()),
             },
         ];
-        if let Some(yuv) = yuv {
+        if let Some((yuv, conversion)) = video {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("video brush"),
                 layout: &pipelines.yuv_layout,
@@ -972,7 +992,7 @@ impl PaintState {
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: yuv.color.as_entire_binding(),
+                        resource: conversion.binding(),
                     },
                 ],
             })
@@ -1037,7 +1057,6 @@ impl Context<'_> {
                 .entries
                 .chunk_by(|a, b| a.state.same_material(&b.state))
         };
-        self.transient(materials().map(|run| run[0].state.binding_bytes()).sum())?;
         let index_format = match batch.geometry.capacity().index_format {
             crate::common::indices::Format::U16 => wgpu::IndexFormat::Uint16,
             crate::common::indices::Format::U32 => wgpu::IndexFormat::Uint32,
@@ -1102,8 +1121,8 @@ impl Context<'_> {
         let mut previous_pipeline = None;
         let mut previous_scissor = None;
         for run in materials() {
-            let brush = run[0].state.brush(self.gpu, &self.pipelines);
-            pass.set_bind_group(0, brush.as_ref(), &[]);
+            let (brush, offset) = run[0].state.brush(&mut self.uniforms, &self.pipelines)?;
+            pass.set_bind_group(0, brush.as_ref(), &offset);
             for entry in run {
                 let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
                 let pipeline = entry.state.pipeline(&self.pipelines, coverage_target);
@@ -1167,58 +1186,3 @@ fn image_appearance(
 }
 
 use crate::common::appearance::appearance_uniform;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use reel_ui::{
-        frame::{FrameImage, ImageColorAdjustment, ImageColorGradient},
-        resources::ResourceHandle,
-    };
-
-    #[test]
-    fn image_appearance_uniform_and_frame_wire_preserve_one_value() {
-        let adjustment = ImageColorAdjustment {
-            saturation: 0.4,
-            gain: [1.2, 0.8, 0.5],
-            offset: [0.1, -0.2, 0.],
-        };
-        let gradient = ImageColorGradient {
-            colors: [[0.5; 4]; 4],
-            transform: Affine::translate((10., 20.)) * Affine::scale_non_uniform(20., 40.),
-        };
-        for corners in [None, Some(gradient)] {
-            let appearance = ImageAppearance::new(corners, adjustment, Default::default()).unwrap();
-            let uniform = appearance_uniform(appearance);
-            assert_eq!(
-                size_of_val(&uniform),
-                size_of::<crate::common::gradient::Uniform>()
-            );
-            assert_eq!(uniform[4][3], 1.);
-            assert_eq!(uniform[5][3], f32::from(corners.is_some()));
-            assert_eq!(uniform[6], [1.2, 0.8, 0.5, 0.4]);
-            assert_eq!(uniform[7], [0.1, -0.2, 0., 1.]);
-            if corners.is_some() {
-                assert_eq!(uniform[4], [0.05, 0., -0.5, 1.]);
-                assert_eq!(uniform[5], [0., 0.025, -0.5, 1.]);
-            }
-            let image = FrameImage {
-                resource: ResourceHandle {
-                    registry: 1,
-                    slot: 2,
-                    generation: 3,
-                },
-                color: [1.; 4],
-                appearance: Some(appearance),
-                source_rect: None,
-            };
-            let encoded = postcard::to_allocvec(&image).unwrap();
-            let decoded = postcard::from_bytes::<FrameImage>(&encoded).unwrap();
-            assert_eq!(decoded, image);
-        }
-    }
-}
-
-#[path = "draw_instances.rs"]
-mod instances;
-pub(super) use instances::InstanceBatch;

@@ -50,8 +50,7 @@ pub(super) struct Context<'a> {
     pub(super) feedback_pending: Vec<crate::common::feedback::Pending<Target>>,
     pub(super) feedback_provenance: crate::common::feedback::CaptureProvenance,
     pub(super) effect_inputs: Vec<(crate::common::effect_result::Token, Target)>,
-    pub(super) effect_uniform_cache: &'a super::effect_uniform::Cache,
-    pub(super) effect_uniform_slots: Vec<super::effect_uniform::Storage>,
+    pub(super) uniforms: super::uniform::Batch<'a>,
     pub(super) white: Option<Arc<resources::WhiteTexture>>,
     pub(super) white_cache: &'a Mutex<Option<Arc<resources::WhiteTexture>>>,
     pub(super) target_cache: &'a super::target_cache::TargetCache,
@@ -378,13 +377,12 @@ impl Context<'_> {
         if self.scissor.empty() {
             return Ok(());
         }
-        self.transient(super::pipeline::COMPOSITE_BYTES)?;
         self.ensure_sampled(source);
         if !matches!(operation, CompositeOperation::SourceOver) {
             self.ensure_sampled(mask);
         }
         self.pipelines.composite(
-            self.gpu,
+            &mut self.uniforms,
             &mut self.encoder,
             target,
             super::pipeline::CompositeInputs {
@@ -402,7 +400,7 @@ impl Context<'_> {
                 source_origin: [0; 2],
                 backdrop_origin: [0; 2],
             },
-        );
+        )?;
         Ok(())
     }
     pub(super) fn transient(&mut self, bytes: u64) -> Result<(), GpuError> {

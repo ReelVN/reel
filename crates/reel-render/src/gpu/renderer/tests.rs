@@ -186,7 +186,7 @@ fn empty(renderer: &Renderer) {
     assert!(renderer.retained.pending.lock().unwrap().entries.is_empty());
     renderer.retained.inputs.clear();
     renderer.effect_results.clear();
-    renderer.effect_uniforms.clear();
+    renderer.uniforms.clear();
     renderer.targets.clear();
     renderer.coverage_targets.clear();
     renderer.geometry.clear();

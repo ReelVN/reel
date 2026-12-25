@@ -7,7 +7,6 @@ use reel_ui::{
     stage::{MaskChannel, MaskOp, MaskProgram},
 };
 use std::sync::{Arc, Mutex, Weak};
-use wgpu::util::DeviceExt;
 
 #[derive(Default)]
 pub(super) struct Cache(Mutex<State>);
@@ -323,24 +322,16 @@ pub(super) struct Inputs<'a> {
     pub source: &'a wgpu::TextureView,
     pub mask: &'a wgpu::TextureView,
     pub backdrop: &'a wgpu::TextureView,
-    pub images: Vec<&'a super::resources::Image>,
+    pub images: smallvec::SmallVec<[&'a super::resources::Image; 4]>,
 }
-/// GPU parameter storage plus a spill allocation only beyond the four-image inline capacity.
 impl Prepared {
-    pub(super) fn parameter_cost(&self, images: usize) -> u64 {
-        let bytes = pipeline::COMPOSITE_BYTES
-            + 64
-            + images as u64 * 32
-            + if self.split.is_some() { 64 } else { 0 };
-        bytes * if images > 4 { 2 } else { 1 }
-    }
     #[expect(
         clippy::too_many_arguments,
         reason = "the draw call borrows GPU resources and receives per-node mask parameters"
     )]
     pub(super) fn draw(
         &self,
-        device: &wgpu::Device,
+        uniforms: &mut super::uniform::Batch<'_>,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
         inputs: Inputs<'_>,
@@ -348,7 +339,7 @@ impl Prepared {
         mask: &FrameImageMask,
         transform: Affine,
         samplers: &[wgpu::Sampler; 4],
-    ) {
+    ) -> Result<(), GpuError> {
         let matrix = transform.as_coeffs();
         let header = pipeline::COMPOSITE_WORDS;
         let base_words = header + 16 + inputs.images.len() * 8;
@@ -436,12 +427,8 @@ impl Prepared {
                     .map(f32::to_bits),
             );
         }
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("mask parameters"),
-            contents: bytemuck::cast_slice(&words),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let mut bindings = Vec::with_capacity(8 + inputs.images.len());
+        let uniform = uniforms.write(bytemuck::cast_slice(&words))?;
+        let mut bindings = smallvec::SmallVec::<[wgpu::BindGroupEntry<'_>; 12]>::new();
         bindings.extend([
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -457,7 +444,7 @@ impl Prepared {
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: uniform.as_entire_binding(),
+                resource: uniform.binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
@@ -486,11 +473,14 @@ impl Prepared {
                     resource: wgpu::BindingResource::TextureView(&image.view),
                 }),
         );
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("mask expression"),
-            layout: &self.pipeline.layout,
-            entries: &bindings,
-        });
+        let group = uniforms
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mask expression"),
+                layout: &self.pipeline.layout,
+                entries: &bindings,
+            });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("masked subtree"),
             color_attachments: &[Some(target.attachment(params.clear))],
@@ -502,8 +492,9 @@ impl Prepared {
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
         pass.set_pipeline(&self.pipeline.render);
         params.scissor.apply(&mut pass);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, &group, &[uniform.offset]);
         pass.draw(0..3, 0..1);
+        Ok(())
     }
 }
 

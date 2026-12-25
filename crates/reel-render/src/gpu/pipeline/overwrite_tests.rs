@@ -91,26 +91,32 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         a: 1.,
                     },
                 );
-                pipelines.composite(
-                    &gpu,
-                    &mut encoder,
-                    &target,
-                    CompositeInputs {
-                        source: &source.view,
-                        mask: &mask.view,
-                        backdrop: &source.view,
-                    },
-                    CompositeParams {
-                        clear: true,
-                        scissor,
-                        opacity: 1.,
-                        invert: 0.,
-                        operation: CompositeOperation::Transition(0.5),
-                        blend: 0,
-                        source_origin: [0; 2],
-                        backdrop_origin: [0; 2],
-                    },
-                );
+                let budgets = crate::common::renderer::Budgets::new(gpu.limits());
+                let ring = crate::gpu::uniform::Ring::new(&gpu);
+                let local = crate::common::renderer::Budgets::new(gpu.limits());
+                let mut uniforms = ring.begin(&gpu, &budgets.transient, &local.transient);
+                pipelines
+                    .composite(
+                        &mut uniforms,
+                        &mut encoder,
+                        &target,
+                        CompositeInputs {
+                            source: &source.view,
+                            mask: &mask.view,
+                            backdrop: &source.view,
+                        },
+                        CompositeParams {
+                            clear: true,
+                            scissor,
+                            opacity: 1.,
+                            invert: 0.,
+                            operation: CompositeOperation::Transition(0.5),
+                            blend: 0,
+                            source_origin: [0; 2],
+                            backdrop_origin: [0; 2],
+                        },
+                    )
+                    .unwrap();
                 let row = (storage[0] * 4).div_ceil(256) * 256;
                 let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("numeric overwrite result"),
@@ -139,6 +145,9 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         depth_or_array_layers: 1,
                     },
                 );
+                for (page, _) in &uniforms.pages {
+                    page.upload(&gpu);
+                }
                 gpu.queue.submit([encoder.finish()]);
                 let (sender, receiver) = std::sync::mpsc::sync_channel(1);
                 buffer

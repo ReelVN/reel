@@ -106,12 +106,10 @@ impl Context<'_> {
         let mut backdrop = self.target()?;
         backdrop.size = view.storage_size;
         self.size = size;
-        self.transient(super::super::pipeline::COMPOSITE_BYTES)?;
         if !self.copy_backdrop(target, &backdrop, view.parent_rect, view.source_rect) {
-            self.transient(super::super::pipeline::COMPOSITE_BYTES)?;
             self.ensure_sampled(&target.view);
             self.pipelines.composite(
-                self.gpu,
+                &mut self.uniforms,
                 &mut self.encoder,
                 &backdrop,
                 super::super::pipeline::CompositeInputs {
@@ -129,11 +127,11 @@ impl Context<'_> {
                     source_origin: view.origin().map(|coordinate| -coordinate),
                     backdrop_origin: [0; 2],
                 },
-            );
+            )?;
         }
         self.ensure_sampled(&source.view);
         self.pipelines.composite(
-            self.gpu,
+            &mut self.uniforms,
             &mut self.encoder,
             target,
             super::super::pipeline::CompositeInputs {
@@ -151,7 +149,7 @@ impl Context<'_> {
                 source_origin: view.origin(),
                 backdrop_origin: view.origin(),
             },
-        );
+        )?;
         self.recycle_target(backdrop)
     }
 }

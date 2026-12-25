@@ -39,10 +39,9 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::CompositeBatch);
         self.flush_draws()?;
-        self.transient(super::super::pipeline::COMPOSITE_BYTES * pending.len() as u64)?;
         let clear = self.target_writes.take(target.slot);
         self.pipelines.composite_batch(
-            self.gpu,
+            &mut self.uniforms,
             &mut self.encoder,
             target,
             clear,
@@ -74,7 +73,7 @@ impl Context<'_> {
                     },
                 )
             }),
-        );
+        )?;
         Ok(())
     }
 }

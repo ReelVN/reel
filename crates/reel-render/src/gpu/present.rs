@@ -76,20 +76,32 @@ struct Varying { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
         prepared: &mut Prepared,
         surface: &wgpu::TextureView,
     ) {
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("surface source"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&prepared.output),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        // Keep the binding with its target. Evicting the target releases the
+        // source view even when the host keeps its surface pipeline alive.
+        let mut cached = prepared.output.presentation.lock().unwrap();
+        let group = if let Some((layout, group)) = cached.as_ref()
+            && *layout == self.layout
+        {
+            group.clone()
+        } else {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("surface source"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&prepared.output.target.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            *cached = Some((self.layout.clone(), group.clone()));
+            group
+        };
+        drop(cached);
         let mut pass = prepared
             .encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {

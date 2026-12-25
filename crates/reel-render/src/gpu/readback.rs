@@ -21,7 +21,7 @@ impl Renderer {
         });
         prepared.encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &prepared.texture,
+                texture: &prepared.output.target.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,

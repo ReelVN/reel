@@ -8,7 +8,7 @@ fn thumbnail_keeps_live_targets_during_and_after_readback() {
     let mut subject = renderer(Default::default());
     let output = pool();
     let live = subject.prepare(&frame).unwrap();
-    let live_texture = live.texture.clone();
+    let live_texture = live.output.target.texture.clone();
     subject.submit(live).unwrap();
     subject
         .gpu
@@ -33,7 +33,7 @@ fn thumbnail_keeps_live_targets_during_and_after_readback() {
         .unwrap();
     let next = subject.prepare(&frame).unwrap();
     assert_eq!(
-        next.texture, live_texture,
+        next.output.target.texture, live_texture,
         "capture must retain the viewport pool"
     );
     subject.submit(next).unwrap();

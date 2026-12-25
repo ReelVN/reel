@@ -124,7 +124,6 @@ pub(super) struct CompositeParams {
     pub backdrop_origin: [i32; 2],
 }
 pub(super) const COMPOSITE_WORDS: usize = 20;
-pub(super) const COMPOSITE_BYTES: u64 = (COMPOSITE_WORDS * size_of::<u32>()) as u64;
 impl CompositeParams {
     pub(super) fn uniform_words(
         &self,
@@ -255,20 +254,7 @@ impl Pipelines {
         ) = validation_scope(gpu, || {
             let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("paint"),
-                entries: &[
-                    texture(0),
-                    sampler(1),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
+                entries: &[texture(0), sampler(1), uniform(2)],
             });
             let composite_layout =
                 device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -279,14 +265,8 @@ impl Pipelines {
                         sampler(2),
                         texture(4),
                         wgpu::BindGroupLayoutEntry {
-                            binding: 3,
                             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
+                            ..uniform(3)
                         },
                     ],
                 });
@@ -310,16 +290,6 @@ impl Pipelines {
                     ),
                 )
             });
-            let uniform = |binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            };
             let yuv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("planar video"),
                 entries: &[
@@ -558,69 +528,63 @@ impl Pipelines {
     }
     fn composite_group(
         &self,
-        device: &wgpu::Device,
+        uniforms: &mut super::uniform::Batch<'_>,
         target: &Target,
         inputs: CompositeInputs<'_>,
         params: &CompositeParams,
-    ) -> wgpu::BindGroup {
-        let CompositeInputs {
-            source,
-            mask,
-            backdrop,
-        } = inputs;
-        let words = params.uniform_words(target, source, mask, backdrop);
-        self.composite_group_words(
-            device,
-            CompositeInputs {
-                source,
-                mask,
-                backdrop,
-            },
-            &words,
-        )
+    ) -> Result<(wgpu::BindGroup, u32), GpuError> {
+        let words = params.uniform_words(target, inputs.source, inputs.mask, inputs.backdrop);
+        self.composite_group_words(uniforms, inputs, &words)
     }
     pub(super) fn composite_group_words(
         &self,
-        device: &wgpu::Device,
+        uniforms: &mut super::uniform::Batch<'_>,
         inputs: CompositeInputs<'_>,
         words: &[u32; COMPOSITE_WORDS],
-    ) -> wgpu::BindGroup {
+    ) -> Result<(wgpu::BindGroup, u32), GpuError> {
         let CompositeInputs {
             source,
             mask,
             backdrop,
         } = inputs;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("composite params"),
-            contents: bytemuck::cast_slice(words),
-            usage: wgpu::BufferUsages::UNIFORM,
+        let buffer = uniforms.write(bytemuck::cast_slice(words))?;
+        let key = (
+            self.composite_layout.clone(),
+            [source.clone(), mask.clone(), backdrop.clone()],
+            uniforms.pages.len(),
+        );
+        let group = uniforms.composites.entry(key).or_insert_with(|| {
+            uniforms
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("composite"),
+                    layout: &self.composite_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(mask),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: buffer.binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(backdrop),
+                        },
+                    ],
+                })
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("composite"),
-            layout: &self.composite_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(mask),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(backdrop),
-                },
-            ],
-        })
+        Ok((group.clone(), buffer.offset))
     }
     pub(super) fn effect_resample(
         &self,
@@ -667,14 +631,14 @@ impl Pipelines {
 
     pub(super) fn composite(
         &self,
-        gpu: &Gpu,
+        uniforms: &mut super::uniform::Batch<'_>,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
         inputs: CompositeInputs<'_>,
         params: CompositeParams,
-    ) {
+    ) -> Result<(), GpuError> {
         let pipeline = self.composite_pipeline(&params);
-        let group = self.composite_group(&gpu.device, target, inputs, &params);
+        let (group, offset) = self.composite_group(uniforms, target, inputs, &params)?;
         let full = crate::common::target_writes::FullOverwrite::composite(
             target.size,
             target.storage_size(),
@@ -696,27 +660,19 @@ impl Pipelines {
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
         pass.set_pipeline(pipeline);
         params.scissor.apply(&mut pass);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, &group, &[offset]);
         pass.draw(0..3, 0..1);
+        Ok(())
     }
     /// Independent sources return to their parent in one ordered render pass.
     pub(super) fn composite_batch<'a>(
         &self,
-        gpu: &Gpu,
+        uniforms: &mut super::uniform::Batch<'_>,
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
         clear: bool,
         inputs: impl Iterator<Item = (CompositeInputs<'a>, CompositeParams)>,
-    ) {
-        let groups: smallvec::SmallVec<[(wgpu::BindGroup, CompositeParams); 8]> = inputs
-            .filter(|(_, params)| !params.scissor.empty())
-            .map(|(inputs, params)| {
-                (
-                    self.composite_group(&gpu.device, target, inputs, &params),
-                    params,
-                )
-            })
-            .collect();
+    ) -> Result<(), GpuError> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ordered sibling composites"),
             color_attachments: &[Some(target.attachment(clear))],
@@ -726,12 +682,14 @@ impl Pipelines {
             occlusion_query_set: None,
         });
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
-        for (group, params) in &groups {
-            pass.set_pipeline(self.composite_pipeline(params));
+        for (inputs, params) in inputs.filter(|(_, params)| !params.scissor.empty()) {
+            let (group, offset) = self.composite_group(uniforms, target, inputs, &params)?;
+            pass.set_pipeline(self.composite_pipeline(&params));
             params.scissor.apply(&mut pass);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(0, &group, &[offset]);
             pass.draw(0..3, 0..1);
         }
+        Ok(())
     }
 }
 pub(super) struct FragmentOutput<'a> {
@@ -903,7 +861,7 @@ pub(super) fn uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
+            has_dynamic_offset: true,
             min_binding_size: None,
         },
         count: None,

@@ -20,11 +20,6 @@ pub(super) struct Compiled {
     shader: Arc<Shader>,
     _storage: BudgetTicket,
 }
-impl Compiled {
-    pub(super) fn layout(&self) -> &wgpu::BindGroupLayout {
-        &self.shader.layout
-    }
-}
 struct Shader {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -389,79 +384,85 @@ impl GroupEffects for Context<'_> {
             &self.budgets.resources,
             at,
         )?;
-        // The slot owns its GPU buffer and exact texture leases until completion.
-        let entry_capacity = 3
-            + usize::from(shader.descriptor.source_sampler)
-            + usize::from(!effect.images.is_empty())
-            + effect.images.len()
-            + usize::from(coverage.is_some());
-        self.transient(
-            (entry_capacity * size_of::<wgpu::BindGroupEntry<'_>>()
-                + 2 * effect.images.len() * size_of::<Arc<super::resources::Image>>())
-                as u64,
-        )?;
-        let mut images = Vec::with_capacity(effect.images.len());
-        for handle in &effect.images {
-            images.push(
-                self.images
-                    .get(handle)
-                    .ok_or(GpuError::InvalidRecord {
+        let coordinates = self.uniforms.write(bytemuck::cast_slice(&context))?;
+        let (params, data) = self.uniforms.allocate(effect.values.len().max(1) * 16)?;
+        for (value, slot) in effect.values.iter().zip(data.chunks_exact_mut(16)) {
+            slot.copy_from_slice(bytemuck::cast_slice(&effect_plan::slot(*value)));
+        }
+        let mut offsets: smallvec::SmallVec<[u32; 3]> =
+            smallvec::smallvec![coordinates.offset, params.offset];
+        let bindings = {
+            use wgpu::{
+                BindGroupEntry as Entry,
+                BindingResource::{TextureView, Sampler},
+            };
+            let metadata;
+            let mut entries = smallvec::SmallVec::<[Entry<'_>; 10]>::new();
+            entries.extend([
+                Entry {
+                    binding: 1,
+                    resource: Sampler(&self.pipelines.samplers[0]),
+                },
+                Entry {
+                    binding: 2,
+                    resource: coordinates.binding(),
+                },
+                Entry {
+                    binding: 3,
+                    resource: params.binding(),
+                },
+            ]);
+            if shader.descriptor.source_sampler {
+                let pixels = source.pixels.expect("sampled effect source");
+                entries.push(Entry {
+                    binding: 0,
+                    resource: TextureView(&pixels.view),
+                });
+            }
+            if let Some(coverage) = coverage {
+                entries.push(Entry {
+                    binding: 5 + effect.images.len() as u32,
+                    resource: TextureView(&coverage.view),
+                });
+            }
+            if !effect.images.is_empty() {
+                let (block, bytes) = self.uniforms.allocate(effect.images.len() * 32)?;
+                metadata = block;
+                offsets.push(metadata.offset);
+                entries.push(Entry {
+                    binding: 4,
+                    resource: metadata.binding(),
+                });
+                for (i, (handle, dst)) in effect
+                    .images
+                    .iter()
+                    .zip(bytes.chunks_exact_mut(32))
+                    .enumerate()
+                {
+                    let image = self.images.get(handle).ok_or(GpuError::InvalidRecord {
                         at,
                         record: "effect texture is not resident",
-                    })?
-                    .clone(),
-            );
-        }
-        let context_slots = context;
-        let source_target = shader
-            .descriptor
-            .source_sampler
-            .then(|| source.pixels.expect("sampled effect source"));
-        let prepared = self.effect_uniform_cache.prepare(
-            self.gpu,
-            self.budgets,
-            &self.budget_scope,
-            compiled.clone(),
-            source_target,
-            coverage,
-            images.clone(),
-            &context_slots,
-            &effect.values,
-            !self.capture,
-            &self.pipelines.samplers[0],
-        );
-        let fallback_bindings = match prepared {
-            Ok((slot, local)) => {
-                self.tickets.push(crate::common::renderer::Reservation {
-                    _shared: None,
-                    _local: local,
-                });
-                let mut slots = std::mem::take(&mut self.effect_uniform_slots);
-                let pushed = crate::common::scopes::push_stack(&mut slots, slot, |bytes| {
-                    self.transient(bytes)
-                });
-                self.effect_uniform_slots = slots;
-                pushed?;
-                None
+                    })?;
+                    let values = effect_plan::texture_metadata(
+                        image.layout,
+                        image.origin,
+                        image.encoding,
+                        image.texture_format,
+                    );
+                    dst.copy_from_slice(bytemuck::cast_slice(&values));
+                    entries.push(Entry {
+                        binding: 5 + i as u32,
+                        resource: TextureView(&image.view),
+                    });
+                }
             }
-            Err(GpuError::Budget { .. } | GpuError::Pressure { .. }) => {
-                let parameter_bytes = effect.values.len().max(1) * 16;
-                let metadata_bytes = images.len() * 32;
-                self.transient(
-                    (2 * parameter_bytes + size_of_val(&context_slots) + 2 * metadata_bytes) as u64,
-                )?;
-                Some(super::effect_uniform::fallback(
-                    self.gpu,
-                    &compiled,
-                    source_target,
-                    coverage,
-                    &images,
-                    &context_slots,
-                    &effect.values,
-                    &self.pipelines.samplers[0],
-                ))
-            }
-            Err(error) => return Err(error),
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("effect inputs"),
+                    layout: &compiled.shader.layout,
+                    entries: &entries,
+                })
         };
         let mut held = std::mem::take(&mut self.effects);
         let retained = crate::common::scopes::push_stack(&mut held, compiled.clone(), |bytes| {
@@ -471,8 +472,8 @@ impl GroupEffects for Context<'_> {
         retained?;
         let mut index_count = 0;
         let mesh = if padded {
-            let geometry = effect_plan::implicit_mesh::geometry(&context_slots)
-                .ok_or(GpuError::InvalidSize)?;
+            let geometry =
+                effect_plan::implicit_mesh::geometry(&context).ok_or(GpuError::InvalidSize)?;
             let mut mesh = crate::common::mesh::Mesh::new(self.mesh_allocation());
             mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())?;
             index_count = geometry.indices().len() as u32;
@@ -517,13 +518,7 @@ impl GroupEffects for Context<'_> {
         });
         pass.set_viewport(0., 0., output.size[0] as f32, output.size[1] as f32, 0., 1.);
         pass.set_pipeline(&compiled.pipeline);
-        let bindings = fallback_bindings.as_ref().unwrap_or_else(|| {
-            self.effect_uniform_slots
-                .last()
-                .expect("prepared effect slot")
-                .group()
-        });
-        pass.set_bind_group(0, bindings, &[]);
+        pass.set_bind_group(0, &bindings, &offsets);
         scissor.apply(&mut pass);
         if let Some(mesh) = mesh {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -576,7 +571,7 @@ impl GroupEffects for Context<'_> {
         low: &Target,
         terminal: Option<effect_plan::Terminal<'_, Target>>,
     ) -> Result<Target, GpuError> {
-        use crate::gpu::pipeline::{COMPOSITE_BYTES, COMPOSITE_WORDS, CompositeInputs};
+        use crate::gpu::pipeline::{COMPOSITE_WORDS, CompositeInputs};
         let output = if let Some(terminal) = &terminal {
             terminal.target.clone()
         } else {
@@ -586,7 +581,6 @@ impl GroupEffects for Context<'_> {
         if self.scissor.empty() {
             return Ok(output);
         }
-        self.transient(COMPOSITE_BYTES)?;
         self.ensure_sampled(&low.view);
         let coverage = terminal.as_ref().and_then(|t| t.coverage);
         let mask = coverage.map_or(low, |(mask, _)| mask);
@@ -614,15 +608,15 @@ impl GroupEffects for Context<'_> {
         let pipeline = self
             .pipelines
             .effect_resample(self.gpu, terminal.is_some())?;
-        let group = self.pipelines.composite_group_words(
-            &self.gpu.device,
+        let (group, offset) = self.pipelines.composite_group_words(
+            &mut self.uniforms,
             CompositeInputs {
                 source: &low.view,
                 mask: &mask.view,
                 backdrop: &low.view,
             },
             &words,
-        );
+        )?;
         let clear = self.target_writes.take(output.slot);
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("effect reconstruction"),
@@ -635,7 +629,7 @@ impl GroupEffects for Context<'_> {
         pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
         pass.set_pipeline(pipeline);
         self.scissor.apply(&mut pass);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, &group, &[offset]);
         pass.draw(0..3, 0..1);
         drop(pass);
         Ok(output)

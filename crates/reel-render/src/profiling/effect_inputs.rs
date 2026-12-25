@@ -1,6 +1,6 @@
 //! CPU selection cost and coverage of already submitted effect inputs.
 use std::sync::atomic::{AtomicU64, Ordering};
-static TOTALS: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
+static TOTALS: [AtomicU64; 19] = [const { AtomicU64::new(0) }; 19];
 #[cfg(any(feature = "wgpu", feature = "gxm"))]
 pub(crate) enum EffectInputEvent {
     #[cfg(feature = "wgpu")]
@@ -20,8 +20,6 @@ pub(crate) enum EffectInputEvent {
     TailOutputsReleased = 7,
     #[cfg(feature = "wgpu")]
     InputInstalls = 8,
-    #[cfg(feature = "wgpu")]
-    IdleTargetBindingsReleased = 9,
 }
 #[cfg(any(feature = "wgpu", feature = "gxm"))]
 pub(crate) fn record_effect_input_event(event: EffectInputEvent, count: u64) {
@@ -51,8 +49,6 @@ pub struct EffectInputPlans {
     /// Cache pins released; submitted readers may still hold the same owner.
     pub tail_outputs_released: u64,
     pub input_installs: u64,
-    /// Completed uniform slots whose target bindings yielded to scratch demand.
-    pub idle_target_bindings_released: u64,
 }
 #[cfg(any(feature = "wgpu", feature = "gxm"))]
 pub(crate) fn record_effect_input_plan(
@@ -101,6 +97,5 @@ pub fn drain_effect_input_plans() -> EffectInputPlans {
         target_creations: row[16],
         tail_outputs_released: row[17],
         input_installs: row[18],
-        idle_target_bindings_released: row[19],
     }
 }

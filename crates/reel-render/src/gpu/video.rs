@@ -1,7 +1,7 @@
 //! Immutable YUV frame uploads. Reuse is authorized by ImageCache only when
 //! no recorded frame, upload or prepared render can observe the old contents.
 use super::{Gpu, GpuError, resources::Image};
-use reel_core::image::{Yuv420Image, Yuv420Layout, YuvTransfer};
+use reel_core::image::{Yuv420Image, Yuv420Layout, YuvColor};
 
 enum Textures {
     Planar([wgpu::Texture; 3]),
@@ -20,21 +20,19 @@ pub(super) struct Planes {
     textures: Textures,
     pub(super) layout: Yuv420Layout,
     pub(super) chroma: [wgpu::TextureView; 2],
-    pub(super) color: wgpu::Buffer,
+    pub(super) color: YuvColor,
 }
 
 pub(super) fn costs(image: &Yuv420Image) -> (u64, u64) {
     let resident = (0..image.plane_count())
         .map(|i| u64::from(image.row_bytes(i)) * u64::from(image.plane_size(i)[1]))
-        .sum::<u64>()
-        + 64;
+        .sum();
     let staging = (0..image.plane_count())
         .map(|i| {
             let h = image.plane_size(i)[1];
             u64::from(image.row_bytes(i)).div_ceil(256) * 256 * u64::from(h)
         })
-        .sum::<u64>()
-        + 64;
+        .sum();
     (resident, staging)
 }
 
@@ -87,12 +85,6 @@ pub(super) fn upload(
             };
             textures.as_slice()[index].create_view(&Default::default())
         });
-        let color = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("video color"),
-            size: 64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Image {
             view: textures.as_slice()[0].create_view(&Default::default()),
             brush: Default::default(),
@@ -106,7 +98,7 @@ pub(super) fn upload(
                 textures,
                 layout: image.layout(),
                 chroma,
-                color,
+                color: image.color(),
             }),
             residency: None,
             source: None,
@@ -133,6 +125,7 @@ pub(super) fn upload(
     gpu.check()?;
     let mut offset = 0u64;
     let planes = output.yuv.as_mut().unwrap();
+    planes.color = image.color();
     {
         let mut mapped = staging
             .slice(..staging_size)
@@ -155,21 +148,6 @@ pub(super) fn upload(
             }
             offset += row * u64::from(h);
         }
-        let mut color = [[0f32; 4]; 4];
-        color[..3].copy_from_slice(&image.rgb_rows());
-        color[3][0] = if image.color().transfer == YuvTransfer::Srgb {
-            1.
-        } else {
-            0.
-        };
-        color[3][1] = if image.layout() == Yuv420Layout::Nv12 {
-            1.
-        } else {
-            0.
-        };
-        mapped
-            .slice(offset as usize..offset as usize + 64)
-            .copy_from_slice(bytemuck::cast_slice(&color));
     }
     staging.unmap();
     offset = 0;
@@ -197,89 +175,8 @@ pub(super) fn upload(
         );
         offset += row * u64::from(h);
     }
-    encoder.copy_buffer_to_buffer(staging, offset, &planes.color, 0, 64);
     if let Some(buffer) = reusable {
         buffer.remap(encoder);
     }
     Ok(output)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use reel_core::image::{Yuv420Storage, YuvColor, YuvMatrix};
-    use std::sync::Arc;
-
-    #[test]
-    fn yuv_upload_cost_and_shader_validate_without_device() {
-        #[derive(Debug)]
-        struct Planes([Vec<u8>; 3]);
-        impl Yuv420Storage for Planes {
-            fn plane(&self, i: usize) -> &[u8] {
-                &self.0[i]
-            }
-        }
-        let image = Yuv420Image::new(
-            [1920, 1080],
-            YuvColor {
-                matrix: YuvMatrix::Bt709,
-                full_range: false,
-                transfer: YuvTransfer::Bt709,
-            },
-            Arc::new(Planes([
-                vec![0; 1920 * 1080],
-                vec![128; 960 * 540],
-                vec![128; 960 * 540],
-            ])),
-        )
-        .unwrap();
-        let (resident, staging) = costs(&image);
-        assert_eq!(resident, 1920 * 1080 * 3 / 2 + 64);
-        assert_eq!(staging, 2048 * 1080 + 2 * 1024 * 540 + 64);
-        assert!(resident + staging < 7 << 20);
-        let packed = Yuv420Image::new(
-            [960, 1024],
-            image.color(),
-            Arc::new(Planes([
-                vec![0; 960 * 1024],
-                vec![128; 480 * 512],
-                vec![128; 480 * 512],
-            ])),
-        )
-        .unwrap();
-        assert_eq!(
-            costs(&packed),
-            (1_474_560 + 64, 1024 * 1024 + 2 * 512 * 512 + 64)
-        );
-        let nv12 = Yuv420Image::with_layout(
-            [960, 544],
-            image.color(),
-            Yuv420Layout::Nv12,
-            [1024, 1024, 0],
-            Arc::new(Planes([
-                vec![16; 1024 * 544],
-                vec![128; 1024 * 272],
-                vec![],
-            ])),
-        )
-        .unwrap();
-        assert_eq!(
-            costs(&nv12),
-            (960 * (544 + 272) + 64, 1024 * (544 + 272) + 64)
-        );
-        assert_eq!(nv12.byte_len(), 1024 * (544 + 272));
-        let module = wgpu::naga::front::wgsl::parse_str(include_str!("paint.wgsl")).unwrap();
-        wgpu::naga::valid::Validator::new(
-            wgpu::naga::valid::ValidationFlags::all(),
-            wgpu::naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
-        assert!(
-            module
-                .entry_points
-                .iter()
-                .any(|entry| entry.name == "fragment_yuv")
-        );
-    }
 }

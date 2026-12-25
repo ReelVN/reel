@@ -16,9 +16,7 @@ use std::sync::{
 pub struct Prepared {
     pub(super) capture: Option<Arc<super::capture::ReadbackStorage>>,
     pub(super) encoder: wgpu::CommandEncoder,
-    pub(super) output: wgpu::TextureView,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) texture: wgpu::Texture,
+    pub(super) output: Arc<super::target_cache::Allocation>,
     pub(super) quality: Quality,
     pub(super) size: [u32; 2],
     cache_targets: bool,
@@ -33,7 +31,7 @@ pub struct Prepared {
     effect_pending: Vec<crate::common::effect_result::Pending<super::targets::Target>>,
     feedback_pending: Vec<crate::common::feedback::Pending<super::targets::Target>>,
     effect_pins: Vec<super::targets::Target>,
-    effect_uniform_slots: Vec<super::effect_uniform::Storage>,
+    uniforms: super::uniform::Pages,
     geometry: Vec<super::geometry::Storage>,
     budget_scope: Budgets,
     admission: BudgetTicket,
@@ -64,7 +62,7 @@ pub(super) struct Inflight {
     targets: Vec<Arc<super::target_cache::Allocation>>,
     _transition_reads: Vec<super::retained::TransitionRead>,
     _effect_pins: Vec<super::targets::Target>,
-    effect_uniform_slots: Vec<super::effect_uniform::Storage>,
+    uniforms: super::uniform::Pages,
     _admission: BudgetTicket,
     geometry: Vec<super::geometry::Storage>,
 }
@@ -125,7 +123,7 @@ pub struct Renderer {
     geometry: super::geometry::Cache,
     retained: super::retained::Cache,
     pub(super) effect_results: crate::common::effect_result::Cache<super::targets::Target>,
-    pub(super) effect_uniforms: super::effect_uniform::Cache,
+    uniforms: super::uniform::Ring,
     pub(super) feedback: crate::common::feedback::Cache<super::targets::Target>,
 }
 pub(super) use crate::common::renderer::{Budgets, Reservation, reserve};
@@ -144,6 +142,7 @@ impl Renderer {
             },
         );
         Self {
+            uniforms: super::uniform::Ring::new(&gpu),
             gpu,
             capture_output: None,
             readbacks: Default::default(),
@@ -161,7 +160,6 @@ impl Renderer {
             geometry: Default::default(),
             retained: Default::default(),
             effect_results: Default::default(),
-            effect_uniforms: Default::default(),
             feedback: Default::default(),
         }
     }
@@ -228,7 +226,7 @@ impl Renderer {
         );
         if matches!(result, Err(GpuError::Pressure { .. })) {
             self.geometry.clear();
-            self.effect_uniforms.clear();
+            self.uniforms.clear();
             self.effect_results.clear();
             self.images.clear_staging_and_retired();
             return reserve(
@@ -256,7 +254,7 @@ impl Renderer {
     pub fn release_idle(&mut self) {
         self.feedback.prune();
         self.geometry.clear();
-        self.effect_uniforms.clear();
+        self.uniforms.clear();
         self.effect_results.clear();
         self.glyphs.prune_idle();
         self.images.release_idle();
@@ -341,10 +339,7 @@ impl Renderer {
                     return true;
                 }
                 self.geometry.recycle(&mut pending.flight.geometry);
-                self.effect_uniforms.recycle(
-                    &mut pending.flight.effect_uniform_slots,
-                    &self.budgets.transient,
-                );
+                self.uniforms.recycle(&mut pending.flight.uniforms);
                 resources_available = true;
                 limit -= 1;
                 false
@@ -370,10 +365,7 @@ impl Renderer {
             }
             self.images.discard_uploaded_pixels(&submission.images);
             self.geometry.recycle(&mut submission.geometry);
-            self.effect_uniforms.recycle(
-                &mut submission.effect_uniform_slots,
-                &self.budgets.transient,
-            );
+            self.uniforms.recycle(&mut submission.uniforms);
             limit -= 1;
             false
         });
@@ -478,7 +470,7 @@ impl Renderer {
             self.retained.inputs.clear();
             self.feedback.reset_live();
             self.effect_results.clear();
-            self.effect_uniforms.clear();
+            self.uniforms.clear();
             *self.retained.ceiling.lock().unwrap() = None;
             *epoch = Some(frame.surface_epoch());
         }
@@ -515,7 +507,7 @@ impl Renderer {
             } else {
                 self.effect_results.clear();
             }
-            self.effect_uniforms.clear();
+            self.uniforms.clear();
             let metadata_pressure =
                 fallback || pressure_pool(&cause) == Some(BudgetCategory::Temporary);
             if metadata_pressure {
@@ -960,7 +952,6 @@ impl Renderer {
                 quality,
                 size,
                 budgets: &self.budgets,
-                budget_scope,
                 tickets,
                 images,
                 image_cache: &self.images,
@@ -984,8 +975,12 @@ impl Renderer {
                 feedback_pending: Vec::new(),
                 feedback_provenance: Default::default(),
                 effect_inputs: Vec::new(),
-                effect_uniform_cache: &self.effect_uniforms,
-                effect_uniform_slots: Vec::new(),
+                uniforms: self.uniforms.begin(
+                    &self.gpu,
+                    &self.budgets.transient,
+                    &budget_scope.transient,
+                ),
+                budget_scope,
                 selection,
                 transition_reads: Vec::new(),
                 warm,
@@ -1073,12 +1068,7 @@ impl Renderer {
                 let token = ctx
                     .warm
                     .expect("cold retained phase has an admitted output");
-                let allocation = ctx
-                    .target_allocations
-                    .iter()
-                    .find(|allocation| allocation.target.view == output.view)
-                    .expect("cold retained output belongs to this preparation")
-                    .clone();
+                let allocation = ctx.target_allocations[output.slot].clone();
                 let storage = output.storage_size();
                 self.retained.inputs.stage(
                     token,
@@ -1097,9 +1087,7 @@ impl Renderer {
                 capture: None,
                 cache_targets: !capture,
                 encoder: ctx.encoder,
-                output: output.view,
-                #[cfg(not(target_arch = "wasm32"))]
-                texture: output.texture,
+                output: ctx.target_allocations[output.slot].clone(),
                 quality,
                 size,
                 frames,
@@ -1113,7 +1101,7 @@ impl Renderer {
                 effect_pending,
                 feedback_pending: ctx.feedback_pending,
                 effect_pins,
-                effect_uniform_slots: ctx.effect_uniform_slots,
+                uniforms: ctx.uniforms.pages,
                 geometry: ctx.geometry,
                 budget_scope: ctx.budget_scope,
                 admission,
@@ -1168,8 +1156,8 @@ impl Renderer {
     // Retained transition inputs use the same submission and buffer lifetime
     // as ordinary frames, but only a submitted frame advances feedback.
     fn submit_flight(&self, mut prepared: Prepared, id: Option<u64>) -> Inflight {
-        for slot in &mut prepared.effect_uniform_slots {
-            slot.upload(&self.gpu);
+        for (page, _) in &prepared.uniforms {
+            page.upload(&self.gpu);
         }
         if id.is_some() {
             for frame in &mut prepared.frames {
@@ -1183,7 +1171,6 @@ impl Renderer {
             }
         }
         self.effect_results.submitted();
-        self.effect_uniforms.submitted();
         for pending in prepared.effect_pending {
             self.effect_results
                 .publish(pending, &self.budgets.transient);
@@ -1207,7 +1194,7 @@ impl Renderer {
             targets: prepared.targets,
             _transition_reads: prepared.transition_reads,
             _effect_pins: prepared.effect_pins,
-            effect_uniform_slots: prepared.effect_uniform_slots,
+            uniforms: prepared.uniforms,
             _admission: prepared.admission,
             geometry: prepared.geometry,
         }

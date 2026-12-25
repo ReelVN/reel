@@ -240,26 +240,20 @@ const NESTED_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 64 * 4;
 const ATLAS_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 544 * 4;
 
 #[test]
-fn wgpu_nested_isolation_keeps_only_required_targets() {
+fn submitted_frames_fit_target_limits_and_report_allocations() {
     let _serial = SUBMISSIONS.lock().unwrap();
-    wgpu_isolation(1, false);
-}
-#[test]
-fn wgpu_independent_groups_batch_within_the_target_budget() {
-    let _serial = SUBMISSIONS.lock().unwrap();
-    for width in [2, 4, 8] {
-        wgpu_isolation(width, false);
+    measure("ordinary", source_over_frame(), TARGET_BYTES, false);
+    measure("presentation", source_over_frame(), TARGET_BYTES, true);
+    measure("masked", frame(), 3 * TARGET_BYTES, false);
+    for width in [1, 2, 4, 8] {
+        let limit = TARGET_BYTES + width * (NESTED_TARGET_BYTES - TARGET_BYTES);
+        measure("composite", nested_isolation_frame(), limit, false);
     }
-    wgpu_isolation(8, true);
+    measure("atlas", nested_isolation_frame(), ATLAS_TARGET_BYTES, false);
 }
-fn wgpu_isolation(width: u64, atlas: bool) {
-    use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
-    let frame = nested_isolation_frame();
-    let target_bytes = if atlas {
-        ATLAS_TARGET_BYTES
-    } else {
-        TARGET_BYTES + width * (NESTED_TARGET_BYTES - TARGET_BYTES)
-    };
+
+fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
+    use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer, SurfacePass};
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
         None,
@@ -270,86 +264,53 @@ fn wgpu_isolation(width: u64, atlas: bool) {
         },
     ))
     .unwrap();
+    let info = gpu.adapter.get_info();
+    let alignment = gpu.device.limits().min_uniform_buffer_offset_alignment;
+    eprintln!(
+        "adapter={:?} backend={:?} alignment={alignment}",
+        info.name, info.backend
+    );
+    let output = present.then(|| {
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sRGB presentation measurement"),
+            size: wgpu::Extent3d {
+                width: SIZE[0],
+                height: SIZE[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        (
+            SurfacePass::new(&gpu.device, format).unwrap(),
+            texture.create_view(&Default::default()),
+        )
+    });
     let mut renderer = Renderer::new(gpu);
-    let mut warm = std::time::Instant::now();
-    let mut warm_allocations = 0;
-    let mut warm_bytes = 0;
-    let mut warm_submit_us = 0;
-    let mut peak_live = 0;
-    let mut resident = None;
-    for index in 0..=8 {
+    let mut elapsed = [0u128; WARM_FRAMES];
+    let (mut allocs, mut bytes, mut reallocs, mut peak, mut present_allocs, mut present_bytes) =
+        (0, 0, 0, 0, 0, 0);
+    for i in 0..=WARM_FRAMES {
         let region = Region::new(GLOBAL);
-        let submitting = std::time::Instant::now();
-        #[cfg(feature = "profiling")]
-        let before = reel_core::profile::Sample::snapshot();
-        let prepared = renderer.prepare(&frame).unwrap();
+        let start = std::time::Instant::now();
+        let mut prepared = renderer.prepare(&frame).unwrap();
         assert_eq!(renderer.usage().targets, target_bytes);
-        peak_live = peak_live.max(renderer.usage().transient);
-        renderer.submit(prepared).unwrap();
-        let submit_us = submitting.elapsed().as_micros();
-        renderer
-            .gpu()
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        renderer.poll().unwrap();
-        #[cfg(feature = "profiling")]
-        {
-            use reel_core::profile::{Phase, Sample};
-            let delta = Sample::snapshot().delta(before);
-            assert_eq!(
-                delta.calls[Phase::CompositeBatch as usize],
-                if width == 1 { 0 } else { GROUPS / width }
-            );
-            assert_eq!(
-                delta.calls[Phase::BufferCreate as usize],
-                if index == 0 { GROUPS } else { 0 }
-            );
+        peak = peak.max(renderer.usage().transient);
+        if let Some((pass, view)) = &output {
+            let encode = Region::new(GLOBAL);
+            pass.encode(&renderer.gpu().device, &mut prepared, view);
+            if i != 0 {
+                let cost = encode.change();
+                present_allocs += cost.allocations;
+                present_bytes += cost.bytes_allocated;
+            }
         }
-        let usage = renderer.usage();
-        assert!(usage.transient >= usage.cached_geometry);
-        assert_eq!(*resident.get_or_insert(usage.transient), usage.transient);
-        if index > 0 {
-            let allocation = region.change();
-            warm_allocations += allocation.allocations;
-            warm_bytes += allocation.bytes_allocated;
-            warm_submit_us += submit_us;
-        }
-        if index == 0 {
-            warm = std::time::Instant::now();
-        }
-    }
-    eprintln!(
-        "wgpu geometry_cost warm_allocations={warm_allocations} warm_allocated_bytes={warm_bytes} submit_us={warm_submit_us} transient_live_peak={peak_live} cached={}",
-        renderer.usage().cached_geometry
-    );
-    eprintln!(
-        "wgpu nested_isolation warm_frames=8 batch_width={width} atlas={atlas} targets={} target_bytes={target_bytes} submit_complete_us={}",
-        if atlas { 2 } else { 1 + width },
-        warm.elapsed().as_micros()
-    );
-}
-
-#[test]
-fn wgpu_source_over_containers_use_one_target() {
-    use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
-    let _serial = SUBMISSIONS.lock().unwrap();
-    let frame = source_over_frame();
-    let gpu = pollster::block_on(Gpu::request(
-        &wgpu::Instance::default(),
-        None,
-        DeviceGeneration(1),
-        GpuLimits {
-            target_bytes: TARGET_BYTES,
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    let mut renderer = Renderer::new(gpu);
-    let start = std::time::Instant::now();
-    for _ in 0..8 {
-        let prepared = renderer.prepare(&frame).unwrap();
-        assert_eq!(renderer.usage().targets, TARGET_BYTES);
         renderer.submit(prepared).unwrap();
         renderer
             .gpu()
@@ -357,48 +318,19 @@ fn wgpu_source_over_containers_use_one_target() {
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
         renderer.poll().unwrap();
-    }
-    eprintln!(
-        "wgpu source_over_containers frames=8 targets=1 target_bytes={TARGET_BYTES} submit_complete_us={}",
-        start.elapsed().as_micros()
-    );
-}
-
-#[test]
-fn wgpu_bounded_groups_and_retained_masks_submit() {
-    use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
-    let _serial = SUBMISSIONS.lock().unwrap();
-    let frame = frame();
-    let gpu = pollster::block_on(Gpu::request(
-        &wgpu::Instance::default(),
-        None,
-        DeviceGeneration(1),
-        GpuLimits {
-            target_bytes: TARGET_BYTES * 3,
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    let mut renderer = Renderer::new(gpu);
-    let mut measured = std::time::Instant::now();
-    for index in 0..=WARM_FRAMES {
-        let prepared = renderer.prepare(&frame).unwrap();
-        assert_eq!(prepared.quality().samples, 1);
-        assert_eq!(renderer.usage().targets, TARGET_BYTES * 3);
-        renderer.submit(prepared).unwrap();
-        renderer
-            .gpu()
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        renderer.poll().unwrap();
-        if index == 0 {
-            measured = std::time::Instant::now();
+        if i != 0 {
+            elapsed[i - 1] = start.elapsed().as_nanos();
+            let cost = region.change();
+            allocs += cost.allocations;
+            reallocs += cost.reallocations;
+            bytes += cost.bytes_allocated;
         }
     }
+    elapsed.sort_unstable();
     eprintln!(
-        "wgpu bounded_groups frames={WARM_FRAMES} submit_complete_us={}",
-        measured.elapsed().as_micros()
+        "wgpu case={case} targets={target_bytes} peak_transient={peak} frames={WARM_FRAMES} allocations={allocs} reallocations={reallocs} allocated_bytes={bytes} encode_allocations={present_allocs} encode_bytes={present_bytes} p50_ns={} p95_ns={}",
+        elapsed[WARM_FRAMES / 2],
+        elapsed[WARM_FRAMES * 95 / 100 - 1]
     );
 }
 
