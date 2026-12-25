@@ -296,7 +296,7 @@ fn window_tick(runtime: &mut Game) -> u64 {
 #[test]
 fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+        budget::{Domain, BudgetPool, OwnedBytes},
     };
     use reel_engine::assets::AssetLoader;
     use std::{cell::Cell, rc::Rc};
@@ -317,14 +317,8 @@ fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
         fn cancel(&mut self, _: u64) {}
     }
     let ready = Rc::new(Cell::new(false));
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuInput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 16,
-        },
-    );
-    let bytes = Some(OwnedBytes::new(vec![1, 2, 3], pool.reserve(3).unwrap()).unwrap());
+    let pool = BudgetPool::new(16);
+    let bytes = Some(OwnedBytes::new(vec![1, 2, 3], &pool, Domain::Image).unwrap());
     let mut story = runtime(
         r#"use reel::*; fn main(){
         if (await assets.read("sample")).len()!=3 {throw "asset completion";}

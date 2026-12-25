@@ -512,17 +512,11 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
 #[test]
 fn resolved_rgba_asset_records_one_resource_identity() {
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+        budget::{Domain, BudgetPool, OwnedBytes},
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::resources::{ColorEncoding, ResourceRegistry};
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 1024,
-        },
-    );
+    let pool = BudgetPool::new(1024);
     let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
@@ -530,7 +524,7 @@ fn resolved_rgba_asset_records_one_resource_identity() {
                 key: AssetKey("image.png".into()),
                 version: ContentVersion([7; 32]),
             },
-            OwnedBytes::new(vec![255; 16], pool.reserve(16).unwrap()).unwrap(),
+            OwnedBytes::new(vec![255; 16], &pool, Domain::Image).unwrap(),
             [2, 2],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,

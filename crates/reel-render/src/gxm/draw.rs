@@ -68,10 +68,9 @@ struct PaintState {
 }
 
 pub(super) struct Page {
-    texture: native::Texture,
+    storage: resources::Textures,
     allocator: RefCell<AtlasAllocator>,
     size: [u32; 2],
-    _storage: super::ownership::NativeTicket,
 }
 struct GlyphImage {
     page: Rc<Page>,
@@ -102,7 +101,6 @@ pub(super) struct GlyphCache {
     raster: glyph::Rasterizer,
     staging: Vec<u8>,
     pending_glyphs: Vec<Rc<Glyph>>,
-    failures: Vec<super::ownership::NativeTicket>,
 }
 impl GlyphCache {
     pub fn discard_unready(&mut self) {
@@ -111,7 +109,7 @@ impl GlyphCache {
     }
     pub fn flush_uploads(
         &mut self,
-        device: DeviceResources<'_>,
+        gpu: &super::ownership::Device,
         uploads: &mut crate::common::glyph_upload::Batch<Rc<Glyph>>,
     ) -> Result<(), GpuError> {
         uploads.flush(
@@ -132,8 +130,8 @@ impl GlyphCache {
                 upload.write_rows(stride, |start, source| {
                     data[start..start + source.len()].copy_from_slice(source)
                 });
-                device.gpu.upload(
-                    &upload.owner.image.as_ref().unwrap().page.texture,
+                gpu.upload(
+                    &upload.owner.image.as_ref().unwrap().page.storage.planes[0],
                     upload.origin,
                     upload.size,
                     data,
@@ -158,20 +156,14 @@ impl GlyphCache {
         std::mem::take(&mut self.pending_glyphs)
     }
     pub fn after_drain(&mut self) {
-        self.failures.clear();
         self.pending_glyphs.clear();
     }
     fn upload(
         &mut self,
-        device: DeviceResources<'_>,
+        gpu: &super::ownership::Device,
         bitmap: Option<glyph::GlyphBitmap>,
         uploads: &mut crate::common::glyph_upload::Batch<Rc<Glyph>>,
     ) -> Result<Rc<Glyph>, GpuError> {
-        let DeviceResources {
-            gpu,
-            budgets,
-            limits,
-        } = device;
         let max = gpu.capabilities().max_texture_size;
         let Some(bitmap) = bitmap else {
             return Ok(Rc::new(Glyph {
@@ -197,42 +189,21 @@ impl GlyphCache {
                 512.min(max).max(requested.height as u32),
             ];
             let bytes = super::super::texture_bytes(size, native::TextureFormat::Luma8)?;
-            if bytes
-                > limits
-                    .resource_bytes
-                    .saturating_sub(budgets.resources.usage().bytes)
-            {
+            if bytes > gpu.pool.available(Domain::Texture) {
                 self.prune_idle();
             }
-            let storage = resources::reserve(
-                &budgets.resources,
-                bytes,
-                limits.resource_bytes,
-                "glyph atlas",
-            )?;
-            let storage = gpu.ticket(storage);
-            let texture = match gpu.create_texture(
+            let mut storage = resources::Textures::allocate(gpu, bytes)?;
+            storage.planes.push(gpu.create_texture(
                 size,
                 native::TextureFormat::Luma8,
                 native::TextureMemory::Cdram,
-            ) {
-                Ok(texture) => texture,
-                Err(error) => {
-                    // Texture construction issues no GPU commands. Its native
-                    // partial owners already retire their own allocations.
-                    if gpu.refresh() {
-                        self.failures.push(storage);
-                    }
-                    return Err(error.into());
-                }
-            };
+            )?);
             let mut allocator = AtlasAllocator::new(size2(size[0] as i32, size[1] as i32));
             let allocation = allocator.allocate(requested).ok_or(GpuError::InvalidSize)?;
             let page = Rc::new(Page {
-                texture,
+                storage,
                 allocator: RefCell::new(allocator),
                 size,
-                _storage: storage,
             });
             self.pages.push(Rc::downgrade(&page));
             (page, allocation)
@@ -253,14 +224,7 @@ impl GlyphCache {
         });
         self.pending_glyphs.push(glyph.clone());
         if uploads.full(&bitmap) {
-            self.flush_uploads(
-                DeviceResources {
-                    gpu,
-                    budgets,
-                    limits,
-                },
-                uploads,
-            )?;
+            self.flush_uploads(gpu, uploads)?;
         }
         uploads.push(glyph.clone(), [origin[0] - 1, origin[1] - 1], bitmap);
         Ok(glyph)
@@ -269,14 +233,8 @@ impl GlyphCache {
 
 impl crate::common::glyph_plan::Prepare for Context<'_> {
     fn finish(&mut self) -> Result<(), GpuError> {
-        self.glyph_cache.flush_uploads(
-            DeviceResources {
-                gpu: self.gpu,
-                budgets: self.budgets,
-                limits: self.limits,
-            },
-            &mut self.glyph_uploads,
-        )
+        self.glyph_cache
+            .flush_uploads(self.gpu, &mut self.glyph_uploads)
     }
 
     fn run(
@@ -305,15 +263,9 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
                     index,
                     self.gpu.capabilities().max_texture_size.saturating_sub(2),
                 )?;
-                let glyph = self.glyph_cache.upload(
-                    DeviceResources {
-                        gpu: self.gpu,
-                        budgets: self.budgets,
-                        limits: self.limits,
-                    },
-                    bitmap,
-                    &mut self.glyph_uploads,
-                )?;
+                let glyph = self
+                    .glyph_cache
+                    .upload(self.gpu, bitmap, &mut self.glyph_uploads)?;
                 let entry = self
                     .glyph_cache
                     .entries
@@ -402,8 +354,7 @@ impl Context<'_> {
             })
     }
     pub fn white(&mut self) -> Result<Rc<Image>, GpuError> {
-        self.image_cache
-            .white(self.gpu, self.budgets, self.limits.resource_bytes)
+        self.image_cache.white(self.gpu)
     }
     pub fn clip(
         &mut self,
@@ -429,7 +380,7 @@ impl Context<'_> {
             target,
             mesh,
             Paint {
-                texture: &white.texture,
+                texture: &white.storage.planes[0],
                 transposed: false,
                 planes: &[],
                 kind: 0.,
@@ -663,9 +614,9 @@ impl Context<'_> {
                     target,
                     mesh,
                     Paint {
-                        texture: &white.texture,
+                        texture: &white.storage.planes[0],
                         transposed: false,
-                        planes: &white.planes,
+                        planes: &white.storage.planes[1..],
                         kind: white.kind,
                         video: &white.video,
                         dimensions: [1, 1],
@@ -929,7 +880,7 @@ impl Context<'_> {
             target,
             mesh,
             Paint {
-                texture: &page.texture,
+                texture: &page.storage.planes[0],
                 transposed: false,
                 planes: &[],
                 kind: 0.,

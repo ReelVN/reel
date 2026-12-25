@@ -19,7 +19,7 @@ use crate::{
     player::Player,
 };
 use reel_core::{
-    budget::{BudgetCategory, BudgetGroup, BudgetPool, QueueLimits},
+    budget::{Domain, BudgetPool, QueueLimits},
     clock::{Clock, MonoTime, UnixMillis},
     wake::WakeSignal,
     window::{WindowCapabilities, WindowConfiguration, WindowInfo, WindowPlatform, WindowSize},
@@ -263,19 +263,15 @@ fn run_package_on(
     options.media.pcm_bytes = 8 << 20;
     options.media.static_pcm_threshold_bytes = 256 << 10;
     options.media.stream_window_frames = 4096;
-    options.media.queue_bytes = 1 << 20;
     options.media.max_items = 16;
     options.media.mixer.max_sounds = 16;
     options.media.mixer.max_queued_segments = 16;
-    // Includes AvPlayer's codec buffers, owned NV12 output and PCM. The 960x544
-    // hardware profile reaches the old 24 MiB limit before its output pool fills.
-    options.media.video.decoded_bytes = 32 << 20;
+    options.media.video.budget = native.video_budget.clone();
     options.media.video.queued_pictures = 2;
     options.media.video.queued_audio_frames = 4096;
-    options.media.video_decoder = Some(Arc::new(reel_media::video::VitaVideoDecoderFactory {
-        contiguous_budget: Some(native.video_contiguous.clone()),
-        ..Default::default()
-    }));
+    options.media.video_decoder = Some(Arc::new(
+        reel_media::video::VitaVideoDecoderFactory::default(),
+    ));
     drop(loading);
     run_story_on(launch, script_memory_mib, native, backend)
 }
@@ -409,7 +405,7 @@ fn close_backend<T>(result: Result<T, Error>, backend: GxmBackend) -> Result<T, 
 }
 
 struct NativeLoop {
-    video_contiguous: BudgetPool,
+    video_budget: BudgetPool,
     host: VitaHost,
     wake: Arc<Wake>,
     power: PowerEvents,
@@ -482,14 +478,10 @@ impl NativeLoop {
         // graphics or session/media workers own additional managed blocks.
         vita_native::allocator::configure_main_budget()?;
         let free = native::memory::free_memory()?;
-        let contiguous_capacity = free.contiguous_bytes;
-        let video_contiguous = BudgetGroup::new(contiguous_capacity).pool(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes: contiguous_capacity,
-            },
-        );
+        // AvPlayer, PCM and NV12 share 32 MiB. Contiguous kernel blocks
+        // must also fit the device's independently reported free space.
+        let video_budget =
+            BudgetPool::with_limits(32 << 20, &[(Domain::Texture, free.contiguous_bytes)]);
         let display_wake = wake.clone();
         let backend = GxmBackend::new(
             GxmOptions::default(),
@@ -500,7 +492,7 @@ impl NativeLoop {
         let host = VitaHost::new(backend.output_size(), wake.clone());
         Ok((
             Self {
-                video_contiguous,
+                video_budget,
                 host,
                 wake,
                 power,
@@ -524,7 +516,7 @@ impl NativeLoop {
             wake,
             power,
             controls,
-            video_contiguous,
+            video_budget,
             #[cfg(feature = "performance")]
             frame_probe,
             #[cfg(feature = "performance")]
@@ -537,7 +529,7 @@ impl NativeLoop {
         #[cfg(feature = "performance")]
         let mut frame_probe = frame_probe.take();
         #[cfg(not(feature = "performance"))]
-        let _ = video_contiguous;
+        let _ = video_budget;
         // Carry held input through the boundary until release. A launch-confirm press
         // must not become a second confirmation in the newly mounted game.
         let mut input = input::Input::default();
@@ -638,12 +630,7 @@ impl NativeLoop {
                     }
                     if now >= next_memory_sample {
                         next_memory_sample = MonoTime(now.0.saturating_add(1_000_000_000));
-                        profiling::record_device(
-                            recording,
-                            player.backend,
-                            video_contiguous,
-                            &waits,
-                        );
+                        profiling::record_device(recording, player.backend, video_budget, &waits);
                     }
                     presented
                 } else {
@@ -706,7 +693,7 @@ impl NativeLoop {
         });
         #[cfg(feature = "performance")]
         if let Some(recording) = recording.as_mut() {
-            profiling::record_device(recording, player.backend, video_contiguous, &waits);
+            profiling::record_device(recording, player.backend, video_budget, &waits);
         }
         // Always close shared services before the graphics context and native wake
         // registrations disappear, including error exits from input or rendering.

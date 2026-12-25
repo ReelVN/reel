@@ -1,7 +1,7 @@
 use super::{GpuError, Renderer, SurfacePass, WgpuBackend};
 use crate::capture::{CaptureBackend, CapturedPixels};
 use reel_core::{
-    budget::{BudgetPool, BudgetTicket, OwnedBytes},
+    budget::{BudgetPool, Domain, OwnedBytes},
     wake::WakeSignal,
 };
 use reel_ui::frame::RenderFrame;
@@ -13,18 +13,23 @@ use std::sync::{
 pub(super) struct ReadbackStorage {
     buffer: wgpu::Buffer,
     _texture: wgpu::Texture,
-    _storage: BudgetTicket,
+    pool: BudgetPool,
+    bytes: u64,
     _lease: crate::common::resources::ReadbackLease,
+}
+impl Drop for ReadbackStorage {
+    fn drop(&mut self) {
+        self.pool.release(Domain::Target, self.bytes)
+    }
 }
 pub struct GpuCapture {
     storage: Option<Arc<ReadbackStorage>>,
     ready: Receiver<Result<(), wgpu::BufferAsyncError>>,
     size: [u32; 2],
     row: u32,
-    output: Option<BudgetTicket>,
+    pixels: Option<OwnedBytes>,
     generation: super::DeviceGeneration,
     mapped: bool,
-    pixels: Vec<u8>,
     wake: WakeSignal,
 }
 impl Drop for GpuCapture {
@@ -68,12 +73,28 @@ impl Renderer {
             .div_ceil(256)
             * 256;
         let bytes = u64::from(row) * u64::from(size[1]);
-        let output = output
-            .reserve(u64::from(size[0]) * u64::from(size[1]) * 4)
-            .map_err(|e| GpuError::Readback(e.message))?;
-        // Use the window's output conversion, so PNG pixels have the same sRGB appearance.
-        let storage_cost = bytes + u64::from(size[0]) * u64::from(size[1]) * 4;
-        let allocation = self.reserve_readback(storage_cost)?;
+        let length = u64::from(size[0]) * u64::from(size[1]) * 4;
+        let pixels = OwnedBytes::with_capacity(
+            usize::try_from(length).map_err(|_| GpuError::InvalidSize)?,
+            output,
+            Domain::Image,
+        )
+        .map_err(|e| GpuError::Readback(e.message))?;
+        if self.capture_output.is_none() {
+            self.capture_output = Some(SurfacePass::new(
+                &self.gpu.device,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            )?);
+        }
+        let storage_cost = bytes + length;
+        self.budgets
+            .try_reserve(Domain::Target, storage_cost)
+            .map_err(|_| GpuError::Pressure {
+                domain: "readback",
+                category: Some(Domain::Target),
+                requested: storage_cost,
+                available: self.budgets.available(Domain::Target),
+            })?;
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("capture sRGB"),
             size: wgpu::Extent3d {
@@ -89,12 +110,6 @@ impl Renderer {
             texture_binding_view_dimension: None,
             view_formats: &[],
         });
-        if self.capture_output.is_none() {
-            self.capture_output = Some(SurfacePass::new(
-                &self.gpu.device,
-                wgpu::TextureFormat::Rgba8UnormSrgb,
-            )?);
-        }
         self.capture_output.as_ref().unwrap().encode(
             &self.gpu.device,
             &mut prepared,
@@ -102,7 +117,8 @@ impl Renderer {
         );
         let storage = Arc::new(ReadbackStorage {
             _texture: texture.clone(),
-            _storage: allocation,
+            pool: self.budgets.clone(),
+            bytes: storage_cost,
             _lease: self.readbacks.lease(&wake),
             buffer: self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("capture readback"),
@@ -148,10 +164,9 @@ impl Renderer {
             ready,
             size,
             row,
-            output: Some(output),
+            pixels: Some(pixels),
             generation: self.gpu.generation(),
             mapped: false,
-            pixels: Vec::new(),
             wake,
         })
     }
@@ -180,20 +195,10 @@ impl Renderer {
                 Ok(result) => result.map_err(|e| GpuError::Readback(e.to_string()))?,
             }
             capture.mapped = true;
-            let total = (capture.size[0] as usize * 4)
-                .checked_mul(capture.size[1] as usize)
-                .ok_or(GpuError::InvalidSize)?;
-            let pixels = Vec::with_capacity(total);
-            capture
-                .output
-                .as_mut()
-                .unwrap()
-                .resize(pixels.capacity() as u64)
-                .map_err(|e| GpuError::Readback(e.message))?;
-            capture.pixels = pixels;
         }
         let width = capture.size[0] as usize * 4;
-        let first = capture.pixels.len() / width;
+        let pixels = capture.pixels.as_mut().unwrap();
+        let first = pixels.as_slice().len() / width;
         let rows =
             crate::capture::readback_rows(width, capture.size[1] as usize - first, max_bytes);
         let mapped = storage
@@ -206,7 +211,7 @@ impl Renderer {
             .skip(first)
             .take(rows)
         {
-            capture.pixels.extend_from_slice(&row[..width]);
+            pixels.append(&row[..width]);
         }
         drop(mapped);
         if first + rows < capture.size[1] as usize {
@@ -215,11 +220,7 @@ impl Renderer {
         }
         storage.buffer.unmap();
         capture.storage = None;
-        let rgba = OwnedBytes::new(
-            std::mem::take(&mut capture.pixels),
-            capture.output.take().unwrap(),
-        )
-        .map_err(|e| GpuError::Readback(e.reason.message))?;
+        let rgba = capture.pixels.take().unwrap();
         Ok(Some(CapturedPixels {
             size: capture.size,
             rgba,
@@ -255,10 +256,7 @@ impl CaptureBackend for WgpuBackend {
 mod tests {
     use super::*;
     use crate::test_support::r01_fixture::*;
-    use reel_core::{
-        budget::{BudgetCategory, QueueLimits},
-        identity::FrameId,
-    };
+    use reel_core::{identity::FrameId};
     use reel_ui::{
         frame::{FrameInfo},
         imaging::{
@@ -306,13 +304,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let output = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 4,
-                max_bytes: 1 << 20,
-            },
-        );
+        let output = BudgetPool::new(1 << 20);
         let wake = WakeSignal::new(|| {});
         let mut full = renderer
             .capture(&frame, [65, 11], &output, wake.clone())
@@ -331,7 +323,7 @@ mod tests {
         assert!(!renderer.has_pending());
         let pressure = || GpuError::Pressure {
             domain: "readback",
-            category: Some(BudgetCategory::Offscreen),
+            category: Some(Domain::Target),
             requested: 512,
             available: 0,
         };
@@ -378,8 +370,11 @@ mod tests {
             if let Some(result) = result {
                 break result;
             }
-            assert_eq!(sliced.pixels.len() - previous, 520);
-            previous = sliced.pixels.len();
+            assert_eq!(
+                sliced.pixels.as_ref().unwrap().as_slice().len() - previous,
+                520
+            );
+            previous = sliced.pixels.as_ref().unwrap().as_slice().len();
         };
         assert_eq!(result.rgba.as_slice(), reference.rgba.as_slice());
         assert_eq!(result.encoding, reference.encoding);
@@ -393,7 +388,7 @@ mod tests {
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
         assert!(renderer.poll_capture(&mut cancelled, 1).unwrap().is_none());
-        assert_eq!(cancelled.pixels.len(), 260);
+        assert_eq!(cancelled.pixels.as_ref().unwrap().as_slice().len(), 260);
         assert!(released(&mut renderer));
         assert!(
             renderer

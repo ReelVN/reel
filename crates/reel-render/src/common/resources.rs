@@ -1,6 +1,6 @@
 use super::GpuError;
 #[cfg(any(feature = "wgpu", test))]
-use reel_core::budget::BudgetPool;
+use reel_core::budget::{BudgetPool, Domain};
 use reel_core::texture::{TextureDescriptor, TextureFormat, TextureLayout};
 #[cfg(any(feature = "wgpu", test))]
 use reel_ui::resources::ResourceHandle;
@@ -66,14 +66,8 @@ impl<T> CachedImages<T> {
             .map(|(_, (_, image))| image)
     }
 
-    pub(crate) fn reclaim(
-        &mut self,
-        pool: &BudgetPool,
-        cost: u64,
-        limit: u64,
-        idle: impl Fn(&T) -> bool,
-    ) {
-        while cost > limit.saturating_sub(pool.usage().bytes) {
+    pub(crate) fn reclaim(&mut self, pool: &BudgetPool, cost: u64, idle: impl Fn(&T) -> bool) {
+        while cost > pool.available(Domain::Texture) {
             let Some(oldest) = self
                 .entries
                 .values()
@@ -86,7 +80,7 @@ impl<T> CachedImages<T> {
             let mut cold = self
                 .entries
                 .extract_if(|_, (used, image)| *used == oldest && idle(image));
-            while cost > limit.saturating_sub(pool.usage().bytes)
+            while cost > pool.available(Domain::Texture)
                 && let Some((_, image)) = cold.next()
             {
                 drop(image);
@@ -331,14 +325,8 @@ impl<T> RetiredImages<T> {
     }
 
     #[cfg(any(feature = "wgpu", test))]
-    pub(crate) fn reclaim(
-        &mut self,
-        pool: &BudgetPool,
-        cost: u64,
-        limit: u64,
-        idle: impl Fn(&T) -> bool,
-    ) {
-        while cost > limit.saturating_sub(pool.usage().bytes) {
+    pub(crate) fn reclaim(&mut self, pool: &BudgetPool, cost: u64, idle: impl Fn(&T) -> bool) {
+        while cost > pool.available(Domain::Texture) {
             let Some((index, _)) = self
                 .slots
                 .iter()
@@ -360,16 +348,10 @@ impl<T> RetiredImages<T> {
 #[cfg(test)]
 #[test]
 fn reclaim_spends_only_the_deficit_and_keeps_live_and_recent_images() {
-    use reel_core::budget::{BudgetCategory, QueueLimits};
+    use reel_core::budget::OwnedBytes;
     use std::rc::Rc;
 
-    let pool = BudgetPool::new(
-        BudgetCategory::GpuResource,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 40,
-        },
-    );
+    let pool = BudgetPool::new(40);
     let mut cached = CachedImages::default();
     let mut retired = RetiredImages::default();
     let handle = |slot| ResourceHandle {
@@ -377,19 +359,28 @@ fn reclaim_spends_only_the_deficit_and_keeps_live_and_recent_images() {
         slot,
         generation: 1,
     };
-    let pinned = Rc::new(pool.reserve(10).unwrap());
+    let pinned = Rc::new(OwnedBytes::with_capacity(10, &pool, Domain::Texture).unwrap());
     cached.insert(handle(0), pinned.clone());
-    cached.insert(handle(1), Rc::new(pool.reserve(10).unwrap()));
+    cached.insert(
+        handle(1),
+        Rc::new(OwnedBytes::with_capacity(10, &pool, Domain::Texture).unwrap()),
+    );
     cached.submitted();
-    cached.insert(handle(2), Rc::new(pool.reserve(10).unwrap()));
-    retired.put(Rc::new(pool.reserve(10).unwrap()), 0);
+    cached.insert(
+        handle(2),
+        Rc::new(OwnedBytes::with_capacity(10, &pool, Domain::Texture).unwrap()),
+    );
+    retired.put(
+        Rc::new(OwnedBytes::with_capacity(10, &pool, Domain::Texture).unwrap()),
+        0,
+    );
     let idle = |image: &Rc<_>| Rc::strong_count(image) == 1;
-    retired.reclaim(&pool, 10, 40, idle);
-    cached.reclaim(&pool, 10, 40, idle);
+    retired.reclaim(&pool, 10, idle);
+    cached.reclaim(&pool, 10, idle);
     assert_eq!(pool.usage().bytes, 30);
     assert!(cached.get(&handle(1)).is_some());
 
-    cached.reclaim(&pool, 20, 40, idle);
+    cached.reclaim(&pool, 20, idle);
     assert_eq!(pool.usage().bytes, 20);
     assert!(cached.get(&handle(0)).is_some());
     assert!(cached.get(&handle(1)).is_none());
@@ -694,17 +685,14 @@ mod tests {
 
     #[test]
     fn retired_storage_is_bounded_recent_and_keeps_external_owners_accounted() {
-        use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
+        use reel_core::budget::OwnedBytes;
         use std::sync::Arc;
-        let budget = BudgetPool::new(
-            BudgetCategory::GpuResource,
-            QueueLimits {
-                max_requests: 128,
-                max_bytes: 128 * 4096,
-            },
-        );
+        let budget = BudgetPool::new(128 * 4096);
         let mut retired = RetiredImages::default();
-        let held = Arc::new((0, budget.reserve(4096).unwrap()));
+        let held = Arc::new((
+            0,
+            OwnedBytes::with_capacity(4096, &budget, Domain::Texture).unwrap(),
+        ));
         retired.put(held.clone(), 0);
         assert!(
             retired
@@ -712,7 +700,13 @@ mod tests {
                 .is_none()
         );
         for version in 1..=64 {
-            retired.put(Arc::new((version, budget.reserve(4096).unwrap())), 0);
+            retired.put(
+                Arc::new((
+                    version,
+                    OwnedBytes::with_capacity(4096, &budget, Domain::Texture).unwrap(),
+                )),
+                0,
+            );
         }
         assert_eq!(retired.iter().count(), 64);
         assert_eq!(
@@ -722,7 +716,7 @@ mod tests {
         );
         assert!(retired.iter().all(|image| image.0 > 0));
         let newest = retired.take_if(|image| image.0 == 64).unwrap();
-        assert_eq!(newest.1.bytes(), 4096);
+        assert_eq!(newest.1.capacity(), 4096);
         retired.clear();
         assert_eq!(budget.usage().bytes, 8192);
         drop(newest);

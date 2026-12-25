@@ -14,7 +14,7 @@ mod styles;
 mod virtual_images;
 mod wheel;
 use crate::session::Game;
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
+use reel_core::budget::{BudgetPool, QueueLimits};
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_engine::{Epoch, Reading, SessionId};
 use reel_ui::{
@@ -1125,7 +1125,7 @@ fn mixed_prepared_background_keeps_particle_sprite_and_rejects_tiled_sprite() {
 #[test]
 fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_view() {
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
+        budget::{Domain, BudgetPool, OwnedBytes},
         identity::{AssetKey, ContentVersion, ResourceVersion},
         image::{Yuv420Image, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
     };
@@ -1136,22 +1136,13 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         stage::ImageSource,
     };
     #[derive(Debug)]
-    struct Pixels {
-        planes: [Vec<u8>; 3],
-        _ticket: BudgetTicket,
-    }
+    struct Pixels(OwnedBytes);
     impl Yuv420Storage for Pixels {
         fn plane(&self, i: usize) -> &[u8] {
-            &self.planes[i]
+            &self.0.as_slice()[[0..4, 4..5, 5..6][i].clone()]
         }
     }
-    let pixels = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 4,
-            max_bytes: 24,
-        },
-    );
+    let pixels = BudgetPool::new(24);
     let mut registry = ResourceRegistry::new(4).unwrap();
     let kind = |source, source_rect| NodeKind::Image {
         sampling: Default::default(),
@@ -1204,11 +1195,15 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
     let mut stable_layouts = None;
     let mut current = None;
     for index in 0..20 {
-        let storage = Arc::new(Pixels {
-            planes: [vec![16 + index; 4], vec![128], vec![128]],
-            _ticket: pixels.reserve(6).unwrap(),
-        });
-        let pointer = storage.planes[0].as_ptr();
+        let storage = Arc::new(Pixels(
+            OwnedBytes::new(
+                vec![16 + index, 16 + index, 16 + index, 16 + index, 128, 128],
+                &pixels,
+                Domain::Media,
+            )
+            .unwrap(),
+        ));
+        let pointer = storage.0.as_slice().as_ptr();
         let image = Yuv420Image::new(
             [2, 2],
             YuvColor {

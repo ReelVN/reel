@@ -23,9 +23,8 @@ mod target_encoding;
 mod targets;
 use super::{Options, native, native_error};
 use crate::common::GpuError;
-use crate::common::renderer::Budgets;
 use crate::*;
-use reel_core::budget::{BudgetCategory, BudgetGroup, BudgetPool, OwnedBytes, QueueLimits};
+use reel_core::budget::{Domain, BudgetPool, OwnedBytes};
 use resources::{Image, Images, UploadImage};
 use std::{
     collections::{HashMap, VecDeque},
@@ -35,14 +34,6 @@ use std::{
 struct CacheRetry {
     cause: GpuError,
     released: bool,
-}
-
-/// Device references and their shared resource admission limits.
-#[derive(Clone, Copy)]
-struct DeviceResources<'a> {
-    gpu: &'a ownership::Device,
-    budgets: &'a Budgets,
-    limits: crate::common::GpuLimits,
 }
 
 enum FlightWork {
@@ -66,9 +57,6 @@ pub struct Backend {
     context: ownership::Device,
     programs: Rc<programs::Programs>,
     limits: crate::common::GpuLimits,
-    total_bytes: u64,
-    budgets: Budgets,
-    _group: BudgetGroup,
     images: Images,
     glyphs: draw::GlyphCache,
     effects: effect::Cache,
@@ -132,30 +120,12 @@ impl Backend {
             )
             .map_err(|_| GpuError::IdentityExhausted)?;
         let limits = options.limits.common(context.memory_state());
-        let total_bytes = limits.resource_bytes;
-        let context = ownership::Device::new(context);
-        let group = BudgetGroup::new(total_bytes);
-        let pool = |category, bytes| {
-            group.pool(
-                category,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: bytes,
-                },
-            )
-        };
-        let budgets = Budgets {
-            resources: pool(BudgetCategory::GpuResource, limits.resource_bytes),
-            targets: pool(BudgetCategory::Offscreen, limits.target_bytes),
-        };
-        let programs = Rc::new(programs::Programs::new(&context, &budgets.resources)?);
+        let context = ownership::Device::new(context, limits.pool(limits.resource_bytes));
+        let programs = Rc::new(programs::Programs::new(&context)?);
         Ok(Self {
             context,
             programs,
             limits,
-            total_bytes,
-            budgets,
-            _group: group,
             images: Default::default(),
             glyphs: Default::default(),
             effects: Default::default(),
@@ -199,13 +169,13 @@ impl Backend {
     pub fn usage(&self) -> crate::Usage {
         let [cached_images, retired_images, retired_image_readers] = self.images.usage();
         crate::Usage {
-            targets: self.budgets.targets.usage().bytes,
-            resources: self.budgets.resources.usage().bytes,
+            targets: self.context.pool.used(Domain::Target),
+            resources: self.context.pool.used(Domain::Texture),
             cached_images,
             retired_images,
             retired_image_readers,
             cached_geometry: self.geometry.bytes(),
-            shared: Some(self._group.usage()),
+            shared: Some(self.context.pool.usage()),
         }
     }
     /// Physical page commitment and capacity, read in constant time.
@@ -273,7 +243,6 @@ impl Backend {
             self.context.refresh();
             self.check_native()?;
             self.context.finish().map_err(native_error)?;
-            self.images.after_drain();
             self.glyphs.after_drain();
             self.context.refresh();
             self.check_native()
@@ -298,7 +267,7 @@ impl Backend {
             && !self.drain_failed
         {
             let cause = result.err().unwrap();
-            let resident = self._group.usage().bytes;
+            let resident = self.context.pool.usage().bytes;
             self.effect_results.release_outputs();
             self.targets.release_idle();
             self.coverage_targets.release_idle();
@@ -315,7 +284,7 @@ impl Backend {
                 capture,
                 Some(CacheRetry {
                     cause,
-                    released: self._group.usage().bytes < resident,
+                    released: self.context.pool.usage().bytes < resident,
                 }),
             )
         } else {
@@ -383,20 +352,19 @@ impl Backend {
         if let Some(retry) = retry
             && retry.cause.is_memory_pressure()
         {
-            let resident = self._group.usage().bytes;
+            let resident = self.context.pool.usage().bytes;
             self.images.retain_demand(&plan.images);
             self.check_native()?;
             self.glyphs.prune_idle();
             self.check_native()?;
-            if !retry.released && self._group.usage().bytes >= resident {
+            if !retry.released && self.context.pool.usage().bytes >= resident {
                 return Err(retry.cause);
             }
         }
         let image_growth = self.images.validate(
             &plan.images,
             self.context.capabilities(),
-            limits,
-            self.total_bytes,
+            limits.resource_bytes,
         )?;
         // Captures need independent outputs; release the ordinary scratch cache
         // before reserving them. New images also take priority under pressure.
@@ -406,7 +374,7 @@ impl Backend {
                 .targets
                 .output_size()
                 .is_some_and(|cached| cached != size)
-            || image_growth > self.total_bytes.saturating_sub(self._group.usage().bytes)
+            || image_growth > self.context.pool.available(Domain::Texture)
         {
             self.targets.clear();
             self.coverage_targets.clear();
@@ -447,11 +415,7 @@ impl Backend {
         let upload = {
             let _uploading = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
             self.images.prepare(
-                DeviceResources {
-                    gpu: &self.context,
-                    budgets: &self.budgets,
-                    limits,
-                },
+                &self.context,
                 crate::common::resources::FrameRequest::new(frame, capture),
                 &plan.images,
                 &mut quota,
@@ -538,11 +502,8 @@ impl Backend {
             &mut self.coverage_targets
         };
         match replay::prepare(
-            DeviceResources {
-                gpu: &self.context,
-                budgets: &self.budgets,
-                limits: self.limits,
-            },
+            &self.context,
+            limits,
             &self.programs,
             replay::Caches {
                 images: &mut self.images,
@@ -1010,7 +971,7 @@ pub struct Capture {
     size: [u32; 2],
     output: BudgetPool,
     _frame: RenderFrame,
-    pixels: Option<(Vec<u8>, reel_core::budget::BudgetTicket)>,
+    pixels: Option<OwnedBytes>,
     wake: reel_core::wake::WakeSignal,
 }
 impl crate::capture::CaptureBackend for Backend {
@@ -1066,30 +1027,23 @@ impl crate::capture::CaptureBackend for Backend {
             .checked_mul(capture.size[1] as usize)
             .ok_or(GpuError::InvalidSize)?;
         if capture.pixels.is_none() {
-            let mut ticket = capture
-                .output
-                .reserve(total as u64)
-                .map_err(|e| GpuError::Readback(e.message))?;
-            let pixels = Vec::with_capacity(total);
-            ticket
-                .resize(pixels.capacity() as u64)
-                .map_err(|e| GpuError::Readback(e.message))?;
-            capture.pixels = Some((pixels, ticket));
+            capture.pixels = Some(
+                OwnedBytes::with_capacity(total, &capture.output, Domain::Image)
+                    .map_err(|e| GpuError::Readback(e.message))?,
+            );
         }
-        let (rgba, _) = capture.pixels.as_mut().unwrap();
-        let first_row = rgba.len() / row;
+        let rgba = capture.pixels.as_mut().unwrap();
+        let first_row = rgba.as_slice().len() / row;
         let rows =
             crate::capture::readback_rows(row, capture.size[1] as usize - first_row, max_bytes);
-        let start = rgba.len();
-        rgba.resize(start + rows * row, 0);
         self.context
             .read_rgba(
                 &prepared.output.framebuffer,
                 first_row as u32,
-                &mut rgba[start..],
+                rgba.append_zeroed(rows * row),
             )
             .map_err(native_error)?;
-        if rgba.len() < total {
+        if rgba.as_slice().len() < total {
             capture.wake.wake();
             return Ok(None);
         }
@@ -1099,9 +1053,7 @@ impl crate::capture::CaptureBackend for Backend {
             native::SurfaceEncoding::Srgb => crate::capture::CaptureEncoding::Srgb,
         };
         prepared.recycle_geometry(&mut self.geometry);
-        let (rgba, ticket) = capture.pixels.take().unwrap();
-        let rgba =
-            OwnedBytes::new(rgba, ticket).map_err(|e| GpuError::Readback(e.reason.message))?;
+        let rgba = capture.pixels.take().unwrap();
         Ok(Some(crate::capture::CapturedPixels {
             size: capture.size,
             rgba,
@@ -1116,7 +1068,6 @@ impl Drop for Backend {
             self.failed_work.clear();
             self.failed_prepared.clear();
             self.failed_images.clear();
-            self.images.after_drain();
             self.glyphs.after_drain();
             self.targets.clear();
             self.coverage_targets.clear();

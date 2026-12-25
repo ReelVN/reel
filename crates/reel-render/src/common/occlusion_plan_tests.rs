@@ -374,7 +374,7 @@ fn image_frame_in_group(alpha: u8, clipped: bool, opacity: f32) -> RenderFrame {
                     key: AssetKey(format!("occlusion-{key}")),
                     version: ContentVersion([key; 32]),
                 },
-                OwnedBytes::new(bytes, pool.reserve(64).unwrap()).unwrap(),
+                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
                 [4, 4],
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,

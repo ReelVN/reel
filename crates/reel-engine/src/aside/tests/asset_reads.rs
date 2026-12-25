@@ -1,6 +1,6 @@
 use super::*;
 use crate::assets::AssetLoader;
-use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits};
+use reel_core::budget::{Domain, BudgetPool, OwnedBytes};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
@@ -20,13 +20,7 @@ struct Loader {
 }
 impl Loader {
     fn new(bytes: Vec<u8>, ready: bool) -> Self {
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuInput,
-            QueueLimits {
-                max_requests: 8,
-                max_bytes: 1 << 20,
-            },
-        );
+        let pool = BudgetPool::new(1 << 20);
         Self {
             bytes,
             pool,
@@ -71,11 +65,7 @@ impl AssetLoader for Loader {
         Some(if path == "missing" {
             Err("asset missing: missing".into())
         } else {
-            Ok(OwnedBytes::new(
-                self.bytes.clone(),
-                self.pool.reserve(self.bytes.len() as u64).unwrap(),
-            )
-            .unwrap())
+            Ok(OwnedBytes::new(self.bytes.clone(), &self.pool, Domain::Archive).unwrap())
         })
     }
     fn cancel(&mut self, id: u64) {

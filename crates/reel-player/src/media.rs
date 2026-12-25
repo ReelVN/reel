@@ -3,7 +3,7 @@ use crate::assets::{AssetStream, Assets, StreamControl};
 use crate::worker::Worker;
 use reel_core::{
     audio::AudioRate,
-    budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
+    budget::{BudgetPool, QueueLimits},
     identity::{Priority, ResourceVersion, Scope},
     result::RejectCode,
     wake::WakeSignal,
@@ -69,8 +69,6 @@ pub struct MediaOptions {
     pub static_pcm_threshold_bytes: u64,
     /// Target number of frames buffered per streaming decoder.
     pub stream_window_frames: usize,
-    /// Byte limit per queue for player descriptors and output activity metadata.
-    pub queue_bytes: u64,
     #[cfg(feature = "video")]
     pub video: video::VideoLimits,
     /// Worker-owned video decoding selected by the platform assembly.
@@ -86,7 +84,6 @@ impl Default for MediaOptions {
             pcm_bytes: 256 << 20,
             static_pcm_threshold_bytes: 8 << 20,
             stream_window_frames: 16_384,
-            queue_bytes: 64 << 20,
             #[cfg(feature = "video")]
             video: video::VideoLimits::default(),
             #[cfg(feature = "video")]
@@ -141,7 +138,6 @@ pub struct MediaPlayer {
     wake: WakeSignal,
     audio: SessionOutput,
     pcm: BudgetPool,
-    descriptors: BudgetPool,
     #[cfg(feature = "video")]
     movies: video::Movies,
     worker: Worker<Decode, Decoded>,
@@ -168,17 +164,11 @@ impl MediaPlayer {
     ) -> Self {
         let queue = QueueLimits {
             max_requests: options.max_items,
-            max_bytes: options.queue_bytes,
+            max_bytes: 0, // Readers own the data. Jobs transfer only control and identity.
         };
         let batch = MAINTENANCE_BATCH.min(options.max_items as usize);
         // Each decode may hold codec scratch and a PCM reservation at once.
-        let pcm = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: options.max_items.saturating_mul(2),
-                max_bytes: options.pcm_bytes,
-            },
-        );
+        let pcm = BudgetPool::new(options.pcm_bytes);
         let decoder = options.decoder.clone();
         Self {
             audio: SessionOutput::new(&options, &wake, create_output),
@@ -188,16 +178,6 @@ impl MediaPlayer {
             options,
             wake: wake.clone(),
             pcm,
-            // Each item holds one source ticket. Each entry holds one more
-            // for its body, and each nonempty queue one for all its slots.
-            // A growing queue uses the incoming item's second ticket.
-            descriptors: BudgetPool::new(
-                BudgetCategory::CpuInput,
-                QueueLimits {
-                    max_requests: queue.max_requests.saturating_mul(2),
-                    ..queue
-                },
-            ),
             worker: Worker::new(
                 queue,
                 wake,
@@ -427,7 +407,7 @@ impl MediaBackend for MediaPlayer {
         }
         self.audio.ready()?;
         let id = MediaId(self.next.checked_add(1).ok_or("audio identity exhausted")?);
-        let entry = Entry::new(id, request, paused, &self.descriptors)?;
+        let entry = Entry::new(id, request, paused);
         self.next = id.0;
         self.entries.insert(id, entry);
         Ok(id)
@@ -462,7 +442,7 @@ impl MediaBackend for MediaPlayer {
             .max_queued_segments
             .min(self.options.max_items.saturating_sub(1) as usize);
         let key = self.next.checked_add(1).ok_or("audio identity exhausted")?;
-        entry.enqueue(request, key, limit, &self.descriptors, &mut self.audio)?;
+        entry.enqueue(request, key, limit, &mut self.audio)?;
         self.next = key;
         Ok(())
     }

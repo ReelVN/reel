@@ -16,7 +16,6 @@ use crate::{
     PcmFill, Playback, ReclaimProgress,
 };
 use reel_core::{
-    budget::{BudgetPool, BudgetTicket, QueueLimits},
     identity::{ResourceVersion, Scope},
     result::{RejectCode, RejectReason, Rejected},
     wake::WakeSignal,
@@ -27,7 +26,7 @@ pub struct MediaId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MediaEpoch(pub u64);
 pub use reel_core::audio::AudioGroup;
-/// PCM and its existing ticket move unchanged on rejection. The group selects
+/// PCM and its owner move unchanged on rejection. The group selects
 /// a persistent mixer bus; loop configuration belongs to DecodedSound.
 #[derive(Debug)]
 pub struct AudioActivityRequest {
@@ -148,10 +147,8 @@ pub struct AudioActivityMaintenance {
 }
 /// One preallocated slot reserves both playback ownership and its terminal.
 /// A terminal keeps that slot until drained (including filtered/discarded events).
-/// Additionally, max_requests bounds live owner registrations and physical
-/// activity evidence, including caller-held completed receipts. max_bytes charges
-/// their fixed storage plus owned asset-key capacities. PCM remains independently
-/// charged by the existing BudgetTicket/reclamation protocol.
+/// The same slot count bounds owner registrations and retained receipts.
+/// PCM storage is limited separately by the shared physical pool.
 /// Every sweep/drain inspects at most min(limit, configured slots).
 pub struct AudioActivityService {
     mixer: KiraMixer,
@@ -159,8 +156,6 @@ pub struct AudioActivityService {
     owners: Vec<OwnerSlot>,
     evidence: Vec<Weak<ActivityState>>,
     identity: Arc<()>,
-    descriptor_limit: u64,
-    descriptor_bytes: u64,
     occupied: usize,
     active: usize,
     output_suspended: bool,
@@ -188,16 +183,11 @@ impl AudioActivityService {
     /// Failure returns the original mixer, including its untaken fill.
     pub fn new(
         mixer: KiraMixer,
-        limits: QueueLimits,
+        slots: u32,
         epoch: MediaEpoch,
         wake: WakeSignal,
     ) -> Result<Self, Rejected<KiraMixer>> {
-        let fixed_bytes = Self::slot_bytes(limits.max_requests, &mixer);
-        if epoch.0 == u64::MAX
-            || limits.max_requests == 0
-            || fixed_bytes == u64::MAX
-            || fixed_bytes > limits.max_bytes
-        {
+        if epoch.0 == u64::MAX || slots == 0 {
             return Err(Rejected {
                 request: mixer,
                 reason: RejectReason::new(RejectCode::InvalidRequest, "invalid activity limits"),
@@ -205,17 +195,15 @@ impl AudioActivityService {
         }
         Ok(Self {
             mixer,
-            entries: (0..limits.max_requests).map(|_| None).collect(),
-            owners: (0..limits.max_requests)
+            entries: (0..slots).map(|_| None).collect(),
+            owners: (0..slots)
                 .map(|_| OwnerSlot {
                     state: Weak::new(),
                     cancellation_next: 0,
                 })
                 .collect(),
-            evidence: (0..limits.max_requests).map(|_| Weak::new()).collect(),
+            evidence: (0..slots).map(|_| Weak::new()).collect(),
             identity: Arc::new(()),
-            descriptor_limit: limits.max_bytes - fixed_bytes,
-            descriptor_bytes: 0,
             occupied: 0,
             active: 0,
             output_suspended: false,
@@ -224,25 +212,10 @@ impl AudioActivityService {
             failed: None,
             maintenance_cursor: 0,
             drain_cursor: 0,
-            maintenance_remaining: limits.max_requests as usize,
-            drain_remaining: limits.max_requests as usize,
+            maintenance_remaining: slots as usize,
+            drain_remaining: slots as usize,
             wake,
         })
-    }
-    /// Fixed control storage, including the mixer's queues. An unrepresentable
-    /// total returns `u64::MAX` and cannot be admitted.
-    pub fn slot_bytes(slots: u32, mixer: &KiraMixer) -> u64 {
-        // Fixed vectors and maximum live Arc payloads/control blocks. Allocator
-        // overhead is implementation-defined, as for the existing slot budget.
-        let per_slot = std::mem::size_of::<Option<Entry>>()
-            + std::mem::size_of::<OwnerSlot>()
-            + std::mem::size_of::<Weak<ActivityState>>()
-            + std::mem::size_of::<OwnerState>()
-            + std::mem::size_of::<ActivityState>()
-            + std::mem::size_of::<Option<PhysicalRelease>>()
-            + 4 * std::mem::size_of::<usize>();
-        let bytes = u64::from(slots) * per_slot as u64 + 2 * std::mem::size_of::<usize>() as u64;
-        bytes.saturating_add(mixer.queue_bytes())
     }
     /// At most max_requests live owner registrations. Existing complete Scope
     /// matches return the same capability, including when closed. After ALL
@@ -337,14 +310,6 @@ impl AudioActivityService {
     pub fn take_fill(&mut self) -> Option<PcmFill> {
         self.mixer.take_fill()
     }
-    pub fn reserve_decode_budget(
-        &mut self,
-        pool: &BudgetPool,
-        bytes: u64,
-        reclaim_limit: usize,
-    ) -> (ReclaimProgress, Result<BudgetTicket, RejectReason>) {
-        self.mixer.reserve_decode_budget(pool, bytes, reclaim_limit)
-    }
     pub fn play(
         &mut self,
         request: AudioActivityRequest,
@@ -363,14 +328,8 @@ impl AudioActivityService {
         request: AudioActivityRequest,
         held: bool,
     ) -> Result<MediaId, Rejected<AudioActivityRequest>> {
-        let bytes = request.resource.key.0.capacity() as u64;
         let full = (RejectCode::Busy, "activity/result capacity exhausted");
-        let admission = if bytes > self.descriptor_limit {
-            Err((
-                RejectCode::InvalidRequest,
-                "audio asset key exceeds activity byte limit",
-            ))
-        } else if self.failed.is_some() {
+        let admission = if self.failed.is_some() {
             Err((RejectCode::Unavailable, "output recovery is required"))
         } else if !Arc::ptr_eq(&request.owner.0.service, &self.identity)
             || request.owner.is_closed()
@@ -380,9 +339,7 @@ impl AudioActivityService {
             Err((RejectCode::InvalidRequest, "stale media epoch"))
         } else if self.next_id.is_none() {
             Err((RejectCode::ServiceFault, "media ID space exhausted"))
-        } else if self.occupied == self.entries.len()
-            || bytes > self.descriptor_limit - self.descriptor_bytes
-        {
+        } else if self.occupied == self.entries.len() {
             Err(full)
         } else {
             self.evidence
@@ -453,7 +410,6 @@ impl AudioActivityService {
         self.maintenance_remaining = self.entries.len();
         self.occupied += 1;
         self.active += 1;
-        self.descriptor_bytes += bytes;
         self.wake.wake();
         Ok(id)
     }
@@ -764,7 +720,6 @@ impl AudioActivityService {
                 if !deliver || out.len() < out.capacity() {
                     let e = slot.take().expect("terminal owns slot");
                     self.occupied -= 1;
-                    self.descriptor_bytes -= e.resource.key.0.capacity() as u64;
                     if deliver {
                         let (item, position_seconds, rate) = settled.cursor;
                         out.push(AudioActivityEvent {
@@ -815,75 +770,9 @@ mod tests {
         AudioFormat, AudioReclaimService, ChannelLayout, MixerLimits, ReclaimLimits, SampleFormat,
     };
     use reel_core::{
-        budget::BudgetCategory,
+        budget::BudgetPool,
         identity::{AssetKey, ContentVersion},
     };
-
-    #[test]
-    fn activity_budget_rejects_undercharged_native_queue_capacity() {
-        let wake = WakeSignal::new(|| {});
-        let reclaim = AudioReclaimService::new(ReclaimLimits::default(), wake.clone()).unwrap();
-        let format =
-            AudioFormat::new(48_000, SampleFormat::F32, ChannelLayout::Stereo, 512).unwrap();
-        let small = KiraMixer::new(
-            &format,
-            MixerLimits {
-                max_sounds: 1,
-                max_queued_segments: 1,
-                ..MixerLimits::default()
-            },
-            &reclaim,
-        )
-        .unwrap();
-        let large = KiraMixer::new(
-            &format,
-            MixerLimits {
-                max_sounds: 4,
-                max_queued_segments: 4,
-                ..MixerLimits::default()
-            },
-            &reclaim,
-        )
-        .unwrap();
-        let undercharged = AudioActivityService::slot_bytes(1, &small);
-        let required = AudioActivityService::slot_bytes(1, &large);
-        let deep = KiraMixer::new(
-            &format,
-            MixerLimits {
-                max_sounds: 1,
-                max_queued_segments: 4,
-                ..MixerLimits::default()
-            },
-            &reclaim,
-        )
-        .unwrap();
-        let deeper_queue = AudioActivityService::slot_bytes(1, &deep);
-        assert!(undercharged < deeper_queue && deeper_queue < required);
-        let rejected = AudioActivityService::new(
-            large,
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: undercharged,
-            },
-            MediaEpoch(1),
-            wake.clone(),
-        )
-        .err()
-        .expect("native queues must fit the byte limit");
-        assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
-        assert!(
-            AudioActivityService::new(
-                rejected.request,
-                QueueLimits {
-                    max_requests: 1,
-                    max_bytes: required
-                },
-                MediaEpoch(1),
-                wake
-            )
-            .is_ok()
-        );
-    }
 
     #[test]
     fn identity_exhaustion_never_wraps_and_receipt_keeps_admitted_epoch() {
@@ -892,25 +781,10 @@ mod tests {
         let format =
             AudioFormat::new(48_000, SampleFormat::F32, ChannelLayout::Stereo, 512).unwrap();
         let mixer = KiraMixer::new(&format, MixerLimits::default(), &reclaim).unwrap();
-        let fixed_bytes = AudioActivityService::slot_bytes(2, &mixer);
-        let mut service = AudioActivityService::new(
-            mixer,
-            QueueLimits {
-                max_requests: 2,
-                max_bytes: fixed_bytes + 100,
-            },
-            MediaEpoch(u64::MAX - 1),
-            wake,
-        )
-        .ok()
-        .unwrap();
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 2,
-                max_bytes: 2048,
-            },
-        );
+        let mut service = AudioActivityService::new(mixer, 2, MediaEpoch(u64::MAX - 1), wake)
+            .ok()
+            .unwrap();
+        let pool = BudgetPool::new(2048);
         let owner = service.register_owner(Scope::Process).unwrap();
         let request = || AudioActivityRequest {
             epoch: MediaEpoch(u64::MAX - 1),
@@ -920,8 +794,7 @@ mod tests {
                 version: ContentVersion([0; 32]),
             },
             group: AudioGroup::Music,
-            sound: DecodedSound::new(48_000, vec![[0.0; 2]; 64], pool.reserve(1024).unwrap())
-                .unwrap(),
+            sound: DecodedSound::new(48_000, vec![crate::Frame::ZERO; 64], &pool).unwrap(),
         };
         service.next_id = Some(u64::MAX);
         let id = service.play(request()).unwrap();

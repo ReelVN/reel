@@ -1,5 +1,5 @@
-//! Paint variants are created on first use and retain their native budget lease.
-use super::{BudgetPool, GpuError, NAMES, Shader, create_program_with_vertex, native};
+//! Paint shaders are created when first used.
+use super::{GpuError, NAMES, Shader, create_program_with_vertex, native};
 use std::cell::OnceCell;
 
 #[derive(Clone, Copy, Debug)]
@@ -274,21 +274,15 @@ impl Kind {
         }
     }
 }
-struct Entry {
-    shader: Shader,
-    _storage: super::super::ownership::NativeTicket,
-}
 pub(crate) struct PaintPrograms {
-    entries: [OnceCell<Box<Entry>>; 168],
-    yuv_entries: [OnceCell<Box<Entry>>; 168],
-    budget: BudgetPool,
+    entries: [OnceCell<Box<Shader>>; 168],
+    yuv_entries: [OnceCell<Box<Shader>>; 168],
 }
 impl PaintPrograms {
-    pub fn new(budget: &BudgetPool) -> Self {
+    pub fn new() -> Self {
         Self {
             entries: std::array::from_fn(|_| OnceCell::new()),
             yuv_entries: std::array::from_fn(|_| OnceCell::new()),
-            budget: budget.clone(),
         }
     }
     pub fn get(
@@ -310,11 +304,6 @@ impl PaintPrograms {
             eprintln!(
                 "[reel-render] paint shader={kind:?} clipped={clipped} instanced={instanced}"
             );
-            let storage = device.ticket(
-                self.budget
-                    .reserve(size_of::<Entry>() as u64)
-                    .map_err(|error| GpuError::Device(error.message))?,
-            );
             let bounded = matches!(kind, Kind::Bounded(_) | Kind::AlphaTint { .. });
             let vertex = match (instanced, bounded, yuv && kind.yuv_vertex_mapping()) {
                 (false, false, false) => shader_code!("vertex"),
@@ -334,12 +323,9 @@ impl PaintPrograms {
                 instanced,
             )?;
             let uniforms = std::array::from_fn(|index| program.uniform(NAMES[index]));
-            let entry = Box::new(Entry {
-                shader: Shader { program, uniforms },
-                _storage: storage,
-            });
+            let entry = Box::new(Shader { program, uniforms });
             assert!(slot.set(entry).is_ok(), "single-threaded program creation");
         }
-        Ok(&slot.get().unwrap().shader)
+        Ok(slot.get().unwrap())
     }
 }

@@ -118,17 +118,8 @@ impl SessionOutput {
         )
         .map_err(|e| e.to_string())?;
         let mixer = KiraMixer::new(&format, options.mixer, &reclaim).map_err(|e| e.to_string())?;
-        let fixed_bytes = AudioActivityService::slot_bytes(slots, &mixer);
-        let mut service = AudioActivityService::new(
-            mixer,
-            QueueLimits {
-                max_requests: slots,
-                max_bytes: fixed_bytes.saturating_add(options.queue_bytes),
-            },
-            MediaEpoch(1),
-            wake.clone(),
-        )
-        .map_err(|e| e.reason.message)?;
+        let mut service = AudioActivityService::new(mixer, slots, MediaEpoch(1), wake.clone())
+            .map_err(|e| e.reason.message)?;
         service.set_output_suspended(true);
         let owner = service
             .register_owner(Scope::Process)

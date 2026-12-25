@@ -3,7 +3,6 @@ use crate::retirement::{
     ActivityState, AudioActivityRetirement, AudioOwner, DescriptorRelease, PhysicalRelease,
 };
 use crate::{ChannelLayout, ReclaimLimits, SampleFormat, maintenance::JobKind};
-use reel_core::budget::{BudgetCategory, QueueLimits};
 use reel_core::identity::Scope;
 use std::{
     sync::{Barrier, atomic::AtomicUsize, mpsc},
@@ -29,12 +28,7 @@ fn wait(mut done: impl FnMut() -> bool) {
     }
 }
 fn sound(pool: &BudgetPool, value: f32) -> DecodedSound {
-    DecodedSound::new(
-        48_000,
-        vec![[value, -value]; 64],
-        pool.reserve(1024).unwrap(),
-    )
-    .unwrap()
+    DecodedSound::new(48_000, vec![Frame::new(value, -value); 64], pool).unwrap()
 }
 fn gate_worker(
     service: &AudioReclaimService,
@@ -55,136 +49,111 @@ fn gate_worker(
 
 #[test]
 fn single_budget_a_to_b_waits_for_actual_background_release_and_wakes() {
-    for (label, queue_limits) in [
-        (
-            "one-ticket",
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: 16_384,
-            },
-        ),
-        (
-            "one-sound-bytes",
-            QueueLimits {
-                max_requests: 8,
-                max_bytes: 1024,
-            },
-        ),
-    ] {
-        let pool = BudgetPool::new(BudgetCategory::CpuOutput, queue_limits);
-        let (notifications, wakes) = mpsc::channel();
-        let wake = WakeSignal::new(move || {
-            let _ = notifications.send(thread::current().id());
-        });
-        let mut service = AudioReclaimService::new(
-            ReclaimLimits {
-                max_generations: 1,
-                queued_work: 1,
-            },
-            wake.clone(),
-        )
+    let pool = BudgetPool::new(512);
+    let (notifications, wakes) = mpsc::channel();
+    let wake = WakeSignal::new(move || {
+        let _ = notifications.send(thread::current().id());
+    });
+    let mut service = AudioReclaimService::new(
+        ReclaimLimits {
+            max_generations: 1,
+            queued_work: 1,
+        },
+        wake.clone(),
+    )
+    .unwrap();
+    let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
+    let mut fill = mixer.take_fill().unwrap();
+    let owner = AudioOwner::new(Scope::Process, Arc::new(()));
+    let state = ActivityState::new(crate::MediaId(1), crate::MediaEpoch(7), owner.clone());
+    let receipt = AudioActivityRetirement(state.clone());
+    let descriptor = DescriptorRelease(state.clone());
+    let mut a = sound(&pool, 0.1);
+    a.track_retirement(PhysicalRelease(state));
+    let a_handle = mixer.play(a).unwrap();
+    wait(|| service.status().completed_accepted_data == 1);
+    owner.0.closed.store(true, Ordering::Release);
+    drop(descriptor);
+    assert!(receipt.descriptor_released());
+    assert!(!receipt.resources_released());
+    assert!(!owner.is_retired());
+    wake.acknowledge();
+    while wakes.try_recv().is_ok() {}
+    let mut pcm = [0.0; 1024];
+    fill(&mut pcm);
+    assert!(a_handle.is_stopped());
+    assert!(
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .any(|f| (f[0] - 0.1).abs() < 1e-6 && (f[1] + 0.1).abs() < 1e-6)
+    );
+    assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 0); // stopped still arena-owned
+    assert_eq!(pool.available(Domain::Media), 0);
+    fill(&mut pcm); // actual retirement publication, then atomic wake flag
+    assert_ne!(
+        wakes.recv_timeout(Duration::from_secs(1)).unwrap(),
+        thread::current().id()
+    );
+    wake.acknowledge(); // Existing host contract: before draining sources.
+    let (entered, release) = gate_worker(&service, JobKind::Sound);
+    let progress = mixer.reclaim_unused(1);
+    assert_eq!(progress.transferred_sounds, 1);
+    assert!(progress.needs_maintenance);
+    entered.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        DecodedSound::new(48_000, vec![Frame::ZERO; 64], &pool)
+            .unwrap_err()
+            .reason
+            .code,
+        RejectCode::Busy
+    );
+    assert_eq!(pool.usage().bytes, 512);
+    assert!(!receipt.resources_released());
+    assert!(!owner.is_retired());
+    release.wait();
+    wait(|| service.status().completed_sounds == 1);
+    assert!(receipt.is_retired());
+    assert!(owner.is_retired());
+    assert_eq!(pool.usage().bytes, 0);
+    wakes.recv_timeout(Duration::from_secs(1)).unwrap();
+    wake.acknowledge();
+    let progress = mixer.reclaim_unused(1);
+    assert_eq!(progress.transferred_sounds, 1); // Empty queue endpoints also retire off-thread.
+    assert!(progress.needs_maintenance);
+    wait(|| service.status().completed_queue_work == 1);
+    assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 0);
+    assert!(!mixer.start(&a_handle));
+    let b = mixer
+        .play_in_mode(AudioGroup::Effects, sound(&pool, 0.3), true)
         .unwrap();
-        let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
-        let mut fill = mixer.take_fill().unwrap();
-        let (_, a_ticket) = mixer.reserve_decode_budget(&pool, 1024, 1);
-        let owner = AudioOwner::new(Scope::Process, Arc::new(()));
-        let state = ActivityState::new(crate::MediaId(1), crate::MediaEpoch(7), owner.clone());
-        let receipt = AudioActivityRetirement(state.clone());
-        let descriptor = DescriptorRelease(state.clone());
-        let mut a = DecodedSound::new(48_000, vec![[0.1, -0.2]; 64], a_ticket.unwrap()).unwrap();
-        a.track_retirement(PhysicalRelease(state));
-        let a_handle = mixer.play(a).unwrap();
-        wait(|| service.status().completed_accepted_data == 1);
-        owner.0.closed.store(true, Ordering::Release);
-        drop(descriptor);
-        assert!(receipt.descriptor_released());
-        assert!(!receipt.resources_released());
-        assert!(!owner.is_retired());
-        wake.acknowledge();
-        while wakes.try_recv().is_ok() {}
-        let mut pcm = [0.0; 1024];
-        fill(&mut pcm);
-        assert!(a_handle.is_stopped());
-        assert!(
-            pcm.as_chunks::<2>()
-                .0
-                .iter()
-                .any(|f| (f[0] - 0.1).abs() < 1e-6 && (f[1] + 0.2).abs() < 1e-6)
-        );
-        assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 0); // stopped still arena-owned
-        assert!(pool.reserve(1024).is_err());
-        fill(&mut pcm); // actual retirement publication, then atomic wake flag
-        assert_ne!(
-            wakes.recv_timeout(Duration::from_secs(1)).unwrap(),
-            thread::current().id()
-        );
-        wake.acknowledge(); // Existing host contract: before draining sources.
-        let (entered, release) = gate_worker(&service, JobKind::Sound);
-        let (progress, b_ticket) = mixer.reserve_decode_budget(&pool, 1024, 1);
-        assert_eq!(progress.transferred_sounds, 1);
-        assert!(progress.needs_maintenance);
-        entered.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(b_ticket.is_err()); // transfer is NOT destruction or budget return
-        assert_eq!(pool.usage().tickets, 1);
-        assert!(!receipt.resources_released());
-        assert!(!owner.is_retired());
-        release.wait();
-        wait(|| service.status().completed_sounds == 1);
-        assert!(receipt.is_retired());
-        assert!(owner.is_retired());
-        assert_eq!(pool.usage().tickets, 0);
-        wakes.recv_timeout(Duration::from_secs(1)).unwrap();
-        wake.acknowledge();
-        let (progress, b_ticket) = mixer.reserve_decode_budget(&pool, 1024, 1);
-        assert_eq!(progress.transferred_sounds, 1); // Empty queue endpoints also retire off-thread.
-        assert!(progress.needs_maintenance);
-        wait(|| service.status().completed_queue_work == 1);
-        assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 0);
-        assert!(!mixer.start(&a_handle));
-        let b = mixer
-            .play_in_mode(
-                AudioGroup::Effects,
-                DecodedSound::new(48_000, vec![[0.3, -0.4]; 64], b_ticket.unwrap()).unwrap(),
-                true,
-            )
-            .unwrap();
-        wait(|| service.status().completed_accepted_data == 2);
-        assert!(!mixer.start(&a_handle));
-        fill(&mut pcm);
-        assert!(pcm.iter().all(|sample| *sample == 0.));
-        assert!(mixer.start(&b));
-        fill(&mut pcm);
-        assert!(b.is_stopped());
-        assert!(
-            pcm.as_chunks::<2>()
-                .0
-                .iter()
-                .any(|f| (f[0] - 0.3).abs() < 1e-6 && (f[1] + 0.4).abs() < 1e-6)
-        );
-        fill(&mut pcm);
-        assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 1);
-        wait(|| service.status().completed_sounds == 2);
-        assert_eq!(pool.usage().tickets, 0);
-        drop(fill);
-        drop(mixer);
-        assert_eq!(service.drain_and_join().unwrap().live_generations, 0);
-        println!(
-            "{label}: same mixer/fill A->B; transfer=1 remains Busy while worker gated; physical release then completion wake permits B; no early ticket return"
-        );
-    }
+    wait(|| service.status().completed_accepted_data == 2);
+    assert!(!mixer.start(&a_handle));
+    fill(&mut pcm);
+    assert!(pcm.iter().all(|sample| *sample == 0.));
+    assert!(mixer.start(&b));
+    fill(&mut pcm);
+    assert!(b.is_stopped());
+    assert!(
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .any(|f| (f[0] - 0.3).abs() < 1e-6 && (f[1] + 0.3).abs() < 1e-6)
+    );
+    fill(&mut pcm);
+    assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 1);
+    wait(|| service.status().completed_sounds == 2);
+    assert_eq!(pool.usage().bytes, 0);
+    drop(fill);
+    drop(mixer);
+    assert_eq!(service.drain_and_join().unwrap().live_generations, 0);
 }
 
 #[test]
 fn mixer_rejects_foreign_playback_and_keeps_submitted_pcm_during_a_fade() {
     let mut service =
         AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 3,
-            max_bytes: 3072,
-        },
-    );
+    let pool = BudgetPool::new(3072);
     let mut other = KiraMixer::new(&format(), limits(1), &service).unwrap();
     let mut foreign = other.play(sound(&pool, 0.1)).unwrap();
     let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
@@ -234,13 +203,7 @@ fn full_normal_queue_preserves_unused_and_reserved_teardowns_and_bounds_rebuild(
         WakeSignal::new(|| {}),
     )
     .unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 4,
-            max_bytes: 4096,
-        },
-    );
+    let pool = BudgetPool::new(4096);
     let mut mixer = KiraMixer::new(&format(), limits(3), &service).unwrap();
     let mut fill = mixer.take_fill().unwrap();
     for n in 1..=3 {
@@ -257,7 +220,7 @@ fn full_normal_queue_preserves_unused_and_reserved_teardowns_and_bounds_rebuild(
     let full = mixer.reclaim_unused(usize::MAX);
     assert_eq!(full.transferred_sounds, 0); // third Sound stays in original Kira unused queue
     assert!(full.needs_maintenance);
-    assert_eq!(pool.usage().tickets, 3);
+    assert_eq!(pool.usage().bytes, 3 * 512);
     assert_eq!(service.status().outstanding_work, 2); // exact R+1 bound
     let refused = sound(&pool, 0.9);
     let original_pcm = refused.data.frames.static_frames().unwrap().as_ptr();
@@ -287,7 +250,7 @@ fn full_normal_queue_preserves_unused_and_reserved_teardowns_and_bounds_rebuild(
     drop(fill); // dedicated credit remains available even with normal queue full
     drop(mixer);
     assert_eq!(service.status().unsubmitted_teardowns, 0);
-    assert_eq!(pool.usage().tickets, 3);
+    assert_eq!(pool.usage().bytes, 3 * 512);
     assert_eq!(
         KiraMixer::new(&format(), limits(1), &service)
             .err()
@@ -297,7 +260,7 @@ fn full_normal_queue_preserves_unused_and_reserved_teardowns_and_bounds_rebuild(
     );
     release.wait();
     wait(|| service.status().live_generations == 0);
-    assert_eq!(pool.usage().tickets, 0); // third Sound released through native teardown
+    assert_eq!(pool.usage().bytes, 0); // third Sound released through native teardown
     let rebuilt = KiraMixer::new(&format(), limits(1), &service).unwrap();
     drop(rebuilt); // untaken fill: worker Manager Drop submits its Renderer credit
     let final_status = service.drain_and_join().unwrap();
@@ -319,13 +282,7 @@ fn accepted_original_cannot_become_last_pcm_reference_on_preempted_control() {
         WakeSignal::new(|| {}),
     )
     .unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1024,
-        },
-    );
+    let pool = BudgetPool::new(1024);
     let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
     let mut fill = mixer.take_fill().unwrap();
     let (entered_send, entered) = mpsc::channel();
@@ -352,27 +309,22 @@ fn accepted_original_cannot_become_last_pcm_reference_on_preempted_control() {
     assert!(pcm.iter().any(|v| (*v - 0.2f32).abs() < 1e-6));
     drop(fill);
     wait(|| service.status().completed_teardowns == 1); // actual Renderer/Sound already gone
-    assert_eq!(pool.usage().tickets, 1); // the original owned request still holds actual PCM
+    assert_eq!(pool.usage().bytes, 512); // the original owned request still holds actual PCM
     assert!(!receipt.resources_released());
     assert!(!receipt.is_retired());
     assert!(!owner.is_retired());
     release.wait(); // success MUST move it to already reserved chunk, not drop on this thread
     let mixer = control.join().unwrap();
     wait(|| service.status().completed_accepted_data == 1);
-    assert_eq!(pool.usage().tickets, 0);
+    assert_eq!(pool.usage().bytes, 0);
     assert!(receipt.resources_released());
     assert!(!receipt.descriptor_released());
     assert!(!owner.is_retired());
     drop(descriptor);
-    for _ in 0..3 {
-        assert!(receipt.is_retired());
-        assert!(owner.is_retired());
-    }
+    assert!(receipt.is_retired());
+    assert!(owner.is_retired());
     drop(mixer);
     service.drain_and_join().unwrap();
-    println!(
-        "successful play preemption: worker destroys real Renderer first; original accepted DecodedSound keeps physical receipt pending, then moves as last PCM owner to worker; resource evidence follows ticket release, owner evidence also waits for descriptor cleanup"
-    );
 }
 
 #[test]
@@ -398,13 +350,7 @@ fn construction_abort_and_worker_error_keep_reserved_ownership_and_exit() {
     );
     wait(|| service.status().completed_teardowns == 2 && service.status().live_generations == 0);
     assert_eq!(service.status().completed_teardowns, 2);
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1024,
-        },
-    );
+    let pool = BudgetPool::new(1024);
     let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
     let mut fill = mixer.take_fill().unwrap();
     mixer.play(sound(&pool, 0.1)).unwrap();
@@ -418,7 +364,7 @@ fn construction_abort_and_worker_error_keep_reserved_ownership_and_exit() {
     }));
     assert_eq!(mixer.reclaim_unused(1).transferred_sounds, 1);
     wait(|| service.status().worker_errors == 1);
-    assert_eq!(pool.usage().tickets, 0);
+    assert_eq!(pool.usage().bytes, 0);
     assert_eq!(
         KiraMixer::new(&format(), limits(1), &service)
             .err()
@@ -450,13 +396,7 @@ fn service_drop_detaches_and_retains_consumers_until_late_mixer_teardown() {
         WakeSignal::new(|| {}),
     )
     .unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1024,
-        },
-    );
+    let pool = BudgetPool::new(1024);
     let mut mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
     let owner = AudioOwner::new(Scope::Process, Arc::new(()));
     let state = ActivityState::new(crate::MediaId(1), crate::MediaEpoch(7), owner.clone());
@@ -467,13 +407,13 @@ fn service_drop_detaches_and_retains_consumers_until_late_mixer_teardown() {
     owner.0.closed.store(true, Ordering::Release);
     drop(DescriptorRelease(state));
     drop(service); // no join and no consumer destruction on this control thread
-    assert_eq!(pool.usage().tickets, 1);
+    assert_eq!(pool.usage().bytes, 512);
     assert!(!receipt.resources_released());
     assert!(!owner.is_retired());
     drop(mixer); // contains untaken fill and pending native Sound
     wait(|| owner.is_retired());
     assert!(receipt.is_retired());
-    assert_eq!(pool.usage().tickets, 0);
+    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[cfg(feature = "decode")]
@@ -498,20 +438,8 @@ fn completed_stream_releases_window_before_queued_infinite_successor_and_status_
         )
         .unwrap()
     }
-    let a_pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 4,
-            max_bytes: 1 << 20,
-        },
-    );
-    let b_pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 2,
-            max_bytes: 4096,
-        },
-    );
+    let a_pool = BudgetPool::new(1 << 20);
+    let b_pool = BudgetPool::new(4096);
     let mut service =
         AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
     let mut mixer = KiraMixer::new(&format(), limits(3), &service).unwrap();
@@ -553,17 +481,10 @@ fn completed_stream_releases_window_before_queued_infinite_successor_and_status_
     let mut service =
         AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
     let mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
-    let mut activities = crate::AudioActivityService::new(
-        mixer,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1 << 20,
-        },
-        crate::MediaEpoch(1),
-        WakeSignal::new(|| {}),
-    )
-    .ok()
-    .unwrap();
+    let mut activities =
+        crate::AudioActivityService::new(mixer, 1, crate::MediaEpoch(1), WakeSignal::new(|| {}))
+            .ok()
+            .unwrap();
     let mut fill = activities.take_fill().unwrap();
     let a = stream(&a_pool);
     let reel_audio::sound::static_sound::FrameStorage::Stream(source) = &a.data.frames else {

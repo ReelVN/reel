@@ -209,10 +209,10 @@ impl Context<'_> {
                 size: self.state.size,
                 shader,
                 textures: &[
-                    &images[0].texture,
-                    &images[1].texture,
-                    &images[2].texture,
-                    &images[3].texture,
+                    &images[0].storage.planes[0],
+                    &images[1].storage.planes[0],
+                    &images[2].storage.planes[0],
+                    &images[3].storage.planes[0],
                 ],
                 values: &values,
                 blend: native::Blend::Replace,
@@ -247,7 +247,7 @@ impl Context<'_> {
                 .images
                 .get(&definition.images[sample.image as usize])
                 .ok_or_else(|| GpuError::Device("mask image is not resident".into()))?;
-            textures.push(&image.texture);
+            textures.push(&image.storage.planes[0]);
             texels[index] = image.texture_metadata()[0];
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
@@ -325,7 +325,7 @@ impl Context<'_> {
                 .images
                 .get(&definition.images[fetch.image as usize])
                 .ok_or_else(|| GpuError::Device("mask image is not resident".into()))?;
-            images.push(&image.texture);
+            images.push(&image.storage.planes[0]);
             texels[index] = image.texture_metadata()[0];
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
@@ -448,8 +448,8 @@ impl Context<'_> {
             values.extend(shader.vec4(name, step));
         }
         let textures = [
-            &image.texture,
-            composite.map_or(&image.texture, |(source, _)| &source.view),
+            &image.storage.planes[0],
+            composite.map_or(&image.storage.planes[0], |(source, _)| &source.view),
         ];
         self.programs.quad(
             self.gpu,

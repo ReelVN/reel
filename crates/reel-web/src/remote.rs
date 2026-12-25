@@ -3,7 +3,7 @@
 //! request and verifies complete assets before passing them to the decoder.
 use js_sys::{Object, Promise, Reflect, Uint8Array};
 use reel_core::{
-    budget::{BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{BudgetPool, Domain, QueueLimits},
     identity::{AssetSource, ContentVersion, IoId, Scope},
     io::{
         AssetInfo, AssetIo, DescribeRequest, IoCaps, IoError, IoErrorCode, IoEvent, IoPayload,
@@ -223,12 +223,13 @@ impl Resources {
 
     pub fn mount(self, options: AssetOptions) -> Result<Assets, String> {
         Assets::with_io(options, |limits, wake, temporary, metadata| {
-            let index = metadata
-                .reserve(self.metadata_bytes)
-                .map_err(|error| error.message)?;
-            let workspace = temporary
-                .reserve((archive::SCRATCH_BYTES + CHUNK * MAX_IN_FLIGHT) as u64)
-                .map_err(|error| error.message)?;
+            metadata
+                .try_reserve(Domain::Archive, self.metadata_bytes)
+                .map_err(|e| e.message)?;
+            if let Err(e) = temporary.try_reserve(Domain::Archive, WORKSPACE_BYTES) {
+                metadata.release(Domain::Archive, self.metadata_bytes);
+                return Err(e.message);
+            }
             Ok(Box::new(RemoteIo {
                 resources: self,
                 limits,
@@ -237,8 +238,8 @@ impl Resources {
                 queue: Queue::with_realtime_reserve(limits, 2),
                 active: Vec::with_capacity(MAX_IN_FLIGHT),
                 scratch: ReadScratch::new(),
-                _index: index,
-                _workspace: workspace,
+                metadata: metadata.clone(),
+                temporary: temporary.clone(),
             }))
         })
     }
@@ -321,7 +322,6 @@ fn fetch_error(error: JsValue) -> IoError {
 struct Reading {
     request: ReadRequest,
     plan: Option<ReadPlan>,
-    data: Vec<u8>,
     hash: blake3::Hasher,
 }
 
@@ -340,8 +340,6 @@ enum Next {
 }
 
 impl Reading {
-    // Resolve and reserve only when dispatched. Cancelling queued work before
-    // its first turn never allocates an output buffer.
     fn prepare(&mut self, resources: &Resources) -> Result<ReadPlan, IoError> {
         let asset = resources.resolve(&self.request.resource)?;
         let available = asset
@@ -349,12 +347,6 @@ impl Reading {
             .checked_sub(self.request.offset)
             .ok_or_else(|| storage_error("Web asset read starts after EOF"))?;
         let length = u64::from(self.request.len).min(available) as usize;
-        self.data
-            .try_reserve_exact(length)
-            .map_err(|error| IoError {
-                code: IoErrorCode::OutOfMemory,
-                message: error.to_string(),
-            })?;
         let plan = ReadPlan {
             location: asset.location,
             version: asset.version,
@@ -377,19 +369,18 @@ impl Reading {
             Some(plan) => plan,
             None => self.prepare(resources)?,
         };
-        let start = self.data.len();
+        let start = self.request.output.as_slice().len();
         let count = CHUNK.min(plan.length - start);
         let offset = self.request.offset + start as u64;
         if count != 0 {
             match plan.location {
                 Location::Text(index) => {
                     let entry = resources.index.entry_at(index).expect("indexed text entry");
-                    self.data.resize(start + count, 0);
                     entry
                         .read_range(
                             &mut Cursor::new(&resources.text),
                             offset,
-                            &mut self.data[start..],
+                            self.request.output.append_zeroed(count),
                             scratch,
                             || false,
                         )
@@ -405,16 +396,15 @@ impl Reading {
                     if bytes.length() as usize != count {
                         return Err(storage_error("Web range response has the wrong length"));
                     }
-                    self.data.resize(start + count, 0);
-                    bytes.copy_to(&mut self.data[start..]);
+                    bytes.copy_to(self.request.output.append_zeroed(count));
                 }
             }
         }
         let entire_asset = self.request.offset == 0 && plan.eof;
         if entire_asset {
-            self.hash.update(&self.data[start..]);
+            self.hash.update(&self.request.output.as_slice()[start..]);
         }
-        if self.data.len() < plan.length {
+        if self.request.output.as_slice().len() < plan.length {
             return Ok(Next::More);
         }
         if entire_asset && self.hash.finalize().as_bytes() != &plan.version.0 {
@@ -487,6 +477,7 @@ impl Flight {
     }
 }
 
+const WORKSPACE_BYTES: u64 = (archive::SCRATCH_BYTES + CHUNK * MAX_IN_FLIGHT) as u64;
 struct RemoteIo {
     resources: Resources,
     limits: QueueLimits,
@@ -495,8 +486,8 @@ struct RemoteIo {
     queue: Queue<Job, IoEvent>,
     active: Vec<Flight>,
     scratch: ReadScratch,
-    _index: BudgetTicket,
-    _workspace: BudgetTicket,
+    metadata: BudgetPool,
+    temporary: BudgetPool,
 }
 
 impl Drop for RemoteIo {
@@ -504,6 +495,9 @@ impl Drop for RemoteIo {
         for flight in self.active.drain(..) {
             flight.cancel();
         }
+        self.metadata
+            .release(Domain::Archive, self.resources.metadata_bytes);
+        self.temporary.release(Domain::Archive, WORKSPACE_BYTES);
     }
 }
 
@@ -560,14 +554,11 @@ impl RemoteIo {
                 self.queue.requeue(entry);
                 return;
             }
-            Ok(Next::Done(version, eof)) => match OwnedBytes::new(read.data, read.request.output) {
-                Ok(bytes) => Terminal::Completed(IoPayload::Read(ReadResult {
-                    bytes,
-                    version,
-                    eof,
-                })),
-                Err(error) => Terminal::Failed(storage_error(error.reason.message)),
-            },
+            Ok(Next::Done(version, eof)) => Terminal::Completed(IoPayload::Read(ReadResult {
+                bytes: read.request.output,
+                version,
+                eof,
+            })),
             Err(error) => Terminal::Failed(error),
         };
         self.finish(entry.slot, read.request.scope, result);
@@ -623,7 +614,6 @@ impl AssetIo for RemoteIo {
             let read = Reading {
                 request,
                 plan: None,
-                data: Vec::new(),
                 hash: blake3::Hasher::new(),
             };
             self.queue

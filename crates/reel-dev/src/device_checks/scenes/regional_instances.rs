@@ -48,7 +48,8 @@ impl RegionalInstances {
                         },
                         source_encoding: ColorEncoding::Srgb,
                     },
-                    OwnedBytes::new(bytes, pool.reserve(length).map_err(error)?).map_err(error)?,
+                    OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image)
+                        .map_err(error)?,
                 )?,
             )
             .map_err(error)?;

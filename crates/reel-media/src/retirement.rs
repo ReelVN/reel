@@ -36,8 +36,8 @@ impl AudioOwner {
     pub fn is_closed(&self) -> bool {
         self.0.closed.load(Ordering::Acquire)
     }
-    /// True only after admission closes and every accepted resource/ticket and
-    /// ledger descriptor has physically dropped. Does not claim presentation.
+    /// True after admission closes and all accepted media and activity
+    /// descriptors have been released. This does not indicate presentation.
     /// Read-only and repeatable, including after the activity service is dropped.
     pub fn is_retired(&self) -> bool {
         self.is_closed()
@@ -106,10 +106,7 @@ impl AudioActivityRetirement {
     }
 }
 
-/// Must follow the actual BudgetTicket in the shared residency allocation.
-/// All PCM aliases drop their frames BEFORE their residency Arc. Consequently
-/// this runs after the last PCM alias AND after BudgetTicket::drop completes.
-/// Accepted resources reach this drop only through the existing worker jobs.
+/// Published after the last PCM alias releases its data and physical capacity.
 #[derive(Debug)]
 pub(crate) struct PhysicalRelease(pub Arc<ActivityState>);
 impl Drop for PhysicalRelease {

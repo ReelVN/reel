@@ -95,7 +95,7 @@ impl Waits {
 pub(super) fn record_device(
     recording: &mut Recording,
     backend: &GxmBackend,
-    contiguous: &reel_core::budget::BudgetPool,
+    video_budget: &reel_core::budget::BudgetPool,
     waits: &Waits,
 ) {
     let _observer = reel_core::profile::Scope::new(reel_core::profile::Phase::Observer);
@@ -112,7 +112,7 @@ pub(super) fn record_device(
     let error_code = |code: Option<i32>| code.map_or(u64::MAX, |code| u64::from(code as u32));
     let memory = backend.native_memory_state();
     let main = memory.main;
-    let contiguous = contiguous.usage();
+    let video_budget = video_budget.usage();
     // Preserve cumulative observations even when the startup check rejects
     // short scopes. Long intervals can be compared after checking thread ID
     // and monotonicity; these values do not identify individual phase CPU time.
@@ -179,8 +179,8 @@ pub(super) fn record_device(
         native.display_reserved_bytes,
         main.committed_bytes,
         main.capacity_bytes,
-        contiguous.bytes,
-        contiguous.peak_bytes,
+        video_budget.bytes,
+        video_budget.peak_bytes,
         memory.cdram.committed_bytes,
         memory.cdram.capacity_bytes,
         waits.calls,

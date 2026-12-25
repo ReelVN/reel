@@ -170,8 +170,6 @@ impl Drop for CallGuard<'_> {
 
 struct Notifier {
     armed: Arc<AtomicBool>,
-    #[cfg(test)]
-    waits: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
     available: Arc<crate::worker_event::WorkerEvent>,
     thread: Option<JoinHandle<()>>,
@@ -182,10 +180,6 @@ impl Notifier {
         let quitting = shutdown.clone();
         let armed = Arc::new(AtomicBool::new(false));
         let watching = armed.clone();
-        #[cfg(test)]
-        let waits = Arc::new(AtomicUsize::new(0));
-        #[cfg(test)]
-        let waited = waits.clone();
         let available = Arc::new(
             crate::worker_event::WorkerEvent::new()
                 .map_err(|error| AudioError::new(AudioErrorKind::Unavailable, error))?,
@@ -203,8 +197,6 @@ impl Notifier {
                         wake.wake();
                     }
                     let timeout = wait.timeout(dirty, !watching.load(Ordering::Acquire));
-                    #[cfg(test)]
-                    waited.fetch_add(1, Ordering::Relaxed);
                     if event.wait(timeout).is_err() {
                         metrics.notify_failed.store(true, Ordering::Release);
                         wake.wake();
@@ -215,8 +207,6 @@ impl Notifier {
             .map_err(|e| AudioError::new(AudioErrorKind::Unavailable, e.to_string()))?;
         Ok(Self {
             armed,
-            #[cfg(test)]
-            waits,
             shutdown,
             available,
             thread: Some(thread),

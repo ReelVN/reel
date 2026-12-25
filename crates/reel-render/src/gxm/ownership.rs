@@ -1,11 +1,12 @@
 //! Native storage retains its budget ownership after a terminal driver failure.
 use super::{GpuError, native, native_error};
-use reel_core::budget::BudgetTicket;
+use reel_core::budget::{BudgetPool, Domain};
 use std::{cell::RefCell, ops::Deref, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 pub(super) struct Device {
     native: native::Context,
+    pub pool: BudgetPool,
     fault: Rc<RefCell<Option<Arc<native::DeviceFault>>>>,
 }
 impl Device {
@@ -212,9 +213,10 @@ impl Device {
         Ok(())
     }
 
-    pub fn new(native: native::Context) -> Self {
+    pub fn new(native: native::Context, pool: BudgetPool) -> Self {
         Self {
             native,
+            pool,
             fault: Default::default(),
         }
     }
@@ -229,10 +231,20 @@ impl Device {
         }
         self.fault.borrow().is_some()
     }
-    pub fn ticket(&self, ticket: BudgetTicket) -> NativeTicket {
-        NativeTicket {
-            ticket: Some(ticket),
-            device: self.clone(),
+    pub fn reserve(&self, domain: Domain, bytes: u64, label: &'static str) -> Result<(), GpuError> {
+        self.pool
+            .try_reserve(domain, bytes)
+            .map_err(|_| GpuError::Pressure {
+                domain: label,
+                category: Some(domain),
+                requested: bytes,
+                available: self.pool.available(domain),
+            })
+    }
+    /// A terminal driver failure leaves the backing allocation unavailable until teardown.
+    pub fn release(&self, domain: Domain, bytes: u64) {
+        if bytes != 0 && !self.refresh() {
+            self.pool.release(domain, bytes)
         }
     }
     pub fn close(self) -> Result<(), (native::Context, native::Error)> {
@@ -243,31 +255,5 @@ impl Deref for Device {
     type Target = native::Context;
     fn deref(&self) -> &Self::Target {
         &self.native
-    }
-}
-
-/// Place this after native fields so their actual retirement can latch failure
-/// before budget capacity is returned. Failed constructors use the same guard.
-pub(super) struct NativeTicket {
-    ticket: Option<BudgetTicket>,
-    device: Device,
-}
-impl NativeTicket {
-    pub fn bytes(&self) -> u64 {
-        <Self as std::borrow::Borrow<BudgetTicket>>::borrow(self).bytes()
-    }
-}
-impl std::borrow::Borrow<BudgetTicket> for NativeTicket {
-    fn borrow(&self) -> &BudgetTicket {
-        self.ticket.as_ref().expect("live native allocation ticket")
-    }
-}
-impl Drop for NativeTicket {
-    fn drop(&mut self) {
-        if self.device.refresh() {
-            // The native owner is retained until process exit. Its admission
-            // capacity must remain occupied in every surviving pool observer.
-            std::mem::forget(self.ticket.take());
-        }
     }
 }

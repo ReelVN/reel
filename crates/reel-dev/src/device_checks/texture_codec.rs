@@ -4,7 +4,7 @@ use super::{
     render_contracts,
 };
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
     texture::{TextureHeader, TexturePayload},
 };
@@ -74,14 +74,11 @@ fn load(path: &Path, registry: &mut ResourceRegistry, pool: &BudgetPool) -> Resu
     if length > 16 << 20 || file.metadata()?.len() != length + TextureHeader::LEN as u64 {
         return Err("texture codec fixture extent exceeds its bound".into());
     }
-    let mut ticket = pool.reserve(length).map_err(error)?;
-    let mut bytes = Vec::with_capacity(length as usize);
-    ticket.resize(bytes.capacity() as u64).map_err(error)?;
-    file.read_to_end(&mut bytes)?;
-    let payload = TexturePayload::new(
-        header.descriptor(),
-        OwnedBytes::new(bytes, ticket).map_err(error)?,
-    )?;
+    let mut bytes =
+        OwnedBytes::with_capacity(length as usize, pool, reel_core::budget::Domain::Image)
+            .map_err(error)?;
+    file.read_exact(bytes.append_zeroed(length as usize))?;
+    let payload = TexturePayload::new(header.descriptor(), bytes)?;
     let handle = registry
         .register_texture(
             ResourceVersion {
@@ -183,13 +180,7 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
         let mode = if legacy { "linear" } else { "srgb" };
         for name in &names {
             renderer.set_legacy_linear_output_for_profiling(legacy)?;
-            let pool = BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: 64,
-                    max_bytes: 64 << 20,
-                },
-            );
+            let pool = BudgetPool::new(64 << 20);
             let mut registry = ResourceRegistry::new(4).map_err(error)?;
             let start = Instant::now();
             let lease = load(

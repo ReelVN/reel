@@ -45,7 +45,8 @@ fn submit_masks() {
                         vec![
                             0, 0, 0, 0, 64, 32, 16, 192, 128, 64, 32, 128, 255, 255, 255, 255,
                         ],
-                        pool.reserve(16).unwrap(),
+                        &pool,
+                        reel_core::budget::Domain::Image,
                     )
                     .unwrap(),
                     [2, 2],

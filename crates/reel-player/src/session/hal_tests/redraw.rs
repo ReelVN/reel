@@ -24,7 +24,6 @@ fn starting_player(code: &str) -> (Player<Backend>, Host) {
         inner: RecordingBackend::new(ConsumerLimits {
             max_frames: 2,
             max_events: 16,
-            max_fixed_bytes: 16384,
         })
         .unwrap(),
         outcome: None,

@@ -1,6 +1,7 @@
 use super::{Gpu, GpuError};
 use crate::common::mesh::ImageSampling;
 use crate::common::resources::TextureUploadLayout;
+use reel_core::budget::{BudgetPool, Domain};
 use reel_core::image_coverage::IMAGE_COVERAGE_BANDS;
 use reel_core::profile::{Phase, Scope};
 use reel_core::texture::{TextureDescriptor, TextureFormat, TextureLayout};
@@ -30,13 +31,51 @@ pub struct Image {
     /// Original channel encoding, retained for packed alpha coverage.
     pub(super) encoding: ColorEncoding,
     pub(super) yuv: Option<super::video::Planes>,
-    pub(super) residency: Option<reel_core::budget::BudgetTicket>,
+    pub(super) pool: Option<BudgetPool>,
+    pub(super) bytes: u64,
     pub(super) source: Option<ResourceWeak>,
     pub(super) reuse_count: u8,
     pub(super) discard_pending: std::sync::atomic::AtomicBool,
     pub(super) backing: Option<std::sync::Arc<Image>>,
 }
+pub(super) fn reserve_texture(pool: &BudgetPool, bytes: u64) -> Result<(), GpuError> {
+    pool.try_reserve(Domain::Texture, bytes)
+        .map_err(|_| GpuError::Pressure {
+            domain: "textures",
+            category: Some(Domain::Texture),
+            requested: bytes,
+            available: pool.available(Domain::Texture),
+        })
+}
+impl Drop for Image {
+    fn drop(&mut self) {
+        if let Some(pool) = &self.pool {
+            pool.release(Domain::Texture, self.bytes)
+        }
+    }
+}
 impl Image {
+    pub(super) fn allocate(
+        pool: &BudgetPool,
+        bytes: u64,
+        create: impl FnOnce() -> Result<Self, GpuError>,
+    ) -> Result<Self, GpuError> {
+        if bytes == 0 {
+            return create();
+        }
+        reserve_texture(pool, bytes)?;
+        match create() {
+            Ok(mut image) => {
+                image.pool = Some(pool.clone());
+                image.bytes = bytes;
+                Ok(image)
+            }
+            Err(e) => {
+                pool.release(Domain::Texture, bytes);
+                Err(e)
+            }
+        }
+    }
     pub(super) fn brush_cache(&self) -> &super::draw::BrushCache {
         &self.backing.as_deref().unwrap_or(self).brush
     }
@@ -95,7 +134,8 @@ impl Image {
             texture_format: backing.texture_format,
             encoding,
             yuv: None,
-            residency: None,
+            pool: None,
+            bytes: 0,
             source: None,
             reuse_count: 0,
             discard_pending: std::sync::atomic::AtomicBool::new(false),
@@ -231,11 +271,15 @@ pub(super) struct WhiteTexture {
     pub(super) brush: super::draw::BrushCache,
     initialization: Arc<WhiteInitialization>,
 }
-// The completion callback retains the residency ticket without capturing a
-// browser texture handle, which belongs to the current JS agent.
+// The callback owns the physical allocation until initialization completes.
 struct WhiteInitialization {
-    _residency: reel_core::budget::BudgetTicket,
+    pool: BudgetPool,
     state: AtomicU8,
+}
+impl Drop for WhiteInitialization {
+    fn drop(&mut self) {
+        self.pool.release(Domain::Texture, WhiteTexture::BYTES)
+    }
 }
 impl WhiteTexture {
     pub(super) const BYTES: u64 = 8;
@@ -243,11 +287,13 @@ impl WhiteTexture {
     const COMPLETE: u8 = 1;
     const OBSERVED: u8 = 2;
 
-    pub(super) fn new(
-        gpu: &Gpu,
-        residency: reel_core::budget::BudgetTicket,
-    ) -> Result<Arc<Self>, GpuError> {
+    pub(super) fn new(gpu: &Gpu, pool: &BudgetPool) -> Result<Arc<Self>, GpuError> {
         gpu.check()?;
+        reserve_texture(pool, Self::BYTES)?;
+        let initialization = Arc::new(WhiteInitialization {
+            pool: pool.clone(),
+            state: AtomicU8::new(Self::INITIALIZING),
+        });
         let (_, view) = create_sampled_storage(
             gpu,
             &wgpu::TextureDescriptor {
@@ -290,10 +336,7 @@ impl WhiteTexture {
         let texture = Arc::new(Self {
             view,
             brush: Default::default(),
-            initialization: Arc::new(WhiteInitialization {
-                _residency: residency,
-                state: AtomicU8::new(Self::INITIALIZING),
-            }),
+            initialization,
         });
         gpu.submit(encoder);
         let pending = texture.initialization.clone();
@@ -356,7 +399,8 @@ pub(super) fn create_image(
         texture_format: None,
         encoding: ColorEncoding::Linear,
         yuv: None,
-        residency: None,
+        pool: None,
+        bytes: 0,
         source: None,
         reuse_count: 0,
         discard_pending: std::sync::atomic::AtomicBool::new(false),
@@ -485,7 +529,8 @@ pub(super) fn create_texture(
         texture_format: Some(descriptor.format),
         encoding: descriptor.source_encoding,
         yuv: None,
-        residency: None,
+        pool: None,
+        bytes: 0,
         source: None,
         reuse_count: 0,
         discard_pending: std::sync::atomic::AtomicBool::new(false),

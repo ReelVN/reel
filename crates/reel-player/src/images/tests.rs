@@ -333,15 +333,18 @@ fn decoded_stage_images_are_reused_until_visible_loads_need_the_budget() {
 
     images.request(wanted(&[]));
     images.commit();
-    let competing = images
+    let competing = images.pool.available(reel_core::budget::Domain::Image) - 1;
+    images
         .pool
-        .reserve(images.pool.available_bytes() - 1)
+        .try_reserve(reel_core::budget::Domain::Image, competing)
         .unwrap();
     images.request(wanted(&["assets/sun.jpg"]));
     ready(&mut images, &wake).unwrap();
     assert!(weak.is_released());
     assert_eq!(images.loads, 2);
-    drop(competing);
+    images
+        .pool
+        .release(reel_core::budget::Domain::Image, competing);
 }
 
 #[test]
@@ -466,7 +469,7 @@ impl reel_core::io::AssetIo for ControlledIo {
 #[test]
 fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
     use reel_core::{
-        budget::{BudgetCategory, OwnedBytes, QueueLimits},
+        budget::{Domain, OwnedBytes, QueueLimits},
         identity::{AssetKey, ContentVersion, ResourceVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
@@ -484,13 +487,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
                     max_requests: 32,
                     max_bytes: 768 << 20,
                 };
-                let storage = BudgetPool::new(
-                    BudgetCategory::CpuInput,
-                    QueueLimits {
-                        max_requests: 40,
-                        ..limits
-                    },
-                );
+                let storage = BudgetPool::new(limits.max_bytes);
                 let mut io = MemoryAssetIo::new(limits, wake.clone());
                 for index in 0..40 {
                     io.insert_asset(
@@ -499,11 +496,8 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
                             version: ContentVersion([index; 32]),
                         },
                         MemoryAsset {
-                            bytes: OwnedBytes::new(
-                                PNG.to_vec(),
-                                storage.reserve(PNG.len() as u64).unwrap(),
-                            )
-                            .unwrap(),
+                            bytes: OwnedBytes::new(PNG.to_vec(), &storage, Domain::Archive)
+                                .unwrap(),
                             media_type: None,
                         },
                     )

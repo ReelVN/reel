@@ -7,7 +7,7 @@ mod regional_instances;
 mod text;
 pub const TEXT_REVEAL_FRAMES: usize = text::LINE.len();
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
     texture::{TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
 };
@@ -39,13 +39,7 @@ fn error(error: impl std::fmt::Debug) -> Error {
 impl Assets {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            pool: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: 4096,
-                    max_bytes: 64 << 20,
-                },
-            ),
+            pool: BudgetPool::new(64 << 20),
             registry: ResourceRegistry::new(32).map_err(error)?,
             handles: Vec::new(),
             text: None,
@@ -91,8 +85,8 @@ impl Assets {
                 bytes.extend_from_slice(&[0, 248, 224, 7, block as u8, 85, 170, 255]);
             }
             let length = bytes.len() as u64;
-            let owned = OwnedBytes::new(bytes, self.pool.reserve(length).map_err(error)?)
-                .map_err(|e| error(e.reason))?;
+            let owned =
+                OwnedBytes::new(bytes, &self.pool, Domain::Image).map_err(|e| error(e.reason))?;
             self.registry
                 .register_texture(
                     version,
@@ -127,7 +121,7 @@ impl Assets {
             self.registry
                 .register_image(
                     version,
-                    OwnedBytes::new(bytes, self.pool.reserve(bytes_len).map_err(error)?)
+                    OwnedBytes::new(bytes, &self.pool, Domain::Image)
                         .map_err(|e| error(e.reason))?,
                     size,
                     ImageFormat::Rgba8,
@@ -151,11 +145,8 @@ impl Assets {
             key: AssetKey(descriptor.format.asset_path(descriptor.definition)),
             version: ContentVersion(descriptor.shader_key),
         };
-        let owned = OwnedBytes::new(
-            raw.to_vec(),
-            self.pool.reserve(raw.len() as u64).map_err(error)?,
-        )
-        .map_err(|error| self::error(error.reason))?;
+        let owned = OwnedBytes::new(raw.to_vec(), &self.pool, Domain::Image)
+            .map_err(|error| self::error(error.reason))?;
         let handle = self
             .registry
             .register_effect_shader(version, descriptor, owned)

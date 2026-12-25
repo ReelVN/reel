@@ -109,25 +109,16 @@ impl MemoryAssetIo {
                 });
                 (r.scope, terminal(result))
             }
-            ReadOp::Read(r) => {
+            ReadOp::Read(mut r) => {
                 let result = self.find(&r.resource).and_then(|(version, a)| {
                     let source = a.bytes.as_slice();
                     let start = r.offset.min(source.len() as u64) as usize;
                     let count = (source.len() - start).min(r.len as usize);
-                    let mut bytes = Vec::new();
-                    bytes.try_reserve_exact(count).map_err(|_| IoError {
-                        code: IoErrorCode::OutOfMemory,
-                        message: "read allocation failed".into(),
-                    })?;
-                    if bytes.capacity() as u64 > r.output.bytes() {
-                        return Err(IoError {
-                            code: IoErrorCode::OutOfMemory,
-                            message: "allocator capacity exceeds reservation".into(),
-                        });
-                    }
-                    bytes.extend_from_slice(&source[start..start + count]);
+                    r.output
+                        .append_zeroed(count)
+                        .copy_from_slice(&source[start..start + count]);
                     Ok(IoPayload::Read(ReadResult {
-                        bytes: OwnedBytes::new(bytes, r.output).expect("capacity checked"),
+                        bytes: r.output,
                         eof: start + count == source.len(),
                         version: version.version,
                     }))

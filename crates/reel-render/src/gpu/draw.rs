@@ -164,21 +164,14 @@ impl Context<'_> {
             return Ok(image.clone());
         }
         let bytes = resources::WhiteTexture::BYTES;
-        let limit = self.gpu.limits.resource_bytes;
         let mut shared = self.white_cache.lock().unwrap();
         let image = if let Some(image) = shared.as_ref() {
             image.clone()
         } else {
-            let pool = &self.budgets.resources;
-            self.image_cache.make_room(pool, bytes, limit);
-            self.glyph_cache.make_room(pool, bytes, limit);
-            let residency = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-                domain: "resources",
-                category: Some(pool.category()),
-                requested: bytes,
-                available: limit.saturating_sub(pool.usage().bytes),
-            })?;
-            let image = resources::WhiteTexture::new(self.gpu, residency)?;
+            let pool = self.budgets;
+            self.image_cache.make_room(pool, bytes);
+            self.glyph_cache.make_room(pool, bytes);
+            let image = resources::WhiteTexture::new(self.gpu, pool)?;
             *shared = Some(image.clone());
             image
         };

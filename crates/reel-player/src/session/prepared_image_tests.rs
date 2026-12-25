@@ -147,10 +147,7 @@ fn fixture_with_encoding(
 
 #[test]
 fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
-    use reel_core::{
-        budget::{BudgetCategory, BudgetPool, QueueLimits},
-        identity::FrameId,
-    };
+    use reel_core::{budget::BudgetPool, identity::FrameId};
     use reel_ui::{
         frame::{FrameDraw, FrameInfo, FrameOp},
         peniko::Brush,
@@ -198,13 +195,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         "only native BC blocks of visible tiles and neighbors are resident"
     );
     let storage = ui.images.pool.clone();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let source = bridge.record(FrameId(1)).unwrap();
     let recorded: Vec<_> = source
         .plan()

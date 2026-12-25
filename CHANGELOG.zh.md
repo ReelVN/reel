@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- Rust 宿主现在为 `ReadRequest` 提供已分配的 `OwnedBytes` 目标缓冲。`BudgetPool` 通过 `try_reserve(domain, bytes)` 与 `release(domain, bytes)` 管理物理存储，报告当前字节数和同时占用峰值。
+- `DecodedSound::new` 接管 `Vec<Frame>` 并接收共享预算池。`AudioActivityService::new` 接收槽位数。`VideoLimits::budget` 覆盖解码工作区、画面和 PCM。视频解码器提供共享的 YUV 存储，并通过 `AudioFrames::new` 返回 PCM。
 - `GpuLimits::resource_bytes` 限制常驻纹理，`target_bytes` 限制渲染目标和截图读回空间。每轮上传量由 `image_upload_bytes_per_prepare` 控制。移除 `transient_bytes` 和 `Usage::transient` 字段。`PixelDemand::new(resources)` 对空列表返回 `None`。
 - `PresentationBridge::new` 接收候选帧数量上限并直接返回桥接对象。导出几何、分发指针事件和设置输入门控不再需要字节预算。单独保留候选帧标识无法让已丢弃的帧重新获得呈现资格。
 - `ReadDeadline::default()` 创建共享调度提示，暂停时清除期限。至多 4096 个客户端资产请求可以等待取回或取消。`DescribeRequest`、`ReadRequest` 和 `IoEvent` 不再携带完成额度。接纳的操作保留队列位置，直至取出终态事件。

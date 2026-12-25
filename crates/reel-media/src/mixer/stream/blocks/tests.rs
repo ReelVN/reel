@@ -3,22 +3,10 @@ use reel_audio::{
     info::MockInfoBuilder,
     sound::{SoundData, static_sound::QueuedStaticSound},
 };
-use reel_core::budget::{BudgetCategory, QueueLimits};
 
 fn fixture(capacity: usize, length: usize) -> (Arc<Lease>, Writer, BudgetPool) {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1 << 20,
-        },
-    );
-    let budget = Arc::new(Residency {
-        ticket: pool
-            .reserve(storage_bytes(capacity).unwrap() + 1024)
-            .unwrap(),
-        release: Mutex::new(None),
-    });
+    let pool = BudgetPool::new(1 << 20);
+    let budget = Arc::new(Residency::new(pool.clone(), storage_bytes(capacity).unwrap()).unwrap());
     let window = Arc::new(Window {
         io_deadline: None,
         sample_rate: 48000,
@@ -373,13 +361,7 @@ impl AudioDecoder for TinyDecoder {
 }
 #[test]
 fn tiny_decoder_packets_fill_the_window_and_publish_the_eof_tail() {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 2,
-            max_bytes: 1 << 20,
-        },
-    );
+    let pool = BudgetPool::new(1 << 20);
     let ready = Arc::new(AtomicBool::new(false));
     let sound = DecodedSound::prepare(
         std::io::Cursor::new(Vec::<u8>::new()),

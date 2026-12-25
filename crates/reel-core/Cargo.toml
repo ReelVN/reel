@@ -10,7 +10,6 @@ test-support = []
 profiling = []
 
 [dependencies]
-hashbrown.workspace = true
 serde = { version = "=1.0.230", features = ["derive", "rc"] }
 
 [lints]

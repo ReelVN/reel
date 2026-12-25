@@ -46,7 +46,6 @@ impl Fixture {
             inner: RecordingBackend::new(ConsumerLimits {
                 max_frames: 1,
                 max_events: 4,
-                max_fixed_bytes: 16384,
             })
             .unwrap(),
             outcome: None,
@@ -64,13 +63,7 @@ impl Fixture {
             view: Presentation::new(bridge, info),
             host: Host::default(),
             builds: 0,
-            pool: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: 32 << 20,
-                },
-            ),
+            pool: BudgetPool::new(32 << 20),
         }
     }
 
@@ -430,7 +423,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
                 key: AssetKey("restore-test".into()),
                 version: ContentVersion([1; 32]),
             },
-            OwnedBytes::new(vec![255; 4], f.pool.reserve(4).unwrap()).unwrap(),
+            OwnedBytes::new(vec![255; 4], &f.pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,

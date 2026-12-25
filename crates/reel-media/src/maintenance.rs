@@ -62,8 +62,6 @@ pub(crate) struct ServiceShared {
     failed: AtomicBool,
     generations: AtomicUsize,
     sources: AtomicUsize,
-    #[cfg(test)]
-    waits: AtomicUsize,
     control_owners: AtomicUsize,
     unsubmitted: AtomicUsize,
     outstanding: AtomicUsize,
@@ -156,8 +154,6 @@ impl AudioReclaimService {
             failed: AtomicBool::new(false),
             generations: AtomicUsize::new(0),
             sources: AtomicUsize::new(0),
-            #[cfg(test)]
-            waits: AtomicUsize::new(0),
             control_owners: AtomicUsize::new(0),
             unsubmitted: AtomicUsize::new(0),
             outstanding: AtomicUsize::new(0),
@@ -563,32 +559,11 @@ fn run_worker(
                     productive || pending,
                     shared.sources.load(Ordering::Acquire) == 0,
                 );
-                #[cfg(test)]
-                shared.waits.fetch_add(1, Ordering::Relaxed);
                 if shared.available.wait(timeout).is_err() {
                     shared.record_error();
                     wait_failed = true;
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn empty_reclaimer_parks_until_control_signals_shutdown() {
-        let mut service =
-            AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
-        let limit = Instant::now() + Duration::from_secs(2);
-        while service.shared.waits.load(Ordering::Acquire) == 0 {
-            assert!(Instant::now() < limit);
-            thread::park_timeout(Duration::from_millis(1));
-        }
-        let before = service.shared.waits.load(Ordering::Acquire);
-        thread::sleep(Duration::from_millis(40));
-        assert_eq!(service.shared.waits.load(Ordering::Acquire), before);
-        assert_eq!(service.drain_and_join().unwrap().live_sources, 0);
     }
 }

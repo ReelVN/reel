@@ -329,7 +329,7 @@ impl GroupEffects for Context<'_> {
                     .as_ref()
                     .map(|u| native::UniformValue::Int(u, images.len() as i32)),
             );
-            images.push(&image.texture);
+            images.push(&image.storage.planes[0]);
             metadata.extend(image.texture_metadata());
         }
         if let Some(mask) = coverage {

@@ -9,6 +9,7 @@ pub(super) struct ActiveDecode {
     load: LoadId,
     source: AssetSource,
     pub(super) png_helper: bool,
+    probing: bool,
 }
 
 struct DecodePlanCost {
@@ -27,10 +28,10 @@ pub(super) struct Admission {
 impl Admission {
     pub(super) fn capacity_returned(&self, storage: &AssetStorage) -> bool {
         self.input
-            .is_some_and(|bytes| storage.input.available_bytes() >= bytes)
+            .is_some_and(|bytes| storage.input.available(Domain::Archive) >= bytes)
             || self
                 .temporary
-                .is_some_and(|bytes| storage.temporary.available_bytes() >= bytes)
+                .is_some_and(|bytes| storage.temporary.available(Domain::Decode) >= bytes)
     }
 
     fn wait_for(minimum: &mut Option<u64>, bytes: u64) {
@@ -171,9 +172,14 @@ impl Adapters {
                 options.stream_input_bytes()
             ));
         }
-        let Ok(output) = storage.input.reserve(u64::from(len)) else {
-            Admission::wait_for(&mut admission.input, u64::from(len));
-            return Ok(Phase::WaitingForInput(len));
+        let output = match OwnedBytes::with_capacity(len as usize, &storage.input, Domain::Archive)
+        {
+            Ok(bytes) => bytes,
+            Err(err) if err.code == RejectCode::Busy => {
+                Admission::wait_for(&mut admission.input, u64::from(len));
+                return Ok(Phase::WaitingForInput(len));
+            }
+            Err(err) => return Err(err.message),
         };
         let request = ReadRequest {
             deadline: None,
@@ -209,11 +215,7 @@ impl Adapters {
                 temporary,
                 with_png_helper,
             } => (temporary, with_png_helper),
-            Workspace::Exclusive(minimum) if minimum > limit => {
-                return Err("image decode limit exceeded".into());
-            }
-            Workspace::Exclusive(_) => (limit, None),
-            Workspace::Prepared(_) => (0, None),
+            Workspace::Probe | Workspace::Prepared(_) => (0, None),
         };
         if temporary > limit {
             return Err("image decode limit exceeded".into());
@@ -221,15 +223,15 @@ impl Adapters {
         // Loads arrive in request order. Once a visible exclusive job needs
         // the pool to drain, later jobs cannot keep refilling it this turn.
         // Reads, direct texture transfers and zero-scratch jobs still proceed.
-        if admission.exclusive_waiting && temporary != 0 {
+        let probing = matches!(workspace, Workspace::Probe);
+        let needed = if probing { limit } else { temporary };
+        if admission.exclusive_waiting && needed != 0 {
             return Ok(None);
         }
-        let available = storage.temporary.available_bytes().min(limit);
-        if temporary > available {
-            Admission::wait_for(&mut admission.temporary, temporary);
-            if matches!(workspace, Workspace::Exclusive(_)) {
-                admission.exclusive_waiting = true;
-            }
+        admission.exclusive_waiting |= probing;
+        let available = storage.temporary.available(Domain::Decode).min(limit);
+        if needed > available {
+            Admission::wait_for(&mut admission.temporary, needed);
             return Ok(None);
         }
         if self.image_jobs.len() >= self.decoder.parallelism {
@@ -237,7 +239,7 @@ impl Adapters {
         }
         let mut helper_busy = false;
         for job in self.image_jobs.values() {
-            if job.source == load.source {
+            if job.source == load.source || (job.probing && needed != 0) {
                 return Ok(None);
             }
             helper_busy |= job.png_helper;
@@ -276,7 +278,7 @@ impl Adapters {
             return Ok(Phase::Done(Ok(lease)));
         }
         let workspace = match step {
-            ImageStep::Probe => Workspace::Exclusive(0),
+            ImageStep::Probe => Workspace::Probe,
             ImageStep::Decode(plan) => plan.workspace,
             ImageStep::Transferred(header) => Workspace::Prepared(header),
         };
@@ -293,8 +295,8 @@ impl Adapters {
         {
             storage
                 .origins
-                .make_output_room(&storage.output, input.ticket().bytes());
-            if input.transfer_to(&storage.output).is_ok() {
+                .make_output_room(&storage.output, input.capacity() as u64);
+            if input.transfer_to(&storage.output, Domain::Image).is_ok() {
                 let end = input.as_slice().len();
                 input = input
                     .into_slice(header.header_len()..end)
@@ -304,7 +306,9 @@ impl Adapters {
         }
         let reload = load.image_use == ImageUse::Reload;
         let task = match step {
-            ImageStep::Probe => ImageTask::Probe,
+            ImageStep::Probe => ImageTask::Probe {
+                limit: storage.decode_bytes(),
+            },
             ImageStep::Transferred(header) => ImageTask::Pixels {
                 source: PixelSource::Transferred(header),
                 reload,
@@ -313,9 +317,10 @@ impl Adapters {
                 storage
                     .origins
                     .make_output_room(&storage.output, plan.output);
-                let output = match storage.output.reserve(plan.output) {
-                    Ok(ticket) => ticket,
-                    Err(_) if !self.image_jobs.is_empty() => {
+                let len = usize::try_from(plan.output).map_err(|_| "image size overflow")?;
+                let output = match OwnedBytes::with_capacity(len, &storage.output, Domain::Image) {
+                    Ok(output) => output,
+                    Err(err) if err.code == RejectCode::Busy && !self.image_jobs.is_empty() => {
                         return Ok(Phase::Image(input, step));
                     }
                     Err(error) => {
@@ -333,17 +338,17 @@ impl Adapters {
                 ImageTask::Pixels { source, reload }
             }
         };
-        let temporary = storage
-            .temporary
-            .reserve(reservation.temporary)
-            .map_err(|e| format!("image decode limit: {}", e.message))?;
-        match self.decoder.submit(input, task, temporary) {
+        match self
+            .decoder
+            .submit(input, task, &storage.temporary, reservation.temporary)
+        {
             Ok(ticket) => {
                 self.image_jobs.insert(
                     ticket,
                     ActiveDecode {
                         load: id,
                         source: load.source.clone(),
+                        probing: matches!(step, ImageStep::Probe),
                         png_helper: reservation.png_helper,
                     },
                 );

@@ -1,7 +1,7 @@
 //! Device reference images for sampled mask composition, including padded targets.
 use super::{DeviceBackend, Error, Result, color_capture::capture, log, r01_fixture};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
 };
 use reel_ui::{
@@ -60,13 +60,7 @@ fn program(kind: usize) -> Result<Arc<MaskProgram>> {
 }
 
 fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFrame> {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 4096,
-            max_bytes: 64 << 20,
-        },
-    );
+    let pool = BudgetPool::new(64 << 20);
     let mut registry = ResourceRegistry::new(8).map_err(error)?;
     let mut handles = Vec::new();
     let mut images = Vec::new();
@@ -83,8 +77,7 @@ fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFram
                 ]);
             }
         }
-        let owned = OwnedBytes::new(pixels, pool.reserve(8 * 8 * 4).map_err(error)?)
-            .map_err(|e| error(e.reason))?;
+        let owned = OwnedBytes::new(pixels, &pool, Domain::Image).map_err(|e| error(e.reason))?;
         let handle = registry
             .register_image(
                 ResourceVersion {

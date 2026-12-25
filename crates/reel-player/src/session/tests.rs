@@ -167,7 +167,7 @@ pub(crate) fn mouse(kind: &str, point: (f64, f64)) -> PointerEvent {
 #[test]
 fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
     use crate::session::{Game, Progress, StoryState};
-    use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits};
+    use reel_core::budget::{BudgetPool, OwnedBytes};
     use reel_core::identity::{AssetKey, ContentVersion, ResourceVersion};
     use reel_engine::aside::{SliceBudget, VmLimits};
     use reel_ui::frame::{FrameDraw, FrameInfo, FrameOp};
@@ -285,25 +285,18 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
         VmLimits::default(),
     )
     .unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 128 << 20,
-        },
-    );
+    let pool = BudgetPool::new(128 << 20);
     let mut registry = ResourceRegistry::new(16).unwrap();
     let mut handles = Vec::new();
     let font = {
         let bytes = crate::TEST_SHAPING_FONT.to_vec();
-        let ticket = pool.reserve(bytes.len() as u64).unwrap();
         let handle = registry
             .register_font(
                 ResourceVersion {
                     key: AssetKey("author-scene/font".into()),
                     version: ContentVersion([1; 32]),
                 },
-                OwnedBytes::new(bytes, ticket).unwrap(),
+                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
             )
             .unwrap();
         handles.push(handle);

@@ -1,6 +1,6 @@
 //! Fast, owning IO submission. Adapters reserve a completion slot before accepting.
 use crate::{
-    budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits, checked_bytes},
+    budget::{OwnedBytes, QueueLimits, checked_bytes},
     identity::{AssetSource, ContentVersion, IoId, Priority, Scope},
     result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
@@ -116,7 +116,8 @@ pub struct ReadRequest {
     pub len: u32,
     pub priority: Priority,
     pub scope: Scope,
-    pub output: BudgetTicket,
+    /// Empty destination retained by the request until completion or cancellation.
+    pub output: OwnedBytes,
 }
 
 impl ReadRequest {
@@ -124,19 +125,15 @@ impl ReadRequest {
     /// Include the request and any adapter-owned continuation state in `storage`.
     /// The actual byte range is resolved against the asset at dispatch.
     pub fn queue_bytes(&self, storage: usize) -> Result<u64, RejectReason> {
-        if !matches!(
-            self.output.category(),
-            BudgetCategory::CpuInput | BudgetCategory::CpuOutput
-        ) || self.output.bytes() < u64::from(self.len)
-        {
+        if !self.output.as_slice().is_empty() || self.output.remaining() < self.len as usize {
             return Err(RejectReason::invalid(
-                "read output ticket missing or too small",
+                "read needs an empty destination covering the requested length",
             ));
         }
         checked_bytes(&[
             storage as u64,
             self.resource.key.0.capacity() as u64,
-            self.output.bytes(),
+            self.output.capacity() as u64,
         ])
     }
 }

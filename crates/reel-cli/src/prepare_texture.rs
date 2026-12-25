@@ -1,6 +1,5 @@
 //! Offline image conversion into portable linear-premultiplied texture blocks.
 use image::{ColorType, DynamicImage, RgbaImage, imageops, metadata::Cicp};
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_core::texture::{
     ColorEncoding, TextureDescriptor, TextureFormat, TextureHeader, TextureLayout,
     TextureStorageLayout,
@@ -224,19 +223,11 @@ pub(crate) fn encode_scaled_bounded(
             + (1 << 20),
     )
     .map_err(|_| "image workspace size overflow")?;
-    let pool = BudgetPool::new(
-        BudgetCategory::Temporary,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: memory_bytes,
-        },
-    );
-    let _reservation = pool.reserve(workspace).map_err(|error| {
-        format!(
-            "texture preparation needs {workspace} workspace bytes; limit is {memory_bytes}: {}",
-            error.message
-        )
-    })?;
+    if workspace > memory_bytes {
+        return Err(format!(
+            "texture preparation needs {workspace} workspace bytes, limit is {memory_bytes}"
+        ));
+    }
     let pixels = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let (descriptor, linear) = prepare_linear(pixels, options, scale)?;
     let (descriptor, blocks) = encode_texture(&linear, descriptor, options, &yuv_candidates)?;

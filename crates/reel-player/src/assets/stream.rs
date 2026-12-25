@@ -1,6 +1,6 @@
 //! Decoder workers submit and drain readers on the shared bounded IO lane.
 use reel_core::{
-    budget::{BudgetPool, OwnedBytes},
+    budget::{BudgetPool, OwnedBytes, Domain},
     identity::{AssetKey, AssetSource, Priority, Scope},
     io::{AssetIo, DescribeRequest, IoEvent, IoPayload, ReadDeadline, ReadRequest},
     result::{RejectCode, RejectReason, Terminal},
@@ -69,7 +69,7 @@ impl Shared {
             .admission
             .lock()
             .unwrap()
-            .next(self.input.available_bytes())
+            .next(self.input.available(Domain::Archive))
             .map(|(_, shared)| shared);
         if let Some(next) = next {
             next.wake.wake();
@@ -145,7 +145,8 @@ impl AssetStream {
     fn submit(&self, request: Request) -> Result<Option<reel_core::identity::IoId>, RejectReason> {
         let mut admission = self.shared.admission.lock().unwrap();
         let selected = if matches!(request, Request::Read { .. }) {
-            let Some((index, reader)) = admission.next(self.input.available_bytes()) else {
+            let Some((index, reader)) = admission.next(self.input.available(Domain::Archive))
+            else {
                 return Ok(None);
             };
             if !Arc::ptr_eq(&reader, &self.shared) {
@@ -156,7 +157,11 @@ impl AssetStream {
             None
         };
         let output = if let Request::Read { len, .. } = request {
-            Some(self.input.reserve(u64::from(len))?)
+            Some(OwnedBytes::with_capacity(
+                len as usize,
+                &self.input,
+                Domain::Archive,
+            )?)
         } else {
             None
         };
@@ -458,7 +463,7 @@ impl Streams {
 #[cfg(all(test, not(target_os = "vita")))]
 mod tests {
     use super::*;
-    use reel_core::budget::{BudgetCategory, QueueLimits};
+    use reel_core::budget::Domain;
     use std::time::{Duration, Instant};
 
     fn reader(deadline: ReadDeadline, input: &BudgetPool) -> Arc<Shared> {
@@ -487,14 +492,8 @@ mod tests {
     }
     #[test]
     fn fitting_deadlines_bypass_large_reads_without_starving_them() {
-        let input = BudgetPool::new(
-            BudgetCategory::CpuInput,
-            QueueLimits {
-                max_requests: 8,
-                max_bytes: 12,
-            },
-        );
-        let occupied = input.reserve(8).unwrap();
+        let input = BudgetPool::new(12);
+        let occupied = OwnedBytes::with_capacity(8, &input, Domain::Archive).unwrap();
         let now = Instant::now();
         let large = reader(ReadDeadline::at(now), &input);
         let late = reader(ReadDeadline::at(now + Duration::from_secs(2)), &input);
@@ -504,25 +503,25 @@ mod tests {
         queue(&mut admission, &late, 4);
         queue(&mut admission, &urgent, 4);
         for bypass in 0..4 {
-            let (index, selected) = admission.next(input.available_bytes()).unwrap();
+            let (index, selected) = admission.next(input.available(Domain::Archive)).unwrap();
             assert!(Arc::ptr_eq(&selected, &urgent));
             admission.admitted(index);
             assert_eq!(admission.waiters[0].bypasses, bypass + 1);
             queue(&mut admission, &urgent, 4);
         }
-        assert!(admission.next(input.available_bytes()).is_none());
+        assert!(admission.next(input.available(Domain::Archive)).is_none());
         drop(occupied);
-        let (index, selected) = admission.next(input.available_bytes()).unwrap();
+        let (index, selected) = admission.next(input.available(Domain::Archive)).unwrap();
         assert!(Arc::ptr_eq(&selected, &large));
         admission.admitted(index);
         urgent.deadline.pause(true);
         assert!(Arc::ptr_eq(
-            &admission.next(input.available_bytes()).unwrap().1,
+            &admission.next(input.available(Domain::Archive)).unwrap().1,
             &late
         ));
         drop(late);
         assert!(Arc::ptr_eq(
-            &admission.next(input.available_bytes()).unwrap().1,
+            &admission.next(input.available(Domain::Archive)).unwrap().1,
             &urgent
         ));
     }

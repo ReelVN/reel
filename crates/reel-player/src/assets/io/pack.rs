@@ -1,6 +1,6 @@
 use super::{ReadFile, ReadHandle, directory, failure, file::File};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, BudgetTicket},
+    budget::{Domain, BudgetPool},
     identity::{AssetSource, ContentVersion},
     io::{AssetInfo, IoError, IoErrorCode},
 };
@@ -67,18 +67,34 @@ impl Archives {
 
 pub(super) struct MountedIndexes {
     volumes: Vec<ArchiveIndex>,
-    _storage: BudgetTicket,
+    pool: BudgetPool,
+    bytes: u64,
 }
 struct Workspace {
     scratch: ReadScratch,
     source: Option<usize>,
-    _ticket: BudgetTicket,
 }
 pub(super) struct Files {
     files: Vec<File>,
     indexes: Arc<MountedIndexes>,
     overlay: Option<directory::Files>,
     workspace: Option<Box<Workspace>>,
+    temporary: BudgetPool,
+}
+impl Drop for MountedIndexes {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.volumes));
+        self.pool.release(Domain::Archive, self.bytes)
+    }
+}
+impl Drop for Files {
+    fn drop(&mut self) {
+        if let Some(workspace) = self.workspace.take() {
+            drop(workspace);
+            self.temporary
+                .release(Domain::Archive, archive::SCRATCH_BYTES as u64)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -103,28 +119,29 @@ impl Files {
             volumes,
             bytes,
         } = archives;
-        let storage = metadata.reserve(bytes).map_err(|e| failure(e.message))?;
-        let workspace = if volumes.iter().any(ArchiveIndex::has_block_entries) {
-            let ticket = temporary
-                .reserve(archive::SCRATCH_BYTES as u64)
+        metadata
+            .try_reserve(Domain::Archive, bytes)
+            .map_err(|e| failure(e.message))?;
+        let indexes = Arc::new(MountedIndexes {
+            volumes,
+            pool: metadata.clone(),
+            bytes,
+        });
+        let workspace = if indexes.volumes.iter().any(ArchiveIndex::has_block_entries) {
+            temporary
+                .try_reserve(Domain::Archive, archive::SCRATCH_BYTES as u64)
                 .map_err(|e| failure(format!("archive workspace: {}", e.message)))?;
-            if ticket.category() != BudgetCategory::Temporary {
-                return Err(failure("archive workspace requires a temporary budget"));
-            }
             Some(Box::new(Workspace {
                 scratch: ReadScratch::new(),
                 source: None,
-                _ticket: ticket,
             }))
         } else {
             None
         };
         Ok(Self {
             files,
-            indexes: Arc::new(MountedIndexes {
-                volumes,
-                _storage: storage,
-            }),
+            indexes,
+            temporary: temporary.clone(),
             overlay,
             workspace,
         })

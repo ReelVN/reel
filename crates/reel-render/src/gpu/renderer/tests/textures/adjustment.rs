@@ -49,19 +49,12 @@ fn adjusted_frame(
 
 #[test]
 fn zero_gain_preserves_filtered_alpha_for_native_and_packed_images() {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(4).unwrap();
     let bytes = vec![
         0, 0, 0, 0, 48, 16, 32, 64, 16, 100, 48, 128, 200, 160, 80, 255, 0, 0, 0, 255, 64, 64, 64,
         255, 128, 128, 128, 255, 255, 255, 255, 255,
     ];
-    let ticket = pool.reserve(bytes.capacity() as u64).unwrap();
     let handle = registry
         .register_texture(
             ResourceVersion {
@@ -76,7 +69,7 @@ fn zero_gain_preserves_filtered_alpha_for_native_and_packed_images() {
                     source_encoding: ColorEncoding::Linear,
                     layout: TextureLayout::identity([4, 2]),
                 },
-                OwnedBytes::new(bytes, ticket).unwrap(),
+                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
             )
             .unwrap(),
         )

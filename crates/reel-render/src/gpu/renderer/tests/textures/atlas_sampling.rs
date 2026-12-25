@@ -108,13 +108,7 @@ fn panned_image(lease: ResourceLease) -> RenderFrame {
 
 #[test]
 fn atlas_repeat_and_alias_match_standalone_pixels() {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(4).unwrap();
     let pixels: Vec<u8> = (0..4)
         .flat_map(|y| (0..4).flat_map(move |x| [x * 60, y * 60, 240 - x * 40, 255]))
@@ -131,7 +125,6 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
         version: ContentVersion([9; 32]),
     };
     let upload = |registry: &mut ResourceRegistry, name: &str, size, data: Vec<u8>| {
-        let ticket = pool.reserve(data.capacity() as u64).unwrap();
         registry
             .register_texture(
                 version(name),
@@ -143,7 +136,7 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
                         source_encoding: ColorEncoding::Linear,
                         layout: TextureLayout::identity(size),
                     },
-                    OwnedBytes::new(data, ticket).unwrap(),
+                    OwnedBytes::new(data, &pool, reel_core::budget::Domain::Image).unwrap(),
                 )
                 .unwrap(),
             )

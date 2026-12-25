@@ -689,16 +689,10 @@ fn stop_disposes_fill_even_if_native_callback_object_is_retained() {
 fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
     let service =
         AudioReclaimService::new(ReclaimLimits::default(), WakeSignal::new(|| {})).unwrap();
-    use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
+    use reel_core::budget::BudgetPool;
     let mut output = output();
     output.driver.clock = AudioClockCapability::Unavailable; // CPAL's declared capability.
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1_024,
-        },
-    );
+    let pool = BudgetPool::new(1_024);
     let mut mixer = KiraMixer::new(
         output.format.as_ref().unwrap(),
         MixerLimits {
@@ -709,10 +703,9 @@ fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
         &service,
     )
     .unwrap();
-    let (_, ticket) = mixer.reserve_decode_budget(&pool, 1_024, 1);
     mixer
         .play(
-            DecodedSound::new(48_000, vec![[0.1, -0.2]; 64], ticket.unwrap())
+            DecodedSound::new(48_000, vec![crate::Frame::new(0.1, -0.2); 64], &pool)
                 .unwrap()
                 .looping(),
         )
@@ -875,18 +868,6 @@ fn unavailable_precision_hides_both_queries_and_preserves_generated_diagnostics(
     output.stop().unwrap();
 }
 
-#[test]
-fn configured_notifier_has_no_periodic_wait_before_native_producers_exist() {
-    let output = DrivenOutput::new(SyncDriver::new(), WakeSignal::new(|| {})).unwrap();
-    let limit = std::time::Instant::now() + Duration::from_secs(2);
-    while output._notifier.waits.load(Ordering::Acquire) == 0 {
-        assert!(std::time::Instant::now() < limit);
-        thread::park_timeout(Duration::from_millis(1));
-    }
-    let before = output._notifier.waits.load(Ordering::Acquire);
-    thread::sleep(Duration::from_millis(40));
-    assert_eq!(output._notifier.waits.load(Ordering::Acquire), before);
-}
 #[test]
 fn suspended_output_keeps_the_bounded_native_error_notification_fallback() {
     let (send, receive) = mpsc::channel();

@@ -1,9 +1,6 @@
 //! Real Masonry recording widget with controlled pre/own/post records and scrolling.
 use super::fixture::{StageGroup, root};
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
-    identity::SurfaceEpoch,
-};
+use reel_core::{budget::BudgetPool, identity::SurfaceEpoch};
 use reel_ui::{
     accesskit::{Node, Role},
     app::RenderRoot,
@@ -140,13 +137,7 @@ pub fn step_budget() -> StepBudget {
     }
 }
 pub fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 16,
-            max_bytes: 256 * 1024 * 1024,
-        },
-    )
+    BudgetPool::new(256 * 1024 * 1024)
 }
 pub fn bridge(root: RenderRoot) -> PresentationBridge {
     PresentationBridge::new(root, SurfaceEpoch(1), 4)

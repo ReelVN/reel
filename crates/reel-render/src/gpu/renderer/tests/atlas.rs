@@ -37,13 +37,12 @@ fn fixture() -> (
             });
         }
     }
-    let count = bytes.len() as u64;
     let page = registry
         .register_texture(
             version("page"),
             TexturePayload::new(
                 descriptor,
-                OwnedBytes::new(bytes, pool.reserve(count).unwrap()).unwrap(),
+                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
             )
             .unwrap(),
         )

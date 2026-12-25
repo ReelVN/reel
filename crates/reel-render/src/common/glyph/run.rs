@@ -103,8 +103,7 @@ impl<'a> RasterRun<'a> {
         }
     }
 
-    /// Rasterize a bounded set of distinct missing glyphs. Each bitmap owns its
-    /// shared-budget reservation; ordering and errors follow the input indices.
+    /// Rasterize distinct missing glyphs, returning results in input order.
     #[cfg(feature = "wgpu")]
     pub fn batch(
         &self,

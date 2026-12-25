@@ -35,7 +35,12 @@ fn resource(pool: &BudgetPool) -> (ResourceRegistry, ResourceLease) {
             },
             TexturePayload::new(
                 descriptor,
-                OwnedBytes::new(vec![255; bytes as usize], pool.reserve(bytes).unwrap()).unwrap(),
+                OwnedBytes::new(
+                    vec![255; bytes as usize],
+                    &pool,
+                    reel_core::budget::Domain::Image,
+                )
+                .unwrap(),
             )
             .unwrap(),
         )

@@ -3,11 +3,10 @@ use super::{
     Gpu, GpuError, GpuLimits,
     glyph_cache::GlyphCache,
     image_plan,
-    renderer::Budgets,
     resources::{self, Image},
 };
 use crate::common::resources::{CachedImages, FrameRequest, ResidentImage, UploadOwners};
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::resources::{ResourceHandle, ResourceLease, ResourcePixels, ResourceView};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -119,7 +118,7 @@ impl ImageCache {
         self.retired.lock().unwrap().submitted();
     }
     pub(super) fn usage(&self) -> [u64; 3] {
-        let bytes = |image: &Arc<Image>| image.residency.as_ref().map_or(0, BudgetTicket::bytes);
+        let bytes = |image: &Arc<Image>| image.bytes;
         let cached = self
             .images
             .lock()
@@ -197,7 +196,7 @@ impl ImageCache {
         gpu: &Gpu,
         request: FrameRequest<'_>,
         required: &mut [image_plan::Required<'_>],
-        budgets: &Budgets,
+        pool: &BudgetPool,
         owner: &Arc<()>,
         glyphs: &GlyphCache,
     ) -> Result<HashMap<ResourceHandle, Arc<Image>>, GpuError> {
@@ -246,7 +245,6 @@ impl ImageCache {
             return Err(GpuError::PixelsNeeded(demand));
         }
         let limit = gpu.limits.resource_bytes;
-        let pool = &budgets.resources;
         let resident = required
             .iter()
             .try_fold(0u64, |n, item| n.checked_add(item.resident))
@@ -271,7 +269,6 @@ impl ImageCache {
             });
         let mut uploaded = Vec::with_capacity(capacity);
         let mut staging = super::upload::Batch::new(capacity + mapped);
-        let reserve_gpu = |bytes| super::upload::reserve(gpu, budgets, bytes);
         let mut deferred = None;
         let mut started = pacing.as_ref().map(|_| Instant::now());
         let mut converted = 0;
@@ -334,8 +331,8 @@ impl ImageCache {
                 (format, source, rows)
             });
             if resident != 0 {
-                glyphs.make_room(pool, resident, limit);
-                self.make_room(pool, resident, limit);
+                glyphs.make_room(pool, resident);
+                self.make_room(pool, resident);
             }
             if let Some(base_row_bytes) = row {
                 let texture = item.texture.map(|layout| {
@@ -348,19 +345,18 @@ impl ImageCache {
                         let mut image = if let Some(image) = recycled.take() {
                             image
                         } else {
-                            let residency = reserve_gpu(item.resident)?;
-                            let mut image = if let Some((format, source, _)) = &raster {
-                                resources::create_image(
-                                    gpu,
-                                    [source.width, source.height],
-                                    *format,
-                                )?
-                            } else {
-                                let (descriptor, layout) = texture.expect("planned texture");
-                                resources::create_texture(gpu, descriptor, layout, item.at)?
-                            };
-                            image.residency = Some(residency);
-                            image
+                            Image::allocate(pool, resident, || {
+                                if let Some((format, source, _)) = &raster {
+                                    resources::create_image(
+                                        gpu,
+                                        [source.width, source.height],
+                                        *format,
+                                    )
+                                } else {
+                                    let (descriptor, layout) = texture.expect("planned texture");
+                                    resources::create_texture(gpu, descriptor, layout, item.at)
+                                }
+                            })?
                         };
                         let rows = if let Some((_, source, rows)) = raster {
                             image.layout = reel_core::texture::TextureLayout::identity(image.size);
@@ -441,15 +437,11 @@ impl ImageCache {
             } else if let ResourceView::Yuv420(source) = item.source.view() {
                 // A video frame is indivisible and does not measure row conversion.
                 started = None;
-                let residency = if let Some(image) = &mut recycled {
-                    image.residency.take().unwrap()
-                } else {
-                    reserve_gpu(item.resident)?
-                };
                 let upload = self.staging.lock().unwrap().acquire(gpu, item.staging)?;
-                let mut image = super::video::upload(gpu, &mut encoder, source, recycled, &upload)?;
+                let mut image = Image::allocate(pool, resident, || {
+                    super::video::upload(gpu, &mut encoder, source, recycled, &upload)
+                })?;
                 staging.buffers.push(upload);
-                image.residency = Some(residency);
                 image.source = Some(item.source.downgrade());
                 let image = Arc::new(image);
                 images.insert(handle, image.clone());
@@ -545,10 +537,7 @@ impl ImageCache {
     fn recycle(&self, item: &image_plan::Required<'_>) -> Option<Image> {
         let image = self.retired.lock().unwrap().take_if(|image| {
             reusable(image)
-                && image
-                    .residency
-                    .as_ref()
-                    .is_some_and(|ticket| ticket.bytes() == item.resident)
+                && image.bytes == item.resident
                 && if let Some(source) = item.source.image_descriptor() {
                     image.yuv.is_none()
                         && image.texture_format.is_none()
@@ -602,20 +591,15 @@ impl ImageCache {
         uploads.len() != before
     }
 
-    pub(super) fn make_room(&self, pool: &BudgetPool, cost: u64, limit: u64) {
+    pub(super) fn make_room(&self, pool: &BudgetPool, cost: u64) {
         // In-flight and prepared users hold their own Arc. Only unused cache
         // entries can release residency, without waiting for the device here.
-        if cost > limit.saturating_sub(pool.usage().bytes) {
-            self.retired
-                .lock()
-                .unwrap()
-                .reclaim(pool, cost, limit, reusable);
+        if cost > pool.available(Domain::Texture) {
+            self.retired.lock().unwrap().reclaim(pool, cost, reusable);
             self.images
                 .lock()
                 .unwrap()
-                .reclaim(pool, cost, limit, |entry| {
-                    Arc::strong_count(&entry.image) == 1
-                });
+                .reclaim(pool, cost, |entry| Arc::strong_count(&entry.image) == 1);
         }
     }
 }

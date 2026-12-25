@@ -59,7 +59,8 @@ impl RecentImages {
     }
 
     fn make_room(&mut self, output: &BudgetPool, bytes: u64) {
-        while self.decoded_bytes != 0 && bytes > output.available_bytes() {
+        while self.decoded_bytes != 0 && bytes > output.available(reel_core::budget::Domain::Image)
+        {
             self.evict_decoded();
         }
     }
@@ -211,7 +212,7 @@ mod tests {
     use super::*;
     use reel_core::budget::OwnedBytes;
     use reel_core::{
-        budget::{BudgetCategory, QueueLimits},
+        budget::Domain,
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::resources::ResourceRegistry;
@@ -221,13 +222,7 @@ mod tests {
     };
 
     fn pool(bytes: u64) -> BudgetPool {
-        BudgetPool::new(
-            BudgetCategory::Metadata,
-            QueueLimits {
-                max_requests: 10000,
-                max_bytes: bytes,
-            },
-        )
+        BudgetPool::new(bytes)
     }
     fn load(version: ResourceVersion) -> Load {
         Load::new(version.into(), AssetKind::Image)
@@ -246,7 +241,7 @@ mod tests {
             let handle = registry
                 .register_image(
                     version,
-                    OwnedBytes::new(vec![i as u8; 4], data.reserve(4).unwrap()).unwrap(),
+                    OwnedBytes::new(vec![i as u8; 4], &data, Domain::Image).unwrap(),
                     [1, 1],
                     ImageFormat::Rgba8,
                     ImageAlphaType::Alpha,

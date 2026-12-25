@@ -24,19 +24,13 @@ fn capture_keeps_the_first_response_and_releases_its_request_root() {
     drive(&mut vm, false);
     let id = vm.take_capture_request().unwrap().unwrap().id;
     assert!(vm.capture_pending(id).unwrap());
-    use reel_core::budget::{OwnedBytes, BudgetPool, BudgetCategory, QueueLimits};
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuInput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1,
-        },
-    );
-    let byte = |n| Ok(OwnedBytes::new(vec![n], pool.reserve(1).unwrap()).unwrap());
+    use reel_core::budget::{OwnedBytes, BudgetPool, Domain};
+    let pool = BudgetPool::new(1);
+    let byte = |n| Ok(OwnedBytes::new(vec![n], &pool, Domain::Archive).unwrap());
     assert!(vm.complete_capture_request(id, byte(17)).unwrap());
     assert!(!vm.capture_pending(id).unwrap());
     assert!(!vm.complete_capture_request(id, byte(99)).unwrap());
-    assert_eq!(pool.available_bytes(), 1);
+    assert_eq!(pool.available(Domain::Archive), 1);
 
     collect(&mut vm);
     assert_eq!(vm.vm.heap().stats().roots, roots);

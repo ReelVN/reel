@@ -13,13 +13,7 @@ use reel_ui::{
 };
 
 fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 16 << 20,
-        },
-    );
+    let pool = BudgetPool::new(16 << 20);
     let mut registry = ResourceRegistry::new(1).unwrap();
     let version = ResourceVersion {
         key: AssetKey("sprite".into()),
@@ -43,8 +37,12 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
                 version,
                 TexturePayload::new(
                     descriptor,
-                    OwnedBytes::new(vec![0; length as usize], pool.reserve(length).unwrap())
-                        .unwrap(),
+                    OwnedBytes::new(
+                        vec![0; length as usize],
+                        &pool,
+                        reel_core::budget::Domain::Image,
+                    )
+                    .unwrap(),
                 )
                 .unwrap(),
             )
@@ -53,8 +51,12 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
         registry
             .register_image(
                 version,
-                OwnedBytes::new(vec![255; 48 * 24 * 4], pool.reserve(48 * 24 * 4).unwrap())
-                    .unwrap(),
+                OwnedBytes::new(
+                    vec![255; 48 * 24 * 4],
+                    &pool,
+                    reel_core::budget::Domain::Image,
+                )
+                .unwrap(),
                 [48, 24],
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,

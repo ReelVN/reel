@@ -141,14 +141,8 @@ fn frames_with_chain(
     )
     .unwrap();
     let bytes = fragment.source.into_bytes();
-    let pool = reel_core::budget::BudgetPool::new(
-        reel_core::budget::BudgetCategory::CpuOutput,
-        reel_core::budget::QueueLimits {
-            max_requests: 1024,
-            max_bytes: 16 << 20,
-        },
-    );
-    let bytes = OwnedBytes::new(bytes.clone(), pool.reserve(bytes.len() as u64).unwrap()).unwrap();
+    let pool = reel_core::budget::BudgetPool::new(16 << 20);
+    let bytes = OwnedBytes::new(bytes.clone(), &pool, reel_core::budget::Domain::Image).unwrap();
     let mut registry = ResourceRegistry::new(8).unwrap();
     let shader = registry
         .register_effect_shader(
@@ -171,7 +165,8 @@ fn frames_with_chain(
                     vec![
                         0, 0, 0, 255, 32, 64, 96, 128, 128, 64, 32, 192, 255, 255, 255, 255,
                     ],
-                    pool.reserve(16).unwrap(),
+                    &pool,
+                    reel_core::budget::Domain::Image,
                 )
                 .unwrap(),
                 [2, 2],
@@ -401,16 +396,9 @@ fn mixed_extent_effect_frame() -> RenderFrame {
         fragment.source.as_bytes(),
     )
     .unwrap();
-    let pool = reel_core::budget::BudgetPool::new(
-        reel_core::budget::BudgetCategory::CpuOutput,
-        reel_core::budget::QueueLimits {
-            max_requests: 1024,
-            max_bytes: 16 << 20,
-        },
-    );
+    let pool = reel_core::budget::BudgetPool::new(16 << 20);
     let payload = fragment.source.into_bytes();
-    let bytes =
-        OwnedBytes::new(payload.clone(), pool.reserve(payload.len() as u64).unwrap()).unwrap();
+    let bytes = OwnedBytes::new(payload.clone(), &pool, reel_core::budget::Domain::Image).unwrap();
     let mut registry = ResourceRegistry::new(8).unwrap();
     let shader = registry
         .register_effect_shader(

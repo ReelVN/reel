@@ -37,6 +37,8 @@ mod mixer;
 mod output;
 mod pcm;
 mod worker_event;
+/// A decoded stereo PCM frame.
+pub use reel_audio::Frame;
 pub use contracts::*;
 pub use maintenance::{AudioReclaimService, ReclaimLimits, ReclaimStatus};
 pub use mixer::{

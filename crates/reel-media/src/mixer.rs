@@ -21,7 +21,7 @@ use reel_audio::{
 use reel_core::wake::WakeSignal;
 use reel_core::{
     audio::{AudioLoopRegion, AudioRate, ContentRate},
-    budget::{BudgetPool, BudgetTicket},
+    budget::{BudgetPool, Domain},
     result::{RejectCode, RejectReason, Rejected},
 };
 use std::{
@@ -94,23 +94,39 @@ impl Default for MixerLimits {
     }
 }
 
-/// Predecoded samples and their residency reservation. Does no file IO.
-/// Ticket covers input capacity + converted Frame storage during construction,
-/// and remains conservatively charged until Kira's control-side reclamation.
+/// Static PCM or a bounded stream window. Its storage stays live until
+/// the last playback or decoding owner releases the frames.
 #[derive(Debug)]
 pub struct DecodedSound {
     data: StaticSoundData,
     budget: Arc<Residency>,
     control: Option<std::sync::Weak<stream::Control>>,
 }
-/// Every internal PCM alias owns this same reservation. Declaration order ensures
-/// the actual ticket is returned before the final physical-release publication.
+/// Static PCM and stream blocks follow the same retirement path. Each alias
+/// drops its frames before this shared owner publishes the physical release.
 #[derive(Debug)]
 struct Residency {
-    ticket: BudgetTicket,
+    pool: BudgetPool,
+    bytes: u64,
     release: std::sync::Mutex<Option<PhysicalRelease>>,
 }
-pub type DecodedSoundRequest = (u32, Vec<[f32; 2]>, BudgetTicket);
+impl Residency {
+    fn new(pool: BudgetPool, bytes: u64) -> Result<Self, RejectReason> {
+        pool.try_reserve(Domain::Media, bytes)?;
+        Ok(Self {
+            pool,
+            bytes,
+            release: std::sync::Mutex::new(None),
+        })
+    }
+}
+impl Drop for Residency {
+    fn drop(&mut self) {
+        self.pool.release(Domain::Media, self.bytes);
+    }
+}
+/// The original sample rate and PCM allocation returned on rejection.
+pub type DecodedSoundRequest = (u32, Vec<Frame>);
 impl DecodedSound {
     fn prepare_for(&self, host: &Arc<crate::maintenance::ServiceShared>) -> bool {
         self.control
@@ -121,73 +137,38 @@ impl DecodedSound {
                 control.prepared()
             })
     }
+    /// Adopt interleaved stereo frames without copying or converting their storage.
     pub fn new(
         sample_rate_hz: u32,
-        frames: Vec<[f32; 2]>,
-        ticket: BudgetTicket,
+        frames: Vec<Frame>,
+        pool: &BudgetPool,
     ) -> Result<Self, Rejected<DecodedSoundRequest>> {
-        let required = (frames.capacity() as u64)
-            .checked_add(frames.len() as u64)
-            .and_then(|n| n.checked_mul(8));
-        if sample_rate_hz == 0 || frames.is_empty() || required.is_none_or(|n| n > ticket.bytes()) {
-            return Err(Rejected {
-                request: (sample_rate_hz, frames, ticket),
-                reason: RejectReason::new(
-                    RejectCode::InvalidRequest,
-                    "invalid PCM or ticket does not cover input and converted storage",
-                ),
-            });
-        }
-        let data = StaticSoundData {
-            sample_rate: sample_rate_hz,
-            frames: frames
-                .into_iter()
-                .map(|[left, right]| Frame::new(left, right))
-                .collect(),
-            settings: StaticSoundSettings::default(),
-            slice: None,
+        let storage = if sample_rate_hz == 0 || frames.is_empty() {
+            Err(RejectReason::invalid("empty PCM or zero sample rate"))
+        } else {
+            Residency::new(
+                pool.clone(),
+                (frames.capacity() * size_of::<Frame>()) as u64,
+            )
+        };
+        let budget = match storage {
+            Ok(storage) => Arc::new(storage),
+            Err(reason) => {
+                return Err(Rejected {
+                    request: (sample_rate_hz, frames),
+                    reason,
+                });
+            }
         };
         Ok(Self {
-            data,
+            data: StaticSoundData {
+                sample_rate: sample_rate_hz,
+                frames: frames.into(),
+                settings: StaticSoundSettings::default(),
+                slice: None,
+            },
             control: None,
-            budget: Arc::new(Residency {
-                ticket,
-                release: std::sync::Mutex::new(None),
-            }),
-        })
-    }
-    /// Decode off the realtime thread, reserving PCM growth and checking cancellation.
-    #[cfg(feature = "decode")]
-    pub fn decode(
-        bytes: impl AsRef<[u8]> + Send + Sync + 'static,
-        mut ticket: BudgetTicket,
-        cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Result<Self, String> {
-        let data = StaticSoundData::decode_with(Box::new(std::io::Cursor::new(bytes)), |bytes| {
-            if cancelled.load(Ordering::Acquire) {
-                return Err(std::io::Error::other("audio decode cancelled"));
-            }
-            ticket.resize(bytes as u64).map_err(|e| {
-                std::io::Error::other(format!(
-                    "audio PCM decode needs {bytes} bytes: {}",
-                    e.message
-                ))
-            })
-        })
-        .map_err(|e| e.to_string())?;
-        if data.frames.is_empty() {
-            return Err("audio contains no PCM frames".into());
-        }
-        ticket
-            .resize((data.frames.len() * std::mem::size_of::<Frame>()) as u64)
-            .map_err(|e| e.message)?;
-        Ok(Self {
-            data,
-            control: None,
-            budget: Arc::new(Residency {
-                ticket,
-                release: std::sync::Mutex::new(None),
-            }),
+            budget,
         })
     }
     /// Set initial gain before admission; no first-buffer volume race.
@@ -285,7 +266,7 @@ impl DecodedSound {
         self
     }
     pub fn resident_bytes(&self) -> u64 {
-        self.budget.ticket.bytes()
+        self.budget.bytes
     }
     /// Called before admission while this request has no internal PCM aliases.
     pub(crate) fn track_retirement(&mut self, release: PhysicalRelease) {
@@ -299,12 +280,12 @@ impl DecodedSound {
         drop(self.budget.release.lock().unwrap().take());
     }
 }
-struct BudgetedData {
+struct QueuedData {
     data: StaticSoundData,
     budget: Arc<Residency>,
     capacity: usize,
 }
-impl SoundData for BudgetedData {
+impl SoundData for QueuedData {
     type Error = ();
     type Handle = (StaticSoundHandle, StaticSoundQueue);
     fn into_sound(self) -> Result<(Box<dyn Sound>, Self::Handle), ()> {
@@ -365,14 +346,6 @@ impl PlaybackSlots {
         Layout::array::<(u64, PlaybackBounds)>(bounds).ok()?;
         Some(Self { incoming, bounds })
     }
-
-    fn storage_bytes(&self) -> Option<u64> {
-        let per_bound = size_of::<(u64, PlaybackBounds)>() as u64 + stream::control::CONTROL_BYTES;
-        let history = (self.bounds as u64).checked_mul(per_bound)?;
-        StaticSoundQueue::segment_storage_bytes(self.incoming)
-            .checked_add(history)?
-            .checked_add(size_of::<Option<StaticSoundQueue>>() as u64)
-    }
 }
 
 /// Kira native handles stay private to this adapter. Capacity and all control
@@ -400,7 +373,6 @@ pub struct KiraMixer {
     signal: Arc<RetirementSignal>,
     max_sounds: usize,
     playback_slots: PlaybackSlots,
-    queue_bytes: u64,
     reclaim_cursor: usize,
 }
 /// A count of pure ownership transfers. Destruction/budget return is asynchronous.
@@ -410,7 +382,7 @@ pub struct ReclaimProgress {
     pub transferred_sounds: usize,
     /// A reached quota requests another maintenance turn even if the queue
     /// happens to be empty. False only observed no currently published garbage;
-    /// active sounds or a retirement in flight still own their PCM/tickets.
+    /// active sounds or a retirement in flight still own their PCM.
     pub needs_maintenance: bool,
 }
 impl KiraMixer {
@@ -478,30 +450,6 @@ impl KiraMixer {
         }
         let playback_slots =
             PlaybackSlots::new(limits.max_queued_segments).ok_or_else(invalid_limits)?;
-        // Cache storage survives while a Sound is active, on any group's unused
-        // queue, or in the shared normal queue/worker. Queued segments have no
-        // voice cache until they replace the current source of that same Sound.
-        let stream_cache_bytes = (limits.max_sounds as u64)
-            .checked_mul((AudioGroup::ALL.len() + 1) as u64)
-            .and_then(|voices| voices.checked_add(service.limits().queued_work as u64))
-            .and_then(|voices| voices.checked_add(1))
-            .and_then(|voices| {
-                voices.checked_mul(
-                    (reel_audio::sound::static_sound::STREAM_CACHE_BYTES + size_of::<SourceOwner>())
-                        as u64,
-                )
-            })
-            .ok_or_else(|| {
-                AudioError::new(
-                    AudioErrorKind::InvalidRequest,
-                    "voice cache accounting overflow",
-                )
-            })?;
-        let queue_bytes = playback_slots
-            .storage_bytes()
-            .and_then(|bytes| bytes.checked_mul(limits.max_sounds as u64))
-            .and_then(|bytes| bytes.checked_add(stream_cache_bytes))
-            .ok_or_else(invalid_limits)?;
         let (signal, renderer_credit, manager_credit) = service.reserve_generation()?;
         let manager = AudioManager::<Bridge>::new(AudioManagerSettings {
             backend_settings: (format.sample_rate_hz, signal.clone(), renderer_credit),
@@ -549,7 +497,6 @@ impl KiraMixer {
             signal,
             max_sounds: limits.max_sounds,
             playback_slots,
-            queue_bytes,
             reclaim_cursor: 0,
         })
     }
@@ -618,18 +565,6 @@ impl KiraMixer {
             needs_maintenance,
         }
     }
-    /// Attempt transfer BEFORE reserving construction memory. Never waits for
-    /// budget: Busy is retried after completion wake, including a transfer with
-    /// no physical release yet. Allocate/decode only after the ticket is Ok.
-    pub fn reserve_decode_budget(
-        &mut self,
-        pool: &BudgetPool,
-        bytes: u64,
-        reclaim_limit: usize,
-    ) -> (ReclaimProgress, Result<BudgetTicket, RejectReason>) {
-        let progress = self.reclaim_unused(reclaim_limit);
-        (progress, pool.reserve(bytes))
-    }
     /// Rejection returns the unchanged unaccepted request. Success transfers
     /// EVERY internal PCM reference, including the original data, to the worker.
     pub fn play(&mut self, sound: DecodedSound) -> Result<Playback, Rejected<DecodedSound>> {
@@ -693,7 +628,7 @@ impl KiraMixer {
         }) else {
             return Err(reject(sound));
         };
-        let data = BudgetedData {
+        let data = QueuedData {
             data: sound.data.clone(),
             budget: sound.budget.clone(),
             capacity: self.playback_slots.incoming,
@@ -821,9 +756,6 @@ impl KiraMixer {
         signal.shared.notify_control();
         playback.sync_decode();
         Ok(())
-    }
-    pub(crate) fn queue_bytes(&self) -> u64 {
-        self.queue_bytes
     }
 }
 /// Small transport metadata; never retains a second PCM allocation.

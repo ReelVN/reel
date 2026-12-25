@@ -1,8 +1,8 @@
 //! Per-track queue admission and worker-owned partial PCM publication.
-use super::{PcmResidency, ResidentFrame, Sample, Shared, StreamSoundData, VideoOptions};
+use super::{PcmRing, Sample, Shared, StreamSoundData, VideoOptions};
 use crate::video::{AudioFrames, DecodeDemand, DecodedPacket, MediaRead, VideoDecoderFactory};
 use reel_audio::Frame;
-use reel_core::budget::BudgetPool;
+use reel_core::budget::{BudgetPool, Domain};
 use std::{
     sync::{Arc, atomic::Ordering},
     task::Poll,
@@ -81,10 +81,13 @@ pub(super) fn decode(
         let bytes = std::alloc::Layout::array::<Sample>(options.queued_audio_frames)
             .map_err(|_| "video PCM ring capacity overflow")?
             .size() as u64;
-        let ticket = budget
-            .reserve(bytes)
+        budget
+            .try_reserve(Domain::Media, bytes)
             .map_err(|e| crate::video::budget_failure(&budget, "PCM ring", bytes, e).message)?;
-        let residency = Arc::new(PcmResidency { _ticket: ticket });
+        let residency = Arc::new(PcmRing {
+            pool: budget.clone(),
+            bytes,
+        });
         let (producer, consumer) = rtrb::RingBuffer::new(options.queued_audio_frames);
         let track = StreamSoundData {
             consumer,
@@ -108,7 +111,6 @@ pub(super) fn decode(
         state.info = Some(info.clone());
     }
     shared.wake.wake();
-    let plane_bytes = decoder.video_output_bytes();
     let end = endpoint.unwrap_or(f64::INFINITY);
     let mut picture_end = options.start.as_secs_f64();
     let mut pending: Option<PendingAudio> = None;
@@ -125,7 +127,7 @@ pub(super) fn decode(
                 let video_seconds = {
                     let state = shared.state.lock().unwrap();
                     state.frames.back().map_or(0., |frame| {
-                        (frame.frame.pts + frame.frame.duration - state.position).max(0.)
+                        (frame.pts + frame.duration - state.position).max(0.)
                     })
                 };
                 let seconds = if !decoder.audio_finished()
@@ -208,22 +210,12 @@ pub(super) fn decode(
             shared.available.wait(timeout)?;
             continue;
         }
-        // Only requested output needs a reservation. A retained partial PCM
-        // packet keeps its own ticket while a picture is being decoded.
-        let mut storage = if demand.video && plane_bytes != 0 {
-            Some(budget.reserve(plane_bytes).map_err(|e| {
-                crate::video::budget_failure(&budget, "picture output", plane_bytes, e).message
-            })?)
-        } else {
-            None
-        };
         let packet = {
             let _profile = reel_core::profile::Scope::new(reel_core::profile::Phase::VideoDecode);
             decoder.poll_packet(demand)?
         };
         match packet {
             Poll::Pending => {
-                drop(storage);
                 shared.available.wait(Some(Duration::from_millis(2)))?;
             }
             Poll::Ready(None) => {
@@ -238,23 +230,11 @@ pub(super) fn decode(
                 }
                 frame.duration = frame.duration.min(end - frame.pts);
                 picture_end = picture_end.max(frame.pts + frame.duration);
-                let bytes = frame.planes.iter().map(|p| p.capacity() as u64).sum();
-                let resize_error = |e| {
-                    crate::video::budget_failure(&budget, "picture output resize", bytes, e).message
-                };
-                if let Some(ticket) = &mut storage {
-                    ticket.resize(bytes).map_err(resize_error)?;
-                } else if bytes != 0 {
-                    storage = Some(budget.reserve(bytes).map_err(resize_error)?);
-                }
                 let mut state = shared.state.lock().unwrap();
                 if state.terminal.is_some() {
                     return Ok(());
                 }
-                state.frames.push_back(Arc::new(ResidentFrame {
-                    frame,
-                    _ticket: storage,
-                }));
+                state.frames.push_back(frame);
                 reel_core::profile::count(reel_core::profile::Phase::VideoQueued);
                 drop(state);
                 shared.wake.wake();
@@ -262,14 +242,6 @@ pub(super) fn decode(
             Poll::Ready(Some(DecodedPacket::Audio(packet))) => {
                 if !demand.audio || Some(packet.sample_rate) != info.audio_sample_rate {
                     return Err("video decoder returned unexpected PCM".into());
-                }
-                drop(storage);
-                if packet.storage.bytes()
-                    < (packet.frames.capacity() * std::mem::size_of::<[f32; 2]>()) as u64
-                {
-                    return Err(
-                        "video decoder returned PCM without sufficient storage reservation".into(),
-                    );
                 }
                 pending = Some(PendingAudio { packet, index: 0 });
             }

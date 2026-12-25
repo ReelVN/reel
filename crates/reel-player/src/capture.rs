@@ -2,7 +2,7 @@
 use crate::{session::Game, worker::Worker};
 use image::ImageEncoder;
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::Priority,
     wake::WakeSignal,
 };
@@ -19,8 +19,8 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct PngOutput<'a> {
-    bytes: Vec<u8>,
-    storage: BudgetTicket,
+    bytes: OwnedBytes,
+    pool: &'a BudgetPool,
     cancelled: &'a AtomicBool,
 }
 impl Write for PngOutput<'_> {
@@ -30,23 +30,18 @@ impl Write for PngOutput<'_> {
         }
         let needed = self
             .bytes
+            .as_slice()
             .len()
             .checked_add(input.len())
             .ok_or_else(|| io::Error::other("capture encoding size overflow"))?;
         if needed > self.bytes.capacity() {
             let capacity = needed.max(self.bytes.capacity().max(8192).saturating_mul(2));
-            // Account for both buffers during reallocation, then only the retained capacity.
-            self.storage
-                .resize(self.bytes.capacity() as u64 + capacity as u64)
+            let mut larger = OwnedBytes::with_capacity(capacity, self.pool, Domain::Image)
                 .map_err(|e| io::Error::other(e.message))?;
-            self.bytes
-                .try_reserve_exact(capacity - self.bytes.len())
-                .map_err(io::Error::other)?;
-            self.storage
-                .resize(self.bytes.capacity() as u64)
-                .map_err(|e| io::Error::other(e.message))?;
+            larger.append(self.bytes.as_slice());
+            self.bytes = larger;
         }
-        self.bytes.extend_from_slice(input);
+        self.bytes.append(input);
         Ok(input.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -62,10 +57,9 @@ fn encode_png(
     let pixels = pixels
         .into_srgb(|| cancelled.load(Ordering::Acquire))
         .map_err(|_| "capture cancelled".to_owned())?;
-    let storage = pool.reserve(0).map_err(|e| e.message)?;
     let mut output = PngOutput {
-        bytes: Vec::new(),
-        storage,
+        bytes: OwnedBytes::with_capacity(0, pool, Domain::Image).map_err(|e| e.message)?,
+        pool,
         cancelled,
     };
     image::codecs::png::PngEncoder::new(&mut output)
@@ -76,7 +70,7 @@ fn encode_png(
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|e| e.to_string())?;
-    OwnedBytes::new(output.bytes, output.storage).map_err(|e| e.reason.message)
+    Ok(output.bytes)
 }
 
 struct EncodeResult {
@@ -107,13 +101,7 @@ pub struct CaptureService<C> {
 }
 impl<C> CaptureService<C> {
     pub fn new(max_bytes: u64, readback_bytes_per_poll: u64, wake: WakeSignal) -> Self {
-        let pool = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes,
-            },
-        );
+        let pool = BudgetPool::new(max_bytes);
         let encoding_pool = pool.clone();
         let worker = Worker::new(
             QueueLimits {
@@ -310,7 +298,7 @@ impl<C> CaptureService<C> {
             Phase::Reading(capture) => {
                 match backend.poll_capture(capture, self.readback_bytes_per_poll) {
                     Ok(Some(pixels)) => {
-                        let bytes = pixels.rgba.ticket().bytes();
+                        let bytes = pixels.rgba.capacity() as u64;
                         // The single encoder slot is drained before accepting
                         // another capture, even across session changes.
                         match self.worker.accept(
@@ -351,19 +339,12 @@ mod tests {
 
     #[test]
     fn worker_png_preserves_linear_conversion_and_budget_on_cancel() {
-        let pool = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 8,
-                max_bytes: 1 << 20,
-            },
-        );
+        let pool = BudgetPool::new(1 << 20);
         let make = || {
             let bytes: Vec<u8> = (0..=255).flat_map(|v| [v, 255 - v, v ^ 0x55, v]).collect();
-            let ticket = pool.reserve(bytes.capacity() as u64).unwrap();
             CapturedPixels {
                 size: [256, 1],
-                rgba: OwnedBytes::new(bytes, ticket).unwrap(),
+                rgba: OwnedBytes::new(bytes, &pool, Domain::Image).unwrap(),
                 encoding: CaptureEncoding::Linear,
             }
         };

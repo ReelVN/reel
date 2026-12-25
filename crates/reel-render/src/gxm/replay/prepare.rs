@@ -1,12 +1,13 @@
 //! Plan physical storage and assemble one native replay work owner.
 use super::*;
-use reel_core::budget::BudgetCategory;
+use reel_core::budget::Domain;
 #[expect(
     clippy::too_many_arguments,
     reason = "one immutable frame and its native preparation owners"
 )]
 pub(in crate::gxm) fn prepare(
-    device: DeviceResources<'_>,
+    gpu: &super::super::ownership::Device,
+    limits: crate::common::GpuLimits,
     programs: &programs::Programs,
     caches: Caches<'_>,
     images: HashMap<ResourceHandle, Rc<Image>>,
@@ -17,11 +18,6 @@ pub(in crate::gxm) fn prepare(
     warm: Option<usize>,
 ) -> Result<Prepared, (GpuError, Work)> {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Replay);
-    let DeviceResources {
-        gpu,
-        budgets,
-        limits,
-    } = device;
     let Caches {
         images: image_cache,
         glyphs: glyph_cache,
@@ -42,8 +38,6 @@ pub(in crate::gxm) fn prepare(
         programs,
         limits,
         state: replay::State::new(size),
-        budgets,
-        failed_native: Vec::new(),
         images,
         image_cache,
         glyph_cache,
@@ -106,7 +100,7 @@ pub(in crate::gxm) fn prepare(
         let target_capacity = memory
             .cdram
             .available_bytes()
-            .saturating_add(budgets.targets.usage().bytes)
+            .saturating_add(gpu.pool.used(Domain::Target))
             .min(limits.target_bytes);
         let history_bytes = feedback_cache
             .resident_bytes_unique(Target::allocation_identity, |target, _| {
@@ -165,7 +159,7 @@ pub(in crate::gxm) fn prepare(
         if bytes > scratch_capacity {
             return Err(GpuError::Budget {
                 domain: "offscreen targets",
-                category: Some(BudgetCategory::Offscreen),
+                category: Some(Domain::Target),
                 requested: bytes
                     .checked_add(history_bytes)
                     .ok_or(GpuError::InvalidSize)?,
@@ -207,7 +201,6 @@ pub(in crate::gxm) fn prepare(
     let (effect_pending, effect_pins) = context.frame_effects.into_work();
     let work = Work {
         stream_started,
-        _failed_native: context.failed_native,
         _images: context.images,
         _glyphs: context.glyphs,
         _effects: context.effects,

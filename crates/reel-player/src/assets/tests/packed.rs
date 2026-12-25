@@ -93,21 +93,9 @@ struct Requests {
 impl Requests {
     fn new() -> Self {
         Self {
-            output: BudgetPool::new(BudgetCategory::CpuInput, LIMITS),
-            temporary: BudgetPool::new(
-                BudgetCategory::Temporary,
-                QueueLimits {
-                    max_requests: 1,
-                    max_bytes: reel_package::archive::SCRATCH_BYTES as u64,
-                },
-            ),
-            metadata: BudgetPool::new(
-                BudgetCategory::Metadata,
-                QueueLimits {
-                    max_requests: 64,
-                    max_bytes: 32 << 20,
-                },
-            ),
+            output: BudgetPool::new(LIMITS.max_bytes),
+            temporary: BudgetPool::new(reel_package::archive::SCRATCH_BYTES as u64),
+            metadata: BudgetPool::new(32 << 20),
         }
     }
     fn read(
@@ -125,7 +113,12 @@ impl Requests {
             len,
             priority,
             scope: Scope::Process,
-            output: self.output.reserve(u64::from(len)).unwrap(),
+            output: reel_core::budget::OwnedBytes::with_capacity(
+                len as usize,
+                &self.output,
+                reel_core::budget::Domain::Archive,
+            )
+            .unwrap(),
         }
     }
     fn describe(&self, key: &str) -> DescribeRequest {
@@ -455,7 +448,7 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
     assert_eq!(
         requests.output.usage().bytes,
         16,
-        "completed consumers own all four read tickets"
+        "completed reads retain all four output buffers"
     );
     drop(completed);
     requests.settled();
@@ -505,9 +498,9 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
         max_requests: 4,
         max_bytes: 24 << 20,
     };
-    let output = BudgetPool::new(BudgetCategory::CpuInput, limits);
-    let temporary = BudgetPool::new(BudgetCategory::Temporary, limits);
-    let metadata = BudgetPool::new(BudgetCategory::Metadata, limits);
+    let output = BudgetPool::new(limits.max_bytes);
+    let temporary = BudgetPool::new(limits.max_bytes);
+    let metadata = BudgetPool::new(limits.max_bytes);
     let mut io = PackIo::observed(
         Archives::open(&[path], 32 << 20).unwrap(),
         &temporary,
@@ -533,7 +526,12 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
         len: length as u32,
         priority,
         scope: Scope::Process,
-        output: output.reserve(length as u64).unwrap(),
+        output: reel_core::budget::OwnedBytes::with_capacity(
+            length,
+            &output,
+            reel_core::budget::Domain::Archive,
+        )
+        .unwrap(),
     };
     let large = io
         .read(read(large_key, large_length, Priority::Visible))
@@ -626,13 +624,7 @@ fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     let wake = WakeSignal::new(move || {
         let _ = sender.send(());
     });
-    let insufficient = BudgetPool::new(
-        BudgetCategory::Temporary,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: SCRATCH_BYTES as u64 - 1,
-        },
-    );
+    let insufficient = BudgetPool::new(SCRATCH_BYTES as u64 - 1);
     assert!(
         PackIo::open(
             Archives::open(&[path.clone()], 32 << 20).unwrap(),

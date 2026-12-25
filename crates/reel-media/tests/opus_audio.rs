@@ -1,6 +1,6 @@
 #![cfg(feature = "decode")]
 
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
+use reel_core::budget::BudgetPool;
 use reel_media::decode::{AudioDecoder, AudioDecoderFactory, SoftwareAudioDecoderFactory};
 use std::{
     io::Cursor,
@@ -10,13 +10,7 @@ use std::{
 const MONO: &[u8] = include_bytes!("fixtures/mono.opus");
 const STEREO: &[u8] = include_bytes!("fixtures/stereo.opus");
 fn pool(bytes: u64) -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: bytes,
-        },
-    )
+    BudgetPool::new(bytes)
 }
 fn open(bytes: &'static [u8], pool: &BudgetPool) -> Box<dyn AudioDecoder> {
     SoftwareAudioDecoderFactory

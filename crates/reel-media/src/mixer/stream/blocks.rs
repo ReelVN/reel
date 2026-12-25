@@ -28,12 +28,8 @@ pub(super) struct Writer {
     recycled: Consumer<Block>,
 }
 pub(super) fn storage_bytes(frames: usize) -> Option<u64> {
-    let count = frames.div_ceil(BLOCK_FRAMES);
     frames
-        .checked_mul(size_of::<Frame>())?
-        .checked_add(count.checked_mul(3 * size_of::<Block>())?)?
-        .checked_add(2 * (size_of::<RingBuffer<Block>>() + 2 * size_of::<usize>()))?
-        .checked_add(size_of::<Writer>())
+        .checked_mul(size_of::<Frame>())
         .filter(|bytes| *bytes <= isize::MAX as usize)
         .map(|bytes| bytes as u64)
 }

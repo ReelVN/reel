@@ -40,7 +40,11 @@ impl AssetLoader for AssetDataLoader {
         self.pending.iter().any(|id| match service.loads[id].phase {
             Phase::Lookup => self.owner == MaintenanceOwner::Loader,
             Phase::WaitingForInput(len) => {
-                service.storage.input.available_bytes() >= u64::from(len)
+                service
+                    .storage
+                    .input
+                    .available(reel_core::budget::Domain::Archive)
+                    >= u64::from(len)
             }
             Phase::Bytes(_) | Phase::Done(Err(_)) => true,
             _ => false,
@@ -98,7 +102,7 @@ mod tests {
     use super::*;
     use crate::{session::Game, assets::AssetOptions};
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+        budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
         identity::{ContentVersion, ResourceVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
@@ -203,7 +207,7 @@ mod tests {
             max_requests: 32,
             max_bytes: 1 << 20,
         };
-        let storage = BudgetPool::new(BudgetCategory::CpuInput, limits);
+        let storage = BudgetPool::new(limits.max_bytes);
         let mut host = None;
         let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
             let mut io = MemoryAssetIo::new(limits, wake.clone());
@@ -213,7 +217,7 @@ mod tests {
                     version: ContentVersion([1; 32]),
                 },
                 MemoryAsset {
-                    bytes: OwnedBytes::new(vec![7; 8193], storage.reserve(8193).unwrap()).unwrap(),
+                    bytes: OwnedBytes::new(vec![7; 8193], &storage, Domain::Archive).unwrap(),
                     media_type: None,
                 },
             )
@@ -278,7 +282,12 @@ mod tests {
     fn a_blocked_read_resumes_when_the_vm_releases_its_first_input() {
         let (assets, host) = controlled_assets();
         let input = assets.0.borrow().storage.input.clone();
-        let _pressure = input.reserve(input.available_bytes() - 8193).unwrap();
+        let _pressure = OwnedBytes::with_capacity(
+            (input.available(reel_core::budget::Domain::Archive) - 8193) as usize,
+            &input,
+            reel_core::budget::Domain::Archive,
+        )
+        .unwrap();
         let mut session = story_with_assets(
             assets,
             r#"fn main() {
@@ -304,7 +313,7 @@ mod tests {
             session.sync(&mut bridge, root).unwrap();
         }
         let story = &mut session;
-        assert_eq!(input.available_bytes(), 8193);
+        assert_eq!(input.available(reel_core::budget::Domain::Archive), 8193);
         assert!(!story.session.asset_reads_pending());
         assert!(story.session.stage().root().is_some());
     }

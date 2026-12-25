@@ -170,7 +170,6 @@ fn measure(case: &str, lines: usize, samples: usize) {
     let mut backend = RecordingBackend::new(ConsumerLimits {
         max_frames: 1,
         max_events: 4,
-        max_fixed_bytes: 16384,
     })
     .unwrap();
     backend.configure(info).unwrap();

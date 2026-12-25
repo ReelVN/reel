@@ -3,7 +3,7 @@
 use crate::audio::{Mixer, element_error, get_element, play_element, set_element_rate};
 use js_sys::{Function, Object, Reflect};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{BudgetPool, Domain, OwnedBytes},
     identity::{AssetKey, ContentVersion, ResourceVersion},
 };
 use reel_engine::{
@@ -34,13 +34,7 @@ pub(super) struct VideoBudget {
 impl Default for VideoBudget {
     fn default() -> Self {
         Self {
-            frames: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: 128 << 20,
-                },
-            ),
+            frames: BudgetPool::new(128 << 20),
             serial: Rc::default(),
         }
     }
@@ -90,10 +84,9 @@ impl Reader {
         }
         let pixels = u64::from(width) * u64::from(height);
         let bytes = pixels.checked_mul(4).ok_or("video dimensions overflow")?;
-        let ticket = budget
-            .frames
-            .reserve(bytes)
-            .map_err(|_| "Web video exceeds the 128 MiB frame budget")?;
+        if bytes > budget.frames.available(Domain::Media) {
+            return Err("Web video exceeds the 128 MiB frame budget".into());
+        }
         if self.canvas.width() != width || self.canvas.height() != height {
             self.canvas.set_width(width);
             self.canvas.set_height(height);
@@ -107,7 +100,7 @@ impl Reader {
             .context
             .get_image_data(0., 0., f64::from(width), f64::from(height))
             .map_err(js_error)?;
-        let pixels = OwnedBytes::new(data.data().0, ticket)
+        let pixels = OwnedBytes::new(data.data().0, &budget.frames, Domain::Media)
             .map_err(|_| "video frame exceeds its pixel reservation")?;
 
         // A browser can show a different frame at the same rounded currentTime.

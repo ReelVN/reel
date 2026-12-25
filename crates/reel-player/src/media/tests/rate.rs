@@ -15,7 +15,6 @@ fn close(player: &mut MediaPlayer) {
     player.close();
     until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
-    assert_eq!(player.descriptors.usage().bytes, 0);
 }
 
 #[test]

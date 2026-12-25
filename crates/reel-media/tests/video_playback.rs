@@ -1,23 +1,12 @@
 #![cfg(feature = "video-software")]
-use reel_core::{
-    audio::ContentRate,
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
-    clock::MonoTime,
-    wake::WakeSignal,
-};
+use reel_core::{audio::ContentRate, budget::BudgetPool, clock::MonoTime, wake::WakeSignal};
 use reel_media::{video::*, *};
 use std::{
     thread,
     time::{Duration, Instant},
 };
 fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 1 << 20,
-        },
-    )
+    BudgetPool::new(1 << 20)
 }
 fn wait(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -38,13 +27,7 @@ fn software_factory_respects_session_workspace_budget_and_stop_flag() {
         atomic::{AtomicBool, Ordering},
     };
     let factory = SoftwareVideoDecoderFactory;
-    let tiny = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 1,
-        },
-    );
+    let tiny = BudgetPool::new(1);
     assert!(
         factory
             .open(source(), tiny.clone(), Arc::new(AtomicBool::new(false)))
@@ -138,8 +121,8 @@ fn real_movie_shares_mixer_clock_pause_completion_and_reclaims_pcm() {
         energy += pcm.iter().map(|&x| f64::from(x * x)).sum::<f64>();
         movie.tick(Duration::from_secs_f64(256. / 48000.));
         if let Some(frame) = movie.take_frame() {
-            assert!(frame.frame.pts >= previous);
-            previous = frame.frame.pts;
+            assert!(frame.pts >= previous);
+            previous = frame.pts;
             images += 1;
         }
         mixer.reclaim_unused(16);
@@ -200,28 +183,26 @@ fn silent_movie_uses_session_time_and_retains_its_first_frame_after_stop() {
     wait(|| movie.worker_finished());
     assert!(movie.take_audio().is_none());
     let first = movie.take_frame().unwrap();
-    let first_planes: [Vec<u8>; 3] = std::array::from_fn(|index| first.frame.plane(index).to_vec());
+    let first_planes: [Vec<u8>; 3] = std::array::from_fn(|index| first.plane(index).to_vec());
     movie.pause(true);
     movie.tick(Duration::from_secs(2));
     assert_eq!(movie.position(), Duration::ZERO);
     movie.pause(false);
     movie.tick(Duration::from_millis(500));
     assert_eq!(movie.position(), Duration::from_millis(125));
-    assert!(movie.take_frame().unwrap().frame.pts > first.frame.pts);
+    assert!(movie.take_frame().unwrap().pts > first.pts);
     movie.stop();
     movie.tick(Duration::from_secs(2));
     movie.cancel();
     assert_eq!(movie.terminal(), Some(VideoTerminal::Stopped));
     drop(movie);
     for (index, plane) in first_planes.iter().enumerate() {
-        assert_eq!(first.frame.plane(index), plane);
+        assert_eq!(first.plane(index), plane);
     }
     let frame_bytes = first_planes.iter().map(Vec::len).sum::<usize>() as u64;
     assert_eq!(budget.usage().bytes, frame_bytes);
-    assert_eq!(budget.usage().tickets, 1);
     drop(first);
     assert_eq!(budget.usage().bytes, 0);
-    assert_eq!(budget.usage().tickets, 0);
 }
 
 mod video_decode {
@@ -265,12 +246,12 @@ mod video_decode {
                 DecodedPacket::Audio(audio) => {
                     assert_eq!(audio.sample_rate, 48000);
                     assert_eq!(
-                        *pcm_storage.get_or_insert(audio.frames.as_ptr()),
-                        audio.frames.as_ptr()
+                        *pcm_storage.get_or_insert(audio.samples().as_ptr()),
+                        audio.samples().as_ptr()
                     );
-                    audio_frames += audio.frames.len();
+                    audio_frames += audio.samples().len();
                     energy += audio
-                        .frames
+                        .samples()
                         .iter()
                         .map(|[a, b]| f64::from(a * a + b * b))
                         .sum::<f64>();
@@ -314,7 +295,7 @@ mod video_decode {
                     }
                     DecodedPacket::Audio(frame) => {
                         assert!(frame.pts >= position - 1e-9);
-                        audio += frame.frames.len();
+                        audio += frame.samples().len();
                         decoder.recycle_audio(frame);
                     }
                 }
@@ -327,7 +308,6 @@ mod video_decode {
         let (frame, luma) = retained.unwrap();
         assert_eq!(frame.plane(0), luma);
         assert_eq!(budget.usage().bytes, 64 * 48 * 3 / 2);
-        assert_eq!(budget.usage().tickets, 1);
         drop(frame);
         assert_eq!(budget.usage().bytes, 0);
     }
@@ -364,7 +344,7 @@ mod video_decode {
         let mut samples = 0;
         while let Some(packet) = next(&mut decoder) {
             if let DecodedPacket::Audio(audio) = packet {
-                samples += audio.frames.len();
+                samples += audio.samples().len();
                 assert!(audio.pts >= 0.2 - 1e-9);
             }
         }

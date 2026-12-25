@@ -43,12 +43,10 @@ impl CapturedPixels {
                 Ok(self)
             };
         }
-        let Self { size, rgba, .. } = self;
-        let (mut bytes, ticket) = rgba.into_parts();
-        if !crate::capture_color::encode_rgba_cancellable(&mut bytes, cancelled) {
+        let Self { size, mut rgba, .. } = self;
+        if !crate::capture_color::encode_rgba_cancellable(rgba.as_mut_slice(), cancelled) {
             return Err(CaptureCancelled);
         }
-        let rgba = OwnedBytes::new(bytes, ticket).expect("capture conversion preserves capacity");
         Ok(Self {
             size,
             rgba,
@@ -118,22 +116,15 @@ impl<B: CaptureBackend + ?Sized> CaptureBackend for &mut B {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reel_core::budget::{BudgetCategory, QueueLimits};
+    use reel_core::budget::Domain;
 
     fn pool() -> BudgetPool {
-        BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 8,
-                max_bytes: 1 << 20,
-            },
-        )
+        BudgetPool::new(1 << 20)
     }
     fn pixels(pool: &BudgetPool, bytes: Vec<u8>, encoding: CaptureEncoding) -> CapturedPixels {
-        let ticket = pool.reserve(bytes.capacity() as u64).unwrap();
         CapturedPixels {
             size: [(bytes.len() / 4) as u32, 1],
-            rgba: OwnedBytes::new(bytes, ticket).unwrap(),
+            rgba: OwnedBytes::new(bytes, pool, Domain::Image).unwrap(),
             encoding,
         }
     }

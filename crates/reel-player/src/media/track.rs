@@ -16,8 +16,6 @@ pub(super) struct Entry {
     rate: AudioRate,
     fade_in: Duration,
     ducking: f64,
-    queue_storage: Option<BudgetTicket>,
-    _storage: BudgetTicket,
 }
 
 pub(super) enum Phase {
@@ -48,7 +46,6 @@ pub(super) struct Clip {
     version: Option<reel_core::identity::ContentVersion>,
     start: Duration,
     deadline: Option<ReadDeadline>,
-    storage: BudgetTicket,
 }
 
 #[derive(Default)]
@@ -73,24 +70,15 @@ impl Clip {
             && self.request.end_position == other.request.end_position
             && self.request.loop_region == other.request.loop_region
     }
-    fn new(
-        pool: &BudgetPool,
-        key: u64,
-        item: u64,
-        request: AudioQueueItem,
-    ) -> Result<Self, String> {
-        let storage = pool
-            .reserve(request.source.capacity() as u64)
-            .map_err(|error| error.message)?;
-        Ok(Self {
+    fn new(key: u64, item: u64, request: AudioQueueItem) -> Self {
+        Self {
             item,
             key,
             version: None,
             start: request.start_position,
             request,
             deadline: None,
-            storage,
-        })
+        }
     }
 
     fn resolve(&mut self, pending: &mut Preparation, event: Decoded) -> Result<(), String> {
@@ -111,20 +99,10 @@ impl Clip {
             })
             .map_err(|error| format!("{}: {error}", request.source))?;
         let version = event.version.ok_or("audio resource version unavailable")?;
-        let prepared_bytes = size_of::<Prepared>() as u64 + version.key.0.capacity() as u64;
-        self.storage
-            .resize(request.source.capacity() as u64 + prepared_bytes)
-            .map_err(|error| format!("{}: {}", request.source, error.message))?;
         self.version = Some(version.version);
         request.start_position = sound.start_position();
         *pending = Preparation::Ready(Box::new(Prepared { version, sound }));
         Ok(())
-    }
-
-    fn release_prepared(&mut self) {
-        self.storage
-            .resize(self.request.source.capacity() as u64)
-            .expect("releasing prepared audio only shrinks the source ticket");
     }
 }
 
@@ -199,12 +177,7 @@ impl SegmentLoader<'_> {
 }
 
 impl Entry {
-    pub(super) fn new(
-        id: MediaId,
-        request: AudioRequest,
-        paused: bool,
-        pool: &BudgetPool,
-    ) -> Result<Self, String> {
+    pub(super) fn new(id: MediaId, request: AudioRequest, paused: bool) -> Self {
         let AudioRequest {
             source,
             start_position,
@@ -216,11 +189,7 @@ impl Entry {
             rate,
             fade_in,
         } = request;
-        let storage = pool
-            .reserve(size_of::<Self>() as u64)
-            .map_err(|error| error.message)?;
         let current = Clip::new(
-            pool,
             id.0,
             0,
             AudioQueueItem {
@@ -229,8 +198,8 @@ impl Entry {
                 end_position,
                 loop_region,
             },
-        )?;
-        Ok(Self {
+        );
+        Self {
             current,
             phase: Phase::Preparing(Preparation::Waiting),
             queue: VecDeque::new(),
@@ -242,9 +211,7 @@ impl Entry {
             rate,
             fade_in,
             ducking: 1.,
-            queue_storage: None,
-            _storage: storage,
-        })
+        }
     }
 
     pub(super) fn voice(&self) -> Option<Voice> {
@@ -310,7 +277,6 @@ impl Entry {
         request: AudioQueueItem,
         key: u64,
         limit: usize,
-        pool: &BudgetPool,
         output: &mut SessionOutput,
     ) -> Result<(), String> {
         if matches!(self.phase, Phase::Done(_)) {
@@ -323,37 +289,15 @@ impl Entry {
             .tail()
             .checked_add(1)
             .ok_or("audio segment identity exhausted")?;
-        let clip = Clip::new(pool, key, item, request)?;
-        // Keep the previous allocation and its ticket intact until both the
-        // replacement and the announcement succeed.
-        let replacement = if self.queue.len() == self.queue.capacity() {
-            let capacity = self.queue.len().saturating_mul(2).max(1).min(limit);
-            let layout = std::alloc::Layout::array::<Segment>(capacity)
-                .map_err(|_| "audio segment capacity overflow")?;
-            let mut ticket = pool
-                .reserve(layout.size() as u64)
-                .map_err(|error| error.message)?;
-            let mut queue = VecDeque::<Segment>::new();
-            queue
-                .try_reserve_exact(capacity)
-                .map_err(|error| error.to_string())?;
-            ticket
-                .resize((queue.capacity() * size_of::<Segment>()) as u64)
-                .map_err(|error| error.message)?;
-            Some((queue, ticket))
-        } else {
-            None
-        };
+        let clip = Clip::new(key, item, request);
+        self.queue
+            .try_reserve(1)
+            .map_err(|error| error.to_string())?;
         if let Some(media) = self.voice() {
             output
                 .controls()
                 .announce(media, item)
                 .map_err(|error| error.to_string())?;
-        }
-        if let Some((mut queue, ticket)) = replacement {
-            queue.append(&mut self.queue);
-            self.queue = queue;
-            self.queue_storage = Some(ticket);
         }
         self.queue.push_back(Segment {
             clip,
@@ -361,20 +305,11 @@ impl Entry {
         });
         Ok(())
     }
-
-    fn release_queue(&mut self) {
-        self.queue = VecDeque::new();
-        self.queue_storage = None;
-    }
-
     fn discard_from(&mut self, first: usize, worker: &mut Worker<Decode, Decoded>) {
         for segment in self.queue.drain(first..) {
             if let Some(pending) = segment.pending {
                 pending.cancel(worker, segment.clip.key);
             }
-        }
-        if self.queue.is_empty() {
-            self.release_queue();
         }
     }
 
@@ -388,9 +323,6 @@ impl Entry {
                 let segment = self.queue.pop_front().unwrap();
                 debug_assert!(segment.pending.is_none());
                 self.current = segment.clip;
-            }
-            if self.queue.is_empty() {
-                self.release_queue();
             }
         }
         self.current.request.start_position = Duration::from_secs_f64(position_seconds);
@@ -433,9 +365,6 @@ impl Entry {
             let next = self.queue.pop_front().unwrap();
             *pending = next.pending.expect("held segment");
             self.current = next.clip;
-        }
-        if self.queue.is_empty() {
-            self.release_queue();
         }
         true
     }
@@ -516,7 +445,6 @@ impl Entry {
             Err(error) => return Err(error.reason.message),
         };
         self.phase = Phase::Attached(media);
-        self.current.release_prepared();
         if self.ducking != 1. {
             service
                 .set_ducking_db(media, db(self.ducking), Duration::ZERO)
@@ -587,7 +515,6 @@ impl Entry {
         }
         self.discard_from(0, worker);
         self.phase = Phase::Done(result);
-        self.current.release_prepared();
         if let Some(deadline) = self.current.deadline.take() {
             deadline.pause(true);
         }
@@ -752,7 +679,6 @@ impl Segment {
         match service.queue(media, self.clip.item, prepared.sound) {
             Ok(()) => {
                 self.pending = None;
-                self.clip.release_prepared();
                 Ok(true)
             }
             Err(error) if error.reason.code == RejectCode::Busy => {

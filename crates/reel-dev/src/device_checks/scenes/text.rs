@@ -192,7 +192,6 @@ fn texture(
     let length = format
         .byte_len(storage_size)
         .ok_or("VN texture dimensions")?;
-    let storage = pool.reserve(length).map_err(error)?;
     let mut bytes = Vec::with_capacity(length as usize);
     for by in 0..storage_size[1] / 4 {
         for bx in 0..storage_size[0] / 4 {
@@ -233,7 +232,8 @@ fn texture(
             bytes.extend_from_slice(&[0; 4]);
         }
     }
-    let bytes = OwnedBytes::new(bytes, storage).map_err(|e| error(e.reason))?;
+    let bytes = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image)
+        .map_err(|e| error(e.reason))?;
     let payload = TexturePayload::new(
         TextureDescriptor {
             storage_layout: reel_core::texture::TextureStorageLayout::Linear,

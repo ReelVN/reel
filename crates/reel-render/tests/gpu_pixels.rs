@@ -448,7 +448,12 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
         key: AssetKey(format!("test-{n}")),
         version: ContentVersion([n; 32]),
     };
-    let bytes = OwnedBytes::new(vec![128, 128, 128, 128], pool.reserve(4).unwrap()).unwrap();
+    let bytes = OwnedBytes::new(
+        vec![128, 128, 128, 128],
+        &pool,
+        reel_core::budget::Domain::Image,
+    )
+    .unwrap();
     let h = registry
         .register_image(
             version(1),
@@ -762,14 +767,13 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
                 });
             }
             let mut registry = ResourceRegistry::new(1).unwrap();
-            let size = bytes.len();
             let handle = registry
                 .register_image(
                     ResourceVersion {
                         key: AssetKey("color-matrix".into()),
                         version: ContentVersion([1; 32]),
                     },
-                    OwnedBytes::new(bytes, pool.reserve(size as u64).unwrap()).unwrap(),
+                    OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
                     [256, 1],
                     ImageFormat::Rgba8,
                     alpha_type,

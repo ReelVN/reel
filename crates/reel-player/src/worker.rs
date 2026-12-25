@@ -519,9 +519,9 @@ fn notify_all(clients: &Clients) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes};
+    use reel_core::budget::{Domain, BudgetPool, OwnedBytes};
     fn payload(pool: &BudgetPool) -> OwnedBytes {
-        OwnedBytes::new(vec![0; 128], pool.reserve(128).unwrap()).unwrap()
+        OwnedBytes::new(vec![0; 128], &pool, Domain::Archive).unwrap()
     }
     use std::{
         sync::{atomic::AtomicUsize, mpsc},
@@ -557,13 +557,7 @@ mod tests {
     #[test]
     fn continuations_settle_once_on_cancellation_and_shutdown() {
         for shutdown in [false, true] {
-            let pool = reel_core::budget::BudgetPool::new(
-                BudgetCategory::CpuInput,
-                QueueLimits {
-                    max_requests: 8,
-                    max_bytes: 1024,
-                },
-            );
+            let pool = reel_core::budget::BudgetPool::new(1024);
             let (started_tx, started_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
             let gate = Mutex::new(resume_rx);
@@ -672,13 +666,7 @@ mod tests {
             max_requests: 2,
             max_bytes: 1024,
         };
-        let pool = reel_core::budget::BudgetPool::new(
-            BudgetCategory::CpuInput,
-            QueueLimits {
-                max_requests: 8,
-                ..limits
-            },
-        );
+        let pool = reel_core::budget::BudgetPool::new(limits.max_bytes);
         let mut owner = Worker::new(
             limits,
             WakeSignal::new(|| {}),
@@ -749,13 +737,7 @@ mod tests {
             max_requests: 2,
             max_bytes: 1024,
         };
-        let pool = reel_core::budget::BudgetPool::new(
-            BudgetCategory::CpuInput,
-            QueueLimits {
-                max_requests: 8,
-                ..limits
-            },
-        );
+        let pool = reel_core::budget::BudgetPool::new(limits.max_bytes);
         let residency = payload(&pool);
         let (entered, ready) = mpsc::channel();
         let (resume, gate) = mpsc::channel();
@@ -830,13 +812,7 @@ mod tests {
             max_requests: 2,
             max_bytes: 1024,
         };
-        let input = reel_core::budget::BudgetPool::new(
-            BudgetCategory::CpuInput,
-            QueueLimits {
-                max_requests: 2,
-                max_bytes: 128,
-            },
-        );
+        let input = reel_core::budget::BudgetPool::new(128);
         let (entered, ready) = mpsc::channel();
         let (resume, gate) = mpsc::channel();
         let gate = Mutex::new(gate);
@@ -873,7 +849,7 @@ mod tests {
             )
             .unwrap_or_else(|_| panic!("client admission"));
         ready.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(input.reserve(128).is_err());
+        assert!(input.available(reel_core::budget::Domain::Archive) < 128);
         drop(active);
         wake.acknowledge();
         assert_eq!(

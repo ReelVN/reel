@@ -62,11 +62,10 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
             let bytes: Vec<u8> = (0..size[1])
                 .flat_map(|y| [255, 0, 0, if active.contains(&y) { 255 } else { 0 }].repeat(64))
                 .collect();
-            let ticket = pool.reserve(bytes.capacity() as u64).unwrap();
             let handle = registry
                 .register_image(
                     version,
-                    OwnedBytes::new(bytes, ticket).unwrap(),
+                    OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
                     size,
                     ImageFormat::Rgba8,
                     ImageAlphaType::Alpha,
@@ -147,7 +146,7 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
                     key: AssetKey(format!("scaled-gradient-{alpha}")),
                     version: ContentVersion([alpha; 32]),
                 },
-                OwnedBytes::new(pixels, pool.reserve(bytes as u64).unwrap()).unwrap(),
+                OwnedBytes::new(pixels, &pool, reel_core::budget::Domain::Image).unwrap(),
                 size,
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
@@ -180,7 +179,7 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
         };
         assert_eq!(image.texture.format(), expected);
         assert_eq!(
-            image.residency.as_ref().unwrap().bytes(),
+            image.bytes,
             u64::from(size.into_iter().product::<u32>() * expected.block_copy_size(None).unwrap())
         );
         images.push(renderer.readback(prepared).unwrap());
@@ -212,10 +211,7 @@ fn cold_restore_batches_survive_cancel_with_exact_texture_capacity() {
         image_upload_bytes_per_prepare: 2 * resident,
         ..Default::default()
     });
-    assert!(matches!(
-        renderer.prepare(&frame),
-        Err(GpuError::Preparing)
-    ));
+    assert!(matches!(renderer.prepare(&frame), Err(GpuError::Preparing)));
     assert_eq!(renderer.usage().resources, 2 * resident);
     assert!(
         renderer.has_pending(),
@@ -449,7 +445,8 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
             },
             OwnedBytes::new(
                 vec![255; 4 * 1024 * 1024],
-                pool.reserve(4 * 1024 * 1024).unwrap(),
+                &pool,
+                reel_core::budget::Domain::Image,
             )
             .unwrap(),
         )

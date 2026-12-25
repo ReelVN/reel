@@ -53,7 +53,7 @@ impl Context<'_> {
                     storage_size,
                     quality,
                     &self.target_allocations,
-                    &self.budgets.targets,
+                    self.budgets,
                     cost,
                     requirements,
                 ) {

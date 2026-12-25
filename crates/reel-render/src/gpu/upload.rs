@@ -1,7 +1,6 @@
 //! Reusable mapped texture uploads; a submitted buffer returns only after both
 //! its GPU fence and map-on-submit callback have completed.
-use super::{Gpu, GpuError, renderer::Budgets};
-use reel_core::budget::BudgetTicket;
+use super::{Gpu, GpuError};
 use std::ops::Range;
 use std::sync::{
     Arc, Mutex,
@@ -230,21 +229,6 @@ impl Cache {
             .map(|(i, _)| i)?;
         self.slots[index].take()
     }
-}
-
-pub(super) fn reserve(gpu: &Gpu, budgets: &Budgets, bytes: u64) -> Result<BudgetTicket, GpuError> {
-    budgets
-        .resources
-        .reserve(bytes)
-        .map_err(|_| GpuError::Pressure {
-            domain: "image upload",
-            category: Some(budgets.resources.category()),
-            requested: bytes,
-            available: gpu
-                .limits
-                .resource_bytes
-                .saturating_sub(budgets.resources.usage().bytes),
-        })
 }
 
 impl Buffer {

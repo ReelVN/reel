@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rust hosts now pass an allocated `OwnedBytes` destination to `ReadRequest`. `BudgetPool` uses `try_reserve(domain, bytes)` and `release(domain, bytes)` for physical storage. The usage report tracks live bytes and their simultaneous peak.
+- `DecodedSound::new` takes ownership of a `Vec<Frame>` and accepts a shared pool. `AudioActivityService::new` takes a slot count. `VideoLimits::budget` covers decoder storage, frames and PCM. Video decoders supply shared YUV storage and return PCM through `AudioFrames::new`.
 - `GpuLimits::resource_bytes` bounds resident textures and `target_bytes` bounds render targets and capture storage. Upload work is limited by `image_upload_bytes_per_prepare`. The `transient_bytes` and `Usage::transient` fields are removed. `PixelDemand::new(resources)` returns `None` for an empty list.
 - `PresentationBridge::new` takes a candidate count and returns the bridge directly. Geometry export, pointer dispatch and input gates no longer need byte budgets. A key alone cannot keep a discarded frame eligible for presentation.
 - `ReadDeadline::default()` creates a shared scheduling hint. Pause clears the deadline. Up to 4096 client asset requests can await collection or cancellation. `DescribeRequest`, `ReadRequest` and `IoEvent` no longer carry completion reservations. Each accepted operation retains its queue slot until the terminal event is drained.

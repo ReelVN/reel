@@ -1108,7 +1108,7 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
 #[test]
 fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+        budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
         identity::{AssetKey, ContentVersion, ResourceVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
@@ -1122,7 +1122,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                     max_requests: 8,
                     max_bytes: 768 << 20,
                 };
-                let storage = BudgetPool::new(BudgetCategory::CpuInput, limits);
+                let storage = BudgetPool::new(limits.max_bytes);
                 let mut io = MemoryAssetIo::new(limits, wake.clone());
                 for (index, name) in ["off.png", "over.png", "down.png"].into_iter().enumerate() {
                     io.insert_asset(
@@ -1131,11 +1131,8 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                             version: ContentVersion([index as u8; 32]),
                         },
                         MemoryAsset {
-                            bytes: OwnedBytes::new(
-                                PNG.to_vec(),
-                                storage.reserve(PNG.len() as u64).unwrap(),
-                            )
-                            .unwrap(),
+                            bytes: OwnedBytes::new(PNG.to_vec(), &storage, Domain::Archive)
+                                .unwrap(),
                             media_type: None,
                         },
                     )

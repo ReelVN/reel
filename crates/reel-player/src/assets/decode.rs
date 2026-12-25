@@ -1,9 +1,9 @@
 //! Typed image work shared by all asset readers.
 use super::{DecodePlan, ImageStep, PreparedPixels, Workspace};
 use crate::worker::Worker;
-use image::DynamicImage;
+use image::{DynamicImage, ImageDecoder as _};
 use reel_core::{
-    budget::{BudgetTicket, OwnedBytes, QueueLimits, checked_bytes},
+    budget::{BudgetPool, Domain, OwnedBytes, QueueLimits, checked_bytes},
     identity::{Priority, WorkId},
     request_ids::RequestIds,
     result::{Rejected, Terminal},
@@ -48,13 +48,9 @@ impl ImageStep {
             DecodePlan {
                 size: png.size,
                 output: png.output,
-                workspace: if png.bounded_metadata {
-                    Workspace::Bounded {
-                        temporary,
-                        with_png_helper,
-                    }
-                } else {
-                    Workspace::Exclusive(temporary)
+                workspace: Workspace::Bounded {
+                    temporary,
+                    with_png_helper,
                 },
             }
         } else if let Some((size, output)) = crate::artwork::qoi_shape(bytes) {
@@ -95,24 +91,29 @@ impl ImageStep {
 /// a copy or codec needs a second allocation while its input is alive.
 pub(super) enum PixelSource {
     Transferred(PreparedPixels),
-    Copy(PreparedPixels, BudgetTicket),
+    Copy(PreparedPixels, OwnedBytes),
     Decode {
         size: [u32; 2],
-        output: BudgetTicket,
+        output: OwnedBytes,
         png_helper: bool,
     },
 }
 
 pub(super) enum ImageTask {
-    Probe,
+    Probe { limit: u64 },
     Pixels { source: PixelSource, reload: bool },
 }
 
 struct ImageJob {
     id: WorkId,
-    input: OwnedBytes,
-    task: ImageTask,
-    temporary: BudgetTicket,
+    payload: Option<(OwnedBytes, ImageTask)>,
+    pool: BudgetPool,
+    temporary: u64,
+}
+impl Drop for ImageJob {
+    fn drop(&mut self) {
+        self.pool.release(Domain::Decode, self.temporary)
+    }
 }
 
 pub(super) enum ImageResult {
@@ -154,21 +155,17 @@ impl ImageDecoder {
         &mut self,
         input: OwnedBytes,
         task: ImageTask,
-        temporary: BudgetTicket,
+        pool: &BudgetPool,
+        temporary: u64,
     ) -> Result<WorkId, Rejected<OwnedBytes>> {
         let output = match &task {
             ImageTask::Pixels {
-                source: PixelSource::Copy(_, ticket) | PixelSource::Decode { output: ticket, .. },
+                source: PixelSource::Copy(_, out) | PixelSource::Decode { output: out, .. },
                 ..
-            } => ticket.bytes(),
+            } => out.capacity() as u64,
             _ => 0,
         };
-        let bytes = match checked_bytes(&[
-            input.ticket().bytes(),
-            output,
-            temporary.bytes(),
-            size_of::<ImageJob>() as u64,
-        ]) {
+        let bytes = match checked_bytes(&[input.capacity() as u64, output, temporary]) {
             Ok(bytes) => bytes,
             Err(reason) => {
                 return Err(Rejected {
@@ -178,16 +175,22 @@ impl ImageDecoder {
             }
         };
         self.ids.accept(input, |id, input| {
+            if let Err(reason) = pool.try_reserve(Domain::Decode, temporary) {
+                return Err(Rejected {
+                    request: input,
+                    reason,
+                });
+            }
             let job = ImageJob {
                 id,
-                input,
-                task,
+                payload: Some((input, task)),
+                pool: pool.clone(),
                 temporary,
             };
             self.worker
                 .accept(id.0, job, bytes, Priority::Visible)
-                .map_err(|error| Rejected {
-                    request: error.request.input,
+                .map_err(|mut error| Rejected {
+                    request: error.request.payload.take().unwrap().0,
                     reason: error.reason,
                 })
         })
@@ -206,25 +209,21 @@ impl ImageDecoder {
 }
 
 impl ImageJob {
-    fn run(self, cancelled: &AtomicBool) -> ImageEvent {
+    fn run(mut self, cancelled: &AtomicBool) -> ImageEvent {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Decode);
-        let Self {
-            id,
-            task,
-            input,
-            temporary,
-        } = self;
+        let id = self.id;
+        let (input, task) = self.payload.take().unwrap();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if cancelled.load(Ordering::Acquire) {
                 return Err("decode cancelled".into());
             }
             match task {
-                ImageTask::Probe => {
-                    let plan = probe(input.as_slice(), temporary.bytes())?;
+                ImageTask::Probe { limit } => {
+                    let plan = probe(input.as_slice(), limit)?;
                     Ok(ImageResult::Probed(input, plan))
                 }
                 ImageTask::Pixels { source, reload } => {
-                    let resource = source.bind(input, temporary.bytes(), cancelled)?;
+                    let resource = source.bind(input, self.temporary, cancelled)?;
                     if reload {
                         return Ok(ImageResult::Reloaded(resource));
                     }
@@ -255,33 +254,27 @@ impl PixelSource {
     ) -> Result<ResourceData, String> {
         match self {
             Self::Transferred(header) => header.bind(input),
-            Self::Copy(header, output) => {
-                let data = input.as_slice()[header.header_len()..].to_vec();
-                header.bind(owned_pixels(data, output)?)
+            Self::Copy(header, mut output) => {
+                output.append(&input.as_slice()[header.header_len()..]);
+                header.bind(output)
             }
             Self::Decode {
                 size,
-                output,
+                mut output,
                 png_helper,
             } => {
-                let data = decode_artwork(
+                let len = output.capacity();
+                decode_artwork(
                     input.as_slice(),
                     temporary,
-                    output.bytes(),
+                    output.append_zeroed(len),
                     png_helper,
                     cancelled,
                 )?;
-                Ok(rgba8(size, owned_pixels(data, output)?))
+                Ok(rgba8(size, output))
             }
         }
     }
-}
-
-fn owned_pixels(data: Vec<u8>, mut output: BudgetTicket) -> Result<OwnedBytes, String> {
-    output
-        .resize(data.capacity() as u64)
-        .map_err(|e| e.message)?;
-    OwnedBytes::new(data, output).map_err(|e| e.reason.message)
 }
 
 impl PreparedPixels {
@@ -310,48 +303,60 @@ fn rgba8([width, height]: [u32; 2], pixels: OwnedBytes) -> ResourceData {
     )
 }
 
-fn probe(input: &[u8], temporary: u64) -> Result<DecodePlan, String> {
-    let (size, decoded) = if let Some(decoder) = jpeg(input)? {
-        let (width, height) = decoder.dimensions().ok_or("missing JPEG dimensions")?;
-        let size = [width as u32, height as u32];
-        let decoded = (u64::from(size[0]) * u64::from(size[1]))
-            .checked_mul(3)
-            .ok_or("image size overflow")?;
-        (size, decoded)
+fn probe(input: &[u8], limit: u64) -> Result<DecodePlan, String> {
+    let (size, temporary) = if let Some(decoder) = jpeg(input)? {
+        let info = decoder.info().ok_or("missing JPEG dimensions")?;
+        let size = [u32::from(info.width), u32::from(info.height)];
+        // zune-jpeg expands MCU rows directly into the resident buffer.
+        // Progressive scans additionally retain i16 coefficients for three planes.
+        let [stride, rows] = size.map(|n| u64::from(n).next_multiple_of(16));
+        let coefficients = if info.sof.is_progressive() {
+            stride * rows * 6
+        } else {
+            0
+        };
+        (size, stride * 256 + coefficients)
     } else {
         let (decoder, workspace) =
-            crate::artwork::decoder(Cursor::new(input), input.len() as u64, temporary)?;
-        let (width, height) = decoder.dimensions();
-        let decoded = decoder
-            .total_bytes()
-            .checked_add(workspace)
-            .ok_or("image size overflow")?;
-        ([width, height], decoded)
+            crate::artwork::decoder(Cursor::new(input), input.len() as u64, limit)?;
+        let (w, h) = decoder.dimensions();
+        let scratch = if decoder.color_type() == image::ColorType::Rgba8 {
+            0
+        } else {
+            decoder.total_bytes()
+        };
+        let workspace = if input.starts_with(b"\x89PNG") {
+            crate::artwork::direct_png_workspace(w).min(limit.saturating_sub(scratch))
+        } else {
+            workspace
+        };
+        (
+            [w, h],
+            workspace
+                .checked_add(scratch)
+                .ok_or("image size overflow")?,
+        )
     };
-    DecodePlan::exclusive(size, decoded)
-}
-
-impl DecodePlan {
-    fn exclusive(size: [u32; 2], decoded: u64) -> Result<Self, String> {
-        let output = (u64::from(size[0]) * u64::from(size[1]))
-            .checked_mul(4)
-            .ok_or("image size overflow")?;
-        let minimum = decoded.checked_add(output).ok_or("image size overflow")?;
-        Ok(Self {
-            size,
-            output,
-            workspace: Workspace::Exclusive(minimum),
-        })
-    }
+    let output = (u64::from(size[0]) * u64::from(size[1]))
+        .checked_mul(4)
+        .ok_or("image size overflow")?;
+    Ok(DecodePlan {
+        size,
+        output,
+        workspace: Workspace::Bounded {
+            temporary,
+            with_png_helper: None,
+        },
+    })
 }
 
 fn decode_artwork(
     input: &[u8],
     temporary: u64,
-    output: u64,
+    output: &mut [u8],
     allow_png_pipeline: bool,
     cancelled: &AtomicBool,
-) -> Result<Vec<u8>, String> {
+) -> Result<(), String> {
     if let Some(decoded) =
         crate::artwork::decode_png_rows(input, temporary, output, allow_png_pipeline, cancelled)
     {
@@ -361,13 +366,7 @@ fn decode_artwork(
         return decoded;
     }
     if let Some(mut decoder) = jpeg(input)? {
-        // The probe inspected these same immutable bytes and the driver
-        // admitted the full JPEG workspace before returning the input.
-        let mut data = vec![0; usize::try_from(output).map_err(|_| "image size overflow")?];
-        decoder
-            .decode_into(&mut data)
-            .map_err(|error| error.to_string())?;
-        return Ok(data);
+        return decoder.decode_into(output).map_err(|e| e.to_string());
     }
     let (decoder, workspace) =
         crate::artwork::decoder(Cursor::new(input), input.len() as u64, temporary)?;
@@ -375,21 +374,27 @@ fn decode_artwork(
     let rgba = (u64::from(width) * u64::from(height))
         .checked_mul(4)
         .ok_or("image size overflow")?;
-    let full_image_fits = decoder
-        .total_bytes()
-        .checked_add(workspace)
-        .and_then(|decoded| decoded.checked_add(rgba))
-        .is_some_and(|bytes| bytes <= temporary);
-    let direct_fits = !full_image_fits
-        && crate::artwork::direct_png_workspace(width) <= temporary
-        && crate::artwork::is_bounded_rgba8_png(input);
-    if rgba > output || !(full_image_fits || direct_fits) {
-        return Err("image decode reservation too small".into());
+    if rgba != output.len() as u64 || workspace > temporary {
+        return Err("image decode limit exceeded".into());
     }
-    Ok(DynamicImage::from_decoder(decoder)
-        .map_err(|e| e.to_string())?
-        .into_rgba8()
-        .into_raw())
+    if decoder.color_type() == image::ColorType::Rgba8 {
+        decoder.read_image(output).map_err(|e| e.to_string())
+    } else {
+        if decoder.total_bytes() > temporary - workspace {
+            return Err("image decode limit exceeded".into());
+        }
+        use image::GenericImageView;
+        let decoded = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+        for (dest, (_, _, pixel)) in output
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(decoded.pixels())
+        {
+            *dest = pixel.0;
+        }
+        Ok(())
+    }
 }
 
 fn jpeg(input: &[u8]) -> Result<Option<zune_jpeg::JpegDecoder<ZCursor<&[u8]>>>, String> {
@@ -408,16 +413,4 @@ fn jpeg(input: &[u8]) -> Result<Option<zune_jpeg::JpegDecoder<ZCursor<&[u8]>>>, 
     // zune-jpeg can directly expand YCbCr to RGBA. JPEGs that store RGB
     // components still need image's RGB decoder and channel expansion.
     Ok((decoder.input_colorspace() == Some(ColorSpace::YCbCr)).then_some(decoder))
-}
-
-#[test]
-fn exclusive_decode_accounts_for_full_workspace_and_rgba_output() {
-    let decoded = (1_u64 << 32) + 1;
-    let plan = DecodePlan::exclusive([256, 2], decoded).unwrap();
-    assert_eq!(plan.output, 2048);
-    assert!(matches!(plan.workspace, Workspace::Exclusive(bytes) if bytes == decoded + 2048));
-    assert_eq!(
-        DecodePlan::exclusive([256, 2], u64::MAX).unwrap_err(),
-        "image size overflow"
-    );
 }

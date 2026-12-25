@@ -76,7 +76,6 @@ mod tests {
             )
             .unwrap();
             let key = descriptor.shader_key;
-            let ticket = input.reserve(raw.capacity() as u64).unwrap();
             let handle = registry
                 .register_effect_shader(
                     ResourceVersion {
@@ -84,7 +83,7 @@ mod tests {
                         version: ContentVersion([definition; 32]),
                     },
                     descriptor,
-                    OwnedBytes::new(raw, ticket).unwrap(),
+                    OwnedBytes::new(raw, &input, reel_core::budget::Domain::Image).unwrap(),
                 )
                 .unwrap();
             (key, registry.acquire(handle).unwrap())

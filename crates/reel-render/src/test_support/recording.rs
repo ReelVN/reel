@@ -3,7 +3,6 @@ use crate::{
     ConsumerKind, PixelFormat, PresentOutcome, RenderBackend, RenderCaps, RenderEffect,
     RenderError, RenderEvent, SkipReason, SubmissionId, SurfaceInfo,
 };
-use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits};
 use reel_ui::frame::RenderFrame;
 
 /// Storage reserved up front by the recording backend.
@@ -13,8 +12,6 @@ pub struct ConsumerLimits {
     pub max_frames: usize,
     /// Completion slots, including one reserved per in-flight frame.
     pub max_events: usize,
-    /// Total allocation for submission and completion slots.
-    pub max_fixed_bytes: u64,
 }
 
 struct Submission {
@@ -31,28 +28,11 @@ pub struct RecordingBackend {
     events: Vec<RenderEvent>,
     next_submit: u64,
     last_submission: Option<SubmissionId>,
-    _fixed: BudgetTicket,
 }
 
 impl RecordingBackend {
     /// Reserve bounded submission and completion storage.
     pub fn new(limits: ConsumerLimits) -> Result<Self, RenderError> {
-        let cost = |frames: usize, events: usize| {
-            frames
-                .checked_mul(size_of::<Submission>())
-                .and_then(|n| n.checked_add(events.checked_mul(size_of::<RenderEvent>())?))
-                .map(|bytes| bytes as u64)
-                .ok_or(RenderError::Busy)
-        };
-        let mut fixed = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: limits.max_fixed_bytes,
-            },
-        )
-        .reserve(cost(limits.max_frames, limits.max_events)?)
-        .map_err(|_| RenderError::Busy)?;
         let mut inflight = Vec::new();
         let mut events = Vec::new();
         inflight
@@ -60,9 +40,6 @@ impl RecordingBackend {
             .map_err(|_| RenderError::Busy)?;
         events
             .try_reserve_exact(limits.max_events)
-            .map_err(|_| RenderError::Busy)?;
-        fixed
-            .resize(cost(inflight.capacity(), events.capacity())?)
             .map_err(|_| RenderError::Busy)?;
         Ok(Self {
             limits,
@@ -72,7 +49,6 @@ impl RecordingBackend {
             events,
             next_submit: 1,
             last_submission: None,
-            _fixed: fixed,
         })
     }
 

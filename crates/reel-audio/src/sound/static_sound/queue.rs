@@ -11,7 +11,7 @@ pub(super) const HISTORY_SLOTS: usize = 3;
 // The renderer can retire the sounding segment as well as the incoming ones.
 const EXTRA_RETIRE_SLOT: usize = 1;
 
-/// An already prepared segment and the reservation that owns its PCM.
+/// An already prepared segment and its shared PCM owner.
 pub struct QueuedStaticSound {
 	/// Monotonically increasing segment identity, starting at one.
 	pub index: u64,
@@ -68,17 +68,6 @@ pub(super) fn channel(capacity: usize, shared: Arc<Shared>) -> (StaticSoundQueue
 }
 
 impl StaticSoundQueue {
-	/// Bytes reserved for segment entries in both rings and the renderer's
-	/// history and prefetch buffers at the given incoming capacity.
-	/// Excludes PCM and control endpoints. Unrepresentable sizes saturate at `u64::MAX`.
-	pub const fn segment_storage_bytes(capacity: usize) -> u64 {
-		let extra_slots = EXTRA_RETIRE_SLOT + 2 * HISTORY_SLOTS;
-		(capacity as u64)
-			.saturating_mul(2)
-			.saturating_add(extra_slots as u64)
-			.saturating_mul(size_of::<QueuedStaticSound>() as u64)
-	}
-
 	/// Release the finite initial preparation batch before the first PCM frame.
 	pub fn start(&self) {
 		self.shared.queue_started.store(true, Ordering::Release);

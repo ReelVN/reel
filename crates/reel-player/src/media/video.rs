@@ -9,8 +9,8 @@ use reel_ui::resources::{ResourceData, ResourceLease};
 /// Memory and buffering policy for video decode within one session.
 #[derive(Clone, Debug)]
 pub struct VideoLimits {
-    /// Total budget for decoded pictures, frame queue slots, frame descriptors and soundtrack buffers.
-    pub decoded_bytes: u64,
+    /// Shared capacity for decoder workspaces, pictures and soundtrack buffers.
+    pub budget: BudgetPool,
     /// Maximum buffered pictures per decoder.
     pub queued_pictures: usize,
     /// Maximum buffered audio frames per soundtrack.
@@ -19,7 +19,7 @@ pub struct VideoLimits {
 impl Default for VideoLimits {
     fn default() -> Self {
         Self {
-            decoded_bytes: 64 << 20,
+            budget: BudgetPool::new(64 << 20),
             queued_pictures: 3,
             queued_audio_frames: 8192,
         }
@@ -47,15 +47,7 @@ impl Movies {
         Self {
             entries: BTreeMap::new(),
             retiring: Vec::new(),
-            budget: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    // Every picture and PCM ring has nonzero bytes; the byte budget
-                    // bounds residency independently of variable picture sizes.
-                    max_requests: u32::MAX,
-                    max_bytes: limits.decoded_bytes,
-                },
-            ),
+            budget: limits.budget.clone(),
         }
     }
     pub(super) fn occupied(&self) -> usize {
@@ -443,11 +435,10 @@ impl MediaPlayer {
 
 fn register_frame(
     mut version: ResourceVersion,
-    frame: reel_media::video::VideoFrameLease,
+    picture: reel_media::video::VideoFrame,
 ) -> Result<ResourceLease, String> {
     // Immutable file digest plus presentation timestamp identifies the decoded
     // picture. No full-picture hashing or RGBA conversion on the control thread.
-    let picture = &frame.frame;
     let mut digest = blake3::Hasher::new();
     digest.update(b"reel-yuv420-v1");
     digest.update(&version.version.0);
@@ -459,7 +450,7 @@ fn register_frame(
         picture.color,
         picture.layout,
         picture.row_strides,
-        frame,
+        picture.storage,
     )
     .map_err(|e| format!("video picture: {e:?}"))?;
     ResourceLease::from_owned(version, ResourceData::Yuv420(image))

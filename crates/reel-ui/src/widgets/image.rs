@@ -1011,7 +1011,7 @@ mod tests {
     fn repacked_crop_records_both_pieces_against_one_page() {
         use crate::{imaging::record::Geometry, resources::ResourceRegistry};
         use reel_core::{
-            budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+            budget::{Domain, BudgetPool, OwnedBytes},
             identity::{AssetKey, ContentVersion, ResourceVersion},
             prepared_atlas::{RepackedImage, RepackedPiece},
             texture::{
@@ -1019,13 +1019,7 @@ mod tests {
                 TexturePayload, TextureStorageLayout,
             },
         };
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 2,
-                max_bytes: 4096,
-            },
-        );
+        let pool = BudgetPool::new(4096);
         let mut registry = ResourceRegistry::new(2).unwrap();
         let version = |key: &str| ResourceVersion {
             key: AssetKey(key.into()),
@@ -1044,7 +1038,7 @@ mod tests {
                         mip_count: 1,
                         source_encoding: ColorEncoding::Srgb,
                     },
-                    OwnedBytes::new(vec![0; len as usize], pool.reserve(len).unwrap()).unwrap(),
+                    OwnedBytes::new(vec![0; len as usize], &pool, Domain::Image).unwrap(),
                 )
                 .unwrap(),
             )

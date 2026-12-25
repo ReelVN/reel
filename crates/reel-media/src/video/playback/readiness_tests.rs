@@ -1,7 +1,6 @@
 //! Delayed first audio output and paused producer control use real worker paths.
 use super::*;
 use crate::video::{AudioFrames, DecodeDemand, DecodedPacket, VideoDecoder};
-use reel_core::budget::{BudgetCategory, QueueLimits};
 use std::{io::Cursor, sync::atomic::AtomicUsize, task::Poll, time::Instant};
 #[derive(Clone, Copy, Debug)]
 enum Stream {
@@ -69,24 +68,23 @@ impl VideoDecoder for Decoder {
         }
         if demand.audio && !self.sent {
             self.sent = true;
-            return Ok(Poll::Ready(Some(DecodedPacket::Audio(AudioFrames {
-                pts: 0.,
-                sample_rate: 4,
-                storage: self.budget.reserve(8 * 8).map_err(|e| e.message)?,
-                frames: vec![[0.5, -0.5]; 8],
-            }))));
+            return Ok(Poll::Ready(Some(DecodedPacket::Audio(AudioFrames::new(
+                0.,
+                4,
+                vec![[0.5, -0.5]; 8],
+                &self.budget,
+            )?))));
         }
         if demand.video && !self.video {
             self.video = true;
             return Ok(Poll::Ready(Some(DecodedPacket::Video(VideoFrame {
-                storage: None,
+                storage: super::tests::picture(&self.budget)?,
                 pts: 0.,
                 duration: 2.,
                 width: 2,
                 height: 2,
                 layout: crate::video::Yuv420Layout::Planar,
                 row_strides: [2, 1, 1],
-                planes: [vec![0; 4], vec![128], vec![128]],
                 color: crate::video::YuvColor {
                     matrix: crate::video::YuvMatrix::Bt709,
                     full_range: false,
@@ -116,13 +114,7 @@ fn cancellation_discards_an_in_flight_picture_and_interrupts_the_source_once() {
             source.fetch_add(1, Ordering::AcqRel);
         },
         VideoOptions::default(),
-        BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 2,
-                max_bytes: 1024,
-            },
-        ),
+        BudgetPool::new(1024),
         WakeSignal::new(|| {}),
         Arc::new(Factory {
             release: release.clone(),
@@ -154,13 +146,7 @@ fn metadata_does_not_admit_empty_ring_and_first_pcm_wakes_control_then_paused_wo
             queued_video_frames: 1,
             ..Default::default()
         },
-        BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 32768,
-            },
-        ),
+        BudgetPool::new(32768),
         WakeSignal::new(|| {}),
         Arc::new(Factory {
             release: release.clone(),
@@ -202,13 +188,7 @@ fn empty_declared_audio_track_can_be_admitted_and_drained() {
         Box::new(Cursor::new(Vec::<u8>::new())),
         || {},
         VideoOptions::default(),
-        BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 1 << 20,
-            },
-        ),
+        BudgetPool::new(1 << 20),
         WakeSignal::new(|| {}),
         Arc::new(Factory {
             release: Arc::new(AtomicBool::new(true)),
@@ -241,13 +221,7 @@ fn full_unadmitted_audio_window_waits_for_its_control_side_admission() {
             queued_video_frames: 1,
             ..Default::default()
         },
-        BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 32768,
-            },
-        ),
+        BudgetPool::new(32768),
         WakeSignal::new(|| {}),
         Arc::new(Factory {
             release: Arc::new(AtomicBool::new(true)),

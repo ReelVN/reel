@@ -145,7 +145,7 @@ mod tests {
                 max_requests: 32,
                 max_bytes: 1 << 20,
             };
-            let input = BudgetPool::new(BudgetCategory::CpuInput, limits);
+            let input = BudgetPool::new(limits.max_bytes);
             let mut io = MemoryAssetIo::new(limits, wake.clone());
             let page = "__reel/atlas/key/page.reel-texture";
             let descriptor = TextureDescriptor {
@@ -190,11 +190,11 @@ mod tests {
                     key: AssetKey(key),
                     version: ContentVersion([1; 32]),
                 };
-                let ticket = input.reserve(bytes.capacity() as u64).unwrap();
                 io.insert_asset(
                     version,
                     MemoryAsset {
-                        bytes: OwnedBytes::new(bytes, ticket).unwrap(),
+                        bytes: OwnedBytes::new(bytes, &input, reel_core::budget::Domain::Archive)
+                            .unwrap(),
                         media_type: None,
                     },
                 )

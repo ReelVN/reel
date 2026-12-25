@@ -46,16 +46,13 @@ struct Pools {
 }
 impl Pools {
     fn new() -> Self {
-        let pool = |c| BudgetPool::new(c, limits(64, 1 << 20));
         Self {
-            input: pool(BudgetCategory::CpuInput),
-            output: pool(BudgetCategory::CpuOutput),
+            input: BudgetPool::new(1 << 20),
+            output: BudgetPool::new(1 << 20),
         }
     }
     fn bytes(&self, bytes: &[u8]) -> OwnedBytes {
-        let v = bytes.to_vec();
-        let t = self.input.reserve(v.capacity() as u64).unwrap();
-        OwnedBytes::new(v, t).unwrap()
+        OwnedBytes::new(bytes.to_vec(), &self.input, Domain::Archive).unwrap()
     }
     fn read(&self, resource: ResourceVersion, offset: u64, len: u32, scope: Scope) -> ReadRequest {
         ReadRequest {
@@ -65,7 +62,7 @@ impl Pools {
             len,
             scope,
             priority: Priority::Visible,
-            output: self.output.reserve(len.into()).unwrap(),
+            output: OwnedBytes::with_capacity(len as usize, &self.output, Domain::Archive).unwrap(),
         }
     }
     fn describe(&self, resource: ResourceVersion, scope: Scope) -> DescribeRequest {
@@ -77,295 +74,28 @@ impl Pools {
     }
     fn empty(&self) {
         for pool in [&self.input, &self.output] {
-            assert_eq!((pool.usage().tickets, pool.usage().bytes), (0, 0));
+            assert_eq!(pool.usage().bytes, 0);
         }
     }
 }
 
 #[test]
-fn moving_tickets_charge_capacity_and_return_once_across_a_thread() {
-    let p = BudgetPool::new(BudgetCategory::CpuInput, limits(1, 128));
-    let mut data = Vec::with_capacity(128);
-    data.extend_from_slice(b"small logical length");
-    let ptr = data.as_ptr();
-    let rejected = OwnedBytes::new(data, p.reserve(16).unwrap()).unwrap_err();
-    assert_eq!(rejected.request.0.as_ptr(), ptr);
-    assert_eq!(p.usage().bytes, 16);
-    drop(rejected.request.1);
-    let b = OwnedBytes::new(rejected.request.0, p.reserve(128).unwrap()).unwrap();
-    assert_eq!(p.reserve(1).unwrap_err().code, RejectCode::Busy);
-    std::thread::spawn(move || {
-        assert_eq!(b.as_slice(), b"small logical length");
-        drop(b);
-    })
-    .join()
-    .unwrap();
-    assert_eq!(p.usage().bytes, 0);
-    let mut t = p.reserve(32).unwrap();
-    t.resize(128).unwrap();
-    assert_eq!(t.resize(129).unwrap_err().code, RejectCode::Busy);
-    assert_eq!(t.bytes(), 128);
-    assert_eq!(p.usage().bytes, 128);
-    t.resize(16).unwrap();
-    assert_eq!(p.usage().bytes, 16);
-    assert_eq!(p.usage().tickets, 1);
-    assert_eq!(p.usage().peak_bytes, 128);
-    drop(t);
-    assert_eq!(p.usage().tickets, 0);
-
-    let big = BudgetPool::new(BudgetCategory::Temporary, limits(2, u64::MAX));
-    let t = big.reserve(u64::MAX).unwrap();
-    assert_eq!(big.reserve(1).unwrap_err().code, RejectCode::Busy);
-    drop(t);
-    assert_eq!(big.usage().bytes, 0);
-}
-
-#[test]
-fn grouped_capacity_rejections_and_resize_are_atomic() {
-    let group = BudgetGroup::new(100);
-    let input = group.pool(BudgetCategory::CpuInput, limits(2, 70));
-    let gpu = group.pool(BudgetCategory::GpuResource, limits(1, 90));
-    let mut a = input.reserve(60).unwrap();
-    assert_eq!(input.available_bytes(), 10);
-    assert_eq!(gpu.available_bytes(), 40);
-    assert_eq!(gpu.reserve(50).unwrap_err().code, RejectCode::Busy);
-    assert_eq!(gpu.usage(), BudgetUsage::default());
-    assert_eq!(input.reserve(11).unwrap_err().code, RejectCode::Busy);
-    let zero = input.clone().reserve(0).unwrap();
-    assert_eq!(input.available_bytes(), 0);
-    assert_eq!(input.reserve(0).unwrap_err().code, RejectCode::Busy);
-    let mut b = gpu.reserve(40).unwrap();
-    assert_eq!(a.category(), BudgetCategory::CpuInput);
-    assert_eq!(b.category(), BudgetCategory::GpuResource);
+fn combined_peak_tracks_overlapping_allocations_and_rejects_atomically() {
+    let pool = BudgetPool::with_limits(100, &[(Domain::Image, 70)]);
+    let a = OwnedBytes::with_capacity(60, &pool, Domain::Image).unwrap();
+    assert!(pool.try_reserve(Domain::Image, 11).is_err());
+    assert!(pool.try_reserve(Domain::Media, 41).is_err());
+    let b = OwnedBytes::with_capacity(40, &pool, Domain::Media).unwrap();
+    std::thread::spawn(move || drop(a)).join().unwrap();
     assert_eq!(
-        group.clone().usage(),
+        pool.usage(),
         BudgetUsage {
-            tickets: 3,
-            bytes: 100,
+            bytes: 40,
             peak_bytes: 100
         }
     );
-    let before = (input.usage(), gpu.usage(), group.usage());
-    assert_eq!(a.resize(61).unwrap_err().code, RejectCode::Busy); // Group exhausted.
-    assert_eq!(a.resize(71).unwrap_err().code, RejectCode::Busy); // Domain exhausted.
-    assert_eq!(a.bytes(), 60);
-    assert_eq!((input.usage(), gpu.usage(), group.usage()), before);
-    b.resize(20).unwrap();
-    assert_eq!(gpu.available_bytes(), 0);
-    assert_eq!(group.usage().bytes, 80);
-    a.resize(70).unwrap();
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 3,
-            bytes: 90,
-            peak_bytes: 100
-        }
-    );
-    assert_eq!(input.usage().peak_bytes, 70);
-    assert_eq!(gpu.usage().peak_bytes, 40);
-    drop((input, gpu)); // Tickets retain their domain and group accounts.
-    drop((a, b, zero));
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 0,
-            bytes: 0,
-            peak_bytes: 100
-        }
-    );
-}
-
-#[test]
-fn grouped_peak_follows_overlap_and_shared_bytes_release_once() {
-    let group = BudgetGroup::new(128);
-    let input = group.pool(BudgetCategory::CpuInput, limits(2, 128));
-    let output = group.pool(BudgetCategory::CpuOutput, limits(2, 128));
-    drop(input.reserve(80).unwrap());
-    drop(output.reserve(80).unwrap());
-    assert_eq!(input.usage().peak_bytes + output.usage().peak_bytes, 160);
-    assert_eq!(group.usage().peak_bytes, 80);
-    let data = vec![9; 64];
-    let address = data.as_ptr() as usize;
-    let bytes = Arc::new(OwnedBytes::new(data, input.reserve(64).unwrap()).unwrap());
-    let shared = bytes.clone();
-    drop(bytes);
-    let other = output.reserve(40).unwrap();
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 2,
-            bytes: 104,
-            peak_bytes: 104
-        }
-    );
-    let transferred = std::thread::spawn(move || {
-        assert_eq!(shared.as_slice().as_ptr() as usize, address);
-        let (data, ticket) = Arc::try_unwrap(shared).unwrap().into_parts();
-        assert_eq!(data.as_ptr() as usize, address);
-        OwnedBytes::new(data, ticket).unwrap()
-    })
-    .join()
-    .unwrap();
-    assert_eq!(group.usage().bytes, 104);
-    assert_eq!(input.usage().tickets, 1);
-    drop(transferred);
-    assert_eq!(group.usage().bytes, 40);
-    assert_eq!(input.usage().bytes, 0);
-    drop(other);
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 0,
-            bytes: 0,
-            peak_bytes: 104
-        }
-    );
-}
-
-#[test]
-fn transfer_within_full_group_moves_one_allocation_and_rolls_back_rejection() {
-    let group = BudgetGroup::new(64);
-    let input = group.pool(BudgetCategory::CpuInput, limits(2, 64));
-    let blocked = group.pool(BudgetCategory::CpuOutput, limits(1, 63));
-    let output = group.pool(BudgetCategory::CpuOutput, limits(2, 64));
-    let data = vec![7; 64];
-    let address = data.as_ptr();
-    let mut bytes = OwnedBytes::new(data, input.reserve(64).unwrap()).unwrap();
-    let before = (input.usage(), blocked.usage(), group.usage());
-    assert_eq!(
-        bytes.transfer_to(&blocked).unwrap_err().code,
-        RejectCode::Busy
-    );
-    assert_eq!((input.usage(), blocked.usage(), group.usage()), before);
-    assert_eq!(bytes.as_slice().as_ptr(), address);
-    bytes.transfer_to(&output).unwrap();
-    assert_eq!(bytes.as_slice().as_ptr(), address);
-    assert_eq!(bytes.ticket().category(), BudgetCategory::CpuOutput);
-    assert_eq!(input.usage().bytes, 0);
-    assert_eq!(output.usage().bytes, 64);
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 1,
-            bytes: 64,
-            peak_bytes: 64
-        }
-    );
-    let shared = Arc::new(bytes);
-    let other = shared.clone();
-    drop(shared);
-    assert_eq!(group.usage().bytes, 64);
-    drop(other);
-    assert_eq!(group.usage().bytes, 0);
-}
-
-#[test]
-fn opposing_transfers_are_atomic_and_use_a_consistent_lock_order() {
-    let group = BudgetGroup::new(64);
-    let left = group.pool(BudgetCategory::CpuInput, limits(2, 64));
-    let right = group.pool(BudgetCategory::CpuOutput, limits(2, 64));
-    let mut a = left.reserve(32).unwrap();
-    let mut b = right.reserve(32).unwrap();
-    let gate = Arc::new(std::sync::Barrier::new(2));
-    let worker_gate = gate.clone();
-    let worker_target = right.clone();
-    let main_target = left.clone();
-    let worker = std::thread::spawn(move || {
-        worker_gate.wait();
-        for _ in 0..1000 {
-            a.transfer_to(&worker_target).unwrap();
-            a.transfer_to(&left).unwrap();
-        }
-        a
-    });
-    gate.wait();
-    for _ in 0..1000 {
-        b.transfer_to(&main_target).unwrap();
-        b.transfer_to(&right).unwrap();
-    }
-    let a = worker.join().unwrap();
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 2,
-            bytes: 64,
-            peak_bytes: 64
-        }
-    );
-    drop((a, b));
-    assert_eq!(group.usage().bytes, 0);
-}
-
-#[test]
-fn transfer_between_unrelated_groups_preserves_old_ticket_on_failure() {
-    let a = BudgetGroup::new(40);
-    let b = BudgetGroup::new(16);
-    let source = a.pool(BudgetCategory::CpuInput, limits(1, 40));
-    let target = b.pool(BudgetCategory::CpuOutput, limits(1, 40));
-    let mut ticket = source.reserve(32).unwrap();
-    assert_eq!(
-        ticket.transfer_to(&target).unwrap_err().code,
-        RejectCode::Busy
-    );
-    assert_eq!(a.usage().bytes, 32);
-    assert_eq!(b.usage().bytes, 0);
-    assert_eq!(ticket.category(), BudgetCategory::CpuInput);
-    drop(ticket);
-    assert_eq!(a.usage().bytes, 0);
-}
-
-#[test]
-fn grouped_domains_compete_atomically_across_threads() {
-    let group = BudgetGroup::new(100);
-    let enter = std::sync::Barrier::new(3);
-    let reserved = std::sync::Barrier::new(3);
-    let release = std::sync::Barrier::new(3);
-    let (usage, successes) = std::thread::scope(|scope| {
-        let workers: Vec<_> = [BudgetCategory::CpuOutput, BudgetCategory::GpuResource]
-            .into_iter()
-            .map(|category| {
-                let pool = group.pool(category, limits(1, 100));
-                let (enter, reserved, release) = (&enter, &reserved, &release);
-                scope.spawn(move || {
-                    enter.wait();
-                    let result = pool.reserve(80);
-                    reserved.wait();
-                    release.wait();
-                    result.is_ok()
-                })
-            })
-            .collect();
-        enter.wait();
-        reserved.wait();
-        let usage = group.usage();
-        release.wait();
-        (
-            usage,
-            workers
-                .into_iter()
-                .map(|worker| worker.join().unwrap())
-                .filter(|success| *success)
-                .count(),
-        )
-    });
-    assert_eq!(successes, 1);
-    assert_eq!(
-        usage,
-        BudgetUsage {
-            tickets: 1,
-            bytes: 80,
-            peak_bytes: 80
-        }
-    );
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 0,
-            bytes: 0,
-            peak_bytes: 80
-        }
-    );
+    drop(b);
+    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[test]

@@ -257,10 +257,7 @@ impl PixelRecovery {
 mod tests {
     use super::*;
     use crate::assets::{AssetKind, AssetOptions};
-    use reel_core::{
-        budget::{BudgetCategory, QueueLimits},
-        identity::FrameId,
-    };
+    use reel_core::{budget::Domain, identity::FrameId};
     use std::{
         sync::{Arc, mpsc},
         time::{Duration, Instant},
@@ -284,13 +281,7 @@ mod tests {
         assets.set_waker(Arc::new(move || {
             let _ = send.send(());
         }));
-        let pool = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 1 << 20,
-            },
-        );
+        let pool = BudgetPool::new(1 << 20);
         let mut registry = ResourceRegistry::new(1).unwrap();
         let handle = registry
             .register_image(
@@ -298,7 +289,7 @@ mod tests {
                     key: AssetKey("no-such-test-resource.png".into()),
                     version: ContentVersion([3; 32]),
                 },
-                OwnedBytes::new(vec![1; 4], pool.reserve(4).unwrap()).unwrap(),
+                OwnedBytes::new(vec![1; 4], &pool, Domain::Image).unwrap(),
                 [1, 1],
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,

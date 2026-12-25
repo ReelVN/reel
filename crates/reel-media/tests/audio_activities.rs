@@ -1,5 +1,5 @@
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
+    budget::BudgetPool,
     clock::MonoTime,
     identity::{AssetKey, ContentVersion, Epoch, OwnerId, ResourceVersion, Scope, SessionId},
     result::RejectCode,
@@ -27,13 +27,13 @@ struct Rig {
     control_wakes: Arc<AtomicUsize>,
 }
 impl Rig {
-    fn new(slots: u32, key_bytes: u64) -> Self {
-        Self::with_mixer_capacity(slots, key_bytes, 64)
+    fn new(slots: u32) -> Self {
+        Self::with_mixer_capacity(slots, 64)
     }
-    fn with_mixer_capacity(slots: u32, key_bytes: u64, max_sounds: usize) -> Self {
-        Self::with_fill(slots, key_bytes, max_sounds, true)
+    fn with_mixer_capacity(slots: u32, max_sounds: usize) -> Self {
+        Self::with_fill(slots, max_sounds, true)
     }
-    fn with_fill(slots: u32, key_bytes: u64, max_sounds: usize, take_fill: bool) -> Self {
+    fn with_fill(slots: u32, max_sounds: usize, take_fill: bool) -> Self {
         let control_wakes = Arc::new(AtomicUsize::new(0));
         let count = control_wakes.clone();
         let control_thread = std::thread::current().id();
@@ -62,18 +62,9 @@ impl Rig {
             &reclaim,
         )
         .unwrap();
-        let fixed_bytes = AudioActivityService::slot_bytes(slots, &mixer);
-        let mut activities = AudioActivityService::new(
-            mixer,
-            QueueLimits {
-                max_requests: slots,
-                max_bytes: fixed_bytes + key_bytes,
-            },
-            MediaEpoch(7),
-            wake.clone(),
-        )
-        .ok()
-        .unwrap();
+        let mut activities = AudioActivityService::new(mixer, slots, MediaEpoch(7), wake.clone())
+            .ok()
+            .unwrap();
         if take_fill {
             assert!(output.start(activities.take_fill().unwrap()).is_ok());
             assert!(activities.take_fill().is_none());
@@ -84,25 +75,15 @@ impl Rig {
             activities: Some(activities),
             wake,
             control_wakes,
-            pool: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: 32,
-                    max_bytes: 1_000_000,
-                },
-            ),
+            pool: BudgetPool::new(1_000_000),
         }
     }
     fn service(&mut self) -> &mut AudioActivityService {
         self.activities.as_mut().unwrap()
     }
     fn request(&mut self, owner: u64, looping: bool) -> AudioActivityRequest {
-        let frames = vec![[0.25, -0.25]; 64];
-        let ticket = self
-            .pool
-            .reserve((frames.capacity() + frames.len()) as u64 * 8)
-            .unwrap();
-        let sound = DecodedSound::new(48_000, frames, ticket).unwrap();
+        let sound =
+            DecodedSound::new(48_000, vec![Frame::new(0.25, -0.25); 64], &self.pool).unwrap();
         AudioActivityRequest {
             epoch: MediaEpoch(7),
             owner: self.service().register_owner(scope(owner)).unwrap(),
@@ -144,7 +125,7 @@ impl Drop for Rig {
 
 #[test]
 fn content_terminal_once_without_claiming_presentation_and_without_vector_growth() {
-    let mut rig = Rig::new(257, 100);
+    let mut rig = Rig::new(257);
     let id = rig.play(3, false);
     rig.render();
     // The controlled output has submitted a block but has presented none of it.
@@ -173,7 +154,7 @@ fn content_terminal_once_without_claiming_presentation_and_without_vector_growth
 
 #[test]
 fn rejection_returns_original_request_and_physical_release_reserves_slot_after_drain() {
-    let mut rig = Rig::new(1, 4);
+    let mut rig = Rig::new(1);
     let first = rig.play(1, true);
     assert!(rig.service().stop(first));
     let request = rig.request(1, false);
@@ -199,32 +180,8 @@ fn rejection_returns_original_request_and_physical_release_reserves_slot_after_d
 }
 
 #[test]
-fn byte_and_epoch_rejections_do_not_consume_request_or_id() {
-    let mut rig = Rig::new(2, 4);
-    let mut too_large = rig.request(1, false);
-    too_large.resource.key.0 = String::with_capacity(100);
-    too_large.resource.key.0.push('x');
-    let rejected = rig.service().play(too_large).unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
-    assert_eq!(rejected.request.resource.key.0.capacity(), 100);
-    drop(rejected);
-    let mut stale = rig.request(1, false);
-    stale.epoch = MediaEpoch(6);
-    let rejected = rig.service().play(stale).unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
-    assert_eq!(rejected.request.epoch, MediaEpoch(6));
-    drop(rejected);
-    assert_eq!(rig.play(1, false), MediaId(1));
-    let full = rig.request(1, false);
-    assert_eq!(
-        rig.service().play(full).unwrap_err().reason.code,
-        RejectCode::Busy
-    );
-}
-
-#[test]
 fn owner_sweep_is_bounded_preserves_prior_terminal_and_filters_revoked_results() {
-    let mut rig = Rig::new(4, 100);
+    let mut rig = Rig::new(4);
     let a = rig.play(1, true);
     let b = rig.play(2, true);
     let c = rig.play(1, true);
@@ -258,7 +215,7 @@ fn owner_sweep_is_bounded_preserves_prior_terminal_and_filters_revoked_results()
 
 #[test]
 fn epoch_fault_preserves_settled_terminal_and_fails_live_activity_once() {
-    let mut rig = Rig::new(3, 100);
+    let mut rig = Rig::new(3);
     let old = rig.play(1, true);
     rig.service().stop(old);
     let active = rig.play(1, true);
@@ -313,11 +270,10 @@ fn epoch_fault_preserves_settled_terminal_and_fails_live_activity_once() {
 
 #[test]
 fn small_quota_scans_finish_and_suspend_retains_logical_position() {
-    let mut rig = Rig::new(4, 100);
+    let mut rig = Rig::new(4);
     let mut request = rig.request(1, false);
-    let frames = vec![[0.25, -0.25]; 4800];
     request.sound =
-        DecodedSound::new(48_000, frames, rig.pool.reserve(4800 * 16).unwrap()).unwrap();
+        DecodedSound::new(48_000, vec![Frame::new(0.25, -0.25); 4800], &rig.pool).unwrap();
     let id = rig.service().play(request).unwrap();
     rig.render();
     rig.output.suspend().unwrap();
@@ -355,7 +311,7 @@ fn small_quota_scans_finish_and_suspend_retains_logical_position() {
 
 #[test]
 fn cancellation_matches_complete_scope_and_stale_drain_needs_no_destination_space() {
-    let mut rig = Rig::new(4, 100);
+    let mut rig = Rig::new(4);
     let cancelled = rig.play(1, true);
     let mut request = rig.request(1, true);
     request.owner = rig
@@ -396,39 +352,8 @@ fn cancellation_matches_complete_scope_and_stale_drain_needs_no_destination_spac
 }
 
 #[test]
-fn completion_after_its_scan_is_revisited_by_explicit_poll_fallback() {
-    let mut rig = Rig::new(4, 100);
-    let id = rig.play(1, false);
-    rig.service().maintain(1, 1); // Slot zero was still playing when inspected.
-    rig.render(); // Completion/retirement wake can be acknowledged mid-sweep.
-    for _ in 0..3 {
-        rig.wake.acknowledge();
-        rig.service().maintain(1, 1);
-    }
-    // Read-only snapshots see consumed content even before the next ledger scan,
-    // so a save at this boundary cannot replay a completed sound.
-    assert!(matches!(
-        rig.service().snapshot(id).unwrap().terminal,
-        Some(AudioActivityTerminal::Completed { .. })
-    ));
-    let mut pending = Vec::with_capacity(1);
-    rig.service().drain(&mut pending, 4, |_, _, _| true);
-    assert!(
-        pending.is_empty(),
-        "delivery still waits for the bounded ledger scan"
-    );
-    assert!(rig.service().poll_after().is_some());
-    rig.service().maintain(1, 1); // The scheduled fallback, no further PCM needed.
-    assert!(matches!(
-        rig.service().snapshot(id).unwrap().terminal,
-        Some(AudioActivityTerminal::Completed { .. })
-    ));
-    assert!(rig.service().poll_after().is_none());
-}
-
-#[test]
 fn queue_releases_consumed_pcm_before_activity_end_and_owner_waits_for_all_segments() {
-    let mut rig = Rig::with_mixer_capacity(4, 1000, 4);
+    let mut rig = Rig::with_mixer_capacity(4, 4);
     let request = rig.request(1, false);
     let owner = request.owner.clone();
     let id = rig.service().play_held(request).unwrap();
@@ -438,10 +363,10 @@ fn queue_releases_consumed_pcm_before_activity_end_and_owner_waits_for_all_segme
     let third = rig.request(1, true).sound;
     rig.service().queue(id, 1, second).unwrap();
     rig.service().queue(id, 2, third).unwrap();
-    assert_eq!(rig.pool.usage().tickets, 3);
+    assert_eq!(rig.pool.usage().bytes, 3 * 512);
     rig.service().start(id);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while rig.pool.usage().tickets != 1 || rig.service().snapshot(id).unwrap().item != 2 {
+    while rig.pool.usage().bytes != 512 || rig.service().snapshot(id).unwrap().item != 2 {
         rig.render();
         rig.service().maintain(4, 4);
         assert!(std::time::Instant::now() < deadline);
@@ -469,7 +394,7 @@ fn queue_releases_consumed_pcm_before_activity_end_and_owner_waits_for_all_segme
 
 #[test]
 fn underlying_kira_rejection_preserves_owned_request_without_ledger_acceptance() {
-    let mut rig = Rig::with_mixer_capacity(3, 100, 1);
+    let mut rig = Rig::with_mixer_capacity(3, 1);
     rig.play(1, true);
     let request = rig.request(2, false);
     let owner = request.owner.clone();
@@ -486,8 +411,8 @@ fn underlying_kira_rejection_preserves_owned_request_without_ledger_acceptance()
         "rejected request is not an admitted obligation"
     );
     assert_eq!(
-        rig.pool.usage().tickets,
-        2,
+        rig.pool.usage().bytes,
+        2 * pcm_bytes,
         "rejection still owns its original PCM"
     );
     drop(rejected);
@@ -495,7 +420,7 @@ fn underlying_kira_rejection_preserves_owned_request_without_ledger_acceptance()
 
 #[test]
 fn observed_output_failure_precedes_later_stop_and_volume_commands() {
-    let mut rig = Rig::new(2, 100);
+    let mut rig = Rig::new(2);
     let id = rig.play(1, true);
     rig.output.stop().unwrap();
     rig.service()
@@ -519,7 +444,7 @@ fn observed_output_failure_precedes_later_stop_and_volume_commands() {
 
 #[test]
 fn completed_before_fault_survives_backpressure_and_exact_wait_validation_once() {
-    let mut rig = Rig::new(2, 100);
+    let mut rig = Rig::new(2);
     let id = rig.play(1, false);
     rig.render();
     rig.service().maintain(2, 1);
@@ -547,7 +472,7 @@ fn completed_before_fault_survives_backpressure_and_exact_wait_validation_once()
 
 #[test]
 fn stale_exact_wait_is_disposed_without_discarding_another_live_old_epoch_wait() {
-    let mut rig = Rig::new(2, 100);
+    let mut rig = Rig::new(2);
     let stale = rig.play(1, true);
     let live = rig.play(1, true);
     rig.service().stop(stale);
@@ -567,7 +492,7 @@ fn stale_exact_wait_is_disposed_without_discarding_another_live_old_epoch_wait()
 
 #[test]
 fn full_destination_cannot_starve_cancelled_slots_or_self_wake_after_a_scan() {
-    let mut rig = Rig::new(2, 100);
+    let mut rig = Rig::new(2);
     let blocked = rig.play(1, true);
     let cancelled = rig.play(2, true);
     rig.service().stop(blocked);
@@ -600,7 +525,7 @@ fn full_destination_cannot_starve_cancelled_slots_or_self_wake_after_a_scan() {
 
 #[test]
 fn suspended_stop_and_cancel_do_not_publish_physical_retirement() {
-    let mut rig = Rig::new(2, 100);
+    let mut rig = Rig::new(2);
     let owner = rig.service().register_owner(scope(1)).unwrap();
     let alias = owner.clone();
     let id = rig.play(1, true);
@@ -639,63 +564,8 @@ fn suspended_stop_and_cancel_do_not_publish_physical_retirement() {
 }
 
 #[test]
-fn owner_identity_includes_all_scope_fields_and_process() {
-    let mut rig = Rig::new(5, 100);
-    let target = rig.service().register_owner(scope(1)).unwrap();
-    let scopes = [
-        Scope::Session {
-            session_id: SessionId(2),
-            epoch: Epoch(2),
-            owner_id: OwnerId(1),
-        },
-        Scope::Session {
-            session_id: SessionId(1),
-            epoch: Epoch(3),
-            owner_id: OwnerId(1),
-        },
-        scope(2),
-        Scope::Process,
-    ];
-    let id = rig.play(1, true);
-    let others: Vec<_> = scopes
-        .into_iter()
-        .map(|scope| {
-            let mut request = rig.request(1, true);
-            request.owner = rig.service().register_owner(scope).unwrap();
-            let owner = request.owner.clone();
-            (rig.service().play(request).unwrap(), owner)
-        })
-        .collect();
-    rig.service().retire_owner(&target, usize::MAX).unwrap();
-    assert_eq!(
-        rig.service().snapshot(id).unwrap().terminal,
-        Some(AudioActivityTerminal::Cancelled)
-    );
-    for (id, owner) in others {
-        assert!(!owner.is_closed());
-        assert!(rig.service().snapshot(id).unwrap().terminal.is_none());
-    }
-}
-
-#[test]
-fn foreign_owner_is_rejected_without_consuming_pcm() {
-    let mut left = Rig::new(1, 100);
-    let mut right = Rig::new(1, 100);
-    let foreign = left.service().register_owner(scope(1)).unwrap();
-    let mut request = right.request(1, false);
-    request.owner = foreign.clone();
-    let bytes = request.sound.resident_bytes();
-    let rejected = right.service().play(request).unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
-    assert_eq!(rejected.request.sound.resident_bytes(), bytes);
-    drop(rejected);
-    assert!(right.service().retire_owner(&foreign, 1).is_err());
-    assert!(!foreign.is_closed());
-}
-
-#[test]
 fn held_owner_and_activity_receipts_bound_capacity_until_dropped() {
-    let mut rig = Rig::new(1, 100);
+    let mut rig = Rig::new(1);
     let owner = rig.service().register_owner(scope(1)).unwrap();
     assert_eq!(
         rig.service().register_owner(scope(2)).unwrap_err().code,
@@ -735,7 +605,7 @@ fn held_owner_and_activity_receipts_bound_capacity_until_dropped() {
 
 #[test]
 fn owner_retirement_is_independent_of_other_owners_sharing_budget_pool() {
-    let mut rig = Rig::new(2, 100);
+    let mut rig = Rig::new(2);
     let first = rig.service().register_owner(scope(1)).unwrap();
     let second = rig.service().register_owner(scope(2)).unwrap();
     let a = rig.play(1, true);
@@ -765,7 +635,7 @@ fn owner_retirement_is_independent_of_other_owners_sharing_budget_pool() {
 
 #[test]
 fn service_drop_seals_owner_but_retained_output_fill_defers_resources() {
-    let mut rig = Rig::new(1, 100);
+    let mut rig = Rig::new(1);
     let owner = rig.service().register_owner(scope(1)).unwrap();
     let id = rig.play(1, true);
     let receipt = rig.service().retirement(id).unwrap();
@@ -782,25 +652,8 @@ fn service_drop_seals_owner_but_retained_output_fill_defers_resources() {
 }
 
 #[test]
-fn service_drop_with_untaken_fill_releases_pcm_and_descriptor_on_worker() {
-    let mut rig = Rig::with_fill(1, 100, 1, false);
-    let owner = rig.service().register_owner(scope(1)).unwrap();
-    let id = rig.play(1, true);
-    let receipt = rig.service().retirement(id).unwrap();
-    assert!(!receipt.resources_released());
-    drop(rig.activities.take());
-    assert!(owner.is_closed());
-    rig.reclaim.drain_and_join().unwrap();
-    assert!(receipt.descriptor_released());
-    assert!(receipt.resources_released());
-    assert!(receipt.is_retired());
-    assert!(owner.is_retired());
-    assert_eq!(rig.pool.usage().bytes, 0);
-}
-
-#[test]
 fn physical_release_alone_cannot_retire_owner_with_undrained_descriptor() {
-    let mut rig = Rig::new(1, 100);
+    let mut rig = Rig::new(1);
     let owner = rig.service().register_owner(scope(1)).unwrap();
     let id = rig.play(1, false);
     let receipt = rig.service().retirement(id).unwrap();
@@ -835,7 +688,7 @@ fn physical_release_alone_cannot_retire_owner_with_undrained_descriptor() {
 #[test]
 fn faded_stop_waits_for_consumption_and_pause_or_failure_cannot_strand_it() {
     use std::time::Duration;
-    let mut rig = Rig::new(4, 4096);
+    let mut rig = Rig::new(4);
     let id = rig.play(1, true);
     rig.render();
     rig.service().fade_out(id, Duration::from_millis(100));

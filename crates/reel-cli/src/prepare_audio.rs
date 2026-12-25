@@ -1,7 +1,7 @@
 //! Offline MP4/M4A/AAC import through bounded PCM and the common Opus encoder.
 //! FFmpeg codec storage and OS pipe capacity are external to Reel's PCM budget.
 use crate::prepare_media::{Tools, command, failure, run};
-use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits};
+use reel_core::budget::{Domain, BudgetPool};
 use reel_media::decode::{AudioDecoder, AudioInfo, Frame};
 use serde::Deserialize;
 use std::{
@@ -32,13 +32,7 @@ pub(crate) fn prepare(
     bitrate: u32,
     memory_bytes: u64,
 ) -> io::Result<u64> {
-    let budget = BudgetPool::new(
-        BudgetCategory::Temporary,
-        QueueLimits {
-            max_requests: 64,
-            max_bytes: memory_bytes,
-        },
-    );
+    let budget = BudgetPool::new(memory_bytes);
     let cancelled = AtomicBool::new(false);
     let mut output = File::create(output)?;
     if uses_external(source) {
@@ -85,7 +79,7 @@ struct Decoder {
     bytes: Vec<u8>,
     pcm: Vec<Frame>,
     info: AudioInfo,
-    _ticket: BudgetTicket,
+    pool: BudgetPool,
 }
 
 impl Decoder {
@@ -127,12 +121,12 @@ impl Decoder {
             ));
         }
         let byte_count = FRAMES * usize::from(stream.channels) * size_of::<f32>();
-        let ticket = budget
-            .reserve((byte_count + FRAMES * size_of::<Frame>()) as u64)
-            .map_err(|error| io::Error::other(error.message))?;
-        let bytes = vec![0; byte_count];
-        let pcm = Vec::with_capacity(FRAMES);
         let stderr = tempfile::tempfile()?;
+        let errors = stderr.try_clone()?;
+        let required = (byte_count + FRAMES * size_of::<Frame>()) as u64;
+        budget
+            .try_reserve(Domain::Decode, required)
+            .map_err(|e| io::Error::other(e.message))?;
         let mut child = command(&tools.ffmpeg)
             .args([
                 "-v",
@@ -161,21 +155,22 @@ impl Decoder {
                 "pipe:1",
             ])
             .stdout(Stdio::piped())
-            .stderr(stderr.try_clone()?)
-            .spawn()?;
+            .stderr(errors)
+            .spawn()
+            .inspect_err(|_| budget.release(Domain::Decode, required))?;
         let stdout = child.stdout.take().expect("piped audio stdout");
         Ok(Self {
             child: Some(child),
             stdout,
             stderr,
-            bytes,
-            pcm,
+            bytes: vec![0; byte_count],
+            pcm: Vec::with_capacity(FRAMES),
             info: AudioInfo {
                 sample_rate: rate,
                 channels: stream.channels,
                 frames: None,
             },
-            _ticket: ticket,
+            pool: budget.clone(),
         })
     }
 
@@ -237,6 +232,10 @@ impl AudioDecoder for Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
+        let bytes = self.bytes.capacity() + self.pcm.capacity() * size_of::<Frame>();
+        drop(std::mem::take(&mut self.bytes));
+        drop(std::mem::take(&mut self.pcm));
+        self.pool.release(Domain::Decode, bytes as u64);
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -251,13 +250,7 @@ mod tests {
     use std::sync::Arc;
 
     fn pool() -> BudgetPool {
-        BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 64,
-                max_bytes: 4 << 20,
-            },
-        )
+        BudgetPool::new(4 << 20)
     }
 
     fn decoded_frames(path: &Path, budget: &BudgetPool) -> (AudioInfo, u64) {

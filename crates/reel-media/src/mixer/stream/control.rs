@@ -6,10 +6,6 @@ use std::sync::{OnceLock, Weak};
 const HELD: usize = 0;
 const ACTIVE: usize = 1;
 const QUEUED: usize = 2;
-/// Weak transport descriptors can survive the PCM owner. Budget their retained
-/// control allocation independently of the live decoder/window reservation.
-pub(in crate::mixer) const CONTROL_BYTES: u64 =
-    (size_of::<Control>() + 2 * size_of::<usize>()) as u64;
 
 pub(in crate::mixer) struct Control {
     available: WorkerEvent,
@@ -19,8 +15,6 @@ pub(in crate::mixer) struct Control {
     finished: AtomicBool,
     source: OnceLock<Weak<Lease>>,
     host: OnceLock<Weak<ServiceShared>>,
-    #[cfg(test)]
-    pub(in crate::mixer) waits: AtomicUsize,
 }
 impl std::fmt::Debug for Control {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37,8 +31,6 @@ impl Control {
             finished: AtomicBool::new(false),
             source: OnceLock::new(),
             host: OnceLock::new(),
-            #[cfg(test)]
-            waits: AtomicUsize::new(0),
         })
     }
     pub(super) fn bind_source(&self, source: Weak<Lease>) {
@@ -116,8 +108,6 @@ impl Control {
             QUEUED => Some(Duration::from_millis(16)),
             _ => Some(Duration::from_millis(if moving { 1 } else { 8 })),
         };
-        #[cfg(test)]
-        self.waits.fetch_add(1, Ordering::Relaxed);
         self.available.wait(timeout)
     }
     pub(in crate::mixer) fn wait_initial(&self, cancelled: &AtomicBool) -> Result<(), String> {

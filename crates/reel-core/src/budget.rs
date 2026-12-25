@@ -1,336 +1,153 @@
-//! Moving tickets, including returned output, keeps resident bytes charged once.
-pub mod collections;
+//! Byte limits for physical storage. Owners release capacity after the allocation dies.
 use crate::result::{RejectCode, RejectReason, Rejected};
 use std::sync::{Arc, Mutex};
 
-/// Sum the byte charges of one request. A sum outside the representable
-/// range can never be admitted, even when the entire budget is available.
+/// Sum a request's byte counts without wrapping.
 pub fn checked_bytes(parts: &[u64]) -> Result<u64, RejectReason> {
     parts
         .iter()
         .try_fold(0_u64, |total, bytes| total.checked_add(*bytes))
-        .ok_or_else(|| RejectReason::invalid("reservation byte sum overflow"))
+        .ok_or_else(|| RejectReason::invalid("request size overflow"))
 }
 
+/// Queue capacity, including uncollected terminal results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueLimits {
+    /// Number of outstanding requests.
     pub max_requests: u32,
+    /// Combined size of their payloads.
     pub max_bytes: u64,
 }
 
+/// Physical storage owned outside the VM heap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BudgetCategory {
-    CpuInput,
-    CpuOutput,
-    /// Archive index records, paths and their bounded mounting workspace.
-    Metadata,
-    Temporary,
-    GpuResource,
-    Offscreen,
-    Snapshot,
-    VmHeap,
+pub enum Domain {
+    /// CPU image and resident asset payloads.
+    Image,
+    /// Concurrent decoder workspaces.
+    Decode,
+    /// PCM and decoded video buffers.
+    Media,
+    /// Resident GPU textures and glyph atlases.
+    Texture,
+    /// Render targets and capture storage.
+    Target,
+    /// File ranges, archive indexes and decompression blocks.
+    Archive,
 }
 
+const DOMAINS: usize = 6;
+
+/// Simultaneous use of one physical pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BudgetUsage {
-    pub tickets: u32,
+    /// Live bytes across all domains.
     pub bytes: u64,
+    /// Largest simultaneous live byte count.
     pub peak_bytes: u64,
 }
 
-impl BudgetUsage {
-    fn with_ticket(mut self, bytes: u64, limits: QueueLimits) -> Result<Self, RejectReason> {
-        if self.tickets >= limits.max_requests {
-            return Err(capacity_exhausted());
-        }
-        self.tickets += 1;
-        self.with_replaced_bytes(0, bytes, limits.max_bytes)
-    }
-
-    fn with_replaced_bytes(
-        mut self,
-        old: u64,
-        new: u64,
-        max_bytes: u64,
-    ) -> Result<Self, RejectReason> {
-        self.bytes = (self.bytes - old)
-            .checked_add(new)
-            .filter(|&bytes| bytes <= max_bytes)
-            .ok_or_else(capacity_exhausted)?;
-        self.peak_bytes = self.peak_bytes.max(self.bytes);
-        Ok(self)
-    }
-
-    fn release(&mut self, bytes: u64) {
-        self.bytes -= bytes;
-        self.tickets -= 1;
-    }
-}
-
 #[derive(Debug)]
-struct GroupAccount {
-    max_bytes: u64,
+struct Pool {
+    limit: u64,
+    limits: [u64; DOMAINS],
+    used: [u64; DOMAINS],
     usage: BudgetUsage,
 }
 
-/// A shared physical byte limit across independently limited resource domains.
-/// Each physical buffer carries one ticket through moves or shared ownership.
-/// Distinct storage receives distinct reservations, even on a shared-memory device.
+impl Pool {
+    fn available(&self, i: usize) -> u64 {
+        (self.limit - self.usage.bytes).min(self.limits[i] - self.used[i])
+    }
+}
+
+/// One shared physical ceiling, optionally constrained by domain.
 #[derive(Clone, Debug)]
-pub struct BudgetGroup(Arc<Mutex<GroupAccount>>);
-
-impl BudgetGroup {
-    /// Create an empty group with a byte limit. Request limits belong to its pools.
-    pub fn new(max_bytes: u64) -> Self {
-        Self(Arc::new(Mutex::new(GroupAccount {
-            max_bytes,
-            usage: BudgetUsage::default(),
-        })))
-    }
-
-    /// Create a domain constrained by both these local limits and the group.
-    /// Cloning the returned pool shares that domain; each call creates a new domain.
-    pub fn pool(&self, category: BudgetCategory, limits: QueueLimits) -> BudgetPool {
-        BudgetPool::with_group(category, limits, Some(self.clone()))
-    }
-
-    /// Current aggregate reservations and their actual simultaneous byte peak.
-    /// Tickets count reservations across all domains, including zero-byte tickets.
-    pub fn usage(&self) -> BudgetUsage {
-        self.0.lock().expect("budget group poisoned").usage
-    }
-}
-
-/// Local and optional shared-group accounting captured under the same locks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BudgetSnapshot {
-    /// Limits for this pool.
-    pub limits: QueueLimits,
-    /// Current pool reservations and their simultaneous peak.
-    pub usage: BudgetUsage,
-    /// Shared group byte limit and current simultaneous usage.
-    pub group: Option<(u64, BudgetUsage)>,
-}
-
-#[derive(Debug)]
-struct Account {
-    category: BudgetCategory,
-    limits: QueueLimits,
-    usage: BudgetUsage,
-    group: Option<BudgetGroup>,
-}
-
-/// Reference-counted handle sharing one budget account. Uses 32-bit counters internally.
-#[derive(Clone, Debug)]
-pub struct BudgetPool(Arc<Mutex<Account>>);
+pub struct BudgetPool(Arc<Mutex<Pool>>);
 
 impl BudgetPool {
-    pub fn new(category: BudgetCategory, limits: QueueLimits) -> Self {
-        Self::with_group(category, limits, None)
+    /// All domains share this capacity.
+    pub fn new(bytes: u64) -> Self {
+        Self::with_limits(bytes, &[])
     }
 
-    fn with_group(
-        category: BudgetCategory,
-        limits: QueueLimits,
-        group: Option<BudgetGroup>,
-    ) -> Self {
-        Self(Arc::new(Mutex::new(Account {
-            category,
-            limits,
+    /// Limit individual domains while sharing a single simultaneous high-water mark.
+    pub fn with_limits(bytes: u64, limits: &[(Domain, u64)]) -> Self {
+        let mut pool = Pool {
+            limit: bytes,
+            limits: [bytes; DOMAINS],
+            used: [0; DOMAINS],
             usage: BudgetUsage::default(),
-            group,
-        })))
+        };
+        for &(domain, cap) in limits {
+            pool.limits[domain as usize] = cap;
+        }
+        Self(Arc::new(Mutex::new(pool)))
     }
 
+    /// Admit one allocation. Rejection leaves all counts unchanged.
+    pub fn try_reserve(&self, domain: Domain, bytes: u64) -> Result<(), RejectReason> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let mut pool = self.0.lock().unwrap();
+        let i = domain as usize;
+        if bytes > pool.available(i) {
+            return Err(RejectReason::new(
+                RejectCode::Busy,
+                "budget capacity exhausted",
+            ));
+        }
+        pool.used[i] += bytes;
+        pool.usage.bytes += bytes;
+        pool.usage.peak_bytes = pool.usage.peak_bytes.max(pool.usage.bytes);
+        Ok(())
+    }
+
+    /// Return bytes to the same domain when their owner releases storage.
+    pub fn release(&self, domain: Domain, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut pool = self.0.lock().unwrap();
+        let used = &mut pool.used[domain as usize];
+        *used = used.checked_sub(bytes).expect("released unowned storage");
+        pool.usage.bytes -= bytes;
+    }
+
+    /// Combined current use and peak, sampled together.
     pub fn usage(&self) -> BudgetUsage {
-        self.0.lock().expect("budget account poisoned").usage
+        self.0.lock().unwrap().usage
     }
-
-    /// Category charged by reservations from this pool.
-    pub fn category(&self) -> BudgetCategory {
-        self.0.lock().expect("budget account poisoned").category
+    /// Live bytes for a particular domain.
+    pub fn used(&self, domain: Domain) -> u64 {
+        self.0.lock().unwrap().used[domain as usize]
     }
-
-    /// Capture the local limit, usage and optional group under their accounting locks.
-    pub fn snapshot(&self) -> BudgetSnapshot {
-        let account = self.0.lock().expect("budget account poisoned");
-        let group = account.group.as_ref().map(|group| {
-            let group = group.0.lock().expect("budget group poisoned");
-            (group.max_bytes, group.usage)
-        });
-        BudgetSnapshot {
-            limits: account.limits,
-            usage: account.usage,
-            group,
-        }
+    /// Remaining capacity under both ceilings.
+    pub fn available(&self, domain: Domain) -> u64 {
+        self.0.lock().unwrap().available(domain as usize)
     }
-
-    /// Capacity available for one new ticket at this observation. A shared
-    /// group can reduce it further; `reserve` commits the eventual admission.
-    pub fn available_bytes(&self) -> u64 {
-        let account = self.0.lock().expect("budget account poisoned");
-        if account.usage.tickets >= account.limits.max_requests {
-            return 0;
-        }
-        let available = account.limits.max_bytes - account.usage.bytes;
-        account.group.as_ref().map_or(available, |group| {
-            let total = group.0.lock().expect("budget group poisoned");
-            available.min(total.max_bytes - total.usage.bytes)
-        })
-    }
-
-    pub fn reserve(&self, bytes: u64) -> Result<BudgetTicket, RejectReason> {
-        let mut account = self.0.lock().expect("budget account poisoned");
-        let Account {
-            category,
-            limits,
-            usage,
-            group,
-        } = &mut *account;
-        let next = usage.with_ticket(bytes, *limits)?;
-        // All mutations lock the domain before its group. Group operations never
-        // lock domains. Validate both ledgers before publishing either charge.
-        let mut total = group
-            .as_ref()
-            .map(|group| group.0.lock().expect("budget group poisoned"));
-        if let Some(total) = &mut total {
-            let limits = QueueLimits {
-                // Only the u32 counter bounds the group's ticket count.
-                max_requests: u32::MAX,
-                max_bytes: total.max_bytes,
-            };
-            total.usage = total.usage.with_ticket(bytes, limits)?;
-        }
-        *usage = next;
-        Ok(BudgetTicket {
-            account: self.0.clone(),
-            category: *category,
-            bytes,
-        })
+    /// Shared capacity of the pool.
+    pub fn limit(&self) -> u64 {
+        self.0.lock().unwrap().limit
     }
 }
 
-fn capacity_exhausted() -> RejectReason {
-    RejectReason::new(RejectCode::Busy, "budget capacity exhausted")
-}
-
-/// A linear reservation. Dropping returns exactly this ticket's charge.
-#[derive(Debug)]
-pub struct BudgetTicket {
-    account: Arc<Mutex<Account>>,
-    category: BudgetCategory,
-    bytes: u64,
-}
-
-impl BudgetTicket {
-    /// Whether this reservation belongs to this exact pool, including its clones.
-    pub fn charged_to(&self, pool: &BudgetPool) -> bool {
-        Arc::ptr_eq(&self.account, &pool.0)
-    }
-
-    pub fn category(&self) -> BudgetCategory {
-        self.category
-    }
-    pub fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    /// Move this reservation to another local pool while retaining its bytes.
-    /// A common group's bytes and peak remain unchanged; destination admission
-    /// and the source debit happen together. Rejection preserves the source.
-    /// Unrelated groups admit the destination before releasing the source.
-    pub fn transfer_to(&mut self, destination: &BudgetPool) -> Result<(), RejectReason> {
-        if self.charged_to(destination) {
-            return Ok(());
-        }
-        // All two-account operations lock in address order. Ordinary account
-        // operations take at most one account before its group.
-        let source_first =
-            (Arc::as_ptr(&self.account) as usize) < (Arc::as_ptr(&destination.0) as usize);
-        let (first, second) = if source_first {
-            (&self.account, &destination.0)
-        } else {
-            (&destination.0, &self.account)
-        };
-        let mut first = first.lock().expect("budget account poisoned");
-        let mut second = second.lock().expect("budget account poisoned");
-        let (source, target) = if source_first {
-            (&mut *first, &mut *second)
-        } else {
-            (&mut *second, &mut *first)
-        };
-        let common = match (&source.group, &target.group) {
-            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0),
-            (None, None) => true,
-            _ => false,
-        };
-        if common {
-            target.usage = target.usage.with_ticket(self.bytes, target.limits)?;
-            source.usage.release(self.bytes);
-            let category = target.category;
-            drop(second);
-            drop(first);
-            self.account = destination.0.clone();
-            self.category = category;
-            return Ok(());
-        }
-        drop(second);
-        drop(first);
-        let replacement = destination.reserve(self.bytes)?;
-        *self = replacement;
-        Ok(())
-    }
-
-    /// Change this reservation without briefly releasing its existing charge.
-    /// A rejected growth leaves the ticket, domain and group usage unchanged.
-    pub fn resize(&mut self, bytes: u64) -> Result<(), RejectReason> {
-        if bytes == self.bytes {
-            return Ok(());
-        }
-        let mut account = self.account.lock().expect("budget account poisoned");
-        let Account {
-            limits,
-            usage,
-            group,
-            ..
-        } = &mut *account;
-        let next = usage.with_replaced_bytes(self.bytes, bytes, limits.max_bytes)?;
-        let mut total = group
-            .as_ref()
-            .map(|group| group.0.lock().expect("budget group poisoned"));
-        if let Some(total) = &mut total {
-            total.usage = total
-                .usage
-                .with_replaced_bytes(self.bytes, bytes, total.max_bytes)?;
-        }
-        *usage = next;
-        self.bytes = bytes;
-        Ok(())
-    }
-}
-
-impl Drop for BudgetTicket {
-    fn drop(&mut self) {
-        let mut account = self.account.lock().expect("budget account poisoned");
-        let Account { usage, group, .. } = &mut *account;
-        let mut total = group
-            .as_ref()
-            .map(|group| group.0.lock().expect("budget group poisoned"));
-        if let Some(total) = &mut total {
-            total.usage.release(self.bytes);
-        }
-        usage.release(self.bytes);
-    }
-}
-
-/// Immutable owned bytes. The entire vector capacity, not just length, is charged.
-/// Moving this value or sharing it through `Arc` retains its single reservation
-/// until the final owner physically releases the vector.
+/// A single physical byte allocation. Restricting its view keeps its entire capacity alive.
 #[derive(Debug)]
 pub struct OwnedBytes {
     data: Vec<u8>,
-    range: std::ops::Range<usize>,
-    ticket: BudgetTicket,
+    start: usize,
+    pool: BudgetPool,
+    domain: Domain,
+    capacity: usize,
+}
+
+impl Drop for OwnedBytes {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.data));
+        self.pool.release(self.domain, self.capacity as u64);
+    }
 }
 
 impl AsRef<[u8]> for OwnedBytes {
@@ -340,77 +157,161 @@ impl AsRef<[u8]> for OwnedBytes {
 }
 
 impl OwnedBytes {
+    /// Adopt a vector at its allocated capacity, returning it unchanged on rejection.
     pub fn new(
         data: Vec<u8>,
-        ticket: BudgetTicket,
-    ) -> Result<Self, Rejected<(Vec<u8>, BudgetTicket)>> {
-        if data.capacity() as u64 > ticket.bytes() {
+        pool: &BudgetPool,
+        domain: Domain,
+    ) -> Result<Self, Rejected<Vec<u8>>> {
+        let capacity = data.capacity();
+        if let Err(reason) = pool.try_reserve(domain, capacity as u64) {
             return Err(Rejected {
-                request: (data, ticket),
-                reason: RejectReason::invalid("byte capacity exceeds ticket"),
+                request: data,
+                reason,
             });
         }
-        let range = 0..data.len();
         Ok(Self {
             data,
-            range,
-            ticket,
+            start: 0,
+            pool: pool.clone(),
+            domain,
+            capacity,
         })
     }
+
+    /// Allocate a bounded destination before admitting work to a queue.
+    pub fn with_capacity(
+        capacity: usize,
+        pool: &BudgetPool,
+        domain: Domain,
+    ) -> Result<Self, RejectReason> {
+        pool.try_reserve(domain, capacity as u64)?;
+        let mut result = Self {
+            data: Vec::new(),
+            start: 0,
+            pool: pool.clone(),
+            domain,
+            capacity,
+        };
+        result
+            .data
+            .try_reserve_exact(capacity)
+            .map_err(|_| RejectReason::new(RejectCode::OutOfMemory, "byte allocation failed"))?;
+        Ok(result)
+    }
+
+    /// Reset the contents while keeping this allocation for the next packet.
+    pub fn clear(&mut self) {
+        self.start = 0;
+        self.data.clear();
+    }
+
+    /// Grow a reusable workspace, keeping both buffers charged during a move.
+    pub fn try_extend_from_slice(&mut self, source: &[u8]) -> Result<(), RejectReason> {
+        if source.len() > self.remaining() {
+            let needed = self
+                .as_slice()
+                .len()
+                .checked_add(source.len())
+                .ok_or_else(|| RejectReason::invalid("workspace capacity overflow"))?;
+            let mut next = Self::with_capacity(
+                needed.max(self.capacity.saturating_mul(2)),
+                &self.pool,
+                self.domain,
+            )?;
+            next.append(self.as_slice());
+            *self = next;
+        }
+        self.append(source);
+        Ok(())
+    }
+
+    /// Append initialized space within the admitted allocation and return the new slice.
+    pub fn append_zeroed(&mut self, count: usize) -> &mut [u8] {
+        let from = self.data.len();
+        assert!(
+            count <= self.capacity - from,
+            "write exceeds admitted capacity"
+        );
+        self.data.resize(from + count, 0);
+        &mut self.data[from..]
+    }
+
+    /// Extend within the original allocation. Existing bytes remain in place.
+    pub fn append(&mut self, source: &[u8]) {
+        assert!(
+            source.len() <= self.remaining(),
+            "write exceeds admitted capacity"
+        );
+        self.data.extend_from_slice(source)
+    }
+    /// Bytes exposed for in-place conversion before publication.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.data[self.start..]
+    }
+    /// Currently visible portion of the allocation.
     pub fn as_slice(&self) -> &[u8] {
-        &self.data[self.range.clone()]
+        &self.data[self.start..]
     }
-    /// Full retained allocation capacity, including bytes outside the view.
+    /// Space left for initializing a bounded destination.
+    pub fn remaining(&self) -> usize {
+        self.capacity - self.data.len()
+    }
+    /// Physical capacity retained even by a short view.
     pub fn capacity(&self) -> usize {
-        self.data.capacity()
+        self.capacity
     }
-    /// Restrict the immutable visible bytes without allocating or moving data.
-    /// The range is relative to the current view; the full backing allocation
-    /// and its reservation remain owned until the final consumer releases it.
+
+    /// Restrict the visible range without copying or changing the charge.
     pub fn into_slice(mut self, range: std::ops::Range<usize>) -> Result<Self, Rejected<Self>> {
-        if range.start > range.end || range.end > self.range.len() {
+        if range.start > range.end || range.end > self.as_slice().len() {
             return Err(Rejected {
                 request: self,
                 reason: RejectReason::invalid("byte view exceeds owned bytes"),
             });
         }
-        self.range = self.range.start + range.start..self.range.start + range.end;
+        self.data.truncate(self.start + range.end);
+        self.start += range.start;
         Ok(self)
-    }
-    /// Reclassify this unchanged allocation without copying its bytes.
-    /// Rejection leaves the original buffer and reservation intact.
-    pub fn transfer_to(&mut self, destination: &BudgetPool) -> Result<(), RejectReason> {
-        self.ticket.transfer_to(destination)
     }
 
-    /// Transfer this allocation to an already reserved accounting domain.
-    /// Rejection returns both original ownership and the replacement ticket.
-    /// The source stays charged until the replacement is validated and installed;
-    /// the replacement must cover the complete retained vector capacity.
-    pub fn with_ticket(
-        mut self,
-        ticket: BudgetTicket,
-    ) -> Result<Self, Rejected<(Self, BudgetTicket)>> {
-        if self.data.capacity() as u64 > ticket.bytes() {
-            return Err(Rejected {
-                request: (self, ticket),
-                reason: RejectReason::invalid("byte capacity exceeds replacement ticket"),
-            });
+    /// Move storage between domains or pools. Failed admission keeps the original owner.
+    pub fn transfer_to(
+        &mut self,
+        destination: &BudgetPool,
+        domain: Domain,
+    ) -> Result<(), RejectReason> {
+        let bytes = self.capacity as u64;
+        if Arc::ptr_eq(&self.pool.0, &destination.0) {
+            if self.domain == domain {
+                return Ok(());
+            }
+            let mut pool = self.pool.0.lock().unwrap();
+            let next = domain as usize;
+            if bytes > pool.limits[next] - pool.used[next] {
+                return Err(RejectReason::new(
+                    RejectCode::Busy,
+                    "budget capacity exhausted",
+                ));
+            }
+            pool.used[self.domain as usize] -= bytes;
+            pool.used[next] += bytes;
+        } else {
+            destination.try_reserve(domain, bytes)?;
+            self.pool.release(self.domain, bytes);
+            self.pool = destination.clone();
         }
-        self.ticket = ticket;
-        Ok(self)
+        self.domain = domain;
+        Ok(())
     }
-    pub fn ticket(&self) -> &BudgetTicket {
-        &self.ticket
-    }
-    /// Recover a vector containing exactly the visible bytes. A restricted view
-    /// moves its bytes to the allocation's front in place, preserving capacity.
-    /// Immutable consumers should retain the view to avoid this compaction.
-    pub fn into_parts(mut self) -> (Vec<u8>, BudgetTicket) {
-        if self.range.start != 0 {
-            self.data.copy_within(self.range.clone(), 0);
+
+    /// Transfer the visible bytes into another allocator's ownership, keeping the old
+    /// charge through the handoff. A restricted view is compacted in place.
+    pub fn handoff<R>(mut self, receive: impl FnOnce(Vec<u8>) -> R) -> R {
+        if self.start != 0 {
+            self.data.copy_within(self.start.., 0);
+            self.data.truncate(self.data.len() - self.start);
         }
-        self.data.truncate(self.range.len());
-        (self.data, self.ticket)
+        receive(std::mem::take(&mut self.data))
     }
 }

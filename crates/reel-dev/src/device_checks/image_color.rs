@@ -1,7 +1,7 @@
 //! Exercise the actual image paint shaders against an independent color oracle.
 use super::{DeviceBackend, Error, Result, color_capture::capture, log};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion, SurfaceEpoch},
     texture::{TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
 };
@@ -90,19 +90,12 @@ fn encode(value: f64) -> f64 {
     }
 }
 pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(4).map_err(error)?;
     let bytes = vec![
         0, 0, 0, 0, 48, 16, 32, 64, 16, 100, 48, 128, 200, 160, 80, 255, 0, 0, 0, 255, 64, 64, 64,
         255, 128, 128, 128, 255, 255, 255, 255, 255,
     ];
-    let ticket = pool.reserve(bytes.capacity() as u64).map_err(error)?;
     let handle = registry
         .register_texture(
             ResourceVersion {
@@ -117,14 +110,13 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                     source_encoding: ColorEncoding::Linear,
                     layout: TextureLayout::identity([4, 2]),
                 },
-                OwnedBytes::new(bytes, ticket).map_err(error)?,
+                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).map_err(error)?,
             )
             .map_err(error)?,
         )
         .map_err(error)?;
     // Native BC textures use power-of-two dimensions of at least eight pixels.
     let bc1 = [0, 248, 224, 7, 228, 228, 228, 228].repeat(4);
-    let ticket = pool.reserve(bc1.capacity() as u64).map_err(error)?;
     let bc1 = registry
         .register_texture(
             ResourceVersion {
@@ -139,7 +131,7 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                     source_encoding: ColorEncoding::Linear,
                     layout: TextureLayout::identity([8, 8]),
                 },
-                OwnedBytes::new(bc1, ticket).map_err(error)?,
+                OwnedBytes::new(bc1, &pool, reel_core::budget::Domain::Image).map_err(error)?,
             )
             .map_err(error)?,
         )
@@ -148,7 +140,6 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
         255, 0, 136, 198, 250, 136, 198, 250, 0, 248, 224, 7, 228, 228, 228, 228,
     ]
     .repeat(4);
-    let ticket = pool.reserve(bc3.capacity() as u64).map_err(error)?;
     let bc3 = registry
         .register_texture(
             ResourceVersion {
@@ -163,7 +154,7 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                     source_encoding: ColorEncoding::Linear,
                     layout: TextureLayout::identity([8, 8]),
                 },
-                OwnedBytes::new(bc3, ticket).map_err(error)?,
+                OwnedBytes::new(bc3, &pool, reel_core::budget::Domain::Image).map_err(error)?,
             )
             .map_err(error)?,
         )

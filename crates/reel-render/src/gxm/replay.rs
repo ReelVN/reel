@@ -1,7 +1,6 @@
 use super::*;
 use super::{programs::Values, resources::Target};
 use crate::common::{
-    renderer::Budgets,
     replay::{
         self, ChildOutput, DeferredPaint, GroupEffects, GroupPaint, Replay, schedule::ParentReplay,
     },
@@ -40,8 +39,6 @@ pub(super) struct Context<'a> {
     pub programs: &'a programs::Programs,
     pub limits: crate::common::GpuLimits,
     pub state: replay::State,
-    pub budgets: &'a Budgets,
-    pub failed_native: Vec<super::ownership::NativeTicket>,
     pub images: HashMap<ResourceHandle, Rc<Image>>,
     pub image_cache: &'a mut Images,
     pub glyph_cache: &'a mut draw::GlyphCache,
@@ -82,7 +79,6 @@ pub(super) struct Context<'a> {
 }
 pub(super) struct Work {
     pub stream_started: bool,
-    _failed_native: Vec<super::ownership::NativeTicket>,
     _images: HashMap<ResourceHandle, Rc<Image>>,
     _glyphs: Vec<Rc<draw::Glyph>>,
     _effects: Vec<Rc<super::effect::Compiled>>,

@@ -1,6 +1,6 @@
 use super::*;
 use reel_core::{
-    budget::{BudgetTicket, OwnedBytes},
+    budget::OwnedBytes,
     identity::{AssetKey, ContentVersion, ResourceVersion},
     image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
 };
@@ -24,7 +24,6 @@ const ADJUSTMENT: reel_ui::frame::ImageColorAdjustment = reel_ui::frame::ImageCo
 #[derive(Debug)]
 struct Planes {
     planes: [Vec<u8>; 3],
-    _ticket: BudgetTicket,
 }
 impl Yuv420Storage for Planes {
     fn plane(&self, index: usize) -> &[u8] {
@@ -32,13 +31,7 @@ impl Yuv420Storage for Planes {
     }
 }
 fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 256,
-            max_bytes: 32 << 20,
-        },
-    )
+    BudgetPool::new(32 << 20)
 }
 fn kind(lease: ResourceLease) -> NodeKind {
     NodeKind::Image {
@@ -174,11 +167,7 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
                 [5, 6, 0],
             ),
         };
-        let bytes = data.iter().map(|p| p.len() as u64).sum();
-        let planes = Arc::new(Planes {
-            planes: data,
-            _ticket: storage_pool.reserve(bytes).unwrap(),
-        });
+        let planes = Arc::new(Planes { planes: data });
         let image = Yuv420Image::with_layout(
             [3, 3],
             YuvColor {
@@ -218,7 +207,8 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
                 version("dynamic-image", 2),
                 OwnedBytes::new(
                     rgba_bytes.clone(),
-                    storage_pool.reserve(rgba_bytes.len() as u64).unwrap(),
+                    &storage_pool,
+                    reel_core::budget::Domain::Image,
                 )
                 .unwrap(),
                 [64, 64],

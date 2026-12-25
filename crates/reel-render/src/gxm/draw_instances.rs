@@ -62,8 +62,8 @@ impl<'a> Paint<'a> {
             values[4][3] = 4.;
         }
         Some(Self {
-            texture: &image.texture,
-            planes: &image.planes,
+            texture: &image.storage.planes[0],
+            planes: &image.storage.planes[1..],
             kind: image.kind,
             video: &image.video,
             dimensions: image.layout.storage_size,
@@ -234,7 +234,7 @@ impl Context<'_> {
             return Ok(false);
         };
         if self.instance_batch.as_ref().is_some_and(|pending| {
-            pending.state.texture != image.texture
+            pending.state.texture != image.storage.planes[0]
                 || !pending.geometry.template.same(&input.template)
         }) {
             self.expand_instances()?;

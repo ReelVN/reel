@@ -1,7 +1,7 @@
 //! Queue-ordered scratch targets. Every use is cleared and fully consumed within
 //! its command buffer, so subsequent submissions can reuse the same allocations.
 use super::{Gpu, GpuError, Quality, targets::Target};
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::budget::{BudgetPool, Domain};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -11,7 +11,13 @@ pub(super) struct Allocation {
     pub(super) target: Target,
     pub(super) presentation: Mutex<Option<(wgpu::BindGroupLayout, wgpu::BindGroup)>>,
     pins: AtomicUsize,
-    _resident: BudgetTicket,
+    pool: BudgetPool,
+    bytes: u64,
+}
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        self.pool.release(Domain::Target, self.bytes)
+    }
 }
 impl Allocation {
     pub(super) fn is_pinned(&self) -> bool {
@@ -28,7 +34,6 @@ impl Allocation {
 #[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
-    use crate::common::renderer::Budgets;
 
     #[test]
     fn quality_tier_pressure_reclaims_idle_storage_after_live_owners_retire() {
@@ -43,7 +48,7 @@ mod tests {
             limits,
         ))
         .unwrap();
-        let budgets = Budgets::new(limits);
+        let budgets = limits.pool(u64::MAX);
         let cache = TargetCache::default();
         let size = [32, 32];
         let qualities = [
@@ -70,7 +75,7 @@ mod tests {
                 size,
                 quality,
                 &[],
-                &budgets.targets,
+                &budgets,
                 super::super::targets::target_bytes(size, quality).unwrap(),
                 &required,
             )
@@ -89,10 +94,10 @@ mod tests {
         drop(flights.remove(0));
         let high = get(qualities[2]).unwrap();
         assert!(old.upgrade().is_none());
-        assert_eq!(budgets.targets.usage().bytes, limits.target_bytes);
+        assert_eq!(budgets.used(Domain::Target), limits.target_bytes);
         drop((high, flights));
         cache.clear();
-        assert_eq!(budgets.targets.usage().bytes, 0);
+        assert_eq!(budgets.used(Domain::Target), 0);
         gpu.check().unwrap();
     }
 
@@ -110,7 +115,7 @@ mod tests {
             samples: 1,
             degraded: false,
         };
-        let budgets = Budgets::new(gpu.limits);
+        let budgets = gpu.limits.pool(u64::MAX);
         let cache = TargetCache::default();
         cache.configure([64, 64], quality);
         let get = |size| {
@@ -120,7 +125,7 @@ mod tests {
                     size,
                     quality,
                     &[],
-                    &budgets.targets,
+                    &budgets,
                     super::super::targets::target_bytes(size, quality).unwrap(),
                     &crate::common::target_plan::Requirements::default(),
                 )
@@ -145,14 +150,14 @@ mod tests {
             Arc::ptr_eq(&scratch, &reused),
             "the other scratch allocation remains reusable"
         );
-        assert_eq!(budgets.targets.usage().bytes, (2 * 32 * 32 + 16 * 16) * 4);
+        assert_eq!(budgets.used(Domain::Target), (2 * 32 * 32 + 16 * 16) * 4);
         drop((reader, next_output));
         assert_eq!(available(), 1);
         assert!(Arc::ptr_eq(&output, &get([32, 32])));
-        assert_eq!(budgets.targets.usage().bytes, (32 * 32 + 16 * 16) * 4);
+        assert_eq!(budgets.used(Domain::Target), (32 * 32 + 16 * 16) * 4);
         cache.clear();
         drop((output, scratch, submitted, reused));
-        assert_eq!(budgets.targets.usage().bytes, 0);
+        assert_eq!(budgets.used(Domain::Target), 0);
     }
 
     #[test]
@@ -170,22 +175,14 @@ mod tests {
             samples: 1,
             degraded: false,
         };
-        let budgets = Budgets::new(limits);
+        let budgets = limits.pool(u64::MAX);
         let cache = TargetCache::default();
         cache.configure([64, 64], quality);
         let size = [32, 32];
         let cost = super::super::targets::target_bytes(size, quality).unwrap();
         let requirements = crate::common::target_plan::Requirements::default();
         let first = cache
-            .get(
-                &gpu,
-                size,
-                quality,
-                &[],
-                &budgets.targets,
-                cost,
-                &requirements,
-            )
+            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
             .unwrap();
         cache.publish([64, 64], quality, std::slice::from_ref(&first));
         let token = crate::common::effect_result::Token(1, 1);
@@ -193,15 +190,7 @@ mod tests {
         assert_eq!(content.effect_token(), Some(token));
         assert!(!content.is_effect_pinned());
         let scratch = cache
-            .get(
-                &gpu,
-                size,
-                quality,
-                &[],
-                &budgets.targets,
-                cost,
-                &requirements,
-            )
+            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
             .unwrap();
         assert!(
             Arc::ptr_eq(&first, &scratch),
@@ -220,15 +209,7 @@ mod tests {
         assert_eq!(retained.effect_token(), Some(token));
         assert!(first.target.is_effect_pinned());
         let second = cache
-            .get(
-                &gpu,
-                size,
-                quality,
-                &[],
-                &budgets.targets,
-                cost,
-                &requirements,
-            )
+            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
             .unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         let equal_content = second.target.clone().with_effect_content(token);
@@ -251,7 +232,7 @@ mod tests {
                 size,
                 quality,
                 std::slice::from_ref(&first),
-                &budgets.targets,
+                &budgets,
                 cost,
                 &requirements,
             )
@@ -259,20 +240,12 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &unused));
         drop(unused);
         let again = cache
-            .get(
-                &gpu,
-                size,
-                quality,
-                &[],
-                &budgets.targets,
-                cost,
-                &requirements,
-            )
+            .get(&gpu, size, quality, &[], &budgets, cost, &requirements)
             .unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         cache.clear();
         drop((first, second, again));
-        assert_eq!(budgets.targets.usage().bytes, 0);
+        assert_eq!(budgets.used(Domain::Target), 0);
     }
 }
 struct Tier {
@@ -358,7 +331,7 @@ impl TargetCache {
                 continue;
             }
             drop(cache);
-            if cost > targets.available_bytes() {
+            if cost > targets.available(Domain::Target) {
                 break;
             }
             let allocation = self.get(
@@ -440,7 +413,7 @@ impl TargetCache {
             reel_core::profile::count(reel_core::profile::Phase::TargetReused);
             return Ok(target.clone());
         }
-        let mut resident = pool.reserve(cost);
+        let mut resident = pool.try_reserve(Domain::Target, cost);
         for recent in [false, true] {
             while resident.is_err() {
                 let released = self
@@ -450,13 +423,13 @@ impl TargetCache {
                     .as_mut()
                     .is_some_and(|entries| entries.reclaim(quality, required, recent));
                 if released {
-                    resident = pool.reserve(cost);
+                    resident = pool.try_reserve(Domain::Target, cost);
                 } else {
                     break;
                 }
             }
         }
-        let resident = resident.map_err(|_| {
+        resident.map_err(|_| {
             #[cfg(feature = "profiling")]
             crate::profiling::record_effect_input_event(
                 crate::profiling::EffectInputEvent::TargetPoolPressure,
@@ -464,9 +437,9 @@ impl TargetCache {
             );
             GpuError::Pressure {
                 domain: "targets",
-                category: Some(pool.category()),
+                category: Some(Domain::Target),
                 requested: cost,
-                available: gpu.limits.target_bytes.saturating_sub(pool.usage().bytes),
+                available: pool.available(Domain::Target),
             }
         })?;
         #[cfg(feature = "profiling")]
@@ -481,7 +454,8 @@ impl TargetCache {
                 target,
                 presentation: Mutex::default(),
                 pins: AtomicUsize::new(0),
-                _resident: resident,
+                pool: pool.clone(),
+                bytes: cost,
             }
         }))
     }

@@ -133,17 +133,9 @@ impl Context<'_> {
                     (set, false)
                 } else {
                     let mut recovered = false;
-                    let mut allocation = Target::macrotile(
-                        self.gpu,
-                        layout,
-                        sizes,
-                        &self.budgets.targets,
-                        self.limits.target_bytes,
-                    );
+                    let mut allocation = Target::macrotile(self.gpu, layout, sizes);
                     for recent in [false, true] {
-                        while allocation.as_ref().is_err_and(|(error, ticket)| {
-                            error.is_memory_pressure() && ticket.is_none()
-                        }) {
+                        while allocation.as_ref().is_err_and(GpuError::is_memory_pressure) {
                             if !self.target_cache.reclaim_for_target(
                                 self.planned_targets.as_ref().unwrap(),
                                 self.effect_results,
@@ -165,23 +157,11 @@ impl Context<'_> {
                                 reel_core::profile::count(reel_core::profile::Phase::TargetReused);
                                 Ok(set.cells)
                             } else {
-                                Target::macrotile(
-                                    self.gpu,
-                                    layout,
-                                    sizes,
-                                    &self.budgets.targets,
-                                    self.limits.target_bytes,
-                                )
+                                Target::macrotile(self.gpu, layout, sizes)
                             };
                         }
                     }
-                    let cells = match allocation {
-                        Ok(cells) => cells,
-                        Err((error, ticket)) => {
-                            self.failed_native.extend(ticket);
-                            return Err(error);
-                        }
-                    };
+                    let cells = allocation?;
                     (
                         super::super::target_cache::Macrotile::new(cells),
                         !recovered,

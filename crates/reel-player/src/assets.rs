@@ -18,7 +18,7 @@ pub(crate) mod tests;
 use hashbrown::HashMap;
 pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo};
 use reel_core::{
-    budget::{BudgetCategory, BudgetGroup, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
     identity::{AssetKey, AssetSource, IoId, ResourceVersion, Scope, WorkId},
     io::{AssetInfo, AssetIo, DescribeRequest, IoError, IoEvent, IoPayload, ReadRequest},
     result::{RejectCode, RejectReason, Terminal},
@@ -82,21 +82,16 @@ impl AssetOptions {
         self.input_bytes - self.stream_input_bytes()
     }
     fn resident_pools(&self, share_metadata: bool) -> (BudgetPool, BudgetPool) {
-        let limits = |max_bytes| QueueLimits {
-            max_requests: u32::MAX,
-            max_bytes,
-        };
         if share_metadata {
-            let combined = self.resident_bytes.saturating_add(self.metadata_bytes);
-            let group = BudgetGroup::new(combined);
-            (
-                group.pool(BudgetCategory::Metadata, limits(self.metadata_bytes)),
-                group.pool(BudgetCategory::CpuOutput, limits(combined)),
-            )
+            let pool = BudgetPool::with_limits(
+                self.resident_bytes.saturating_add(self.metadata_bytes),
+                &[(Domain::Archive, self.metadata_bytes)],
+            );
+            (pool.clone(), pool)
         } else {
             (
-                BudgetPool::new(BudgetCategory::Metadata, limits(self.metadata_bytes)),
-                BudgetPool::new(BudgetCategory::CpuOutput, limits(self.resident_bytes)),
+                BudgetPool::new(self.metadata_bytes),
+                BudgetPool::new(self.resident_bytes),
             )
         }
     }
@@ -197,8 +192,8 @@ enum Workspace {
         temporary: u64,
         with_png_helper: Option<u64>,
     },
-    /// Check the minimum, then reserve the full decoder allowance.
-    Exclusive(u64),
+    /// Inspect an unknown header with exclusive access to the codec workspace.
+    Probe,
     /// A prepared payload needs no scratch and may transfer its input allocation.
     Prepared(PreparedPixels),
 }
@@ -427,29 +422,13 @@ impl Assets {
             let notify = callback.lock().unwrap().clone();
             notify();
         });
-        let temporary = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes: options.decode_bytes,
-            },
-        );
+        let temporary = BudgetPool::new(options.decode_bytes);
         let (metadata, output) = options.resident_pools(cfg!(target_os = "vita"));
         let io = open_io(limits, wake.clone(), &temporary, &metadata)?;
         let decoder = decode::ImageDecoder::new(limits, wake.clone(), threads);
-        let input_group = BudgetGroup::new(options.input_bytes);
-        let input_pool = |bytes| {
-            input_group.pool(
-                BudgetCategory::CpuInput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: bytes,
-                },
-            )
-        };
         let storage = AssetStorage {
-            input: input_pool(options.ordinary_input_bytes()),
-            stream_input: input_pool(options.stream_input_bytes()),
+            input: BudgetPool::new(options.ordinary_input_bytes()),
+            stream_input: BudgetPool::new(options.stream_input_bytes()),
             output,
             origins: origins::Origins::new(),
             io_workspace_bytes: temporary.usage().bytes,
@@ -717,7 +696,9 @@ impl Assets {
                 service.storage.options.stream_input_bytes()
             )));
         }
-        let ticket = service.storage.input.reserve(bytes.len() as u64)?;
+        let mut input =
+            OwnedBytes::with_capacity(bytes.len(), &service.storage.input, Domain::Archive)?;
+        input.append_zeroed(bytes.len()).copy_from_slice(bytes);
         let id = service.enqueue(Load {
             reloadable: false,
             ..Load::new(
@@ -728,8 +709,6 @@ impl Assets {
                 AssetKind::Image,
             )
         })?;
-        // Reserve the encoded input before copying.
-        let input = OwnedBytes::new(bytes.to_vec(), ticket).expect("exact-length encoded input");
         service.loads.get_mut(&id).unwrap().phase = Phase::Input(input);
         Ok(id)
     }
@@ -850,7 +829,7 @@ impl Assets {
         self.0.borrow().storage.output.clone()
     }
     pub(crate) fn resident_available(&self) -> u64 {
-        self.0.borrow().storage.output.available_bytes()
+        self.0.borrow().storage.output.available(Domain::Image)
     }
     pub fn temporary_pool(&self) -> BudgetPool {
         self.0.borrow().storage.temporary.clone()
@@ -932,19 +911,12 @@ impl Service {
 
 impl AssetStorage {
     fn resident_error(&self, kind: &str, requested: u64, message: &str) -> String {
-        let output = self.output.snapshot();
+        #[allow(unused_mut)]
         let mut detail = format!(
             "{kind} resident budget: {message}; requested {requested} bytes, resident {} / {} bytes",
-            output.usage.bytes, output.limits.max_bytes
+            self.output.used(Domain::Image),
+            self.output.limit()
         );
-        if let Some((limit, usage)) = output.group {
-            use std::fmt::Write;
-            let _ = write!(
-                detail,
-                ", resident and metadata {} / {limit} bytes",
-                usage.bytes
-            );
-        }
         #[cfg(target_os = "vita")]
         {
             use std::fmt::Write;
@@ -984,9 +956,9 @@ impl AssetStorage {
         if let Some(lease) = self.origins.shared(load) {
             return Ok(Phase::Done(Ok(lease)));
         }
-        let requested = data.ticket().bytes();
+        let requested = data.capacity() as u64;
         self.origins.make_output_room(&self.output, requested);
-        data.transfer_to(&self.output)
+        data.transfer_to(&self.output, Domain::Image)
             .map_err(|error| self.resident_error("asset", requested, &error.message))?;
         let resource = match load.kind {
             AssetKind::Font => ResourceData::font(data),

@@ -1,6 +1,6 @@
 //! CPU-only image and mask demand for the commands that a preparation replays.
 use super::{GpuError};
-use reel_core::budget::BudgetCategory;
+use reel_core::budget::Domain;
 use reel_ui::{
     frame::{FrameDraw, FrameImageMask, FrameOp, RecordLocation, RenderFrame},
     peniko::{Brush, ImageFormat},
@@ -252,7 +252,7 @@ pub(crate) fn check_residency(bytes: u64, limit: u64) -> Result<(), GpuError> {
     if bytes > limit {
         return Err(GpuError::Budget {
             domain: "image residency",
-            category: Some(BudgetCategory::GpuResource),
+            category: Some(Domain::Texture),
             requested: bytes,
             available: limit,
         });

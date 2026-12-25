@@ -22,7 +22,6 @@ pub(crate) mod image_coverage;
 pub(crate) mod image_plan;
 pub(crate) mod mask;
 pub(crate) mod mesh;
-pub(crate) mod renderer;
 pub(crate) mod replay;
 pub(crate) mod resources;
 pub(crate) mod retained;

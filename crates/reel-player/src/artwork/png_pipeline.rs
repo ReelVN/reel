@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-const PACKET_BYTES: usize = 128 << 10;
+pub(super) const PACKET_BYTES: usize = 128 << 10;
 const INFLATE_SLACK: usize = 40 << 10;
 const QUEUE_PACKETS: usize = 2;
 const BUFFERS: usize = QUEUE_PACKETS + 3;
@@ -24,7 +24,7 @@ pub(super) fn workspace(width: u32) -> u64 {
     let packet = (PACKET_BYTES as u64).max(stride);
     // The ordinary parser allowance also covers fdeflate's tables. In addition,
     // count both producer buffers during a swap, queued packets, the consumer
-    // buffer and its previous row. The output retains its separate ticket.
+    // buffer and its previous row. The output owns its separate allocation.
     direct_png_workspace(width) + (packet + INFLATE_SLACK as u64 + stride) * BUFFERS as u64 + stride
 }
 
@@ -33,9 +33,9 @@ pub(super) fn decode(
     [width, height]: [u32; 2],
     channels: usize,
     temporary: u64,
-    output: u64,
+    output: &mut [u8],
     cancelled: &AtomicBool,
-) -> Option<Result<Vec<u8>, String>> {
+) -> Option<Result<(), String>> {
     let width_usize = usize::try_from(width).ok()?;
     let height = usize::try_from(height).ok()?;
     let row_bytes = width_usize.checked_mul(channels)?;
@@ -43,11 +43,7 @@ pub(super) fn decode(
     let padded = stride.checked_mul(height)?;
     let output_row = width_usize.checked_mul(4)?;
     let output_len = output_row.checked_mul(height)?;
-    if output_len == 0
-        || output_len > isize::MAX as usize
-        || output_len as u64 > output
-        || temporary < workspace(width)
-    {
+    if output_len == 0 || output_len != output.len() || temporary < workspace(width) {
         return None;
     }
     let packet = (PACKET_BYTES / stride).max(1) * stride;
@@ -62,7 +58,7 @@ pub(super) fn decode(
             })
             .ok()?;
         let pixels = reconstruct(
-            recv, recycle, stride, channels, output_row, output_len, cancelled,
+            recv, recycle, stride, channels, output_row, output, cancelled,
         );
         let inflated = inflater
             .join()
@@ -146,10 +142,9 @@ fn reconstruct(
     stride: usize,
     channels: usize,
     output_row: usize,
-    output_len: usize,
+    pixels: &mut [u8],
     cancelled: &AtomicBool,
-) -> Result<Vec<u8>, String> {
-    let mut pixels = vec![0; output_len];
+) -> Result<(), String> {
     let mut remaining = pixels.chunks_exact_mut(output_row);
     let mut previous = vec![0; stride - 1];
     for Packet { mut bytes, rows } in packets {
@@ -195,7 +190,7 @@ fn reconstruct(
     if remaining.len() != 0 {
         return Err("PNG ended before its last row".into());
     }
-    Ok(pixels)
+    Ok(())
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
@@ -228,9 +223,11 @@ mod tests {
                 .iter()
                 .flat_map(|pixel| pixel[..channels].iter().copied())
                 .collect();
-            let output = expected.len() as u64;
-            let run =
-                |input: &[u8], limit: u64| decode(input, size, channels, limit, output, &cancelled);
+            let run = |input: &[u8], limit: u64| {
+                let mut output = vec![0; expected.len()];
+                decode(input, size, channels, limit, &mut output, &cancelled)
+                    .map(|r| r.map(|()| output))
+            };
             let mut encoded = Vec::new();
             let mut encoder = png::Encoder::new(&mut encoded, size[0], size[1]);
             encoder.set_color(color);

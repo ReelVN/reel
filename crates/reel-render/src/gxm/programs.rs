@@ -295,16 +295,9 @@ pub(super) struct Programs {
     pub present: Shader,
     pub vertices: VertexBuffer,
     pub indices: IndexBuffer,
-    _storage: super::ownership::NativeTicket,
 }
 impl Programs {
-    pub fn new(context: &super::ownership::Device, budget: &BudgetPool) -> Result<Self, GpuError> {
-        let bytes =
-            (size_of::<Self>() + 4 * size_of::<crate::common::mesh::Vertex>() + 6 * 2) as u64;
-        let storage = budget
-            .reserve(bytes)
-            .map_err(|e| GpuError::Device(e.message))?;
-        let storage = context.ticket(storage);
+    pub fn new(context: &super::ownership::Device) -> Result<Self, GpuError> {
         let attributes = attributes();
         let data = [
             [-1., 1., 0., 0.],
@@ -321,7 +314,7 @@ impl Programs {
         Ok(Self {
             transition: std::array::from_fn(|_| std::cell::OnceCell::new()),
             srgb_output: std::cell::Cell::new(true),
-            paint: paint::PaintPrograms::new(budget),
+            paint: paint::PaintPrograms::new(),
             composite: Shader::composite(context, shader_code!("composite"))?,
             extended_blend: Shader::composite(context, shader_code!("extended_blend"))?,
             source_over: Shader::composite(context, shader_code!("source_over"))?,
@@ -364,7 +357,6 @@ impl Programs {
             present: Shader::presentation(context)?,
             vertices: context.vertex_buffer(bytemuck::cast_slice(&data), 12, &attributes)?,
             indices: context.index_buffer_u16(&[0, 1, 2, 0, 2, 3])?,
-            _storage: storage,
         })
     }
     pub fn transition(
@@ -497,27 +489,43 @@ pub(super) fn attributes() -> [VertexAttribute; 4] {
     ]
 }
 struct TargetStorage {
-    // Drop native cell owners before releasing their one shared budget ticket.
     macrotile: Option<native::MacrotileTarget>,
-    _ticket: super::ownership::NativeTicket,
+    device: super::ownership::Device,
+    bytes: u64,
     effect_pins: std::cell::Cell<usize>,
     #[cfg(feature = "profiling")]
     trace_id: u64,
 }
-#[cfg(feature = "profiling")]
+impl TargetStorage {
+    fn new(device: &super::ownership::Device, bytes: u64) -> Result<Self, GpuError> {
+        let _reserve = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetReserve);
+        device.reserve(Domain::Target, bytes, "offscreen targets")?;
+        Ok(Self {
+            macrotile: None,
+            device: device.clone(),
+            bytes,
+            effect_pins: std::cell::Cell::new(0),
+            #[cfg(feature = "profiling")]
+            trace_id: crate::profiling::targets::next_id(),
+        })
+    }
+}
 impl Drop for TargetStorage {
     fn drop(&mut self) {
+        #[cfg(feature = "profiling")]
         crate::profiling::record_trace(
             crate::profiling::TraceKind::TargetCache,
             crate::profiling::TraceData {
                 label: "owner-drop-begin",
                 status: crate::profiling::TraceStatus::Ok,
                 output_target: self.trace_id,
-                bytes: self._ticket.bytes(),
+                bytes: self.bytes,
                 count: 1,
                 ..Default::default()
             },
         );
+        drop(self.macrotile.take());
+        self.device.release(Domain::Target, self.bytes);
     }
 }
 #[cfg(feature = "profiling")]
@@ -566,7 +574,7 @@ impl Drop for EffectPin {
                 label: "effect-unpin",
                 status: crate::profiling::TraceStatus::Ok,
                 output_target: self.storage.trace_id,
-                bytes: self.storage._ticket.bytes(),
+                bytes: self.storage.bytes,
                 count: self.storage.effect_pins.get() as u64,
                 ..Default::default()
             },
@@ -843,9 +851,7 @@ impl Target {
         size: [u32; 2],
         format: native::TargetFormat,
         target_storage: native::TargetStorage,
-        budget: &BudgetPool,
-        limit: u64,
-    ) -> Result<Self, (GpuError, Option<super::ownership::NativeTicket>)> {
+    ) -> Result<Self, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetCreate);
         #[cfg(feature = "profiling")]
         let mut trace = crate::profiling::targets::Operation::new(
@@ -855,7 +861,7 @@ impl Target {
         let layout = target_storage.layout(size, format).map_err(|error| {
             #[cfg(feature = "profiling")]
             trace.fail(trace_native_code(&error));
-            (error.into(), None)
+            GpuError::from(error)
         })?;
         let bytes = layout.texture_bytes;
         #[cfg(feature = "profiling")]
@@ -865,22 +871,7 @@ impl Target {
             trace.data_mut().known |= crate::profiling::KNOWN_STRIDE;
             trace.stage("budget");
         }
-        let storage = {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetReserve);
-            budget.reserve(bytes)
-        }
-        .map_err(|_| {
-            (
-                GpuError::Pressure {
-                    domain: "offscreen targets",
-                    category: Some(budget.category()),
-                    requested: bytes,
-                    available: limit.saturating_sub(budget.usage().bytes),
-                },
-                None,
-            )
-        })?;
-        let storage = context.ticket(storage);
+        let storage = TargetStorage::new(context, bytes)?;
         let built = (|| {
             let view = {
                 #[cfg(feature = "profiling")]
@@ -903,15 +894,9 @@ impl Target {
             Err(error) => {
                 #[cfg(feature = "profiling")]
                 trace.fail(trace_native_code(&error));
-                let error = GpuError::from(error);
-                if error.is_memory_pressure() {
-                    // Construction has issued no GPU work. Native owners have
-                    // been dropped; the ticket still preserves a release fault.
-                    drop(storage);
-                    context.check().map_err(|error| (error, None))?;
-                    return Err((error, None));
-                }
-                return Err((error, Some(storage)));
+                drop(storage);
+                context.check()?;
+                return Err(GpuError::from(error));
             }
         };
         reel_core::profile::count(reel_core::profile::Phase::TargetCreated);
@@ -922,13 +907,7 @@ impl Target {
             view,
             framebuffer,
             size,
-            _storage: Rc::new(TargetStorage {
-                macrotile: None,
-                _ticket: storage,
-                effect_pins: std::cell::Cell::new(0),
-                #[cfg(feature = "profiling")]
-                trace_id: crate::profiling::targets::next_id(),
-            }),
+            _storage: Rc::new(storage),
             effect_content: None,
             color_views: None,
             effect_pin: None,
@@ -951,9 +930,7 @@ impl Target {
         context: &super::ownership::Device,
         layout: native::MacrotileLayout,
         sizes: &[[u32; 2]],
-        budget: &BudgetPool,
-        limit: u64,
-    ) -> Result<SmallVec<[Self; 4]>, (GpuError, Option<super::ownership::NativeTicket>)> {
+    ) -> Result<SmallVec<[Self; 4]>, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetCreate);
         #[cfg(feature = "profiling")]
         let mut trace = {
@@ -970,7 +947,7 @@ impl Target {
             .map_err(|error| {
                 #[cfg(feature = "profiling")]
                 trace.fail(trace_native_code(&error));
-                (error.into(), None)
+                GpuError::from(error)
             })?
             .texture
             .texture_bytes;
@@ -979,22 +956,7 @@ impl Target {
             trace.data_mut().bytes = bytes;
             trace.stage("macro-budget");
         }
-        let ticket = {
-            let _reserve = reel_core::profile::Scope::new(reel_core::profile::Phase::TargetReserve);
-            budget.reserve(bytes)
-        }
-        .map_err(|_| {
-            (
-                GpuError::Pressure {
-                    domain: "offscreen targets",
-                    category: Some(budget.category()),
-                    requested: bytes,
-                    available: limit.saturating_sub(budget.usage().bytes),
-                },
-                None,
-            )
-        })?;
-        let ticket = context.ticket(ticket);
+        let mut storage = TargetStorage::new(context, bytes)?;
         #[cfg(feature = "profiling")]
         trace.stage("macro-native-unsplit");
         let owner = match context.create_macrotile_target(layout, sizes) {
@@ -1002,22 +964,13 @@ impl Target {
             Err(error) => {
                 #[cfg(feature = "profiling")]
                 trace.fail(trace_native_code(&error));
-                let error = GpuError::from(error);
-                if error.is_memory_pressure() {
-                    drop(ticket);
-                    context.check().map_err(|error| (error, None))?;
-                    return Err((error, None));
-                }
-                return Err((error, Some(ticket)));
+                drop(storage);
+                context.check()?;
+                return Err(GpuError::from(error));
             }
         };
-        let storage = Rc::new(TargetStorage {
-            macrotile: Some(owner),
-            _ticket: ticket,
-            effect_pins: std::cell::Cell::new(0),
-            #[cfg(feature = "profiling")]
-            trace_id: crate::profiling::targets::next_id(),
-        });
+        storage.macrotile = Some(owner);
+        let storage = Rc::new(storage);
         let cells: SmallVec<[Self; 4]> = (0..sizes.len())
             .map(|index| {
                 let framebuffer = storage

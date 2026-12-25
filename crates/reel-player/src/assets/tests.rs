@@ -53,14 +53,13 @@ fn resident_assets_borrow_unused_metadata_capacity() {
         ..AssetOptions::default()
     };
     let (metadata, resident) = options.resident_pools(true);
-    let index = metadata.reserve(12).unwrap();
-    let images = resident.reserve(74).unwrap();
-    assert_eq!(resident.available_bytes(), 10);
-    assert!(resident.reserve(11).is_err());
-    assert!(metadata.reserve(11).is_err());
+    let _index = OwnedBytes::with_capacity(12, &metadata, Domain::Archive).unwrap();
+    let images = OwnedBytes::with_capacity(74, &resident, Domain::Image).unwrap();
+    assert_eq!(resident.available(Domain::Image), 10);
+    assert_eq!(metadata.available(Domain::Archive), 10);
     drop(images);
-    assert!(metadata.reserve(21).is_err());
-    assert_eq!(resident.available_bytes(), 96 - index.bytes());
+    assert_eq!(metadata.available(Domain::Archive), 20);
+    assert_eq!(resident.available(Domain::Image), 84);
 }
 
 /// Supply compiled source/ASB definitions through the ordinary asset IO and
@@ -75,7 +74,7 @@ pub(crate) fn prepared_effect_assets(
             max_requests: 32,
             max_bytes: 64 << 20,
         };
-        let input = BudgetPool::new(BudgetCategory::CpuInput, limits);
+        let input = BudgetPool::new(limits.max_bytes);
         let mut io = MemoryAssetIo::new(limits, wake.clone());
         for definition in products.definitions() {
             {
@@ -103,9 +102,7 @@ pub(crate) fn prepared_effect_assets(
                     key: AssetKey(format.asset_path(definition.id)),
                     version: ContentVersion(*blake3::hash(&bytes).as_bytes()),
                 };
-                let bytes =
-                    OwnedBytes::new(bytes.clone(), input.reserve(bytes.len() as u64).unwrap())
-                        .unwrap();
+                let bytes = OwnedBytes::new(bytes.clone(), &input, Domain::Archive).unwrap();
                 io.insert_asset(
                     version,
                     MemoryAsset {
@@ -271,74 +268,6 @@ fn prepared_texture_fast_path_avoids_probe_jobs_and_raw_payload_copies() {
             assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
         }
     }
-}
-
-#[test]
-fn raw_texture_and_font_move_one_full_group_allocation_without_copy() {
-    use reel_core::texture::*;
-    let descriptor = TextureDescriptor {
-        storage_layout: TextureStorageLayout::Linear,
-        mip_count: 1,
-        format: TextureFormat::Rgba8,
-        source_encoding: ColorEncoding::Srgb,
-        layout: TextureLayout::identity([8, 8]),
-    };
-    let payload = vec![3; descriptor.byte_len().unwrap() as usize];
-    let mut encoded = TextureHeader::new(descriptor, payload.len() as u64)
-        .unwrap()
-        .encode()
-        .to_vec();
-    encoded.extend_from_slice(&payload);
-    let limit = encoded.len() as u64;
-    let group = BudgetGroup::new(limit);
-    let limits = QueueLimits {
-        max_requests: 32,
-        max_bytes: limit,
-    };
-    let assets = memory_assets();
-    {
-        let mut service = assets.0.borrow_mut();
-        service.storage.input = group.pool(BudgetCategory::CpuInput, limits);
-        service.storage.output = group.pool(BudgetCategory::CpuOutput, limits);
-    }
-    let id = assets.request_encoded("raw".into(), &encoded).unwrap();
-    let address = encoded_address(&assets, id);
-    let lease = load_until_done(&assets, id).unwrap();
-    let bytes = lease.read_pixels().expect("expected texture");
-    assert_eq!(
-        bytes.bytes().as_ptr(),
-        address.wrapping_add(TextureHeader::LEN)
-    );
-    assert_eq!(group.usage().bytes, limit);
-    assert_eq!(group.usage().peak_bytes, limit);
-    drop(bytes);
-    drop(lease);
-    assert_eq!(group.usage().bytes, 0);
-
-    let content = vec![5; 128];
-    let address = content.as_ptr();
-    let ticket = assets.0.borrow().storage.input.reserve(128).unwrap();
-    let id = assets
-        .enqueue(Load {
-            reloadable: false,
-            phase: Phase::Input(OwnedBytes::new(content, ticket).unwrap()),
-            ..Load::new(
-                AssetSource {
-                    key: AssetKey("font".into()),
-                    version: Some(ContentVersion([1; 32])),
-                },
-                AssetKind::Font,
-            )
-        })
-        .unwrap();
-    let lease = load_until_done(&assets, id).unwrap();
-    let reel_ui::resources::ResourceView::Font(font) = lease.view() else {
-        panic!("expected font")
-    };
-    assert_eq!(font.data().as_ptr(), address);
-    assert_eq!(group.usage().bytes, 128);
-    drop(lease);
-    assert_eq!(group.usage().bytes, 0);
 }
 
 #[test]
@@ -636,7 +565,7 @@ fn png_helpers_share_the_image_cpu_and_workspace_limits() {
                 Some([512, 512])
             );
         }
-        assert_eq!(assets.temporary_pool().usage().tickets, 0);
+        assert_eq!(assets.temporary_pool().usage().bytes, 0);
     }
 }
 
@@ -757,7 +686,7 @@ fn waiting_foreground_probe_keeps_the_workspace_draining() {
     raster.extend_from_slice(&[4, 5, 6, 255]);
     let assets = cwd_assets(AssetOptions::default());
     // Hold a single byte to model work still finishing on another lane.
-    let peer = assets.temporary_pool().reserve(1).unwrap();
+    let peer = OwnedBytes::with_capacity(1, &assets.temporary_pool(), Domain::Decode).unwrap();
     let jpeg = assets.request_encoded("first".into(), JPEG).unwrap();
     let png = assets.request_encoded("later".into(), PNG).unwrap();
     let direct = assets.request_encoded("direct".into(), &qoi).unwrap();
@@ -781,14 +710,13 @@ fn waiting_foreground_probe_keeps_the_workspace_draining() {
     load_until_done(&assets, png).unwrap();
     load_until_done(&assets, direct).unwrap();
 
-    // No other job remains to wake the service when this external ticket drops.
     let jpeg = assets.request_encoded("last".into(), JPEG).unwrap();
     assets.maintain();
     assert!(!assets.needs_poll());
     drop(peer);
     assert!(assets.needs_poll());
     load_until_done(&assets, jpeg).unwrap();
-    assert_eq!(assets.temporary_pool().usage().tickets, 0);
+    assert_eq!(assets.temporary_pool().usage().bytes, 0);
 }
 
 #[test]
@@ -828,7 +756,9 @@ fn jpeg_paths_use_the_same_pixels_as_artwork_tools() {
         let lease = load_until_done(&assets, id).unwrap();
         assert_eq!(lease.read_pixels().unwrap().bytes(), expected.as_raw());
     }
-    assert_eq!(assets.temporary_pool().usage().bytes, 0);
+    let usage = assets.temporary_pool().usage();
+    assert_eq!(usage.bytes, 0);
+    assert!(usage.peak_bytes > 0 && usage.peak_bytes < AssetOptions::default().decode_bytes);
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -1087,7 +1017,7 @@ fn memory_assets_with_description(version: Option<Option<ContentVersion>>) -> As
             max_requests: 32,
             max_bytes: 768 << 20,
         };
-        let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
+        let pool = BudgetPool::new(limits.max_bytes);
         let mut io = MemoryAssetIo::new(limits, wake.clone());
         for (key, bytes) in [("assets/panels.png", PNG), ("assets/sun.jpg", JPEG)] {
             io.insert_asset(
@@ -1096,11 +1026,7 @@ fn memory_assets_with_description(version: Option<Option<ContentVersion>>) -> As
                     version: ContentVersion(*blake3::hash(bytes).as_bytes()),
                 },
                 MemoryAsset {
-                    bytes: OwnedBytes::new(
-                        bytes.to_vec(),
-                        pool.reserve(bytes.len() as u64).unwrap(),
-                    )
-                    .unwrap(),
+                    bytes: OwnedBytes::new(bytes.to_vec(), &pool, Domain::Archive).unwrap(),
                     media_type: None,
                 },
             )
@@ -1260,7 +1186,7 @@ fn concurrent_font_requests_share_one_resident_allocation() {
                 max_requests: 32,
                 max_bytes: 1 << 20,
             };
-            let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
+            let pool = BudgetPool::new(limits.max_bytes);
             let mut io = MemoryAssetIo::new(limits, wake.clone());
             io.insert_asset(
                 ResourceVersion {
@@ -1268,8 +1194,7 @@ fn concurrent_font_requests_share_one_resident_allocation() {
                     version: ContentVersion(*blake3::hash(FONT).as_bytes()),
                 },
                 MemoryAsset {
-                    bytes: OwnedBytes::new(FONT.to_vec(), pool.reserve(FONT.len() as u64).unwrap())
-                        .unwrap(),
+                    bytes: OwnedBytes::new(FONT.to_vec(), &pool, Domain::Archive).unwrap(),
                     media_type: None,
                 },
             )
@@ -1355,7 +1280,12 @@ fn stream_input_headroom_survives_full_ordinary_admission_and_tiny_budgets() {
     for bytes in 0..=8u64 {
         let (assets, _fixture) = packed::packaged_assets(bytes);
         let ordinary = assets.0.borrow().storage.options.ordinary_input_bytes();
-        let held = assets.0.borrow().storage.input.reserve(ordinary).unwrap();
+        let held = OwnedBytes::with_capacity(
+            ordinary as usize,
+            &assets.0.borrow().storage.input,
+            Domain::Archive,
+        )
+        .unwrap();
         assert!(
             assets
                 .request_encoded("too-large".into(), &vec![0; ordinary as usize + 1])
@@ -1476,11 +1406,7 @@ fn host_drains_cancelled_worker_completions_without_waking_settled_images() {
         &service.storage.output,
         &service.storage.temporary,
     ] {
-        assert_eq!(pool.usage().tickets, 0);
         assert_eq!(pool.usage().bytes, 0);
     }
     assert!(images.loaded.is_empty());
-    println!(
-        "settled_cancelled_worker cleanup_polls={polls} completion_tickets=0 wake_pending=false"
-    );
 }

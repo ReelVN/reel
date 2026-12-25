@@ -94,7 +94,7 @@ pub trait FrameSource: Send + Sync {
 #[derive(Clone)]
 pub enum FrameStorage {
 	/// Fully decoded immutable frames.
-	Static(Arc<[Frame]>),
+	Static(Arc<Vec<Frame>>),
 	/// A worker-backed nonblocking frame source.
 	Stream(Arc<dyn FrameSource>),
 }
@@ -135,7 +135,7 @@ impl FrameStorage {
 		}
 	}
 	/// Access the immutable allocation for static storage.
-	pub fn static_frames(&self) -> Option<&Arc<[Frame]>> {
+	pub fn static_frames(&self) -> Option<&Arc<Vec<Frame>>> {
 		match self {
 			Self::Static(frames) => Some(frames),
 			_ => None,
@@ -153,28 +153,14 @@ impl PartialEq for FrameStorage {
 }
 impl From<Vec<Frame>> for FrameStorage {
 	fn from(frames: Vec<Frame>) -> Self {
-		Self::Static(frames.into())
-	}
-}
-impl From<Arc<[Frame]>> for FrameStorage {
-	fn from(frames: Arc<[Frame]>) -> Self {
-		Self::Static(frames)
-	}
-}
-impl<const N: usize> From<Arc<[Frame; N]>> for FrameStorage {
-	fn from(frames: Arc<[Frame; N]>) -> Self {
-		Self::Static(frames)
+		Self::Static(Arc::new(frames))
 	}
 }
 impl FromIterator<Frame> for FrameStorage {
 	fn from_iter<T: IntoIterator<Item = Frame>>(iter: T) -> Self {
-		Self::Static(iter.into_iter().collect())
+		Self::from(iter.into_iter().collect::<Vec<_>>())
 	}
 }
-
-/// Fixed per-voice storage used to batch worker-backed source reads.
-/// Hosts include every active or retired Sound owner in the fixed storage bound.
-pub const STREAM_CACHE_BYTES: usize = std::mem::size_of::<FrameCache>();
 
 pub(super) struct FrameCache {
 	frames: [Frame; 64],

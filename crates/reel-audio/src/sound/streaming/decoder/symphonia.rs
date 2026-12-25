@@ -24,6 +24,7 @@ pub struct SymphoniaDecoder {
 	seek_preroll: usize,
 	timeline_offset: u64,
 	channel_count: usize,
+	output_bytes: usize,
 }
 
 impl SymphoniaDecoder {
@@ -96,7 +97,13 @@ impl SymphoniaDecoder {
 			seek_preroll,
 			timeline_offset,
 			channel_count,
+			output_bytes: 0,
 		})
+	}
+
+	/// Capacity of the codec's retained planar output, excluding compressed input.
+	pub fn output_bytes(&self) -> usize {
+		self.output_bytes
 	}
 
 	/// The encoded source channel count, before the common stereo PCM mapping.
@@ -156,7 +163,9 @@ impl SymphoniaDecoder {
 				}
 			};
 			let packet_bytes = packet.data.len();
-			reserve(packet_bytes + frames.capacity() * std::mem::size_of::<Frame>())?;
+			reserve(
+				packet_bytes + self.output_bytes + frames.capacity() * std::mem::size_of::<Frame>(),
+			)?;
 			let buffer = self.decoder.decode(&packet)?;
 			macro_rules! bytes {
 				($b:expr, $t:ty) => {
@@ -175,9 +184,11 @@ impl SymphoniaDecoder {
 				GenericAudioBufferRef::F32(b) => bytes!(b, f32),
 				GenericAudioBufferRef::F64(b) => bytes!(b, f64),
 			};
+			self.output_bytes = native;
 			// A codec may consume priming or padding packets without producing PCM.
 			// Only the format reader's end-of-stream result terminates this decoder.
 			if buffer.frames() == 0 {
+				reserve(packet_bytes + native + frames.capacity() * std::mem::size_of::<Frame>())?;
 				continue;
 			}
 			let capacity = frames.capacity().max(buffer.frames());
@@ -196,59 +207,9 @@ impl SymphoniaDecoder {
 					.try_reserve_exact(capacity)
 					.map_err(std::io::Error::other)?;
 			}
-			reserve(packet_bytes + native + frames.capacity() * std::mem::size_of::<Frame>())?;
 			load_frames_from_buffer_ref_into(&buffer, frames)?;
 			return Ok(true);
 		}
-	}
-
-	/// Finish static preparation using this already-probed packet decoder.
-	pub fn into_static(
-		mut self,
-		mut reserve: impl FnMut(usize) -> Result<(), std::io::Error>,
-	) -> Result<crate::sound::static_sound::StaticSoundData, FromFileError> {
-		let mut frames = Vec::<Frame>::new();
-		loop {
-			let retained = frames.capacity() * std::mem::size_of::<Frame>();
-			let mut workspace = 0;
-			let packet = self.decode_reserved(|scratch| {
-				workspace = scratch;
-				reserve(retained + scratch)
-			})?;
-			if packet.is_empty() {
-				break;
-			}
-			let required = frames
-				.len()
-				.checked_add(packet.len())
-				.ok_or_else(|| std::io::Error::other("PCM size overflow"))?;
-			let capacity = if required > frames.capacity() {
-				required.max(frames.capacity().saturating_mul(2))
-			} else {
-				frames.capacity()
-			};
-			let old = if capacity > frames.capacity() {
-				frames.capacity()
-			} else {
-				0
-			};
-			reserve(
-				(capacity + old + packet.capacity()) * std::mem::size_of::<Frame>() + workspace,
-			)?;
-			if capacity > frames.capacity() {
-				frames
-					.try_reserve_exact(capacity - frames.len())
-					.map_err(std::io::Error::other)?;
-			}
-			frames.extend(packet);
-		}
-		reserve((frames.capacity() + frames.len()) * std::mem::size_of::<Frame>())?;
-		Ok(crate::sound::static_sound::StaticSoundData {
-			sample_rate: self.sample_rate,
-			frames: frames.into(),
-			settings: Default::default(),
-			slice: None,
-		})
 	}
 }
 
@@ -375,14 +336,9 @@ mod tests {
 			"priming and PCM packets both reserve storage"
 		);
 		assert!(decoder.decode_reserved(|_| Ok(())).unwrap().is_empty());
-		let data = open().into_static(|_| Ok(())).unwrap();
-		assert_eq!(data.frames.len(), expected);
-		let reference =
+		let data =
 			crate::sound::static_sound::StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
-		assert_eq!(data.frames.len(), reference.frames.len());
-		for index in 0..expected {
-			assert_eq!(data.frames.frame(index), reference.frames.frame(index));
-		}
+		assert_eq!(data.frames.len(), expected);
 	}
 
 	#[test]

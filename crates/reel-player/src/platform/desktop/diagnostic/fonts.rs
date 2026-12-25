@@ -13,19 +13,17 @@ pub(super) fn load(
 ) -> Result<ResourceLease, Box<dyn std::error::Error>> {
     let mut file = std::fs::File::open(path)?;
     let length = file.metadata()?.len();
-    let ticket = pool
-        .reserve(length)
+    let len = usize::try_from(length)?;
+    let mut bytes = OwnedBytes::with_capacity(len, pool, reel_core::budget::Domain::Image)
         .map_err(|e| format!("font quota: {e:?}"))?;
-    let mut bytes = vec![0; usize::try_from(length)?];
-    file.read_exact(&mut bytes)?;
+    file.read_exact(bytes.append_zeroed(len))?;
     if file.read(&mut [0])? != 0 {
         return Err("font changed size during preparation".into());
     }
     let version = ResourceVersion {
         key: AssetKey(path.to_string_lossy().into()),
-        version: ContentVersion(*blake3::hash(&bytes).as_bytes()),
+        version: ContentVersion(*blake3::hash(bytes.as_slice()).as_bytes()),
     };
-    let bytes = OwnedBytes::new(bytes, ticket).map_err(|e| format!("font bytes: {e:?}"))?;
     let mut registry = ResourceRegistry::new(1).map_err(|e| format!("font registry: {e:?}"))?;
     let handle = registry
         .register_font(version, bytes)

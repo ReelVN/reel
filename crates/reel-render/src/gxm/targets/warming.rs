@@ -143,26 +143,14 @@ impl Context<'_> {
                 } else {
                     // Optional warming never reclaims renderer caches. Native
                     // allocation may release only its independently idle pools.
-                    match Target::new(
-                        self.gpu,
-                        size,
-                        native::TargetFormat::Rgba8,
-                        layout.storage,
-                        &self.budgets.targets,
-                        self.limits.target_bytes,
-                    ) {
+                    match Target::new(self.gpu, size, native::TargetFormat::Rgba8, layout.storage) {
                         Ok(target) => (target, true),
-                        Err((error, None)) if error.is_memory_pressure() => {
+                        Err(error) if error.is_memory_pressure() => {
                             self.gpu.refresh();
                             self.gpu.check()?;
                             break;
                         }
-                        Err((error, ticket)) => {
-                            if let Some(ticket) = ticket {
-                                self.failed_native.push(ticket);
-                            }
-                            return Err(error);
-                        }
+                        Err(error) => return Err(error),
                     }
                 };
             used.push(target.clone());

@@ -69,7 +69,7 @@ fn packed_alpha_frame(
         registry
             .register_image(
                 version,
-                OwnedBytes::new(pixels, pool.reserve(256).unwrap()).unwrap(),
+                OwnedBytes::new(pixels, &pool, reel_core::budget::Domain::Image).unwrap(),
                 [8, 8],
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
@@ -210,7 +210,7 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
                 key: AssetKey("zero-span-panel".into()),
                 version: ContentVersion([1; 32]),
             },
-            OwnedBytes::new(rgba, pool.reserve(20 * 73 * 4).unwrap()).unwrap(),
+            OwnedBytes::new(rgba, &pool, reel_core::budget::Domain::Image).unwrap(),
             [20, 73],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
@@ -317,7 +317,7 @@ fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
                 key: AssetKey("singular-image".into()),
                 version: ContentVersion([2; 32]),
             },
-            OwnedBytes::new(vec![255; 4], pool.reserve(4).unwrap()).unwrap(),
+            OwnedBytes::new(vec![255; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,

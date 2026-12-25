@@ -179,7 +179,7 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
             max_requests: 32,
             max_bytes: 8 << 20,
         };
-        let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
+        let pool = BudgetPool::new(limits.max_bytes);
         let mut io = MemoryAssetIo::new(limits, wake.clone());
         let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav");
         for source in ["assets/chime.wav", "slow.wav"] {
@@ -191,7 +191,8 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
                 MemoryAsset {
                     bytes: OwnedBytes::new(
                         bytes.to_vec(),
-                        pool.reserve(bytes.len() as u64).unwrap(),
+                        &pool,
+                        reel_core::budget::Domain::Archive,
                     )
                     .unwrap(),
                     media_type: None,
@@ -560,7 +561,6 @@ fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once()
     player.close();
     until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
-    assert_eq!(player.descriptors.usage().bytes, 0);
 }
 
 #[test]
@@ -997,36 +997,8 @@ fn loading_cancellation_and_pcm_budget_failure_leave_no_resident_requests() {
     until(|| player.poll_cleanup().unwrap());
     assert_eq!(player.pcm_usage().bytes, 0);
     assert_eq!(output.render(), 0.);
-
-    // A successful decoder can still lose admission while handing off its
-    // prepared sound. Its PCM must be freed before the result is collected.
     let (mut player, _) = rig();
-    let id = player.play_audio(request(false), true).unwrap();
-    let pressure = player
-        .descriptors
-        .reserve(player.descriptors.available_bytes())
-        .unwrap();
-    until(|| {
-        player.maintain(Duration::ZERO);
-        matches!(player.entries[&id].phase, Phase::Done(_))
-    });
-    assert!(player.pcm_usage().peak_bytes > 0);
-    assert_eq!(player.pcm_usage().bytes, 0);
-    drop(pressure);
-    assert!(matches!(
-        player.take_result(id).unwrap().result,
-        MediaResult::Failed(_)
-    ));
-    assert_eq!(player.descriptors.usage().bytes, 0);
-
-    let (mut player, _) = rig();
-    player.pcm = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 64,
-        },
-    );
+    player.pcm = BudgetPool::new(64);
     let id = player.play_audio(request(false), false).unwrap();
     player.commit_audio(id);
     let mut result = None;

@@ -20,7 +20,7 @@ fn early_lookup_requires_complete_ordered_image_sources() {
                 key: AssetKey("early-cache-source".into()),
                 version: ContentVersion([5; 32]),
             },
-            OwnedBytes::new(vec![255; 4], pool.reserve(4).unwrap()).unwrap(),
+            OwnedBytes::new(vec![255; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,

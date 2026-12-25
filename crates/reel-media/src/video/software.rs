@@ -6,7 +6,7 @@ use super::{
 use mp4::{Mp4Reader, Mp4Sample, Mp4Track};
 use openh264::{decoder::Decoder, formats::YUVSource};
 use reel_core::{
-    budget::{BudgetPool, BudgetTicket},
+    budget::{BudgetPool, Domain, OwnedBytes},
     image::Yuv420Storage,
 };
 use std::{
@@ -40,62 +40,17 @@ impl VideoDecoderFactory for SoftwareVideoDecoderFactory {
 
 const READER_BYTES: usize = 8 * 1024;
 
-/// Reusable adapter storage; growth reserves both allocations before copying.
-struct WorkspaceBytes {
-    data: Vec<u8>,
-    storage: BudgetTicket,
+/// Compressed data stays live while a decoder borrows the sample.
+struct EncodedSample<'a> {
+    sample: Mp4Sample,
+    pool: &'a BudgetPool,
 }
-impl WorkspaceBytes {
-    fn new(budget: &BudgetPool) -> Result<Self, String> {
-        Ok(Self {
-            data: Vec::new(),
-            storage: budget.reserve(0).map_err(|e| e.message)?,
-        })
-    }
-    fn extend_from_slice(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let needed = self
-            .data
-            .len()
-            .checked_add(bytes.len())
-            .ok_or("video workspace overflow")?;
-        if needed > self.data.capacity() {
-            let old = self.data.capacity();
-            let capacity = needed.max(old.saturating_mul(2));
-            let overlap = old
-                .checked_add(capacity)
-                .ok_or("video workspace overflow")?;
-            self.storage.resize(overlap as u64).map_err(|e| e.message)?;
-            let mut replacement = Vec::new();
-            if let Err(error) = replacement.try_reserve_exact(capacity) {
-                self.storage
-                    .resize(old as u64)
-                    .expect("release failed allocation reservation");
-                return Err(error.to_string());
-            }
-            let actual = old
-                .checked_add(replacement.capacity())
-                .ok_or("video workspace overflow")?;
-            if let Err(error) = self.storage.resize(actual as u64) {
-                drop(replacement);
-                self.storage
-                    .resize(old as u64)
-                    .expect("release failed allocation reservation");
-                return Err(error.message);
-            }
-            replacement.extend_from_slice(&self.data);
-            drop(std::mem::replace(&mut self.data, replacement));
-            self.storage
-                .resize(self.data.capacity() as u64)
-                .expect("release replaced video buffer");
-        }
-        self.data.extend_from_slice(bytes);
-        Ok(())
-    }
-    fn as_slice(&self) -> &[u8] {
-        &self.data
-    }
-    fn clear(&mut self) {
-        self.data.clear();
+impl Drop for EncodedSample<'_> {
+    fn drop(&mut self) {
+        let bytes = std::mem::take(&mut self.sample.bytes);
+        let len = bytes.len();
+        drop(bytes);
+        self.pool.release(Domain::Decode, len as u64);
     }
 }
 
@@ -208,13 +163,12 @@ fn sample_time(track: &Mp4Track, index: u32) -> u64 {
 
 #[derive(Debug)]
 struct PicturePlanes {
-    bytes: Vec<u8>,
+    bytes: OwnedBytes,
     offsets: [usize; 4],
-    _storage: BudgetTicket,
 }
 impl Yuv420Storage for PicturePlanes {
     fn plane(&self, index: usize) -> &[u8] {
-        &self.bytes[self.offsets[index]..self.offsets[index + 1]]
+        &self.bytes.as_slice()[self.offsets[index]..self.offsets[index + 1]]
     }
 }
 impl PicturePlanes {
@@ -233,31 +187,20 @@ impl PicturePlanes {
                 .ok_or("video picture size overflow")?;
         }
         let len = offsets[3];
-        let mut storage = budget
-            .reserve(len as u64)
+        let mut bytes = OwnedBytes::with_capacity(len, budget, Domain::Media)
             .map_err(|e| super::budget_failure(budget, "picture output", len as u64, e).message)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(error)?;
-        let capacity = bytes.capacity() as u64;
-        storage.resize(capacity).map_err(|e| {
-            super::budget_failure(budget, "picture output resize", capacity, e).message
-        })?;
         for (index, ((source, stride), [w, h])) in planes.into_iter().zip(sizes).enumerate() {
             if w == 0 || h == 0 || stride < w {
                 return Err("invalid video picture plane dimensions".into());
             }
             for row in source.chunks(stride).take(h) {
-                bytes.extend_from_slice(row.get(..w).ok_or("truncated video picture row")?);
+                bytes.append(row.get(..w).ok_or("truncated video picture row")?);
             }
-            if bytes.len() != offsets[index + 1] {
+            if bytes.as_slice().len() != offsets[index + 1] {
                 return Err("truncated video picture plane".into());
             }
         }
-        Ok(Self {
-            bytes,
-            offsets,
-            _storage: storage,
-        })
+        Ok(Self { bytes, offsets })
     }
 }
 
@@ -268,17 +211,22 @@ impl PicturePlanes {
 /// samples and published picture/PCM storage. MP4 tables and third-party codec
 /// internals require separate measurement.
 pub struct MovieDecoder {
-    format: Mp4Reader<BufReader<Box<dyn MediaRead>>>,
+    format: Option<Mp4Reader<BufReader<Box<dyn MediaRead>>>>,
     cursor: TrackCursor,
     video: Decoder,
     config: AvcConfig,
-    annex_b: WorkspaceBytes,
+    annex_b: OwnedBytes,
     audio: Option<AudioTrack>,
     info: VideoInfo,
     seek_position: f64,
     stopped: Arc<AtomicBool>,
     budget: BudgetPool,
-    _reader_storage: BudgetTicket,
+}
+impl Drop for MovieDecoder {
+    fn drop(&mut self) {
+        drop(self.format.take());
+        self.budget.release(Domain::Decode, READER_BYTES as u64);
+    }
 }
 impl MovieDecoder {
     /// Open the software decoder using the caller's actual CPU resource pool.
@@ -286,18 +234,26 @@ impl MovieDecoder {
         Self::with_stop(source, budget, Arc::new(AtomicBool::new(false)))
     }
     fn with_stop(
-        mut source: Box<dyn MediaRead>,
+        source: Box<dyn MediaRead>,
         budget: BudgetPool,
         stopped: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         check_stopped(&stopped)?;
+        budget
+            .try_reserve(Domain::Decode, READER_BYTES as u64)
+            .map_err(|e| e.message)?;
+        Self::open(source, budget.clone(), stopped)
+            .inspect_err(|_| budget.release(Domain::Decode, READER_BYTES as u64))
+    }
+
+    fn open(
+        mut source: Box<dyn MediaRead>,
+        budget: BudgetPool,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         let size = source.seek(SeekFrom::End(0)).map_err(error)?;
         source.seek(SeekFrom::Start(0)).map_err(error)?;
-        let mut reader_storage = budget.reserve(READER_BYTES as u64).map_err(|e| e.message)?;
         let reader = BufReader::with_capacity(READER_BYTES, source);
-        reader_storage
-            .resize(reader.capacity() as u64)
-            .map_err(|e| e.message)?;
         let format = Mp4Reader::read_header(reader, size).map_err(error)?;
         let track = super::mp4_profile::baseline_track(&format)?;
         let avc = &track
@@ -310,14 +266,19 @@ impl MovieDecoder {
             .as_ref()
             .ok_or("this decoder supports MP4 H.264 Baseline video")?
             .avcc;
-        let mut headers = WorkspaceBytes::new(&budget)?;
+        let mut headers =
+            OwnedBytes::with_capacity(0, &budget, Domain::Decode).map_err(|e| e.message)?;
         for nal in avc
             .sequence_parameter_sets
             .iter()
             .chain(&avc.picture_parameter_sets)
         {
-            headers.extend_from_slice(&[0, 0, 0, 1])?;
-            headers.extend_from_slice(&nal.bytes)?;
+            headers
+                .try_extend_from_slice(&[0, 0, 0, 1])
+                .map_err(|e| e.message)?;
+            headers
+                .try_extend_from_slice(&nal.bytes)
+                .map_err(|e| e.message)?;
         }
         let sps = avc
             .sequence_parameter_sets
@@ -333,7 +294,6 @@ impl MovieDecoder {
         let (width, height) = (u32::from(track.width()), u32::from(track.height()));
         let audio = super::mp4_profile::aac_lc_track(&format)?
             .map(|(track, rate, config)| -> Result<_, String> {
-                let _parameters_storage = budget.reserve(2).map_err(|e| e.message)?;
                 let params = AudioCodecParameters {
                     codec: CODEC_ID_AAC,
                     sample_rate: Some(rate),
@@ -358,9 +318,10 @@ impl MovieDecoder {
         };
         let mut video = Decoder::new().map_err(error)?;
         video.decode(config.headers.as_slice()).map_err(error)?;
-        let annex_b = WorkspaceBytes::new(&budget)?;
+        let annex_b =
+            OwnedBytes::with_capacity(0, &budget, Domain::Decode).map_err(|e| e.message)?;
         Ok(Self {
-            format,
+            format: Some(format),
             cursor,
             video,
             config,
@@ -370,7 +331,6 @@ impl MovieDecoder {
             seek_position: 0.,
             stopped,
             budget,
-            _reader_storage: reader_storage,
         })
     }
     pub fn info(&self) -> &VideoInfo {
@@ -409,17 +369,10 @@ impl MovieDecoder {
                 return Ok(Poll::Pending);
             }
             if video_ready && (!audio_ready || vt <= at) {
-                let _sample_storage = reserve_sample(
-                    &self.budget,
-                    &self.format.tracks()[&self.cursor.id],
-                    self.cursor.next,
-                )?;
-                let sample = self
-                    .format
-                    .read_sample(self.cursor.id, self.cursor.next)
-                    .map_err(error)?
-                    .ok_or("missing video sample")?;
-                self.cursor.advance(&sample);
+                let encoded =
+                    read_sample(&self.budget, self.format.as_mut().unwrap(), &self.cursor)?;
+                let sample = &encoded.sample;
+                self.cursor.advance(sample);
                 if sample.rendering_offset != 0 {
                     return Err("H.264 frame reordering requires another video decoder".into());
                 }
@@ -445,7 +398,7 @@ impl MovieDecoder {
                     &self.budget,
                 )?;
                 return Ok(Poll::Ready(Some(DecodedPacket::Video(VideoFrame {
-                    storage: Some(Arc::new(picture)),
+                    storage: Arc::new(picture),
                     pts: vt.max(self.cursor.start),
                     duration,
                     width: width as u32,
@@ -457,21 +410,12 @@ impl MovieDecoder {
                         width.div_ceil(2) as u32,
                     ],
                     color: self.config.color,
-                    planes: Default::default(),
                 }))));
             }
             let audio = self.audio.as_mut().unwrap();
-            let _sample_storage = reserve_sample(
-                &self.budget,
-                &self.format.tracks()[&audio.cursor.id],
-                audio.cursor.next,
-            )?;
-            let sample = self
-                .format
-                .read_sample(audio.cursor.id, audio.cursor.next)
-                .map_err(error)?
-                .ok_or("missing audio sample")?;
-            audio.cursor.advance(&sample);
+            let encoded = read_sample(&self.budget, self.format.as_mut().unwrap(), &audio.cursor)?;
+            let sample = &encoded.sample;
+            audio.cursor.advance(sample);
             let packet = PacketRef::new(
                 audio.cursor.id,
                 Timestamp::new(sample.start_time as i64),
@@ -492,13 +436,8 @@ impl MovieDecoder {
             }
             frames.truncate(end);
             frames.drain(..first);
-            let (frames, storage) = audio.pcm.publish();
-            return Ok(Poll::Ready(Some(DecodedPacket::Audio(AudioFrames {
-                pts: at + first as f64 / rate,
-                sample_rate: audio.rate,
-                frames,
-                storage,
-            }))));
+            let packet = audio.pcm.publish(at + first as f64 / rate, audio.rate);
+            return Ok(Poll::Ready(Some(DecodedPacket::Audio(packet))));
         }
     }
     /// Seek to the preceding IDR, decode reference frames and trim AAC preroll.
@@ -507,7 +446,7 @@ impl MovieDecoder {
         if !seconds.is_finite() || seconds < 0. {
             return Err("seek position must be finite and nonnegative".into());
         }
-        let track = &self.format.tracks()[&self.cursor.id];
+        let track = &self.format.as_ref().unwrap().tracks()[&self.cursor.id];
         let target = self.cursor.sample_at(track, seconds);
         let sample = track
             .trak
@@ -526,7 +465,7 @@ impl MovieDecoder {
             .decode(self.config.headers.as_slice())
             .map_err(error)?;
         if let Some(audio) = &mut self.audio {
-            let track = &self.format.tracks()[&audio.cursor.id];
+            let track = &self.format.as_ref().unwrap().tracks()[&audio.cursor.id];
             let sample = audio
                 .cursor
                 .sample_at(track, seconds)
@@ -542,13 +481,13 @@ impl MovieDecoder {
 fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
-fn reserve_sample(
-    budget: &BudgetPool,
-    track: &Mp4Track,
-    sample: u32,
-) -> Result<BudgetTicket, String> {
-    // Fragmented input was rejected at admission; stsz is the allocation size
-    // used by mp4::read_sample for this supported non-fragmented source.
+fn read_sample<'a>(
+    pool: &'a BudgetPool,
+    format: &mut Mp4Reader<BufReader<Box<dyn MediaRead>>>,
+    cursor: &TrackCursor,
+) -> Result<EncodedSample<'a>, String> {
+    let sample = cursor.next;
+    let track = &format.tracks()[&cursor.id];
     let sizes = &track.trak.mdia.minf.stbl.stsz;
     let bytes = if sizes.sample_size != 0 {
         sizes.sample_size
@@ -558,19 +497,22 @@ fn reserve_sample(
             .get(sample as usize - 1)
             .ok_or("missing MP4 sample size")?
     };
-    budget.reserve(u64::from(bytes)).map_err(|e| e.message)
+    pool.try_reserve(Domain::Decode, bytes as u64)
+        .map_err(|e| e.message)?;
+    let sample = format
+        .read_sample(cursor.id, sample)
+        .map_err(error)
+        .and_then(|s| s.ok_or_else(|| "missing MP4 sample".to_owned()))
+        .inspect_err(|_| pool.release(Domain::Decode, bytes as u64))?;
+    Ok(EncodedSample { sample, pool })
 }
 struct AvcConfig {
     nal_length: usize,
-    headers: WorkspaceBytes,
+    headers: OwnedBytes,
     color: YuvColor,
 }
 impl AvcConfig {
-    fn convert_packet(
-        &mut self,
-        mut data: &[u8],
-        output: &mut WorkspaceBytes,
-    ) -> Result<(), String> {
+    fn convert_packet(&mut self, mut data: &[u8], output: &mut OwnedBytes) -> Result<(), String> {
         output.clear();
         while !data.is_empty() {
             let length = data
@@ -585,8 +527,10 @@ impl AvcConfig {
             if nal.first().is_some_and(|b| b & 31 == 7) {
                 self.color = sequence_color(nal)?;
             }
-            output.extend_from_slice(&[0, 0, 0, 1])?;
-            output.extend_from_slice(nal)?;
+            output
+                .try_extend_from_slice(&[0, 0, 0, 1])
+                .map_err(|e| e.message)?;
+            output.try_extend_from_slice(nal).map_err(|e| e.message)?;
             data = &data[size..];
         }
         Ok(())
@@ -635,9 +579,6 @@ impl VideoDecoder for MovieDecoder {
     fn info(&self) -> &VideoInfo {
         MovieDecoder::info(self)
     }
-    fn video_output_bytes(&self) -> u64 {
-        0
-    }
     fn audio_finished(&self) -> bool {
         MovieDecoder::audio_finished(self)
     }
@@ -649,7 +590,7 @@ impl VideoDecoder for MovieDecoder {
     }
     fn recycle_audio(&mut self, packet: AudioFrames) {
         if let Some(audio) = &mut self.audio {
-            audio.pcm.recycle(packet.frames, packet.storage);
+            audio.pcm.recycle(packet);
         }
     }
     fn seek(&mut self, seconds: f64) -> Result<(), String> {
@@ -668,17 +609,10 @@ fn check_stopped(stopped: &AtomicBool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reel_core::budget::{BudgetCategory, QueueLimits};
 
     #[test]
     fn picture_planes_copy_only_visible_rows_with_odd_dimensions() {
-        let budget = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: 17,
-            },
-        );
+        let budget = BudgetPool::new(17);
         let picture = PicturePlanes::copy(
             [3, 3],
             [

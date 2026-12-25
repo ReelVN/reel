@@ -1,4 +1,4 @@
-use reel_core::budget::BudgetCategory;
+use reel_core::budget::Domain;
 use reel_ui::frame::RecordLocation;
 #[derive(Clone, Copy, Debug)]
 /// Physical GPU residency and preparation limits.
@@ -11,6 +11,18 @@ pub struct GpuLimits {
     pub max_inflight: usize,
     /// Bytes of upload work per preparation. One complete row or video frame may exceed the limit.
     pub image_upload_bytes_per_prepare: u64,
+}
+#[cfg(any(feature = "wgpu", feature = "gxm"))]
+impl GpuLimits {
+    pub(crate) fn pool(&self, capacity: u64) -> reel_core::budget::BudgetPool {
+        reel_core::budget::BudgetPool::with_limits(
+            capacity,
+            &[
+                (Domain::Texture, self.resource_bytes),
+                (Domain::Target, self.target_bytes),
+            ],
+        )
+    }
 }
 impl Default for GpuLimits {
     fn default() -> Self {
@@ -61,7 +73,7 @@ pub enum GpuError {
     Pressure {
         domain: &'static str,
         /// The charged renderer pool, when pressure comes from that pool.
-        category: Option<BudgetCategory>,
+        category: Option<Domain>,
         requested: u64,
         available: u64,
     },
@@ -79,7 +91,7 @@ pub enum GpuError {
     Budget {
         domain: &'static str,
         /// The charged pool, when this is a byte limit for an individual pool.
-        category: Option<BudgetCategory>,
+        category: Option<Domain>,
         requested: u64,
         available: u64,
     },
@@ -215,7 +227,7 @@ impl crate::BackendError for GpuError {
 
 #[cfg(test)]
 mod tests {
-    use super::{BudgetCategory, GpuError};
+    use super::{Domain, GpuError};
     use crate::{BackendError, FailureKind};
     use reel_ui::core::Widget;
 
@@ -254,7 +266,7 @@ mod tests {
             asset: "effect.gxp".into(),
             source: Box::new(GpuError::Pressure {
                 domain: "offscreen targets",
-                category: Some(BudgetCategory::Offscreen),
+                category: Some(Domain::Target),
                 requested: 4096,
                 available: 0,
             }),
@@ -264,7 +276,7 @@ mod tests {
         assert_eq!(exhausted.kind(), FailureKind::Refused);
         assert!(matches!(exhausted, GpuError::Shader { source, .. }
         if matches!(*source, GpuError::Budget {
-            category: Some(BudgetCategory::Offscreen), requested: 4096, ..
+            category: Some(Domain::Target), requested: 4096, ..
         })));
         let device = GpuError::Device("invalid native handle".into());
         assert!(!device.is_memory_pressure());

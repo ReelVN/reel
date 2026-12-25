@@ -363,12 +363,8 @@ pub(super) fn finish_bytes(
     object: Value,
     input: Result<reel_core::budget::OwnedBytes, String>,
 ) -> Result<(), AdapterError> {
-    let result = input.and_then(|input| {
-        let (data, ticket) = input.into_parts();
-        let value = heap.adopt_bytes(data).map_err(|e| e.to_string());
-        drop(ticket);
-        value
-    });
+    let result = input
+        .and_then(|bytes| bytes.handoff(|data| heap.adopt_bytes(data).map_err(|e| e.to_string())));
     let outcome = match result {
         Ok(value) => TaskResult::Returned(value),
         Err(message) => {

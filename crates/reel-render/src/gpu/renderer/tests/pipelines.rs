@@ -590,7 +590,12 @@ fn subtree_invert_and_image_threshold_share_composite() {
                 key: AssetKey("invert-mask".into()),
                 version: ContentVersion([1; 32]),
             },
-            OwnedBytes::new(vec![48, 96, 192, 128], pool.reserve(4).unwrap()).unwrap(),
+            OwnedBytes::new(
+                vec![48, 96, 192, 128],
+                &pool,
+                reel_core::budget::Domain::Image,
+            )
+            .unwrap(),
             [1, 1],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
@@ -681,7 +686,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
         let handle = registry
             .register_image(
                 version,
-                OwnedBytes::new(bytes, pool.reserve(16).unwrap()).unwrap(),
+                OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap(),
                 [2, 2],
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,

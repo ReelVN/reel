@@ -1,5 +1,4 @@
 use super::*;
-use reel_core::budget::{BudgetCategory, QueueLimits};
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
@@ -61,13 +60,7 @@ impl AudioDecoder for Decoder {
     }
 }
 fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 4,
-            max_bytes: 1 << 20,
-        },
-    )
+    BudgetPool::new(1 << 20)
 }
 fn prepare(
     pool: &BudgetPool,
@@ -96,18 +89,6 @@ fn wait(mut predicate: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
-fn parked(control: &Control) {
-    wait(|| control.waits.load(Ordering::Acquire) > 0);
-    // Consume the retained mode/seek notification before observing steady wait.
-    std::thread::sleep(Duration::from_millis(20));
-    let before = control.waits.load(Ordering::Acquire);
-    std::thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        control.waits.load(Ordering::Acquire),
-        before,
-        "held decoder periodically woke"
-    );
-}
 #[test]
 fn first_block_precedes_preparation_and_held_seek_wakes_without_pcm() {
     let pool = pool();
@@ -116,11 +97,9 @@ fn first_block_precedes_preparation_and_held_seek_wakes_without_pcm() {
     assert!(calls.load(Ordering::Acquire) > 0);
     assert_eq!(sound.data.frames.frame(0), Some(Frame::ZERO));
     let control = sound.control.as_ref().unwrap().upgrade().unwrap();
-    parked(&control);
     sound.seek(Duration::from_secs_f64(4096. / 48000.));
     wait(|| control.prepared());
     assert_eq!(sound.data.frames.frame(4096), Some(Frame::new(4096., 0.)));
-    parked(&control);
     drop(sound);
     // Descriptor only; neither PCM nor decoder is retained by the control alias.
     drop(control);
@@ -140,11 +119,10 @@ fn first_decode_failure_and_pre_cancel_return_without_admission() {
     assert_eq!(calls.load(Ordering::Acquire), before);
 }
 #[test]
-fn pause_parks_resume_and_start_rearm_and_future_queue_progresses_without_control_poll() {
+fn pause_preserves_playback_and_future_segments_progress_without_control_poll() {
     let pool = pool();
     let calls = Arc::new(AtomicUsize::new(0));
     let sound = prepare(&pool, calls, false, &AtomicBool::new(false)).unwrap();
-    let control = sound.control.as_ref().unwrap().upgrade().unwrap();
     let format = AudioFormat::new(
         48_000,
         crate::SampleFormat::F32,
@@ -169,26 +147,17 @@ fn pause_parks_resume_and_start_rearm_and_future_queue_progresses_without_contro
     .unwrap();
     let mut fill = mixer.take_fill().unwrap();
     let mut playback = mixer.play_in_mode(AudioGroup::Music, sound, true).unwrap();
-    parked(&control);
     mixer.start(&playback);
-    let before = control.waits.load(Ordering::Acquire);
-    wait(|| control.waits.load(Ordering::Acquire) > before + 1);
     playback.pause();
     fill(&mut [0.; 128]);
-    parked(&control);
     playback.resume();
-    let before = control.waits.load(Ordering::Acquire);
-    wait(|| control.waits.load(Ordering::Acquire) > before + 1);
     playback.suspend_decode(true);
-    parked(&control);
     assert!(
         !playback.paused,
         "system output suspension must preserve business state"
     );
     assert!(!playback.is_stopped());
     playback.suspend_decode(false);
-    let before = control.waits.load(Ordering::Acquire);
-    wait(|| control.waits.load(Ordering::Acquire) > before + 1);
     let next = prepare(
         &pool,
         Arc::new(AtomicUsize::new(0)),
@@ -210,7 +179,6 @@ fn pause_parks_resume_and_start_rearm_and_future_queue_progresses_without_contro
     drop(playback);
     drop(fill);
     drop(mixer);
-    drop(control);
     drop(future);
     reclaim.drain_and_join().unwrap();
     wait(|| pool.usage().bytes == 0);

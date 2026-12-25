@@ -8,14 +8,6 @@ use crate::frame::Frame;
 
 use super::FromFileError;
 
-pub fn load_frames_from_buffer_ref(
-	buffer: &GenericAudioBufferRef,
-) -> Result<Vec<Frame>, FromFileError> {
-	let mut frames = Vec::new();
-	load_frames_from_buffer_ref_into(buffer, &mut frames)?;
-	Ok(frames)
-}
-
 /// Convert planar codec output into reusable common stereo PCM storage.
 pub fn load_frames_from_buffer_ref_into(
 	buffer: &GenericAudioBufferRef,

@@ -1,16 +1,37 @@
 pub(super) use super::programs::Target;
 use super::*;
 use crate::common::resources::{FrameRequest, ResidentImage, UploadOwners};
-use reel_core::budget::BudgetTicket;
+use smallvec::{SmallVec, smallvec};
 use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
     resources::{ResourcePixels, ResourceWeak},
 };
 
+/// The physical planes of one uploaded texture or video picture.
+pub(super) struct Textures {
+    device: super::ownership::Device,
+    bytes: u64,
+    pub planes: SmallVec<[native::Texture; 3]>,
+}
+impl Textures {
+    pub fn allocate(device: &super::ownership::Device, bytes: u64) -> Result<Self, GpuError> {
+        device.reserve(Domain::Texture, bytes, "texture storage")?;
+        Ok(Self {
+            device: device.clone(),
+            bytes,
+            planes: SmallVec::new(),
+        })
+    }
+}
+impl Drop for Textures {
+    fn drop(&mut self) {
+        self.planes.clear();
+        self.device.release(Domain::Texture, self.bytes)
+    }
+}
 pub(super) struct Image {
-    pub texture: native::Texture,
-    pub planes: Vec<native::Texture>,
+    pub storage: Textures,
     pub video: [[f32; 4]; 4],
     pub kind: f32,
     pub layout: TextureLayout,
@@ -23,7 +44,6 @@ pub(super) struct Image {
     reuse_count: u8,
     pub discard_pending: std::cell::Cell<bool>,
     pub source: Option<ResourceWeak>,
-    _storage: Option<super::ownership::NativeTicket>,
     pub(super) _backing: Option<Rc<Image>>,
 }
 impl Image {
@@ -96,8 +116,11 @@ impl Image {
             }))
             .map_err(|_| GpuError::InvalidSize)?;
         Ok(Self {
-            texture: backing.texture.clone(),
-            planes: Vec::new(),
+            storage: Textures {
+                device: backing.storage.device.clone(),
+                bytes: 0,
+                planes: smallvec![backing.storage.planes[0].clone()],
+            },
             video: backing.video,
             kind: backing.kind,
             layout: TextureLayout {
@@ -114,7 +137,6 @@ impl Image {
             reuse_count: 0,
             discard_pending: std::cell::Cell::new(false),
             source: None,
-            _storage: None,
             _backing: Some(backing),
         })
     }
@@ -139,7 +161,6 @@ pub(super) struct Images {
     entries: HashMap<ResourceHandle, ResidentImage<Rc<Image>>>,
     pending: HashMap<ResourceHandle, Pending>,
     white: Option<Rc<Image>>,
-    failures: Vec<super::ownership::NativeTicket>,
     scratch: Vec<u8>,
     retired: crate::common::resources::RetiredImages<Rc<Image>>,
 }
@@ -151,19 +172,12 @@ impl Images {
         let cached = self
             .entries
             .values()
-            .map(|entry| {
-                entry
-                    .image
-                    ._storage
-                    .as_ref()
-                    .expect("physical image")
-                    .bytes()
-            })
+            .map(|entry| entry.image.storage.bytes)
             .sum();
         let mut retired = 0;
         let mut readers = 0;
         for image in self.retired.iter() {
-            let bytes = image._storage.as_ref().expect("physical image").bytes();
+            let bytes = image.storage.bytes;
             retired += bytes;
             if Rc::strong_count(image) > 1
                 || image
@@ -192,8 +206,7 @@ impl Images {
         &self,
         required: &[crate::common::image_plan::Required<'_>],
         caps: &native::Capabilities,
-        limits: crate::common::GpuLimits,
-        total_bytes: u64,
+        limit: u64,
     ) -> Result<u64, GpuError> {
         let mut resident = 0u64;
         let mut additional = 0u64;
@@ -248,10 +261,7 @@ impl Images {
                 }
             }
         }
-        crate::common::image_plan::check_residency(
-            resident,
-            limits.resource_bytes.min(total_bytes),
-        )?;
+        crate::common::image_plan::check_residency(resident, limit)?;
         Ok(additional)
     }
     pub fn prune(&mut self) {
@@ -272,8 +282,8 @@ impl Images {
         }
         self.retired.prune_cold(reusable);
     }
-    fn make_room(&mut self, budget: &BudgetPool, cost: u64, limit: u64) {
-        if cost > limit.saturating_sub(budget.usage().bytes) {
+    fn make_room(&mut self, budget: &BudgetPool, cost: u64) {
+        if cost > budget.available(Domain::Texture) {
             self.retired.clear();
             self.entries
                 .retain(|_, entry| Rc::strong_count(&entry.image) > 1);
@@ -317,42 +327,21 @@ impl Images {
             entry.retain_source(source);
         }
     }
-    pub fn after_drain(&mut self) {
-        self.failures.clear();
-    }
-    pub fn white(
-        &mut self,
-        gpu: &super::ownership::Device,
-        budgets: &Budgets,
-        limit: u64,
-    ) -> Result<Rc<Image>, GpuError> {
+    pub fn white(&mut self, gpu: &super::ownership::Device) -> Result<Rc<Image>, GpuError> {
         if let Some(image) = &self.white {
             return Ok(image.clone());
         }
         let bytes = super::super::texture_bytes([1, 1], native::TextureFormat::Rgba8)?;
-        let storage = reserve(&budgets.resources, bytes, limit, "white texture")?;
-        let storage = gpu.ticket(storage);
-        let built = (|| {
-            let texture = gpu.create_texture(
-                [1, 1],
-                native::TextureFormat::Rgba8,
-                native::TextureMemory::Cdram,
-            )?;
-            gpu.upload(&texture, [0, 0], [1, 1], &[255; 4], 4)?;
-            Ok::<_, GpuError>(texture)
-        })();
-        let texture = match built {
-            Ok(value) => value,
-            Err(error) => {
-                if gpu.finish().is_err() {
-                    self.failures.push(storage);
-                }
-                return Err(error);
-            }
-        };
+        let mut storage = Textures::allocate(gpu, bytes)?;
+        let texture = gpu.create_texture(
+            [1, 1],
+            native::TextureFormat::Rgba8,
+            native::TextureMemory::Cdram,
+        )?;
+        gpu.upload(&texture, [0, 0], [1, 1], &[255; 4], 4)?;
+        storage.planes.push(texture);
         let image = Rc::new(Image {
-            texture,
-            planes: Vec::new(),
+            storage,
             video: [[0.; 4]; 4],
             kind: 0.,
             layout: TextureLayout::identity([1, 1]),
@@ -365,7 +354,6 @@ impl Images {
             reuse_count: 0,
             discard_pending: std::cell::Cell::new(false),
             source: None,
-            _storage: Some(storage),
             _backing: None,
         });
         self.white = Some(image.clone());
@@ -375,8 +363,6 @@ impl Images {
         &mut self,
         request: FrameRequest<'_>,
         gpu: &super::ownership::Device,
-        budgets: &Budgets,
-        limits: crate::common::GpuLimits,
         item: &crate::common::image_plan::Required<'_>,
     ) -> Result<Pending, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::ImageAllocate);
@@ -389,7 +375,6 @@ impl Images {
         let at = item.at;
         let native_import = matches!(source.view(), reel_ui::resources::ResourceView::Yuv420(image) if native_frame(image).is_some());
         let bytes = cost(item)?;
-        self.make_room(&budgets.resources, bytes, limits.resource_bytes);
         let (layout, format, encoding, kind) = if let Some(image) = source.image_descriptor() {
             if image.format != ImageFormat::Rgba8 {
                 return Err(GpuError::Unsupported {
@@ -436,100 +421,57 @@ impl Images {
             .retired
             .take_if(|image| recyclable(image, item, bytes))
             .and_then(Rc::into_inner);
-        let (storage, recycled_textures, reuse_count) = if let Some(image) = recycled {
-            (
-                image._storage.expect("physical image"),
-                Some((image.texture, image.planes)),
-                image.reuse_count.saturating_add(1),
-            )
+        let mut video = [[0.; 4]; 4];
+        let yuv = if let reel_ui::resources::ResourceView::Yuv420(picture) = source.view() {
+            video[..3].copy_from_slice(&picture.rgb_rows());
+            video[3][0] =
+                f32::from(picture.color().transfer == reel_core::image::YuvTransfer::Srgb);
+            Some(picture)
         } else {
-            (
-                gpu.ticket(reserve(
-                    &budgets.resources,
-                    bytes,
-                    limits.resource_bytes,
-                    "image residency",
-                )?),
-                None,
-                0,
-            )
+            None
         };
-        let built = (|| {
-            let mut planes = Vec::new();
-            let mut video = [[0.; 4]; 4];
-            let texture = if let reel_ui::resources::ResourceView::Yuv420(image) = source.view() {
-                video[..3].copy_from_slice(&image.rgb_rows());
-                video[3][0] =
-                    f32::from(image.color().transfer == reel_core::image::YuvTransfer::Srgb);
-                if let Some(shared) = native_frame(image) {
-                    let [y, uv] = gpu.import_nv12(shared)?;
-                    planes.push(uv);
-                    y
-                } else if let Some((texture, chroma)) = recycled_textures {
-                    planes = chroma;
-                    texture
+        let (storage, reuse_count) = if let Some(image) = recycled {
+            (image.storage, image.reuse_count.saturating_add(1))
+        } else {
+            self.make_room(&gpu.pool, bytes);
+            let mut storage = Textures::allocate(gpu, bytes)?;
+            if let Some(picture) = yuv {
+                if let Some(shared) = native_frame(picture) {
+                    storage.planes.extend(gpu.import_nv12(shared)?);
                 } else {
-                    for index in 0..image.plane_count() {
-                        planes.push(gpu.create_texture(
-                            image.plane_size(index),
-                            plane_format(image, index),
+                    for index in 0..picture.plane_count() {
+                        storage.planes.push(gpu.create_texture(
+                            picture.plane_size(index),
+                            plane_format(picture, index),
                             native::TextureMemory::Main,
                         )?);
                     }
-                    planes.remove(0)
                 }
-            } else if format.is_some_and(TextureFormat::is_compressed) {
-                // Compressed allocation is inseparable from its complete mip upload.
-                let descriptor = source.texture_descriptor().expect("compressed texture");
-                let blocks = pixels.as_ref().expect("texture pixel reader");
-                let texture = if let Some((texture, _)) = recycled_textures {
-                    texture
-                } else {
-                    gpu.create_mip_texture(
-                        layout.storage_size,
-                        native_format(format.unwrap()),
-                        mip_count,
-                        native::TextureMemory::Main,
-                    )?
-                };
-                let _transfer =
-                    reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
-                match descriptor.storage_layout {
-                    TextureStorageLayout::Linear => {
-                        gpu.upload_bc_texture(&texture, blocks.bytes())?
-                    }
-                    TextureStorageLayout::GxmBcMorton => {
-                        gpu.upload_bc_morton_texture(&texture, blocks.bytes())?
-                    }
-                    _ => return Err(GpuError::InvalidSize),
-                }
-                texture
             } else {
-                if let Some((texture, _)) = recycled_textures {
-                    texture
-                } else {
-                    gpu.create_mip_texture(
-                        physical_size,
-                        native_format(format.unwrap_or(TextureFormat::Rgba8)),
-                        mip_count,
-                        native::TextureMemory::Main,
-                    )?
-                }
-            };
-            Ok::<_, GpuError>((texture, planes, video))
-        })();
-        let (texture, planes, video) = match built {
-            Ok(value) => value,
-            Err(error) => {
-                if gpu.finish().is_err() {
-                    self.failures.push(storage);
-                }
-                return Err(error);
+                storage.planes.push(gpu.create_mip_texture(
+                    physical_size,
+                    native_format(format.unwrap_or(TextureFormat::Rgba8)),
+                    mip_count,
+                    native::TextureMemory::Main,
+                )?);
             }
+            (storage, 0)
         };
+        if format.is_some_and(TextureFormat::is_compressed) {
+            let blocks = pixels.as_ref().expect("texture pixel reader").bytes();
+            let _transfer =
+                reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
+            let texture = &storage.planes[0];
+            match storage_layout {
+                TextureStorageLayout::Linear => gpu.upload_bc_texture(texture, blocks)?,
+                TextureStorageLayout::GxmBcMorton => {
+                    gpu.upload_bc_morton_texture(texture, blocks)?
+                }
+                _ => return Err(GpuError::InvalidSize),
+            }
+        }
         let image = Rc::new(Image {
-            texture,
-            planes,
+            storage,
             video,
             kind,
             layout,
@@ -542,7 +484,6 @@ impl Images {
             reuse_count,
             discard_pending: std::cell::Cell::new(source.pixel_discard_pending()),
             source: Some(source.downgrade()),
-            _storage: Some(storage),
             _backing: None,
         });
         Ok(Pending {
@@ -567,18 +508,13 @@ impl Images {
     /// submission owner can retain it until the upload fence signals.
     pub fn prepare(
         &mut self,
-        device: DeviceResources<'_>,
+        gpu: &super::ownership::Device,
         request: FrameRequest<'_>,
         required: &[crate::common::image_plan::Required<'_>],
         quota: &mut u64,
         output: &mut HashMap<ResourceHandle, Rc<Image>>,
         touched: &mut Vec<UploadImage>,
     ) -> Result<bool, GpuError> {
-        let DeviceResources {
-            gpu,
-            budgets,
-            limits,
-        } = device;
         let mut ready = true;
         self.pending.retain(|handle, image| {
             image.owners.update(
@@ -617,20 +553,13 @@ impl Images {
                 continue;
             }
             if !self.pending.contains_key(&source.handle()) {
-                let pending = self.allocate(request, gpu, budgets, limits, item)?;
+                let pending = self.allocate(request, gpu, item)?;
                 if pending
                     .image
                     .format
                     .is_some_and(TextureFormat::is_compressed)
                 {
-                    *quota = quota.saturating_sub(
-                        pending
-                            .image
-                            ._storage
-                            .as_ref()
-                            .expect("physical image")
-                            .bytes(),
-                    );
+                    *quota = quota.saturating_sub(pending.image.storage.bytes);
                     touched.push(UploadImage {
                         image: pending.image.clone(),
                         complete: true,
@@ -733,7 +662,7 @@ fn recyclable(
     // Flights and prepared frames retain their Image references through the
     // completion fence. The final reader and source lease must both be gone.
     reusable(image)
-        && image._storage.as_ref().expect("physical image").bytes() == bytes
+        && image.storage.bytes == bytes
         && !image.coverage
         && !image.native_import
         && !matches!(item.source.view(), reel_ui::resources::ResourceView::Yuv420(source) if native_frame(source).is_some())
@@ -744,14 +673,14 @@ fn recyclable(
         } else if let Some(descriptor) = item.source.texture_descriptor() {
             image.kind == 0.
                 && image.format == Some(descriptor.format)
-                && image.texture.mip_count() == descriptor.mip_count
-                && image.texture.size()
+                && image.storage.planes[0].mip_count() == descriptor.mip_count
+                && image.storage.planes[0].size()
                     == descriptor
                         .storage_layout
                         .physical_size(item.texture.expect("planned texture").layout.storage_size)
         } else if let reel_ui::resources::ResourceView::Yuv420(source) = item.source.view() {
             image.layout.storage_size == source.size()
-                && image.planes.len() + 1 == source.plane_count()
+                && image.storage.planes.len() == source.plane_count()
                 && image.kind
                     == if source.layout() == reel_core::image::Yuv420Layout::Nv12 {
                         2.
@@ -787,7 +716,7 @@ fn progress(
                     return Ok(true);
                 }
                 let size = if descriptor.mip_count == 1 {
-                    pending.image.texture.size()
+                    pending.image.storage.planes[0].size()
                 } else {
                     descriptor.mip_size(pending.plane as u32)
                 };
@@ -835,7 +764,7 @@ fn progress(
                     .expect("indexed texture palette");
                 let _transfer =
                     reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
-                gpu.upload_indexed_palette(&pending.image.texture, entries)?;
+                gpu.upload_indexed_palette(&pending.image.storage.planes[0], entries)?;
                 *quota = quota
                     .saturating_sub(reel_core::texture::TextureDescriptor::PALETTE_BYTES as u64);
                 return Ok(true);
@@ -859,11 +788,12 @@ fn progress(
         };
         let rows = ((*quota / row as u64).max(1).min(u64::from(u32::MAX)) as u32)
             .min(size[1] - pending.row);
-        let texture = if pending.plane == 0 || pending.source.texture_descriptor().is_some() {
-            &pending.image.texture
+        let texture = &pending.image.storage.planes[if pending.source.texture_descriptor().is_some()
+        {
+            0
         } else {
-            &pending.image.planes[pending.plane - 1]
-        };
+            pending.plane
+        }];
         if convert {
             let bytes = rows as usize * row;
             scratch.resize(bytes, 0);
@@ -921,27 +851,6 @@ fn progress(
             *quota = quota.saturating_sub(u64::from(rows) * row as u64);
         }
     }
-}
-pub(super) fn reserve(
-    pool: &BudgetPool,
-    bytes: u64,
-    limit: u64,
-    domain: &'static str,
-) -> Result<BudgetTicket, GpuError> {
-    if bytes > limit {
-        return Err(GpuError::Budget {
-            domain,
-            category: Some(pool.category()),
-            requested: bytes,
-            available: limit,
-        });
-    }
-    pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-        domain,
-        category: Some(pool.category()),
-        requested: bytes,
-        available: limit.saturating_sub(pool.usage().bytes),
-    })
 }
 
 fn native_frame(image: &reel_core::image::Yuv420Image) -> Option<&vita_native::video::SharedNv12> {

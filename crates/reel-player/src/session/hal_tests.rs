@@ -6,7 +6,7 @@ use crate::{
     presentation::Presentation,
 };
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     clock::{Clock, MonoTime, UnixMillis},
     identity::ResourceVersion,
     window::{WindowConfiguration, WindowInfo, WindowSize},
@@ -209,7 +209,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         max_requests: 16,
         max_bytes: 8 << 20,
     };
-    let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
+    let pool = BudgetPool::new(limits.max_bytes);
     let mut reads = None;
     let assets = crate::assets::tests::with_reader(AssetOptions::default(), |wake| {
         let mut io = MemoryAssetIo::new(limits, wake.clone());
@@ -220,8 +220,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
                     version: ContentVersion([1; 32]),
                 },
                 MemoryAsset {
-                    bytes: OwnedBytes::new(FONT.to_vec(), pool.reserve(FONT.len() as u64).unwrap())
-                        .unwrap(),
+                    bytes: OwnedBytes::new(FONT.to_vec(), &pool, Domain::Archive).unwrap(),
                     media_type: None,
                 },
             )
@@ -268,7 +267,6 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     let limits = ConsumerLimits {
         max_frames: 2,
         max_events: 16,
-        max_fixed_bytes: 16384,
     };
     let mut backend = Backend {
         inner: RecordingBackend::new(limits).unwrap(),
@@ -539,7 +537,6 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         inner: RecordingBackend::new(ConsumerLimits {
             max_frames: 1,
             max_events: 4,
-            max_fixed_bytes: 16384,
         })
         .unwrap(),
         outcome: None,

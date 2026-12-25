@@ -3,7 +3,7 @@ use super::{
     AudioFrames, DecodeDemand, DecodedPacket, MediaRead, VideoDecoder, VideoDecoderFactory,
     VideoFrame, VideoInfo, Yuv420Layout, YuvColor, h264::sequence_color,
 };
-use reel_core::budget::BudgetPool;
+use reel_core::budget::{BudgetPool, Domain};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -14,11 +14,21 @@ use vita_native::{
     video::{Nv12Pool, Player, Poll as NativePoll, SharedNv12},
 };
 
-#[derive(Debug)]
 struct NativeBudget {
     owner: &'static str,
-    local: BudgetPool,
-    contiguous: Option<BudgetPool>,
+    pool: BudgetPool,
+}
+
+// AvPlayer owns this value alongside its allocation, including all NV12 views.
+struct NativeBlock {
+    pool: BudgetPool,
+    domain: Domain,
+    bytes: u64,
+}
+impl Drop for NativeBlock {
+    fn drop(&mut self) {
+        self.pool.release(self.domain, self.bytes);
+    }
 }
 impl MemoryBudget for NativeBudget {
     fn reserve(
@@ -26,35 +36,25 @@ impl MemoryBudget for NativeBudget {
         class: vita_native::memory::MemoryClass,
         bytes: u64,
     ) -> Result<Box<dyn MemoryReservation>, vita_native::memory::MemoryBudgetError> {
-        let physical = match class {
-            vita_native::memory::MemoryClass::Heap => None,
-            vita_native::memory::MemoryClass::ContiguousKernel => self.contiguous.as_ref(),
+        let domain = match class {
+            vita_native::memory::MemoryClass::Heap => Domain::Decode,
+            vita_native::memory::MemoryClass::ContiguousKernel => Domain::Texture,
             vita_native::memory::MemoryClass::MainKernel => {
                 return Err(vita_native::memory::MemoryBudgetError::Other(
                     "unexpected ordinary MAIN video allocation".into(),
                 ));
             }
         };
-        super::native_budget::reserve(&self.local, physical, bytes)
-            .map(|ticket| {
-                #[cfg(feature = "profiling")]
-                eprintln!(
-                    "[reel-video] reserve owner={} class={class:?} bytes={bytes} local_used={} local_peak={}",
-                    self.owner,
-                    self.local.usage().bytes,
-                    self.local.usage().peak_bytes,
-                );
-                Box::new(ticket) as Box<dyn MemoryReservation>
-            })
-            .map_err(|mut error| {
-                error.message = format!("{} {class:?}: {}", self.owner, error.message);
-                match error.code {
-                    reel_core::result::RejectCode::Busy => {
-                        vita_native::memory::MemoryBudgetError::Capacity(error.message)
-                    }
-                    _ => vita_native::memory::MemoryBudgetError::Other(error.message),
-                }
-            })
+        self.pool.try_reserve(domain, bytes).map_err(|e| {
+            vita_native::memory::MemoryBudgetError::Capacity(
+                super::budget_failure(&self.pool, self.owner, bytes, e).message,
+            )
+        })?;
+        Ok(Box::new(NativeBlock {
+            pool: self.pool.clone(),
+            domain,
+            bytes,
+        }))
     }
 }
 
@@ -64,14 +64,11 @@ impl MemoryBudget for NativeBudget {
 pub struct VitaVideoDecoderFactory {
     /// Maximum rounded physical capacity for owned sampled NV12 blocks.
     pub frame_pool_bytes: u64,
-    /// Optional physical quota for contiguous video blocks across decoder instances.
-    pub contiguous_budget: Option<BudgetPool>,
 }
 impl Default for VitaVideoDecoderFactory {
     fn default() -> Self {
         Self {
             frame_pool_bytes: 8 << 20,
-            contiguous_budget: None,
         }
     }
 }
@@ -97,8 +94,7 @@ impl VideoDecoderFactory for VitaVideoDecoderFactory {
             Box::new(source),
             Arc::new(NativeBudget {
                 owner: "AvPlayer",
-                local: budget.clone(),
-                contiguous: self.contiguous_budget.clone(),
+                pool: budget.clone(),
             }),
             stopped.clone(),
         )?;
@@ -118,8 +114,7 @@ impl VideoDecoderFactory for VitaVideoDecoderFactory {
             self.frame_pool_bytes,
             Arc::new(NativeBudget {
                 owner: "NV12 output pool",
-                local: budget.clone(),
-                contiguous: self.contiguous_budget.clone(),
+                pool: budget.clone(),
             }),
         )?;
         Ok(Box::new(VitaDecoder {
@@ -179,14 +174,13 @@ impl VitaDecoder {
             let shared = output.seal();
             let [y_stride, uv_stride] = shared.strides();
             Ok(VideoFrame {
-                storage: Some(Arc::new(NativeFrame(shared))),
+                storage: Arc::new(NativeFrame(shared)),
                 pts: picture.pts,
                 duration: 0.,
                 width,
                 height,
                 layout: Yuv420Layout::Nv12,
                 row_strides: [y_stride, uv_stride, 0],
-                planes: std::array::from_fn(|_| Vec::new()),
                 color,
             })
         })? {
@@ -243,13 +237,10 @@ impl VitaDecoder {
                 if skip != 0 {
                     frames.drain(..skip);
                 }
-                let (frames, storage) = self.pcm.publish();
-                Ok(Some(AudioFrames {
-                    pts: packet.pts + skip as f64 / rate,
-                    sample_rate: packet.sample_rate,
-                    frames,
-                    storage,
-                }))
+                Ok(Some(self.pcm.publish(
+                    packet.pts + skip as f64 / rate,
+                    packet.sample_rate,
+                )))
             }
             NativePoll::Pending => Ok(None),
             NativePoll::End => {
@@ -260,11 +251,8 @@ impl VitaDecoder {
     }
 }
 impl VideoDecoder for VitaDecoder {
-    fn video_output_bytes(&self) -> u64 {
-        0
-    }
     fn recycle_audio(&mut self, packet: AudioFrames) {
-        self.pcm.recycle(packet.frames, packet.storage);
+        self.pcm.recycle(packet);
     }
     fn info(&self) -> &VideoInfo {
         &self.info

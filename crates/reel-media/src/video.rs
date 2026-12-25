@@ -1,8 +1,6 @@
 //! Worker-owned video decoding and bounded playback using portable frames.
 #[cfg(any(test, all(feature = "vita", target_os = "vita")))]
 mod active_decoder;
-#[cfg(any(test, all(feature = "vita", target_os = "vita")))]
-mod native_budget;
 #[cfg(any(
     test,
     feature = "video-software",
@@ -20,7 +18,7 @@ mod h264;
 #[cfg(feature = "video-software")]
 mod software;
 pub use crate::decode::MediaRead;
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::budget::{BudgetPool, Domain};
 #[cfg(feature = "video-software")]
 pub use software::{MovieDecoder, SoftwareVideoDecoderFactory};
 #[cfg(all(feature = "vita", target_os = "vita"))]
@@ -40,26 +38,19 @@ fn budget_failure(
     bytes: u64,
     mut error: reel_core::result::RejectReason,
 ) -> reel_core::result::RejectReason {
-    let snapshot = pool.snapshot();
     error.message = format!(
-        "{}: {} (required={bytes}, pool_used_snapshot={}, pool_limit={}, pool_tickets_snapshot={}, pool_ticket_limit={}, group_snapshot={:?})",
-        source,
+        "{source}: {} (required={bytes}, used={}, limit={})",
         error.message,
-        snapshot.usage.bytes,
-        snapshot.limits.max_bytes,
-        snapshot.usage.tickets,
-        snapshot.limits.max_requests,
-        snapshot.group
+        pool.usage().bytes,
+        pool.limit()
     );
     error
 }
 /// Owned top-down 8-bit YUV 4:2:0; no decoder-owned pointers escape.
 #[derive(Debug)]
 pub struct VideoFrame {
-    /// Optional immutable owned storage. When present, it owns its budget and
-    /// supplies the planes; the vector slots are empty. Native handles remain
-    /// behind the portable YUV storage interface.
-    pub storage: Option<Arc<dyn reel_core::image::Yuv420Storage>>,
+    /// The producer owns the planes and accounts for their storage until the last reference drops.
+    pub storage: Arc<dyn reel_core::image::Yuv420Storage>,
     pub pts: f64,
     pub duration: f64,
     pub width: u32,
@@ -68,25 +59,52 @@ pub struct VideoFrame {
     pub layout: Yuv420Layout,
     /// Producer byte strides, with a zero third entry for NV12.
     pub row_strides: [u32; 3],
-    pub planes: [Vec<u8>; 3],
     pub color: YuvColor,
 }
 impl VideoFrame {
     /// Borrow a complete plane, including any padding implied by its stride.
     pub fn plane(&self, index: usize) -> &[u8] {
-        self.storage
-            .as_ref()
-            .map_or(&self.planes[index], |storage| storage.plane(index))
+        self.storage.plane(index)
     }
 }
-/// A decoded PCM packet and the reservation for its vector capacity.
+/// One owned stereo PCM packet. Its capacity is returned when recycling ends.
 #[derive(Debug)]
 pub struct AudioFrames {
     pub pts: f64,
     pub sample_rate: u32,
-    pub frames: Vec<[f32; 2]>,
-    /// Reservation for the complete capacity of `frames`, transferred with it.
-    pub storage: BudgetTicket,
+    frames: Vec<[f32; 2]>,
+    pool: BudgetPool,
+}
+impl AudioFrames {
+    /// Adopt a complete packet without copying samples.
+    pub fn new(
+        pts: f64,
+        sample_rate: u32,
+        frames: Vec<[f32; 2]>,
+        pool: &BudgetPool,
+    ) -> Result<Self, String> {
+        let bytes = (frames.capacity() * size_of::<[f32; 2]>()) as u64;
+        pool.try_reserve(Domain::Media, bytes)
+            .map_err(|e| budget_failure(pool, "PCM packet", bytes, e).message)?;
+        Ok(Self {
+            pts,
+            sample_rate,
+            frames,
+            pool: pool.clone(),
+        })
+    }
+
+    /// Borrow the published stereo frames.
+    pub fn samples(&self) -> &[[f32; 2]] {
+        &self.frames
+    }
+}
+impl Drop for AudioFrames {
+    fn drop(&mut self) {
+        let bytes = (self.frames.capacity() * size_of::<[f32; 2]>()) as u64;
+        drop(std::mem::take(&mut self.frames));
+        self.pool.release(Domain::Media, bytes);
+    }
 }
 #[derive(Debug)]
 pub enum DecodedPacket {
@@ -122,14 +140,6 @@ pub struct VideoInfo {
 pub trait VideoDecoder {
     /// Source picture dimensions, duration and optional PCM sample rate.
     fn info(&self) -> &VideoInfo;
-    /// Picture vector capacity the playback worker must reserve before polling.
-    /// Adapters whose returned immutable storage carries its own complete ticket
-    /// return zero; their allocations remain charged by the adapter's pool.
-    fn video_output_bytes(&self) -> u64 {
-        let info = self.info();
-        u64::from(info.width) * u64::from(info.height)
-            + 2 * u64::from(info.width.div_ceil(2)) * u64::from(info.height.div_ceil(2))
-    }
     /// Whether no further audio packets remain, including delayed codec output.
     fn audio_finished(&self) -> bool;
     /// Limit decoded output to an exclusive source-time endpoint in seconds.
@@ -144,9 +154,7 @@ pub trait VideoDecoder {
     /// no packet ready; Ready(None) means all tracks have ended. The worker owns
     /// readiness waits. Codec work observes the factory's shared stop flag.
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String>;
-    /// Return a PCM packet after its initialized samples have entered the bounded
-    /// sample queue. Called only on the decode worker; the packet's ticket
-    /// charges its vector capacity until it is reused or released.
+    /// Reuse consumed PCM on the decoder worker.
     fn recycle_audio(&mut self, _packet: AudioFrames) {}
     /// Seek on the source timeline, retaining picture preroll and trimming PCM
     /// before the requested position. No previous packet storage is mutated.

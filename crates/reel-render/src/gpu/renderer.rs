@@ -4,7 +4,7 @@ use super::{
     replay::Context,
 };
 use crate::Usage;
-use reel_core::budget::{BudgetCategory, BudgetTicket};
+use reel_core::budget::{Domain, BudgetPool};
 use reel_ui::frame::RenderFrame;
 use reel_ui::kurbo::Affine;
 use std::collections::HashMap;
@@ -96,12 +96,12 @@ struct CacheRetry {
 }
 fn pressured_usage(cause: &GpuError, usage: Usage) -> Option<u64> {
     match pressure_pool(cause)? {
-        BudgetCategory::Offscreen => Some(usage.targets),
-        BudgetCategory::GpuResource => Some(usage.resources),
+        Domain::Target => Some(usage.targets),
+        Domain::Texture => Some(usage.resources),
         _ => None,
     }
 }
-fn pressure_pool(cause: &GpuError) -> Option<BudgetCategory> {
+fn pressure_pool(cause: &GpuError) -> Option<Domain> {
     match cause {
         GpuError::Pressure { category, .. } => *category,
         _ => None,
@@ -113,7 +113,7 @@ pub struct Renderer {
     pub(super) readbacks: crate::common::resources::Readbacks,
     inflight: Vec<Inflight>,
     next: u64,
-    budgets: Budgets,
+    pub(super) budgets: BudgetPool,
     owner: Arc<()>,
     pipelines: PipelineSlots,
     images: super::image_cache::ImageCache,
@@ -127,14 +127,13 @@ pub struct Renderer {
     uniforms: super::uniform::Ring,
     pub(super) feedback: crate::common::feedback::Cache<super::targets::Target>,
 }
-pub(super) use crate::common::renderer::Budgets;
 
 impl Renderer {
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
     }
     pub fn new(gpu: Gpu) -> Self {
-        let budgets = Budgets::new(gpu.limits);
+        let budgets = gpu.limits.pool(u64::MAX);
         Self {
             uniforms: super::uniform::Ring::new(&gpu),
             gpu,
@@ -189,21 +188,12 @@ impl Renderer {
                 1
             };
             self.targets
-                .warm(&self.gpu, size, quality, count, &self.budgets.targets)?;
+                .warm(&self.gpu, size, quality, count, &self.budgets)?;
         }
         let viewport_upload =
             super::resources::row_bytes(size[0]).saturating_mul(u64::from(size[1]));
         self.images.prepare_staging(&self.gpu, viewport_upload)?;
         self.gpu.check()
-    }
-    pub(super) fn reserve_readback(&self, bytes: u64) -> Result<BudgetTicket, GpuError> {
-        let pool = &self.budgets.targets;
-        pool.reserve(bytes).map_err(|_| GpuError::Pressure {
-            domain: "readback",
-            category: Some(pool.category()),
-            requested: bytes,
-            available: pool.available_bytes(),
-        })
     }
     /// Set the CPU time target for image and texture conversion. Native hosts
     /// can set this before viewport warmup and update it when the display
@@ -235,13 +225,13 @@ impl Renderer {
     pub fn usage(&self) -> Usage {
         let [cached_images, retired_images, retired_image_readers] = self.images.usage();
         Usage {
-            targets: self.budgets.targets.usage().bytes,
-            resources: self.budgets.resources.usage().bytes,
+            targets: self.budgets.used(Domain::Target),
+            resources: self.budgets.used(Domain::Texture),
             cached_images,
             retired_images,
             retired_image_readers,
             cached_geometry: self.geometry.bytes(),
-            shared: None,
+            shared: Some(self.budgets.usage()),
         }
     }
     pub fn poll(&mut self) -> Result<Vec<u64>, GpuError> {
@@ -449,22 +439,22 @@ impl Renderer {
             {
                 use crate::profiling::{EffectInputEvent, record_effect_input_event};
                 record_effect_input_event(EffectInputEvent::PrepareRetries, 1);
-                if pressure_pool(&cause) == Some(BudgetCategory::Offscreen) {
+                if pressure_pool(&cause) == Some(Domain::Target) {
                     record_effect_input_event(EffectInputEvent::OffscreenRetries, 1);
                 }
             }
             let resident = pressured_usage(&cause, self.usage());
-            if pressure_pool(&cause) == Some(BudgetCategory::Offscreen) {
+            if pressure_pool(&cause) == Some(Domain::Target) {
                 self.effect_results.release_outputs();
             } else {
                 self.effect_results.clear();
             }
             match pressure_pool(&cause) {
-                Some(BudgetCategory::Offscreen) => {
+                Some(Domain::Target) => {
                     self.targets.release_idle();
                     self.coverage_targets.release_idle();
                 }
-                Some(BudgetCategory::GpuResource) => {
+                Some(Domain::Texture) => {
                     self.images.clear_staging_and_retired();
                     let mut white = self.white.lock().unwrap();
                     if white
@@ -548,7 +538,7 @@ impl Renderer {
                 && matches!(retry.cause, GpuError::Pressure { .. })
             {
                 let resident = pressured_usage(&retry.cause, self.usage());
-                if pressure_pool(&retry.cause) == Some(BudgetCategory::GpuResource) {
+                if pressure_pool(&retry.cause) == Some(Domain::Texture) {
                     self.images.retain_demand(&plan.images);
                     self.geometry.glyphs.lock().unwrap().clear();
                     self.glyphs.prune_idle();
@@ -717,7 +707,7 @@ impl Renderer {
                     }
                     return Err(GpuError::Budget {
                         domain: "targets",
-                        category: Some(BudgetCategory::Offscreen),
+                        category: Some(Domain::Target),
                         requested: bytes,
                         available: self.gpu.limits.target_bytes,
                     });

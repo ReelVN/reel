@@ -1,6 +1,5 @@
 //! Offline preparation of original images; runtime reads only individual tiles.
 use image::RgbaImage;
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_core::prepared_image::{PreparedImage, TileEncoding};
 use reel_ui::peniko::color::{ColorSpace, Srgb};
 use std::{fs, io::Write, path::Path, sync::LazyLock};
@@ -82,17 +81,11 @@ pub fn prepare_bounded(
     .with_first_level(first_level)?;
     let workspace = workspace(manifest, decoder.total_bytes(), encoding, texture_options)?
         .max(decoder.total_bytes() + codec_workspace);
-    let pool = BudgetPool::new(
-        BudgetCategory::Temporary,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: memory_bytes,
-        },
-    );
-    let _reservation = pool.reserve(workspace).map_err(|error| format!(
-        "image pyramid preparation needs {workspace} workspace bytes; limit is {memory_bytes}: {}",
-        error.message,
-    ))?;
+    if workspace > memory_bytes {
+        return Err(format!(
+            "image pyramid preparation needs {workspace} workspace bytes, limit is {memory_bytes}"
+        ));
+    }
     let mut pixels = image::DynamicImage::from_decoder(decoder)
         .map_err(|e| e.to_string())?
         .into_rgba8();

@@ -29,7 +29,7 @@ fn mixed_frame_storage_keeps_cross_rate_queue_samples_and_freezes_missing_seek()
 	use crate::sound::static_sound::{FrameSource, FrameStorage, QueuedStaticSound};
 	use std::sync::atomic::{AtomicBool, Ordering};
 	struct Window {
-		frames: Arc<[Frame]>,
+		frames: Arc<Vec<Frame>>,
 		ready: AtomicBool,
 	}
 	impl FrameSource for Window {
@@ -78,7 +78,10 @@ fn mixed_frame_storage_keeps_cross_rate_queue_samples_and_freezes_missing_seek()
 		"one interpolation path across static/stream and sample-rate boundaries"
 	);
 	let source = Arc::new(Window {
-		frames: (0..100).map(|n| Frame::from_mono(n as f32)).collect(),
+		frames: (0..100)
+			.map(|n| Frame::from_mono(n as f32))
+			.collect::<Vec<_>>()
+			.into(),
 		ready: AtomicBool::new(false),
 	});
 	let data = StaticSoundData {
@@ -340,11 +343,11 @@ fn queue_skips_exhausted_start_positions_without_inserting_silence() {
 fn plays_all_samples() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([
+		frames: vec![
 			Frame::from_mono(1.0),
 			Frame::from_mono(2.0),
 			Frame::from_mono(3.0),
-		])
+		]
 		.into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
@@ -384,7 +387,7 @@ fn plays_all_samples() {
 fn reports_playback_state() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(0.0); 10]).into(),
+		frames: vec![Frame::from_mono(0.0); 10].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -406,7 +409,7 @@ fn reports_playback_state() {
 fn reports_playback_position() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(0.0); 10]).into(),
+		frames: vec![Frame::from_mono(0.0); 10].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -429,7 +432,7 @@ fn reports_playback_position() {
 fn pauses_and_resumes_with_fades() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 100]).into(),
+		frames: vec![Frame::from_mono(1.0); 100].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -539,7 +542,7 @@ fn pauses_and_resumes_with_fades() {
 fn stops_with_fade_out() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 100]).into(),
+		frames: vec![Frame::from_mono(1.0); 100].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -767,7 +770,7 @@ fn level_tracks_the_processed_stereo_block_and_forgets_previous_peaks() {
 	];
 	let data = StaticSoundData {
 		sample_rate: 8,
-		frames: Arc::new(frames).into(),
+		frames: frames.to_vec().into(),
 		settings: StaticSoundSettings::new().volume(-3.0),
 		slice: None,
 	};
@@ -803,7 +806,7 @@ fn level_tracks_the_processed_stereo_block_and_forgets_previous_peaks() {
 fn volume() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 10]).into(),
+		frames: vec![Frame::from_mono(1.0); 10].into(),
 		settings: StaticSoundSettings::new().volume(-6.0),
 		slice: None,
 	};
@@ -821,7 +824,7 @@ fn volume() {
 fn set_volume() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 10]).into(),
+		frames: vec![Frame::from_mono(1.0); 10].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -849,7 +852,7 @@ fn set_volume() {
 fn ducking_scales_current_volume_without_overwriting_it() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 32]).into(),
+		frames: vec![Frame::from_mono(1.0); 32].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -881,7 +884,7 @@ fn ducking_scales_current_volume_without_overwriting_it() {
 fn panning() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 10]).into(),
+		frames: vec![Frame::from_mono(1.0); 10].into(),
 		settings: StaticSoundSettings::new().panning(Panning::LEFT),
 		slice: None,
 	};
@@ -899,7 +902,7 @@ fn panning() {
 fn set_panning() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(1.0); 10]).into(),
+		frames: vec![Frame::from_mono(1.0); 10].into(),
 		settings: StaticSoundSettings::new(),
 		slice: None,
 	};
@@ -989,7 +992,7 @@ fn set_playback_rate() {
 fn interpolates_samples() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([
+		frames: vec![
 			Frame::from_mono(0.0),
 			Frame::from_mono(1.0),
 			Frame::from_mono(1.0),
@@ -997,7 +1000,7 @@ fn interpolates_samples() {
 			Frame::from_mono(1.0),
 			Frame::from_mono(1.0),
 			Frame::from_mono(-10.0),
-		])
+		]
 		.into(),
 		settings: Default::default(),
 		slice: None,
@@ -1023,7 +1026,7 @@ fn interpolates_samples() {
 fn interpolates_samples_when_looping() {
 	let data = StaticSoundData {
 		sample_rate: 1,
-		frames: Arc::new([Frame::from_mono(10.0), Frame::from_mono(9.0)]).into(),
+		frames: vec![Frame::from_mono(10.0), Frame::from_mono(9.0)].into(),
 		settings: StaticSoundSettings::new().loop_region(Some((..).into())),
 		slice: None,
 	};

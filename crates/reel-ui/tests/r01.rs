@@ -57,7 +57,12 @@ fn rotated_images_crop_object_fit_in_geometry_without_clip_layers() {
             version(79),
             TexturePayload::new(
                 descriptor,
-                OwnedBytes::new(vec![0; bytes as usize], pool.reserve(bytes).unwrap()).unwrap(),
+                OwnedBytes::new(
+                    vec![0; bytes as usize],
+                    &pool,
+                    reel_core::budget::Domain::Image,
+                )
+                .unwrap(),
             )
             .unwrap(),
         )
@@ -197,8 +202,12 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
                 }),
                 TexturePayload::new(
                     descriptor,
-                    OwnedBytes::new(vec![0; length as usize], pool.reserve(length).unwrap())
-                        .unwrap(),
+                    OwnedBytes::new(
+                        vec![0; length as usize],
+                        &pool,
+                        reel_core::budget::Domain::Image,
+                    )
+                    .unwrap(),
                 )
                 .unwrap(),
             )

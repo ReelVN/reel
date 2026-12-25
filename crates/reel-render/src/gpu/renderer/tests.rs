@@ -319,12 +319,11 @@ fn image_restore_fixture_with_packed(
         .enumerate()
     {
         let bytes = pixel.repeat((size[0] * size[1]) as usize);
-        let ticket = pool.reserve(bytes.len() as u64).unwrap();
         let version = ResourceVersion {
             key: AssetKey(format!("cache-{index}")),
             version: ContentVersion([index as u8; 32]),
         };
-        let bytes = OwnedBytes::new(bytes, ticket).unwrap();
+        let bytes = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap();
         let handle = if packed == Some(index) {
             let descriptor = TextureDescriptor {
                 format: TextureFormat::Rgba8,
@@ -477,7 +476,7 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
         }
         let pixels = renderer.readback(prepared).unwrap();
         assert!(pixels.iter().flatten().all(|c| (*c - 1.).abs() < 0.002));
-        assert!(renderer.budgets.targets.usage().bytes <= renderer.gpu.limits.target_bytes);
+        assert!(renderer.usage().targets <= renderer.gpu.limits.target_bytes);
     }
     renderer.gpu.check().unwrap();
 }
@@ -627,14 +626,9 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 8);
     // Retained preparation keeps reusable targets and queue capacity until teardown.
-    let budgets = [
-        renderer.budgets.targets.clone(),
-        renderer.budgets.resources.clone(),
-    ];
+    let pool = renderer.budgets.clone();
     drop(renderer);
-    for budget in budgets {
-        assert_eq!(budget.usage().bytes, 0);
-    }
+    assert_eq!(pool.usage().bytes, 0);
 }
 
 mod text;

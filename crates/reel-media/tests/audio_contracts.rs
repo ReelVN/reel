@@ -1,9 +1,4 @@
-use reel_core::{
-    audio::AudioLoopRegion,
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
-    clock::MonoTime,
-    wake::WakeSignal,
-};
+use reel_core::{audio::AudioLoopRegion, budget::BudgetPool, clock::MonoTime, wake::WakeSignal};
 use reel_media::*;
 use std::sync::{
     Arc,
@@ -41,19 +36,15 @@ fn setup(
     (output, format)
 }
 fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 4 * 1024 * 1024,
-        },
-    )
+    BudgetPool::new(4 * 1024 * 1024)
 }
 fn sound(pool: &BudgetPool, samples: Vec<[f32; 2]>) -> DecodedSound {
-    let ticket = pool
-        .reserve((samples.capacity() + samples.len()) as u64 * 8)
-        .unwrap();
-    DecodedSound::new(48_000, samples, ticket).unwrap()
+    DecodedSound::new(
+        48_000,
+        samples.into_iter().map(|[l, r]| Frame::new(l, r)).collect(),
+        pool,
+    )
+    .unwrap()
 }
 
 fn stereo_tail(output: &mut OfflineOutput) -> [f32; 2] {
@@ -97,14 +88,11 @@ fn playback_end_matches_cropped_pcm_through_resampling_and_queued_loop_exit() {
         let time = |frame: usize| Duration::from_secs_f64(frame as f64 / f64::from(source_rate));
         let make = |start: usize, end: usize, amplitude: f32, looping: bool| {
             // The excluded suffix is deliberately loud and unlike either clip.
-            let mut frames = vec![[amplitude, -amplitude]; end];
+            let mut frames = vec![Frame::new(amplitude, -amplitude); end];
             if sliced {
-                frames.extend(std::iter::repeat_n([0.99, 0.98], 200));
+                frames.extend(std::iter::repeat_n(Frame::new(0.99, 0.98), 200));
             }
-            let ticket = pool
-                .reserve((frames.capacity() + frames.len()) as u64 * 8)
-                .unwrap();
-            DecodedSound::new(source_rate, frames, ticket)
+            DecodedSound::new(source_rate, frames, &pool)
                 .unwrap()
                 .with_playback(
                     time(start),
@@ -206,7 +194,7 @@ fn playback_end_validates_quantized_bounds_and_keeps_pcm_residency() {
         .with_playback(time(10.), Some(time(32.)), None)
         .unwrap();
     assert_eq!(clip.resident_bytes(), bytes);
-    assert_eq!(pool.usage().tickets, 1);
+    assert_eq!(pool.usage().bytes, bytes);
     assert_eq!(clip.seek(time(3.)), time(3.));
     assert_eq!(clip.seek(time(100.)), time(32.));
     drop(clip);
@@ -301,7 +289,7 @@ fn group_buses_multiply_independently_and_share_one_admission_limit() {
         stereo_tail(&mut output);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while pool.usage().tickets != 0 {
+    while pool.usage().bytes != 0 {
         mixer.reclaim_unused(1);
         stereo_tail(&mut output);
         assert!(std::time::Instant::now() < deadline);
@@ -399,7 +387,7 @@ fn sound_and_bus_envelopes_pan_and_suspend_follow_consumed_frames() {
     output.stop().unwrap();
     drop(mixer);
     reclaimer.drain_and_join().unwrap();
-    assert_eq!(pool.usage().tickets, 0);
+    assert_eq!(pool.usage().bytes, 0);
 }
 #[test]
 fn real_kira_mixes_stereo_then_maps_explicit_71_and_freezes_on_suspend() {
@@ -646,7 +634,7 @@ fn kira_full_play_capacity_returns_original_budgeted_request_and_stop_commands_s
     let rejected = mixer.play(request).err().unwrap();
     assert_eq!(rejected.reason.code, reel_core::result::RejectCode::Busy);
     assert_eq!(rejected.request.resident_bytes(), bytes);
-    assert_eq!(pool.usage().tickets, 2);
+    assert_eq!(pool.usage().bytes, bytes + 32 * 8);
     assert!(output.start(mixer.take_fill().unwrap()).is_ok());
     output.render(&mut [0.0f32; 16], timing(1));
     first
@@ -663,9 +651,9 @@ fn kira_full_play_capacity_returns_original_budgeted_request_and_stop_commands_s
         std::thread::yield_now();
     }
     assert!(mixer.play(rejected.request).is_ok());
-    assert_eq!(pool.usage().tickets, 1);
+    assert_eq!(pool.usage().bytes, bytes);
     output.stop().unwrap();
     drop(mixer);
     service.drain_and_join().unwrap();
-    assert_eq!(pool.usage().tickets, 0);
+    assert_eq!(pool.usage().bytes, 0);
 }

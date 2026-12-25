@@ -43,7 +43,7 @@ pub(crate) fn qoi_shape(bytes: &[u8]) -> Option<([u32; 2], u64)> {
 
 /// Decode QOI directly into the resident RGBA8 allocation. The codec's pixel
 /// index is fixed-size stack storage.
-pub(crate) fn decode_qoi(bytes: &[u8], output: u64) -> Option<Result<Vec<u8>, String>> {
+pub(crate) fn decode_qoi(bytes: &[u8], output: &mut [u8]) -> Option<Result<(), String>> {
     if !bytes.starts_with(&QOI_SIGNATURE) {
         return None;
     }
@@ -52,10 +52,10 @@ pub(crate) fn decode_qoi(bytes: &[u8], output: u64) -> Option<Result<Vec<u8>, St
             .map_err(|error| error.to_string())?
             .with_channels(qoi::Channels::Rgba);
         check_qoi_colorspace(decoder.header())?;
-        if decoder.required_buf_len() as u64 > output {
-            return Err("image decode reservation too small".into());
-        }
-        decoder.decode_to_vec().map_err(|error| error.to_string())
+        decoder
+            .decode_to_buf(output)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     })())
 }
 
@@ -116,7 +116,12 @@ pub(crate) fn webp_shape(bytes: &[u8]) -> Option<([u32; 2], u64, u64)> {
     } else {
         length
     };
-    let workspace = webp_workspace(size, encoded_workspace) + pixels * (4 + channels);
+    let conversion = if channels == 4 && !may_use_vp8 {
+        0
+    } else {
+        pixels * 3
+    };
+    let workspace = webp_workspace(size, encoded_workspace) + conversion;
     Some((size, pixels * 4, workspace))
 }
 
@@ -131,7 +136,7 @@ fn webp_workspace([width, height]: [u32; 2], encoded_workspace: u64) -> u64 {
 pub(crate) struct PngShape {
     pub size: [u32; 2],
     pub output: u64,
-    pub bounded_metadata: bool,
+    bounded_metadata: bool,
     pixel_workspace: u64,
     direct_output: bool,
 }
@@ -140,22 +145,20 @@ impl PngShape {
     /// Scratch for ordinary decoding and, when useful, concurrent scanline
     /// reconstruction. Neither includes the separately reserved output pixels.
     pub(crate) fn workspaces(&self, available: u64) -> (u64, Option<u64>) {
-        if !self.bounded_metadata {
-            return (self.pixel_workspace, None);
-        }
         let full_image = self
             .pixel_workspace
             .saturating_add(128 << 10)
             .min(available)
             .max(self.pixel_workspace);
-        if !self.direct_output {
+        if !self.direct_output || !self.bounded_metadata {
             return (full_image, None);
         }
         let direct = direct_png_workspace(self.size[0]).min(full_image);
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         let pipeline = {
             let bytes = png_pipeline::workspace(self.size[0]);
-            (bytes <= full_image).then_some(bytes)
+            // There is no overlap when the whole image fits in one packet.
+            (self.output > png_pipeline::PACKET_BYTES as u64 && bytes <= available).then_some(bytes)
         };
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let pipeline = None;
@@ -174,14 +177,6 @@ fn png_header_has_color(header: &[u8], color: png::ColorType) -> bool {
     header.starts_with(PNG_SIGNATURE)
         && header[24] == png::BitDepth::Eight as u8
         && header[25] == color as u8
-}
-
-pub(crate) fn is_bounded_rgba8_png(bytes: &[u8]) -> bool {
-    bytes.get(..PNG_HEADER_BYTES).is_some_and(|header| {
-        png_header_has_color(header, png::ColorType::Rgba)
-            && header[28] == 0
-            && bounded_png_transparency(&bytes[PNG_HEADER_BYTES..]).is_some()
-    })
 }
 
 pub(crate) fn png_shape(bytes: &[u8]) -> Option<PngShape> {
@@ -207,7 +202,7 @@ pub(crate) fn png_shape(bytes: &[u8]) -> Option<PngShape> {
     Some(PngShape {
         size: [info.width, info.height],
         output: pixels.checked_mul(4)?,
-        pixel_workspace: pixels.checked_mul(4 + channels)?,
+        pixel_workspace: pixels.checked_mul(channels)?,
         bounded_metadata: transparency.is_some(),
         direct_output: !info.interlaced
             && (info.color_type == png::ColorType::Rgba
@@ -219,10 +214,10 @@ pub(crate) fn png_shape(bytes: &[u8]) -> Option<PngShape> {
 pub(crate) fn decode_png_rows(
     bytes: &[u8],
     temporary: u64,
-    output: u64,
+    output: &mut [u8],
     allow_pipeline: bool,
     cancelled: &AtomicBool,
-) -> Option<Result<Vec<u8>, String>> {
+) -> Option<Result<(), String>> {
     let header = bytes.get(..PNG_HEADER_BYTES)?;
     let rgb = png_header_has_color(header, png::ColorType::Rgb);
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -269,17 +264,10 @@ pub(crate) fn decode_png_rows(
         let (width, height) = reader.info().size();
         let pixels = u64::from(width) * u64::from(height);
         let rgba = pixels.checked_mul(4).ok_or("image size overflow")?;
-        let workspace = pixels.saturating_mul(7).min(direct_png_workspace(width));
-        if workspace > temporary || rgba > output {
+        if rgba != output.len() as u64 {
             return Err("image decode reservation too small".into());
         }
-        let length = usize::try_from(rgba)
-            .ok()
-            .filter(|&len| len <= isize::MAX as usize)
-            .ok_or("image size overflow")?;
-        let stride = u64::from(width) * 4;
-        let mut rgba = vec![0; length];
-        for destination in rgba.chunks_exact_mut(stride as usize) {
+        for destination in output.chunks_exact_mut(width as usize * 4) {
             let row = reader
                 .next_row()
                 .map_err(|error| error.to_string())?
@@ -296,7 +284,7 @@ pub(crate) fn decode_png_rows(
         }
         // Flush the current frame's remaining IDAT data, as next_frame does.
         reader.next_row().map_err(|error| error.to_string())?;
-        Ok(rgba)
+        Ok(())
     })())
 }
 

@@ -1,7 +1,7 @@
 //! Device readback oracle for planar and direct NV12 color conversion.
 use super::{DeviceBackend, Error, Result, color_capture, log, r01_fixture};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
     image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
 };
@@ -65,10 +65,7 @@ fn frame(pool: &BudgetPool, color: YuvColor, layout: Yuv420Layout, id: u8) -> Re
     };
     let owned = planes
         .into_iter()
-        .map(|bytes| {
-            let ticket = pool.reserve(bytes.capacity() as u64).map_err(error)?;
-            OwnedBytes::new(bytes, ticket).map_err(error)
-        })
+        .map(|bytes| OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).map_err(error))
         .collect::<Result<Vec<_>>>()?;
     let image = Yuv420Image::with_layout([32, 8], color, layout, strides, Arc::new(Planes(owned)))
         .map_err(error)?;
@@ -132,13 +129,7 @@ fn expected(sample: [u8; 3], color: YuvColor) -> [u8; 3] {
 }
 
 pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 4 << 20,
-        },
-    );
+    let pool = BudgetPool::new(4 << 20);
     let mut id = 0;
     let mut max_error = 0;
     for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {

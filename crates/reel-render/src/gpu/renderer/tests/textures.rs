@@ -6,7 +6,7 @@ use super::super::*;
 use crate::gpu::{DeviceGeneration, GpuLimits};
 use crate::test_support::r01_fixture;
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{Domain, BudgetPool, OwnedBytes},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion, SurfaceEpoch},
     texture::*,
 };
@@ -120,13 +120,7 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
         peniko::{Brush, ImageAlphaType, ImageFormat},
         widgets::ImageTile,
     };
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(3).unwrap();
     let mut leases = Vec::new();
     for (index, format) in [
@@ -145,8 +139,7 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
             registry
                 .register_image(
                     version,
-                    OwnedBytes::new(vec![0; 18 * 10 * 4], pool.reserve(18 * 10 * 4).unwrap())
-                        .unwrap(),
+                    OwnedBytes::new(vec![0; 18 * 10 * 4], &pool, Domain::Image).unwrap(),
                     [18, 10],
                     ImageFormat::Rgba8,
                     ImageAlphaType::Alpha,
@@ -171,8 +164,7 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
                     version,
                     TexturePayload::new(
                         descriptor,
-                        OwnedBytes::new(vec![0; length as usize], pool.reserve(length).unwrap())
-                            .unwrap(),
+                        OwnedBytes::new(vec![0; length as usize], &pool, Domain::Image).unwrap(),
                     )
                     .unwrap(),
                 )
@@ -275,13 +267,7 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
 }
 #[test]
 fn mip_chains_submit_every_level_with_exact_residency() {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(4).unwrap();
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
@@ -320,8 +306,7 @@ fn mip_chains_submit_every_level_with_exact_residency() {
                 },
                 TexturePayload::new(
                     descriptor,
-                    OwnedBytes::new(vec![128; bytes as usize], pool.reserve(bytes).unwrap())
-                        .unwrap(),
+                    OwnedBytes::new(vec![128; bytes as usize], &pool, Domain::Image).unwrap(),
                 )
                 .unwrap(),
             )
@@ -346,7 +331,7 @@ fn mip_chains_submit_every_level_with_exact_residency() {
         };
         let image = &prepared.images[&handle];
         assert_eq!(image.texture.mip_level_count(), descriptor.mip_count);
-        assert_eq!(image.residency.as_ref().unwrap().bytes(), bytes);
+        assert_eq!(image.bytes, bytes);
         assert_eq!(image.layout, descriptor.layout);
         eprintln!(
             "mip-submit {format:?} {size:?}: levels={} resident={bytes} prepare_attempts={attempts}",
@@ -365,13 +350,7 @@ fn mip_chains_submit_every_level_with_exact_residency() {
 #[test]
 fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
     use reel_core::texture::ImageView;
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(4).unwrap();
     let version = |name: &str| ResourceVersion {
         key: AssetKey(name.into()),
@@ -402,13 +381,12 @@ fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
         }
     }
     let make = |registry: &mut ResourceRegistry, name: &str, size, bytes: Vec<u8>| {
-        let n = bytes.len() as u64;
         registry
             .register_texture(
                 version(name),
                 TexturePayload::new(
                     desc(size),
-                    OwnedBytes::new(bytes, pool.reserve(n).unwrap()).unwrap(),
+                    OwnedBytes::new(bytes, &pool, Domain::Image).unwrap(),
                 )
                 .unwrap(),
             )
@@ -486,13 +464,7 @@ fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
 
 #[test]
 fn packed_color_matches_rgba_after_row_bounded_uploads() {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: 8 << 20,
-        },
-    );
+    let pool = BudgetPool::new(8 << 20);
     let mut registry = ResourceRegistry::new(4).unwrap();
     let mut renderer = Renderer::new(
         pollster::block_on(Gpu::request(
@@ -507,8 +479,7 @@ fn packed_color_matches_rgba_after_row_bounded_uploads() {
         .unwrap(),
     );
     let register = |registry: &mut ResourceRegistry, descriptor, name: String, bytes: Vec<u8>| {
-        let ticket = pool.reserve(bytes.capacity() as u64).unwrap();
-        let owned = OwnedBytes::new(bytes, ticket).unwrap();
+        let owned = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap();
         let handle = registry
             .register_texture(
                 ResourceVersion {
@@ -594,10 +565,7 @@ fn packed_color_matches_rgba_after_row_bounded_uploads() {
                 let prepared = prepared.expect("three upload rows become ready");
                 let image = &prepared.images[&lease.handle()];
                 assert_eq!(image.texture.format(), wgpu::TextureFormat::Rgba8Unorm);
-                assert_eq!(
-                    image.residency.as_ref().unwrap().bytes(),
-                    u64::from(w * h) * 4
-                );
+                assert_eq!(image.bytes, u64::from(w * h) * 4);
                 renderer.readback(prepared).unwrap()
             };
             let expected = render(&mut renderer, &control);
@@ -662,7 +630,6 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
     .unwrap();
     let mut registry = ResourceRegistry::new(1).unwrap();
     let data = fragment.source.as_bytes().to_vec();
-    let bytes = data.len() as u64;
     let shader = registry
         .register_effect_shader(
             ResourceVersion {
@@ -670,7 +637,7 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
                 version: ContentVersion(desc.shader_key),
             },
             desc,
-            OwnedBytes::new(data, pool.reserve(bytes).unwrap()).unwrap(),
+            OwnedBytes::new(data, &pool, Domain::Image).unwrap(),
         )
         .unwrap();
     let shader = registry.acquire(shader).unwrap();

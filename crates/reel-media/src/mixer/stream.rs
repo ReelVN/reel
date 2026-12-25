@@ -2,7 +2,6 @@
 use super::*;
 use reel_audio::sound::static_sound::{FrameSource, FrameStorage, StreamStatus};
 use std::sync::{
-    Mutex,
     atomic::{AtomicBool, AtomicU64, AtomicUsize},
 };
 
@@ -15,9 +14,8 @@ pub struct DecodeLimits {
     pub io_deadline: Option<reel_core::io::ReadDeadline>,
     /// Maximum decoded PCM bytes retained as a complete static sound.
     pub static_threshold: u64,
-    /// Number of preallocated PCM frames; must be at least eight. Ready, cached
-    /// and recycled blocks share this fixed pool. Queue/history metadata is also
-    /// charged before allocation; the mixer separately accounts its voice cache.
+    /// Number of preallocated PCM frames, at least eight. Ready, cached
+    /// and recycled blocks share the same storage.
     pub window_frames: usize,
 }
 
@@ -259,7 +257,7 @@ impl DecodedSound {
         if info.sample_rate == 0 {
             return Err("audio sample rate is zero".into());
         }
-        let count = info
+        let mut count = info
             .frames
             .map(usize::try_from)
             .transpose()
@@ -272,15 +270,30 @@ impl DecodedSound {
         let static_bytes = info
             .frames
             .and_then(|n| n.checked_mul(size_of::<Frame>() as u64));
-        if static_bytes.is_some_and(|n| n <= static_threshold) {
-            let mut ticket = pool.reserve(0).map_err(|e| e.message)?;
+        if let Some(bytes) = static_bytes.filter(|&n| n <= static_threshold) {
+            let mut storage = Residency::new(pool.clone(), bytes).map_err(|e| e.message)?;
             let mut frames = Vec::<Frame>::new();
+            frames.try_reserve_exact(count).map_err(|e| e.to_string())?;
             loop {
                 if cancelled.load(Ordering::Acquire) {
                     return Err("audio preparation cancelled".into());
                 }
                 if !decoder.decode(cancelled)? {
-                    break;
+                    if frames.is_empty() {
+                        return Err("audio contains no PCM frames".into());
+                    }
+                    drop(decoder);
+                    (cancel)();
+                    return Ok(Self {
+                        data: StaticSoundData {
+                            sample_rate,
+                            frames: frames.into(),
+                            settings: Default::default(),
+                            slice: None,
+                        },
+                        control: None,
+                        budget: Arc::new(storage),
+                    });
                 }
                 let pcm = decoder.pcm();
                 if pcm.is_empty() {
@@ -291,68 +304,38 @@ impl DecodedSound {
                     .checked_add(pcm.len())
                     .ok_or("PCM size overflow")?;
                 if required > frames.capacity() {
-                    let capacity = required.max(frames.capacity().saturating_mul(2));
-                    let peak = capacity
-                        .checked_add(frames.capacity())
-                        .and_then(|n| n.checked_mul(size_of::<Frame>()))
+                    // Container durations can omit part of the final packet.
+                    let bytes = required
+                        .checked_mul(size_of::<Frame>())
                         .filter(|&n| n <= isize::MAX as usize)
-                        .ok_or("PCM capacity overflow")?;
-                    ticket.resize(peak as u64).map_err(|e| e.message)?;
-                    frames
-                        .try_reserve_exact(capacity - frames.len())
-                        .map_err(|e| e.to_string())?;
-                    ticket
-                        .resize(frames.capacity() as u64 * size_of::<Frame>() as u64)
+                        .ok_or("PCM capacity overflow")? as u64;
+                    if bytes > static_threshold {
+                        // A declared duration that short cannot bound playback.
+                        // Use the same streaming path as an unknown duration.
+                        count = usize::MAX;
+                        decoder.seek(0)?;
+                        break;
+                    }
+                    storage
+                        .pool
+                        .try_reserve(Domain::Media, bytes)
                         .map_err(|e| e.message)?;
+                    let old = storage.bytes;
+                    storage.bytes += bytes;
+                    frames
+                        .try_reserve_exact(required - frames.len())
+                        .map_err(|e| e.to_string())?;
+                    storage.pool.release(Domain::Media, old);
+                    storage.bytes = bytes;
                 }
                 frames.extend_from_slice(pcm);
             }
-            if frames.is_empty() {
-                return Err("audio contains no PCM frames".into());
-            }
-            drop(decoder);
-            let bytes = frames.len() as u64 * size_of::<Frame>() as u64;
-            ticket
-                .resize(frames.capacity() as u64 * size_of::<Frame>() as u64 + bytes)
-                .map_err(|e| e.message)?;
-            let frames = frames.into();
-            ticket.resize(bytes).map_err(|e| e.message)?;
-            (cancel)();
-            return Ok(Self {
-                data: StaticSoundData {
-                    sample_rate,
-                    frames,
-                    settings: Default::default(),
-                    slice: None,
-                },
-                control: None,
-                budget: Arc::new(Residency {
-                    ticket,
-                    release: Mutex::new(None),
-                }),
-            });
         }
         if cancelled.load(Ordering::Acquire) {
             return Err("audio preparation cancelled".into());
         }
-        let bytes = blocks::storage_bytes(window_frames)
-            .and_then(|bytes| {
-                bytes.checked_add(
-                    (size_of::<Control>()
-                        + 2 * size_of::<usize>()
-                        + size_of::<Window>()
-                        + size_of::<Lease>()
-                        + size_of::<StreamStatus>()
-                        + size_of::<Residency>()
-                        + size_of::<[usize; 8]>()) as u64,
-                )
-            })
-            .ok_or("audio window size overflow")?;
-        let ticket = pool.reserve(bytes).map_err(|e| e.message)?;
-        let budget = Arc::new(Residency {
-            ticket,
-            release: Mutex::new(None),
-        });
+        let bytes = blocks::storage_bytes(window_frames).ok_or("audio window size overflow")?;
+        let budget = Arc::new(Residency::new(pool, bytes).map_err(|e| e.message)?);
         let control = Arc::new(Control::new()?);
         let window = Arc::new(Window {
             io_deadline,
@@ -410,13 +393,7 @@ mod tests {
     #[test]
     fn opus_static_and_windowed_playback_share_audible_loop_positions() {
         let bytes = include_bytes!("../../tests/fixtures/stereo.opus");
-        let pool = BudgetPool::new(
-            reel_core::budget::BudgetCategory::CpuOutput,
-            reel_core::budget::QueueLimits {
-                max_requests: 8,
-                max_bytes: 1 << 20,
-            },
-        );
+        let pool = BudgetPool::new(1 << 20);
         let mut decoder = SoftwareAudioDecoderFactory
             .open(
                 Box::new(std::io::Cursor::new(bytes)),
@@ -480,17 +457,8 @@ mod tests {
             SymphoniaDecoder::from_reader(std::io::Cursor::new(bytes.clone()), bytes.len() as u64)
                 .unwrap();
         let expected = decoder.num_frames();
-        let pool = BudgetPool::new(
-            reel_core::budget::BudgetCategory::CpuOutput,
-            reel_core::budget::QueueLimits {
-                max_requests: 2,
-                max_bytes: 1 << 20,
-            },
-        );
-        let residency = Arc::new(Residency {
-            ticket: pool.reserve(1024).unwrap(),
-            release: Mutex::new(None),
-        });
+        let pool = BudgetPool::new(1 << 20);
+        let residency = Arc::new(Residency::new(pool.clone(), 512).unwrap());
         let window = Arc::new(Window {
             io_deadline: None,
             sample_rate: 48_000,
@@ -536,13 +504,7 @@ mod tests {
     fn mp3_priming_packet_prepares_static_and_windowed_pcm_and_releases_budget() {
         let bytes = include_bytes!("../../../reel-audio/tests/fixtures/short-tone.mp3");
         for threshold in [0, 1 << 20] {
-            let pool = BudgetPool::new(
-                reel_core::budget::BudgetCategory::CpuOutput,
-                reel_core::budget::QueueLimits {
-                    max_requests: 8,
-                    max_bytes: 1 << 20,
-                },
-            );
+            let pool = BudgetPool::new(1 << 20);
             let sound = DecodedSound::prepare(
                 std::io::Cursor::new(bytes),
                 bytes.len() as u64,

@@ -207,21 +207,11 @@ impl Context<'_> {
             target
         } else {
             let mut recovered = false;
-            let mut allocation = Target::new(
-                self.gpu,
-                storage_size,
-                format,
-                layout.storage,
-                &self.budgets.targets,
-                self.limits.target_bytes,
-            );
+            let mut allocation = Target::new(self.gpu, storage_size, format, layout.storage);
             // Release optional owners before retrying capacity failures.
             // In-flight native owners retain their retirement path.
             for recent in [false, true] {
-                while allocation
-                    .as_ref()
-                    .is_err_and(|(error, storage)| error.is_memory_pressure() && storage.is_none())
-                {
+                while allocation.as_ref().is_err_and(GpuError::is_memory_pressure) {
                     // Actual physical pressure takes precedence over optional
                     // lifetimes admitted from aggregate free-byte estimates.
                     self.frame_effects.disable();
@@ -235,29 +225,14 @@ impl Context<'_> {
                             reel_core::profile::count(reel_core::profile::Phase::TargetReused);
                             Ok(target)
                         } else {
-                            Target::new(
-                                self.gpu,
-                                storage_size,
-                                format,
-                                layout.storage,
-                                &self.budgets.targets,
-                                self.limits.target_bytes,
-                            )
+                            Target::new(self.gpu, storage_size, format, layout.storage)
                         };
                     } else {
                         break;
                     }
                 }
             }
-            let target = match allocation {
-                Ok(target) => target,
-                Err((error, storage)) => {
-                    if let Some(storage) = storage {
-                        self.failed_native.push(storage);
-                    }
-                    return Err(error);
-                }
-            };
+            let target = allocation?;
             if !recovered {
                 if self.preparing_targets {
                     stage = true;

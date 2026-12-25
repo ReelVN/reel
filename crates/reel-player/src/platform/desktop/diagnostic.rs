@@ -39,13 +39,7 @@ impl Kind {
     }
 
     pub(super) fn prepare(self) -> Result<InitialView, super::Error> {
-        let pool = &BudgetPool::new(
-            reel_core::budget::BudgetCategory::CpuOutput,
-            reel_core::budget::QueueLimits {
-                max_requests: 2,
-                max_bytes: 64 << 20,
-            },
-        );
+        let pool = &BudgetPool::new(64 << 20);
         #[cfg(test)]
         let font_path = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
             "../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf",
@@ -101,12 +95,8 @@ fn checker(pool: &BudgetPool) -> Result<(ImageData, ResourceLease), super::Error
     let pixels = vec![
         255, 255, 255, 255, 255, 100, 0, 255, 20, 100, 255, 255, 255, 255, 255, 255,
     ];
-    let bytes = OwnedBytes::new(
-        pixels,
-        pool.reserve(16)
-            .map_err(|e| format!("image quota: {e:?}"))?,
-    )
-    .map_err(|e| format!("pixels: {e:?}"))?;
+    let bytes = OwnedBytes::new(pixels, &pool, reel_core::budget::Domain::Image)
+        .map_err(|e| format!("pixels: {e:?}"))?;
     let version = ResourceVersion {
         key: AssetKey("diagnostic/checker-v1".into()),
         version: ContentVersion(*blake3::hash(bytes.as_slice()).as_bytes()),

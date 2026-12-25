@@ -42,7 +42,8 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
             descriptor,
             OwnedBytes::new(
                 fragment.source.clone().into_bytes(),
-                pool.reserve(fragment.source.len() as u64).unwrap(),
+                &pool,
+                reel_core::budget::Domain::Image,
             )
             .unwrap(),
         )
@@ -250,7 +251,7 @@ fn coverage_program_frame(
                 version: ContentVersion(descriptor.shader_key),
             },
             descriptor,
-            OwnedBytes::new(code.clone(), pool.reserve(code.len() as u64).unwrap()).unwrap(),
+            OwnedBytes::new(code.clone(), &pool, reel_core::budget::Domain::Image).unwrap(),
         )
         .unwrap();
     let height = if materialized { 128. } else { 120. };

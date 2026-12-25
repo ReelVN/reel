@@ -1,15 +1,9 @@
 use super::*;
 use crate::kurbo::BezPath;
-use reel_core::budget::{BudgetPool, BudgetCategory, QueueLimits};
+use reel_core::budget::{BudgetPool, Domain};
 
 fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 1024,
-            max_bytes: 4 << 20,
-        },
-    )
+    BudgetPool::new(4 << 20)
 }
 fn command(op: FrameOp) -> FrameCommand {
     FrameCommand {
@@ -311,7 +305,7 @@ fn image_color_appearance_restores_with_one_shared_resource() {
                 key: AssetKey("shared.png".into()),
                 version: ContentVersion([7; 32]),
             },
-            OwnedBytes::new(vec![255; 4], pool.reserve(4).unwrap()).unwrap(),
+            OwnedBytes::new(vec![255; 4], &pool, Domain::Image).unwrap(),
             [1, 1],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
@@ -434,7 +428,7 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
     let bytes = vec![255; 16 * 8 * 4];
     let payload = TexturePayload::new(
         descriptor,
-        OwnedBytes::new(bytes, pool.reserve(512).unwrap()).unwrap(),
+        OwnedBytes::new(bytes, &pool, Domain::Image).unwrap(),
     )
     .unwrap();
     let page_name = "p".repeat(8192);

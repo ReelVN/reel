@@ -1,10 +1,10 @@
 //! Submitted glyphs share atlas pages. An allocation remains occupied until its
 //! last prepared, in-flight or cache reference goes away, including aborted frames.
-use super::{Gpu, GpuError, glyph, renderer::Budgets};
+use super::{Gpu, GpuError, glyph};
 use crate::common::glyph_key::CachedRun;
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use hashbrown::HashMap;
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
     resources::ResourceWeak,
@@ -20,7 +20,15 @@ pub(super) struct Page {
     texture: wgpu::Texture,
     allocator: Mutex<AtlasAllocator>,
     pub size: [u32; 2],
-    _residency: BudgetTicket,
+    pool: BudgetPool,
+}
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.pool.release(
+            Domain::Texture,
+            u64::from(self.size[0]) * u64::from(self.size[1]),
+        )
+    }
 }
 pub(super) enum Glyph {
     Empty,
@@ -71,7 +79,7 @@ pub(super) struct Preparation<'a> {
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub cache: &'a GlyphCache,
     pub frame: &'a mut FrameGlyphs,
-    pub budgets: &'a Budgets,
+    pub budgets: &'a BudgetPool,
     pub images: &'a super::image_cache::ImageCache,
     pub uploads: crate::common::glyph_upload::Batch<Arc<Glyph>>,
 }
@@ -210,11 +218,11 @@ impl GlyphCache {
             .unwrap()
             .retain(|_, run| !run.source.is_released());
     }
-    pub fn make_room(&self, pool: &BudgetPool, cost: u64, limit: u64) {
-        if cost > limit.saturating_sub(pool.usage().bytes) {
+    pub fn make_room(&self, pool: &BudgetPool, cost: u64) {
+        if cost > pool.available(Domain::Texture) {
             self.entries.lock().unwrap().retain(|_, run| {
                 run.retain(|glyph| {
-                    cost <= limit.saturating_sub(pool.usage().bytes) || Arc::strong_count(glyph) > 1
+                    cost <= pool.available(Domain::Texture) || Arc::strong_count(glyph) > 1
                 })
             });
         }
@@ -224,7 +232,7 @@ impl GlyphCache {
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         bitmap: Option<glyph::GlyphBitmap>,
-        budgets: &Budgets,
+        budgets: &BudgetPool,
         images: &super::image_cache::ImageCache,
         uploads: &mut crate::common::glyph_upload::Batch<Arc<Glyph>>,
     ) -> Result<Arc<Glyph>, GpuError> {
@@ -247,21 +255,10 @@ impl GlyphCache {
                 512.min(max).max(requested.height as u32),
             ];
             let bytes = u64::from(size[0]) * u64::from(size[1]);
-            images.make_room(&budgets.resources, bytes, gpu.limits.resource_bytes);
-            self.make_room(&budgets.resources, bytes, gpu.limits.resource_bytes);
+            images.make_room(budgets, bytes);
+            self.make_room(budgets, bytes);
             crate::common::image_plan::check_residency(bytes, gpu.limits.resource_bytes)?;
-            let residency = budgets
-                .resources
-                .reserve(bytes)
-                .map_err(|_| GpuError::Pressure {
-                    domain: "glyph atlas",
-                    category: Some(budgets.resources.category()),
-                    requested: bytes,
-                    available: gpu
-                        .limits
-                        .resource_bytes
-                        .saturating_sub(budgets.resources.usage().bytes),
-                })?;
+            super::resources::reserve_texture(budgets, bytes)?;
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("shared glyph atlas"),
                 size: wgpu::Extent3d {
@@ -285,7 +282,7 @@ impl GlyphCache {
                 texture,
                 allocator: Mutex::new(allocator),
                 size,
-                _residency: residency,
+                pool: budgets.clone(),
             });
             pages.push(Arc::downgrade(&page));
             (page, allocation)

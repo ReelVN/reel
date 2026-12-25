@@ -12,7 +12,7 @@ use reel_audio::{
 };
 use reel_core::{
     audio::ContentRate,
-    budget::{BudgetPool, BudgetTicket},
+    budget::{BudgetPool, Domain},
     wake::WakeSignal,
 };
 use std::{
@@ -29,7 +29,7 @@ use std::{
 pub struct VideoOptions {
     /// Optional stream deadline refreshed by the decoder from queued media.
     pub io_deadline: Option<reel_core::io::ReadDeadline>,
-    /// Picture slots reserved at startup, charged separately from each retained frame.
+    /// Maximum number of decoded pictures waiting for playback.
     pub queued_video_frames: usize,
     /// PCM ring capacity in stereo samples. Only an audio track allocates the ring.
     pub queued_audio_frames: usize,
@@ -62,23 +62,6 @@ pub enum VideoTerminal {
     Cancelled,
     Failed(String),
 }
-#[derive(Debug)]
-pub struct ResidentFrame {
-    pub frame: VideoFrame,
-    _ticket: Option<BudgetTicket>,
-}
-impl reel_core::image::Yuv420Storage for ResidentFrame {
-    fn native_storage(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
-        self.frame
-            .storage
-            .as_ref()
-            .and_then(|storage| storage.native_storage())
-    }
-    fn plane(&self, index: usize) -> &[u8] {
-        self.frame.plane(index)
-    }
-}
-pub type VideoFrameLease = Arc<ResidentFrame>;
 
 struct Transport {
     paused: AtomicBool,
@@ -96,8 +79,7 @@ struct State {
     position: f64,
     info: Option<VideoInfo>,
     audio: Option<StreamSoundData>,
-    frames: VecDeque<VideoFrameLease>,
-    _frame_slots: BudgetTicket,
+    frames: VecDeque<VideoFrame>,
     eof: bool,
     terminal: Option<VideoTerminal>,
 }
@@ -125,8 +107,14 @@ struct Sample {
     frame: Frame,
     end: f64,
 }
-struct PcmResidency {
-    _ticket: BudgetTicket,
+struct PcmRing {
+    pool: BudgetPool,
+    bytes: u64,
+}
+impl Drop for PcmRing {
+    fn drop(&mut self) {
+        self.pool.release(Domain::Media, self.bytes);
+    }
 }
 
 /// A one-shot stream admission into the existing mixer. Its ring buffer is
@@ -135,7 +123,7 @@ pub struct StreamSoundData {
     consumer: rtrb::Consumer<Sample>,
     transport: Arc<Transport>,
     sample_rate: u32,
-    _residency: Arc<PcmResidency>,
+    _residency: Arc<PcmRing>,
 }
 struct StreamSound {
     data: StreamSoundData,
@@ -270,20 +258,10 @@ impl VideoPlayback {
         {
             return Err("video queues must be nonempty and end must follow start".into());
         }
-        let bytes = std::alloc::Layout::array::<VideoFrameLease>(options.queued_video_frames)
-            .map_err(|_| "video picture queue capacity overflow")?
-            .size() as u64;
-        let mut frame_slots = budget
-            .reserve(bytes)
-            .map_err(|e| super::budget_failure(&budget, "picture queue", bytes, e).message)?;
         let mut frames = VecDeque::new();
         frames
             .try_reserve_exact(options.queued_video_frames)
             .map_err(|e| e.to_string())?;
-        let bytes = (frames.capacity() * size_of::<VideoFrameLease>()) as u64;
-        frame_slots.resize(bytes).map_err(|e| {
-            super::budget_failure(&budget, "picture queue resize", bytes, e).message
-        })?;
         if let Some(deadline) = &options.io_deadline {
             deadline.pause(options.paused);
             deadline.rate(options.rate.into());
@@ -295,7 +273,6 @@ impl VideoPlayback {
                 info: None,
                 audio: None,
                 frames,
-                _frame_slots: frame_slots,
                 eof: false,
                 terminal: None,
             }),
@@ -468,13 +445,13 @@ impl VideoPlayback {
         self.shared.signal();
         self.reap();
     }
-    pub fn take_frame(&mut self) -> Option<VideoFrameLease> {
+    pub fn take_frame(&mut self) -> Option<VideoFrame> {
         let mut state = self.shared.state.lock().unwrap();
         let mut frame = None;
         while state
             .frames
             .front()
-            .is_some_and(|frame| frame.frame.pts <= self.position)
+            .is_some_and(|frame| frame.pts <= self.position)
         {
             if frame.is_some() {
                 reel_core::profile::count(reel_core::profile::Phase::VideoDropped);
@@ -491,7 +468,7 @@ impl VideoPlayback {
                         .as_ref()
                         .is_some_and(|info| info.audio_sample_rate.is_none())
             })
-            .map(|next| next.frame.pts);
+            .map(|next| next.pts);
         drop(state);
         if frame.is_some() {
             reel_core::profile::count(reel_core::profile::Phase::VideoSelected);

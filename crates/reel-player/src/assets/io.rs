@@ -14,7 +14,7 @@ use file::File;
 #[cfg(target_arch = "wasm32")]
 pub(super) use memory::MemoryIo;
 use reel_core::{
-    budget::{BudgetPool, OwnedBytes, QueueLimits},
+    budget::{BudgetPool, QueueLimits},
     identity::{AssetSource, ContentVersion, IoId},
     io::*,
     profile::{Phase, Scope},
@@ -39,7 +39,6 @@ enum Request {
 }
 struct Reading {
     request: ReadRequest,
-    data: Vec<u8>,
     length: Option<usize>,
     version: Option<ContentVersion>,
     eof: bool,
@@ -50,7 +49,6 @@ impl Reading {
     fn new(request: ReadRequest) -> Self {
         Self {
             request,
-            data: Vec::new(),
             length: None,
             version: None,
             eof: false,
@@ -79,9 +77,6 @@ impl Reading {
                 return Err(failure("asset read starts after EOF"));
             }
             let length = u64::from(request.len).min(file.length - request.offset) as usize;
-            self.data
-                .try_reserve_exact(length)
-                .map_err(|error| failure(error.to_string()))?;
             self.eof = request.offset + length as u64 == file.length;
             self.version = Some(file.version);
             request.resource.version = Some(file.version);
@@ -97,16 +92,14 @@ impl Reading {
             self.length = Some(length);
             length
         };
-        let start = self.data.len();
+        let start = self.request.output.as_slice().len();
         let offset = self.request.offset + start as u64;
         let quantum = reel_package::archive::BLOCK_BYTES
             - offset as usize % reel_package::archive::BLOCK_BYTES;
         let end = length.min(start + quantum);
-        // Capacity is reserved once, but only the next quantum is initialized.
-        self.data.resize(end, 0);
         file.read_at(
             offset,
-            &mut self.data[start..end],
+            self.request.output.append_zeroed(end - start),
             self.cursor.as_deref_mut(),
             cancelled,
             read_ahead,
@@ -375,8 +368,8 @@ impl FileIo {
                                 };
                                 observer(
                                     id,
-                                    reading.data.len(),
-                                    reading.data.as_ptr() as usize,
+                                    reading.request.output.as_slice().len(),
+                                    reading.request.output.as_slice().as_ptr() as usize,
                                     seeks,
                                 );
                             }
@@ -386,14 +379,12 @@ impl FileIo {
                             }
                             let r = reading.request;
                             let scope = r.scope;
-                            let result = result.and_then(|_| {
-                                let bytes = OwnedBytes::new(reading.data, r.output)
-                                    .map_err(|e| failure(e.reason.message))?;
-                                Ok(IoPayload::Read(ReadResult {
-                                    bytes,
+                            let result = result.map(|_| {
+                                IoPayload::Read(ReadResult {
+                                    bytes: r.output,
                                     eof: reading.eof,
                                     version: reading.version.expect("completed read has a version"),
-                                }))
+                                })
                             });
                             (scope, result)
                         }

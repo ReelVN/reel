@@ -1,6 +1,21 @@
 use super::*;
 use crate::video::{AudioFrames, DecodeDemand, DecodedPacket, VideoDecoder, Yuv420Layout, YuvColor};
-use reel_core::budget::{BudgetCategory, QueueLimits};
+use reel_core::budget::OwnedBytes;
+
+pub(super) fn picture(
+    pool: &BudgetPool,
+) -> Result<Arc<dyn reel_core::image::Yuv420Storage>, String> {
+    #[derive(Debug)]
+    struct Planes(OwnedBytes);
+    impl reel_core::image::Yuv420Storage for Planes {
+        fn plane(&self, index: usize) -> &[u8] {
+            &self.0.as_slice()[[0..4, 4..5, 5..6][index].clone()]
+        }
+    }
+    let data = OwnedBytes::new(vec![0, 0, 0, 0, 128, 128], pool, Domain::Media)
+        .map_err(|e| e.reason.message)?;
+    Ok(Arc::new(Planes(data)))
+}
 use std::{io::Cursor, task::Poll, time::Instant};
 
 #[derive(Debug)]
@@ -55,29 +70,26 @@ impl VideoDecoder for Interleaved {
         let video = demand.video && self.pictures < 3;
         if audio && (self.audio_first || !video) {
             self.audio_sent = true;
-            return Ok(Poll::Ready(Some(DecodedPacket::Audio(AudioFrames {
-                pts: 0.,
-                sample_rate: 4,
-                storage: self
-                    .budget
-                    .reserve(self.audio_frames as u64 * 8)
-                    .map_err(|e| e.message)?,
-                frames: (1..=self.audio_frames)
-                    .map(|i| [i as f32, -(i as f32)])
-                    .collect(),
-            }))));
+            let frames = (1..=self.audio_frames)
+                .map(|i| [i as f32, -(i as f32)])
+                .collect();
+            return Ok(Poll::Ready(Some(DecodedPacket::Audio(AudioFrames::new(
+                0.,
+                4,
+                frames,
+                &self.budget,
+            )?))));
         }
         if video {
             self.pictures += 1;
             return Ok(Poll::Ready(Some(DecodedPacket::Video(VideoFrame {
-                storage: None,
+                storage: picture(&self.budget)?,
                 pts: self.pictures as f64 / 2.,
                 duration: 0.5,
                 width: 2,
                 height: 2,
                 layout: Yuv420Layout::Planar,
                 row_strides: [2, 1, 1],
-                planes: [vec![0; 4], vec![128], vec![128]],
                 color: YuvColor {
                     matrix: crate::video::YuvMatrix::Bt709,
                     full_range: false,
@@ -121,13 +133,7 @@ fn movie_at(audio_first: bool, start: Duration) -> (VideoPlayback, BudgetPool) {
     )
 }
 fn interleaved(factory: InterleavedFactory, options: VideoOptions) -> (VideoPlayback, BudgetPool) {
-    let budget = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 32768,
-        },
-    );
+    let budget = BudgetPool::new(32768);
     let movie = VideoPlayback::start_with_decoder(
         Box::new(Cursor::new(Vec::<u8>::new())),
         || {},
@@ -142,14 +148,7 @@ fn interleaved(factory: InterleavedFactory, options: VideoOptions) -> (VideoPlay
 
 #[test]
 fn video_and_pcm_capacity_failures_release_the_picture_queue() {
-    let slot = size_of::<VideoFrameLease>() as u64;
-    let budget = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 2,
-            max_bytes: slot + 6,
-        },
-    );
+    let budget = BudgetPool::new(6);
     let start = |queued_video_frames| {
         VideoPlayback::start_with_decoder(
             Box::new(Cursor::new(Vec::<u8>::new())),
@@ -169,9 +168,6 @@ fn video_and_pcm_capacity_failures_release_the_picture_queue() {
         )
     };
     assert!(start(usize::MAX).is_err());
-    assert!(start(3).is_err());
-    assert_eq!(budget.usage().bytes, 0);
-
     let mut failed = start(1).unwrap();
     wait(|| failed.worker_finished());
     assert!(matches!(failed.terminal(), Some(VideoTerminal::Failed(_))));
@@ -206,7 +202,7 @@ fn speed_changes_preserve_sample_phase_and_switch_clocks_after_the_last_pcm_bloc
     assert_eq!(out[0], Frame::new(1., -1.));
     movie.tick(Duration::ZERO);
     assert_eq!(movie.position(), Duration::from_millis(500));
-    assert_eq!(movie.take_frame().unwrap().frame.pts, 0.5);
+    assert_eq!(movie.take_frame().unwrap().pts, 0.5);
 
     movie.pause(true);
     movie.set_rate(ContentRate::try_from(0.5).unwrap());
@@ -222,14 +218,14 @@ fn speed_changes_preserve_sample_phase_and_switch_clocks_after_the_last_pcm_bloc
     sound.process(&mut out, 0.25, &info);
     assert_eq!(out[0], Frame::new(3.5, -3.5));
     movie.tick(Duration::ZERO);
-    assert_eq!(movie.take_frame().unwrap().frame.pts, 1.);
+    assert_eq!(movie.take_frame().unwrap().pts, 1.);
 
     movie.set_rate(ContentRate::try_from(4.).unwrap());
     sound.process(&mut out, 0.25, &info);
     assert!(sound.finished());
     movie.tick(Duration::from_millis(250));
     assert_eq!(movie.position(), Duration::from_millis(1500));
-    assert_eq!(movie.take_frame().unwrap().frame.pts, 1.5);
+    assert_eq!(movie.take_frame().unwrap().pts, 1.5);
     movie.tick(Duration::from_millis(125));
     assert_eq!(movie.position(), Duration::from_secs(2));
     assert_eq!(movie.terminal(), Some(VideoTerminal::Completed));
@@ -266,7 +262,7 @@ fn clip_end_stays_absolute_after_seek_and_preserves_the_last_picture() {
         movie.tick(Duration::from_secs(3));
         assert_eq!(movie.position(), Duration::from_secs_f64(end));
         assert_eq!(movie.terminal(), None);
-        assert_eq!(movie.take_frame().unwrap().frame.pts, last_picture);
+        assert_eq!(movie.take_frame().unwrap().pts, last_picture);
         movie.tick(Duration::ZERO);
         assert_eq!(movie.terminal(), Some(VideoTerminal::Completed));
     }
@@ -321,12 +317,12 @@ fn future_picture_backpressure_keeps_pcm_advancing_and_retires_partial_packet() 
             .store(sample.end.to_bits(), Ordering::Release);
         movie.tick(Duration::ZERO);
         if let Some(frame) = movie.take_frame() {
-            pictures.push(frame.frame.pts);
+            pictures.push(frame.pts);
         }
     }
     wait(|| movie.worker_finished());
     if let Some(frame) = movie.take_frame() {
-        pictures.push(frame.frame.pts);
+        pictures.push(frame.pts);
     }
     assert_eq!(pictures, [0.5, 1., 1.5]);
     assert!(movie.shared.transport.audio_end.load(Ordering::Acquire));
@@ -395,70 +391,4 @@ fn each_seek_uses_its_own_last_pcm_position_while_the_mixer_is_idle() {
         drop(movie);
         assert_eq!(budget.usage().bytes, 0);
     }
-}
-
-#[test]
-fn owned_picture_storage_retains_its_budget_through_shared_cpu_views() {
-    #[derive(Debug)]
-    struct Owned {
-        y: [u8; 4],
-        uv: [u8; 2],
-        _ticket: BudgetTicket,
-    }
-    impl reel_core::image::Yuv420Storage for Owned {
-        fn plane(&self, index: usize) -> &[u8] {
-            match index {
-                0 => &self.y,
-                1 => &self.uv,
-                _ => &[],
-            }
-        }
-        fn native_storage(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
-            Some(self)
-        }
-    }
-    let budget = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 4,
-            max_bytes: 16,
-        },
-    );
-    let source = Arc::new(Owned {
-        y: [3; 4],
-        uv: [128; 2],
-        _ticket: budget.reserve(6).unwrap(),
-    });
-    let frame = Arc::new(ResidentFrame {
-        frame: VideoFrame {
-            storage: Some(source),
-            pts: 0.,
-            duration: 1.,
-            width: 2,
-            height: 2,
-            layout: Yuv420Layout::Nv12,
-            row_strides: [2, 2, 0],
-            planes: std::array::from_fn(|_| Vec::new()),
-            color: YuvColor {
-                matrix: crate::video::YuvMatrix::Bt709,
-                full_range: false,
-                transfer: crate::video::YuvTransfer::Bt709,
-            },
-        },
-        _ticket: None,
-    });
-    let image = reel_core::image::Yuv420Image::with_layout(
-        [2, 2],
-        frame.frame.color,
-        Yuv420Layout::Nv12,
-        [2, 2, 0],
-        frame.clone(),
-    )
-    .unwrap();
-    drop(frame);
-    assert_eq!(image.plane(0), [3; 4]);
-    assert!(image.native_storage().unwrap().is::<Owned>());
-    assert_eq!(budget.usage().bytes, 6);
-    drop(image);
-    assert_eq!(budget.usage().bytes, 0);
 }

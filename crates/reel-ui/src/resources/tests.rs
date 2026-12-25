@@ -1,14 +1,8 @@
 use super::*;
 use reel_core::identity::{AssetKey, ContentVersion};
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
+use reel_core::budget::{Domain, BudgetPool};
 fn pool() -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 10000,
-            max_bytes: 64 << 20,
-        },
-    )
+    BudgetPool::new(64 << 20)
 }
 fn version(i: usize) -> ResourceVersion {
     ResourceVersion {
@@ -191,7 +185,7 @@ fn image_pixel_reader_retains_original_storage_after_resource_retirement() {
     let handle = registry
         .register_image(
             version(999),
-            OwnedBytes::new(vec![17; 16], pool.reserve(16).unwrap()).unwrap(),
+            OwnedBytes::new(vec![17; 16], &pool, Domain::Image).unwrap(),
             [2, 2],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
@@ -218,7 +212,7 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
         registry
             .register_image(
                 version(42),
-                OwnedBytes::new(vec![fill; 16], p.reserve(16).unwrap()).unwrap(),
+                OwnedBytes::new(vec![fill; 16], &p, Domain::Image).unwrap(),
                 [2, 2],
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
@@ -247,7 +241,7 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     let wrong_handle = second
         .register_image(
             version(43),
-            OwnedBytes::new(vec![7; 16], p.reserve(16).unwrap()).unwrap(),
+            OwnedBytes::new(vec![7; 16], &p, Domain::Image).unwrap(),
             [2, 2],
             ImageFormat::Rgba8,
             ImageAlphaType::Alpha,
@@ -287,7 +281,7 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
             alpha_type: ImageAlphaType::Alpha,
             encoding: ColorEncoding::Srgb,
         },
-        OwnedBytes::new(vec![7; 16], p.reserve(16).unwrap()).unwrap(),
+        OwnedBytes::new(vec![7; 16], &p, Domain::Image).unwrap(),
     );
     image.restore_owned_pixels(&version(42), pixels).unwrap();
     assert_eq!(image.read_pixels().unwrap().blob().id(), id);
@@ -318,13 +312,12 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
         source_encoding: ColorEncoding::Srgb,
     };
     let bytes = vec![255; 128 * 8 * 4];
-    let size = bytes.len() as u64;
     let page = registry
         .register_texture(
             version(0),
             TexturePayload::new(
                 descriptor,
-                OwnedBytes::new(bytes, p.reserve(size).unwrap()).unwrap(),
+                OwnedBytes::new(bytes, &p, Domain::Image).unwrap(),
             )
             .unwrap(),
         )
@@ -383,7 +376,7 @@ fn shifted_yuv_atlas_views_fit_after_the_leading_column() {
         source_encoding: ColorEncoding::Srgb,
     };
     let len = descriptor.byte_len().unwrap();
-    let bytes = OwnedBytes::new(vec![0; len as usize], p.reserve(len).unwrap()).unwrap();
+    let bytes = OwnedBytes::new(vec![0; len as usize], &p, Domain::Image).unwrap();
     let handle = registry
         .register_texture(version(0), TexturePayload::new(descriptor, bytes).unwrap())
         .unwrap();

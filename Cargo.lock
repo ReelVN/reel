@@ -3398,7 +3398,6 @@ dependencies = [
 name = "reel-core"
 version = "0.5.0"
 dependencies = [
- "hashbrown 0.17.2",
  "serde",
 ]
 
@@ -3462,6 +3461,7 @@ dependencies = [
 name = "reel-media"
 version = "0.5.0"
 dependencies = [
+ "allocation-counter",
  "atomic_refcell",
  "cpal",
  "h264-reader",
@@ -3474,10 +3474,8 @@ dependencies = [
  "reel-media",
  "rtrb",
  "rubato",
- "serde_json",
  "symphonia",
  "sync_wrapper",
- "tempfile",
  "triple_buffer",
  "vita-native",
 ]

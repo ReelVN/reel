@@ -20,7 +20,6 @@ fn limits() -> ConsumerLimits {
     ConsumerLimits {
         max_frames: 2,
         max_events: 16,
-        max_fixed_bytes: 16384,
     }
 }
 fn surface() -> SurfaceInfo {
@@ -58,7 +57,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
     let mut pixels = Vec::with_capacity(128);
     pixels.extend([255, 0, 0, 255]);
     let capacity = pixels.capacity() as u64;
-    let pixels = OwnedBytes::new(pixels, source_pool.reserve(capacity).unwrap()).unwrap();
+    let pixels = OwnedBytes::new(pixels, &source_pool, reel_core::budget::Domain::Image).unwrap();
     let mut registry = ResourceRegistry::new(2).unwrap();
     let old = version(1);
     let h = registry
@@ -184,7 +183,7 @@ fn owned_font_storage_follows_producer_blob_aliases_after_retirement() {
     let mut bytes = Vec::with_capacity(64);
     bytes.extend([1, 2, 3]);
     let capacity = bytes.capacity() as u64;
-    let bytes = OwnedBytes::new(bytes, pool.reserve(capacity).unwrap()).unwrap();
+    let bytes = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap();
     let handle = registry.register_font(version(1), bytes).unwrap();
     let lease = registry.acquire(handle).unwrap();
     let reel_ui::resources::ResourceView::Font(font) = lease.view() else {
