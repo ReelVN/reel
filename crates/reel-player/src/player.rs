@@ -487,7 +487,6 @@ where
                 }
                 return Ok(());
             }
-            game.wake_ready();
             if settings_changed
                 || before != game.projection_stamp()
                 || (!frame_was_ready && game.frame_ready())

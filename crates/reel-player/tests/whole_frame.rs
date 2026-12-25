@@ -6,7 +6,10 @@
 #[path = "whole_frame/assets.rs"]
 mod assets;
 use assets::Files;
-use reel_core::identity::{FrameId, SurfaceEpoch};
+use reel_core::{
+    clock::MonoTime,
+    identity::{FrameId, SurfaceEpoch},
+};
 use reel_engine::{
     Epoch, InteractionView, Reading, SessionId,
     aside::{SliceBudget, VmLimits, source},
@@ -153,6 +156,10 @@ impl Scene {
                 panic!("script failed at tick {index}: {fault:?}");
             }
             if !self.game.images_pending()
+                && self
+                    .game
+                    .wake_deadline(MonoTime(now))
+                    .is_none_or(|next| next.0 > now)
                 && let Some(candidate) = self
                     .game
                     .record(&mut self.bridge, self.root, FrameId(index))
@@ -164,7 +171,9 @@ impl Scene {
                 start.elapsed() < Duration::from_secs(10),
                 "blocked tick {index}"
             );
-            std::thread::yield_now();
+            if self.game.images_pending() {
+                std::thread::yield_now();
+            }
         };
         let images = self.game.image_resources();
         let transitions = self.game.transition_resources();
@@ -236,6 +245,7 @@ impl Scene {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Sample {
     ns: [u64; 5],
     allocations: u64,
@@ -385,4 +395,68 @@ fn transition() {
     }
     eprintln!("transition_progress={progress} min_particles={minimum}");
     report("transition", &rows);
+}
+
+#[test]
+#[ignore = "release GPU measurement"]
+fn history() {
+    use reel_ui::stage::NodeKind;
+    let mut scene = Scene::new(include_str!("whole_frame/history.aside"), Files::new());
+    let mut rows = Vec::with_capacity(540);
+    let mut settings = Vec::with_capacity(41);
+    let mut history_visible = true;
+    let mut scroll_frames = 0;
+    let mut peak_rows = 0;
+    let mut last = 0.;
+    for index in 1..=540 {
+        let (frame, sample) = scene.frame(index);
+        if index <= WARM {
+            continue;
+        }
+        let stage = scene.game.session.stage();
+        let (visible, y) = stage
+            .nodes()
+            .find_map(|node| match &node.kind {
+                NodeKind::Scroll { offset, .. } => Some((node.props.visible, offset.y)),
+                _ => None,
+            })
+            .unwrap();
+        let lines = stage.nodes().filter(|node| {
+            matches!(&node.kind, NodeKind::Text(text) if text.as_ref().starts_with("Entry "))
+        }).count();
+        peak_rows = peak_rows.max(lines);
+        let runs = frame
+            .commands()
+            .iter()
+            .filter(|cmd| matches!(cmd.op, FrameOp::Draw(FrameDraw::GlyphRun(_))))
+            .count();
+        assert!(
+            runs >= 8,
+            "tick {index} visible={visible} y={y} mounted={lines} runs={runs}"
+        );
+        if visible && settings.is_empty() {
+            assert!(y > last, "scroll stalled at tick {index} offset={y}");
+            last = y;
+            scroll_frames += 1;
+        }
+        if history_visible && !visible {
+            settings.push(sample);
+        }
+        history_visible = visible;
+        rows.push(sample);
+        if settings.len() == 41 {
+            break;
+        }
+    }
+    eprintln!(
+        "scroll_frames={scroll_frames} distance={last} max_mounted={peak_rows} settings_opens={}",
+        settings.len()
+    );
+    assert!(scroll_frames >= FRAMES && last >= 18_000.);
+    assert!((12..80).contains(&peak_rows));
+    assert_eq!(settings.len(), 41);
+    report("history", &rows);
+    report("scroll", &rows[..scroll_frames as usize]);
+    report("settings_cold", &settings[..1]);
+    report("settings_hot", &settings[1..]);
 }

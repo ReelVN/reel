@@ -1,0 +1,48 @@
+fn setting(label, value) {
+    row(width: 790, height: 48) {
+        text(label, width: 280, font_size: 20, color: "#eeeeff");
+        slider(width: 500, height: 32, min: 0, max: 100, value: value);
+    }
+}
+
+fn main() {
+    game.configure(width: 960, height: 544, frame_rate: 60);
+    let log = [];
+    for i in 0..500 {
+        log.append(f"Entry {i}   /   Mira     The train is pulling in. Have you seen my blue notebook?");
+    }
+    let rows = list(|| log, key: |entry| entry, virtual: true, build: |item| column(height: 40) {
+        text(item.value, width: 900, font_size: 19, color: "#fefaff");
+    });
+    let history = scroll(x: 30, y: 60, width: 900, height: 480) { rows };
+    let root = stack(width: 960, height: 544, background: "#15203d") {
+        text("Dialogue history", x: 30, y: 12, font_size: 28, color: "#ffd884");
+        history;
+    };
+    stage.replace(root);
+    await delay(0.1).run();
+    await tween(history, scroll_y: 19000, duration: 4, easing: "linear").run();
+    history.visible = false;
+    let panel = root.add(stack(width: 960, height: 544, background: "#232036") {
+        text("Settings", x: 76, y: 30, font_size: 32, color: "#ffd884");
+        column(x: 80, y: 95, width: 800) {
+            setting("Text speed", 54);
+            setting("Auto advance", 25);
+            setting("Window opacity", 85);
+            setting("Master volume", 82);
+            setting("Music", 38);
+            setting("Voices", 95);
+            setting("Sound effects", 61);
+            button("Restore defaults", width: 260, height: 48);
+        }
+    });
+    for i in 0..40 {
+        await delay(0.05).run();
+        panel.visible = false;
+        history.visible = true;
+        await delay(0.05).run();
+        history.visible = false;
+        panel.visible = true;
+    }
+    narrator("Settings");
+}

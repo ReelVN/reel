@@ -279,6 +279,7 @@ impl Game {
         if matches!(result?, Progress::Stage) {
             self.publish_stage();
         }
+        self.wake_ready();
         Ok(())
     }
     pub fn has_runnable_tasks(&self) -> bool {
