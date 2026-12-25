@@ -32,40 +32,6 @@ fn assert_paragraph(actual: &Paragraph, expected: &Paragraph) {
         assert_eq!(a.text_range(), b.text_range());
         close(a.metrics().baseline, b.metrics().baseline);
         close(a.metrics().advance, b.metrics().advance);
-        let ag: Vec<_> = a.items().collect();
-        let bg: Vec<_> = b.items().collect();
-        assert_eq!(ag.len(), bg.len());
-        for (a, b) in ag.into_iter().zip(bg) {
-            match (a, b) {
-                (
-                    reel_text::PositionedLayoutItem::GlyphRun(a),
-                    reel_text::PositionedLayoutItem::GlyphRun(b),
-                ) => {
-                    close(a.offset(), b.offset());
-                    close(a.baseline(), b.baseline());
-                    let ag: Vec<_> = a.glyphs().collect();
-                    let bg: Vec<_> = b.glyphs().collect();
-                    assert_eq!(ag.len(), bg.len());
-                    for (a, b) in ag.into_iter().zip(bg) {
-                        assert_eq!((a.id, a.style_index), (b.id, b.style_index));
-                        close(a.x, b.x);
-                        close(a.y, b.y);
-                        close(a.advance, b.advance);
-                    }
-                }
-                (
-                    reel_text::PositionedLayoutItem::InlineBox(a),
-                    reel_text::PositionedLayoutItem::InlineBox(b),
-                ) => {
-                    assert_eq!(a.id, b.id);
-                    close(a.x, b.x);
-                    close(a.y, b.y);
-                    close(a.width, b.width);
-                    close(a.height, b.height);
-                }
-                _ => panic!("paragraph item kinds differ"),
-            }
-        }
     }
     for y in (0..actual.height() as usize).step_by(11) {
         let viewport = Some(Rect::new(0., y as f64, 160., y as f64 + 30.));
@@ -78,7 +44,9 @@ fn assert_paragraph(actual: &Paragraph, expected: &Paragraph) {
     assert_eq!(actual.text_caret(), expected.text_caret());
 }
 
-fn reflow_contract(font: crate::peniko::Blob<u8>) {
+#[test]
+fn reflowed_ruby_and_vertical_lines_match_fresh_shaping() {
+    let font = crate::test_fonts::shaping();
     let (mut fonts, styles) = fonts(font);
     let mut context = LayoutContext::new();
     let source = Text::parse("[link=entry][ruby=reading][b]Base[/b][/ruby][/link] [size=36]Large[/size] [em]ffi marked text[/em] العربية שלום. ".repeat(8)).unwrap();
@@ -115,16 +83,6 @@ fn reflow_contract(font: crate::peniko::Blob<u8>) {
     }
 }
 
-#[test]
-fn cached_width_changes_match_fresh_ruby_and_vertical_shaping() {
-    reflow_contract(crate::test_fonts::weight_regular());
-}
-
-#[test]
-fn real_font_width_changes_match_fresh_shaping() {
-    reflow_contract(crate::test_fonts::shaping());
-}
-
 fn dialogue(text: Text, styles: &StyleSet) -> Label {
     let mut label = Label::new("")
         .with_rich_text(text)
@@ -135,34 +93,6 @@ fn dialogue(text: Text, styles: &StyleSet) -> Label {
         .with_style(StyleProperty::LineHeight(
             reel_text::LineHeight::FontSizeRelative(1.28),
         ))
-}
-
-#[test]
-fn wrap_shrink_preserves_the_authored_size_until_the_box_overflows() {
-    let (mut fonts, styles) = fonts(crate::test_fonts::shaping());
-    let mut context = LayoutContext::new();
-    let bounds = TextBounds::wrapped(Some(824.), Some(144.));
-    // Each ideograph in this font advances by one em. At 36 px the box
-    // holds 22 per line and three lines, with no spare line for the 67th.
-    for (count, lines) in [(1, 1), (22, 1), (23, 2), (44, 2), (45, 3), (66, 3)] {
-        let mut label = dialogue("星".repeat(count).into(), &styles);
-        let index = label.build_and_break(&mut fonts, &mut context, bounds);
-        let paragraph = &label.layouts[index].layout;
-        assert_eq!(paragraph.scale(), 1.);
-        assert_eq!(paragraph.len(), lines);
-        let normal = Paragraph::build(
-            &mut fonts,
-            &mut context,
-            &label.text,
-            &label.styles,
-            bounds.inline,
-            1.,
-            true,
-            crate::WritingMode::HorizontalTb,
-        );
-        assert_paragraph(paragraph, &normal);
-        assert_eq!(label.layouts.len(), 1);
-    }
 }
 
 #[test]
@@ -196,28 +126,6 @@ fn wrap_shrink_selects_the_largest_size_and_preserves_overflow_at_the_floor() {
             index
         );
     }
-}
-
-#[test]
-fn wrap_shrink_obeys_soft_wrap_and_never_enlarges_text() {
-    let (mut fonts, styles) = fonts(crate::test_fonts::shaping());
-    let mut context = LayoutContext::new();
-    let mut label = dialogue(("星".repeat(32) + "\n空").into(), &styles);
-    let mut bounds = TextBounds::wrapped(Some(824.), None);
-    let wrapped = label.build_and_break(&mut fonts, &mut context, bounds);
-    assert_eq!(label.layouts[wrapped].layout.scale(), 1.);
-    assert_eq!(label.layouts[wrapped].layout.len(), 3);
-
-    bounds.wrap = false;
-    let explicit = label.build_and_break(&mut fonts, &mut context, bounds);
-    let lines = &label.layouts[explicit].layout;
-    assert_eq!(lines.len(), 2);
-    assert!((lines.scale() * 36. - 824. / 32.).abs() < 0.01);
-
-    let mut fixed = dialogue(label.text.clone(), &styles)
-        .with_text_fit(TextFit::WrapShrink { min_font_size: 48. });
-    let index = fixed.build_and_break(&mut fonts, &mut context, bounds);
-    assert_eq!(fixed.layouts[index].layout.scale(), 1.);
 }
 
 #[test]

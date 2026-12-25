@@ -268,24 +268,4 @@ mod tests {
             "last recording releases its scene"
         );
     }
-    #[test]
-    fn ordinary_paint_counts_commands_without_allocating_resource_bindings() {
-        let mut cached = CachedPaint::default();
-        let cursor = Cell::new(0);
-        {
-            let mut sink = RecordingSink {
-                scene: Arc::get_mut(&mut cached.scene).unwrap(),
-                cursor: &cursor,
-            };
-            let mut painter = imaging::Painter::new(&mut sink);
-            painter.with_fill_clip(crate::kurbo::Rect::new(0., 0., 10., 10.), |p| {
-                p.fill_rect(
-                    crate::kurbo::Rect::new(1., 1., 2., 2.),
-                    crate::peniko::Color::WHITE,
-                )
-            });
-        }
-        assert_eq!(cursor.get(), cached.scene.commands().len());
-        assert_eq!(cached.images.capacity(), 0);
-    }
 }

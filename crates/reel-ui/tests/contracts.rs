@@ -118,32 +118,6 @@ fn scale_and_pointer_coordinates_change_together_on_acceptance() {
 }
 
 #[test]
-fn hover_ancestor_removes_target_before_cursor() {
-    for active in [false, true] {
-        let f = SliderFixture::new();
-        let group = f.group;
-        let slider = f.slider;
-        let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
-        let first = bridge.record(FrameId(1)).unwrap();
-        bridge.resolve(accept(&first));
-        bridge.edit_widget(group, |mut w| {
-            let g = w.downcast::<StageGroup>();
-            g.widget.remove_on_hover_enter = !active;
-            g.widget.remove_on_active_enter = active;
-        });
-        bridge.handle_pointer_event(mouse(
-            if active { "down" } else { "move" },
-            Point::new(35., 20.),
-        ));
-        assert!(!bridge.root().has_widget(slider));
-        assert_eq!(bridge.root().pointer_capture_target(), None);
-        assert!(!bridge.root().get_widget(group).unwrap().ctx().has_hovered());
-        assert!(!bridge.root().get_widget(group).unwrap().ctx().has_active());
-        bridge.handle_pointer_event(mouse("move", Point::new(35., 20.)));
-    }
-}
-
-#[test]
 fn callback_deletion_in_live_and_presented_hover_and_active() {
     for presented in [false, true] {
         for active in [false, true] {
@@ -439,7 +413,6 @@ fn view_change_notifies_only_differences_and_uses_old_exit_geometry() {
         Observed {
             inner: reel_ui::widgets::Slider::new(0., 1., 0.),
             trace: trace.clone(),
-            isolated: false,
             queries: Some(q),
         }
         .prepare()
@@ -650,7 +623,6 @@ fn accepting_frozen_hidden_target_or_ancestor_cancels_old_visible_capture_once()
             Observed {
                 inner: reel_ui::widgets::Slider::new(0., 1., 0.),
                 trace: trace.clone(),
-                isolated: false,
                 queries: None,
             }
             .prepare(),

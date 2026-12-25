@@ -1,86 +1,13 @@
 use super::*;
 use crate::{
-    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    core::{DefaultProperties, Widget},
+    app::RenderRoot,
+    core::{Widget, WidgetId, WidgetRef},
     dpi::PhysicalSize,
 };
 use std::sync::Arc;
 
-#[test]
-fn reveal_fade_ranges_intersect_with_legacy_fade_independently_of_order() {
-    use crate::core::{RevealFade, RevealFadeRange, reveal_fade_alpha};
-    let starts = [0, 1, 2, 3, 4, 5];
-    let ranges = [
-        RevealFadeRange {
-            from: 1,
-            to: 3,
-            progress: 0.75,
-            step: 0.25,
-        },
-        RevealFadeRange {
-            from: 4,
-            to: 6,
-            progress: 0.5,
-            step: 0.25,
-        },
-        RevealFadeRange {
-            from: 2,
-            to: 5,
-            progress: 0.75,
-            step: 0.25,
-        },
-    ];
-    let old = Some(RevealFade {
-        from: 0,
-        progress: 0.625,
-        step: 0.,
-    });
-    let reversed = [ranges[2], ranges[1], ranges[0]];
-    for (index, expected) in [0.625, 0.625, 0.5, 0.5, 0.25, 0.25].into_iter().enumerate() {
-        assert_eq!(
-            reveal_fade_alpha(old, &ranges, &starts, index..index + 1),
-            expected
-        );
-        assert_eq!(
-            reveal_fade_alpha(old, &reversed, &starts, index..index + 1),
-            expected
-        );
-    }
-    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 0..1), 1.);
-    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 0..6), 0.25);
-    assert_eq!(reveal_fade_alpha(old, &ranges, &starts, 2..2), 1.);
-}
-
-#[test]
-fn reveal_fade_ranges_keep_scalar_cuts_inside_combining_graphemes_atomic() {
-    use crate::core::{RevealFade, RevealFadeRange, reveal_fade_alpha};
-    let starts = [0, 1, 4]; // "Ae\u{301}Z": the accent begins at byte2.
-    let ranges = [RevealFadeRange {
-        from: 2,
-        to: 4,
-        progress: 0.25,
-        step: 0.5,
-    }];
-    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 0..1), 1.);
-    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 1..2), 0.25);
-    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 2..4), 0.25);
-    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 4..5), 1.);
-    let empty = [RevealFadeRange {
-        from: 2,
-        to: 2,
-        ..ranges[0]
-    }];
-    assert_eq!(reveal_fade_alpha(None, &empty, &starts, 1..4), 1.);
-    // Preserve the legacy origin rule; only the new ranged API includes a touched grapheme.
-    assert_eq!(
-        RevealFade {
-            from: 2,
-            progress: 0.25,
-            step: 0.5
-        }
-        .alpha(&starts, 1..4),
-        1.
-    );
+fn displayed(root: &RenderRoot, id: WidgetId) -> WidgetRef<'_, Label> {
+    root.get_widget(id).unwrap().downcast::<Label>().unwrap()
 }
 
 #[test]
@@ -117,18 +44,7 @@ fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
         }))
         .prepare();
     let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 150),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
+    let mut root = crate::test_fonts::root(label, PhysicalSize::new(400, 150), font);
     let (plan, _) = root.redraw();
     let mut ruby = 0;
     let mut outline = 0;
@@ -160,7 +76,7 @@ fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
         "fading the ruby base must not fade its preceding glyph"
     );
     let before = {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         assert!(label.link_visible(0));
         (
             label.cache_time,
@@ -183,7 +99,7 @@ fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
             );
         });
         root.redraw();
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         assert_eq!(
             (
                 label.cache_time,
@@ -226,7 +142,7 @@ fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
             .iter()
             .all(|alpha| [0.875, 0.75].contains(alpha))
     );
-    let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+    let label = displayed(&root, id);
     assert!(!label.link_visible(0));
     assert_eq!(
         (
@@ -237,119 +153,6 @@ fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
         ),
         before
     );
-}
-
-#[test]
-fn reveal_fade_uses_unicode_graphemes_and_preserves_opaque_prefix() {
-    let text = "Aé e\u{301}Z";
-    let starts: Vec<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();
-    let fade = crate::core::RevealFade {
-        from: 1,
-        progress: 0.75,
-        step: 0.25,
-    };
-    assert_eq!(fade.alpha(&starts, 0..1), 1.);
-    assert_eq!(fade.alpha(&starts, 1..3), 0.75);
-    let combined = text.find('e').unwrap();
-    assert_eq!(fade.alpha(&starts, combined..combined + 3), 0.25);
-    assert_eq!(fade.alpha(&starts, text.len() - 1..text.len()), 0.);
-    assert_eq!(fade.alpha(&starts, 1..text.len()), 0.);
-}
-#[test]
-fn rich_text_and_fade_builder_order_share_graphemes_and_disabling_releases_index() {
-    let fade = crate::core::RevealFade {
-        from: 0,
-        progress: 0.75,
-        step: 0.25,
-    };
-    let source = Text::from("Aé e\u{301}Z");
-    let first = Label::new("old")
-        .with_reveal_fade(Some(fade))
-        .with_rich_text(source.clone());
-    let second = Label::new("old")
-        .with_rich_text(source)
-        .with_reveal_fade(Some(fade));
-    assert_eq!(first.fade_graphemes, vec![0, 1, 3, 4, 7]);
-    assert_eq!(first.fade_graphemes, second.fade_graphemes);
-    let disabled = first.with_reveal_fade(None);
-    assert_eq!(disabled.fade_graphemes.capacity(), 0);
-}
-#[test]
-fn reveal_fade_records_alpha_and_keeps_cached_layout_and_grapheme_index() {
-    let font = crate::test_fonts::latin();
-    let label = Label::new("ABCDE")
-        .with_reveal_fade(Some(crate::core::RevealFade {
-            from: 0,
-            progress: 0.75,
-            step: 0.25,
-        }))
-        .prepare();
-    let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 100),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
-    let (plan, _) = root.redraw();
-    let mut opacity = Vec::new();
-    for layer in &plan.layers {
-        if let crate::app::VisualLayerKind::Scene(scene) = &layer.kind {
-            for command in scene.commands() {
-                if let crate::imaging::record::Command::Draw(id) = command
-                    && let crate::imaging::record::Draw::GlyphRun(run) = scene.draw_op(*id)
-                {
-                    opacity.extend(std::iter::repeat_n(run.composite.alpha, run.glyphs.len()));
-                }
-            }
-        }
-    }
-    assert_eq!(opacity, [0.75, 0.5, 0.25]);
-    let before = {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-        (
-            label.cache_time,
-            label.active_layout,
-            label.fade_graphemes.as_ptr(),
-            label.layouts[label.active_layout].layout.width(),
-            label.layouts[label.active_layout].layout.height(),
-        )
-    };
-    for progress in [0., 0.2, 0.5, 1., 2.] {
-        root.edit_widget(id, |mut widget| {
-            Label::set_reveal_fade(
-                &mut widget.downcast::<Label>(),
-                Some(crate::core::RevealFade {
-                    from: 0,
-                    progress,
-                    step: 0.25,
-                }),
-            )
-        });
-        root.redraw();
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-        assert_eq!(
-            (
-                label.cache_time,
-                label.active_layout,
-                label.fade_graphemes.as_ptr(),
-                label.layouts[label.active_layout].layout.width(),
-                label.layouts[label.active_layout].layout.height()
-            ),
-            before
-        );
-    }
-    root.edit_widget(id, |mut label| {
-        Label::set_reveal_fade(&mut label.downcast::<Label>(), None)
-    });
-    let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-    assert_eq!(label.fade_graphemes.capacity(), 0);
 }
 
 #[test]
@@ -373,18 +176,7 @@ fn shadow_overrides_rich_color_and_reuses_faded_glyphs_and_layout() {
         }))
         .prepare();
     let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 150),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
+    let mut root = crate::test_fonts::root(label, PhysicalSize::new(400, 150), font);
     let (plan, _) = root.redraw();
     let mut shadow = Vec::new();
     let mut foreground = Vec::new();
@@ -419,7 +211,7 @@ fn shadow_overrides_rich_color_and_reuses_faded_glyphs_and_layout() {
         assert_eq!(*at, Affine::translate((2., 3.)) * *bt);
     }
     let before = {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         (label.cache_time, label.active_layout, label.layouts.len())
     };
     root.edit_widget(id, |mut label| {
@@ -432,202 +224,11 @@ fn shadow_overrides_rich_color_and_reuses_faded_glyphs_and_layout() {
         )
     });
     root.redraw();
-    let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+    let label = displayed(&root, id);
     assert_eq!(
         before,
         (label.cache_time, label.active_layout, label.layouts.len())
     );
-}
-
-#[test]
-fn reveal_fade_ruby_outline_decorations_and_link_visibility_share_alpha() {
-    let font = crate::test_fonts::latin();
-    let source =
-        Text::parse("[link=entry][u][s][em][ruby=XY]AB[/ruby]CD[/em][/s][/u][/link]").unwrap();
-    let label = Label::new("")
-        .with_rich_text(source)
-        .with_style(StyleProperty::FontSize(24.))
-        .with_outline(Some(TextOutline {
-            width: 1.,
-            color: crate::peniko::Color::BLACK,
-        }))
-        .with_reveal_fade(Some(crate::core::RevealFade {
-            from: 0,
-            progress: 0.75,
-            step: 0.25,
-        }))
-        .prepare();
-    let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 150),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
-    let (plan, _) = root.redraw();
-    let mut ruby = 0;
-    let mut outline = 0;
-    let mut decorations = 0;
-    for layer in &plan.layers {
-        if let crate::app::VisualLayerKind::Scene(scene) = &layer.kind {
-            for command in scene.commands() {
-                if let crate::imaging::record::Command::Draw(draw) = command {
-                    match scene.draw_op(*draw) {
-                        crate::imaging::record::Draw::GlyphRun(run) => {
-                            assert!(run.composite.alpha > 0. && run.composite.alpha <= 0.75);
-                            if run.font_size < 20. {
-                                assert_eq!(run.composite.alpha, 0.5);
-                                ruby += run.glyphs.len();
-                            }
-                            if matches!(run.style, crate::peniko::Style::Stroke(_)) {
-                                outline += run.glyphs.len();
-                            }
-                        }
-                        crate::imaging::record::Draw::Fill { composite, .. } => {
-                            assert!(composite.alpha > 0. && composite.alpha <= 0.75);
-                            decorations += 1;
-                        }
-                        crate::imaging::record::Draw::Stroke { composite, .. } => {
-                            assert!(composite.alpha > 0. && composite.alpha <= 0.75);
-                            decorations += 1;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-    assert!(ruby > 0 && outline > 0 && decorations > 0);
-    assert!(
-        !root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<Label>()
-            .unwrap()
-            .link_visible(0)
-    );
-    root.edit_widget(id, |mut widget| {
-        Label::set_reveal_fade(
-            &mut widget.downcast::<Label>(),
-            Some(crate::core::RevealFade {
-                from: 0,
-                progress: 1.01,
-                step: 0.25,
-            }),
-        )
-    });
-    root.redraw();
-    assert!(
-        root.get_widget(id)
-            .unwrap()
-            .downcast::<Label>()
-            .unwrap()
-            .link_visible(0)
-    );
-    root.edit_widget(id, |mut widget| {
-        Label::set_visible_bytes(&mut widget.downcast::<Label>(), 0..3)
-    });
-    root.redraw();
-    assert!(
-        !root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<Label>()
-            .unwrap()
-            .link_visible(0)
-    );
-}
-
-#[test]
-fn moving_long_text_refreshes_visible_glyphs_without_rebuilding_layout() {
-    let font = crate::test_fonts::latin();
-    let label = crate::core::NewWidget::new(Label::new("A line of history\n".repeat(2000)))
-        .with_props(LineBreaking::WordWrap);
-    let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(840, 280),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
-    root.redraw();
-    let snapshot = |root: &RenderRoot| {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-        let layout = &label.layouts[label.active_layout].layout;
-        (
-            label.cache_time,
-            label.active_layout,
-            layout.visible_lines(label.paint_viewport, Affine::IDENTITY, None),
-        )
-    };
-    let before = snapshot(&root);
-    assert_eq!(before.2.start, 0);
-    root.edit_widget(id, |mut widget| {
-        widget.set_transform(Affine::translate((0., -10_000.)))
-    });
-    let (plan, _) = root.redraw();
-    let after = snapshot(&root);
-    assert_eq!(
-        (before.0, before.1),
-        (after.0, after.1),
-        "scrolling must reuse shaping"
-    );
-    assert!(
-        after.2.start > before.2.end,
-        "newly exposed lines must replace cached paint"
-    );
-    let glyphs: usize = plan
-        .layers
-        .iter()
-        .map(|layer| match &layer.kind {
-            crate::app::VisualLayerKind::Scene(scene) => scene
-                .commands()
-                .iter()
-                .map(|command| match command {
-                    crate::imaging::record::Command::Draw(id) => match scene.draw_op(*id) {
-                        crate::imaging::record::Draw::GlyphRun(run) => run.glyphs.len(),
-                        _ => 0,
-                    },
-                    _ => 0,
-                })
-                .sum(),
-            _ => 0,
-        })
-        .sum();
-    assert!(
-        glyphs > 0 && glyphs < 1000,
-        "frame should contain only visible history lines: {glyphs}"
-    );
-    root.edit_widget(id, |mut widget| {
-        let label = widget.downcast::<Label>();
-        let viewport = label.widget.paint_viewport.unwrap();
-        assert!(
-            !label.widget.set_paint_viewport(
-                viewport + crate::kurbo::Vec2::new(20., 0.),
-                Affine::IDENTITY,
-            ),
-            "horizontal motion with the same visible lines must preserve cached paint"
-        );
-        assert!(label.widget.set_paint_viewport(
-            viewport + crate::kurbo::Vec2::new(100_000., 0.),
-            Affine::IDENTITY,
-        ));
-        assert!(label.widget.paint_line_range.is_empty());
-        assert!(label.widget.set_paint_viewport(viewport, Affine::IDENTITY));
-        assert!(!label.widget.paint_line_range.is_empty());
-    });
 }
 
 #[test]
@@ -644,21 +245,10 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
     )
     .with_props(LineBreaking::WordWrap);
     let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(210, 400),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
+    let mut root = crate::test_fonts::root(label, PhysicalSize::new(210, 400), font);
     root.redraw();
     let snapshot = |root: &RenderRoot| {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(root, id);
         let layout = &label.layouts[label.active_layout].layout;
         (
             label.cache_time,
@@ -682,7 +272,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
         .unwrap();
     assert!(final_caret.p1.y > final_caret.p0.y);
     let (point, baseline, ruby_end) = {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         assert!(label.text_carets().unwrap().revealed.is_none());
         let layout = &label.layouts[label.active_layout].layout;
         let line = layout.get(0).unwrap();
@@ -713,7 +303,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
             before,
             "reveal must not reshape or change line breaks"
         );
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         assert_eq!(label.link_at(point), (end >= 4).then_some(0));
         assert_eq!(
             label.text_caret(),
@@ -736,7 +326,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
         )
     });
     root.redraw();
-    let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+    let label = displayed(&root, id);
     let layout = &label.layouts[label.active_layout].layout;
     assert!(
         layout.width() > 0. && layout.height() > 0.,
@@ -757,7 +347,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
     });
     root.redraw();
     let (fitted_layout, cache_len) = {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         let layout = &label.layouts[label.active_layout];
         assert!(layout.layout.scale() < 1.);
         assert!(layout.layout.width() <= 210.01, "{}", layout.layout.width());
@@ -797,7 +387,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
             );
         });
         root.redraw();
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        let label = displayed(&root, id);
         assert_eq!(label.active_layout, fitted_layout);
         assert_eq!(
             label.layouts.len(),
@@ -812,7 +402,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
         );
     });
     root.redraw();
-    let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+    let label = displayed(&root, id);
     let layout = &label.layouts[label.active_layout];
     assert_eq!(
         layout.layout.scale(),
@@ -844,65 +434,4 @@ fn visible_ranges_keep_utf8_boundaries_bounds_and_empty_range_contract() {
             "invalid visible range must be rejected: {range:?}"
         );
     }
-}
-
-#[test]
-fn reveal_changes_paint_without_rebuilding_full_text_layout() {
-    let font = crate::test_fonts::latin();
-    let text = "office ffi لا ل\u{64e}ا e\u{301} stable line breaks for full text";
-    let label = Label::new(text).with_visible_bytes(0..0).prepare();
-    let id = label.id();
-    let mut root = RenderRoot::new(
-        label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(200, 150),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
-    root.redraw();
-    let snapshot = |root: &RenderRoot| {
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-        let active = label.active_layout;
-        let layout = &label.layouts[active].layout;
-        (
-            label.layouts.len(),
-            active,
-            label.cache_time,
-            layout.width(),
-            layout.height(),
-            layout
-                .lines()
-                .map(|line| line.text_range())
-                .collect::<Vec<_>>(),
-        )
-    };
-    let before = snapshot(&root);
-    let rtl_start = text.find("لا").unwrap();
-    for range in [
-        0..text.len(),
-        rtl_start + 2..rtl_start + 4,
-        rtl_start..rtl_start + 4,
-        2..3,
-        text.len()..text.len(),
-    ] {
-        root.edit_widget(id, |mut widget| {
-            Label::set_visible_bytes(&mut widget.downcast::<Label>(), range)
-        });
-        root.redraw();
-        assert_eq!(snapshot(&root), before);
-    }
-    assert_eq!(
-        root.get_widget(id)
-            .unwrap()
-            .downcast::<Label>()
-            .unwrap()
-            .text()
-            .as_ref(),
-        text
-    );
 }

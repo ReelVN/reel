@@ -31,7 +31,6 @@ fn real_uncaptured_pointer_dispatch_allocations() {
                 Observed {
                     inner: reel_ui::widgets::Slider::new(0., 1., 0.),
                     trace: trace.clone(),
-                    isolated: false,
                     queries: None,
                 }
                 .prepare(),

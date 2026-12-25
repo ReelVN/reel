@@ -14,7 +14,7 @@ struct Fixture {
 }
 fn fixture() -> Fixture {
     let trace = Trace::default();
-    let control = || image_button(trace.clone(), false).0;
+    let control = || image_button(trace.clone());
     let mut group = StageGroup::new(trace.clone(), 1., Rect::new(0., 0., 400., 300.));
     let outside = group.add(control(), Point::new(10., 10.), Size::new(80., 40.));
     let mut panel = StageGroup::new(trace.clone(), 1., Rect::new(0., 0., 300., 180.));

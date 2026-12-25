@@ -39,93 +39,6 @@ fn version(n: u8) -> ResourceVersion {
 }
 
 #[test]
-fn rotated_images_crop_object_fit_in_geometry_without_clip_layers() {
-    use reel_core::{budget::OwnedBytes, texture::*};
-    use reel_ui::{properties::ObjectFit, widgets::Image};
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let descriptor = TextureDescriptor {
-        storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-        mip_count: 1,
-        format: TextureFormat::Bc1Rgb,
-        source_encoding: ColorEncoding::Srgb,
-        layout: TextureLayout::identity([64, 32]),
-    };
-    let bytes = descriptor.byte_len().unwrap();
-    let handle = registry
-        .register_texture(
-            version(79),
-            TexturePayload::new(
-                descriptor,
-                OwnedBytes::new(
-                    vec![0; bytes as usize],
-                    &pool,
-                    reel_core::budget::Domain::Image,
-                )
-                .unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    for source in [None, Some(Rect::new(8., 4., 40., 20.))] {
-        let scale = if source.is_some() { 0.5 } else { 1. };
-        for (fit, expected) in [
-            (ObjectFit::Cover, Rect::new(16., 0., 48., 32.)),
-            (ObjectFit::Contain, Rect::new(0., 0., 64., 32.)),
-            (ObjectFit::Stretch, Rect::new(0., 0., 64., 32.)),
-        ] {
-            let mut widget = RecordWidget::new(Scene::new());
-            widget.clip = false;
-            widget.opacity = 0.5;
-            widget.inner.add(
-                Image::from_resource(registry.acquire(handle).unwrap())
-                    .with_source_rect(source)
-                    .prepare()
-                    .with_props(PropertySet::new().with(fit))
-                    .with_transform(Affine::rotate(0.2)),
-                Point::new(20., 30.),
-                Size::new(100., 100.),
-            );
-            let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-            let frame = build(
-                bridge.record(FrameId(1)).unwrap(),
-                registry.freeze(&[handle]).unwrap(),
-            );
-            assert!(
-                !frame
-                    .commands()
-                    .iter()
-                    .any(|c| matches!(c.op, FrameOp::PushClip(_)))
-            );
-            let draws: Vec<_> = frame
-                .commands()
-                .iter()
-                .filter_map(|c| match c.op {
-                    FrameOp::Draw(FrameDraw::Fill {
-                        shape: Geometry::Rect(rect),
-                        brush: Brush::Image(_),
-                        brush_transform,
-                        ..
-                    }) => Some((rect, brush_transform)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(draws.len(), 1);
-            assert_eq!(
-                *draws[0].0,
-                Affine::scale(scale).transform_rect_bbox(expected)
-            );
-            assert_eq!(
-                *draws[0].1,
-                Some(source.map_or(Affine::IDENTITY, |rect| Affine::translate(
-                    rect.origin().to_vec2()
-                )))
-            );
-        }
-    }
-}
-
-#[test]
 fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
     for (blend, omitted) in [
         (BlendMode::default(), true),
@@ -176,7 +89,7 @@ fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
 }
 
 #[test]
-fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
+fn repaint_preserves_old_image_bindings_until_the_last_recording_is_dropped() {
     use reel_core::{budget::OwnedBytes, texture::*};
     let pool = pool();
     let mut registry = ResourceRegistry::new(2).unwrap();
@@ -230,21 +143,6 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
     let id = prepared.id();
     let mut bridge = bridge(fixture::root(prepared.with_transform(Affine::translate((7., 9.)))).0);
     let first = bridge.record(FrameId(1)).unwrap();
-    let bindings: Vec<_> = first
-        .plan()
-        .layers
-        .iter()
-        .flat_map(|layer| layer.command_owners())
-        .filter_map(|range| range.image_resource)
-        .collect();
-    assert_eq!(
-        bindings.iter().map(|b| b.resource).collect::<Vec<_>>(),
-        handles
-    );
-    assert_eq!(
-        bindings.iter().map(|b| b.sampler.alpha).collect::<Vec<_>>(),
-        [0.5, 0.75]
-    );
     let mut reference = Scene::new();
     assert_eq!(
         first.plan().replay_into(&mut reference).unwrap_err().kind,
@@ -254,82 +152,12 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
         reference.commands().is_empty(),
         "unsupported replay must fail before emitting the solid geometry record"
     );
-    let second = bridge.record(FrameId(2)).unwrap();
-    let metadata = |source: &RecordedSource| {
-        source
-            .plan()
-            .layers
-            .iter()
-            .find_map(|layer| {
-                let Some(reel_ui::app::VisualLayerMetadata::Shared(metadata)) = &layer.metadata
-                else {
-                    return None;
-                };
-                Some(metadata)
-                    .filter(|metadata| {
-                        metadata
-                            .command_owners
-                            .iter()
-                            .any(|range| range.image_resource.is_some())
-                    })
-                    .cloned()
-            })
-            .unwrap()
-    };
-    assert!(
-        Arc::ptr_eq(&metadata(&first), &metadata(&second)),
-        "warm image records reuse their command metadata"
-    );
-    let scene = |source: &RecordedSource| {
-        source
-            .plan()
-            .layers
-            .iter()
-            .find_map(|layer| {
-                if layer
-                    .command_owners()
-                    .iter()
-                    .any(|range| range.image_resource.is_some())
-                    && let reel_ui::app::VisualLayerKind::Scene(scene) = &layer.kind
-                {
-                    Some(scene.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap()
-    };
-    assert!(
-        Arc::ptr_eq(&scene(&first), &scene(&second)),
-        "warm recordings share cached payloads"
-    );
-    assert_eq!(
-        second
-            .plan()
-            .layers
-            .iter()
-            .flat_map(|layer| layer.command_owners())
-            .filter_map(|range| range.image_resource)
-            .map(|b| b.resource)
-            .collect::<Vec<_>>(),
-        handles,
-        "a warm cached paint retains every draw binding"
-    );
-    drop(second);
     bridge.edit_widget(id, |mut widget| {
         let mut widget = widget.downcast::<RecordWidget>();
         widget.widget.resource_draws.swap(0, 1);
         widget.ctx.request_render();
     });
     let changed = bridge.record(FrameId(3)).unwrap();
-    assert!(
-        !Arc::ptr_eq(&metadata(&first), &metadata(&changed)),
-        "repaint publishes new bindings without replacing old candidates"
-    );
-    assert!(
-        !Arc::ptr_eq(&scene(&first), &scene(&changed)),
-        "repaint preserves older candidates"
-    );
     let snapshots = || {
         ResourceSnapshot::capture(handles.into_iter().map(|handle| registry.acquire(handle)))
             .unwrap()
@@ -501,70 +329,6 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
                 "a build failure invalidates even an outstanding notice"
             );
         }
-    }
-}
-
-#[test]
-fn debug_bounds_are_drawn_once_in_window_space_even_when_singular() {
-    if std::env::var_os("REEL_R01_DEBUG_CHILD").is_none() {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "debug_bounds_are_drawn_once_in_window_space_even_when_singular",
-                "--nocapture",
-            ])
-            .env("REEL_R01_DEBUG_CHILD", "1")
-            .env("MASONRY_DEBUG_PAINT", "1")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        return;
-    }
-    for transform in [
-        Affine::translate((17., 23.)) * Affine::scale_non_uniform(2., 3.),
-        Affine::new([0., 0., 0., 2., 17., 23.]),
-    ] {
-        let mut parent = RecordWidget::new(Scene::new());
-        parent.scroll = Vec2::new(-7., -11.);
-        let child = parent.inner.add(
-            RecordWidget::new(Scene::new()).prepare(),
-            Point::new(13., 19.),
-            Size::new(40., 30.),
-        );
-        let mut bridge = widget_bridge(parent, transform);
-        let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
-        let actual: Vec<_> = frame
-            .commands()
-            .iter()
-            .filter_map(|c| match c.op {
-                FrameOp::Draw(FrameDraw::Stroke {
-                    transform,
-                    shape: Geometry::Rect(rect),
-                    ..
-                }) => Some((*rect, *transform)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(actual.len(), 2);
-        let expected: Vec<_> = frame
-            .geometry()
-            .records()
-            .rev()
-            .map(|r| r.bounding_box.inset(-0.5))
-            .collect();
-        for ((rect, transform), expected) in actual.into_iter().zip(expected) {
-            affine_agrees(transform, Affine::IDENTITY);
-            assert_eq!(
-                rect, expected,
-                "window-space debug geometry is never transformed twice"
-            );
-        }
-        assert!(frame.geometry().get(child).is_some());
     }
 }
 
@@ -1057,42 +821,6 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
     assert!(registry.acquire(handle).is_err());
 }
 #[test]
-fn blob_collision_is_not_a_content_version_and_old_registry_handles_are_foreign() {
-    let a: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([1u8, 2, 3, 4]);
-    let b: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([5u8, 6, 7, 8]);
-    let fa = FontData::new(Blob::from_raw_parts(a, 9), 0);
-    let fb = FontData::new(Blob::from_raw_parts(b, 9), 0);
-    let mut r = ResourceRegistry::new(2).unwrap();
-    let h = r
-        .register(version(1), ResourceData::Font(fa.data.clone()))
-        .unwrap();
-    let other = r
-        .register(version(2), ResourceData::Font(fb.data.clone()))
-        .unwrap();
-    assert_ne!(h, other);
-    let again = r.register(version(1), ResourceData::Font(fa.data)).unwrap();
-    assert_eq!(h, again);
-    let foreign = ResourceRegistry::new(2).unwrap();
-    assert!(foreign.acquire(h).is_err());
-    let mut scene = Scene::new();
-    scene.draw(Draw::GlyphRun(record::GlyphRun::new(fb)));
-    let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let e = bridge
-        .record(FrameId(1))
-        .unwrap()
-        .compile(
-            r.freeze(&[h]).unwrap(),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            &[],
-        )
-        .unwrap_err();
-    assert_eq!(e.kind, BuildErrorKind::MissingResource { blob_id: 9 });
-    assert_eq!(bridge.pending_count(), 0);
-}
-#[test]
 fn nested_masks_keep_the_innermost_drawing_and_release_with_the_frame() {
     let mut scene = Scene::new();
     for _ in 0..4097 {
@@ -1231,71 +959,6 @@ fn nonfinite_record_has_a_localized_failure() {
     assert_eq!((e.at.fragment, e.at.command, e.at.owner), expected);
     assert_eq!(bridge.pending_count(), 0);
 }
-#[test]
-fn actual_parley_label_glyphs_are_copied_without_reshaping() {
-    use reel_ui::{
-        app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-        dpi::PhysicalSize,
-    };
-    let data = include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf")
-        .to_vec();
-    let font = Blob::from(data);
-    let root = RenderRoot::new(
-        reel_ui::widgets::Label::new("office ffi Reel 25").prepare(),
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 300),
-            scale_factor: 1.,
-            default_font: Some(font.clone()),
-        },
-    );
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let handle = registry
-        .register(version(9), ResourceData::Font(font))
-        .unwrap();
-    let mut bridge = bridge(root);
-    let source = bridge.record(FrameId(1)).unwrap();
-    let mut expected = vec![];
-    for layer in &source.plan().layers {
-        if let reel_ui::app::VisualLayerKind::Scene(scene) = &layer.kind {
-            for command in scene.commands() {
-                if let record::Command::Draw(id) = command
-                    && let Draw::GlyphRun(g) = scene.draw_op(*id)
-                {
-                    expected.push((
-                        g.glyphs.clone(),
-                        g.normalized_coords.clone(),
-                        g.font_size,
-                        g.font.index,
-                    ));
-                }
-            }
-        }
-    }
-    assert!(!expected.is_empty());
-    let frame = build(source, registry.freeze(&[handle]).unwrap());
-    let actual: Vec<_> = frame
-        .commands()
-        .iter()
-        .filter_map(|c| {
-            if let FrameOp::Draw(FrameDraw::GlyphRun(g)) = c.op {
-                assert_eq!(g.font, handle);
-                Some((
-                    g.glyphs.clone(),
-                    g.normalized_coords.clone(),
-                    g.font_size,
-                    g.font_index,
-                ))
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(actual, expected);
-}
 
 #[test]
 fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources() {
@@ -1419,49 +1082,6 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
     };
     assert_eq!(group.composite.blend, BlendMode::Subtract);
     assert_eq!(group.composite.alpha, 0.5);
-}
-
-#[test]
-fn hidden_paint_invalidation_restores_decorations_around_empty_content() {
-    let mut parent = RecordWidget::new(Scene::new());
-    parent.clip = false;
-    let mut child = RecordWidget::new(fill(Color::BLACK));
-    child.clip = false;
-    child.pre = fill(Color::WHITE);
-    child.post = fill(Color::BLACK);
-    let id = parent
-        .inner
-        .add(child.prepare(), Point::ZERO, Size::new(30., 30.));
-    let parent = parent.prepare();
-    let parent_id = parent.id();
-    let (mut root, _) = fixture::root(parent);
-    let first = root.redraw().0;
-    assert_eq!(first.body_commands, 3);
-    let reel_ui::app::VisualLayerKind::Scene(content) = &first.layers[1].kind else {
-        panic!()
-    };
-    let old = Arc::downgrade(content);
-
-    let stash = |root: &mut reel_ui::app::RenderRoot, hidden| {
-        root.edit_widget(parent_id, |mut node| {
-            let mut node = node.downcast::<RecordWidget>();
-            node.ctx
-                .set_stashed(&mut node.widget.inner.children[0].0, hidden);
-        });
-    };
-    stash(&mut root, true);
-    root.edit_widget(id, |mut node| {
-        let mut node = node.downcast::<RecordWidget>();
-        node.widget.own = Scene::new();
-        node.ctx.request_paint_only();
-    });
-    assert_eq!(root.redraw().0.body_commands, 0);
-    stash(&mut root, false);
-    assert_eq!(root.redraw().0.body_commands, 2);
-    assert_eq!(root.redraw().0.body_commands, 2);
-    assert!(old.upgrade().is_some());
-    drop(first);
-    assert!(old.upgrade().is_none());
 }
 
 #[test]

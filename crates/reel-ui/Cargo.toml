@@ -40,7 +40,6 @@ reel-text = { workspace = true, features = ["system"] }
 web-time.workspace = true
 
 [dev-dependencies]
-imaging_vello_cpu = "=0.0.3"
 stats_alloc = "=0.1.10"
 
 [lints]

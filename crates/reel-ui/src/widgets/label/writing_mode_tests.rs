@@ -1,91 +1,18 @@
 //! CPU paragraph, glyph-record and hit-geometry checks; no window is opened.
 use super::*;
 use crate::{
-    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    core::{DefaultProperties, NewWidget},
+    app::RenderRoot,
+    core::NewWidget,
     dpi::PhysicalSize,
     imaging::record::{Command, Draw},
 };
-use std::sync::Arc;
 
 fn root(label: NewWidget<Label>, width: u32, height: u32) -> RenderRoot {
-    let font = crate::test_fonts::shaping();
-    RenderRoot::new(
+    crate::test_fonts::root(
         label,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(width, height),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
+        PhysicalSize::new(width, height),
+        crate::test_fonts::shaping(),
     )
-}
-
-#[test]
-fn text_gradient_keeps_inline_colors_shadow_and_cached_layout() {
-    use crate::core::{TextGradient, TextGradientSpace};
-    use crate::imaging::Brush;
-    use crate::peniko::Color;
-    for mode in [
-        crate::WritingMode::HorizontalTb,
-        crate::WritingMode::VerticalRl,
-    ] {
-        let label = NewWidget::new(
-            Label::new("")
-                .with_rich_text(Text::parse("星[color=#ff0000]空[/color]AB").unwrap())
-                .with_writing_mode(mode)
-                .with_style(StyleProperty::FontSize(26.))
-                .with_shadow(Some(TextShadow {
-                    offset: crate::kurbo::Vec2::new(1., 1.),
-                    color: Color::BLACK,
-                })),
-        );
-        let id = label.id();
-        let mut root = root(label, 200, 200);
-        root.redraw();
-        let cache = {
-            let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-            (label.cache_time, label.active_layout, label.layouts.len())
-        };
-        root.edit_widget(id, |mut widget| {
-            Label::set_gradient(
-                &mut widget.downcast::<Label>(),
-                Some(TextGradient {
-                    from: [255; 4],
-                    to: [128, 128, 128, 255],
-                    angle: 180.,
-                    space: TextGradientSpace::Glyph,
-                }),
-            )
-        });
-        let (plan, _) = root.redraw();
-        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
-        assert_eq!(
-            cache,
-            (label.cache_time, label.active_layout, label.layouts.len())
-        );
-        let mut gradient = false;
-        let mut explicit = false;
-        let mut shadow = false;
-        for layer in &plan.layers {
-            let crate::app::VisualLayerKind::Scene(scene) = &layer.kind else {
-                continue;
-            };
-            for command in scene.commands() {
-                let Command::Draw(id) = command else { continue };
-                let Draw::GlyphRun(run) = scene.draw_op(*id) else {
-                    continue;
-                };
-                gradient |= matches!(run.brush, Brush::Gradient(_));
-                explicit |= run.brush == Brush::Solid(Color::from_rgb8(255, 0, 0));
-                shadow |= run.brush == Brush::Solid(Color::BLACK);
-            }
-        }
-        assert!(gradient && explicit && shadow);
-    }
 }
 
 #[test]

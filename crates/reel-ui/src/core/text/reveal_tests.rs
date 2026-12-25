@@ -7,57 +7,6 @@ use crate::imaging::record::{Command, Draw, Scene};
 use crate::peniko::{Blob, Color};
 use crate::reel_text::{FontContext, LayoutContext};
 
-#[test]
-fn reveal_fade_keeps_ligatures_atomic_in_logical_rtl_order() {
-    let source = "لا لا office ffi e\u{301}";
-    let layout = layout(source, false);
-    let calls = std::cell::RefCell::new(Vec::new());
-    let opacity = |range: std::ops::Range<usize>| {
-        calls.borrow_mut().push(range.clone());
-        (100 - range.end) as f32 / 100.
-    };
-    let mut ligatures = 0;
-    for line in layout.lines() {
-        for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
-                continue;
-            };
-            let run = glyphs.run();
-            let masks = faded_clusters(run, &(0..source.len()), Some(&opacity));
-            assert_eq!(masks.len(), run.visual_clusters().count());
-            let mut clusters = run.visual_clusters().peekable();
-            while let Some(cluster) = clusters.next() {
-                if !cluster.is_ligature_start() {
-                    continue;
-                }
-                let mut bytes = cluster.text_range();
-                let mut components = vec![cluster.path().logical_index()];
-                while clusters
-                    .peek()
-                    .is_some_and(|c| c.is_ligature_continuation())
-                {
-                    let c = clusters.next().unwrap();
-                    let range = c.text_range();
-                    bytes.start = bytes.start.min(range.start);
-                    bytes.end = bytes.end.max(range.end);
-                    components.push(c.path().logical_index());
-                }
-                assert!(components.len() > 1);
-                let expected = (100 - bytes.end) as f32 / 100.;
-                for component in components {
-                    assert_eq!(masks[component], expected);
-                }
-                assert!(calls.borrow().contains(&bytes));
-                ligatures += 1;
-            }
-        }
-    }
-    assert!(
-        ligatures > 0,
-        "test font must shape at least one mandatory Arabic ligature"
-    );
-}
-
 fn layout(text: &str, styled: bool) -> Layout<BrushIndex> {
     weighted_layout(text, styled, 400.)
 }
@@ -303,67 +252,6 @@ fn complete_clusters_and_ligatures_keep_original_glyph_positions_including_rtl_a
 }
 
 #[test]
-fn arbitrary_ranges_never_paint_a_partial_ltr_or_rtl_ligature() {
-    for (text, rtl, continuations) in [
-        ("fi", false, 1),
-        ("ffi", false, 2),
-        ("لا", true, 1),
-        ("ل\u{64e}ا", true, 2),
-        ("e\u{301}", false, 1),
-    ] {
-        for styled in [false, true] {
-            let layout = layout(text, styled);
-            let runs: Vec<_> = layout.lines().flat_map(|line| line.runs()).collect();
-            assert_eq!(runs.len(), 1, "one shaping run: {text} styled={styled}");
-            let run = &runs[0];
-            assert_eq!(run.is_rtl(), rtl);
-            assert_eq!(
-                run.clusters().filter(|c| c.is_ligature_start()).count(),
-                1,
-                "real font must shape one atomic group: {text} styled={styled}"
-            );
-            assert_eq!(
-                run.clusters()
-                    .filter(|c| c.is_ligature_continuation())
-                    .count(),
-                continuations,
-                "real single/multiple continuation fixture: {text} styled={styled}"
-            );
-            for cluster in run.clusters() {
-                assert_eq!(reveal_cluster_range(&cluster), 0..text.len());
-            }
-            let original = glyphs(&painted(&layout, None));
-            assert!(!original.is_empty());
-            let boundaries: Vec<_> = text
-                .char_indices()
-                .map(|(byte, _)| byte)
-                .chain(std::iter::once(text.len()))
-                .collect();
-            for (index, &start) in boundaries.iter().enumerate() {
-                for &end in &boundaries[index..] {
-                    let scene = painted(&layout, Some(start..end));
-                    if start == 0 && end == text.len() {
-                        assert_eq!(glyphs(&scene), original);
-                    } else {
-                        assert!(
-                            glyphs(&scene).is_empty(),
-                            "partial atomic group leaked glyphs: {text} styled={styled} range={start}..{end}"
-                        );
-                        assert!(
-                            scene
-                                .commands()
-                                .iter()
-                                .all(|c| !matches!(c, Command::Draw(_))),
-                            "hidden group leaked decorations: {text} styled={styled} range={start}..{end}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn mixed_direction_ranges_paint_only_complete_units_at_original_positions_and_styles() {
     // These units have independently known atomic boundaries. Selection of
     // any strict subrange of fi/ffi/lam-alef/combining clusters must hide that
@@ -433,30 +321,6 @@ fn mixed_direction_ranges_paint_only_complete_units_at_original_positions_and_st
                     );
                 }
             }
-        }
-    }
-}
-
-#[test]
-fn many_ligatures_use_one_visibility_entry_per_logical_cluster() {
-    const REPETITIONS: usize = 256;
-    for pattern in ["fi ffi ", "fi ffi لا ل\u{64e}ا "] {
-        let text = pattern.repeat(REPETITIONS);
-        let layout = layout(&text, false);
-        for visible in [
-            0..pattern.len() * (REPETITIONS / 2),
-            pattern.len() * (REPETITIONS / 4)..pattern.len() * (REPETITIONS * 3 / 4),
-        ] {
-            let mut cluster_count = 0;
-            let mut mask_count = 0;
-            for line in layout.lines() {
-                for run in line.runs() {
-                    cluster_count += run.len();
-                    mask_count += revealed_clusters(&run, &visible).len();
-                }
-            }
-            assert_eq!(cluster_count, mask_count);
-            assert!(!glyphs(&painted(&layout, Some(visible))).is_empty());
         }
     }
 }

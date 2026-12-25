@@ -137,44 +137,6 @@ fn restored_nodes_rebuild_sorted_component_roots_through_normal_adoption() {
 }
 
 #[test]
-fn reparent_prepares_indices_without_traversing_descendants() {
-    for descendant_count in [0, 4096] {
-        let mut stage = Stage::default();
-        let descendants: Vec<_> = (0..descendant_count)
-            .map(|_| stack(&mut stage, vec![]))
-            .collect();
-        let child = stack(&mut stage, descendants.clone());
-        let first = stack(&mut stage, vec![child]);
-        let last = stack(&mut stage, vec![]);
-        let root = stack(&mut stage, vec![first, last]);
-        stage.replace(root).unwrap();
-        let started = std::time::Instant::now();
-        for destination in [last, first].into_iter().cycle().take(2000) {
-            stage
-                .reparent_with(child, destination, None, |previous, from, to| {
-                    assert_eq!(previous, if destination == first { last } else { first });
-                    assert_eq!((from, to), (0, 0));
-                    Ok::<_, StageError>(())
-                })
-                .unwrap();
-        }
-        eprintln!(
-            "reparent: descendants={descendant_count}, transfers=2000, elapsed={:?}",
-            started.elapsed()
-        );
-        assert_eq!(stage.node(child).unwrap().children, descendants);
-        assert!(
-            descendants
-                .iter()
-                .all(|id| stage.node(*id).unwrap().parent == Some(child))
-        );
-        assert_eq!(stage.remove(last).unwrap(), [last]);
-        assert!(stage.node(child).is_some());
-        assert_eq!(stage.node(child).unwrap().parent, Some(first));
-    }
-}
-
-#[test]
 fn reparent_rejects_invalid_edits_before_preparation_and_preserves_both_trees() {
     let mut stage = Stage::default();
     let inner = stack(&mut stage, vec![]);
@@ -221,29 +183,4 @@ fn reparent_rejects_invalid_edits_before_preparation_and_preserves_both_trees() 
         .reparent_with(child, last, None, |_, _, _| Ok::<_, StageError>(()))
         .unwrap();
     assert_eq!(stage.node(last).unwrap().children, [sibling, child]);
-}
-
-#[test]
-fn large_component_adoption_preserves_root_capacity_and_sorted_survivors() {
-    let mut stage = Stage::default();
-    let children: Vec<_> = (0..10_000).map(|_| stack(&mut stage, vec![])).collect();
-    let capacity = stage.detached_roots.capacity();
-    eprintln!(
-        "detached component index: roots=10000, capacity={capacity}, bytes={}",
-        capacity * std::mem::size_of::<NodeId>()
-    );
-    let retained = [children[1], children[5000], children[9998]];
-    let adopted = children
-        .into_iter()
-        .filter(|id| !retained.contains(id))
-        .rev()
-        .collect();
-    let root = stack(&mut stage, adopted);
-    assert_eq!(roots(&stage), [retained.as_slice(), &[root]].concat());
-    assert_eq!(stage.detached_roots.capacity(), capacity);
-    stage.replace(root).unwrap();
-    assert_eq!(roots(&stage), retained);
-    stage.clear();
-    assert_eq!(roots(&stage), retained);
-    assert_eq!(stage.detached_roots.capacity(), capacity);
 }

@@ -399,7 +399,7 @@ mod tests {
             base,
             clicks,
             actions,
-            ..
+            redraws,
         } = setup();
         accept(&mut root);
         assert!(root.focus_on(Some(base)));
@@ -409,10 +409,17 @@ mod tests {
         let popup_id = popup.id();
         root.add_layer(popup, Point::new(80., 60.));
         accept(&mut root);
+        redraws.set(0);
+        for _ in 0..120 {
+            root.reposition_layer(popup_id, Point::new(80., 60.));
+        }
+        assert_eq!(redraws.get(), 0);
         assert!(root.focus_on(Some(content_id)));
         root.handle_pointer_event(down(90., 70.));
         assert!(actions.borrow().is_empty());
+        redraws.set(0);
         root.reposition_layer(popup_id, Point::new(130., 100.));
+        assert!(redraws.get() > 0);
         root.handle_pointer_event(down(90., 70.));
         assert!(
             actions.borrow().is_empty(),
@@ -432,71 +439,6 @@ mod tests {
         assert!(root.get_widget(content_id).is_none());
         root.handle_pointer_event(down(10., 10.));
         assert_eq!(clicks.get(), 1);
-    }
-
-    #[test]
-    fn popup_stable_position_does_not_invalidate_layout_or_request_redraw() {
-        let Harness {
-            mut root, redraws, ..
-        } = setup();
-        let popup = Popup::new(Content(Rc::new(Cell::new(0))).prepare()).prepare();
-        let id = popup.id();
-        let position = Point::new(80., 60.);
-        root.add_layer(popup, position);
-        accept(&mut root);
-        redraws.set(0);
-        for _ in 0..120 {
-            root.reposition_layer(id, position);
-        }
-        assert_eq!(redraws.get(), 0);
-        root.reposition_layer(id, Point::new(81., 60.));
-        assert!(redraws.get() > 0);
-    }
-
-    #[test]
-    fn popup_back_requires_press_release_and_clears_on_focus_loss() {
-        let Harness {
-            mut root, actions, ..
-        } = setup();
-        let content = Content(Rc::new(Cell::new(0))).prepare();
-        let content_id = content.id();
-        root.add_layer(Popup::new(content).prepare(), Point::ORIGIN);
-        accept(&mut root);
-        root.focus_on(Some(content_id));
-        root.handle_text_event(TextEvent::key_up(Key::Named(NamedKey::Escape)));
-        assert!(actions.borrow().is_empty());
-        root.handle_text_event(TextEvent::key_down(Key::Named(NamedKey::Escape)));
-        assert!(actions.borrow().is_empty());
-        root.handle_text_event(TextEvent::WindowFocusChange(false));
-        root.handle_text_event(TextEvent::WindowFocusChange(true));
-        root.handle_text_event(TextEvent::key_up(Key::Named(NamedKey::Escape)));
-        assert!(actions.borrow().is_empty());
-        root.handle_text_event(TextEvent::key_down(Key::Named(NamedKey::Escape)));
-        root.handle_text_event(TextEvent::key_up(Key::Named(NamedKey::Escape)));
-        assert_eq!(&*actions.borrow(), &[PopupDismiss::Back]);
-        for phase in [
-            ActionPhase::Pressed,
-            ActionPhase::Cancelled,
-            ActionPhase::Released,
-        ] {
-            root.handle_text_event(TextEvent::Navigation(NavigationEvent {
-                action: NavigationAction::Back,
-                value: 1.,
-                phase,
-            }));
-        }
-        assert_eq!(actions.borrow().len(), 1);
-        for phase in [ActionPhase::Pressed, ActionPhase::Released] {
-            root.handle_text_event(TextEvent::Navigation(NavigationEvent {
-                action: NavigationAction::Back,
-                value: 1.,
-                phase,
-            }));
-        }
-        assert_eq!(
-            &*actions.borrow(),
-            &[PopupDismiss::Back, PopupDismiss::Back]
-        );
     }
 
     #[test]

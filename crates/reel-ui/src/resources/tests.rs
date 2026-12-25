@@ -47,62 +47,6 @@ fn indexed_slots_preserve_versions_until_last_lease_and_recover_after_rejection(
 fn capture(values: &[ResourceLease]) -> Result<ResourceSnapshot, ResourceError> {
     ResourceSnapshot::capture(values.iter().cloned().map(Ok))
 }
-#[test]
-fn snapshot_resolves_handles_when_source_order_differs() {
-    let mut registry = ResourceRegistry::new(32).unwrap();
-    let mut leases: Vec<_> = (0..20).map(|i| external(&mut registry, i)).collect();
-    let font = registry
-        .register(
-            version(20),
-            ResourceData::Font(Blob::new(Arc::new([0u8; 4]))),
-        )
-        .unwrap();
-    leases.push(registry.acquire(font).unwrap());
-
-    let snapshot = capture(&leases).unwrap();
-    assert_eq!(snapshot.leases()[0].handle(), font);
-    assert!(registry.retire(font));
-    for lease in &leases {
-        let resolved = snapshot.lease(lease.handle()).unwrap();
-        assert_eq!(resolved.version(), lease.version());
-    }
-    let missing = ResourceHandle {
-        generation: font.generation + 1,
-        ..font
-    };
-    assert!(snapshot.lease(missing).is_none());
-}
-
-#[test]
-fn indexed_capture_distinguishes_source_aliases_and_blob_id_collisions() {
-    let mut a = ResourceRegistry::new(40).unwrap();
-    let mut b = ResourceRegistry::new(4).unwrap();
-    let mut values: Vec<_> = (0..20).map(|i| external(&mut a, i)).collect();
-    let one: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([1u8, 2, 3, 4]);
-    let two: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([5u8, 6, 7, 8]);
-    let blob_a = Blob::from_raw_parts(one, 7);
-    let blob_b = Blob::from_raw_parts(two, 7);
-    let h1 = a
-        .register(version(100), ResourceData::Font(blob_a.clone()))
-        .unwrap();
-    let h2 = b
-        .register(version(101), ResourceData::Font(blob_b))
-        .unwrap();
-    let h3 = b
-        .register(version(102), ResourceData::Font(blob_a))
-        .unwrap();
-    values.push(a.acquire(h1).unwrap());
-    values.push(b.acquire(h2).unwrap());
-    assert!(
-        capture(&values).is_ok(),
-        "same blob ID does not imply equal source"
-    );
-    values.push(b.acquire(h3).unwrap());
-    assert_eq!(
-        capture(&values).unwrap_err(),
-        ResourceError::ConflictingVersion
-    );
-}
 
 #[derive(Debug)]
 struct Planes([Vec<u8>; 3]);

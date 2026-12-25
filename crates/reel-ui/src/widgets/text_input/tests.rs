@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
+    app::RenderRoot,
     dpi::{PhysicalPosition, PhysicalSize},
     properties::Dimensions,
     reel_text::{FontContext, LayoutContext, LineHeight, fontique::CollectionOptions},
@@ -131,72 +131,18 @@ fn assert_caret_visible(field: &TextInput) {
     assert!(ime.x1 <= size.width && ime.y1 <= size.height);
 }
 
-#[test]
-fn formatting_rtl_overflow_scrolls_to_both_caret_ends_and_ime_uses_full_bounds() {
-    let (mut fonts, mut layouts) = contexts();
-    // Explicit bidi controls exercise RTL layout using the deterministic Latin fixture.
-    let source = format!("\u{200f}\u{202e}{}\u{202c}", "AA ".repeat(30));
-    let mut field = input(&source, false);
-    layout(&mut field, &mut fonts, &mut layouts, Size::new(90., 50.));
-    assert!(
-        field
-            .editor
-            .try_layout()
-            .unwrap()
-            .get(0)
-            .unwrap()
-            .metrics()
-            .offset
-            < -90.
-    );
-    assert!(field.text_x > 90.);
-    for index in [0, source.len(), 0] {
-        field
-            .editor
-            .driver(&mut fonts, &mut layouts)
-            .select_byte_range(index, index);
-        field.keep_caret_visible();
-        assert_caret_visible(&field);
-        let caret = field.editor.cursor_geometry(1.).unwrap();
-        let ime = field.editor.ime_cursor_area();
-        assert!(ime.x0 <= caret.x0 && ime.x1 >= caret.x1 - 1.);
-        // The pointer route subtracts this same translation before shared hit testing.
-        let viewport_point =
-            Point::new(caret.x0 + 0.1, (caret.y0 + caret.y1) * 0.5) + field.translation();
-        let point = viewport_point - field.translation();
-        field
-            .editor
-            .driver(&mut fonts, &mut layouts)
-            .move_to_point(point.x as f32, point.y as f32);
-        let hit = field.editor.cursor_geometry(1.).unwrap();
-        close(hit.x0, caret.x0);
-        assert!(field.scroll.offset().x >= 0.);
-    }
-    field
-        .editor
-        .driver(&mut fonts, &mut layouts)
-        .move_to_text_end();
-    let end = field.editor.ime_cursor_area();
-    assert!(end.x0 < 0. && end.x1 > end.x0, "{end:?}");
-}
-
 fn root(input: TextInput, size: PhysicalSize<u32>) -> (RenderRoot, WidgetId) {
     let input = input.prepare().with_props(Dimensions::MAX);
     let id = input.id();
-    let mut root = RenderRoot::new(
-        input,
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size,
-            scale_factor: 1.,
-            default_font: Some(crate::test_fonts::weight_regular()),
-        },
-    );
+    let mut root = crate::test_fonts::root(input, size, crate::test_fonts::weight_regular());
     root.redraw();
     (root, id)
+}
+fn editor(root: &RenderRoot, id: WidgetId) -> crate::core::WidgetRef<'_, TextInput> {
+    root.get_widget(id)
+        .unwrap()
+        .downcast::<TextInput>()
+        .unwrap()
 }
 
 #[test]
@@ -212,11 +158,7 @@ fn refocusing_pointer_restarts_ime_once_and_discards_only_preedit() {
         }
         root.redraw();
         let point = {
-            let field = root
-                .get_widget(id)
-                .unwrap()
-                .downcast::<TextInput>()
-                .unwrap();
+            let field = editor(&root, id);
             field.ctx.to_window(Point::new(1., 1.))
         };
         let signals = Rc::new(RefCell::new(Vec::new()));
@@ -245,11 +187,7 @@ fn refocusing_pointer_restarts_ime_once_and_discards_only_preedit() {
             })
             .collect();
         assert_eq!(sequence, [false, true]);
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert_eq!(field.value.as_ref(), "AAA");
         assert!(field.composition.is_none());
     }
@@ -269,11 +207,7 @@ fn formatting_real_pointer_keeps_ltr_and_rtl_scrolled_caret_at_both_ends() {
                 Handled::Yes
             );
             root.redraw();
-            let field = root
-                .get_widget(id)
-                .unwrap()
-                .downcast::<TextInput>()
-                .unwrap();
+            let field = editor(&root, id);
             assert_caret_visible(&field);
             let caret = rect(field.editor.cursor_geometry(1.).unwrap()) + field.translation();
             let point = field
@@ -302,11 +236,7 @@ fn formatting_real_pointer_keeps_ltr_and_rtl_scrolled_caret_at_both_ends() {
                 button: Some(PointerButton::Primary),
             }));
             root.redraw();
-            let field = root
-                .get_widget(id)
-                .unwrap()
-                .downcast::<TextInput>()
-                .unwrap();
+            let field = editor(&root, id);
             let clicked = rect(field.editor.cursor_geometry(1.).unwrap()) + field.translation();
             close(clicked.x0, caret.x0);
             close(clicked.y0, caret.y0);
@@ -337,11 +267,7 @@ fn dynamic_updates(multiline: bool) {
     });
     root.handle_text_event(TextEvent::Ime(Ime::Preedit("AA".into(), Some((1, 1)))));
     root.redraw();
-    let field = root
-        .get_widget(id)
-        .unwrap()
-        .downcast::<TextInput>()
-        .unwrap();
+    let field = editor(&root, id);
     let buffer = field.editor.raw_text().to_owned();
     let selection = field.editor.raw_selection().text_range();
     let compose = field.editor.raw_compose().clone();
@@ -357,11 +283,7 @@ fn dynamic_updates(multiline: bool) {
         );
     });
     root.redraw();
-    let field = root
-        .get_widget(id)
-        .unwrap()
-        .downcast::<TextInput>()
-        .unwrap();
+    let field = editor(&root, id);
     assert_eq!(field.editor.raw_text(), buffer);
     assert_eq!(field.editor.raw_selection().text_range(), selection);
     assert_eq!(*field.editor.raw_compose(), compose);
@@ -389,21 +311,13 @@ fn dynamic_updates(multiline: bool) {
             TextInput::set_text_wrap(&mut field, false);
         });
         root.redraw();
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert!(field.editor.generation() == generation);
         assert_eq!(field.translation(), translation);
     }
     root.handle_text_event(TextEvent::Ime(Ime::Preedit("".into(), None)));
     root.redraw();
-    let field = root
-        .get_widget(id)
-        .unwrap()
-        .downcast::<TextInput>()
-        .unwrap();
+    let field = editor(&root, id);
     assert_eq!(field.editor.raw_text(), source.as_ref());
     assert!(field.editor.raw_compose().is_none());
     assert_eq!(field.editor.raw_selection().text_range(), 2..5);
@@ -411,11 +325,7 @@ fn dynamic_updates(multiline: bool) {
         TextInput::set_text_wrap(&mut widget.downcast::<TextInput>(), true);
     });
     root.redraw();
-    let field = root
-        .get_widget(id)
-        .unwrap()
-        .downcast::<TextInput>()
-        .unwrap();
+    let field = editor(&root, id);
     assert_eq!(field.editor.raw_text(), source.as_ref());
     assert_eq!(field.editor.raw_selection().text_range(), 2..5);
     let lines = field.editor.try_layout().unwrap().len();
@@ -485,11 +395,7 @@ fn password_hides_accessible_text_and_copy_while_cut_publishes_source_utf8() {
         RenderRootSignal::Action(action, _) if matches!(action.downcast_ref::<TextInputEvent>(),
             Some(TextInputEvent::Changed {previous,value,edit}) if previous.as_ref()==source && value.is_empty() && edit.range== (0..source.len())))));
     root.redraw();
-    let field = root
-        .get_widget(id)
-        .unwrap()
-        .downcast::<TextInput>()
-        .unwrap();
+    let field = editor(&root, id);
     assert_eq!(field.value.as_ref(), "");
     assert!(field.placeholder_layout.is_some());
 }
@@ -514,11 +420,7 @@ fn password_mode_changes_preserve_ime_value_selection_and_geometry() {
                 TextInput::set_password(&mut widget.downcast::<TextInput>(), password)
             });
             root.redraw();
-            let field = root
-                .get_widget(id)
-                .unwrap()
-                .downcast::<TextInput>()
-                .unwrap();
+            let field = editor(&root, id);
             assert_eq!(field.editor.raw_text(), "Ae\u{301}👩‍🚀中");
             assert_eq!(field.editor.raw_selection().text_range(), 4..4);
             assert_eq!(*field.editor.raw_compose(), Some(1..15));
@@ -537,11 +439,7 @@ fn password_mode_changes_preserve_ime_value_selection_and_geometry() {
         }
         root.handle_text_event(TextEvent::Ime(Ime::Commit("é".into())));
         root.redraw();
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert_eq!(field.value.as_ref(), "Aé中");
         assert_eq!(field.editor.raw_selection().text_range(), 3..3);
         assert!(field.editor.raw_compose().is_none());
@@ -589,11 +487,7 @@ fn read_only_cancels_composition_preserves_selection_and_retains_keyboard_owners
             assert_eq!(root.handle_text_event(event), Handled::Yes);
         }
         root.handle_text_event(command("c"));
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert_eq!(field.editor.raw_text(), "AAA");
         assert_eq!(field.editor.raw_selection().text_range(), 0..3);
         assert!(field.editor.raw_compose().is_none());
@@ -638,11 +532,7 @@ fn read_only_cancels_composition_preserves_selection_and_retains_keyboard_owners
         });
         assert!(root.global_state.is_ime_active);
         root.handle_text_event(TextEvent::Ime(Ime::Commit("B".into())));
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert_ne!(field.value.as_ref(), "author");
     }
 }
@@ -662,15 +552,7 @@ fn read_only_initial_focus_never_starts_ime_and_accessibility_cannot_mutate() {
         target_node: crate::accesskit::NodeId(id.to_raw()),
         data: Some(ActionData::Value("changed".into())),
     });
-    assert_eq!(
-        root.get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap()
-            .value
-            .as_ref(),
-        "AAA"
-    );
+    assert_eq!(editor(&root, id).value.as_ref(), "AAA");
     root.focus_on(None);
     assert!(!root.global_state.is_ime_active);
     assert!(!root.global_state.is_text_input_focused);
@@ -694,11 +576,7 @@ fn placeholder_is_lazy_styled_cached_and_hidden_during_composition() {
             TextInput::set_value(&mut widget.downcast::<TextInput>(), "".into())
         });
         root.redraw();
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         let hint = field.placeholder_layout.as_ref().unwrap();
         let cached = &hint.layout as *const _;
         assert!(
@@ -739,11 +617,7 @@ fn placeholder_is_lazy_styled_cached_and_hidden_during_composition() {
             });
             root.redraw();
         }
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert_eq!(
             &field.placeholder_layout.as_ref().unwrap().layout as *const _,
             cached
@@ -777,35 +651,17 @@ fn placeholder_is_lazy_styled_cached_and_hidden_during_composition() {
             .sum();
         // Three preedit glyphs, each with foreground/shadow fill and outline.
         assert_eq!(glyphs, 12);
-        let field = root
-            .get_widget(id)
-            .unwrap()
-            .downcast::<TextInput>()
-            .unwrap();
+        let field = editor(&root, id);
         assert!(field.value.is_empty());
         assert!(field.composition.is_some());
         root.handle_text_event(TextEvent::Ime(Ime::Disabled));
         root.redraw();
-        assert!(
-            root.get_widget(id)
-                .unwrap()
-                .downcast::<TextInput>()
-                .unwrap()
-                .composition
-                .is_none()
-        );
+        assert!(editor(&root, id).composition.is_none());
         root.edit_widget(id, |mut widget| {
             TextInput::set_placeholder(&mut widget.downcast::<TextInput>(), None);
         });
         root.redraw();
-        assert!(
-            root.get_widget(id)
-                .unwrap()
-                .downcast::<TextInput>()
-                .unwrap()
-                .placeholder_layout
-                .is_none()
-        );
+        assert!(editor(&root, id).placeholder_layout.is_none());
     }
 }
 

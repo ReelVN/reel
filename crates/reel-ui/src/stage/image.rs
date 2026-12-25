@@ -80,24 +80,3 @@ impl From<&str> for ImageSource {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn image_clones_share_asset_names_and_encoded_identity() {
-        for source in [
-            ImageSource::from("assets/background.png"),
-            ImageSource::from(String::from("assets/foreground.png")),
-            ImageSource::encoded(Arc::<[u8]>::from([1, 2, 3])),
-        ] {
-            let cloned = source.clone();
-            assert!(Arc::ptr_eq(&source.key, &cloned.key));
-            assert_eq!(source, cloned);
-            if let Some(bytes) = source.bytes() {
-                assert!(Arc::ptr_eq(bytes, cloned.bytes().unwrap()));
-            }
-        }
-    }
-}

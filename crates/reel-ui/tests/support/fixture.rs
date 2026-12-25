@@ -71,7 +71,6 @@ fn observe(trace: &Trace, ctx: &EventCtx<'_>, event: &PointerEvent) {
 pub struct Observed<W> {
     pub inner: W,
     pub trace: Trace,
-    pub isolated: bool,
     pub queries: Option<GeometryTrace>,
 }
 impl<W: Widget> Widget for Observed<W> {
@@ -153,9 +152,6 @@ impl<W: Widget> Widget for Observed<W> {
         self.inner.pre_paint(c, p, s);
     }
     fn paint(&mut self, c: &mut PaintCtx<'_>, p: &PropertiesRef<'_>, s: &mut Painter<'_>) {
-        if self.isolated {
-            c.set_paint_layer_mode(PaintLayerMode::IsolatedScene);
-        }
         self.inner.paint(c, p, s);
     }
     fn post_paint(&mut self, c: &mut PaintCtx<'_>, p: &PropertiesRef<'_>, s: &mut Painter<'_>) {
@@ -462,7 +458,6 @@ impl SliderFixture {
             Observed {
                 inner: Slider::new(0., 1., 0.),
                 trace: trace.clone(),
-                isolated: false,
                 queries: None,
             }
             .prepare(),
@@ -534,24 +529,13 @@ pub fn mouse(kind: &str, point: Point) -> PointerEvent {
         _ => panic!("unknown event"),
     }
 }
-pub fn image_button(trace: Trace, isolated: bool) -> (NewWidget<Observed<Button>>, WidgetId) {
-    let child = image([0, 0, 255, 255]).prepare();
-    let image_id = child.id();
-    (
-        Observed {
-            inner: Button::new(child),
-            trace,
-            isolated,
-            queries: None,
-        }
-        .prepare(),
-        image_id,
-    )
-}
-pub fn transform() -> Affine {
-    Affine::translate((140., 30.))
-        * Affine::rotate(std::f64::consts::FRAC_PI_2)
-        * Affine::scale_non_uniform(1.5, 1.)
+pub fn image_button(trace: Trace) -> NewWidget<Observed<Button>> {
+    Observed {
+        inner: Button::new(image([0, 0, 255, 255]).prepare()),
+        trace,
+        queries: None,
+    }
+    .prepare()
 }
 
 pub fn touch(kind: &str, id: u64, point: Point) -> PointerEvent {

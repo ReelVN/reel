@@ -13,12 +13,12 @@ fn contacts(presented: bool) -> Contacts {
     let trace = Trace::default();
     let mut group = StageGroup::new(trace.clone(), 1., Rect::new(0., 0., 400., 300.));
     let a = group.add(
-        image_button(trace.clone(), false).0,
+        image_button(trace.clone()),
         Point::new(10., 10.),
         Size::new(80., 40.),
     );
     let b = group.add(
-        image_button(trace.clone(), false).0,
+        image_button(trace.clone()),
         Point::new(110., 10.),
         Size::new(80., 40.),
     );
