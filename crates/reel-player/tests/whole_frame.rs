@@ -205,7 +205,7 @@ impl Scene {
         };
         self.present
             .encode(&self.renderer.gpu().device, &mut prepared, &self.output);
-        let gpu_bytes = self.renderer.usage().total();
+        let usage = self.renderer.usage();
         let heap = HEAP.stats();
         let ready = start.elapsed();
         self.renderer.submit(prepared).unwrap();
@@ -239,7 +239,8 @@ impl Scene {
                 ns,
                 allocations: (cost.allocations + cost.reallocations) as u64,
                 heap: heap.bytes_allocated.saturating_sub(heap.bytes_deallocated) as u64,
-                gpu_bytes,
+                target_textures: usage.total(),
+                budget_peak: usage.shared.unwrap().peak_bytes,
             },
         )
     }
@@ -250,7 +251,8 @@ struct Sample {
     ns: [u64; 5],
     allocations: u64,
     heap: u64,
-    gpu_bytes: u64,
+    target_textures: u64,
+    budget_peak: u64,
 }
 
 fn report(case: &str, rows: &[Sample]) {
@@ -273,9 +275,12 @@ fn report(case: &str, rows: &[Sample]) {
         eprint!(" {metric}={}/{}/{}/{}", p(50), p(95), p(99), p(100));
     }
     let peak_heap = rows.iter().map(|s| s.heap).max().unwrap();
-    let peak_gpu = rows.iter().map(|s| s.gpu_bytes).max().unwrap();
+    let peak_textures = rows.iter().map(|s| s.target_textures).max().unwrap();
+    let budget_peak = rows[n - 1].budget_peak;
     let over = rows.iter().filter(|s| s.ns[4] > 16_670_000).count();
-    eprintln!(" over_16_67_ms={over}/{n} peak_sampled_heap={peak_heap} peak_renderer={peak_gpu}");
+    eprintln!(
+        " over_16_67_ms={over}/{n} peak_sampled_heap={peak_heap} peak_sampled_targets_textures={peak_textures} budget_peak_since_start={budget_peak}"
+    );
     assert!(
         values[(99 * n).div_ceil(100) - 1] < 8_000_000 && over == 0,
         "{case} exceeded budget"

@@ -329,9 +329,8 @@ impl Images {
         self.pending.retain(|_, image| image.owners.cancel(request));
     }
 
-    /// Progress at most the remaining slice, except one complete row or compressed
-    /// mip, whose native command is indivisible. Return every touched image so the
-    /// submission owner can retain it until the upload fence signals.
+    /// Upload whole rows within the slice, allowing one oversized row to progress.
+    /// The submission retains every touched image until the upload fence signals.
     pub fn prepare(
         &mut self,
         gpu: &super::ownership::Device,

@@ -714,9 +714,8 @@ pub struct ResourceSnapshot {
 }
 impl ResourceSnapshot {
     pub(crate) fn retain_in_drawing(mut leases: Vec<ResourceLease>) -> Self {
-        leases.sort_unstable_by_key(|r| {
-            (r.source_blob_id().is_none(), r.source_blob_id(), r.handle())
-        });
+        // Blob-backed sources sort first by blob ID, which matching() binary-searches.
+        leases.sort_unstable_by_key(|r| (r.snapshot_source_key(), r.handle()));
         let mut handle_order: Vec<_> = (0..leases.len()).collect();
         handle_order.sort_unstable_by_key(|&i| leases[i].handle());
         Self {
@@ -728,20 +727,22 @@ impl ResourceSnapshot {
     /// Capture prepared leases from independent resource producers. Existing
     /// snapshots survive retirement; a new snapshot cannot admit retired data.
     pub fn capture(
-        mut resources: impl Iterator<Item = Result<ResourceLease, ResourceError>>,
+        resources: impl Iterator<Item = Result<ResourceLease, ResourceError>>,
     ) -> Result<Self, ResourceError> {
         let mut leases = Vec::with_capacity(resources.size_hint().0);
-        let collected = resources.try_for_each(|lease| {
+        for lease in resources {
             let lease = lease?;
             if lease.is_retired() {
                 return Err(ResourceError::RetiredOrForeign);
             }
             leases.push(lease);
-            Ok(())
-        });
-        leases.sort_unstable_by_key(ResourceLease::snapshot_source_key);
-        for group in leases.chunk_by(|a, b| a.snapshot_source_key() == b.snapshot_source_key()) {
-            // Different leases may share a source key, such as views of one atlas.
+        }
+        let snapshot = Self::retain_in_drawing(leases);
+        for group in snapshot
+            .leases
+            .chunk_by(|a, b| a.snapshot_source_key() == b.snapshot_source_key())
+        {
+            // Blob IDs are lookup hints. Compare the underlying resource within each group.
             if group.iter().enumerate().any(|(index, lease)| {
                 group[..index].iter().any(|prior| {
                     prior.handle() == lease.handle() || prior.lookup_same_source(lease)
@@ -750,8 +751,7 @@ impl ResourceSnapshot {
                 return Err(ResourceError::ConflictingVersion);
             }
         }
-        collected?;
-        Ok(Self::retain_in_drawing(leases))
+        Ok(snapshot)
     }
 
     /// Resolve a handle against the versions captured for this drawing.

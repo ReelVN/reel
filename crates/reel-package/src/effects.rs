@@ -1,4 +1,4 @@
-//! Opaque effect definitions and verified bytecode-function bindings in ASB v1.
+//! Opaque effect definitions and verified function bindings in ASB section 4.
 use super::{Error, ErrorKind, Limits, require};
 use aside_vm::bytecode as bc;
 use std::collections::BTreeSet;

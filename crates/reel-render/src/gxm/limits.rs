@@ -4,8 +4,7 @@
 pub struct Limits {
     /// Maximum outstanding render, capture and upload submissions combined.
     pub max_inflight: usize,
-    /// Work slice in upload bytes. One complete row or compressed mip is the
-    /// indivisible minimum, and may exceed this value while remaining budgeted.
+    /// Upload byte budget per slice. At least one complete row can progress.
     pub image_upload_bytes_per_prepare: u64,
 }
 impl Default for Limits {
