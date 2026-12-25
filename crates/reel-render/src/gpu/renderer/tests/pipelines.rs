@@ -37,7 +37,7 @@ fn scene(color: Color) -> Scene {
     });
     scene
 }
-fn frame(scene: Scene, size: [u32; 2], pool: &BudgetPool) -> RenderFrame {
+fn frame(scene: Scene, size: [u32; 2]) -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
@@ -45,14 +45,12 @@ fn frame(scene: Scene, size: [u32; 2], pool: &BudgetPool) -> RenderFrame {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: size,
             },
             &[],
-            limits(),
-            pool,
         )
         .unwrap()
 }
@@ -125,8 +123,7 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
             Size::new(400., 300.),
         );
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-        let snapshot =
-            ResourceSnapshot::capture([registry.acquire(handle)].into_iter(), &pool).unwrap();
+        let snapshot = ResourceSnapshot::capture([registry.acquire(handle)].into_iter()).unwrap();
         (
             bridge
                 .record(FrameId(version.into()))
@@ -138,8 +135,6 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
                         physical_size: [400, 300],
                     },
                     &[],
-                    limits(),
-                    &pool,
                 )
                 .unwrap(),
             weak,
@@ -207,9 +202,8 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
         stage::{MaskOp, MaskProgram},
     };
     let mut renderer = renderer(Default::default());
-    let pool = pool();
-    let old = frame(scene(Color::BLACK), [400, 300], &pool);
-    let mut retain = RetainBuild::new(&old, None, limits(), &pool).unwrap();
+    let old = frame(scene(Color::BLACK), [400, 300]);
+    let mut retain = RetainBuild::new(&old, None).unwrap();
     while !retain.step(step_budget()).unwrap().complete {}
     let previous = retain.finish().unwrap();
     let program = MaskProgram::new(vec![MaskOp::Parameter(0)], vec![]).unwrap();
@@ -221,7 +215,7 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
             .record(FrameId(1))
             .unwrap()
             .compile(
-                empty_snapshot(&pool),
+                empty_snapshot(),
                 FrameInfo {
                     logical_size: [400., 300.],
                     physical_size: [400, 300],
@@ -237,8 +231,6 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
                         parameters: [0.; 5],
                     }),
                 }],
-                limits(),
-                &pool,
             )
             .unwrap()
     };
@@ -322,7 +314,6 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
 #[test]
 fn subtree_blend_pixels_preserve_transparency_and_nested_opacity() {
     use reel_ui::peniko::{BlendMode, Compose, Mix};
-    let pool = pool();
     let mut renderer = renderer(Default::default());
     eprintln!("blend adapter={:?}", renderer.gpu.adapter.get_info());
     let linear = |v: f32| {
@@ -362,7 +353,7 @@ fn subtree_blend_pixels_preserve_transparency_and_nested_opacity() {
             );
             drawing.pop_group();
             drawing.pop_group();
-            let frame = frame(drawing, [400, 300], &pool);
+            let frame = frame(drawing, [400, 300]);
             let pixels = renderer
                 .readback(renderer.prepare(&frame).unwrap())
                 .unwrap();
@@ -413,7 +404,6 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
         },
         peniko::Mix,
     };
-    let pool = pool();
     for masked in [false, true] {
         for clipped in [false, true] {
             let mut drawing = scene(Color::from_rgb8(255, 0, 0));
@@ -438,7 +428,7 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
             });
             drawing.append_transformed(&scene(Color::from_rgb8(0, 0, 255)), Affine::IDENTITY);
             drawing.pop_group();
-            let frame = frame(drawing, [400, 300], &pool);
+            let frame = frame(drawing, [400, 300]);
             let expected_targets = if masked || clipped { 4 } else { 3 };
             let planned = crate::gpu::targets::target_pixels(
                 &frame,
@@ -491,16 +481,11 @@ fn subtree_invert_pixels_preserve_alpha_nesting_and_siblings() {
         core::Widget,
         kurbo::{Point, Size},
     };
-    let pool = pool();
     let mut renderer = renderer(Default::default());
     eprintln!("invert adapter={:?}", renderer.gpu.adapter.get_info());
     let build_widget = |widget| {
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-        build(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        )
+        build(bridge.record(FrameId(1)).unwrap(), empty_snapshot())
     };
     // Two overlapping translucent children must be inverted after composition.
     let mut painted = scene(Color::from_rgba8(128, 64, 32, 128));
@@ -651,8 +636,7 @@ fn subtree_invert_and_image_threshold_share_composite() {
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
         let frame = build(
             bridge.record(FrameId(1)).unwrap(),
-            registry.freeze(&[handle], &pool).unwrap(),
-            &pool,
+            registry.freeze(&[handle]).unwrap(),
         );
         assert_eq!(
             frame
@@ -770,8 +754,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
         let mut bridge = widget_bridge(widget, transform);
         build(
             bridge.record(FrameId(1)).unwrap(),
-            registry.freeze(&handles, &pool).unwrap(),
-            &pool,
+            registry.freeze(&handles).unwrap(),
         )
     };
     let sample = |values: [u8; 4], [u, v]: [f64; 2], repeat: bool| {
@@ -904,7 +887,6 @@ fn mask_expression_math_edges_and_budget_admission() {
         stage::{MaskOp, MaskProgram},
     };
     let mut renderer = renderer(Default::default());
-    let pool = pool();
     let c = |v: f32| MaskOp::Constant(v.to_bits());
     let cases = [
         (vec![c(-2.), MaskOp::Pow(0, 2_f32.to_bits())], 0.),
@@ -929,11 +911,7 @@ fn mask_expression_math_edges_and_budget_admission() {
             parameters: [1., 0., 0., 0., 0.],
         });
         let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-        let frame = build(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
         let pixels = renderer
             .readback(renderer.prepare(&frame).unwrap())
             .unwrap();
@@ -997,7 +975,7 @@ fn mask_expression_math_edges_and_budget_admission() {
     ));
     assert_eq!(pipelines.masks.len(), 0);
     // Admission rejection leaves the renderer usable for the previously accepted content.
-    let plain = frame(scene(Color::WHITE), [400, 300], &pool);
+    let plain = frame(scene(Color::WHITE), [400, 300]);
     let pixels = renderer
         .readback(renderer.prepare(&plain).unwrap())
         .unwrap();

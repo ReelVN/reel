@@ -53,17 +53,14 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
         columns: 1,
         rows: 2,
         weight: -0.5,
-        offsets: WarpOffsets::new(
-            vec![
-                [0., 0.],
-                [0., 0.],
-                [0.25, 0.],
-                [0.25, 0.],
-                [0., 0.],
-                [0., 0.],
-            ],
-            pool.reserve(WarpOffsets::bytes(6)).unwrap(),
-        ),
+        offsets: WarpOffsets::new(vec![
+            [0., 0.],
+            [0., 0.],
+            [0.25, 0.],
+            [0.25, 0.],
+            [0., 0.],
+            [0., 0.],
+        ]),
     };
     for (source, slice, repeat, warp) in [
         (None, None, [false, false], None),
@@ -101,8 +98,7 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
                 let mut bridge = widget_bridge(widget, Affine::IDENTITY);
                 let frame = build(
                     bridge.record(FrameId(1)).unwrap(),
-                    registry.freeze(&[handle], &pool).unwrap(),
-                    &pool,
+                    registry.freeze(&[handle]).unwrap(),
                 );
                 let draws: Vec<_> = frame
                     .commands()

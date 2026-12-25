@@ -277,8 +277,7 @@ mod tests {
     use super::*;
     use crate::{
         app::{
-            GeometryLimits, InputGeometrySource, RenderRoot, RenderRootOptions, RenderRootSignal,
-            WindowSizePolicy,
+            InputGeometrySource, RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy,
         },
         core::{
             DefaultProperties, PointerButtonEvent, PointerId, PointerInfo, PointerState,
@@ -345,9 +344,7 @@ mod tests {
         })
     }
     fn accept(root: &mut RenderRoot) {
-        let (_, geometry) = root
-            .record_presented_geometry(GeometryLimits { max_bytes: 65536 })
-            .unwrap();
+        let (_, geometry) = root.record_presented_geometry();
         root.set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(geometry))));
     }
     struct Harness {

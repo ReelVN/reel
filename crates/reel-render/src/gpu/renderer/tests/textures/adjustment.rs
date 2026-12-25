@@ -4,7 +4,6 @@ use reel_ui::{frame::ImageColorAdjustment, peniko::Color};
 
 fn adjusted_frame(
     lease: ResourceLease,
-    pool: &BudgetPool,
     adjustment: ImageColorAdjustment,
     packed: bool,
     crop: Option<Rect>,
@@ -32,26 +31,18 @@ fn adjusted_frame(
             },
         ),
         SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 2,
-            max_bridge_bytes: 65536,
-            max_snapshot_bytes: 4 << 20,
-        },
-    )
-    .unwrap();
+        2,
+    );
     bridge
         .record(FrameId(1))
         .unwrap()
         .compile(
-            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            ResourceSnapshot::capture([Ok(lease)].into_iter()).unwrap(),
             FrameInfo {
                 logical_size: [16., 8.],
                 physical_size: [16, 8],
             },
             &[],
-            BuildLimits { max_bytes: 1 << 20 },
-            pool,
         )
         .unwrap()
 }
@@ -103,7 +94,6 @@ fn zero_gain_preserves_filtered_alpha_for_native_and_packed_images() {
         for crop in [None, Some(Rect::new(-1., 0., 5., 1.))] {
             let control = adjusted_frame(
                 registry.acquire(handle).unwrap(),
-                &pool,
                 ImageColorAdjustment::IDENTITY,
                 packed,
                 crop,
@@ -115,7 +105,6 @@ fn zero_gain_preserves_filtered_alpha_for_native_and_packed_images() {
             for offset in [[-0.2, 0.03, 1.2], [0.37, 0.62, 0.9]] {
                 let frame = adjusted_frame(
                     registry.acquire(handle).unwrap(),
-                    &pool,
                     ImageColorAdjustment {
                         saturation: 3.25,
                         gain: [0.; 3],

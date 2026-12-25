@@ -94,14 +94,12 @@ fn frame(pool: &BudgetPool, color: YuvColor, layout: Yuv420Layout, id: u8) -> Re
         .record(FrameId(id.into()))
         .map_err(error)?
         .compile(
-            registry.freeze(&[handle], pool).map_err(error)?,
+            registry.freeze(&[handle]).map_err(error)?,
             FrameInfo {
                 logical_size: [64., 16.],
                 physical_size: SIZE,
             },
             &[],
-            r01_fixture::limits(),
-            pool,
         )
         .map_err(error)
 }

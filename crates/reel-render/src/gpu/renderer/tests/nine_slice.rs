@@ -95,8 +95,7 @@ fn packed_alpha_frame(
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], pool).unwrap(),
-        pool,
+        registry.freeze(&[handle]).unwrap(),
     )
 }
 
@@ -268,8 +267,7 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], pool).unwrap(),
-        pool,
+        registry.freeze(&[handle]).unwrap(),
     )
 }
 
@@ -342,14 +340,12 @@ fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            registry.freeze(&[handle], &pool).unwrap(),
+            registry.freeze(&[handle]).unwrap(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap_err();
     assert_eq!(error.kind, reel_ui::frame::BuildErrorKind::InvalidRecord);
@@ -366,7 +362,7 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
         .unwrap();
     assert_samples(&pixels);
 
-    let mut retain = RetainBuild::new(&frame, None, limits(), &pool).unwrap();
+    let mut retain = RetainBuild::new(&frame, None).unwrap();
     let mut budget = step_budget();
     loop {
         let p = retain.step(budget).unwrap();
@@ -374,20 +370,18 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
             break;
         }
         budget.max_units = budget.max_units.max(p.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(p.minimum_bytes);
     }
     let retained = retain.finish().unwrap();
     let saved = retained.snapshot(|_| None).unwrap();
     let bytes = postcard::to_allocvec(&saved).unwrap();
     let saved: SavedRetainedScene = postcard::from_bytes(&bytes).unwrap();
-    let mut restore = saved.restore_begin(limits(), &pool).unwrap();
+    let mut restore = saved.restore_begin(&pool).unwrap();
     loop {
         let p = restore.step(budget).unwrap();
         if p.build.complete {
             break;
         }
         budget.max_units = budget.max_units.max(p.build.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(p.build.minimum_bytes);
     }
     let restored = restore.finish().unwrap();
     let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
@@ -395,7 +389,7 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
         .record(FrameId(2))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
@@ -406,8 +400,6 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
                 progress: 0.,
                 mask: None,
             }],
-            limits(),
-            &pool,
         )
         .unwrap();
     assert!(matches!(renderer.prepare(&next), Err(GpuError::Preparing)));
@@ -475,8 +467,7 @@ fn image_windows_repeat_and_zero_span_slices_keep_shared_frame_maps_without_devi
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(lease)].into_iter(), &pool).unwrap(),
-        &pool,
+        ResourceSnapshot::capture([Ok(lease)].into_iter()).unwrap(),
     );
     let images = frame
         .commands()

@@ -6,11 +6,11 @@ use reel_core::{
     texture::{TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
 };
 use reel_ui::{
-    app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{BridgeLimits, PresentationBridge},
+    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
+    bridge::{PresentationBridge},
     core::*,
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameInfo, ImageAlphaLayout, ImageColorAdjustment, RenderFrame},
+    frame::{FrameInfo, ImageAlphaLayout, ImageColorAdjustment, RenderFrame},
     kurbo::Rect,
     peniko::Color,
     resources::{ColorEncoding, ResourceLease, ResourceRegistry, ResourceSnapshot},
@@ -60,26 +60,18 @@ fn frame(
             },
         ),
         SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 2,
-            max_bridge_bytes: 65536,
-            max_snapshot_bytes: 4 << 20,
-        },
-    )
-    .map_err(error)?;
+        2,
+    );
     bridge
         .record(FrameId(1))
         .map_err(error)?
         .compile(
-            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).map_err(error)?,
+            ResourceSnapshot::capture([Ok(lease)].into_iter()).map_err(error)?,
             FrameInfo {
                 logical_size: SIZE.map(f64::from),
                 physical_size: SIZE,
             },
             &[],
-            BuildLimits { max_bytes: 1 << 20 },
-            pool,
         )
         .map_err(error)
 }

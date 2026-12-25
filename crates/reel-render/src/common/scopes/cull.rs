@@ -65,7 +65,6 @@ mod tests {
         scene.pop_group();
         // Use a validated compiled stream so context commands are included in
         // the balanced range exactly as both replayers receive them.
-        let pool = crate::test_support::r01_fixture::pool();
         let mut widget = crate::test_support::r01_fixture::RecordWidget::new(scene);
         widget.clip = false;
         widget.opacity = 0.5;
@@ -74,14 +73,12 @@ mod tests {
             .record(reel_core::identity::FrameId(1))
             .unwrap()
             .compile(
-                crate::test_support::r01_fixture::empty_snapshot(&pool),
+                crate::test_support::r01_fixture::empty_snapshot(),
                 reel_ui::frame::FrameInfo {
                     logical_size: [160., 120.],
                     physical_size: [160, 120],
                 },
                 &[],
-                crate::test_support::r01_fixture::limits(),
-                &pool,
             )
             .unwrap();
         let commands = frame.commands();

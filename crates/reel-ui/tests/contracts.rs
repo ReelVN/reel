@@ -8,12 +8,10 @@ mod touch;
 fn composed_anchor_transform_uses_accepted_geometry_for_hits_and_capture() {
     let f = SliderFixture::new();
     let (group, slider, trace) = (f.group, f.slider, f.trace);
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
     let first = bridge.record(FrameId(1)).unwrap();
     bridge.resolve(accept(&first));
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
     assert_eq!(bridge.root().pointer_capture_target(), Some(slider));
     bridge.edit_widget(group, |mut widget| {
         let mut group = widget.downcast::<StageGroup>();
@@ -49,9 +47,7 @@ fn composed_anchor_transform_uses_accepted_geometry_for_hits_and_capture() {
         Some(slider)
     );
     trace.borrow_mut().clear();
-    bridge
-        .handle_pointer_event(mouse("move", Point::new(35., 20.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("move", Point::new(35., 20.)));
     let old_local = trace
         .borrow()
         .iter()
@@ -68,9 +64,7 @@ fn composed_anchor_transform_uses_accepted_geometry_for_hits_and_capture() {
     bridge.resolve(accept(&next));
     assert_eq!(bridge.root().pointer_capture_target(), Some(slider));
     trace.borrow_mut().clear();
-    bridge
-        .handle_pointer_event(mouse("up", new_position))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("up", new_position));
     let new_local = trace
         .borrow()
         .iter()
@@ -89,9 +83,7 @@ fn composed_anchor_transform_uses_accepted_geometry_for_hits_and_capture() {
     let collapsed = bridge.record(FrameId(3)).unwrap();
     assert_ne!(collapsed.geometry().hit_test(new_position), Some(slider));
     bridge.resolve(accept(&collapsed));
-    bridge
-        .handle_pointer_event(mouse("down", new_position))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("down", new_position));
     assert_eq!(bridge.root().pointer_capture_target(), None);
     assert!(bridge.root().has_widget(slider));
 }
@@ -99,7 +91,7 @@ fn composed_anchor_transform_uses_accepted_geometry_for_hits_and_capture() {
 #[test]
 fn scale_and_pointer_coordinates_change_together_on_acceptance() {
     let f = SliderFixture::new();
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
     let first = bridge.record(FrameId(1)).unwrap();
     bridge.resolve(accept(&first));
     bridge.handle_window_event(WindowEvent::Rescale(2.));
@@ -109,7 +101,7 @@ fn scale_and_pointer_coordinates_change_together_on_acceptance() {
             bridge.resolve(accept(frame));
         }
         let point = Point::new(35. * scale, 20. * scale);
-        bridge.handle_pointer_event(mouse("down", point)).unwrap();
+        bridge.handle_pointer_event(mouse("down", point));
         assert_eq!(bridge.root().pointer_capture_target(), Some(f.slider));
         assert_eq!(
             f.trace
@@ -121,7 +113,7 @@ fn scale_and_pointer_coordinates_change_together_on_acceptance() {
                 .local,
             Some(Point::new(25., 10.))
         );
-        bridge.handle_pointer_event(mouse("up", point)).unwrap();
+        bridge.handle_pointer_event(mouse("up", point));
     }
 }
 
@@ -131,7 +123,7 @@ fn hover_ancestor_removes_target_before_cursor() {
         let f = SliderFixture::new();
         let group = f.group;
         let slider = f.slider;
-        let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+        let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
         let first = bridge.record(FrameId(1)).unwrap();
         bridge.resolve(accept(&first));
         bridge.edit_widget(group, |mut w| {
@@ -139,19 +131,15 @@ fn hover_ancestor_removes_target_before_cursor() {
             g.widget.remove_on_hover_enter = !active;
             g.widget.remove_on_active_enter = active;
         });
-        bridge
-            .handle_pointer_event(mouse(
-                if active { "down" } else { "move" },
-                Point::new(35., 20.),
-            ))
-            .unwrap();
+        bridge.handle_pointer_event(mouse(
+            if active { "down" } else { "move" },
+            Point::new(35., 20.),
+        ));
         assert!(!bridge.root().has_widget(slider));
         assert_eq!(bridge.root().pointer_capture_target(), None);
         assert!(!bridge.root().get_widget(group).unwrap().ctx().has_hovered());
         assert!(!bridge.root().get_widget(group).unwrap().ctx().has_active());
-        bridge
-            .handle_pointer_event(mouse("move", Point::new(35., 20.)))
-            .unwrap();
+        bridge.handle_pointer_event(mouse("move", Point::new(35., 20.)));
     }
 }
 
@@ -161,10 +149,7 @@ fn callback_deletion_in_live_and_presented_hover_and_active() {
         for active in [false, true] {
             let mut f = SliderFixture::new();
             if presented {
-                let view = f
-                    .root
-                    .capture_presented_geometry(support::limits())
-                    .unwrap();
+                let view = f.root.capture_presented_geometry();
                 f.root
                     .set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(
                         view,
@@ -199,173 +184,16 @@ fn callback_deletion_in_live_and_presented_hover_and_active() {
     }
 }
 
-#[test]
-fn snapshot_storage_is_shared_while_candidate_guards_remain_independent() {
-    let f = SliderFixture::new();
-    let payload = f
-        .root
-        .capture_presented_geometry(support::limits())
-        .unwrap()
-        .retained_bytes();
-    let mut limits = bridge_limits();
-    limits.geometry.max_bytes = payload + 4096;
-    limits.max_candidates = 1;
-    limits.max_snapshot_bytes = limits.geometry.max_bytes as u64 + 512;
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), limits).unwrap();
-    let c = bridge.record(FrameId(1)).unwrap();
-    let charge = bridge.snapshot_usage();
-    assert_eq!(charge.tickets, 2);
-    assert!(
-        charge.bytes >= limits.geometry.max_bytes as u64,
-        "keep original export reservation continuously charged"
-    );
-    bridge.resolve(accept(&c));
-    assert_eq!(bridge.snapshot_usage(), charge);
-    let lease = match bridge.root().input_geometry_source() {
-        InputGeometrySource::Presented(Some(v)) => v.clone(),
-        _ => panic!("accepted view"),
-    };
-    drop(c);
-    bridge.clear();
-    assert_eq!(bridge.snapshot_usage(), charge);
-    let c = bridge.record(FrameId(2)).unwrap();
-    assert!(std::ptr::eq(&lease[0], &c.geometry()[0]));
-    assert_eq!(bridge.snapshot_usage().tickets, 3);
-    drop(lease);
-    bridge.resolve(notice(&c, PresentationOutcome::Skipped));
-    drop(c);
-    assert_eq!(bridge.snapshot_usage().tickets, 0);
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
-    let c = bridge.record(FrameId(3)).unwrap();
-    bridge.resolve(notice(&c, PresentationOutcome::Skipped));
-    drop(c);
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
-}
-
-#[test]
-fn retired_candidate_keys_keep_identity_allocations_bounded_and_charged() {
-    let f = SliderFixture::new();
-    let mut limits = bridge_limits();
-    limits.max_candidates = 1;
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), limits).unwrap();
-    let mut keys = Vec::with_capacity(2);
-    let mut busy = 0;
-    for frame in 1..=64 {
-        match bridge.record(FrameId(frame)) {
-            Ok(c) => {
-                keys.push(c.key());
-                bridge.resolve(notice(&c, PresentationOutcome::Skipped));
-                drop(c);
-                assert!(
-                    bridge.snapshot_usage().bytes > 0,
-                    "retired key's identity lease is still resident"
-                );
-            }
-            Err(RecordError::SnapshotBudget) => busy += 1,
-            other => panic!("unexpected record: {other:?}"),
-        }
-    }
-    assert_eq!(keys.len(), 3);
-    assert_eq!(busy, 61);
-    assert_eq!(bridge.snapshot_usage().tickets, 3);
-    keys.clear();
-    assert_eq!(bridge.snapshot_usage().tickets, 0);
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
-    let c = bridge.record(FrameId(65)).unwrap();
-    let key = c.key();
-    bridge.resolve(notice(&c, PresentationOutcome::Skipped));
-    drop(c);
-    let charge = bridge.snapshot_usage();
-    let clone = key.clone();
-    drop(key);
-    assert_eq!(bridge.snapshot_usage(), charge);
-    drop(clone);
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
-}
-
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::bridge::*;
 use reel_ui::{
-    app::{GeometryError, GeometryLimits, InputGeometrySource},
+    app::InputGeometrySource,
     core::*,
     kurbo::{Affine, Point, Rect, Size},
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use support::fixture::*;
 
-#[test]
-fn independent_lookup_workspace_is_reserved_before_configuration() {
-    let capacity = 0;
-    let planned = reel_ui::app::RenderRoot::input_path_storage_bytes_for(capacity).unwrap();
-    let mut limits = bridge_limits();
-    limits.max_candidates = 0;
-    limits.max_bridge_bytes = planned as u64;
-    let bridge =
-        PresentationBridge::new(SliderFixture::new().root, SurfaceEpoch(1), limits).unwrap();
-    assert_eq!(bridge.root().input_path_storage_bytes(), planned);
-    assert_eq!(bridge.routing_storage_bytes(), planned as u64);
-    limits.max_bridge_bytes -= 1;
-    assert!(matches!(
-        PresentationBridge::new(SliderFixture::new().root, SurfaceEpoch(1), limits),
-        Err(RecordError::BridgeBudget)
-    ));
-    assert!(reel_ui::app::RenderRoot::input_path_storage_bytes_for(usize::MAX).is_none());
-
-    let trace = Rc::new(RefCell::new(vec![]));
-    let slider = reel_ui::widgets::Slider::new(0., 1., 0.).prepare();
-    let slider_id = slider.id();
-    let nested = |mut child: NewWidget<dyn Widget>, depth: usize| {
-        for _ in 0..depth {
-            let mut group = StageGroup::new(trace.clone(), 1., Rect::new(0., 0., 300., 200.));
-            group.add(child, Point::ZERO, Size::new(300., 200.));
-            child = group.prepare().erased();
-        }
-        child
-    };
-    let mut outer = StageGroup::new(trace.clone(), 1., Rect::new(0., 0., 300., 200.));
-    outer.add(
-        nested(slider.erased(), 70),
-        Point::ZERO,
-        Size::new(300., 200.),
-    );
-    let outer = outer.prepare();
-    let outer_id = outer.id();
-    let (root, _) = root(outer);
-    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), bridge_limits()).unwrap();
-    let first = bridge.record(FrameId(1)).unwrap();
-    assert!(first.geometry().max_depth() > 64);
-    bridge.resolve(accept(&first));
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(150., 100.)))
-        .unwrap();
-    assert_eq!(bridge.root().pointer_capture_target(), Some(slider_id));
-    let before = bridge.routing_storage_bytes();
-    let deeper = nested(image([255, 0, 0, 255]).prepare().erased(), 140);
-    bridge.edit_widget(outer_id, |mut widget| {
-        let mut group = widget.downcast::<StageGroup>();
-        group.widget.add(deeper, Point::ZERO, Size::new(300., 200.));
-        group.ctx.children_changed();
-    });
-    let second = bridge.record(FrameId(2)).unwrap();
-    assert!(second.geometry().max_depth() > 128);
-    assert!(bridge.routing_storage_bytes() > before);
-    assert_eq!(bridge.root().pointer_capture_target(), Some(slider_id));
-    bridge.resolve(accept(&second));
-    bridge
-        .handle_pointer_event(mouse("up", Point::new(150., 100.)))
-        .unwrap();
-    assert_eq!(bridge.root().pointer_capture_target(), None);
-}
-
-fn bridge_limits() -> BridgeLimits {
-    BridgeLimits {
-        geometry: support::limits(),
-        max_candidates: 4,
-        max_bridge_bytes: 64 * 1024,
-        // Five outstanding maximum leases plus host Arc/ticket overhead.
-        max_snapshot_bytes: 20 * 1024 * 1024 + 4096,
-    }
-}
 fn accept(c: &RecordedSource) -> PresentationNotice {
     notice(c, PresentationOutcome::Accepted(c.key().frame_id()))
 }
@@ -377,7 +205,7 @@ fn notice(c: &RecordedSource, outcome: PresentationOutcome) -> PresentationNotic
 fn accessibility_publishes_only_the_accepted_frame_and_recovers_lost_nodes() {
     use reel_ui::app::RenderRootSignal;
     let f = SliderFixture::new();
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
     let published = || {
         f.signals
             .borrow()
@@ -411,10 +239,8 @@ fn real_record_gate_first_frame_failures_identity_order_clear_and_epoch() {
     let slider = f.slider;
     let group = f.group;
     let trace = f.trace.clone();
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(4), bridge_limits()).unwrap();
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-        .unwrap();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(4), 4);
+    bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
     assert_eq!(bridge.root().pointer_capture_target(), None);
     let first = bridge.record(FrameId(1)).unwrap();
     assert!(!first.scene().unwrap().is_empty());
@@ -431,9 +257,7 @@ fn real_record_gate_first_frame_failures_identity_order_clear_and_epoch() {
     assert_eq!(bridge.resolve(wrong_epoch), NoticeResult::StaleOrForeign);
     assert_eq!(bridge.resolve(accept(&first)), NoticeResult::Accepted);
     assert_eq!(bridge.resolve(accept(&first)), NoticeResult::StaleOrForeign);
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
     assert_eq!(bridge.root().pointer_capture_target(), Some(slider));
     bridge.edit_widget(group, |mut w| {
         StageGroup::geometry(
@@ -453,9 +277,7 @@ fn real_record_gate_first_frame_failures_identity_order_clear_and_epoch() {
             bridge.resolve(notice(&c, outcome)),
             NoticeResult::NotPresented
         );
-        bridge
-            .handle_pointer_event(mouse("move", Point::new(35., 20.)))
-            .unwrap();
+        bridge.handle_pointer_event(mouse("move", Point::new(35., 20.)));
         assert_eq!(
             trace
                 .borrow()
@@ -480,7 +302,7 @@ fn real_record_gate_first_frame_failures_identity_order_clear_and_epoch() {
         NoticeResult::StaleOrForeign
     );
     let other = SliderFixture::new();
-    let mut other = PresentationBridge::new(other.root, SurfaceEpoch(4), bridge_limits()).unwrap();
+    let mut other = PresentationBridge::new(other.root, SurfaceEpoch(4), 4);
     let foreign = other.record(FrameId(7)).unwrap();
     let own = bridge.record(FrameId(7)).unwrap();
     assert_eq!(
@@ -501,16 +323,12 @@ fn real_record_gate_first_frame_failures_identity_order_clear_and_epoch() {
     assert_eq!(bridge.root().pointer_capture_target(), None);
     assert_eq!(bridge.resolve(accept(&own)), NoticeResult::StaleOrForeign);
     assert!(!bridge.replace_surface(SurfaceEpoch(5)));
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
     assert_eq!(bridge.root().pointer_capture_target(), None);
     let new = bridge.record(FrameId(8)).unwrap();
     assert_eq!(new.key().surface_epoch(), SurfaceEpoch(5));
     assert_eq!(bridge.resolve(accept(&new)), NoticeResult::Accepted);
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(185., 90.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("down", Point::new(185., 90.)));
     assert_eq!(bridge.root().pointer_capture_target(), Some(slider));
     bridge.clear();
     assert_eq!(bridge.root().pointer_capture_target(), None);
@@ -550,7 +368,7 @@ fn missing_children_and_frozen_widgetref_order_include_stashed() {
         let mut g = w.downcast::<StageGroup>();
         g.ctx.set_stashed(&mut g.widget.children[2].0, true);
     });
-    let (_, view) = root.record_presented_geometry(support::limits()).unwrap();
+    let (_, view) = root.record_presented_geometry();
     assert!(
         view.get(stashed).unwrap().is_stashed,
         "complete registration includes hidden node"
@@ -612,93 +430,6 @@ fn missing_children_and_frozen_widgetref_order_include_stashed() {
 }
 
 #[test]
-fn snapshot_memory_path_storage_and_lease_recovery() {
-    use std::time::Instant;
-    let f = SliderFixture::new();
-    let other = SliderFixture::new();
-    assert!(matches!(
-        PresentationBridge::new(
-            other.root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                max_bridge_bytes: 0,
-                ..bridge_limits()
-            }
-        ),
-        Err(RecordError::BridgeBudget)
-    ));
-    let mut limits = support::limits();
-    assert!(matches!(
-        f.root
-            .capture_presented_geometry(GeometryLimits { max_bytes: 1 }),
-        Err(GeometryError::Bytes)
-    ));
-    let v = f.root.capture_presented_geometry(limits).unwrap();
-    let mut path = Vec::with_capacity(2);
-    assert_eq!(
-        v.path_into(f.slider, &mut path, 2),
-        Err(GeometryError::Path)
-    );
-    assert!(path.is_empty());
-    path = Vec::with_capacity(3);
-    v.path_into(f.slider, &mut path, 3).unwrap();
-    assert_eq!(path.len(), 3);
-    limits.max_bytes = v.retained_bytes() + v.scratch_peak_bytes();
-    let payload = v.retained_bytes();
-    drop(v);
-    let bytes = limits.max_bytes as u64 + 256;
-    let mut bridge = PresentationBridge::new(
-        f.root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: limits,
-            max_candidates: 1,
-            max_bridge_bytes: 64 * 1024,
-            max_snapshot_bytes: bytes,
-        },
-    )
-    .unwrap();
-    let c = bridge.record(FrameId(1)).unwrap();
-    let start = Instant::now();
-    assert!(matches!(
-        bridge.record(FrameId(2)),
-        Err(RecordError::CandidateCapacity)
-    ));
-    let full_ns = start.elapsed().as_nanos();
-    assert_eq!(bridge.resolve(accept(&c)), NoticeResult::Accepted);
-    let lease = match bridge.root().input_geometry_source() {
-        InputGeometrySource::Presented(Some(v)) => v.clone(),
-        _ => panic!("accepted view"),
-    };
-    drop(c);
-    bridge.clear();
-    assert_eq!(
-        bridge.snapshot_usage().tickets,
-        2,
-        "raw Arc lease keeps budget charged"
-    );
-    let start = Instant::now();
-    assert!(matches!(
-        bridge.record(FrameId(2)),
-        Err(RecordError::SnapshotBudget)
-    ));
-    let exhausted_ns = start.elapsed().as_nanos();
-    drop(lease);
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
-    let start = Instant::now();
-    let c = bridge.record(FrameId(2)).unwrap();
-    let recovery_ns = start.elapsed().as_nanos();
-    bridge.resolve(notice(&c, PresentationOutcome::Skipped));
-    drop(c);
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
-    println!(
-        "budget actual_nodes=3 payload_bytes={} snapshot_limit_bytes={bytes}: full_candidate_reject={full_ns}ns retained_lease_reject={exhausted_ns}ns release_then_record={recovery_ns}ns; final_usage={:?}",
-        payload,
-        bridge.snapshot_usage()
-    );
-}
-
-#[test]
 fn view_change_notifies_only_differences_and_uses_old_exit_geometry() {
     let queries = Rc::new(RefCell::new(vec![]));
     let trace = Rc::new(RefCell::new(vec![]));
@@ -726,12 +457,10 @@ fn view_change_notifies_only_differences_and_uses_old_exit_geometry() {
     let group = group.prepare();
     let group_id = group.id();
     let (root, _) = root(group);
-    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
     let first = bridge.record(FrameId(1)).unwrap();
     bridge.resolve(accept(&first));
-    bridge
-        .handle_pointer_event(mouse("move", Point::new(35., 20.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("move", Point::new(35., 20.)));
     bridge.edit_widget(group_id, |mut w| {
         let mut g = w.downcast::<StageGroup>();
         StageGroup::geometry(&mut g, 0, Point::new(200., 10.), Size::new(100., 30.));
@@ -819,7 +548,7 @@ fn raw_mut_missing_and_animation_live_with_complete_geometry_getters() {
     );
     assert_eq!(expected.4, 7.);
     assert_eq!(expected.5, 11.);
-    let (_, view) = root.record_presented_geometry(support::limits()).unwrap();
+    let (_, view) = root.record_presented_geometry();
     let record = view.get(id).unwrap();
     assert_eq!(record.first_baseline, 7.);
     assert_eq!(record.last_baseline, 11.);
@@ -880,10 +609,7 @@ fn live_stashing_and_missing_new_view_cancel_alive_capture_once() {
     for missing_view in [false, true] {
         let mut f = SliderFixture::new();
         let trace = f.trace.clone();
-        let first = f
-            .root
-            .capture_presented_geometry(support::limits())
-            .unwrap();
+        let first = f.root.capture_presented_geometry();
         f.root
             .set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(first))));
         f.root
@@ -891,10 +617,7 @@ fn live_stashing_and_missing_new_view_cancel_alive_capture_once() {
         trace.borrow_mut().clear();
         if missing_view {
             let other = SliderFixture::new();
-            let view = other
-                .root
-                .capture_presented_geometry(support::limits())
-                .unwrap();
+            let view = other.root.capture_presented_geometry();
             f.root
                 .set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(view))));
         } else {
@@ -941,7 +664,7 @@ fn accepting_frozen_hidden_target_or_ancestor_cancels_old_visible_capture_once()
         let outer = outer.prepare();
         let outer_id = outer.id();
         let (root, signals) = root(outer);
-        let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), bridge_limits()).unwrap();
+        let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
         let visible = bridge.record(FrameId(1)).unwrap();
         assert_eq!(bridge.resolve(accept(&visible)), NoticeResult::Accepted);
         let parent = if ancestor { outer_id } else { inner_id };
@@ -959,9 +682,7 @@ fn accepting_frozen_hidden_target_or_ancestor_cancels_old_visible_capture_once()
         }
         stash(&mut bridge, false);
         // A remains selected: live unstash makes its visible Slider eligible again.
-        bridge
-            .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-            .unwrap();
+        bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
         assert_eq!(bridge.root().pointer_capture_target(), Some(slider));
         trace.borrow_mut().clear();
         signals.borrow_mut().clear();
@@ -979,15 +700,9 @@ fn accepting_frozen_hidden_target_or_ancestor_cancels_old_visible_capture_once()
             .collect();
         assert_eq!(cancels.len(), 1);
         assert_eq!(cancels[0].size, Size::new(100., 30.));
-        bridge
-            .handle_pointer_event(mouse("move", Point::new(80., 20.)))
-            .unwrap();
-        bridge
-            .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-            .unwrap();
-        bridge
-            .handle_pointer_event(mouse("up", Point::new(35., 20.)))
-            .unwrap();
+        bridge.handle_pointer_event(mouse("move", Point::new(80., 20.)));
+        bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
+        bridge.handle_pointer_event(mouse("up", Point::new(35., 20.)));
         assert_eq!(bridge.root().pointer_capture_target(), None);
         assert_eq!(
             trace
@@ -1010,13 +725,9 @@ fn accepting_frozen_hidden_target_or_ancestor_cancels_old_visible_capture_once()
             bridge.resolve(accept(&visible_again)),
             NoticeResult::Accepted
         );
-        bridge
-            .handle_pointer_event(mouse("down", Point::new(35., 20.)))
-            .unwrap();
+        bridge.handle_pointer_event(mouse("down", Point::new(35., 20.)));
         assert_eq!(bridge.root().pointer_capture_target(), Some(slider));
-        bridge
-            .handle_pointer_event(mouse("up", Point::new(35., 20.)))
-            .unwrap();
+        bridge.handle_pointer_event(mouse("up", Point::new(35., 20.)));
         assert_eq!(bridge.root().pointer_capture_target(), None);
         assert_eq!(
             trace

@@ -11,7 +11,7 @@ mod pointer;
 mod presented_geometry;
 pub(crate) use presented_geometry::{ContextGeometry, GeometryRef, GeometryView};
 pub use presented_geometry::{
-    GeometryError, GeometryLimits, GeometryRecord, InputGeometrySource, PresentedGeometryView,
+    GeometryError, GeometryRecord, InputGeometrySource, PresentedGeometryView,
 };
 mod render_root;
 mod visual_layers;

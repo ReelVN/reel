@@ -106,15 +106,13 @@ fn frame(scene: Scene, id: u64, transitions: Vec<FrameTransition>) -> Result<Ren
                 physical_size: SIZE,
             },
             &transitions,
-            r01_fixture::limits(),
-            &pool,
         )
         .map_err(error)
 }
 
 fn retain(frame: &RenderFrame) -> Result<RetainedScene> {
     let pool = r01_fixture::pool();
-    let mut build = RetainBuild::new(frame, None, r01_fixture::limits(), &pool).map_err(error)?;
+    let mut build = RetainBuild::new(frame, None).map_err(error)?;
     while !build
         .step(r01_fixture::step_budget())
         .map_err(error)?

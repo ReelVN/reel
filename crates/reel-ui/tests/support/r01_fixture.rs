@@ -31,12 +31,7 @@ pub struct RecordWidget {
     pub mask_effect: Option<PaintEffect>,
     pub feedback: Option<FrameFeedback>,
     pub capture_included: bool,
-    pub sprite_draws: Vec<(
-        ResourceLease,
-        Rect,
-        Affine,
-        Result<SpriteInstances, BuildErrorKind>,
-    )>,
+    pub sprite_draws: Vec<(ResourceLease, Rect, Affine, SpriteInstances)>,
     pub resource_draws: Vec<(ResourceLease, Rect, Affine, reel_ui::peniko::ImageSampler)>,
 }
 impl RecordWidget {
@@ -138,16 +133,10 @@ impl Widget for RecordWidget {
         true
     }
 }
-pub fn limits() -> BuildLimits {
-    BuildLimits {
-        max_bytes: 16 * 1024 * 1024,
-    }
-}
 pub fn step_budget() -> StepBudget {
     StepBudget {
         max_commands: 2,
         max_units: 128,
-        max_bytes: 4096,
     }
 }
 pub fn pool() -> BudgetPool {
@@ -160,24 +149,12 @@ pub fn pool() -> BudgetPool {
     )
 }
 pub fn bridge(root: RenderRoot) -> PresentationBridge {
-    PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: reel_ui::app::GeometryLimits {
-                max_bytes: 4 * 1024 * 1024,
-            },
-            max_candidates: 4,
-            max_bridge_bytes: 64 * 1024,
-            max_snapshot_bytes: 24 * 1024 * 1024,
-        },
-    )
-    .unwrap()
+    PresentationBridge::new(root, SurfaceEpoch(1), 4)
 }
 pub fn widget_bridge(widget: RecordWidget, transform: Affine) -> PresentationBridge {
     bridge(root(widget.prepare().with_transform(transform)).0)
 }
-pub fn build(source: RecordedSource, snapshot: ResourceSnapshot, pool: &BudgetPool) -> RenderFrame {
+pub fn build(source: RecordedSource, snapshot: ResourceSnapshot) -> RenderFrame {
     source
         .compile(
             snapshot,
@@ -186,14 +163,9 @@ pub fn build(source: RecordedSource, snapshot: ResourceSnapshot, pool: &BudgetPo
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            pool,
         )
         .unwrap()
 }
-pub fn empty_snapshot(pool: &BudgetPool) -> ResourceSnapshot {
-    ResourceRegistry::new(0, 0)
-        .unwrap()
-        .freeze(&[], pool)
-        .unwrap()
+pub fn empty_snapshot() -> ResourceSnapshot {
+    ResourceRegistry::new(0, 0).unwrap().freeze(&[]).unwrap()
 }

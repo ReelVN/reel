@@ -6,7 +6,6 @@ use crate::{
     session::RecordedProjection,
 };
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
     clock::MonoTime,
     identity::{FrameId, SurfaceEpoch},
 };
@@ -16,7 +15,7 @@ use reel_ui::{
     core::pointer::PointerButtons,
     core::*,
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameInfo, RenderFrame, StepBudget},
+    frame::{FrameInfo, RenderFrame, StepBudget},
     resources::ResourceLease,
 };
 use std::sync::{Arc, OnceLock};
@@ -51,9 +50,6 @@ pub struct PlayerOptions {
     pub save_directory: Option<std::path::PathBuf>,
     /// Byte allowance for the native save service.
     pub save_bytes: u64,
-    /// CPU frame preparation and metadata admission limit, charged by actual
-    /// capacity. The desktop default is 64 MiB; smaller hosts select their quota.
-    pub frame_bytes: u64,
     /// Temporary storage for capture pixels and encoding, independent of asset input.
     pub capture_bytes: u64,
     /// Maximum capture readback bytes copied per poll; a complete row can exceed it.
@@ -72,7 +68,6 @@ impl Default for PlayerOptions {
             canvas_size: None,
             save_directory: None,
             save_bytes: 256 << 20,
-            frame_bytes: 64 << 20,
             capture_bytes: 64 << 20,
             capture_readback_bytes_per_poll: 256 << 10,
         }
@@ -123,7 +118,6 @@ pub struct Player<B: RenderBackend + CaptureBackend> {
     pub(crate) backend: B,
     pub(crate) presentation: Presentation<Option<RecordedProjection>>,
     pub(crate) size: PhysicalSize<u32>,
-    pub(crate) pool: BudgetPool,
     pub(crate) resources: Vec<reel_ui::resources::ResourceLease>,
     pub(crate) fonts: std::collections::BTreeMap<String, usize>,
     pub(crate) active_fonts: Vec<String>,
@@ -160,7 +154,7 @@ where
         host: &mut impl Host,
         options: &PlayerOptions,
     ) -> Result<Self, Error> {
-        Self::mount(backend, host, options, |_| {
+        Self::mount(backend, host, options, || {
             Ok(InitialView::scene(story, None))
         })
     }
@@ -169,7 +163,7 @@ where
         mut backend: B,
         host: &mut impl Host,
         options: &PlayerOptions,
-        prepare: impl FnOnce(&BudgetPool) -> Result<InitialView, Error>,
+        prepare: impl FnOnce() -> Result<InitialView, Error>,
     ) -> Result<Self, Error> {
         use reel_ui::app::{RenderRoot, RenderRootOptions, WindowSizePolicy};
         let metrics = host.display_metrics();
@@ -182,20 +176,13 @@ where
             alpha_mode: reel_render::AlphaMode::Opaque,
         };
         backend.configure(info)?;
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes: options.frame_bytes,
-            },
-        );
         let InitialView {
             mut content,
             widget,
             root_id,
             mut resources,
             font,
-        } = prepare(&pool)?;
+        } = prepare()?;
         let first_frame_pending = content.is_some();
         let widget = if let Some(game) = content.as_deref_mut() {
             game.set_resource_waker(host.wake_callback());
@@ -232,23 +219,12 @@ where
                 default_font,
             },
         );
-        let bridge = PresentationBridge::new(
-            root,
-            info.surface_epoch,
-            reel_ui::bridge::BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 2 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 16 << 20,
-            },
-        )
-        .map_err(|error| format!("bridge: {error:?}"))?;
+        let bridge = PresentationBridge::new(root, info.surface_epoch, 4);
         let notify = host.wake_callback();
         let mut player = Self {
             backend,
             presentation: Presentation::new(bridge, info),
             size: PhysicalSize::new(width, height),
-            pool,
             resources,
             fonts: Default::default(),
             active_fonts: Vec::new(),
@@ -554,28 +530,8 @@ where
         key: reel_ui::bridge::CandidateKey,
         demand: reel_render::PixelDemand,
     ) -> Result<(), Error> {
-        let ui = self
-            .content
-            .as_deref()
-            .ok_or("pixel restore requires an active session")?;
-        if let Err(error) = self.pixel_recovery.request(
-            capture_id,
-            key.clone(),
-            self.backend.device_generation(),
-            demand,
-            &self.pool,
-        ) {
-            let assets = ui.assets();
-            if let Some(id) = capture_id {
-                self.pixel_recovery.cancel_capture(&assets);
-                self.captures.pixels_failed(id, &key, error);
-            } else {
-                self.pixel_recovery.cancel_frame(&assets);
-                self.presentation.pixels_failed(&key, &mut self.backend);
-                eprintln!("image restore admission failed; keeping last accepted view: {error}");
-            }
-            return Ok(());
-        }
+        self.pixel_recovery
+            .request(capture_id, key, self.backend.device_generation(), demand);
         self.maintain_pixel_recovery()
     }
 
@@ -824,22 +780,13 @@ where
         let Self {
             presentation,
             backend,
-            pool,
             resources,
             content,
             root_id,
             ..
         } = self;
         let result = presentation.render(backend, host, |bridge, id, info| {
-            build_frame(
-                bridge,
-                *root_id,
-                id,
-                info,
-                pool,
-                resources,
-                content.as_deref(),
-            )
+            build_frame(bridge, *root_id, id, info, resources, content.as_deref())
         });
         let result = match result {
             Ok(result) => result,
@@ -1090,7 +1037,7 @@ where
         }
         let released = matches!(event, PointerEvent::Up(_));
         let Some(game) = &mut self.content else {
-            self.presentation.bridge.handle_pointer_event(event)?;
+            self.presentation.bridge.handle_pointer_event(event);
             return Ok(());
         };
         if game.session.jumping() {
@@ -1126,13 +1073,9 @@ impl<B: RenderBackend + CaptureBackend> Drop for Player<B> {
         self.backend.suspend();
     }
 }
-// A single live or retained drawing must fit this limit. Concurrent drawings
-// also share the host frame pool or the session resident pool, respectively.
-pub(crate) const DRAWING_LIMITS: BuildLimits = BuildLimits { max_bytes: 8 << 20 };
 pub(crate) const DRAWING_STEP: StepBudget = StepBudget {
     max_commands: 64,
     max_units: 8192,
-    max_bytes: 64 << 10,
 };
 
 pub(crate) fn record_failure(error: reel_ui::bridge::RecordError) -> Error {
@@ -1157,7 +1100,6 @@ pub(crate) fn build_frame(
     root: WidgetId,
     id: FrameId,
     info: SurfaceInfo,
-    pool: &BudgetPool,
     resources: &[reel_ui::resources::ResourceLease],
     game: Option<&Game>,
 ) -> Result<Option<(RenderFrame, Option<RecordedProjection>)>, Error> {
@@ -1193,7 +1135,6 @@ pub(crate) fn build_frame(
                 Ok(transitions[index - resources.len() - images.len()].clone())
             }
         }),
-        pool,
     )
     .map_err(|error| -> Error {
         use reel_ui::resources::ResourceError;
@@ -1214,8 +1155,6 @@ pub(crate) fn build_frame(
                 physical_size: info.physical_size,
             },
             projection.as_ref().map_or(&[], |p| p.frame_transitions()),
-            DRAWING_LIMITS,
-            pool,
         )
         .map_err(build_failure)?;
     if let Some(receipt) = &mut projection {

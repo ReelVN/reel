@@ -6,7 +6,7 @@ mod fixture;
 mod r01_fixture;
 use r01_fixture::*;
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+    budget::{BudgetPool, OwnedBytes},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
     texture::*,
 };
@@ -43,20 +43,17 @@ fn resource(pool: &BudgetPool) -> (ResourceRegistry, ResourceLease) {
     let lease = registry.acquire(handle).unwrap();
     (registry, lease)
 }
-fn instances(pool: &BudgetPool, n: usize) -> SpriteInstances {
-    SpriteInstances::try_collect(pool, |emit| {
-        for i in 0..n {
-            emit(SpriteInstance {
-                position: [i as f64, 20.],
-                size: 10. + (i % 4) as f64,
-                rotation: i as f64 * 0.1,
-                alpha: 0.2 + (i % 4) as f32 * 0.2,
-            });
-        }
-    })
-    .unwrap()
+fn instances(n: usize) -> SpriteInstances {
+    (0..n)
+        .map(|i| SpriteInstance {
+            position: [i as f64, 20.],
+            size: 10. + (i % 4) as f64,
+            rotation: i as f64 * 0.1,
+            alpha: 0.2 + (i % 4) as f32 * 0.2,
+        })
+        .collect()
 }
-fn widget(lease: ResourceLease, data: Result<SpriteInstances, BuildErrorKind>) -> RecordWidget {
+fn widget(lease: ResourceLease, data: SpriteInstances) -> RecordWidget {
     let mut w = RecordWidget::new(Scene::new());
     w.opacity = 0.5;
     w.sprite_draws.push((
@@ -73,15 +70,14 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
     assert_eq!(std::mem::size_of::<FrameSprite>(), 40);
     let pool = pool();
     let (registry, lease) = resource(&pool);
-    let data = instances(&pool, 97);
+    let data = instances(97);
     let expected: Vec<_> = data
-        .as_slice()
         .iter()
         .map(|s| s.compiled(Rect::new(0., 0., 16., 8.)))
         .collect();
-    let mut bridge = widget_bridge(widget(lease.clone(), Ok(data)), Affine::translate((7., 9.)));
+    let mut bridge = widget_bridge(widget(lease.clone(), data), Affine::translate((7., 9.)));
     let source = bridge.record(FrameId(1)).unwrap();
-    let snapshots = ResourceSnapshot::capture([Ok(lease.clone())].into_iter(), &pool).unwrap();
+    let snapshots = ResourceSnapshot::capture([Ok(lease.clone())].into_iter()).unwrap();
     let frame = source
         .compile(
             snapshots,
@@ -90,8 +86,6 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap();
     let draws: Vec<_> = frame
@@ -115,7 +109,7 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
             .iter()
             .any(|c| matches!(&c.op,FrameOp::PushGroup(g) if g.composite.alpha==0.5))
     );
-    let mut retain = RetainBuild::new(&frame, None, limits(), &pool).unwrap();
+    let mut retain = RetainBuild::new(&frame, None).unwrap();
     let mut slice = step_budget();
     for _ in 0..10000 {
         let p = retain.step(slice).unwrap();
@@ -123,7 +117,6 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
             break;
         }
         slice.max_units = slice.max_units.max(p.minimum_units);
-        slice.max_bytes = slice.max_bytes.max(p.minimum_bytes);
     }
     let retained = retain.finish().unwrap();
     assert_eq!(
@@ -131,7 +124,7 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
         lease.handle()
     );
     let saved = retained.snapshot(|_| None).unwrap();
-    let mut restore = saved.restore_begin(limits(), &pool).unwrap();
+    let mut restore = saved.restore_begin(&pool).unwrap();
     let mut slice = step_budget();
     for _ in 0..10000 {
         let p = restore.step(slice).unwrap().build;
@@ -139,7 +132,6 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
             break;
         }
         slice.max_units = slice.max_units.max(p.minimum_units);
-        slice.max_bytes = slice.max_bytes.max(p.minimum_bytes);
     }
     let restored = restore.finish().unwrap();
     let batch = restored
@@ -162,42 +154,4 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
     drop((saved, restored));
     drop((retained, frame, bridge, registry, lease));
     assert_eq!(pool.usage().bytes, 0);
-}
-#[test]
-fn sprite_recording_pressure_is_a_localized_frame_rejection() {
-    let pool = pool();
-    let (_registry, lease) = resource(&pool);
-    let small = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 64,
-        },
-    );
-    let data = SpriteInstances::try_collect(&small, |emit| {
-        emit(SpriteInstance {
-            position: [0.; 2],
-            size: 1.,
-            rotation: 0.,
-            alpha: 1.,
-        })
-    });
-    assert!(matches!(data, Err(BuildErrorKind::Bytes)));
-    assert_eq!(small.usage().bytes, 0);
-    let mut bridge = widget_bridge(widget(lease.clone(), data), Affine::IDENTITY);
-    let source = bridge.record(FrameId(1)).unwrap();
-    let err = source
-        .compile(
-            ResourceSnapshot::capture([Ok(lease)].into_iter(), &pool).unwrap(),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            &[],
-            limits(),
-            &pool,
-        )
-        .unwrap_err();
-    assert_eq!(err.kind, BuildErrorKind::Bytes);
-    assert_eq!(bridge.pending_count(), 0);
 }

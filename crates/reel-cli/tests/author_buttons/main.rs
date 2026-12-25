@@ -324,7 +324,6 @@ mod dynamic_stage {
     //! Real source/ASB editing changes published geometry without replacing its root.
     use super::support;
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, QueueLimits},
         identity::{FrameId, SurfaceEpoch},
     };
     use reel_engine::aside::{SliceBudget, source::CompiledStory};
@@ -440,13 +439,6 @@ mod dynamic_stage {
         wait(&mut driver);
         let node_id = driver.session.stage().root();
         let (mut bridge, root_id) = support::bridge(&driver);
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 32 << 20,
-            },
-        );
         let mut frames = Vec::new();
         for second in 0..5 {
             if second > 0 {
@@ -462,8 +454,7 @@ mod dynamic_stage {
 
             let frame = support::build_frame(
                 recording,
-                ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap(),
-                &pool,
+                ResourceSnapshot::capture(std::iter::empty()).unwrap(),
                 [640, 420],
                 &[],
             );

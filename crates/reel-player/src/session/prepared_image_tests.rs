@@ -152,7 +152,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         identity::FrameId,
     };
     use reel_ui::{
-        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
+        frame::{FrameDraw, FrameInfo, FrameOp},
         peniko::Brush,
         resources::ResourceSnapshot,
     };
@@ -169,7 +169,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         },
     );
     let image = image.unwrap();
-    let geometry = bridge.layout_geometry().unwrap();
+    let geometry = bridge.layout_geometry();
     let record = geometry.get(image.widget).unwrap();
     let manifest = ui.images.manifests[image.source];
     let mut tiles = Default::default();
@@ -215,8 +215,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         .map(|b| b.resource)
         .collect();
     assert!(recorded.len() >= 2);
-    let snapshot =
-        ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
+    let snapshot = ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok)).unwrap();
     let frame = source
         .compile(
             snapshot,
@@ -225,8 +224,6 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
                 physical_size: [640, 420],
             },
             &[],
-            BuildLimits { max_bytes: 4 << 20 },
-            &pool,
         )
         .unwrap();
     let handles: Vec<_> = frame
@@ -274,12 +271,9 @@ fn settle(
 
 #[test]
 fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
-    use reel_core::{
-        budget::{BudgetCategory, BudgetPool, QueueLimits},
-        identity::FrameId,
-    };
+    use reel_core::{identity::FrameId};
     use reel_ui::{
-        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
+        frame::{FrameDraw, FrameInfo, FrameOp},
         imaging::record::Geometry,
         kurbo::{Point, Rect},
         peniko::Brush,
@@ -324,15 +318,8 @@ fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
             required,
             expected.iter().map(String::as_str).collect::<Vec<_>>()
         );
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 8 << 20,
-            },
-        );
         let resources =
-            ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
+            ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok)).unwrap();
         let frame = bridge
             .record(FrameId(index + 1))
             .unwrap()
@@ -343,8 +330,6 @@ fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
                     physical_size: [640, 420],
                 },
                 &[],
-                BuildLimits { max_bytes: 4 << 20 },
-                &pool,
             )
             .unwrap();
         let draws = frame
@@ -457,24 +442,14 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
         "entire 40001x33 source is over 5 MB: {bytes}"
     );
     {
-        use reel_core::{
-            budget::{BudgetCategory, BudgetPool, QueueLimits},
-            identity::FrameId,
-        };
+        use reel_core::{identity::FrameId};
         use reel_ui::{
-            frame::{BuildLimits, FrameInfo},
+            frame::{FrameInfo},
             resources::ResourceSnapshot,
         };
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 8 << 20,
-            },
-        );
         let source = bridge.record(FrameId(1)).unwrap();
         let resources =
-            ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
+            ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok)).unwrap();
         let frame = source
             .compile(
                 resources,
@@ -483,8 +458,6 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
                     physical_size: [640, 420],
                 },
                 &[],
-                BuildLimits { max_bytes: 4 << 20 },
-                &pool,
             )
             .unwrap();
         let clips = frame

@@ -92,8 +92,7 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
                     ..Default::default()
                 },
             ));
-            let frame =
-                frame_from_widget(widget, registry.freeze(&[handle], &pool).unwrap(), &pool);
+            let frame = frame_from_widget(widget, registry.freeze(&[handle]).unwrap());
 
             // The effective full upload exceeds the work quota or the warm space.
             // Existing storage still must overwrite all rows when the band moves.
@@ -176,8 +175,7 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
         });
         let frame = frame_from_widget(
             RecordWidget::new(scene),
-            registry.freeze(&[handle], &pool).unwrap(),
-            &pool,
+            registry.freeze(&[handle]).unwrap(),
         );
         let mut renderer = renderer(Default::default());
         let prepared = renderer.prepare(&frame).unwrap();
@@ -387,7 +385,7 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
     assert_eq!(metadata.usage().bytes, 0, "release the cache's own leases");
     assert!(weak.upgrade().is_none());
     assert!(!weak.is_released(), "the old frame owns its leases");
-    let blank = frame(Scene::new(), &pool());
+    let blank = frame(Scene::new());
     for _ in 0..32 {
         let prepared = renderer.prepare(&blank).unwrap();
         renderer.submit(prepared).unwrap();
@@ -503,8 +501,8 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         Affine::IDENTITY,
         Default::default(),
     ));
-    let snapshot = ResourceSnapshot::capture(std::iter::once(Ok(lease.clone())), &pool).unwrap();
-    let frame = frame_from_widget(widget, snapshot, &pool);
+    let snapshot = ResourceSnapshot::capture(std::iter::once(Ok(lease.clone()))).unwrap();
+    let frame = frame_from_widget(widget, snapshot);
     let before = pool.usage().bytes;
     let mut renderer = renderer(Default::default());
     let prepared = prepare_full(&mut renderer, &frame, &lease);

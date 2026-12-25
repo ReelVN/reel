@@ -256,18 +256,13 @@ fn frames_with_chain(
             .unwrap()
             .compile(
                 registry
-                    .freeze(
-                        &std::iter::once(shader).chain(texture).collect::<Vec<_>>(),
-                        &pool,
-                    )
+                    .freeze(&std::iter::once(shader).chain(texture).collect::<Vec<_>>())
                     .unwrap(),
                 FrameInfo {
                     logical_size: [160., 120.],
                     physical_size: SIZE,
                 },
                 &[],
-                limits(),
-                &pool,
             )
             .unwrap();
         let group = frame
@@ -304,13 +299,7 @@ fn frames_with_chain(
         frames.push(frame);
     }
     // Retained pictures keep shader leases and resolved values after producer retirement.
-    let mut retain = RetainBuild::new(
-        &frames[1],
-        None,
-        reel_ui::frame::BuildLimits { max_bytes: 1 << 20 },
-        &pool,
-    )
-    .unwrap();
+    let mut retain = RetainBuild::new(&frames[1], None).unwrap();
     while !retain.step(step_budget()).unwrap().complete {}
     let retained = retain.finish().unwrap();
     assert!(
@@ -324,11 +313,10 @@ fn frames_with_chain(
     let saved = retained.snapshot(|_| None).unwrap();
     let encoded = postcard::to_allocvec(&saved).unwrap();
     let saved: reel_ui::frame::SavedRetainedScene = postcard::from_bytes(&encoded).unwrap();
-    let mut restore = saved.restore_begin(limits(), &pool).unwrap();
+    let mut restore = saved.restore_begin(&pool).unwrap();
     let budget = reel_ui::frame::StepBudget {
         max_commands: 1024,
         max_units: 1 << 20,
-        max_bytes: 1 << 20,
     };
     while !restore.step(budget).unwrap().build.complete {}
     let restored = restore.finish().unwrap();
@@ -360,8 +348,7 @@ fn prepared_effect_frame_retains_bounds_values_and_shader() {
 #[cfg(feature = "gpu-tests")]
 fn retained_effect_transition_frames() -> Vec<RenderFrame> {
     let old = frames_with_chain(false, false, false, true, 8).remove(0);
-    let pool = pool();
-    let mut retain = RetainBuild::new(&old, None, limits(), &pool).unwrap();
+    let mut retain = RetainBuild::new(&old, None).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = retain.step(budget).unwrap();
@@ -369,7 +356,6 @@ fn retained_effect_transition_frames() -> Vec<RenderFrame> {
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     let previous = retain.finish().unwrap();
     let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
@@ -381,7 +367,7 @@ fn retained_effect_transition_frames() -> Vec<RenderFrame> {
                 .record(FrameId(index as u64 + 10))
                 .unwrap()
                 .compile(
-                    empty_snapshot(&pool),
+                    empty_snapshot(),
                     FrameInfo {
                         logical_size: SIZE.map(f64::from),
                         physical_size: SIZE,
@@ -392,8 +378,6 @@ fn retained_effect_transition_frames() -> Vec<RenderFrame> {
                         progress,
                         mask: None,
                     }],
-                    limits(),
-                    &pool,
                 )
                 .unwrap()
         })
@@ -492,14 +476,12 @@ fn mixed_extent_effect_frame() -> RenderFrame {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            registry.freeze(&[shader], &pool).unwrap(),
+            registry.freeze(&[shader]).unwrap(),
             FrameInfo {
                 logical_size: [160., 120.],
                 physical_size: SIZE,
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap()
 }

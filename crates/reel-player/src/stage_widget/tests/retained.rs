@@ -5,7 +5,7 @@ use reel_core::{
     image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
 };
 use reel_ui::{
-    frame::{BuildLimits, FrameInfo, RetainBuild, RetainedScene, SavedRetainedScene, StepBudget},
+    frame::{FrameInfo, RetainBuild, RetainedScene, SavedRetainedScene, StepBudget},
     peniko::{ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, ResourceRegistry, ResourceSnapshot},
     stage::ImageSource,
@@ -14,9 +14,7 @@ use reel_ui::{
 const STEP: StepBudget = StepBudget {
     max_commands: 1,
     max_units: 8192,
-    max_bytes: 64 << 10,
 };
-const LIMITS: BuildLimits = BuildLimits { max_bytes: 8 << 20 };
 const ADJUSTMENT: reel_ui::frame::ImageColorAdjustment = reel_ui::frame::ImageColorAdjustment {
     saturation: 0.25,
     gain: [1.2, 0.5, 1.],
@@ -61,7 +59,7 @@ fn kind(lease: ResourceLease) -> NodeKind {
         adjustment: ADJUSTMENT,
     }
 }
-fn picture(first: ResourceLease, second: ResourceLease, pool: &BudgetPool) -> RetainedScene {
+fn picture(first: ResourceLease, second: ResourceLease) -> RetainedScene {
     let mut fixture = Fixture::new(None);
     for (id, lease) in [(fixture.red, first), (fixture.blue, second)] {
         let props = fixture.stage.node(id).unwrap().props.clone();
@@ -72,8 +70,7 @@ fn picture(first: ResourceLease, second: ResourceLease, pool: &BudgetPool) -> Re
     let recorded = fixture.record();
     fixture.accept(&recorded);
     let resources =
-        ResourceSnapshot::capture(fixture.ui.image_resources().iter().cloned().map(Ok), pool)
-            .unwrap();
+        ResourceSnapshot::capture(fixture.ui.image_resources().iter().cloned().map(Ok)).unwrap();
     let frame = recorded
         .source
         .compile(
@@ -83,11 +80,9 @@ fn picture(first: ResourceLease, second: ResourceLease, pool: &BudgetPool) -> Re
                 physical_size: [640, 420],
             },
             &[],
-            LIMITS,
-            pool,
         )
         .unwrap();
-    let mut retain = RetainBuild::new(&frame, None, LIMITS, pool).unwrap();
+    let mut retain = RetainBuild::new(&frame, None).unwrap();
     while !retain.step(STEP).unwrap().complete {}
     let retained = retain.finish().unwrap();
     let images = retained
@@ -115,7 +110,7 @@ fn picture(first: ResourceLease, second: ResourceLease, pool: &BudgetPool) -> Re
     retained
 }
 fn restore_inline(saved: &SavedRetainedScene, pool: &BudgetPool) -> RetainedScene {
-    let mut restore = saved.restore_begin(LIMITS, pool).unwrap();
+    let mut restore = saved.restore_begin(pool).unwrap();
     loop {
         let progress = restore.step(STEP).unwrap();
         assert_eq!(progress.missing_asset, None);
@@ -237,11 +232,7 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
         let original_rgba = rgba_lease.read_pixels().unwrap();
         let rgba_pointer = original_rgba.bytes().as_ptr();
         drop(original_rgba);
-        let scene = picture(
-            registry.acquire(yuv).unwrap(),
-            rgba_lease.clone(),
-            &frame_pool,
-        );
+        let scene = picture(registry.acquire(yuv).unwrap(), rgba_lease.clone());
         let saved = scene.snapshot(|_| None).unwrap();
         assert_eq!(saved.assets().count(), 0);
         let live = restore_inline(&saved, &frame_pool);
@@ -325,7 +316,7 @@ fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
     let first = load("assets/panels.png");
     let second = load("assets/sun.jpg");
     let pool = pool();
-    let scene = picture(first.clone(), second.clone(), &pool);
+    let scene = picture(first.clone(), second.clone());
     let saved = scene
         .snapshot(|lease| assets.retained_asset(lease))
         .unwrap();
@@ -345,7 +336,7 @@ fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
         bytes.len()
     );
     let saved: SavedRetainedScene = postcard::from_bytes(&bytes).unwrap();
-    let mut restore = saved.restore_begin(LIMITS, &pool).unwrap();
+    let mut restore = saved.restore_begin(&pool).unwrap();
     let (slot, asset) = saved.assets().next().unwrap();
     let wrong = if asset.version == *first.version() {
         &second
@@ -369,12 +360,11 @@ fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
 fn capture_frame(
     f: &mut Fixture,
     transitions: Vec<reel_ui::frame::FrameTransition>,
-    pool: &BudgetPool,
 ) -> reel_ui::frame::RenderFrame {
     let recorded = f.record();
     f.accept(&recorded);
     let resources =
-        ResourceSnapshot::capture(f.ui.image_resources().iter().cloned().map(Ok), pool).unwrap();
+        ResourceSnapshot::capture(f.ui.image_resources().iter().cloned().map(Ok)).unwrap();
     recorded
         .source
         .compile(
@@ -384,17 +374,11 @@ fn capture_frame(
                 physical_size: [640, 420],
             },
             &transitions,
-            LIMITS,
-            pool,
         )
         .unwrap()
 }
-fn retain_frame(
-    frame: &reel_ui::frame::RenderFrame,
-    root: Option<WidgetId>,
-    pool: &BudgetPool,
-) -> RetainedScene {
-    let mut build = RetainBuild::new(frame, root, LIMITS, pool).unwrap();
+fn retain_frame(frame: &reel_ui::frame::RenderFrame, root: Option<WidgetId>) -> RetainedScene {
+    let mut build = RetainBuild::new(frame, root).unwrap();
     while !build.step(STEP).unwrap().complete {}
     build.finish().unwrap()
 }
@@ -402,9 +386,9 @@ fn retain_frame(
 fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
     let pool = pool();
     let mut f = Fixture::new(None);
-    let ordinary = capture_frame(&mut f, vec![], &pool);
+    let ordinary = capture_frame(&mut f, vec![]);
     f.edit(f.red, |p| p.capture_included = false);
-    let excluded = capture_frame(&mut f, vec![], &pool);
+    let excluded = capture_frame(&mut f, vec![]);
     assert_eq!(
         ordinary.commands().len(),
         excluded.commands().len(),
@@ -413,7 +397,7 @@ fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
     assert!(ordinary.drawing().capture_exclusions().is_empty());
     assert_eq!(excluded.drawing().capture_exclusions().len(), 1);
     let red = f.widgets()[&f.red];
-    let retained = retain_frame(&excluded, Some(red), &pool);
+    let retained = retain_frame(&excluded, Some(red));
     assert_eq!(retained.drawing().capture_exclusions().len(), 1);
     assert_eq!(
         retained.drawing().capture_exclusions()[0],
@@ -428,7 +412,7 @@ fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
         retained.drawing().capture_exclusions()
     );
     f.edit(f.red, |p| p.capture_included = true);
-    let current = capture_frame(&mut f, vec![], &pool);
+    let current = capture_frame(&mut f, vec![]);
     assert!(current.drawing().capture_exclusions().is_empty());
     assert_eq!(
         excluded.drawing().capture_exclusions().len(),
@@ -445,9 +429,9 @@ fn excluded_parent_covers_descendants_and_empty_transition_target() {
     use reel_ui::frame::FrameTransition;
     let pool = pool();
     let mut f = Fixture::new(None);
-    let old_frame = capture_frame(&mut f, vec![], &pool);
+    let old_frame = capture_frame(&mut f, vec![]);
     let red = f.widgets()[&f.red];
-    let previous = retain_frame(&old_frame, Some(red), &pool);
+    let previous = retain_frame(&old_frame, Some(red));
     f.edit(f.root, |p| {
         p.capture_included = false;
         p.opacity = 0.5;
@@ -461,7 +445,6 @@ fn excluded_parent_covers_descendants_and_empty_transition_target() {
             progress: 0.5,
             mask: None,
         }],
-        &pool,
     );
     let transition = &excluded.drawing().transitions()[0];
     assert!(
@@ -477,7 +460,7 @@ fn excluded_parent_covers_descendants_and_empty_transition_target() {
         1,
         "nested exclusions are merged at recording"
     );
-    let scene = retain_frame(&excluded, None, &pool);
+    let scene = retain_frame(&excluded, None);
     let saved = scene.snapshot(|_| None).unwrap();
     let decoded: SavedRetainedScene =
         postcard::from_bytes(&postcard::to_stdvec(&saved).unwrap()).unwrap();

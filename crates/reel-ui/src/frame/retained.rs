@@ -9,7 +9,6 @@ pub type RetainError = BuildError;
 pub struct RetainedScene {
     pub(crate) drawing: Arc<FrameDrawing>,
     pub(crate) to_parent: Affine,
-    pub(crate) pool: BudgetPool,
 }
 impl RetainedScene {
     pub fn drawing(&self) -> &FrameDrawing {
@@ -17,9 +16,6 @@ impl RetainedScene {
     }
     pub fn to_parent(&self) -> Affine {
         self.to_parent
-    }
-    pub fn accounted_bytes(&self) -> u64 {
-        self.drawing.accounted_bytes()
     }
 }
 #[derive(Clone, Debug)]
@@ -145,8 +141,7 @@ pub(super) fn compile_transitions(
         .unzip())
 }
 
-/// Commands in a retained drawing and each of its masks must close their own
-/// scopes. Both live retention and archive restore use the same nesting rules.
+/// Validate selected subtree boundaries and archive input before publication.
 #[derive(Default)]
 pub(super) struct Balance {
     scopes: Vec<ScopeKind>,
@@ -190,15 +185,9 @@ pub struct RetainBuild {
 }
 
 impl RetainBuild {
-    /// Reserve the selected drawing's initial storage, then grow within both
-    /// the per-drawing limit and the shared pool as each step is admitted.
-    pub fn new(
-        frame: &RenderFrame,
-        root: Option<WidgetId>,
-        limits: BuildLimits,
-        pool: &BudgetPool,
-    ) -> Result<Self, BuildError> {
-        let state = Retaining::new(frame, root, limits, pool)?;
+    /// Select the root of the picture to keep. A missing root selects the stage.
+    pub fn new(frame: &RenderFrame, root: Option<WidgetId>) -> Result<Self, BuildError> {
+        let state = Retaining::new(frame, root)?;
         Ok(Self { state: Ok(state) })
     }
 
@@ -231,27 +220,17 @@ struct Retaining {
     masks: BTreeMap<u32, Arc<FrameMask>>,
     mask_queue: Vec<u32>,
     mask_next: usize,
+    mask_command: usize,
     handles: BTreeSet<ResourceHandle>,
     leases: Vec<ResourceLease>,
-    lease_next: usize,
     transitions: Vec<SceneTransition>,
     transition_selection: Vec<bool>,
     transition_next: usize,
     balance: Balance,
-    main_checked: bool,
-    pool: BudgetPool,
-    budget: DrawingBudget,
-    handle_bytes: u64,
-    complete: bool,
 }
 
 impl Retaining {
-    fn new(
-        frame: &RenderFrame,
-        root: Option<WidgetId>,
-        limits: BuildLimits,
-        pool: &BudgetPool,
-    ) -> Result<Self, BuildError> {
+    fn new(frame: &RenderFrame, root: Option<WidgetId>) -> Result<Self, BuildError> {
         let mut range = match root {
             None => 0..frame.inner.body_end,
             Some(widget) => frame
@@ -272,12 +251,6 @@ impl Retaining {
             range.end = range.start;
             Affine::IDENTITY
         };
-        let exclusion_count = frame
-            .drawing()
-            .capture_exclusions
-            .iter()
-            .filter(|r| r.start < range.end && r.end > range.start)
-            .count();
         let selected_commands = frame.commands().slice(range.clone());
         let mut counts = [selected_commands.len(), 0, 0, 0, 0];
         let mut feedback_count = 0;
@@ -297,35 +270,16 @@ impl Retaining {
                 _ => {}
             }
         }
-        let bytes = size_of::<RetainBuild>() as u64
-            + size_of::<FrameDrawing>() as u64
-            + 2 * size_of::<usize>() as u64
-            + storage_bytes(counts).unwrap() as u64
-            + (frame.drawing().recordings.len() * size_of::<Option<RecordingSource>>()) as u64
-            + frame
-                .drawing()
-                .recordings
-                .iter()
-                .flatten()
-                .map(|source| (source.mask_path.len() * size_of::<record::MaskId>()) as u64)
-                .sum::<u64>()
-            + frame.inner.transition_roots.len() as u64
-            + (exclusion_count * size_of::<Range<usize>>()) as u64
-            + if feedback_count == 0 {
-                0
-            } else {
-                (feedback_count * 2 * size_of::<Arc<FeedbackSnapshot>>() + 2 * size_of::<usize>())
-                    as u64
-            };
-        let mut budget = DrawingBudget::reserve(pool, limits, bytes).map_err(error)?;
-        let mut capture_exclusions = Vec::with_capacity(exclusion_count);
-        for excluded in &frame.drawing().capture_exclusions {
-            let start = excluded.start.max(range.start);
-            let end = excluded.end.min(range.end);
-            if start < end {
-                capture_exclusions.push(start - range.start..end - range.start);
-            }
-        }
+        let capture_exclusions = frame
+            .drawing()
+            .capture_exclusions
+            .iter()
+            .filter_map(|excluded| {
+                let start = excluded.start.max(range.start);
+                let end = excluded.end.min(range.end);
+                (start < end).then(|| start - range.start..end - range.start)
+            })
+            .collect();
         let commands = Buffer::default().prepare(counts);
         let feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>> = if feedback_count == 0 {
             None
@@ -340,12 +294,7 @@ impl Retaining {
                     selected.push(snapshot.clone());
                 }
             }
-            let samples: Arc<[Arc<FeedbackSnapshot>]> = Arc::from(selected);
-            // The temporary vector is gone. Only distinct snapshots remain.
-            let released =
-                (2 * feedback_count - samples.len()) * size_of::<Arc<FeedbackSnapshot>>();
-            budget.release(released as u64);
-            Some(samples)
+            Some(Arc::from(selected))
         };
         let feedback_capture = feedback_snapshots
             .as_ref()
@@ -381,233 +330,109 @@ impl Retaining {
             mask_next: 0,
             handles: BTreeSet::new(),
             leases: Vec::new(),
-            lease_next: 0,
+            mask_command: 0,
             transitions: Vec::new(),
             transition_selection,
             transition_next: 0,
             balance: Balance::default(),
-            main_checked: false,
-            pool: pool.clone(),
-            budget,
-            handle_bytes: 0,
-            complete: false,
         })
     }
-    fn cost(&self, action: &RetainAction) -> Result<RetainCost, BuildError> {
-        let overflow = || error(BuildErrorKind::Bytes);
-        let mut cost = RetainCost {
-            units: 1,
-            bytes: 0,
-            handle_bytes: 0,
-        };
-        let lookup = u64::from(usize::BITS - self.handles.len().leading_zeros());
-        match action {
-            RetainAction::Command(mask) => {
-                let command = self.source_command(&self.source, *mask);
-                cost.units += command_bytes(command).div_ceil(8);
-                cost.bytes = command_payload_bytes(command);
-                for handle in resource_handles(command) {
-                    cost.units += 1 + lookup;
-                    if !self.handles.contains(&handle) {
-                        cost.handle_bytes += HANDLE_BYTES;
-                    }
-                }
-                if let FrameOp::PushGroup(group) = &command.op
-                    && group.mask.is_some()
-                {
-                    cost.bytes += growth_bytes(&self.mask_queue).ok_or_else(overflow)? as u64;
-                }
-                if matches!(command.op, FrameOp::PushClip(_) | FrameOp::PushGroup(_)) {
-                    cost.bytes += growth_bytes(&self.balance.scopes).ok_or_else(overflow)? as u64;
-                }
-            }
-            RetainAction::Mask(_, mask) => {
-                cost.bytes = 1024
-                    + (size_of::<FrameMask>()
-                        + 2 * size_of::<usize>()
-                        + storage_bytes(mask.commands.layout().0).unwrap())
-                        as u64;
-            }
-            RetainAction::Transition if self.transition_selection[self.transition_next] => {
-                let transition = &self.source.transitions[self.transition_next];
-                cost.bytes = growth_bytes(&self.transitions).ok_or_else(overflow)? as u64;
-                if let Some(mask) = &transition.mask {
-                    let count = mask.images.len() as u64;
-                    cost.units += count * (2 + lookup);
-                    cost.handle_bytes = count * HANDLE_BYTES;
-                    cost.bytes += std::mem::size_of_val(mask.images.as_slice()) as u64
-                        + mask.program.storage_bytes() as u64;
-                }
-            }
-            RetainAction::Lease => {
-                cost.units += lookup;
-                let lease = &self.source.resources.leases()[self.lease_next];
-                if self.handles.contains(&lease.handle()) {
-                    cost.bytes = growth_bytes(&self.leases).ok_or_else(overflow)? as u64;
-                }
-            }
-            RetainAction::Transition
-            | RetainAction::CheckMain
-            | RetainAction::NextMask
-            | RetainAction::Done => {}
-        }
-        Ok(cost)
+
+    fn complete(&self) -> bool {
+        self.commands.ops.len() == self.range.len()
+            && self.mask_next == self.mask_queue.len()
+            && self.transition_next == self.source.transitions.len()
+            && self.handles.is_empty()
     }
-    fn source_command<'a>(&self, source: &'a FrameDrawing, mask: Option<u32>) -> CommandRef<'a> {
-        match mask {
-            None => source
-                .commands()
-                .at(self.range.start + self.commands.ops.len()),
-            Some(id) => source.masks[&id]
-                .commands()
-                .at(self.masks[&id].commands.ops.len()),
-        }
-    }
-    fn step(&mut self, b: StepBudget) -> Result<BuildProgress, BuildError> {
-        let mut p = BuildProgress::default();
-        while !self.complete && p.commands < b.max_commands {
-            let action = if self.commands.ops.len() < self.range.len() {
-                RetainAction::Command(None)
-            } else if !self.main_checked {
-                RetainAction::CheckMain
-            } else if self.mask_next < self.mask_queue.len() {
-                let id = self.mask_queue[self.mask_next];
-                let mask = self
+
+    fn step(&mut self, budget: StepBudget) -> Result<BuildProgress, BuildError> {
+        let mut progress = BuildProgress::default();
+        while progress.commands < budget.max_commands {
+            if self.commands.ops.len() < self.range.len() {
+                let command = self
                     .source
-                    .masks
-                    .get(&id)
-                    .ok_or_else(|| error(BuildErrorKind::InvalidRecord))?;
-                match self.masks.get(&id) {
-                    None => RetainAction::Mask(id, mask.clone()),
-                    Some(target) => match mask.commands.ops.get(target.commands.ops.len()) {
-                        Some(_) => RetainAction::Command(Some(id)),
-                        None => RetainAction::NextMask,
-                    },
+                    .commands()
+                    .at(self.range.start + self.commands.ops.len());
+                if !budget.admit_command(&mut progress, command_bytes(command).div_ceil(8)) {
+                    break;
                 }
-            } else if self.transition_next < self.source.transitions.len() {
-                RetainAction::Transition
-            } else if self.lease_next < self.source.resources.leases().len() {
-                RetainAction::Lease
+                self.balance
+                    .command(&command.op)
+                    .map_err(|error| BuildError {
+                        at: command.origin.at,
+                        ..error
+                    })?;
+                command_resources(command, &mut self.handles, &mut self.mask_queue);
+                self.commands.push(command.detached_payload());
+            } else if let Some(&id) = self.mask_queue.get(self.mask_next) {
+                // Masks are immutable compiled streams. Share their payloads and visit
+                // only the commands needed to collect transitive resource references.
+                if !self.masks.contains_key(&id) {
+                    let mask = &self.source.masks[&id];
+                    if let Some(command) = mask.commands().get(self.mask_command) {
+                        if !budget.admit_command(
+                            &mut progress,
+                            1 + resource_handles(command).count() as u64,
+                        ) {
+                            break;
+                        }
+                        command_resources(command, &mut self.handles, &mut self.mask_queue);
+                        self.mask_command += 1;
+                        continue;
+                    }
+                    self.masks.insert(id, mask.clone());
+                }
+                self.mask_command = 0;
+                self.mask_next += 1;
+            } else if let Some(transition) = self.source.transitions.get(self.transition_next) {
+                let selected = self.transition_selection[self.transition_next];
+                let units = if selected {
+                    transition
+                        .mask
+                        .as_ref()
+                        .map_or(1, |mask| 1 + mask.images.len() as u64)
+                } else {
+                    1
+                };
+                if !budget.admit_command(&mut progress, units) {
+                    break;
+                }
+                if selected {
+                    let mut transition = transition.clone();
+                    transition.commands.start -= self.range.start;
+                    transition.commands.end -= self.range.start;
+                    if let Some(mask) = &transition.mask {
+                        self.handles.extend(mask.images.iter().copied());
+                    }
+                    self.transitions.push(transition);
+                }
+                self.transition_next += 1;
+            } else if let Some(&handle) = self.handles.first() {
+                if !budget.admit_command(&mut progress, 1) {
+                    break;
+                }
+                let lease = self
+                    .source
+                    .resources
+                    .lease(handle)
+                    .ok_or_else(|| error(BuildErrorKind::InvalidRecord))?;
+                self.leases.push(lease.clone());
+                self.handles.pop_first();
             } else {
-                RetainAction::Done
-            };
-            let cost = self.cost(&action)?;
-            let allocation = cost
-                .bytes
-                .checked_add(cost.handle_bytes)
-                .ok_or_else(|| error(BuildErrorKind::Bytes))?;
-            if !b.admit_command(&mut p, cost.units, allocation) {
                 break;
             }
-            self.budget.charge(allocation).map_err(error)?;
-            self.handle_bytes += cost.handle_bytes;
-            match action {
-                RetainAction::Command(mask) => {
-                    // Copy only after the payload and its work have been admitted.
-                    // Pixel/font/video data remain in shared resource leases.
-                    let command = self.source_command(&self.source, mask);
-                    if let FrameOp::PushGroup(group) = &command.op
-                        && group.mask.is_some()
-                    {
-                        self.budget
-                            .reserve_slot(&mut self.mask_queue)
-                            .map_err(error)?;
-                    }
-                    if matches!(command.op, FrameOp::PushClip(_) | FrameOp::PushGroup(_)) {
-                        self.budget
-                            .reserve_slot(&mut self.balance.scopes)
-                            .map_err(error)?;
-                    }
-                    command_resources(command, &mut self.handles, &mut self.mask_queue);
-                    self.balance
-                        .command(&command.op)
-                        .map_err(|error| BuildError {
-                            at: command.origin.at,
-                            ..error
-                        })?;
-                    let command = command.detached_payload();
-                    match mask {
-                        None => self.commands.push(command),
-                        Some(id) => Arc::get_mut(self.masks.get_mut(&id).unwrap())
-                            .unwrap()
-                            .commands
-                            .push(command),
-                    }
-                }
-                RetainAction::Mask(id, mask) => {
-                    self.masks.insert(
-                        id,
-                        Arc::new(FrameMask {
-                            mode: mask.mode,
-                            commands: Buffer::default().prepare(mask.commands.layout().0),
-                        }),
-                    );
-                }
-                RetainAction::NextMask => {
-                    self.balance.finish()?;
-                    self.mask_next += 1;
-                }
-                RetainAction::CheckMain => {
-                    self.balance.finish()?;
-                    self.main_checked = true;
-                }
-                RetainAction::Transition => {
-                    let transition = &self.source.transitions[self.transition_next];
-                    if self.transition_selection[self.transition_next] {
-                        let mut transition = transition.clone();
-                        transition.commands.start -= self.range.start;
-                        transition.commands.end -= self.range.start;
-                        if let Some(mask) = &transition.mask {
-                            self.handles.extend(mask.images.iter().copied());
-                        }
-                        self.budget
-                            .reserve_slot(&mut self.transitions)
-                            .map_err(error)?;
-                        self.transitions.push(transition);
-                    }
-                    self.transition_next += 1;
-                }
-                RetainAction::Lease => {
-                    let lease = &self.source.resources.leases()[self.lease_next];
-                    if self.handles.remove(&lease.handle()) {
-                        let lease = lease.clone();
-                        self.budget.reserve_slot(&mut self.leases).map_err(error)?;
-                        self.leases.push(lease);
-                    }
-                    self.lease_next += 1;
-                }
-                RetainAction::Done => {
-                    if !self.handles.is_empty() {
-                        return Err(error(BuildErrorKind::InvalidRecord));
-                    }
-                    self.complete = true;
-                }
-            }
         }
-        p.complete = self.complete;
-        Ok(p)
+        progress.complete = self.complete();
+        Ok(progress)
     }
     fn finish(self) -> Result<RetainedScene, BuildError> {
-        if !self.complete {
+        if !self.complete() {
             return Err(error(BuildErrorKind::Incomplete));
         }
-        let scratch = size_of::<RetainBuild>() as u64
-            + self.handle_bytes
-            + self.transition_selection.len() as u64
-            + (self.mask_queue.capacity() * size_of::<u32>()) as u64
-            + (self.balance.scopes.capacity() * size_of::<ScopeKind>()) as u64;
-        drop((
-            self.handles,
-            self.transition_selection,
-            self.mask_queue,
-            self.balance,
-        ));
-        let ticket = self.budget.finish(scratch, 0).map_err(error)?;
-        let resources = ResourceSnapshot::retain_in_drawing(self.leases, &self.pool)
-            .map_err(|_| error(BuildErrorKind::Bytes))?;
+        self.balance.finish()?;
+        let resources = ResourceSnapshot::retain_in_drawing(self.leases);
         Ok(RetainedScene {
             to_parent: self.to_parent,
-            pool: self.pool.clone(),
             drawing: Arc::new(FrameDrawing {
                 commands: self.commands,
                 recordings: self.recordings,
@@ -617,28 +442,9 @@ impl Retaining {
                 transitions: self.transitions,
                 feedback_snapshots: self.feedback_snapshots,
                 _feedback_capture: self.feedback_capture,
-                ticket,
             }),
         })
     }
-}
-// Conservative temporary B-tree storage per potential handle insertion.
-const HANDLE_BYTES: u64 = 512;
-
-struct RetainCost {
-    units: u64,
-    bytes: u64,
-    handle_bytes: u64,
-}
-
-enum RetainAction {
-    Command(Option<u32>),
-    Mask(u32, Arc<FrameMask>),
-    CheckMain,
-    NextMask,
-    Transition,
-    Lease,
-    Done,
 }
 fn resource_handles(command: CommandRef<'_>) -> impl Iterator<Item = ResourceHandle> + '_ {
     let (first, second, images) = match command.op {

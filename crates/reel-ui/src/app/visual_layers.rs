@@ -26,7 +26,7 @@ pub struct CommandOwnerRange {
     /// Source-pixel window retained by this widget's cached image paint.
     pub image_source_rect: Option<Rect>,
     /// Ordered sprite data or an admission failure at this recorded command.
-    pub sprites: Option<Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind>>,
+    pub sprites: Option<crate::frame::SpriteInstances>,
     /// Immutable displacement grid for one recorded image rectangle.
     pub image_warp: Option<crate::frame::ImageWarp>,
 }

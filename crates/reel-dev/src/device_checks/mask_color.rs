@@ -152,14 +152,12 @@ fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFram
         .record(FrameId(id))
         .map_err(error)?
         .compile(
-            registry.freeze(&handles, &pool).map_err(error)?,
+            registry.freeze(&handles).map_err(error)?,
             FrameInfo {
                 logical_size: [w, h],
                 physical_size: size,
             },
             &[],
-            r01_fixture::limits(),
-            &pool,
         )
         .map_err(error)
 }

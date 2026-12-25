@@ -72,21 +72,19 @@ fn workload(solids: usize, clips: usize, color: Color) -> Scene {
     scene
 }
 #[cfg(feature = "gpu-tests")]
-fn frame(scene: Scene, pool: &BudgetPool) -> RenderFrame {
-    frame_with_snapshot(scene, empty_snapshot(pool), pool)
+fn frame(scene: Scene) -> RenderFrame {
+    frame_with_snapshot(scene, empty_snapshot())
 }
 #[cfg(feature = "gpu-tests")]
 fn frame_with_snapshot(
     scene: Scene,
     snapshot: reel_ui::resources::ResourceSnapshot,
-    pool: &BudgetPool,
 ) -> RenderFrame {
-    frame_from_widget(RecordWidget::new(scene), snapshot, pool)
+    frame_from_widget(RecordWidget::new(scene), snapshot)
 }
 fn frame_from_widget(
     mut widget: RecordWidget,
     snapshot: reel_ui::resources::ResourceSnapshot,
-    pool: &BudgetPool,
 ) -> RenderFrame {
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
@@ -100,8 +98,6 @@ fn frame_from_widget(
                 physical_size: [64, 48],
             },
             &[],
-            limits(),
-            pool,
         )
         .unwrap()
 }
@@ -168,8 +164,7 @@ fn long_text_fixture() -> (
     let mut bridge = r01_fixture::bridge(root);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
     (pool, registry, handle, frame, bridge)
 }
@@ -213,7 +208,6 @@ fn empty(renderer: &Renderer) {
 #[test]
 #[cfg(feature = "gpu-tests")]
 fn rectangle_clips_share_targets_and_preserve_group_opacity() {
-    let pool = pool();
     let mut scene = Scene::new();
     fill(&mut scene, Color::from_rgb8(255, 0, 0));
     for rect in [
@@ -253,7 +247,7 @@ fn rectangle_clips_share_targets_and_preserve_group_opacity() {
         composite: Composite::default(),
     });
     let mut renderer = renderer(Default::default());
-    let prepared = renderer.prepare(&frame(scene, &pool)).unwrap();
+    let prepared = renderer.prepare(&frame(scene)).unwrap();
     let quality = renderer.gpu.quality([64, 48]).unwrap();
     let viewport = crate::gpu::targets::target_bytes([64, 48], quality).unwrap();
     let cropped_group = crate::gpu::targets::target_bytes([32, 32], quality).unwrap();
@@ -384,7 +378,7 @@ fn image_restore_fixture_with_packed(
         handles.push(handle);
     }
     widget.capture_included = capture_included;
-    let frame = frame_from_widget(widget, registry.freeze(&handles, &pool).unwrap(), &pool);
+    let frame = frame_from_widget(widget, registry.freeze(&handles).unwrap());
     (frame, registry, handles)
 }
 
@@ -411,11 +405,10 @@ fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
     assert!(captured.images.is_empty());
     assert!(!frame.commands().is_empty());
 
-    let pool = pool();
     let mut widget = RecordWidget::new(workload(1, 1, Color::WHITE));
     widget.opacity = 0.5;
     widget.capture_included = false;
-    let frame = frame_from_widget(widget, empty_snapshot(&pool), &pool);
+    let frame = frame_from_widget(widget, empty_snapshot());
     assert!(
         crate::gpu::targets::target_pixels(
             &frame,
@@ -455,8 +448,7 @@ fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
 #[test]
 #[cfg(feature = "gpu-tests")]
 fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
-    let pool = pool();
-    let plain = frame(workload(1, 0, Color::WHITE), &pool);
+    let plain = frame(workload(1, 0, Color::WHITE));
     let mut nested = workload(1, 0, Color::WHITE);
     nested.push_group(Group {
         composite: Composite {
@@ -478,7 +470,7 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
     nested.pop_group();
     fill(&mut nested, Color::WHITE);
     nested.pop_group();
-    let nested = frame(nested, &pool);
+    let nested = frame(nested);
     let mut renderer = renderer(crate::gpu::GpuLimits {
         target_bytes: 2 * 64 * 48 * 40,
         ..Default::default()
@@ -524,9 +516,8 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
 #[test]
 fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
-    let pool = pool();
     let (old, _registry, _handles) = image_restore_fixture([4, 4], true);
-    let mut retain = RetainBuild::new(&old, None, limits(), &pool).unwrap();
+    let mut retain = RetainBuild::new(&old, None).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = retain.step(budget).unwrap();
@@ -534,7 +525,6 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     let mut scene = Scene::new();
     fill(&mut scene, Color::WHITE);
@@ -545,7 +535,7 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [64, 48],
@@ -556,8 +546,6 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
                 progress: 0.5,
                 mask: None,
             }],
-            limits(),
-            &pool,
         )
         .unwrap();
     let images = crate::gpu::image_plan::collect(
@@ -598,7 +586,7 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     use reel_ui::frame::{FrameTransition, RetainBuild};
     let pool = pool();
     let (old, mut registry, handles) = image_restore_fixture([4, 4], true);
-    let mut retaining = RetainBuild::new(&old, None, limits(), &pool).unwrap();
+    let mut retaining = RetainBuild::new(&old, None).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = retaining.step(budget).unwrap();
@@ -606,11 +594,10 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     let previous = retaining.finish().unwrap();
     let saved = previous.snapshot(|_| None).unwrap();
-    let mut restore = saved.restore_begin(limits(), &pool).unwrap();
+    let mut restore = saved.restore_begin(&pool).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = restore.step(budget).unwrap();
@@ -618,7 +605,6 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
             break;
         }
         budget.max_units = budget.max_units.max(progress.build.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.build.minimum_bytes);
     }
     let restored = restore.finish().unwrap();
     for handle in handles {
@@ -637,7 +623,7 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [64, 48],
@@ -648,8 +634,6 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
                 progress: 0.5,
                 mask: None,
             }],
-            limits(),
-            &pool,
         )
         .unwrap();
     let mut renderer = renderer(Default::default());

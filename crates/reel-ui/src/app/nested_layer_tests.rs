@@ -56,9 +56,7 @@ fn down(x: f64, y: f64) -> PointerEvent {
     })
 }
 fn accept(root: &mut RenderRoot, presented: bool) {
-    let (_, geometry) = root
-        .record_presented_geometry(GeometryLimits { max_bytes: 65536 })
-        .unwrap();
+    let (_, geometry) = root.record_presented_geometry();
     if presented {
         root.set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(geometry))));
     }

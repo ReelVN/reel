@@ -24,7 +24,6 @@ impl Geometry {
     pub(super) fn read(
         heap: &Heap,
         fields: &DictRead<'_>,
-        pool: &BudgetPool,
         previous_corners: Option<&Arc<[Point; 4]>>,
         previous_warp: Option<(&ImageWarp, &warp::Stamp)>,
     ) -> Result<(Self, Option<warp::Stamp>), AdapterError> {
@@ -41,7 +40,6 @@ impl Geometry {
         )?;
         let (warp, stamp) = warp::project(
             heap,
-            pool,
             get(ImageField::Warp)?,
             get(ImageField::WarpWeight)?,
             slice.is_none() && repeat == [false; 2] && corners.is_none(),

@@ -4,17 +4,10 @@ use super::*;
 #[test]
 fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_identity() {
     use reel_ui::{
-        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
+        frame::{FrameDraw, FrameInfo, FrameOp},
         reel_text::fontique::{Collection, CollectionOptions},
         resources::ResourceSnapshot,
     };
-    let pool = reel_core::budget::BudgetPool::new(
-        reel_core::budget::BudgetCategory::CpuOutput,
-        reel_core::budget::QueueLimits {
-            max_requests: 64,
-            max_bytes: 64 << 20,
-        },
-    );
     let assets = crate::assets::Assets::directory(
         crate::assets::AssetOptions::default(),
         crate::assets::tests::fixture_directory(),
@@ -89,14 +82,12 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
     let frame = mixed
         .source
         .compile(
-            ResourceSnapshot::capture([Ok(latin_lease), Ok(cjk_lease)].into_iter(), &pool).unwrap(),
+            ResourceSnapshot::capture([Ok(latin_lease), Ok(cjk_lease)].into_iter()).unwrap(),
             FrameInfo {
                 logical_size: [640., 420.],
                 physical_size: [640, 420],
             },
             &[],
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
         )
         .unwrap();
     let frame_fonts = frame

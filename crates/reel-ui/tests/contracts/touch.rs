@@ -27,9 +27,7 @@ fn contacts(presented: bool) -> Contacts {
     let (mut root, signals) = root(group);
     root.redraw();
     if presented {
-        let (_, view) = root
-            .record_presented_geometry(bridge_limits().geometry)
-            .unwrap();
+        let (_, view) = root.record_presented_geometry();
         root.set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(view))));
     }
     Contacts {
@@ -122,10 +120,7 @@ fn contact_cancellation_preserves_identity_across_lifecycle_and_retirement() {
                 "modal" => {
                     f.root.edit_widget(f.b, |mut w| w.ctx.set_modal(true));
                     if presented {
-                        let (_, view) = f
-                            .root
-                            .record_presented_geometry(bridge_limits().geometry)
-                            .unwrap();
+                        let (_, view) = f.root.record_presented_geometry();
                         f.root
                             .set_input_geometry_source(InputGeometrySource::Presented(Some(
                                 Arc::new(view),
@@ -155,57 +150,4 @@ fn contact_cancellation_preserves_identity_across_lifecycle_and_retirement() {
             assert_eq!(presses(&f, f.a) + presses(&f, f.b), 0);
         }
     }
-}
-
-#[test]
-fn contacts_are_charged_before_dispatch_and_release_their_paths() {
-    let f = contacts(false);
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
-    let frame = bridge.record(FrameId(1)).unwrap();
-    bridge.resolve(accept(&frame));
-    let initial = bridge.routing_storage_bytes();
-    bridge
-        .handle_pointer_event(touch("down", 2, Point::new(30., 30.)))
-        .unwrap();
-    let active = bridge.routing_storage_bytes();
-    let admission_limit = active - 1;
-    assert!(active > initial);
-    bridge
-        .handle_pointer_event(touch("up", 2, Point::new(30., 30.)))
-        .unwrap();
-    let released = bridge.routing_storage_bytes();
-    assert!(released < active);
-    for id in 3..100 {
-        bridge
-            .handle_pointer_event(touch("down", id, Point::new(30., 30.)))
-            .unwrap();
-        bridge
-            .handle_pointer_event(touch("up", id, Point::new(30., 30.)))
-            .unwrap();
-        assert_eq!(
-            bridge.routing_storage_bytes(),
-            released,
-            "no historic contact accumulation"
-        );
-    }
-    let f = contacts(false);
-    let mut limits = bridge_limits();
-    limits.max_bridge_bytes = admission_limit;
-    let mut limited = PresentationBridge::new(f.root, SurfaceEpoch(1), limits).unwrap();
-    let frame = limited.record(FrameId(1)).unwrap();
-    limited.resolve(accept(&frame));
-    let down = mouse("down", Point::new(30., 30.));
-    let pointer = pointer_info(&down);
-    limited.handle_pointer_event(down).unwrap();
-    assert_eq!(
-        limited.handle_pointer_event(touch("down", 3, Point::new(130., 30.))),
-        Err(InputBudgetExceeded)
-    );
-    assert_eq!(limited.root().pointer_capture_for(pointer), Some(f.a));
-    assert_eq!(
-        limited
-            .root()
-            .pointer_capture_for(pointer_info(&touch("down", 3, Point::ZERO))),
-        None
-    );
 }

@@ -170,9 +170,7 @@ impl State {
             }
             #[cfg(feature = "diagnostics")]
             Mode::Diagnostic(kind) => {
-                crate::player::Player::mount(backend, &mut host, &options, |pool| {
-                    kind.prepare(pool)
-                })?
+                crate::player::Player::mount(backend, &mut host, &options, || kind.prepare())?
             }
         };
         Ok(Self::assemble(player, instance, window, host))
@@ -299,7 +297,6 @@ impl State {
             self.player.root_id,
             FrameId(self.player.presentation.frame),
             info,
-            &self.player.pool,
             &self.player.resources,
             self.player.content.as_deref(),
         )

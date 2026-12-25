@@ -1,6 +1,7 @@
 //! Candidate-scoped asynchronous restoration of backend-requested pixels.
 use crate::assets::{Assets, LoadId};
-use reel_core::budget::{BudgetPool, BudgetTicket};
+#[cfg(test)]
+use reel_core::budget::BudgetPool;
 use reel_render::PixelDemand;
 use reel_ui::{bridge::CandidateKey, resources::ResourceLease};
 
@@ -32,7 +33,6 @@ struct Waiter {
 #[derive(Default)]
 pub(crate) struct PixelRecovery {
     entries: Vec<Entry>,
-    storage: Option<BudgetTicket>,
     frame: Option<Waiter>,
     capture: Option<Waiter>,
 }
@@ -53,79 +53,13 @@ impl PixelRecovery {
     pub(super) fn active(&self) -> bool {
         self.frame.is_some() || self.capture.is_some() || !self.entries.is_empty()
     }
-    fn reserve(&mut self, count: usize, pool: &BudgetPool) -> Result<(), String> {
-        if count <= self.entries.capacity() {
-            return Ok(());
-        }
-        let old_bytes = self
-            .entries
-            .capacity()
-            .checked_mul(size_of::<Entry>())
-            .ok_or("pixel recovery size overflow")?;
-        let new_bytes = count
-            .checked_mul(size_of::<Entry>())
-            .ok_or("pixel recovery size overflow")?;
-        let ticket = match &mut self.storage {
-            Some(ticket) => ticket,
-            None => self.storage.insert(pool.reserve(0).map_err(|e| e.message)?),
-        };
-        let overlap = old_bytes
-            .checked_add(new_bytes)
-            .ok_or("pixel recovery size overflow")?;
-        ticket.resize(overlap as u64).map_err(|e| e.message)?;
-        let mut next = Vec::new();
-        if next.try_reserve_exact(count).is_err() {
-            ticket.resize(old_bytes as u64).map_err(|e| e.message)?;
-            return Err("pixel recovery allocation failed".into());
-        }
-        let Some(actual) = next.capacity().checked_mul(size_of::<Entry>()) else {
-            drop(next);
-            ticket.resize(old_bytes as u64).map_err(|e| e.message)?;
-            return Err("pixel recovery size overflow".into());
-        };
-        let Some(actual_overlap) = old_bytes.checked_add(actual) else {
-            drop(next);
-            ticket.resize(old_bytes as u64).map_err(|e| e.message)?;
-            return Err("pixel recovery size overflow".into());
-        };
-        if let Err(error) = ticket.resize(actual_overlap as u64) {
-            drop(next);
-            ticket.resize(old_bytes as u64).map_err(|e| e.message)?;
-            return Err(error.message);
-        }
-        next.append(&mut self.entries);
-        self.entries = next;
-        ticket.resize(actual as u64).map_err(|e| e.message)?;
-        Ok(())
-    }
     pub(super) fn request(
         &mut self,
         capture_id: Option<reel_engine::aside::capture::CaptureId>,
         key: CandidateKey,
         generation: u64,
         demand: PixelDemand,
-        pool: &BudgetPool,
-    ) -> Result<(), String> {
-        let additions = demand
-            .resources()
-            .iter()
-            .filter(|source| {
-                self.entries
-                    .binary_search_by(|entry| entry.compare(source))
-                    .is_err()
-            })
-            .count();
-        let count = self
-            .entries
-            .len()
-            .checked_add(additions)
-            .ok_or("pixel recovery size overflow")?;
-        if let Err(error) = self.reserve(count, pool) {
-            if self.entries.capacity() == 0 {
-                self.storage = None;
-            }
-            return Err(error);
-        }
+    ) {
         for source in demand.resources() {
             if let Err(index) = self.entries.binary_search_by(|entry| entry.compare(source)) {
                 self.entries.insert(
@@ -148,7 +82,6 @@ impl PixelRecovery {
         } else {
             self.frame = waiter;
         }
-        Ok(())
     }
     fn prune_unused(&mut self, assets: &Assets) {
         if self.frame.is_none() && self.capture.is_none() {
@@ -231,10 +164,6 @@ impl PixelRecovery {
         self.frame = None;
         self.prune_unused(assets);
     }
-    pub(super) fn cancel_capture(&mut self, assets: &Assets) {
-        self.capture = None;
-        self.prune_unused(assets);
-    }
     pub(super) fn cancel(&mut self, assets: &Assets) {
         for entry in &self.entries {
             if let Some(id) = entry.load {
@@ -242,7 +171,6 @@ impl PixelRecovery {
             }
         }
         self.entries = Vec::new();
-        self.storage = None;
         self.frame = None;
         self.capture = None;
     }
@@ -396,12 +324,8 @@ mod tests {
             PixelDemand::new(values, pool.reserve(bytes as u64).unwrap()).unwrap()
         };
         let mut recovery = PixelRecovery::default();
-        recovery
-            .request(None, key.clone(), 7, demand(), &pool)
-            .unwrap();
-        recovery
-            .request(Some(capture_id), key.clone(), 7, demand(), &pool)
-            .unwrap();
+        recovery.request(None, key.clone(), 7, demand());
+        recovery.request(Some(capture_id), key.clone(), 7, demand());
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match assets
@@ -482,40 +406,30 @@ mod tests {
             PixelDemand::new(values, pool.reserve(bytes as u64).unwrap()).unwrap()
         };
         let mut recovery = PixelRecovery::default();
-        recovery
-            .request(None, key.clone(), 7, demand(vec![abandoned.clone()]), &pool)
-            .unwrap();
-        recovery
-            .request(
-                Some(capture_id),
-                key.clone(),
-                7,
-                demand(vec![abandoned.clone()]),
-                &pool,
-            )
-            .unwrap();
+        recovery.request(None, key.clone(), 7, demand(vec![abandoned.clone()]));
+        recovery.request(
+            Some(capture_id),
+            key.clone(),
+            7,
+            demand(vec![abandoned.clone()]),
+        );
         assert_eq!(recovery.entries.len(), 1, "same handle must share one load");
         assets
             .run_turn(|| recovery.poll(&assets, 7, Some(&key), Some((capture_id, &key))))
             .unwrap();
         let pending = recovery.entries[0].load.unwrap();
         // A newer capture keeps the same version through two different handles.
-        recovery
-            .request(
-                Some(capture_id),
-                key.clone(),
-                7,
-                demand(vec![source.clone(), alias.clone()]),
-                &pool,
-            )
-            .unwrap();
+        recovery.request(
+            Some(capture_id),
+            key.clone(),
+            7,
+            demand(vec![source.clone(), alias.clone()]),
+        );
         recovery.cancel_frame(&assets);
         assert_eq!(recovery.entries.len(), 2);
         assert_eq!(recovery.entries[0].load, Some(pending));
         assert_eq!(recovery.entries[1].load, None);
-        recovery
-            .request(None, key.clone(), 7, demand(vec![source.clone()]), &pool)
-            .unwrap();
+        recovery.request(None, key.clone(), 7, demand(vec![source.clone()]));
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let ready = assets
@@ -546,9 +460,7 @@ mod tests {
         assert!(source.discard_uploaded_pixels());
         assert!(alias.discard_uploaded_pixels());
         assert_eq!(assets.output_pool().usage().bytes, baseline);
-        recovery
-            .request(None, key.clone(), 7, demand(vec![source.clone()]), &pool)
-            .unwrap();
+        recovery.request(None, key.clone(), 7, demand(vec![source.clone()]));
         assets
             .run_turn(|| recovery.poll(&assets, 7, Some(&key), None))
             .unwrap();

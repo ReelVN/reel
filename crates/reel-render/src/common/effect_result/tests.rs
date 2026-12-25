@@ -77,20 +77,17 @@ fn early_lookup_requires_complete_ordered_image_sources() {
                 .record(FrameId(id))
                 .unwrap()
                 .compile(
-                    registry.freeze(&[image], &pool).unwrap(),
+                    registry.freeze(&[image]).unwrap(),
                     reel_ui::frame::FrameInfo {
                         logical_size: [64., 32.],
                         physical_size: [64, 32],
                     },
                     transitions,
-                    r01_fixture::limits(),
-                    &pool,
                 )
                 .unwrap()
         };
         let previous = build(1, &[]);
-        let mut retain =
-            RetainBuild::new(&previous, Some(target), r01_fixture::limits(), &pool).unwrap();
+        let mut retain = RetainBuild::new(&previous, Some(target)).unwrap();
         while !retain.step(r01_fixture::step_budget()).unwrap().complete {}
         let previous = retain.finish().unwrap();
         let frame = build(

@@ -11,11 +11,11 @@ use reel_core::{
     texture::*,
 };
 use reel_ui::{
-    app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{BridgeLimits, PresentationBridge},
+    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
+    bridge::{PresentationBridge},
     core::*,
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameInfo, ImageAlphaLayout},
+    frame::{FrameInfo, ImageAlphaLayout},
     kurbo::{Insets, Rect},
     resources::{ResourceLease, ResourceRegistry, ResourceSnapshot},
     widgets::Image,
@@ -96,30 +96,18 @@ fn frame(lease: ResourceLease, variant: u32, pool: &BudgetPool) -> RenderFrame {
                 default_font: None,
             },
         );
-        PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 2,
-                max_bridge_bytes: 65536,
-                max_snapshot_bytes: 4 << 20,
-            },
-        )
-        .unwrap()
+        PresentationBridge::new(root, SurfaceEpoch(1), 2)
     };
     bridge
         .record(FrameId(u64::from(variant) + 1))
         .unwrap()
         .compile(
-            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            ResourceSnapshot::capture([Ok(lease)].into_iter()).unwrap(),
             FrameInfo {
                 logical_size: [64., 48.],
                 physical_size: [64, 48],
             },
             &[],
-            BuildLimits { max_bytes: 1 << 20 },
-            pool,
         )
         .unwrap()
 }
@@ -213,29 +201,17 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
             default_font: None,
         },
     );
-    let mut bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 2,
-            max_bridge_bytes: 65536,
-            max_snapshot_bytes: 4 << 20,
-        },
-    )
-    .unwrap();
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 2);
     let frame = bridge
         .record(FrameId(1))
         .unwrap()
         .compile(
-            ResourceSnapshot::capture(leases.iter().cloned().map(Ok), &pool).unwrap(),
+            ResourceSnapshot::capture(leases.iter().cloned().map(Ok)).unwrap(),
             FrameInfo {
                 logical_size: [96., 48.],
                 physical_size: [96, 48],
             },
             &[],
-            BuildLimits { max_bytes: 1 << 20 },
-            &pool,
         )
         .unwrap();
     let images: Vec<_> = frame
@@ -720,7 +696,7 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
         resolution_scale: 1.,
     });
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let resources = ResourceSnapshot::capture([Ok(lease), Ok(shader)].into_iter(), pool).unwrap();
+    let resources = ResourceSnapshot::capture([Ok(lease), Ok(shader)].into_iter()).unwrap();
     bridge
         .record(FrameId(1))
         .unwrap()
@@ -731,8 +707,6 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
                 physical_size: [64, 48],
             },
             &[],
-            BuildLimits { max_bytes: 1 << 20 },
-            pool,
         )
         .unwrap()
 }

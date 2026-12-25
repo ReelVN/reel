@@ -114,8 +114,6 @@ fn build(scene: Scene, id: u64) -> Result<RenderFrame> {
                 physical_size: SIZE,
             },
             &[],
-            r01_fixture::limits(),
-            &pool,
         )
         .map_err(error)
 }

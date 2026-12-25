@@ -89,15 +89,12 @@ impl RegionalInstances {
             .record(FrameId(index as u64 + 1))
             .map_err(error)?
             .compile(
-                ResourceSnapshot::capture([Ok(self.image.clone())].into_iter(), pool)
-                    .map_err(error)?,
+                ResourceSnapshot::capture([Ok(self.image.clone())].into_iter()).map_err(error)?,
                 FrameInfo {
                     logical_size: SIZE.map(f64::from),
                     physical_size: SIZE,
                 },
                 &[],
-                r01_fixture::limits(),
-                pool,
             )
             .map_err(error)
     }

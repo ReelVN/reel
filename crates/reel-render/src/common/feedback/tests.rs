@@ -13,11 +13,9 @@ fn immutable_sample() -> (reel_ui::frame::RenderFrame, Arc<FeedbackSnapshot>) {
     let mut widget = fixture::RecordWidget::new(reel_ui::imaging::record::Scene::new());
     widget.feedback = Some(sample(&lifetime, 0));
     let mut bridge = fixture::widget_bridge(widget, Affine::IDENTITY);
-    let pool = fixture::pool();
     let frame = fixture::build(
         bridge.record(FrameId(1)).unwrap(),
-        fixture::empty_snapshot(&pool),
-        &pool,
+        fixture::empty_snapshot(),
     );
     let owner = frame
         .commands()

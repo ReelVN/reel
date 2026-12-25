@@ -1081,148 +1081,70 @@ impl ResourceRegistry {
         true
     }
     /// Freeze only the selected versions before a build can pause or retirement can occur.
-    /// Snapshot copies and their capacity are reserved before acquisition/allocation.
-    pub fn freeze(
-        &self,
-        handles: &[ResourceHandle],
-        pool: &BudgetPool,
-    ) -> Result<ResourceSnapshot, ResourceError> {
+    pub fn freeze(&self, handles: &[ResourceHandle]) -> Result<ResourceSnapshot, ResourceError> {
         if handles.len() > self.slots.len() {
             return Err(ResourceError::Capacity);
         }
-        ResourceSnapshot::capture(handles.iter().map(|&handle| self.acquire(handle)), pool)
+        ResourceSnapshot::capture(handles.iter().map(|&handle| self.acquire(handle)))
     }
 }
 #[cfg(test)]
 mod tests;
 
-const INDEXED_SNAPSHOT_LEN: usize = 16;
-
-#[derive(Debug)]
-enum HandleOrder {
-    Linear,
-    Sorted,
-    Indexed(Vec<u32>),
-}
-
 #[derive(Debug)]
 pub struct ResourceSnapshot {
     pub(crate) leases: Vec<ResourceLease>,
-    handle_order: HandleOrder,
-    _ticket: BudgetTicket,
+    handle_order: Vec<usize>,
 }
 impl ResourceSnapshot {
-    /// Transfer accepted leases into an immutable drawing. Its ticket already
-    /// covers the vector's capacity. This snapshot keeps its own request slot
-    /// and only needs extra storage if sorting builds a handle index.
-    pub(crate) fn retain_in_drawing(
-        leases: Vec<ResourceLease>,
-        pool: &BudgetPool,
-    ) -> Result<Self, ResourceError> {
-        let ticket = pool.reserve(0).map_err(|_| ResourceError::Bytes)?;
-        Ok(Self::sort(leases, ticket))
+    pub(crate) fn retain_in_drawing(mut leases: Vec<ResourceLease>) -> Self {
+        leases.sort_unstable_by_key(|r| {
+            (r.source_blob_id().is_none(), r.source_blob_id(), r.handle())
+        });
+        let mut handle_order: Vec<_> = (0..leases.len()).collect();
+        handle_order.sort_unstable_by_key(|&i| leases[i].handle());
+        Self {
+            leases,
+            handle_order,
+        }
     }
 
     /// Capture prepared leases from independent resource producers. Existing
     /// snapshots survive retirement; a new snapshot cannot admit retired data.
     pub fn capture(
         mut resources: impl ExactSizeIterator<Item = Result<ResourceLease, ResourceError>>,
-        pool: &BudgetPool,
     ) -> Result<Self, ResourceError> {
-        let bytes = resources
-            .len()
-            .checked_mul(size_of::<ResourceLease>())
-            .ok_or(ResourceError::Bytes)?;
-        let ticket = pool
-            .reserve(bytes as u64)
-            .map_err(|_| ResourceError::Bytes)?;
-        let indexed = resources.len() >= INDEXED_SNAPSHOT_LEN;
         let mut leases = Vec::with_capacity(resources.len());
         let collected = resources.try_for_each(|lease| {
             let lease = lease?;
             if lease.is_retired() {
                 return Err(ResourceError::RetiredOrForeign);
             }
-            if !indexed
-                && leases.iter().any(|other: &ResourceLease| {
-                    other.handle() == lease.handle() || other.lookup_same_source(&lease)
-                })
-            {
-                return Err(ResourceError::ConflictingVersion);
-            }
             leases.push(lease);
             Ok(())
         });
-        if indexed {
-            // Check the prefix even after an input error. A source conflict
-            // within that prefix occurred before the rejected input.
-            leases.sort_unstable_by_key(ResourceLease::snapshot_source_key);
-            for group in leases.chunk_by(|a, b| a.snapshot_source_key() == b.snapshot_source_key())
-            {
-                // Different leases may share a source key, such as views of one atlas.
-                if group.iter().enumerate().any(|(index, lease)| {
-                    group[..index].iter().any(|prior| {
-                        prior.handle() == lease.handle() || prior.lookup_same_source(lease)
-                    })
-                }) {
-                    return Err(ResourceError::ConflictingVersion);
-                }
+        leases.sort_unstable_by_key(ResourceLease::snapshot_source_key);
+        for group in leases.chunk_by(|a, b| a.snapshot_source_key() == b.snapshot_source_key()) {
+            // Different leases may share a source key, such as views of one atlas.
+            if group.iter().enumerate().any(|(index, lease)| {
+                group[..index].iter().any(|prior| {
+                    prior.handle() == lease.handle() || prior.lookup_same_source(lease)
+                })
+            }) {
+                return Err(ResourceError::ConflictingVersion);
             }
         }
         collected?;
-        Ok(Self::sort(leases, ticket))
+        Ok(Self::retain_in_drawing(leases))
     }
 
-    fn sort(mut leases: Vec<ResourceLease>, mut ticket: BudgetTicket) -> Self {
-        leases.sort_unstable_by_key(|r| {
-            (
-                r.source_blob_id().is_none(),
-                r.source_blob_id().unwrap_or(0),
-                r.handle(),
-            )
-        });
-        let handle_order = if leases.len() < INDEXED_SNAPSHOT_LEN {
-            HandleOrder::Linear
-        } else if leases.is_sorted_by_key(ResourceLease::handle) {
-            HandleOrder::Sorted
-        } else if let Ok(count) = u32::try_from(leases.len())
-            && ticket
-                .resize(ticket.bytes() + u64::from(count) * size_of::<u32>() as u64)
-                .is_ok()
-        {
-            let mut order: Vec<_> = (0..count).collect();
-            order.sort_unstable_by_key(|&index| leases[index as usize].handle());
-            HandleOrder::Indexed(order)
-        } else {
-            // Resource ownership still fits when the optional index does not.
-            HandleOrder::Linear
-        };
-        Self {
-            leases,
-            handle_order,
-            _ticket: ticket,
-        }
-    }
-
-    /// Resolve a recorded handle within this snapshot, including retired leases
-    /// that were admitted when the snapshot was created.
+    /// Resolve a handle against the versions captured for this drawing.
     pub fn lease(&self, handle: ResourceHandle) -> Option<&ResourceLease> {
-        let index = match &self.handle_order {
-            HandleOrder::Linear => {
-                return self.leases.iter().find(|lease| lease.handle() == handle);
-            }
-            HandleOrder::Sorted => self
-                .leases
-                .binary_search_by_key(&handle, ResourceLease::handle)
-                .ok()?,
-            HandleOrder::Indexed(order) => {
-                let index = order
-                    .binary_search_by_key(&handle, |&index| self.leases[index as usize].handle())
-                    .ok()?;
-                order[index] as usize
-            }
-        };
-        Some(&self.leases[index])
+        let i = self
+            .handle_order
+            .binary_search_by_key(&handle, |&index| self.leases[index].handle())
+            .ok()?;
+        Some(&self.leases[self.handle_order[i]])
     }
     fn matching(
         &self,

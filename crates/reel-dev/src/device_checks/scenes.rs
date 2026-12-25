@@ -269,10 +269,7 @@ impl Assets {
         }
         let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
         let source = bridge.record(FrameId(index as u64 + 1)).map_err(error)?;
-        let snapshot = self
-            .registry
-            .freeze(&self.handles, &self.pool)
-            .map_err(error)?;
+        let snapshot = self.registry.freeze(&self.handles).map_err(error)?;
         source
             .compile(
                 snapshot,
@@ -281,8 +278,6 @@ impl Assets {
                     physical_size: SIZE,
                 },
                 &[],
-                r01_fixture::limits(),
-                &self.pool,
             )
             .map_err(error)
     }

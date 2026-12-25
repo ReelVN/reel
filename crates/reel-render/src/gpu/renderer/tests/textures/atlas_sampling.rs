@@ -1,17 +1,12 @@
 //! Finite numeric sampling checks, independent of game or visual acceptance.
 use super::*;
-use reel_ui::{
-    frame::{SpriteInstance, SpriteInstances},
-    kurbo::Affine,
-    peniko::ImageQuality,
-};
+use reel_ui::{frame::SpriteInstance, kurbo::Affine, peniko::ImageQuality};
 
 fn pattern(
     lease: ResourceLease,
     scale: f64,
     quality: ImageQuality,
     crop: Option<Rect>,
-    pool: &BudgetPool,
 ) -> RenderFrame {
     let widget = Image::from_resource(lease.clone())
         .with_pattern([true; 2], scale, None)
@@ -29,29 +24,17 @@ fn pattern(
             default_font: None,
         },
     );
-    let mut bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 2,
-            max_bridge_bytes: 65536,
-            max_snapshot_bytes: 4 << 20,
-        },
-    )
-    .unwrap();
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 2);
     bridge
         .record(FrameId(1))
         .unwrap()
         .compile(
-            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            ResourceSnapshot::capture([Ok(lease)].into_iter()).unwrap(),
             FrameInfo {
                 logical_size: [64., 48.],
                 physical_size: [64, 48],
             },
             &[],
-            BuildLimits { max_bytes: 1 << 20 },
-            pool,
         )
         .unwrap()
 }
@@ -96,7 +79,7 @@ fn oracle(bytes: &[u8], scale: f64, quality: ImageQuality, crop: Option<Rect>) -
         .collect()
 }
 
-fn panned_image(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
+fn panned_image(lease: ResourceLease) -> RenderFrame {
     let mut widget = r01_fixture::RecordWidget::new(reel_ui::imaging::record::Scene::new());
     widget.clip = false;
     widget.resource_draws.push((
@@ -113,14 +96,12 @@ fn panned_image(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
         .record(FrameId(3))
         .unwrap()
         .compile(
-            ResourceSnapshot::capture([Ok(lease)].into_iter(), pool).unwrap(),
+            ResourceSnapshot::capture([Ok(lease)].into_iter()).unwrap(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            r01_fixture::limits(),
-            pool,
         )
         .unwrap()
 }
@@ -199,8 +180,8 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
         ))
         .unwrap(),
     );
-    let single = panned_image(registry.acquire(standalone).unwrap(), &pool);
-    let panned = panned_image(registry.acquire(alias).unwrap(), &pool);
+    let single = panned_image(registry.acquire(standalone).unwrap());
+    let panned = panned_image(registry.acquire(alias).unwrap());
     let prepared = renderer.prepare(&single).unwrap();
     let single = renderer.readback(prepared).unwrap();
     let prepared = renderer.prepare(&panned).unwrap();
@@ -243,14 +224,8 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
         // No pixel center falls exactly on a nearest texel boundary.
         (identity, 2.37, ImageQuality::Low, None),
     ] {
-        let a = pattern(
-            registry.acquire(standalone).unwrap(),
-            scale,
-            quality,
-            crop,
-            &pool,
-        );
-        let b = pattern(registry.acquire(view).unwrap(), scale, quality, crop, &pool);
+        let a = pattern(registry.acquire(standalone).unwrap(), scale, quality, crop);
+        let b = pattern(registry.acquire(view).unwrap(), scale, quality, crop);
         let a = renderer.readback(renderer.prepare(&a).unwrap()).unwrap();
         let b = renderer.readback(renderer.prepare(&b).unwrap()).unwrap();
         let expected = oracle(&pixels, scale, quality, crop);
@@ -282,30 +257,26 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
         registry.acquire(alias).unwrap(),
         Rect::new(0., 0., 4., 4.),
         Affine::IDENTITY,
-        SpriteInstances::try_collect(&pool, |emit| {
-            for x in [40., 80., 120.] {
-                emit(SpriteInstance {
-                    position: [x, 40.],
-                    size: 24.,
-                    rotation: 0.17,
-                    alpha: 1.,
-                });
-            }
-        }),
+        [40., 80., 120.]
+            .map(|x| SpriteInstance {
+                position: [x, 40.],
+                size: 24.,
+                rotation: 0.17,
+                alpha: 1.,
+            })
+            .into(),
     ));
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
     let frame = bridge
         .record(FrameId(2))
         .unwrap()
         .compile(
-            registry.freeze(&[alias], &pool).unwrap(),
+            registry.freeze(&[alias]).unwrap(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            r01_fixture::limits(),
-            &pool,
         )
         .unwrap();
     let prepared = renderer.prepare(&frame).unwrap();

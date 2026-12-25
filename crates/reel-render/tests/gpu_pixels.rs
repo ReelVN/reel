@@ -38,7 +38,6 @@ fn fill(scene: &mut Scene, color: Color) {
 #[test]
 fn single_sample_and_msaa_match_aligned_rectangles_but_change_rotated_edges() {
     let instance = wgpu::Instance::default();
-    let pool = pool();
     let make_frame = |angle| {
         let mut drawing = scene(Color::from_rgba8(18, 28, 45, 255));
         drawing.draw(Draw::Fill {
@@ -50,11 +49,7 @@ fn single_sample_and_msaa_match_aligned_rectangles_but_change_rotated_edges() {
             composite: Composite::default(),
         });
         let mut bridge = widget_bridge(RecordWidget::new(drawing), Affine::IDENTITY);
-        build(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        )
+        build(bridge.record(FrameId(1)).unwrap(), empty_snapshot())
     };
     let frames = [make_frame(0.), make_frame(0.22)];
     let mut pixels = [Vec::new(), Vec::new()];
@@ -127,7 +122,6 @@ fn linear_pixels_completion_and_frozen_crossfade() {
     .expect("actual device required");
     eprintln!("adapter={:?}", gpu.adapter.get_info());
     let mut renderer = Renderer::new(gpu);
-    let pool = pool();
     let mut a = widget_bridge(
         RecordWidget::new(scene(Color::from_rgba8(255, 0, 0, 128))),
         Affine::IDENTITY,
@@ -136,8 +130,8 @@ fn linear_pixels_completion_and_frozen_crossfade() {
         RecordWidget::new(scene(Color::from_rgba8(0, 0, 255, 255))),
         Affine::IDENTITY,
     );
-    let a = build(a.record(FrameId(1)).unwrap(), empty_snapshot(&pool), &pool);
-    let b = build(b.record(FrameId(2)).unwrap(), empty_snapshot(&pool), &pool);
+    let a = build(a.record(FrameId(1)).unwrap(), empty_snapshot());
+    let b = build(b.record(FrameId(2)).unwrap(), empty_snapshot());
     let prepared = renderer.crossfade(&a, &b, 0.5).unwrap();
     eprintln!(
         "quality={:?} queued={:?}",
@@ -220,7 +214,6 @@ fn whole_group_opacity_and_nested_masks_clips() {
         "nested composition: {:?}",
         renderer.gpu().adapter.get_info()
     );
-    let pool = pool();
     let mut s = Scene::new();
     s.push_group(Group {
         composite: Composite {
@@ -234,11 +227,7 @@ fn whole_group_opacity_and_nested_masks_clips() {
     }
     s.pop_group();
     let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     let pixels = renderer
         .readback(renderer.prepare(&frame).unwrap())
         .unwrap();
@@ -274,11 +263,7 @@ fn whole_group_opacity_and_nested_masks_clips() {
     s.pop_group();
     s.pop_clip();
     let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(2)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(2)).unwrap(), empty_snapshot());
     let pixels = renderer
         .readback(renderer.prepare(&frame).unwrap())
         .unwrap();
@@ -323,11 +308,7 @@ fn whole_group_opacity_and_nested_masks_clips() {
             s.pop_group();
         }
         let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
-        let frame = build(
-            bridge.record(FrameId(3)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let frame = build(bridge.record(FrameId(3)).unwrap(), empty_snapshot());
         let prepared = renderer.prepare(&frame).unwrap();
         let used = renderer.usage().targets;
         assert!(used <= GpuLimits::default().target_bytes);
@@ -358,11 +339,7 @@ fn whole_group_opacity_and_nested_masks_clips() {
                 RecordWidget::new(scene(Color::from_rgb8(0, 0, 255))),
                 Affine::IDENTITY,
             );
-            let other = build(
-                other.record(FrameId(4)).unwrap(),
-                empty_snapshot(&pool),
-                &pool,
-            );
+            let other = build(other.record(FrameId(4)).unwrap(), empty_snapshot());
             let prepared = renderer.crossfade(&frame, &other, 0.5).unwrap();
             let fade_targets = renderer.usage().targets;
             assert!(fade_targets <= GpuLimits::default().target_bytes);
@@ -399,11 +376,7 @@ fn whole_group_opacity_and_nested_masks_clips() {
         s.pop_group();
     }
     let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(5)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(5)).unwrap(), empty_snapshot());
     let before_refusal = renderer.usage();
     let mut retained = None;
     for _ in 0..2 {
@@ -422,11 +395,7 @@ fn whole_group_opacity_and_nested_masks_clips() {
         assert_eq!(usage.transient, *retained.get_or_insert(usage.transient));
     }
     let mut bridge = widget_bridge(RecordWidget::new(scene(Color::WHITE)), Affine::IDENTITY);
-    let simple = build(
-        bridge.record(FrameId(6)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let simple = build(bridge.record(FrameId(6)).unwrap(), empty_snapshot());
     close(
         pixel(&read_frame(&mut renderer, &simple), 100, 100),
         [1.; 4],
@@ -435,13 +404,8 @@ fn whole_group_opacity_and_nested_masks_clips() {
 #[test]
 fn bounded_admission_and_completion_preserve_frame_lease() {
     let mut renderer = device();
-    let pool = pool();
     let mut bridge = widget_bridge(RecordWidget::new(scene(Color::WHITE)), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     let a = renderer.prepare(&frame).unwrap();
     let b = renderer.prepare(&frame).unwrap();
     assert!(matches!(
@@ -451,7 +415,7 @@ fn bounded_admission_and_completion_preserve_frame_lease() {
     drop(b);
     let id = renderer.submit(a).unwrap();
     drop(frame);
-    assert!(pool.usage().bytes > 0);
+    assert_eq!(bridge.pending_count(), 1);
     assert!(renderer.usage().targets > 0);
     renderer
         .gpu()
@@ -462,7 +426,7 @@ fn bounded_admission_and_completion_preserve_frame_lease() {
     assert!(renderer.usage().targets > 0);
     assert_eq!(renderer.poll().unwrap(), vec![id]);
     assert!(!renderer.has_pending());
-    assert_eq!(pool.usage().bytes, 0);
+    assert_eq!(bridge.pending_count(), 0);
 }
 
 #[test]
@@ -513,8 +477,7 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[h], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[h]).unwrap(),
     );
     let prepared = renderer.prepare(&frame).unwrap();
     registry.retire(h);
@@ -561,8 +524,7 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
         let mut bridge = r01_fixture::bridge(root);
         let frame = build(
             bridge.record(FrameId(2)).unwrap(),
-            registry.freeze(&[handle], &pool).unwrap(),
-            &pool,
+            registry.freeze(&[handle]).unwrap(),
         );
         let count: usize = frame
             .commands()
@@ -632,7 +594,6 @@ fn explicit_quality_downgrade_and_device_loss() {
 #[test]
 fn localized_refusal_and_foreign_prepared_device() {
     let mut renderer = device();
-    let pool = pool();
     let mut s = Scene::new();
     s.draw(Draw::Fill {
         transform: Affine::IDENTITY,
@@ -649,11 +610,7 @@ fn localized_refusal_and_foreign_prepared_device() {
         },
     });
     let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     match renderer.prepare(&frame) {
         Err(reel_render::gpu::GpuError::Unsupported { at, record }) => {
             assert_eq!(record, "blend mode");
@@ -673,11 +630,7 @@ fn localized_refusal_and_foreign_prepared_device() {
     assert_eq!(renderer.usage().targets, 0);
     assert!(bridge.accepted_key().is_none());
     let mut bridge = widget_bridge(RecordWidget::new(scene(Color::WHITE)), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(2)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(2)).unwrap(), empty_snapshot());
     let other = device();
     let prepared = other.prepare(&frame).unwrap();
     assert!(renderer.submit(prepared).is_err());
@@ -691,7 +644,6 @@ fn transformed_path_clip_has_geometric_coverage() {
         kurbo::{BezPath, Stroke},
     };
     let mut renderer = device();
-    let pool = pool();
     let mut path = BezPath::new();
     path.move_to((0., 0.));
     path.line_to((100., 0.));
@@ -706,11 +658,7 @@ fn transformed_path_clip_has_geometric_coverage() {
     fill(&mut s, Color::WHITE);
     s.pop_clip();
     let mut bridge = widget_bridge(RecordWidget::new(s), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     let pixels = renderer
         .readback(renderer.prepare(&frame).unwrap())
         .unwrap();
@@ -754,8 +702,7 @@ fn transformed_path_clip_has_geometric_coverage() {
         let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
         let frame = build(
             bridge.record(FrameId(2 + u64::from(explicit))).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
+            empty_snapshot(),
         );
         rendered.push(
             renderer
@@ -850,8 +797,7 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
             let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
             let frame = build(
                 bridge.record(FrameId(1)).unwrap(),
-                registry.freeze(&[handle], &pool).unwrap(),
-                &pool,
+                registry.freeze(&[handle]).unwrap(),
             );
             let prepared = renderer.prepare(&frame).unwrap();
             let pixels = renderer.readback(prepared).unwrap();
@@ -879,9 +825,8 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
 fn retained_picture(
     frame: &reel_ui::frame::RenderFrame,
     root: Option<reel_ui::core::WidgetId>,
-    pool: &reel_core::budget::BudgetPool,
 ) -> reel_ui::frame::RetainedScene {
-    let mut build = reel_ui::frame::RetainBuild::new(frame, root, limits(), pool).unwrap();
+    let mut build = reel_ui::frame::RetainBuild::new(frame, root).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = build.step(budget).unwrap();
@@ -889,26 +834,22 @@ fn retained_picture(
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     build.finish().unwrap()
 }
 fn transition_frame(
     source: reel_ui::bridge::RecordedSource,
     transitions: Vec<reel_ui::frame::FrameTransition>,
-    pool: &reel_core::budget::BudgetPool,
 ) -> reel_ui::frame::RenderFrame {
     use reel_ui::frame::*;
     source
         .compile(
-            empty_snapshot(pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &transitions,
-            limits(),
-            pool,
         )
         .unwrap()
 }
@@ -927,7 +868,6 @@ fn retained_transition_uses_current_parent_backdrop_and_replaces_linear_pixels()
         BlendMode::new(Mix::Multiply, Compose::SrcOver),
         BlendMode::new(Mix::Screen, Compose::SrcOver),
     ] {
-        let pool = pool();
         let tree = |color| {
             let mut parent = RecordWidget::new(scene(Color::from_rgba8(80, 140, 200, 180)));
             parent.opacity = 0.7;
@@ -945,21 +885,13 @@ fn retained_transition_uses_current_parent_backdrop_and_replaces_linear_pixels()
             )
         };
         let (mut old_bridge, old_id) = tree(Color::from_rgba8(255, 40, 30, 150));
-        let old = build(
-            old_bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let old = build(old_bridge.record(FrameId(1)).unwrap(), empty_snapshot());
         let old_pixels = renderer.readback(renderer.prepare(&old).unwrap()).unwrap();
-        let picture = retained_picture(&old, Some(old_id), &pool);
+        let picture = retained_picture(&old, Some(old_id));
         drop(old);
         drop(old_bridge);
         let (mut new_bridge, new_id) = tree(Color::from_rgba8(20, 255, 150, 110));
-        let new = build(
-            new_bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let new = build(new_bridge.record(FrameId(1)).unwrap(), empty_snapshot());
         let new_pixels = renderer.readback(renderer.prepare(&new).unwrap()).unwrap();
         drop(new);
         for (i, progress) in [0., 0.25, 0.5, 1.].into_iter().enumerate() {
@@ -971,7 +903,6 @@ fn retained_transition_uses_current_parent_backdrop_and_replaces_linear_pixels()
                     progress,
                     mask: None,
                 }],
-                &pool,
             );
             let pixels = read_frame(&mut renderer, &frame);
             for (index, pixel) in pixels.into_iter().enumerate() {
@@ -991,18 +922,13 @@ fn retained_transition_mask_endpoints_and_nested_midpoint_survive_new_frames() {
         frame::FrameTransition,
         stage::{MaskOp, MaskProgram},
     };
-    let pool = pool();
     let mut renderer = device();
     let mut old_bridge = widget_bridge(
         RecordWidget::new(scene(Color::from_rgba8(255, 0, 0, 128))),
         Affine::IDENTITY,
     );
-    let old = build(
-        old_bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
-    let picture = retained_picture(&old, None, &pool);
+    let old = build(old_bridge.record(FrameId(1)).unwrap(), empty_snapshot());
+    let picture = retained_picture(&old, None);
     drop(old);
     drop(old_bridge);
     let mut current = widget_bridge(
@@ -1024,7 +950,6 @@ fn retained_transition_mask_endpoints_and_nested_midpoint_survive_new_frames() {
                 progress,
                 mask: Some(mask.clone()),
             }],
-            &pool,
         );
         let pixels = read_frame(&mut renderer, &frame);
         let coverage = if progress == 0. || progress == 1. {
@@ -1042,7 +967,7 @@ fn retained_transition_mask_endpoints_and_nested_midpoint_survive_new_frames() {
             ],
         );
         if progress == 0.5 {
-            let middle = retained_picture(&frame, None, &pool);
+            let middle = retained_picture(&frame, None);
             drop(frame);
             let mut green = widget_bridge(
                 RecordWidget::new(scene(Color::from_rgb8(0, 255, 0))),
@@ -1056,7 +981,6 @@ fn retained_transition_mask_endpoints_and_nested_midpoint_survive_new_frames() {
                     progress: 0.5,
                     mask: None,
                 }],
-                &pool,
             );
             let pixels = read_frame(&mut renderer, &nested);
             close(
@@ -1079,7 +1003,6 @@ fn retained_transition_hidden_target_keeps_empty_subtree_boundary() {
         frame::FrameTransition,
         kurbo::{Point, Size},
     };
-    let pool = pool();
     let mut renderer = device();
     let mut parent = RecordWidget::new(scene(Color::from_rgb8(0, 0, 255)));
     let child = parent.inner.add(
@@ -1090,12 +1013,8 @@ fn retained_transition_hidden_target_keeps_empty_subtree_boundary() {
     let parent = parent.prepare();
     let parent_id = parent.id();
     let mut bridge = r01_fixture::bridge(fixture::root(parent).0);
-    let old = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
-    let picture = retained_picture(&old, Some(child), &pool);
+    let old = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
+    let picture = retained_picture(&old, Some(child));
     drop(old);
     bridge.edit_widget(parent_id, |mut node| {
         let mut node = node.downcast::<RecordWidget>();
@@ -1110,12 +1029,11 @@ fn retained_transition_hidden_target_keeps_empty_subtree_boundary() {
             progress: 0.5,
             mask: None,
         }],
-        &pool,
     );
     let pixels = read_frame(&mut renderer, &hidden);
     close(pixel(&pixels, 60, 60), [0.5, 0., 0.5, 1.]);
     close(pixel(&pixels, 20, 20), [0., 0., 1., 1.]);
-    let empty = retained_picture(&hidden, Some(child), &pool);
+    let empty = retained_picture(&hidden, Some(child));
     assert!(empty.drawing().commands().is_empty());
     // The accepted intermediate content is retained through its nested transition.
     assert_eq!(empty.drawing().transitions().len(), 1);

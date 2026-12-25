@@ -1,8 +1,5 @@
 //! Retain accepted drawings and resolve transition masks for every story host.
-use crate::{
-    assets::Assets,
-    player::{DRAWING_LIMITS, DRAWING_STEP},
-};
+use crate::{assets::Assets, player::DRAWING_STEP};
 use reel_engine::aside::{
     Session,
     transitions::{TransitionAcceptance, TransitionId, TransitionMask, TransitionReceipt},
@@ -74,10 +71,6 @@ pub(crate) struct Transitions {
     retaining: Vec<Retaining>,
     masks: Option<MaskImages>,
     gate_stamp: Option<(u64, crate::session::ProjectionStamp, WidgetId)>,
-    #[cfg(test)]
-    mask_rebuilds: usize,
-    #[cfg(test)]
-    gate_refreshes: usize,
     gates: Vec<WidgetId>,
     revision: u64,
 }
@@ -120,7 +113,6 @@ impl Transitions {
             match step {
                 Ok(progress) if !progress.complete => {
                     work.budget.max_units = work.budget.max_units.max(progress.minimum_units);
-                    work.budget.max_bytes = work.budget.max_bytes.max(progress.minimum_bytes);
                     index += 1;
                 }
                 result => {
@@ -172,10 +164,6 @@ impl Transitions {
             .eq(masks.programs.iter().map(Weak::as_ptr))
         {
             return false;
-        }
-        #[cfg(test)]
-        {
-            self.mask_rebuilds += 1;
         }
         masks.programs.clear();
         let mut wanted = BTreeMap::new();
@@ -234,14 +222,10 @@ impl Transitions {
         bridge: &mut PresentationBridge,
         root: WidgetId,
         projection: crate::session::ProjectionStamp,
-    ) -> Result<(), Error> {
+    ) {
         let stamp = (vm.transition_revision(), projection, root);
         if self.gate_stamp == Some(stamp) {
-            return Ok(());
-        }
-        #[cfg(test)]
-        {
-            self.gate_refreshes += 1;
+            return;
         }
         for view in vm.transition_views() {
             if let Some(widget) = crate::session::Game::transition_target(bridge, root, view.target)
@@ -250,9 +234,8 @@ impl Transitions {
                 self.gates.push(widget);
             }
         }
-        bridge.set_input_gates(&self.gates)?;
+        bridge.set_input_gates(&self.gates);
         self.gate_stamp = Some(stamp);
-        Ok(())
     }
     pub fn record(
         &self,
@@ -297,7 +280,6 @@ impl Transitions {
         vm: &mut Session,
         receipt: &RecordedTransitions,
         frame: &RenderFrame,
-        assets: &Assets,
         accepted_time: f64,
     ) -> Result<(), Error> {
         let mut gates = Vec::with_capacity(receipt.0.len());
@@ -311,7 +293,7 @@ impl Transitions {
             let TransitionAcceptance::Retain(id) = accepted else {
                 continue;
             };
-            match RetainBuild::new(frame, Some(widget), DRAWING_LIMITS, &assets.output_pool()) {
+            match RetainBuild::new(frame, Some(widget)) {
                 Ok(build) => self.retaining.push(Retaining {
                     id,
                     build,
@@ -341,36 +323,6 @@ impl Transitions {
 mod tests {
     use super::*;
     use reel_engine::aside::transitions::TransitionPhase;
-
-    #[test]
-    fn unchanged_transition_masks_reuse_resource_demand() {
-        let assets = crate::assets::tests::cwd_assets(Default::default());
-        let mut transitions = Transitions::default();
-        let first = reel_ui::stage::MaskProgram::image("first.png".into());
-        assert!(transitions.request_masks([&first].into_iter(), &assets));
-        for _ in 0..4096 {
-            assert!(!transitions.request_masks([&first].into_iter(), &assets));
-        }
-        assert_eq!(transitions.mask_rebuilds, 1);
-        println!(
-            "transition_masks refreshes=4097 demand_rebuilds={}",
-            transitions.mask_rebuilds
-        );
-        assert!(
-            transitions
-                .masks
-                .as_ref()
-                .unwrap()
-                .images
-                .is_required("first.png")
-        );
-        let second = reel_ui::stage::MaskProgram::image("second.png".into());
-        assert!(transitions.request_masks([&second].into_iter(), &assets));
-        let images = &transitions.masks.as_ref().unwrap().images;
-        assert!(images.requested_paths().eq(["second.png"]));
-        assert!(transitions.request_masks(std::iter::empty(), &assets));
-        assert!(transitions.masks.is_none());
-    }
 
     #[test]
     fn cancelled_transition_does_not_read_a_mask_before_retaining_the_old_drawing() {
@@ -462,50 +414,5 @@ mod tests {
         assert!(transitions.request_masks(std::iter::empty(), &assets));
         assert!(transitions.ready() && transitions.resources().is_empty());
         assert!(!drawn.is_retired());
-    }
-
-    #[test]
-    fn transition_gates_reuse_stable_projections_and_apply_accepted_releases() {
-        let mut driver = crate::session::Game::from_source(
-            reel_engine::Reading::new(reel_engine::SessionId(881), reel_engine::Epoch(1)).unwrap(),
-            "fn main(){stage.replace(stack()); await completion();}",
-            "gate",
-            1,
-            "main",
-            "en",
-            reel_engine::aside::VmLimits::default(),
-        )
-        .unwrap();
-        for _ in 0..1000 {
-            driver
-                .run_script(reel_engine::aside::SliceBudget::default(), 256, || 0)
-                .unwrap();
-            if driver.session.stage_ready() && !driver.has_runnable_tasks() {
-                break;
-            }
-        }
-        let (mut bridge, root) = crate::session::tests::mount(&driver);
-        driver.sync(&mut bridge, root).unwrap();
-        let mut transitions = Transitions::default();
-        let stamp = driver.projection_stamp();
-        for _ in 0..4096 {
-            transitions
-                .gate(&driver.session, &mut bridge, root, stamp)
-                .unwrap();
-        }
-        assert_eq!(transitions.gate_refreshes, 1);
-        println!(
-            "transition_gates refreshes=4096 widget_search_rounds={}",
-            transitions.gate_refreshes
-        );
-        transitions.clear_gates();
-        transitions
-            .gate(&driver.session, &mut bridge, root, stamp)
-            .unwrap();
-        assert_eq!(transitions.gate_refreshes, 2);
-        transitions
-            .gate(&driver.session, &mut bridge, root, stamp)
-            .unwrap();
-        assert_eq!(transitions.gate_refreshes, 2);
     }
 }

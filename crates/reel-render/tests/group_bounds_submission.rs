@@ -86,19 +86,16 @@ fn frame() -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let pool = pool();
     let frame = bridge
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [960., 544.],
                 physical_size: SIZE,
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap();
     let mut groups = 0;
@@ -159,19 +156,16 @@ fn source_over_frame() -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let pool = pool();
     let frame = bridge
         .record(FrameId(3))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [960., 544.],
                 physical_size: SIZE,
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap();
     assert_eq!(
@@ -209,19 +203,16 @@ fn nested_isolation_frame() -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let pool = pool();
     let frame = bridge
         .record(FrameId(4))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [960., 544.],
                 physical_size: SIZE,
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap();
     assert_eq!(
@@ -359,19 +350,16 @@ fn separable_frame(blend: reel_ui::frame::BlendMode, masked: bool) -> RenderFram
         });
     }
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let pool = pool();
     bridge
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [960., 544.],
                 physical_size: SIZE,
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap()
 }

@@ -34,7 +34,7 @@ pub(crate) struct ResourceDraw {
     pub resource: Option<ResourceLease>,
     pub sampler: ImageSampler,
     pub source_rect: Option<crate::kurbo::Rect>,
-    pub sprites: Option<Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind>>,
+    pub sprites: Option<crate::frame::SpriteInstances>,
     pub warp: Option<crate::frame::ImageWarp>,
 }
 impl CachedPaint {

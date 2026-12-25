@@ -38,7 +38,14 @@ impl Kind {
         }
     }
 
-    pub(super) fn prepare(self, pool: &BudgetPool) -> Result<InitialView, super::Error> {
+    pub(super) fn prepare(self) -> Result<InitialView, super::Error> {
+        let pool = &BudgetPool::new(
+            reel_core::budget::BudgetCategory::CpuOutput,
+            reel_core::budget::QueueLimits {
+                max_requests: 2,
+                max_bytes: 64 << 20,
+            },
+        );
         #[cfg(test)]
         let font_path = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
             "../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf",

@@ -279,7 +279,6 @@ mod tests {
             ))
             .unwrap(),
         );
-        let source_pool = pool();
         let mut scene = Scene::new();
         for y in 0..11 {
             scene.draw(Draw::Fill {
@@ -298,14 +297,12 @@ mod tests {
             .record(FrameId(1))
             .unwrap()
             .compile(
-                empty_snapshot(&source_pool),
+                empty_snapshot(),
                 FrameInfo {
                     logical_size: [65., 11.],
                     physical_size: [65, 11],
                 },
                 &[],
-                limits(),
-                &source_pool,
             )
             .unwrap();
         let output = BudgetPool::new(

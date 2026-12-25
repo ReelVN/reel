@@ -8,13 +8,12 @@ use crate::{
     assets::AssetOptions,
 };
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_engine::aside::{SliceBudget, VmLimits};
 use reel_ui::{
     bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
-    frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp, RenderFrame},
+    frame::{FrameDraw, FrameInfo, FrameOp, RenderFrame},
     peniko::Brush,
     resources::ResourceSnapshot,
     widgets::Image,
@@ -134,13 +133,6 @@ fn frame_with_receipt(
     id: u64,
     info: FrameInfo,
 ) -> (RenderFrame, RecordedProjection) {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 32 << 20,
-        },
-    );
     let (source, receipt) = driver
         .record(bridge, root, FrameId(id))
         .unwrap()
@@ -148,16 +140,8 @@ fn frame_with_receipt(
     let key = source.key();
 
     let resources =
-        ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-    let frame = source
-        .compile(
-            resources,
-            info,
-            &[],
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
-        )
-        .unwrap();
+        ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok)).unwrap();
+    let frame = source.compile(resources, info, &[]).unwrap();
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
             key,

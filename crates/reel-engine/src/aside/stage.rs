@@ -1,7 +1,6 @@
 //! Stable Aside host nodes projected into Reel's one shared stage model.
 use std::collections::BTreeMap;
 
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use std::sync::Arc;
 pub(super) mod appearance;
 pub(super) mod camera;
@@ -322,8 +321,6 @@ pub(super) struct StageBinding {
     pending_origin: Option<ProjectionOrigin>,
     checked_detached_roots: Option<u64>,
     projection_index: projection::Index,
-    /// Immutable UI payloads can outlive the VM node that produced them.
-    pub(super) projection_pool: BudgetPool,
     pub scene: Stage,
     pub(super) effect_products: Arc<super::source::EffectProducts>,
     effect_projection: super::effects::ProjectionCache,
@@ -477,19 +474,11 @@ impl StageBinding {
         Ok(())
     }
     pub fn new(heap: &Heap) -> Result<Self, AdapterError> {
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes: heap.budget_usage().limit(),
-            },
-        );
-        Self::empty(heap, pool, Arc::default())
+        Self::empty(heap, Arc::default())
     }
 
     fn empty(
         heap: &Heap,
-        projection_pool: BudgetPool,
         effect_products: Arc<super::source::EffectProducts>,
     ) -> Result<Self, AdapterError> {
         Ok(Self {
@@ -497,7 +486,6 @@ impl StageBinding {
             pending_origin: None,
             checked_detached_roots: None,
             projection_index: Default::default(),
-            projection_pool,
             scene: Stage::default(),
             effect_products,
             effect_projection: Default::default(),
@@ -724,12 +712,7 @@ impl StageBinding {
             mut kind,
             warp_source,
             input_declaration,
-        } = shape.project_initial(
-            heap,
-            fields,
-            appearance_origin.as_ref(),
-            &self.projection_pool,
-        )?;
+        } = shape.project_initial(heap, fields, appearance_origin.as_ref())?;
         let (mut props, properties) = read_props(
             heap,
             fields,
@@ -923,11 +906,7 @@ impl StageBinding {
     }
 
     pub(super) fn fresh(&self, heap: &Heap) -> Result<Self, AdapterError> {
-        let mut empty = Self::empty(
-            heap,
-            self.projection_pool.clone(),
-            self.effect_products.clone(),
-        )?;
+        let mut empty = Self::empty(heap, self.effect_products.clone())?;
         empty.retirement_revision = self.retirement_revision;
         empty.editing_limits = self.editing_limits;
         Ok(empty)

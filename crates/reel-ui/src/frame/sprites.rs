@@ -67,79 +67,8 @@ impl FrameSprite {
     }
 }
 
-#[derive(Debug)]
-struct Storage {
-    values: Vec<SpriteInstance>,
-    _ticket: BudgetTicket,
-}
-/// Immutable recording payload. Clones share one capacity reservation; a frame
-/// builder accounts its own budgeted copy separately.
-#[derive(Clone, Debug, Default)]
-pub struct SpriteInstances(Option<Arc<Storage>>);
-impl SpriteInstances {
-    pub fn as_slice(&self) -> &[SpriteInstance] {
-        self.0.as_ref().map_or(&[], |s| s.values.as_slice())
-    }
-    /// Record an ordered producer under its CPU-output budget. Allocation failure
-    /// is propagated to frame admission by `PaintCtx::draw_resource_sprites`.
-    pub fn try_collect(
-        pool: &BudgetPool,
-        sample: impl FnOnce(&mut dyn FnMut(SpriteInstance)),
-    ) -> Result<Self, BuildErrorKind> {
-        let overhead = size_of::<Storage>() + 2 * size_of::<usize>();
-        let mut ticket: Option<BudgetTicket> = None;
-        let mut values = Vec::new();
-        let mut failed = false;
-        sample(&mut |sprite| {
-            if failed {
-                return;
-            }
-            if values.len() == values.capacity() {
-                let capacity = values.capacity().saturating_mul(2).max(16);
-                let Some(bytes) = capacity
-                    .checked_add(values.capacity())
-                    .and_then(|n| n.checked_mul(size_of::<SpriteInstance>()))
-                    .and_then(|n| n.checked_add(overhead))
-                else {
-                    failed = true;
-                    return;
-                };
-                let mut next = Vec::new();
-                let admission = if let Some(ticket) = ticket.as_mut() {
-                    ticket.resize(bytes as u64)
-                } else {
-                    pool.reserve(bytes as u64).map(|value| ticket = Some(value))
-                };
-                if admission.is_err() || next.try_reserve_exact(capacity).is_err() {
-                    failed = true;
-                    return;
-                }
-                next.extend_from_slice(&values);
-                values = next;
-                if ticket
-                    .as_mut()
-                    .unwrap()
-                    .resize((values.capacity() * size_of::<SpriteInstance>() + overhead) as u64)
-                    .is_err()
-                {
-                    failed = true;
-                    return;
-                }
-            }
-            values.push(sprite);
-        });
-        if failed {
-            return Err(BuildErrorKind::Bytes);
-        }
-        let Some(ticket) = ticket else {
-            return Ok(Self::default());
-        };
-        Ok(Self(Some(Arc::new(Storage {
-            values,
-            _ticket: ticket,
-        }))))
-    }
-}
+/// Immutable sprites in painter order, shared across recorded views.
+pub type SpriteInstances = Arc<[SpriteInstance]>;
 /// One ordered image batch. Shared state is stored once; instances retain their
 /// painter order through clipping, composition and backend mesh expansion.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -172,8 +101,8 @@ impl FrameSprites {
         else {
             return Err(BuildErrorKind::InvalidRecord);
         };
-        let mut instances = Vec::with_capacity(source.as_slice().len());
-        for s in source.as_slice() {
+        let mut instances = Vec::with_capacity(source.len());
+        for s in source.iter() {
             if !s.is_valid() {
                 return Err(BuildErrorKind::InvalidRecord);
             }

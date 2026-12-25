@@ -123,8 +123,8 @@ fn submit_masks() {
             let mut bridge = widget_bridge(widget, Affine::IDENTITY);
             let id = FrameId((case * 4 + step + 1) as u64);
             let source = bridge.record(id).unwrap();
-            let snapshot = registry.freeze(&handles, &pool).unwrap();
-            let frame = build(source, snapshot, &pool);
+            let snapshot = registry.freeze(&handles).unwrap();
+            let frame = build(source, snapshot);
             #[cfg(feature = "wgpu")]
             {
                 let prepared = wgpu_renderer.prepare(&frame).unwrap();

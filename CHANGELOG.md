@@ -4,9 +4,10 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `PresentationBridge::new` takes a candidate count and returns the bridge directly. Geometry export, pointer dispatch and input gates no longer need byte budgets. A key alone cannot keep a discarded frame eligible for presentation.
 - Effect feedback now advances only after a successful presentation or an accepted headless submission. A rejected frame no longer changes the next frame or reports a successful presentation.
 - WGPU now uploads dynamic shader parameters by frame. The profiling field `EffectInputPlans::idle_target_bindings_released` was removed along with the per-effect buffers.
-- Rust hosts now call `source.compile(resources, info, transitions, limits, pool)` to produce a live `RenderFrame`. The `FrameBuild` stepping API has been removed. Frame context text uses `String`.
+- Rust hosts now call `source.compile(resources, info, transitions)` for live frames, `RetainBuild::new(frame, root)` for retained drawings, `restore_begin(pool)` for archives, and `ResourceSnapshot::capture(leases)` for resources. Retained steps limit commands and work units. `RenderFrame::storage_bytes()` reports storage on demand. The `FrameBuild` stepping API and `PlayerOptions::frame_bytes` are gone. Frame context text uses `String`.
 - Rust renderers read borrowed `Commands` from drawings and masks. Use `at`, `get`, `slice` or `iter` to resolve payloads. External draws are represented by `FrameDraw::External`.
 - The player retains accepted input geometry across refused frames. Hosts can call `Player::set_accessibility_active` to receive accepted AccessKit updates via `RenderRootSignal::Accessibility` and submit requests with `Player::access_event`.
 

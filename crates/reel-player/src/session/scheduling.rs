@@ -596,9 +596,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
     use reel_core::identity::{FrameId, SurfaceEpoch};
     use reel_ui::{
         app::{RenderRoot, RenderRootOptions},
-        bridge::{
-            BridgeLimits, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
-        },
+        bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
         core::Widget,
     };
 
@@ -625,17 +623,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
                 default_font: None,
             },
         );
-        let mut bridge = PresentationBridge::new(
-            tree,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 1,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let mut bridge = PresentationBridge::new(tree, SurfaceEpoch(1), 1);
         let mut story = driver;
         let settle = |story: &mut Game, time| {
             for _ in 0..10_000 {

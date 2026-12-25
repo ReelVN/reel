@@ -3,7 +3,7 @@ use reel_engine::{DialogueLineInput, Epoch, InteractionView, Reading, SessionId}
 use reel_player::session::Game;
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{BridgeLimits, PresentationBridge},
+    bridge::{PresentationBridge},
     core::{DefaultProperties, Widget},
     dpi::PhysicalSize,
 };
@@ -56,17 +56,7 @@ fn stable_typewriter_cost(reveal_skippable: bool) {
             default_font: None,
         },
     );
-    let mut bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: reel_ui::app::GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 8 << 20,
-        },
-    )
-    .unwrap();
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
     ui.sync(&mut bridge, root_id).unwrap();
     // This host contract fixture acknowledges the projection directly; it measures
     // the playback + projection update, not GPU presentation or device behavior.

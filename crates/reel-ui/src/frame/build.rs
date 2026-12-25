@@ -1,13 +1,5 @@
 //! Compile a live recording and its mask streams in paint order.
 use super::*;
-pub(super) fn storage_bytes([ops, clips, groups, contexts, draws]: [usize; 5]) -> Option<usize> {
-    let n = ops as u64 * size_of::<FrameOpHeader>() as u64
-        + clips as u64 * size_of::<Clip>() as u64
-        + groups as u64 * size_of::<FrameGroup>() as u64
-        + draws as u64 * size_of::<FrameDraw>() as u64
-        + contexts as u64 * size_of::<FrameContext>() as u64;
-    usize::try_from(n).ok()
-}
 
 impl crate::bridge::PresentationBridge {
     /// Recover the flat vectors of a retired frame only when its last reader is gone.
@@ -21,103 +13,17 @@ impl crate::bridge::PresentationBridge {
     }
 }
 
-/// One build owns one ticket. Its byte count is authoritative both while
-/// copying and after the immutable drawing is published.
-pub(super) struct DrawingBudget {
-    limit: u64,
-    ticket: BudgetTicket,
-}
-
-impl DrawingBudget {
-    pub(super) fn reserve(
-        pool: &BudgetPool,
-        limits: BuildLimits,
-        bytes: u64,
-    ) -> Result<Self, BuildErrorKind> {
-        if bytes > limits.max_bytes {
-            return Err(BuildErrorKind::Bytes);
-        }
-        let ticket = pool.reserve(bytes).map_err(|_| BuildErrorKind::Bytes)?;
-        Ok(Self {
-            limit: limits.max_bytes,
-            ticket,
-        })
-    }
-
-    fn total(&self, release: u64, additional: u64) -> Result<u64, BuildErrorKind> {
-        self.ticket
-            .bytes()
-            .checked_sub(release)
-            .and_then(|bytes| bytes.checked_add(additional))
-            .filter(|bytes| *bytes <= self.limit)
-            .ok_or(BuildErrorKind::Bytes)
-    }
-
-    pub(super) fn charge(&mut self, bytes: u64) -> Result<(), BuildErrorKind> {
-        let next = self.total(0, bytes)?;
-        self.ticket.resize(next).map_err(|_| BuildErrorKind::Bytes)
-    }
-
-    pub(super) fn release(&mut self, bytes: u64) {
-        self.ticket
-            .resize(self.ticket.bytes() - bytes)
-            .expect("shrinking drawing storage");
-    }
-
-    /// Grow a vector after admitting the entire replacement buffer. Both the
-    /// old and new allocations are charged until the allocator returns.
-    pub(super) fn reserve_slot<T>(&mut self, values: &mut Vec<T>) -> Result<(), BuildErrorKind> {
-        if values.len() == values.capacity() {
-            let old = values.capacity();
-            values
-                .try_reserve_exact(old.max(1))
-                .map_err(|_| BuildErrorKind::Bytes)?;
-            self.release((old * size_of::<T>()) as u64);
-        }
-        Ok(())
-    }
-
-    pub(super) fn finish(
-        mut self,
-        scratch: u64,
-        additional: u64,
-    ) -> Result<BudgetTicket, BuildErrorKind> {
-        let retained = self.total(scratch, additional)?;
-        self.ticket
-            .resize(retained)
-            .map_err(|_| BuildErrorKind::Bytes)?;
-        Ok(self.ticket)
-    }
-}
-
-/// Replacement capacity charged before calling `DrawingBudget::reserve_slot`.
-pub(super) fn growth_bytes<T>(values: &Vec<T>) -> Option<usize> {
-    if values.len() < values.capacity() {
-        Some(0)
-    } else {
-        let old = values.capacity();
-        old.checked_add(old.max(1))?.checked_mul(size_of::<T>())
-    }
-}
-
 impl StepBudget {
     /// Admit one indivisible retention or restore step. The caller checks the
     /// command limit before inspecting its next operation.
-    pub(super) fn admit_command(
-        &self,
-        progress: &mut BuildProgress,
-        units: u64,
-        bytes: u64,
-    ) -> bool {
+    pub(super) fn admit_command(&self, progress: &mut BuildProgress, units: u64) -> bool {
         debug_assert!(progress.commands < self.max_commands);
-        if units > self.max_units - progress.units || bytes > self.max_bytes - progress.bytes {
+        if units > self.max_units - progress.units {
             progress.minimum_units = units;
-            progress.minimum_bytes = bytes;
             return false;
         }
         progress.commands += 1;
         progress.units += units;
-        progress.bytes += bytes;
         true
     }
 }
@@ -127,13 +33,13 @@ use crate::app::VisualLayer;
 #[derive(Default)]
 struct Layout {
     counts: [usize; 5],
-    bytes: u64,
 }
 impl Layout {
     fn scene(&mut self, scene: &Scene) -> Result<(), BuildErrorKind> {
         let [ops, clips, groups, contexts, draws] = &mut self.counts;
         *ops = ops
             .checked_add(scene.commands().len())
+            .filter(|&n| n <= u32::MAX as usize)
             .ok_or(BuildErrorKind::Capacity)?;
         for command in scene.commands() {
             match command {
@@ -143,7 +49,6 @@ impl Layout {
                 Command::Draw(_) => *draws += 1,
                 _ => continue,
             }
-            self.bytes += payload_bytes(scene, command).ok_or(BuildErrorKind::Bytes)? as u64;
         }
         Ok(())
     }
@@ -155,32 +60,10 @@ impl Layout {
                 self.counts[4] += 1;
             }
         }
-        for range in layer.command_owners() {
-            if let Some(Ok(sprites)) = &range.sprites {
-                let count = sprites.as_slice().len();
-                self.bytes += (count * size_of::<FrameSprite>()) as u64;
-            }
-            if let Some(warp) = &range.image_warp {
-                self.bytes += warp.storage_bytes() as u64;
-            }
-        }
-        for group in layer.groups() {
-            for effect in group.effect.iter().chain(group.mask_effect.iter()) {
-                self.bytes += (std::mem::size_of_val(effect.instance.values())
-                    + effect.images.len() * size_of::<ResourceHandle>())
-                    as u64;
-            }
-            if let Some(mask) = &group.image_mask {
-                self.bytes += (mask.images.len() * size_of::<ResourceHandle>()) as u64;
-            }
-        }
-        Ok(())
-    }
-    fn total(&self) -> Result<u64, BuildErrorKind> {
         if self.counts[0] > u32::MAX as usize {
             return Err(BuildErrorKind::Capacity);
         }
-        Ok(self.bytes + storage_bytes(self.counts).ok_or(BuildErrorKind::Bytes)? as u64)
+        Ok(())
     }
 }
 
@@ -192,11 +75,9 @@ impl RecordedSource {
         resources: ResourceSnapshot,
         info: FrameInfo,
         transitions: &[FrameTransition],
-        limits: BuildLimits,
-        pool: &BudgetPool,
     ) -> Result<RenderFrame, BuildError> {
         let key = self.key();
-        compile(self, resources, info, transitions, limits, pool).inspect_err(|_| key.cancel())
+        compile(self, resources, info, transitions).inspect_err(|_| key.cancel())
     }
 }
 
@@ -205,8 +86,6 @@ fn compile(
     resources: ResourceSnapshot,
     info: FrameInfo,
     transitions: &[FrameTransition],
-    limits: BuildLimits,
-    pool: &BudgetPool,
 ) -> Result<RenderFrame, BuildError> {
     let layers = &source.plan.layers;
     let mut at = RecordLocation {
@@ -215,36 +94,20 @@ fn compile(
         mask_depth: 0,
         owner: layers
             .first()
-            .map_or_else(|| source.geometry[0].id, |l| l.widget_id),
+            .map_or_else(|| source.candidate.geometry[0].id, |l| l.widget_id),
     };
     let error = |kind| BuildError { at, kind };
     if source.key.is_cancelled() {
         return Err(error(BuildErrorKind::Cancelled));
     }
     if info.logical_size.iter().any(|v| !v.is_finite() || *v < 0.)
-        || !source.geometry.scale_factor().is_finite()
-        || source.geometry.scale_factor() <= 0.
+        || !source.candidate.geometry.scale_factor().is_finite()
+        || source.candidate.geometry.scale_factor() <= 0.
     {
         return Err(error(BuildErrorKind::InvalidRecord));
     }
     let roots = u32::try_from(layers.len()).map_err(|_| error(BuildErrorKind::Capacity))?;
     let mut layout = Layout::default();
-    layout.bytes = (size_of::<FrameData>()
-        + 4 * size_of::<usize>()
-        + size_of::<FrameDrawing>()
-        + layers.len() * size_of::<Option<RecordingSource>>()
-        + source.plan.subtrees.capacity() * size_of::<FrameSubtree>()
-        + source.plan.capture_exclusions.capacity() * size_of::<Range<usize>>())
-        as u64;
-    for t in transitions {
-        layout.bytes += (2 * size_of::<SceneTransition>()
-            + 3 * size_of::<Option<WidgetId>>()
-            + size_of::<usize>()
-            + t.mask
-                .as_ref()
-                .map_or(0, |m| m.images.len() * size_of::<ResourceHandle>()))
-            as u64;
-    }
     for (i, layer) in layers.iter().enumerate() {
         layout.layer(layer).map_err(|kind| BuildError {
             at: RecordLocation {
@@ -255,8 +118,6 @@ fn compile(
             kind,
         })?;
     }
-    let mut budget =
-        DrawingBudget::reserve(pool, limits, layout.total().map_err(error)?).map_err(error)?;
     let mut recordings = layers
         .iter()
         .map(|layer| match &layer.kind {
@@ -276,7 +137,7 @@ fn compile(
     };
     let mut main = Stream {
         commands: std::mem::take(&mut source.reusable).prepare(layout.counts),
-        aa: 1. / source.geometry.scale_factor(),
+        aa: 1. / source.candidate.geometry.scale_factor(),
         ..Default::default()
     };
     for (i, layer) in layers.iter().enumerate() {
@@ -334,12 +195,6 @@ fn compile(
         let err = |kind| BuildError { at, kind };
         let mut layout = Layout::default();
         layout.scene(scene).map_err(err)?;
-        layout.bytes += (size_of::<FrameMask>()
-            + size_of::<Option<RecordingSource>>()
-            + at.mask_depth * size_of::<record::MaskId>()
-            + 2 * size_of::<usize>()
-            + 1024) as u64;
-        budget.charge(layout.total().map_err(err)?).map_err(err)?;
         let mut stream = Stream {
             commands: Buffer::default().prepare(layout.counts),
             ..Default::default()
@@ -360,35 +215,20 @@ fn compile(
         transitions,
         &subtrees,
         body_end,
-        &source.geometry,
+        &source.candidate.geometry,
         &resources,
     )?;
-    let RecordedSource {
-        key,
-        geometry,
-        guard,
-        ..
-    } = source;
+    let RecordedSource { key, candidate, .. } = source;
     let feedback = commands
         .groups
         .iter()
         .chain(masks.values().flat_map(|m| &m.commands.groups))
         .filter(|g| g.feedback.is_some())
         .map(|g| g.owner);
-    let count = feedback.clone().count();
-    let feedback_bytes = if count == 0 {
-        0
-    } else {
-        count * (size_of::<FeedbackSnapshot>() + 4 * size_of::<usize>() + size_of::<WidgetId>())
-            + 2 * size_of::<usize>()
-    };
-    let ticket = budget
-        .finish(0, feedback_bytes as u64)
-        .map_err(retained::error)?;
-    let feedback_snapshots = if count == 0 {
+    let mut owners: Vec<_> = feedback.collect();
+    let feedback_snapshots = if owners.is_empty() {
         None
     } else {
-        let mut owners: Vec<_> = feedback.collect();
         owners.sort_unstable_by_key(|owner| owner.0);
         owners.dedup();
         Some(Arc::from(
@@ -403,7 +243,7 @@ fn compile(
         inner: Arc::new(FrameData {
             key,
             info,
-            geometry,
+            candidate,
             drawing: Arc::new(FrameDrawing {
                 commands,
                 recordings,
@@ -413,12 +253,10 @@ fn compile(
                 transitions: compiled,
                 feedback_snapshots,
                 _feedback_capture: None,
-                ticket,
             }),
             subtrees,
             body_end,
             transition_roots,
-            _guard: guard,
         }),
     })
 }
@@ -527,7 +365,6 @@ impl<'a> Compiler<'a, '_> {
                         FrameMesh::from_fill(op, warp).map_err(error)?,
                     ));
                 } else if let Some(sprites) = &r.sprites {
-                    let sprites = sprites.as_ref().map_err(|kind| error(*kind))?;
                     op = FrameOp::Draw(FrameDraw::Sprites(
                         FrameSprites::from_fill(op, sprites).map_err(error)?,
                     ));

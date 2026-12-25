@@ -74,14 +74,12 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
             .record(FrameId(1))
             .unwrap()
             .compile(
-                registry.freeze(&[handle], &pool).unwrap(),
+                registry.freeze(&[handle]).unwrap(),
                 FrameInfo {
                     logical_size: [160., 120.],
                     physical_size: [160, 120],
                 },
                 &[],
-                r01_fixture::limits(),
-                &pool,
             )
             .unwrap();
         for (format, stride) in [
@@ -304,14 +302,12 @@ fn coverage_program_frame(
         .record(FrameId(1))
         .unwrap()
         .compile(
-            registry.freeze(&[handle], &pool).unwrap(),
+            registry.freeze(&[handle]).unwrap(),
             FrameInfo {
                 logical_size: [160., height],
                 physical_size: [160, height as u32],
             },
             &[],
-            r01_fixture::limits(),
-            &pool,
         )
         .unwrap()
 }

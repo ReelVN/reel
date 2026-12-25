@@ -67,10 +67,8 @@ fn demand_omits_unused_snapshot_images_and_preserves_each_command_location() {
             [drawn.clone(), mask.clone(), unused.clone()]
                 .into_iter()
                 .map(Ok),
-            &pool,
         )
         .unwrap(),
-        &pool,
     );
     assert_eq!(frame.resources().leases().len(), 3);
     let plan = collect(
@@ -120,8 +118,7 @@ fn capture_demand_omits_excluded_commands_and_their_masks() {
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(source)].into_iter(), &pool).unwrap(),
-        &pool,
+        ResourceSnapshot::capture([Ok(source)].into_iter()).unwrap(),
     );
     let normal = collect(
         std::iter::once(&frame),
@@ -155,10 +152,9 @@ fn transition_zero_demand_includes_previous_target_and_mask_without_unused_lease
     let mut bridge = widget_bridge(widget(&images[0]), Affine::IDENTITY);
     let old = build(
         bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(images[0].clone())].into_iter(), &pool).unwrap(),
-        &pool,
+        ResourceSnapshot::capture([Ok(images[0].clone())].into_iter()).unwrap(),
     );
-    let mut retain = RetainBuild::new(&old, None, limits(), &pool).unwrap();
+    let mut retain = RetainBuild::new(&old, None).unwrap();
     while !retain.step(step_budget()).unwrap().complete {}
     let previous = retain.finish().unwrap();
     let mut bridge = widget_bridge(widget(&images[1]), Affine::IDENTITY);
@@ -166,7 +162,7 @@ fn transition_zero_demand_includes_previous_target_and_mask_without_unused_lease
         .record(FrameId(2))
         .unwrap()
         .compile(
-            ResourceSnapshot::capture(images[1..].iter().cloned().map(Ok), &pool).unwrap(),
+            ResourceSnapshot::capture(images[1..].iter().cloned().map(Ok)).unwrap(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
@@ -182,8 +178,6 @@ fn transition_zero_demand_includes_previous_target_and_mask_without_unused_lease
                     parameters: [0., 0., 0., 0., 0.],
                 }),
             }],
-            limits(),
-            &pool,
         )
         .unwrap();
     let plan = collect(

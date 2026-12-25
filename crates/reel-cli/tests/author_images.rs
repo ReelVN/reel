@@ -1,7 +1,6 @@
 //! Real source/ASB author images through the public player and frame pipeline.
 
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_engine::aside::{SliceBudget, source::CompiledStory};
@@ -103,13 +102,6 @@ fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
             .unwrap();
     }
 
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 32 << 20,
-        },
-    );
     let (source, receipt) = driver
         .record(&mut bridge, root_id, FrameId(1))
         .unwrap()
@@ -117,8 +109,8 @@ fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
     let key = source.key();
 
     let resources =
-        ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok), &pool).unwrap();
-    let frame = support::build_frame(source, resources, &pool, [640, 420], &[]);
+        ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok)).unwrap();
+    let frame = support::build_frame(source, resources, [640, 420], &[]);
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
             key,

@@ -10,15 +10,14 @@ use std::sync::Arc;
 
 fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, QueueLimits},
         identity::{FrameId, SurfaceEpoch},
     };
     use reel_ui::{
-        app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
-        bridge::{BridgeLimits, PresentationBridge},
+        app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
+        bridge::{PresentationBridge},
         core::{DefaultProperties, Widget},
         dpi::PhysicalSize,
-        frame::{BuildLimits, FrameInfo, RetainBuild, StepBudget},
+        frame::{FrameInfo, RetainBuild, StepBudget},
         resources::ResourceRegistry,
         widgets::Slider,
     };
@@ -34,37 +33,13 @@ fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
             default_font: None,
         },
     );
-    let mut bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 4 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 24 << 20,
-        },
-    )
-    .unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 64,
-            max_bytes: 64 << 20,
-        },
-    );
-    let limits = BuildLimits {
-        max_bytes: 16 << 20,
-    };
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
     let budget = StepBudget {
         max_commands: 64,
         max_units: 8192,
-        max_bytes: 64 << 10,
     };
     let source = bridge.record(FrameId(1)).unwrap();
-    let resources = ResourceRegistry::new(0, 0)
-        .unwrap()
-        .freeze(&[], &pool)
-        .unwrap();
+    let resources = ResourceRegistry::new(0, 0).unwrap().freeze(&[]).unwrap();
     let frame = source
         .compile(
             resources,
@@ -73,11 +48,9 @@ fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
                 physical_size: [400, 300],
             },
             &[],
-            limits,
-            &pool,
         )
         .unwrap();
-    let mut retain = RetainBuild::new(&frame, None, limits, &pool).unwrap();
+    let mut retain = RetainBuild::new(&frame, None).unwrap();
     while !retain.step(budget).unwrap().complete {}
     Arc::new(retain.finish().unwrap())
 }

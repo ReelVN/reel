@@ -2,7 +2,7 @@ use super::*;
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{BridgeLimits, NoticeResult, PresentationNotice, PresentationOutcome},
+    bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
     dpi::{PhysicalPosition, PhysicalSize},
 };
 use std::sync::Arc;
@@ -31,20 +31,7 @@ pub(super) fn mount_with_font(
             default_font: font,
         },
     );
-    (
-        PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap(),
-        id,
-    )
+    (PresentationBridge::new(root, SurfaceEpoch(1), 4), id)
 }
 pub(super) fn accept(ui: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, frame: u64) {
     let (source, stamp) = ui.record_view(bridge, root, FrameId(frame)).unwrap();
@@ -183,7 +170,7 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
     use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits};
     use reel_core::identity::{AssetKey, ContentVersion, ResourceVersion};
     use reel_engine::aside::{SliceBudget, VmLimits};
-    use reel_ui::frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp};
+    use reel_ui::frame::{FrameDraw, FrameInfo, FrameOp};
     use reel_ui::resources::{ResourceHandle, ResourceRegistry};
 
     fn labels(widget: WidgetRef<'_, dyn Widget>, out: &mut Vec<(WidgetId, String)>) {
@@ -208,23 +195,14 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
             .expect("settled frame");
         let key = source.key();
 
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 16,
-                max_bytes: 32 << 20,
-            },
-        );
         let frame = source
             .compile(
-                resources.0.freeze(resources.1, &pool).unwrap(),
+                resources.0.freeze(resources.1).unwrap(),
                 FrameInfo {
                     logical_size: [640., 420.],
                     physical_size: [640, 420],
                 },
                 &[],
-                BuildLimits { max_bytes: 8 << 20 },
-                &pool,
             )
             .unwrap();
         assert!(frame.commands().iter().any(|command| matches!(&command.op,

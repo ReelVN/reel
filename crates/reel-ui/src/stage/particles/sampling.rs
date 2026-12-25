@@ -1,5 +1,5 @@
 //! Birth constants are retained separately from time-dependent analytic motion.
-use super::{BudgetTicket, ParticleBatches, ParticleConfig, ParticleFrame, ParticleNode, Sprite};
+use super::{ParticleBatches, ParticleConfig, ParticleFrame, ParticleNode, Sprite};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Default)]
@@ -66,13 +66,11 @@ struct Cache {
     source: ParticleBatches,
     ranges: Vec<Range<usize>>,
     births: Vec<CachedBirth>,
-    _ticket: BudgetTicket,
 }
 const MAX_CACHE_BYTES: usize = 64 * 1024;
 
 impl Cache {
     fn new(source: &ParticleBatches) -> Option<Box<Self>> {
-        let storage = source.0.as_ref()?;
         let overhead = source
             .len()
             .checked_mul(size_of::<Range<usize>>())?
@@ -87,21 +85,8 @@ impl Cache {
         if count == 0 {
             return None;
         }
-        let mut ticket = storage
-            .pool
-            .reserve((overhead + count * size_of::<CachedBirth>()) as u64)
-            .ok()?;
-        let mut ranges = Vec::new();
-        ranges.try_reserve_exact(source.len()).ok()?;
-        let mut births = Vec::new();
-        births.try_reserve_exact(count).ok()?;
-        ticket
-            .resize(
-                (size_of::<Self>()
-                    + ranges.capacity() * size_of::<Range<usize>>()
-                    + births.capacity() * size_of::<CachedBirth>()) as u64,
-            )
-            .ok()?;
+        let mut ranges = Vec::with_capacity(source.len());
+        let mut births = Vec::with_capacity(count);
         let (mut start, mut remaining) = (0, total);
         for emission in source.iter() {
             let need = needed(&emission.config);
@@ -115,39 +100,32 @@ impl Cache {
             source: source.clone(),
             ranges,
             births,
-            _ticket: ticket,
         }))
     }
 }
 
 /// Reuses deterministic birth data while sampling the current analytic motion.
-/// Each sampler holds at most 64 KiB from the emission's CPU-output budget.
+/// Each sampler holds at most 64 KiB of birth data.
 /// Additional particles use direct sampling. The rolling prefix retains its
 /// entries across frames, including when the live population exceeds the cache.
 /// A sampler belongs to one drawing consumer; snapshots store emission data.
 #[derive(Default)]
 pub struct ParticleSampler(Option<Box<Cache>>);
 impl ParticleSampler {
-    /// Sample one immutable, budgeted recording while retaining birth-cache reuse.
-    pub fn record(
-        &mut self,
-        node: &ParticleNode,
-    ) -> Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind> {
-        let Some(storage) = node.batches.0.as_ref() else {
-            return Ok(Default::default());
-        };
-        crate::frame::SpriteInstances::try_collect(&storage.pool, |emit| {
-            self.for_each(node, |s| {
-                if s.opacity > 0. && s.size > 0. {
-                    emit(crate::frame::SpriteInstance {
-                        position: s.position,
-                        size: s.size,
-                        rotation: s.rotation.to_radians(),
-                        alpha: s.opacity as f32,
-                    });
-                }
-            });
-        })
+    /// Record visible sprites in emission and birth order.
+    pub fn record(&mut self, node: &ParticleNode) -> crate::frame::SpriteInstances {
+        let mut visible = Vec::new();
+        self.for_each(node, |s| {
+            if s.opacity > 0. && s.size > 0. {
+                visible.push(crate::frame::SpriteInstance {
+                    position: s.position,
+                    size: s.size,
+                    rotation: s.rotation.to_radians(),
+                    alpha: s.opacity as f32,
+                });
+            }
+        });
+        visible.into()
     }
 
     /// Visit live sprites in emission and birth order. Clock jumps, pause, size

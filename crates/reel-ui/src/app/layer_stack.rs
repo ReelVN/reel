@@ -274,8 +274,7 @@ impl Widget for LayerStack {
 mod input_tests {
     use super::*;
     use crate::app::{
-        GeometryLimits, InputGeometrySource, RenderRoot, RenderRootOptions, RenderRootSignal,
-        WindowSizePolicy,
+        InputGeometrySource, RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy,
     };
     use crate::core::*;
     use dpi::PhysicalSize;
@@ -387,9 +386,7 @@ mod input_tests {
                         default_font: None,
                     },
                 );
-                let (_, geometry) = root
-                    .record_presented_geometry(GeometryLimits { max_bytes: 4096 })
-                    .unwrap();
+                let (_, geometry) = root.record_presented_geometry();
                 if presented {
                     root.set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(
                         geometry,
@@ -454,8 +451,8 @@ mod input_tests {
                     default_font: None,
                 },
             );
-            let limits = GeometryLimits { max_bytes: 4096 };
-            root.record_presented_geometry(limits).unwrap();
+
+            root.record_presented_geometry();
             let stash = |root: &mut RenderRoot, stashed| {
                 root.edit_widget(root.root_id(), |mut w| {
                     let mut stack = w.downcast::<LayerStack>();
@@ -465,7 +462,7 @@ mod input_tests {
                 });
             };
             stash(&mut root, true);
-            let (_, hidden) = root.record_presented_geometry(limits).unwrap();
+            let (_, hidden) = root.record_presented_geometry();
             assert!(hidden.get(layer).unwrap().is_stashed);
             assert_ne!(hidden.hit_test((20., 20.).into()), Some(layer));
             if presented {
@@ -491,7 +488,7 @@ mod input_tests {
                 usize::from(!presented)
             );
             if presented {
-                let (_, visible) = root.record_presented_geometry(limits).unwrap();
+                let (_, visible) = root.record_presented_geometry();
                 root.set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(
                     visible,
                 ))));

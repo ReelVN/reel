@@ -298,14 +298,13 @@ impl Particles {
     pub(super) fn owners_changed(&mut self) {
         self.remaining = self.live.len();
     }
-    /// Admission prepares the replacement before changing either the activity
-    /// or the stage. Old UI views retain their independent CPU-output lease.
+    /// Splice a replacement into the ordered list shared by successive views.
     fn project(
         stage: &stage::StageBinding,
         target: NodeId,
         sequence: u64,
         replacement: Option<ParticleEmission>,
-    ) -> Result<ParticleBatches, AdapterError> {
+    ) -> ParticleBatches {
         let NodeKind::Particles(node) = &stage.scene.node(target).unwrap().kind else {
             unreachable!()
         };
@@ -318,15 +317,12 @@ impl Particles {
             .batches
             .get(at)
             .is_some_and(|batch| batch.sequence == sequence);
-        let count =
-            node.batches.len() - usize::from(replacing) + usize::from(replacement.is_some());
-        let entries = node.batches[..at]
+        node.batches[..at]
             .iter()
             .cloned()
             .chain(replacement)
-            .chain(node.batches[at + usize::from(replacing)..].iter().cloned());
-        ParticleBatches::try_new(&stage.projection_pool, count, entries)
-            .map_err(|_| AdapterError::Allocation)
+            .chain(node.batches[at + usize::from(replacing)..].iter().cloned())
+            .collect()
     }
     pub fn has_active(&self) -> bool {
         !self.live.is_empty()
@@ -414,7 +410,7 @@ impl Session {
             let sequence = live.sequence;
             if let Some(terminal) = terminal {
                 if self.stage.scene.node(target).is_some() {
-                    let batches = Particles::project(&self.stage, target, sequence, None)?;
+                    let batches = Particles::project(&self.stage, target, sequence, None);
                     self.stage.scene.set_particle_batches(target, batches)?;
                 }
                 results::finish_task(self.vm.heap_mut(), result, terminal)?;
@@ -529,21 +525,11 @@ impl Session {
             if count == 0 {
                 continue;
             }
-            let mut ticket = self
-                .stage
-                .projection_pool
-                .reserve(ParticleCurve::bytes(count as usize))
-                .map_err(|_| AdapterError::Allocation)?;
-            let mut keys = Vec::new();
-            keys.try_reserve_exact(count as usize)
-                .map_err(|_| AdapterError::Allocation)?;
-            ticket
-                .resize(ParticleCurve::bytes(keys.capacity()))
-                .map_err(|_| AdapterError::Allocation)?;
+            let mut keys = Vec::with_capacity(count as usize);
             for index in 0..count {
                 keys.push(aside_std::curve_key(self.vm.heap(), curve, index)?);
             }
-            *destination = Some(ParticleCurve::new(keys, ticket));
+            *destination = Some(ParticleCurve::new(keys));
         }
         let completion = duration.map(|duration| Completion::new(&config, duration));
         // Capture current effective dimensions, including scope overrides and
@@ -590,7 +576,7 @@ impl Session {
                 id,
                 sequence,
                 Some(projection),
-            )?)
+            ))
         } else {
             None
         };
@@ -642,7 +628,7 @@ impl Session {
         let target = live.target;
         let sequence = live.sequence;
         let batches = if self.stage.scene.node(target).is_some() {
-            Some(Particles::project(&self.stage, target, sequence, None)?)
+            Some(Particles::project(&self.stage, target, sequence, None))
         } else {
             None
         };
@@ -686,12 +672,8 @@ impl Session {
                     projection.paused = paused;
                     let target = live.target;
                     let sequence = live.sequence;
-                    let batches = Particles::project(
-                        &self.stage,
-                        target,
-                        sequence,
-                        Some(projection.clone()),
-                    )?;
+                    let batches =
+                        Particles::project(&self.stage, target, sequence, Some(projection.clone()));
                     let live = &mut self.particles.live[index];
                     live.frame = projection.frame;
                     live.started = projection.started;

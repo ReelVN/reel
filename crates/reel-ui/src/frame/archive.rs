@@ -41,14 +41,6 @@ enum InlineResource {
     Yuv(reel_core::image::Yuv420Image),
 }
 impl InlineResource {
-    fn metadata_bytes(&self) -> usize {
-        match self {
-            Self::EffectShader { descriptor, .. } => {
-                descriptor.parameters.capacity() * size_of::<crate::stage::effect::EffectType>()
-            }
-            _ => 0,
-        }
-    }
     fn bytes(&self) -> usize {
         match self {
             Self::EffectShader { bytes, .. } => bytes.len(),
@@ -91,10 +83,6 @@ enum SavedResourceKind {
 struct SavedResource {
     handle: ResourceHandle,
     kind: SavedResourceKind,
-    // Ordinary assets in a live archive are still held by Drawing::Live.
-    // A decoded asset reference has no resident pixels until the host rebinds it.
-    #[serde(skip)]
-    live_bytes: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -167,69 +155,20 @@ struct Archive {
     nodes: Vec<SavedNode>,
     resources: Vec<SavedResource>,
     to_parent: Affine,
-    #[serde(skip)]
-    _ticket: Option<BudgetTicket>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedRetainedScene(Arc<Archive>);
-
-fn snapshot_charge(ticket: &mut BudgetTicket, bytes: usize) -> Result<(), RetainError> {
-    let bytes = ticket
-        .bytes()
-        .checked_add(bytes as u64)
-        .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?;
-    ticket
-        .resize(bytes)
-        .map_err(|_| retained::error(BuildErrorKind::Bytes))
-}
-
-fn snapshot_reserve<T>(
-    values: &mut Vec<T>,
-    additional: usize,
-    ticket: &mut BudgetTicket,
-) -> Result<(), RetainError> {
-    let error = || retained::error(BuildErrorKind::Bytes);
-    let required = values.len().checked_add(additional).ok_or_else(error)?;
-    if required <= values.capacity() {
-        return Ok(());
-    }
-    let capacity = required.max(values.capacity().checked_mul(2).ok_or_else(error)?);
-    let old_bytes = values
-        .capacity()
-        .checked_mul(size_of::<T>())
-        .ok_or_else(error)?;
-    let new_bytes = capacity.checked_mul(size_of::<T>()).ok_or_else(error)?;
-    // Growth can temporarily own both allocations. Admit that overlap before
-    // reserve, then release the old capacity after the allocator has replaced it.
-    snapshot_charge(ticket, new_bytes)?;
-    values
-        .try_reserve_exact(capacity - values.len())
-        .map_err(|_| error())?;
-    ticket
-        .resize(ticket.bytes() - old_bytes as u64)
-        .map_err(|_| error())
-}
 
 impl RetainedScene {
     pub fn snapshot(
         &self,
         mut describe: impl FnMut(&ResourceLease) -> Option<RetainedAsset>,
     ) -> Result<SavedRetainedScene, RetainError> {
-        let mut ticket = self
-            .pool
-            .reserve((size_of::<Archive>() + 2 * size_of::<usize>()) as u64)
-            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
-        let mut workspace = self
-            .pool
-            .reserve(0)
-            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
         let mut nodes = Vec::new();
         let mut resources = Vec::new();
         let mut resource_ids = BTreeMap::new();
-        let mut view_backings = BTreeMap::new();
         let mut node_ids = BTreeMap::new();
         let mut pending = Vec::new();
-        snapshot_reserve(&mut pending, 1, &mut workspace)?;
         pending.push((self.drawing.clone(), false));
         while let Some((drawing, visited)) = pending.pop() {
             let key = Arc::as_ptr(&drawing) as usize;
@@ -237,42 +176,23 @@ impl RetainedScene {
                 continue;
             }
             if !visited {
-                snapshot_reserve(&mut pending, drawing.transitions.len() + 1, &mut workspace)?;
                 pending.push((drawing.clone(), true));
                 for transition in drawing.transitions.iter().rev() {
                     pending.push((transition.previous.drawing.clone(), false));
                 }
                 continue;
             }
-            snapshot_reserve(&mut nodes, 1, &mut ticket)?;
-            // Match the retained builder's conservative B-tree node allowance.
-            // Both identity maps are temporary and drop before publication.
-            snapshot_charge(&mut workspace, 512)?;
-            let mut slots = Vec::new();
-            snapshot_reserve(&mut slots, drawing.resources.leases().len(), &mut ticket)?;
+            let mut slots = Vec::with_capacity(drawing.resources.leases().len());
             for lease in drawing.resources.leases() {
                 let slot = if let Some(slot) = resource_ids.get(&lease.handle()) {
                     *slot
                 } else {
-                    snapshot_reserve(&mut resources, 1, &mut ticket)?;
-                    snapshot_charge(&mut workspace, 512)?;
-                    // Describe may clone the producer's asset name. Its allocation
-                    // is admitted before calling into that producer.
-                    let key_bytes = lease.version().key.0.len();
-                    snapshot_charge(&mut ticket, key_bytes)?;
                     let kind = if let Some(asset) = describe(lease) {
                         if asset.version != *lease.version() || !asset_matches(&asset, lease) {
                             return Err(retained::error(BuildErrorKind::InvalidRecord));
                         }
-                        snapshot_charge(
-                            &mut ticket,
-                            asset.version.key.0.capacity().saturating_sub(key_bytes),
-                        )?;
                         SavedResourceKind::Asset(asset)
                     } else {
-                        ticket
-                            .resize(ticket.bytes() - key_bytes as u64)
-                            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
                         if let ResourceView::AtlasView {
                             image,
                             encoding,
@@ -285,30 +205,14 @@ impl RetainedScene {
                             {
                                 *slot
                             } else {
-                                snapshot_reserve(&mut resources, 1, &mut ticket)?;
-                                snapshot_charge(&mut workspace, 512)?;
-                                let backing_key_bytes = backing.version().key.0.len();
-                                snapshot_charge(&mut ticket, backing_key_bytes)?;
                                 let backing_kind = if let Some(asset) = describe(backing) {
                                     if asset.version != *backing.version()
                                         || !asset_matches(&asset, backing)
                                     {
                                         return Err(retained::error(BuildErrorKind::InvalidRecord));
                                     }
-                                    snapshot_charge(
-                                        &mut ticket,
-                                        asset
-                                            .version
-                                            .key
-                                            .0
-                                            .capacity()
-                                            .saturating_sub(backing_key_bytes),
-                                    )?;
                                     SavedResourceKind::Asset(asset)
                                 } else {
-                                    ticket
-                                        .resize(ticket.bytes() - backing_key_bytes as u64)
-                                        .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
                                     let descriptor =
                                         backing.texture_descriptor().ok_or_else(|| {
                                             retained::error(BuildErrorKind::InvalidRecord)
@@ -326,9 +230,6 @@ impl RetainedScene {
                                 resources.push(SavedResource {
                                     handle: backing.handle(),
                                     kind: backing_kind,
-                                    live_bytes: 512
-                                        + backing.version().key.0.capacity() as u64
-                                        + backing.pixel_byte_len().unwrap_or(0) as u64,
                                 });
                                 resource_ids.insert(backing.handle(), slot);
                                 slot
@@ -365,11 +266,6 @@ impl RetainedScene {
                                 } else {
                                     match lease.view() {
                                         ResourceView::EffectShader { descriptor, bytes } => {
-                                            snapshot_charge(
-                                                &mut ticket,
-                                                descriptor.parameters.len()
-                                                    * size_of::<crate::stage::effect::EffectType>(),
-                                            )?;
                                             InlineResource::EffectShader {
                                                 descriptor: descriptor.clone(),
                                                 bytes: bytes.clone(),
@@ -396,54 +292,19 @@ impl RetainedScene {
                             )
                         }
                     };
-                    // An inline view may have inserted its backing since the first
-                    // reservation. Admit growth again before publishing the view.
-                    snapshot_reserve(&mut resources, 1, &mut ticket)?;
                     let slot = u32::try_from(resources.len())
                         .map_err(|_| retained::error(BuildErrorKind::Capacity))?;
-                    if matches!(kind, SavedResourceKind::Asset(_))
-                        && let ResourceView::AtlasView { backing, .. } = lease.view()
-                        && !view_backings.contains_key(&backing.handle())
-                    {
-                        snapshot_charge(&mut workspace, 512)?;
-                        view_backings.insert(
-                            backing.handle(),
-                            (slot, backing.pixel_byte_len().unwrap_or(0) as u64),
-                        );
-                    }
                     resources.push(SavedResource {
                         handle: lease.handle(),
                         kind,
-                        live_bytes: 512
-                            + lease.version().key.0.capacity() as u64
-                            + if let Some(bytes) = lease.pixel_byte_len() {
-                                bytes as u64
-                            } else {
-                                match lease.view() {
-                                    ResourceView::EffectShader { bytes, descriptor } => {
-                                        bytes.len() as u64
-                                            + (descriptor.parameters.capacity()
-                                                * size_of::<crate::stage::effect::EffectType>())
-                                                as u64
-                                    }
-                                    ResourceView::Font(font) => font.len() as u64,
-                                    ResourceView::Yuv420(image) => image.byte_len() as u64,
-                                    ResourceView::AtlasView { .. } => 0,
-                                    _ => unreachable!(),
-                                }
-                            },
                     });
                     resource_ids.insert(lease.handle(), slot);
                     slot
                 };
                 slots.push(slot);
             }
-            let mut transitions = Vec::new();
-            snapshot_reserve(&mut transitions, drawing.transitions.len(), &mut ticket)?;
+            let mut transitions = Vec::with_capacity(drawing.transitions.len());
             for transition in &drawing.transitions {
-                if let Some(mask) = &transition.mask {
-                    snapshot_charge(&mut ticket, mask.images.len() * size_of::<ResourceHandle>())?;
-                }
                 transitions.push(SavedTransition {
                     commands: transition.commands.clone(),
                     capture_included: transition.capture_included,
@@ -462,22 +323,10 @@ impl RetainedScene {
                 transitions,
             });
         }
-        for (handle, (slot, bytes)) in view_backings {
-            if !resource_ids.contains_key(&handle) {
-                let entry = &mut resources[slot as usize];
-                entry.live_bytes = entry
-                    .live_bytes
-                    .checked_add(bytes)
-                    .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?;
-            }
-        }
-        drop((pending, resource_ids, node_ids));
-        drop(workspace);
         Ok(SavedRetainedScene(Arc::new(Archive {
             nodes,
             resources,
             to_parent: self.to_parent,
-            _ticket: Some(ticket),
         })))
     }
 }
@@ -504,78 +353,6 @@ fn asset_matches(asset: &RetainedAsset, lease: &ResourceLease) -> bool {
 }
 
 impl SavedRetainedScene {
-    /// Save-queue admission in bounded units. Drawings and resources are unique
-    /// within this archive; summing several archives conservatively counts any
-    /// shared pictures again. Each item visits one node, command or resource.
-    pub fn retained_size_steps(&self) -> impl Iterator<Item = u64> + '_ {
-        let archive = (size_of::<Archive>()
-            + 2 * size_of::<usize>()
-            + self.0.nodes.capacity() * size_of::<SavedNode>()
-            + self.0.resources.capacity() * size_of::<SavedResource>())
-            as u64;
-        let nodes = self.0.nodes.iter().flat_map(|node| {
-            let stored = match &node.drawing {
-                Drawing::Stored(drawing) => Some(drawing),
-                Drawing::Live(_) => None,
-            };
-            let drawing = match &node.drawing {
-                Drawing::Live(drawing) => drawing.accounted_bytes(),
-                Drawing::Stored(drawing) => {
-                    (drawing.commands.layout().1
-                        + drawing.capture_exclusions.capacity() * size_of::<Range<usize>>())
-                        as u64
-                }
-            };
-            let metadata = drawing
-                + (node.resources.capacity() * size_of::<u32>()
-                    + node.transitions.capacity() * size_of::<SavedTransition>())
-                    as u64;
-            let commands = stored
-                .into_iter()
-                .flat_map(|drawing| drawing.commands.view().iter())
-                .map(retained::command_payload_bytes);
-            let masks = stored
-                .into_iter()
-                .flat_map(|drawing| drawing.masks.values())
-                .flat_map(|mask| {
-                    std::iter::once(
-                        (512 + size_of::<FrameMask>()
-                            + 2 * size_of::<usize>()
-                            + mask.commands.layout().1) as u64,
-                    )
-                    .chain(mask.commands().iter().map(retained::command_payload_bytes))
-                });
-            let transitions = node.transitions.iter().map(move |transition| {
-                transition.mask.as_ref().map_or(0, |mask| {
-                    (mask.images.capacity() * size_of::<ResourceHandle>()
-                        + if stored.is_some() {
-                            mask.program.storage_bytes()
-                        } else {
-                            0
-                        }) as u64
-                })
-            });
-            std::iter::once(metadata)
-                .chain(commands)
-                .chain(masks)
-                .chain(transitions)
-        });
-        let resources = self
-            .0
-            .resources
-            .iter()
-            .map(|resource| match &resource.kind {
-                SavedResourceKind::Asset(asset) => {
-                    resource.live_bytes + asset.version.key.0.capacity() as u64
-                }
-                SavedResourceKind::Inline(data) => {
-                    resource.live_bytes.max(data.bytes() as u64 + 512)
-                        + data.metadata_bytes() as u64
-                }
-                SavedResourceKind::InlineView { .. } => resource.live_bytes,
-            });
-        std::iter::once(archive).chain(nodes).chain(resources)
-    }
     pub fn assets(&self) -> impl Iterator<Item = (u32, &RetainedAsset)> {
         self.0
             .resources
@@ -592,32 +369,17 @@ impl SavedRetainedScene {
     /// Begin an incremental restore. Asset slots can be bound in advance or
     /// supplied as [`RestoreProgress::missing_asset`] requests them. Inline
     /// atlas views must refer to an earlier, already restored backing slot.
-    pub fn restore_begin(
-        &self,
-        limits: BuildLimits,
-        pool: &BudgetPool,
-    ) -> Result<RetainedRestore, RetainError> {
+    pub fn restore_begin(&self, pool: &BudgetPool) -> Result<RetainedRestore, RetainError> {
         if self.0.nodes.is_empty() || !finite(self.0.to_parent) {
             return Err(retained::error(BuildErrorKind::InvalidRecord));
         }
         let count = u32::try_from(self.0.resources.len())
             .map_err(|_| retained::error(BuildErrorKind::Capacity))?;
-        let bytes = size_of::<RetainedRestore>() as u64
-            + self.0.resources.len() as u64 * (size_of::<Option<ResourceLease>>() as u64 + 128)
-            + self.0.nodes.len() as u64 * size_of::<Arc<FrameDrawing>>() as u64;
-        if bytes > limits.max_bytes {
-            return Err(retained::error(BuildErrorKind::Bytes));
-        }
-        let ticket = pool
-            .reserve(bytes)
-            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
-        let registry = ResourceRegistry::new(count, limits.max_bytes)
+        let registry = ResourceRegistry::new(count, pool.snapshot().limits.max_bytes)
             .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
         Ok(RetainedRestore {
             source: self.clone(),
             pool: pool.clone(),
-            remaining_bytes: limits.max_bytes - bytes,
-            _ticket: ticket,
             resources: ArchiveResources {
                 registry,
                 slots: vec![None; self.0.resources.len()],
@@ -641,14 +403,10 @@ struct Building {
     masks: BTreeMap<u32, Arc<FrameMask>>,
     transitions: Vec<SceneTransition>,
     resources: DrawingResources,
-    ticket: BudgetTicket,
     balance: retained::Balance,
     exclusion_balance: retained::Balance,
     exclusion_next: usize,
 }
-
-// Temporary map from archived handles to this drawing's leases.
-const HANDLE_INDEX_BYTES: u64 = 128;
 
 enum DrawingStep<'a> {
     Resource(u32),
@@ -659,18 +417,10 @@ enum DrawingStep<'a> {
 }
 
 impl DrawingStep<'_> {
-    fn cost(&self) -> (u64, u64) {
+    fn units(&self) -> u64 {
         match self {
-            Self::Resource(_) => (1, HANDLE_INDEX_BYTES),
-            Self::StartMask(_, mask) => {
-                let bytes =
-                    size_of::<FrameMask>() + storage_bytes(mask.commands.layout().0).unwrap();
-                (1, bytes as u64 + 128)
-            }
-            Self::Command(_, command) => (
-                retained::command_bytes(*command).div_ceil(8),
-                retained::command_payload_bytes(*command) + 64,
-            ),
+            Self::Resource(_) | Self::StartMask(..) | Self::Publish => 1,
+            Self::Command(_, command) => retained::command_bytes(*command).div_ceil(8),
             Self::Transition(transition) => {
                 let bytes = transition.mask.as_ref().map_or(0, |mask| {
                     std::mem::size_of_val(mask.images.as_slice()) as u64
@@ -681,15 +431,14 @@ impl DrawingStep<'_> {
                     .commands
                     .end
                     .saturating_sub(transition.commands.start);
-                (units.saturating_add(commands as u64), bytes)
+                units.saturating_add(commands as u64)
             }
-            Self::Publish => (1, 0),
         }
     }
 }
 
 impl Building {
-    fn new(node: &SavedNode, ticket: BudgetTicket) -> Self {
+    fn new(node: &SavedNode) -> Self {
         let drawing = &node.drawing;
         Self {
             commands: Buffer::default().prepare(drawing.commands().layout().0),
@@ -700,7 +449,6 @@ impl Building {
                 leases: Vec::with_capacity(node.resources.len()),
                 indices: BTreeMap::new(),
             },
-            ticket,
             balance: retained::Balance::default(),
             exclusion_balance: retained::Balance::default(),
             exclusion_next: 0,
@@ -775,7 +523,6 @@ impl Building {
         node: &SavedNode,
         transition: &SavedTransition,
         drawings: &[Arc<FrameDrawing>],
-        pool: &BudgetPool,
     ) -> Result<(), RetainError> {
         let prior = node.transitions[..self.transitions.len()].last();
         validate::transition(transition, drawings.len(), prior, self.commands.view())?;
@@ -789,7 +536,6 @@ impl Building {
             previous: RetainedScene {
                 drawing: drawings[transition.previous].clone(),
                 to_parent: transition.to_parent,
-                pool: pool.clone(),
             },
             progress: transition.progress,
             mask,
@@ -799,15 +545,9 @@ impl Building {
         Ok(())
     }
 
-    fn finish(mut self, pool: &BudgetPool) -> Result<Arc<FrameDrawing>, RetainError> {
-        let index_bytes = self.resources.indices.len() as u64 * HANDLE_INDEX_BYTES;
-        drop(self.resources.indices);
-        self.ticket
-            .resize(self.ticket.bytes() - index_bytes)
-            .expect("releasing restored handle index");
-        let resources = ResourceSnapshot::retain_in_drawing(self.resources.leases, pool)
-            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
-        Ok(Arc::new(FrameDrawing {
+    fn finish(self) -> Arc<FrameDrawing> {
+        let resources = ResourceSnapshot::retain_in_drawing(self.resources.leases);
+        Arc::new(FrameDrawing {
             commands: self.commands,
             recordings: Vec::new(),
             capture_exclusions: self.capture_exclusions,
@@ -816,8 +556,7 @@ impl Building {
             feedback_snapshots: None,
             _feedback_capture: None,
             resources,
-            ticket: self.ticket,
-        }))
+        })
     }
 }
 
@@ -864,7 +603,7 @@ impl ArchiveResources {
                 progress.missing_asset = Some(index as u32);
                 return Ok(false);
             }
-            if !budget.admit_command(&mut progress.build, 1, 128) {
+            if !budget.admit_command(&mut progress.build, 1) {
                 return Ok(false);
             }
             let version = || ResourceVersion {
@@ -920,8 +659,6 @@ struct DrawingResources {
 pub struct RetainedRestore {
     source: SavedRetainedScene,
     pool: BudgetPool,
-    remaining_bytes: u64,
-    _ticket: BudgetTicket,
     resources: ArchiveResources,
     drawings: Vec<Arc<FrameDrawing>>,
     building: Option<Building>,
@@ -947,7 +684,7 @@ impl RetainedRestore {
         self.resources.bind(index as usize, lease)
     }
     /// Resume at the next unprocessed resource or drawing operation. If its
-    /// units or bytes cannot fit, report the minimum and leave it for the next call.
+    /// work cannot fit, report the minimum and leave it for the next call.
     pub fn step(&mut self, budget: StepBudget) -> Result<RestoreProgress, RetainError> {
         let mut progress = RestoreProgress::default();
         let source = &self.source.0;
@@ -964,62 +701,20 @@ impl RetainedRestore {
             let Some(build) = self.building.as_mut() else {
                 let commands = node.drawing.commands();
                 let exclusions = node.drawing.capture_exclusions();
-                // Each drawing can use a global resource at most once. Admit
-                // the exact vector capacities before processing individual slots.
+                // A drawing binds only slots from the archive resource table.
                 if node.resources.len() > source.resources.len() {
                     return Err(retained::error(BuildErrorKind::InvalidRecord));
                 }
-                let bytes = size_of::<FrameDrawing>()
-                    .checked_add(
-                        storage_bytes(commands.layout().0)
-                            .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?,
-                    )
-                    .and_then(|n| n.checked_add(std::mem::size_of_val(exclusions)))
-                    .and_then(|n| {
-                        n.checked_add(
-                            node.resources
-                                .len()
-                                .checked_mul(size_of::<ResourceLease>())?,
-                        )
-                    })
-                    .and_then(|n| {
-                        n.checked_add(
-                            node.transitions
-                                .len()
-                                .checked_mul(size_of::<SceneTransition>())?,
-                        )
-                    })
-                    .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?
-                    as u64;
-                if !budget.admit_command(&mut progress.build, 1 + exclusions.len() as u64, bytes) {
+                if !budget.admit_command(&mut progress.build, 1 + exclusions.len() as u64) {
                     break;
                 }
                 validate::capture_exclusions(commands.ops.len(), exclusions)?;
-                self.remaining_bytes = self
-                    .remaining_bytes
-                    .checked_sub(bytes)
-                    .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?;
-                let ticket = self
-                    .pool
-                    .reserve(bytes)
-                    .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
-                self.building = Some(Building::new(node, ticket));
+                self.building = Some(Building::new(node));
                 continue;
             };
             let step = build.next(node)?;
-            let (units, bytes) = step.cost();
-            if !budget.admit_command(&mut progress.build, units, bytes) {
+            if !budget.admit_command(&mut progress.build, step.units()) {
                 break;
-            }
-            if bytes != 0 {
-                self.remaining_bytes = self
-                    .remaining_bytes
-                    .checked_sub(bytes)
-                    .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?;
-                build
-                    .ticket
-                    .resize(build.ticket.bytes() + bytes)
-                    .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
             }
             match step {
                 DrawingStep::Resource(slot) => {
@@ -1041,10 +736,10 @@ impl RetainedRestore {
                     build.command(&node.drawing, mask, command)?
                 }
                 DrawingStep::Transition(transition) => {
-                    build.transition(node, transition, &self.drawings, &self.pool)?;
+                    build.transition(node, transition, &self.drawings)?;
                 }
                 DrawingStep::Publish => {
-                    let drawing = self.building.take().unwrap().finish(&self.pool)?;
+                    let drawing = self.building.take().unwrap().finish();
                     self.drawings.push(drawing);
                 }
             }
@@ -1061,7 +756,6 @@ impl RetainedRestore {
         Ok(RetainedScene {
             drawing: self.drawings.pop().unwrap(),
             to_parent: self.source.0.to_parent,
-            pool: self.pool,
         })
     }
 }

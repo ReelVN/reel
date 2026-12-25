@@ -33,15 +33,14 @@ impl Game {
                 held
             };
         }
-        let result = bridge.handle_pointer_event(event);
+        let handled = bridge.handle_pointer_event(event);
         {
             let mut binding = self.binding.borrow_mut();
             binding.down = None;
-            if terminal || result.is_err() {
+            if terminal {
                 binding.contacts.retain(|(info, _)| *info != pointer);
             }
         }
-        let handled = result?;
         self.finish_input(handled)
     }
     pub(crate) fn route_text(

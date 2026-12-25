@@ -1,7 +1,7 @@
 //! Opt-in GPU presentation/capture for the existing project scenario host.
 //! Uses the production frame compiler, renderer and asynchronous PNG service.
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
+    budget::BudgetPool,
     identity::{FrameId, SurfaceEpoch},
     wake::WakeSignal,
 };
@@ -19,7 +19,7 @@ use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
     core::{DefaultProperties, Widget, WidgetId, WindowEvent},
     dpi::PhysicalSize,
-    frame::{BuildLimits, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     resources::{ResourceLease, ResourceSnapshot},
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -326,7 +326,6 @@ pub struct ScenarioCapture {
     backend: Option<Offscreen>,
     capture_enabled: bool,
     captures: CaptureService<GpuCapture>,
-    pool: BudgetPool,
     accepted: Option<RenderFrame>,
     size: Option<[u32; 2]>,
     fonts: BTreeMap<String, ResourceLease>,
@@ -400,13 +399,6 @@ impl ScenarioCapture {
                 PlayerOptions::default().capture_readback_bytes_per_poll,
                 WakeSignal::new(|| {}),
             ),
-            pool: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: 256,
-                    max_bytes: 128 << 20,
-                },
-            ),
             accepted: None,
             size: None,
             fonts: BTreeMap::new(),
@@ -436,7 +428,6 @@ impl ScenarioCapture {
         };
         use reel_ui::{
             app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-            bridge::BridgeLimits,
             widgets::Canvas,
         };
         let widget = driver.widget().prepare();
@@ -455,17 +446,7 @@ impl ScenarioCapture {
                 default_font: None,
             },
         );
-        let bridge = PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
         (bridge, root_id)
     }
 
@@ -686,7 +667,7 @@ impl ScenarioCapture {
                 .cloned()
                 .map(Ok)
                 .collect::<Vec<_>>();
-            let resources = ResourceSnapshot::capture(leases.into_iter(), &self.pool).unwrap();
+            let resources = ResourceSnapshot::capture(leases.into_iter()).unwrap();
             let size = self.size.unwrap();
             let candidate = source
                 .compile(
@@ -696,8 +677,6 @@ impl ScenarioCapture {
                         physical_size: size,
                     },
                     receipt.frame_transitions(),
-                    BuildLimits { max_bytes: 8 << 20 },
-                    &self.pool,
                 )
                 .unwrap();
             (

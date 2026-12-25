@@ -85,8 +85,7 @@ fn rotated_images_crop_object_fit_in_geometry_without_clip_layers() {
             let mut bridge = widget_bridge(widget, Affine::IDENTITY);
             let frame = build(
                 bridge.record(FrameId(1)).unwrap(),
-                registry.freeze(&[handle], &pool).unwrap(),
-                &pool,
+                registry.freeze(&[handle]).unwrap(),
             );
             assert!(
                 !frame
@@ -143,12 +142,11 @@ fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
         let widget = root.prepare();
         let root = widget.id();
         let mut bridge = r01_fixture::bridge(fixture::root(widget).0);
-        let pool = pool();
         let source = bridge.record(FrameId(1)).unwrap();
-        let frame = build(source, empty_snapshot(&pool), &pool);
+        let frame = build(source, empty_snapshot());
         assert_eq!(frame.commands().is_empty(), omitted, "{blend:?}");
         assert!(bridge.root().get_widget(root).is_some());
-        let mut retained = RetainBuild::new(&frame, Some(root), limits(), &pool).unwrap();
+        let mut retained = RetainBuild::new(&frame, Some(root)).unwrap();
         while !retained.step(step_budget()).unwrap().complete {}
         assert_eq!(
             retained.finish().unwrap().drawing().commands().is_empty(),
@@ -161,11 +159,7 @@ fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
             widget.widget.opacity = 0.5;
             widget.ctx.request_pre_paint();
         });
-        let frame = build(
-            bridge.record(FrameId(2)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let frame = build(bridge.record(FrameId(2)).unwrap(), empty_snapshot());
         assert!(frame.commands().iter().any(|c| matches!(c.op,
         FrameOp::PushGroup(group) if group.composite.alpha == 0.5)));
         assert!(
@@ -175,32 +169,6 @@ fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
                 .any(|c| matches!(c.op, FrameOp::Draw(_)))
         );
     }
-}
-
-#[test]
-fn small_frames_share_a_pool_below_the_per_frame_ceiling() {
-    use reel_core::budget::{BudgetCategory, QueueLimits};
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 16,
-            max_bytes: 4 << 20,
-        },
-    );
-    let mut bridge = widget_bridge(RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let mut frames = Vec::new();
-    for id in 1..=3 {
-        let snapshot = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
-        let frame = build(bridge.record(FrameId(id)).unwrap(), snapshot, &pool);
-        assert!(frame.accounted_bytes() < 64 << 10);
-        frames.push(frame);
-    }
-    assert_eq!(
-        pool.usage().bytes,
-        frames.iter().map(RenderFrame::accounted_bytes).sum()
-    );
-    drop(frames);
-    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[test]
@@ -355,14 +323,11 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
         "repaint preserves older candidates"
     );
     let snapshots = || {
-        ResourceSnapshot::capture(
-            handles.into_iter().map(|handle| registry.acquire(handle)),
-            &pool,
-        )
-        .unwrap()
+        ResourceSnapshot::capture(handles.into_iter().map(|handle| registry.acquire(handle)))
+            .unwrap()
     };
-    let frame = build(first, snapshots(), &pool);
-    let changed = build(changed, snapshots(), &pool);
+    let frame = build(first, snapshots());
+    let changed = build(changed, snapshots());
     let draws: Vec<_> = frame
         .commands()
         .iter()
@@ -422,57 +387,7 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
 }
 
 #[test]
-fn expired_registration_reclaims_its_descriptor_before_slot_reuse() {
-    let pool = pool();
-    let mut probe = ResourceRegistry::new(1, 8192).unwrap();
-    probe
-        .register(
-            version(1),
-            ResourceData::External { token: 1 },
-            ticket(&pool, 0),
-        )
-        .unwrap();
-    let exact_capacity = probe.usage().bytes;
-    drop(probe);
-    for external_weak in [false, true] {
-        let mut registry = ResourceRegistry::new(1, exact_capacity).unwrap();
-        let old = registry
-            .register(
-                version(1),
-                ResourceData::External { token: 1 },
-                ticket(&pool, 0),
-            )
-            .unwrap();
-        let weak = external_weak.then(|| registry.acquire(old).unwrap().downgrade());
-        registry.retire(old);
-        if external_weak {
-            assert_eq!(
-                registry.register(
-                    version(2),
-                    ResourceData::External { token: 2 },
-                    ticket(&pool, 0)
-                ),
-                Err(ResourceError::Bytes)
-            );
-        }
-        drop(weak);
-        let new = registry
-            .register(
-                version(2),
-                ResourceData::External { token: 2 },
-                ticket(&pool, 0),
-            )
-            .expect("released registration must not consume the replacement descriptor quota");
-        assert_eq!(new.slot, old.slot);
-        assert!(new.generation > old.generation);
-        assert!(registry.acquire(old).is_err());
-        assert_eq!(registry.usage().bytes, exact_capacity);
-    }
-}
-
-#[test]
 fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
-    let pool = pool();
     for case in 0..5 {
         let mut own = fill(Color::WHITE);
         if case == 1 {
@@ -538,7 +453,7 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
                 reel_ui::app::VisualLayerKind::Scene(scene) if scene.commands().iter().any(|c| matches!(c, record::Command::Draw(_))))
         }).expect("inline child keeps its own recorded paint");
         if case == 0 {
-            let frame = build(source, empty_snapshot(&pool), &pool);
+            let frame = build(source, empty_snapshot());
             let owners: Vec<_> = frame
                 .commands()
                 .iter()
@@ -553,14 +468,12 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
             );
             let error = source
                 .compile(
-                    empty_snapshot(&pool),
+                    empty_snapshot(),
                     FrameInfo {
                         logical_size: [400., 300.],
                         physical_size: [400, 300],
                     },
                     &[],
-                    limits(),
-                    &pool,
                 )
                 .unwrap_err();
             assert_eq!(
@@ -604,7 +517,6 @@ fn debug_bounds_are_drawn_once_in_window_space_even_when_singular() {
         );
         return;
     }
-    let pool = pool();
     for transform in [
         Affine::translate((17., 23.)) * Affine::scale_non_uniform(2., 3.),
         Affine::new([0., 0., 0., 2., 17., 23.]),
@@ -617,11 +529,7 @@ fn debug_bounds_are_drawn_once_in_window_space_even_when_singular() {
             Size::new(40., 30.),
         );
         let mut bridge = widget_bridge(parent, transform);
-        let frame = build(
-            bridge.record(FrameId(1)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
         let actual: Vec<_> = frame
             .commands()
             .iter()
@@ -663,7 +571,6 @@ fn affine_agrees(actual: Affine, expected: Affine) {
 #[test]
 fn failed_cancelled_and_foreign_recordings_cannot_be_accepted() {
     let mut bridge = widget_bridge(RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let pool = pool();
     let source = bridge.record(FrameId(1)).unwrap();
     let key = source.key();
     let outstanding = PresentationNotice::new(
@@ -673,19 +580,16 @@ fn failed_cancelled_and_foreign_recordings_cannot_be_accepted() {
     );
     let error = source
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
-                logical_size: [400., 300.],
+                logical_size: [f64::NAN, 300.],
                 physical_size: [400, 300],
             },
             &[],
-            BuildLimits { max_bytes: 1 },
-            &pool,
         )
         .unwrap_err();
-    assert_eq!(error.kind, BuildErrorKind::Bytes);
+    assert_eq!(error.kind, BuildErrorKind::InvalidRecord);
     assert_eq!(bridge.pending_count(), 0);
-    assert_eq!(pool.usage().bytes, 0);
     assert_eq!(bridge.resolve(outstanding), NoticeResult::StaleOrForeign);
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
@@ -700,25 +604,18 @@ fn failed_cancelled_and_foreign_recordings_cannot_be_accepted() {
     assert_eq!(
         source
             .compile(
-                empty_snapshot(&pool),
+                empty_snapshot(),
                 FrameInfo {
                     logical_size: [400., 300.],
                     physical_size: [400, 300],
                 },
-                &[],
-                limits(),
-                &pool
+                &[]
             )
             .unwrap_err()
             .kind,
         BuildErrorKind::Cancelled
     );
-    assert_eq!(pool.usage().bytes, 0);
-    let frame = build(
-        bridge.record(FrameId(3)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(3)).unwrap(), empty_snapshot());
     assert!(bridge.accepted_key().is_none());
     assert_eq!(bridge.pending_count(), 1);
     assert_eq!(
@@ -750,14 +647,12 @@ fn failed_cancelled_and_foreign_recordings_cannot_be_accepted() {
     assert_eq!(
         source
             .compile(
-                empty_snapshot(&pool),
+                empty_snapshot(),
                 FrameInfo {
                     logical_size: [400., 300.],
                     physical_size: [400, 300],
                 },
-                &[],
-                limits(),
-                &pool
+                &[]
             )
             .unwrap_err()
             .kind,
@@ -829,7 +724,7 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
                 ext_geometry.size.width - ext_geometry.border_box_insets.x_value(),
                 ext_geometry.size.height - ext_geometry.border_box_insets.y_value(),
             );
-            let frame = build(source, registry.freeze(&[h], &pool).unwrap(), &pool);
+            let frame = build(source, registry.freeze(&[h]).unwrap());
             let ops: Vec<_> = frame
                 .commands()
                 .iter()
@@ -918,11 +813,7 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
             w.widget.mode = PaintLayerMode::Inline;
             w.ctx.request_render();
         });
-        let frame = build(
-            bridge.record(FrameId(4)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let frame = build(bridge.record(FrameId(4)).unwrap(), empty_snapshot());
         assert!(
             !frame
                 .commands()
@@ -949,14 +840,12 @@ fn portable_profile_rejects_crossed_lifetimes_with_location_and_releases() {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap_err();
     assert_eq!(error.kind, BuildErrorKind::UnsupportedRecord);
@@ -996,12 +885,7 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
     });
     widget.post.pop_clip();
     let mut bridge = widget_bridge(widget, Affine::translate((40., 60.)));
-    let pool = pool();
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     assert_eq!(frame.masks().len(), 2);
     let uses: Vec<_> = frame
         .commands()
@@ -1048,11 +932,7 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
     assert_ne!(root, mask);
     assert_ne!(mask, nested);
     assert!(std::sync::Weak::ptr_eq(root.root(), nested.root()));
-    let next = build(
-        bridge.record(FrameId(2)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let next = build(bridge.record(FrameId(2)).unwrap(), empty_snapshot());
     assert_eq!(
         frame.drawing().recording(origin),
         next.drawing().recording(origin)
@@ -1121,7 +1001,7 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
     scene.pop_context();
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
     let source = bridge.record(FrameId(1)).unwrap();
-    let frozen = registry.freeze(&[handle], &pool).unwrap();
+    let frozen = registry.freeze(&[handle]).unwrap();
     registry.retire(handle);
     assert!(
         weak.upgrade().is_none(),
@@ -1136,8 +1016,6 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap();
     assert!(!weak.is_released());
@@ -1228,14 +1106,12 @@ fn blob_collision_is_not_a_content_version_and_old_registry_handles_are_foreign(
         .record(FrameId(1))
         .unwrap()
         .compile(
-            r.freeze(&[h], &pool).unwrap(),
+            r.freeze(&[h]).unwrap(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap_err();
     assert_eq!(e.kind, BuildErrorKind::MissingResource { blob_id: 9 });
@@ -1266,17 +1142,12 @@ fn nested_masks_keep_the_innermost_drawing_and_release_with_the_frame() {
     }
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
     let pool = pool();
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     assert_eq!(frame.masks().len(), 96);
     assert_eq!(
         frame.masks().last_key_value().unwrap().1.commands().len(),
         4097
     );
-    assert_eq!(pool.usage().bytes, frame.accounted_bytes());
     drop(frame);
     assert_eq!(bridge.pending_count(), 0);
     assert_eq!(pool.usage().bytes, 0);
@@ -1309,19 +1180,16 @@ fn ink_bounds_cover_stroke_aa_at_dpi_and_finite_overflow_is_unbounded() {
         scene.pop_group();
         let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
         bridge.handle_window_event(WindowEvent::Rescale(dpi));
-        let pool = pool();
         let frame = bridge
             .record(FrameId(1))
             .unwrap()
             .compile(
-                empty_snapshot(&pool),
+                empty_snapshot(),
                 FrameInfo {
                     logical_size: [400. / dpi, 300. / dpi],
                     physical_size: [400, 300],
                 },
                 &[],
-                limits(),
-                &pool,
             )
             .unwrap();
         let group = frame
@@ -1359,7 +1227,6 @@ fn nonfinite_record_has_a_localized_failure() {
         composite: Composite::default(),
     });
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let pool = pool();
     let source = bridge.record(FrameId(1)).unwrap();
     let expected = source
         .plan()
@@ -1379,14 +1246,12 @@ fn nonfinite_record_has_a_localized_failure() {
         .unwrap();
     let e = source
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap_err();
     assert_eq!(e.kind, BuildErrorKind::InvalidRecord);
@@ -1440,7 +1305,7 @@ fn actual_parley_label_glyphs_are_copied_without_reshaping() {
         }
     }
     assert!(!expected.is_empty());
-    let frame = build(source, registry.freeze(&[handle], &pool).unwrap(), &pool);
+    let frame = build(source, registry.freeze(&[handle]).unwrap());
     let actual: Vec<_> = frame
         .commands()
         .iter()
@@ -1508,8 +1373,8 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
     let unsupported = source.scene().unwrap_err();
     assert_eq!(unsupported.kind, BuildErrorKind::UnsupportedRecord);
     assert_eq!(unsupported.at.owner, child_id);
-    let frame = build(source, registry.freeze(&handles, &pool).unwrap(), &pool);
-    let mut retaining = RetainBuild::new(&frame, Some(child_id), limits(), &pool).unwrap();
+    let frame = build(source, registry.freeze(&handles).unwrap());
+    let mut retaining = RetainBuild::new(&frame, Some(child_id)).unwrap();
     for handle in &handles {
         registry.retire(*handle);
     }
@@ -1523,7 +1388,6 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
         .step(StepBudget {
             max_commands: 0,
             max_units: 0,
-            max_bytes: 0,
         })
         .unwrap();
     assert_eq!(zero.commands, 0);
@@ -1531,11 +1395,7 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
     loop {
         let budget = step_budget();
         let progress = retaining.step(budget).unwrap();
-        assert!(
-            progress.commands <= budget.max_commands
-                && progress.units <= budget.max_units
-                && progress.bytes <= budget.max_bytes
-        );
+        assert!(progress.commands <= budget.max_commands && progress.units <= budget.max_units);
         if progress.complete {
             break;
         }
@@ -1566,29 +1426,16 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
     );
     assert_eq!(retained.to_parent(), Affine::scale(1. / 1.5));
     let saved = retained.snapshot(|_| None).unwrap();
-    let mut restoring = saved.restore_begin(limits(), &pool).unwrap();
+    let mut restoring = saved.restore_begin(&pool).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = restoring.step(budget).unwrap().build;
-        assert!(progress.units <= budget.max_units && progress.bytes <= budget.max_bytes);
+        assert!(progress.units <= budget.max_units);
         if progress.complete {
             break;
         }
-        assert!(
-            progress.units != 0
-                || progress.bytes != 0
-                || progress.minimum_units > budget.max_units
-                || progress.minimum_bytes > budget.max_bytes,
-            "restore must advance or report the required slice"
-        );
-        if progress.minimum_bytes > budget.max_bytes {
-            println!(
-                "retained restore minimum allocation slice: {} bytes",
-                progress.minimum_bytes
-            );
-        }
+        assert!(progress.units != 0 || progress.minimum_units > budget.max_units);
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     let restored = restoring.finish().unwrap();
     assert!(
@@ -1603,64 +1450,6 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
     };
     assert_eq!(group.composite.blend, BlendMode::Subtract);
     assert_eq!(group.composite.alpha, 0.5);
-}
-
-#[test]
-fn retained_reusable_mask_copies_all_commands_with_tiny_steps() {
-    let pool = pool();
-    let mut scene = Scene::new();
-    let mut mask_scene = Scene::new();
-    for _ in 0..11 {
-        mask_scene.append_transformed(&fill(Color::WHITE), Affine::IDENTITY);
-    }
-    let mask = scene.define_mask(Mask::new(MaskMode::Alpha, mask_scene));
-    scene.push_group(Group {
-        mask: Some(AppliedMask {
-            mask,
-            transform: Affine::IDENTITY,
-        }),
-        ..Default::default()
-    });
-    scene.append_transformed(&fill(Color::WHITE), Affine::IDENTITY);
-    scene.pop_group();
-    let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
-    let mut retaining = RetainBuild::new(&frame, None, limits(), &pool).unwrap();
-    let mut budget = StepBudget {
-        max_commands: 1,
-        max_units: 1,
-        max_bytes: 512,
-    };
-    let mut steps = 0;
-    let mut largest_minimum = 0;
-    loop {
-        let progress = retaining.step(budget).unwrap();
-        if progress.complete {
-            break;
-        }
-        assert!(
-            progress.commands <= budget.max_commands
-                && progress.bytes <= budget.max_bytes
-                && progress.units <= budget.max_units
-        );
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        largest_minimum = largest_minimum.max(progress.minimum_bytes);
-        steps += 1;
-        assert!(steps < 100);
-    }
-    let retained = retaining.finish().unwrap();
-    assert_eq!(retained.drawing().masks().len(), 1);
-    assert_eq!(retained.drawing().masks()[&0].commands().len(), 11);
-    assert!(
-        largest_minimum > 512,
-        "mask reference storage must request its allocation before proceeding"
-    );
-    println!("retain mask: {steps} slices, largest requested allocation {largest_minimum} bytes");
 }
 
 #[test]
@@ -1708,7 +1497,6 @@ fn hidden_paint_invalidation_restores_decorations_around_empty_content() {
 
 #[test]
 fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
-    let pool = pool();
     let mut parent = RecordWidget::new(fill(Color::BLACK));
     let first = parent.inner.add(
         RecordWidget::new(fill(Color::WHITE)).prepare(),
@@ -1723,13 +1511,9 @@ fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
     let parent = parent.prepare();
     let parent_id = parent.id();
     let mut bridge = r01_fixture::bridge(fixture::root(parent).0);
-    let old = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let old = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     let retain = |frame: &RenderFrame, root| {
-        let mut build = RetainBuild::new(frame, root, limits(), &pool).unwrap();
+        let mut build = RetainBuild::new(frame, root).unwrap();
         while !build.step(step_budget()).unwrap().complete {}
         build.finish().unwrap()
     };
@@ -1745,7 +1529,7 @@ fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
         .record(FrameId(2))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
@@ -1764,8 +1548,6 @@ fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
                     mask: None,
                 },
             ],
-            limits(),
-            &pool,
         )
         .unwrap();
     assert_eq!(
@@ -1778,94 +1560,4 @@ fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
         assert_eq!(picture.drawing().transitions().len(), 1);
         assert_eq!(picture.drawing().transitions()[0].progress, expected);
     }
-}
-
-#[test]
-fn retained_large_command_waits_for_payload_budget_then_owns_only_selected_copy() {
-    let pool = pool();
-    let mut path = BezPath::with_capacity(8193);
-    path.move_to((0., 0.));
-    for i in 0..8192 {
-        path.line_to(((i % 100) as f64, (i / 100) as f64));
-    }
-    let mut scene = Scene::new();
-    scene.draw(Draw::Fill {
-        transform: Affine::IDENTITY,
-        fill_rule: Default::default(),
-        brush: Color::WHITE.into(),
-        brush_transform: None,
-        shape: Geometry::Path(path),
-        composite: Default::default(),
-    });
-    let mut parent = RecordWidget::new(fill(Color::BLACK));
-    let child = parent.inner.add(
-        RecordWidget::new(scene).prepare(),
-        Point::new(10., 10.),
-        Size::new(100., 100.),
-    );
-    let mut bridge = widget_bridge(parent, Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
-    let path = frame
-        .commands()
-        .iter()
-        .find_map(|command| match command.op {
-            FrameOp::Draw(FrameDraw::Fill {
-                shape: Geometry::Path(path),
-                ..
-            }) => Some(path),
-            _ => None,
-        })
-        .unwrap();
-    let source_pointer = path.elements().as_ptr();
-    let expected = path.elements().to_vec();
-    let initial = pool.usage().bytes;
-    let small = StepBudget {
-        max_commands: 8,
-        max_units: 128,
-        max_bytes: 1024,
-    };
-    let mut retaining = RetainBuild::new(&frame, Some(child), limits(), &pool).unwrap();
-    let blocked = retaining.step(small).unwrap();
-    assert!(blocked.minimum_bytes >= (8193 * size_of::<reel_ui::kurbo::PathEl>()) as u64);
-    assert!(blocked.minimum_units > small.max_units);
-    let still_blocked = retaining.step(small).unwrap();
-    assert_eq!(still_blocked.commands, 0);
-    assert_eq!(still_blocked.bytes, 0);
-    drop(retaining);
-    assert_eq!(
-        pool.usage().bytes,
-        initial,
-        "cancellation releases the partial copy"
-    );
-
-    let mut retaining = RetainBuild::new(&frame, Some(child), limits(), &pool).unwrap();
-    let mut budget = small;
-    loop {
-        let progress = retaining.step(budget).unwrap();
-        assert!(progress.units <= budget.max_units && progress.bytes <= budget.max_bytes);
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-    }
-    let retained = retaining.finish().unwrap();
-    assert_eq!(retained.drawing().commands().len(), 3);
-    let FrameOp::Draw(FrameDraw::Fill {
-        shape: Geometry::Path(path),
-        ..
-    }) = &retained.drawing().commands().at(1).op
-    else {
-        panic!("retained selected path")
-    };
-    assert_ne!(path.elements().as_ptr(), source_pointer);
-    drop(frame);
-    drop(bridge);
-    assert_eq!(path.elements(), expected);
-    drop(retained);
-    assert_eq!(pool.usage().bytes, 0);
 }

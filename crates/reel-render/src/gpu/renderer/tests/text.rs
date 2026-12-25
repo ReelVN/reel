@@ -62,8 +62,8 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
 #[cfg(feature = "gpu-tests")]
 fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
-    let (pool, registry, handle, frame, mut bridge) = long_text_fixture();
-    let mut retain = RetainBuild::new(&frame, None, limits(), &pool).unwrap();
+    let (_, registry, handle, frame, mut bridge) = long_text_fixture();
+    let mut retain = RetainBuild::new(&frame, None).unwrap();
     let mut budget = step_budget();
     loop {
         let progress = retain.step(budget).unwrap();
@@ -71,13 +71,12 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     let transitioning = bridge
         .record(FrameId(2))
         .unwrap()
         .compile(
-            registry.freeze(&[handle], &pool).unwrap(),
+            registry.freeze(&[handle]).unwrap(),
             frame.info(),
             &[FrameTransition {
                 root: None,
@@ -85,8 +84,6 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
                 progress: 0.5,
                 mask: None,
             }],
-            limits(),
-            &pool,
         )
         .unwrap();
     let mut subject = renderer(Default::default());
@@ -200,8 +197,7 @@ fn alternating_font_handles_preserve_rasterized_pixels() {
     let mut bridge = r01_fixture::bridge(root);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&handles, &pool).unwrap(),
-        &pool,
+        registry.freeze(&handles).unwrap(),
     );
     let (run, at) = frame
         .commands()
@@ -289,8 +285,7 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
     let mut bridge = r01_fixture::bridge(root);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
     let mut raster = crate::gpu::glyph::Rasterizer::default();
     let density = crate::gpu::glyph::raster_density;

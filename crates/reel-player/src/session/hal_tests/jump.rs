@@ -174,13 +174,6 @@ fn measure(case: &str, lines: usize, samples: usize) {
     })
     .unwrap();
     backend.configure(info).unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: u32::MAX,
-            max_bytes: 32 << 20,
-        },
-    );
     let mut host = Host::default();
     let mut player = runtime;
     for pass in 0..2 * samples {
@@ -215,7 +208,7 @@ fn measure(case: &str, lines: usize, samples: usize) {
         let mut prepared = 0;
         let result = presentation
             .render(&mut backend, &mut host, |bridge, id, surface| {
-                let frame = build_frame(bridge, root, id, surface, &pool, &[], Some(&player))?;
+                let frame = build_frame(bridge, root, id, surface, &[], Some(&player))?;
                 prepared = now() - requested;
                 Ok(frame)
             })

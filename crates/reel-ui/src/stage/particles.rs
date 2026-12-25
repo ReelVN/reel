@@ -2,11 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Analytic emission batches sharing one sprite and coordinate space. Clock
-//! updates reuse immutable batch storage; old views retain their budget lease.
-use reel_core::{
-    budget::{BudgetPool, BudgetTicket},
-    result::{RejectCode, RejectReason},
-};
+//! Updates share the immutable emission list with previously recorded views.
 use std::{ops::RangeInclusive, sync::Arc};
 mod curve;
 pub use curve::ParticleCurve;
@@ -78,60 +74,23 @@ impl ParticleEmission {
     }
 }
 
-#[derive(Debug)]
-struct BatchStorage {
-    // Data drops before the reservation, including when the last view is on
-    // another thread or outlives its originating VM.
-    entries: Vec<ParticleEmission>,
-    pool: BudgetPool,
-    _ticket: BudgetTicket,
-}
+/// Immutable emissions in paint order. Replacements invalidate the birth cache.
 #[derive(Clone, Debug, Default)]
-pub struct ParticleBatches(Option<Arc<BatchStorage>>);
+pub struct ParticleBatches(Arc<[ParticleEmission]>);
 impl PartialEq for ParticleBatches {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+        Arc::ptr_eq(&self.0, &other.0) || self.is_empty() && other.is_empty()
     }
 }
 impl std::ops::Deref for ParticleBatches {
     type Target = [ParticleEmission];
     fn deref(&self) -> &Self::Target {
-        self.0.as_ref().map_or(&[], |storage| &storage.entries)
+        &self.0
     }
 }
-impl ParticleBatches {
-    pub fn try_new(
-        pool: &BudgetPool,
-        count: usize,
-        entries: impl IntoIterator<Item = ParticleEmission>,
-    ) -> Result<Self, RejectReason> {
-        if count == 0 {
-            return Ok(Self::default());
-        }
-        let overhead = size_of::<BatchStorage>() + 2 * size_of::<usize>();
-        let bytes = count
-            .checked_mul(size_of::<ParticleEmission>())
-            .and_then(|n| n.checked_add(overhead))
-            .ok_or_else(|| {
-                RejectReason::new(RejectCode::OutOfMemory, "particle projection size")
-            })?;
-        let mut ticket = pool.reserve(bytes as u64)?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(count).map_err(|_| {
-            RejectReason::new(RejectCode::OutOfMemory, "particle projection allocation")
-        })?;
-        ticket.resize((data.capacity() * size_of::<ParticleEmission>() + overhead) as u64)?;
-        data.extend(entries);
-        assert_eq!(data.len(), count, "trusted particle projection length");
-        Ok(Self(Some(Arc::new(BatchStorage {
-            entries: data,
-            pool: pool.clone(),
-            _ticket: ticket,
-        }))))
+impl FromIterator<ParticleEmission> for ParticleBatches {
+    fn from_iter<T: IntoIterator<Item = ParticleEmission>>(iter: T) -> Self {
+        Self(iter.into_iter().collect())
     }
 }
 

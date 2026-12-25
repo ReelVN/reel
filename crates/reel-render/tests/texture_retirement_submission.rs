@@ -62,8 +62,7 @@ fn font_frame() -> (
     let mut bridge = r01_fixture::bridge(root);
     let frame = build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
     (frame, registry, handle, weak)
 }

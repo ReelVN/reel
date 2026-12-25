@@ -1,5 +1,4 @@
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_engine::{
@@ -13,12 +12,11 @@ use reel_player::session::{Game, Progress};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     bridge::{
-        BridgeLimits, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
-        RecordedSource,
+        NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome, RecordedSource,
     },
     core::*,
     dpi::{PhysicalPosition, PhysicalSize},
-    frame::{BuildLimits, FrameInfo, FrameTransition, RenderFrame},
+    frame::{FrameInfo, FrameTransition, RenderFrame},
     resources::ResourceSnapshot,
 };
 use std::sync::Arc;
@@ -120,7 +118,6 @@ pub fn settle(driver: &mut Game) {
 pub fn build_frame(
     recording: RecordedSource,
     resources: ResourceSnapshot,
-    pool: &BudgetPool,
     size: [u32; 2],
     transitions: &[FrameTransition],
 ) -> RenderFrame {
@@ -132,8 +129,6 @@ pub fn build_frame(
                 physical_size: size,
             },
             transitions,
-            BuildLimits { max_bytes: 8 << 20 },
-            pool,
         )
         .unwrap()
 }
@@ -144,13 +139,6 @@ pub fn present(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetI
         return;
     };
     let (drawing, _recording) = if stamp.needs_transition_drawing() {
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 256,
-                max_bytes: 128 << 20,
-            },
-        );
         let resources = driver
             .image_resources()
             .iter()
@@ -158,13 +146,13 @@ pub fn present(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetI
             .cloned()
             .map(Ok)
             .collect::<Vec<_>>();
-        let resources = ResourceSnapshot::capture(resources.into_iter(), &pool).unwrap();
+        let resources = ResourceSnapshot::capture(resources.into_iter()).unwrap();
         let size = driver
             .session
             .game_settings()
             .canvas_size
             .unwrap_or([640, 420]);
-        let frame = build_frame(recording, resources, &pool, size, stamp.frame_transitions());
+        let frame = build_frame(recording, resources, size, stamp.frame_transitions());
         (Some(frame), None)
     } else {
         (None, Some(recording))
@@ -269,17 +257,7 @@ pub fn bridge_with_options(
             default_font: font,
         },
     );
-    let bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: reel_ui::app::GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 8 << 20,
-        },
-    )
-    .unwrap();
+    let bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
     (bridge, root_id)
 }
 

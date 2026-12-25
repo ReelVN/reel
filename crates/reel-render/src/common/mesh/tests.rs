@@ -18,13 +18,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
         mask_depth: 0,
         owner: reel_ui::widgets::Label::new("").prepare().id(),
     };
-    let admit = |points: Vec<[f32; 2]>| {
-        let ticket = shared
-            .resources
-            .reserve(WarpOffsets::bytes(points.capacity()))
-            .unwrap();
-        WarpOffsets::new(points, ticket)
-    };
+    let admit = WarpOffsets::new;
     let mut offsets = vec![[0.; 2]; 6];
     offsets[1] = [-0.25, -0.5];
     let draw = FrameMesh {

@@ -60,7 +60,7 @@ fn thumbnail_keeps_live_targets_during_and_after_readback() {
 #[test]
 fn capture_reclaims_idle_live_targets_only_when_its_budget_requires_it() {
     let pool = pool();
-    let frame = frame(workload(1, 0, Color::WHITE), &pool);
+    let frame = frame(workload(1, 0, Color::WHITE));
     let mut subject = renderer(crate::gpu::GpuLimits {
         target_bytes: 64 * 48 * 8 * 5,
         ..Default::default()
@@ -139,11 +139,7 @@ fn only_presented_feedback_reaches_nested_captures() {
         renderer.poll().unwrap();
     };
     let next_frame = |bridge: &mut reel_ui::bridge::PresentationBridge, id| {
-        build(
-            bridge.record(FrameId(id)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        )
+        build(bridge.record(FrameId(id)).unwrap(), empty_snapshot())
     };
     let first = next_frame(&mut bridge, 1);
     assert!(!first.drawing().capture_exclusions().is_empty());

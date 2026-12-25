@@ -24,7 +24,7 @@ fn bounce_checks_actual_visible_overflow_without_moving_logical_demand() {
     ] {
         f.ui.route_pointer(&mut f.bridge, event).unwrap();
     }
-    let geometry = f.bridge.layout_geometry().unwrap();
+    let geometry = f.bridge.layout_geometry();
     let widget = f
         .bridge
         .root()
@@ -346,7 +346,7 @@ fn a_shared_image_outside_the_list_blocks_only_inside_the_scroll_clip() {
         f.ui.sync_view(&mut f.bridge, f.widget).unwrap();
 
         let ids = f.widgets();
-        let geometry = f.bridge.layout_geometry().unwrap();
+        let geometry = f.bridge.layout_geometry();
         let scroll = geometry.get(ids[&f.root]).unwrap();
         let picture = geometry.get(ids[&sibling]).unwrap();
         let bounds = (scroll.window_transform.inverse() * picture.window_transform)
@@ -431,7 +431,7 @@ fn virtual_resources_use_current_content_and_wait_on_scope_unknown_size_and_unco
             "{case}"
         );
         if case == "width" {
-            let geometry = f.bridge.layout_geometry().unwrap();
+            let geometry = f.bridge.layout_geometry();
             assert_eq!(geometry.get(f.widgets()[&first]).unwrap().size.width, 112.);
         }
     }

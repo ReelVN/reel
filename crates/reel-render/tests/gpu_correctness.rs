@@ -35,34 +35,28 @@ fn fill(scene: &mut Scene) {
         composite: Composite::default(),
     });
 }
-fn frame(scene: Scene, pool: &reel_core::budget::BudgetPool) -> RenderFrame {
+fn frame(scene: Scene) -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(pool),
-        pool,
-    )
+    build(bridge.record(FrameId(1)).unwrap(), empty_snapshot())
 }
 #[test]
 fn draw_and_clip_strokes_accept_small_miters_without_panic_or_leak() {
     let mut renderer = renderer_with_limits(GpuLimits::default());
     eprintln!("adapter={:?}", renderer.gpu().adapter.get_info());
-    let pool = pool();
     for join in [Join::Miter, Join::Bevel, Join::Round] {
         for limit in [0., 0.5, 1.] {
             for clip in [false, true] {
                 let shape = Geometry::Rect(Rect::new(20., 20., 100., 100.));
                 let stroke = Stroke::new(8.).with_join(join).with_miter_limit(limit);
-                let frame = frame(stroke_scene(shape.clone(), stroke, clip), &pool);
+                let frame = frame(stroke_scene(shape.clone(), stroke, clip));
                 let prepared = renderer.prepare(&frame).unwrap();
                 let pixels = renderer.readback(prepared).unwrap();
                 assert!(pixels.iter().any(|p| p[3] > 0.9));
                 if join == Join::Miter && limit < 1. {
                     let reference = frame_for_stroke(
                         &mut renderer,
-                        &pool,
                         shape,
                         Stroke::new(8.).with_join(Join::Bevel),
                         clip,
@@ -108,12 +102,11 @@ fn stroke_scene(shape: Geometry, stroke: Stroke, clip: bool) -> Scene {
 }
 fn frame_for_stroke(
     renderer: &mut Renderer,
-    pool: &reel_core::budget::BudgetPool,
     shape: Geometry,
     stroke: Stroke,
     clip: bool,
 ) -> Vec<[f32; 4]> {
-    let frame = frame(stroke_scene(shape, stroke, clip), pool);
+    let frame = frame(stroke_scene(shape, stroke, clip));
     let prepared = renderer.prepare(&frame).unwrap();
     renderer.readback(prepared).unwrap()
 }
@@ -122,7 +115,6 @@ fn frame_for_stroke(
 fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
     use reel_ui::kurbo::Cap;
     let mut renderer = renderer_with_limits(GpuLimits::default());
-    let pool = pool();
     let mut line = BezPath::new();
     line.move_to((20., 40.));
     line.line_to((180., 40.));
@@ -138,13 +130,8 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
             let stroke = Stroke::new(8.)
                 .with_caps(Cap::Butt)
                 .with_dashes(offset, pattern.clone());
-            let pixels = frame_for_stroke(
-                &mut renderer,
-                &pool,
-                Geometry::Path(line.clone()),
-                stroke,
-                clip,
-            );
+            let pixels =
+                frame_for_stroke(&mut renderer, Geometry::Path(line.clone()), stroke, clip);
             for x in 20..180 {
                 let phase = (x as f64 + 0.5 - 20. + offset).rem_euclid(period);
                 let expected = if phase >= on_start && phase < on_end {
@@ -167,7 +154,6 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
     curve.close_path();
     let solid = frame_for_stroke(
         &mut renderer,
-        &pool,
         Geometry::Path(curve.clone()),
         Stroke::new(8.),
         false,
@@ -175,18 +161,11 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
     let stroke = Stroke::new(8.).with_dashes(-7., [16., 8.]);
     let drawn = frame_for_stroke(
         &mut renderer,
-        &pool,
         Geometry::Path(curve.clone()),
         stroke.clone(),
         false,
     );
-    let clipped = frame_for_stroke(
-        &mut renderer,
-        &pool,
-        Geometry::Path(curve.clone()),
-        stroke,
-        true,
-    );
+    let clipped = frame_for_stroke(&mut renderer, Geometry::Path(curve.clone()), stroke, true);
     for (draw, clip) in drawn.iter().zip(&clipped) {
         assert!((draw[3] - clip[3]).abs() < 0.002);
     }
@@ -194,14 +173,11 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
     assert!(coverage(&drawn) > 0.4 * coverage(&solid));
     assert!(coverage(&drawn) < 0.95 * coverage(&solid));
 
-    let overflowing = frame(
-        stroke_scene(
-            Geometry::Path(curve.clone()),
-            Stroke::new(8.).with_dashes(-1., [f64::MAX, f64::MAX]),
-            false,
-        ),
-        &pool,
-    );
+    let overflowing = frame(stroke_scene(
+        Geometry::Path(curve.clone()),
+        Stroke::new(8.).with_dashes(-1., [f64::MAX, f64::MAX]),
+        false,
+    ));
     let at = overflowing
         .commands()
         .iter()
@@ -234,14 +210,11 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
         ..Default::default()
     };
     let small = renderer_with_limits(limits);
-    let frame = frame(
-        stroke_scene(
-            Geometry::Path(curve),
-            Stroke::new(8.).with_dashes(0., [1., 1.]),
-            false,
-        ),
-        &pool,
-    );
+    let frame = frame(stroke_scene(
+        Geometry::Path(curve),
+        Stroke::new(8.).with_dashes(0., [1., 1.]),
+        false,
+    ));
     let mut settled_transient = None;
     for _ in 0..3 {
         let error = small.prepare(&frame).err().expect("mesh exceeds the quota");
@@ -273,7 +246,6 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
         ..Default::default()
     };
     let mut renderer = renderer_with_limits(limits);
-    let pool = pool();
     let mut scene = Scene::new();
     // One author path exceeds the old 1 MiB tessellation ceiling while the
     // existing pressure checks still distinguish shared from permanent demand.
@@ -296,7 +268,7 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
         shape: Geometry::Path(path),
         composite: Composite::default(),
     });
-    let simple = frame(scene, &pool);
+    let simple = frame(scene);
     let mut held = Vec::new();
     let mut pressure = false;
     // Allow either quality fallback: even RGBA8/1x exhausts 8 MiB before 32 slots.
@@ -369,7 +341,7 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
     for _ in 0..18 {
         large.pop_group();
     }
-    let large = frame(large, &pool);
+    let large = frame(large);
     let error = match renderer.prepare(&large) {
         Err(e) => e,
         Ok(_) => panic!("nineteen targets exceed quota even with RGBA8/1x"),
@@ -386,7 +358,6 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
 }
 #[test]
 fn deeply_nested_masks_use_target_budget_and_preserve_pixels() {
-    let pool = pool();
     let mut scene = Scene::new();
     fill(&mut scene);
     for _ in 0..96 {
@@ -407,14 +378,12 @@ fn deeply_nested_masks_use_target_budget_and_preserve_pixels() {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [16, 16],
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap();
     let low = renderer_with_limits(GpuLimits {

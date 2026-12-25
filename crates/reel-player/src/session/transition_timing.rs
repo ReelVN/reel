@@ -2,14 +2,13 @@
 use super::scheduling::driver::compiled_driver;
 use super::*;
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_engine::{Epoch, Reading, SessionId, aside::transitions::TransitionPhase};
 use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
     core::WidgetId,
-    frame::{BuildLimits, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     resources::ResourceSnapshot,
 };
 
@@ -18,21 +17,18 @@ fn candidate(
     bridge: &mut PresentationBridge,
     root: WidgetId,
     id: u64,
-    pool: &BudgetPool,
 ) -> (crate::session::RecordedProjection, RenderFrame) {
     let driver = story;
     driver.sync(bridge, root).unwrap();
     let (source, receipt) = driver.record(bridge, root, FrameId(id)).unwrap().unwrap();
     let frame = source
         .compile(
-            ResourceSnapshot::capture(std::iter::empty(), pool).unwrap(),
+            ResourceSnapshot::capture(std::iter::empty()).unwrap(),
             FrameInfo {
                 logical_size: [640., 420.],
                 physical_size: [640, 420],
             },
             receipt.frame_transitions(),
-            BuildLimits { max_bytes: 8 << 20 },
-            pool,
         )
         .unwrap();
     (receipt, frame)
@@ -52,13 +48,6 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
         for suspended in [false, true] {
             let driver = compiled_driver(code, "transition_timing", SessionId(74), encoded);
             let (mut bridge, root) = crate::session::tests::mount(&driver);
-            let pool = BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: 128,
-                    max_bytes: 64 << 20,
-                },
-            );
             let mut story = driver;
             // Restored sessions already have this logical offset before host time starts.
             let saved_time_ns = if encoded { 3_000_000_000 } else { 0 };
@@ -87,7 +76,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                 }
                 if phase == Some(TransitionPhase::OldPending) {
                     id += 1;
-                    let (receipt, frame) = candidate(&mut story, &mut bridge, root, id, &pool);
+                    let (receipt, frame) = candidate(&mut story, &mut bridge, root, id);
                     assert_eq!(
                         bridge.resolve(PresentationNotice::new(
                             frame.key(),
@@ -111,7 +100,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                 TransitionPhase::NewPending
             );
             id += 1;
-            let (receipt, frame) = candidate(&mut story, &mut bridge, root, id, &pool);
+            let (receipt, frame) = candidate(&mut story, &mut bridge, root, id);
             let transition = &receipt.frame_transitions()[0];
             assert_eq!(transition.progress, 0.);
             let mask = transition.mask.as_ref().expect("procedural mask");
@@ -134,7 +123,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
                 "an unaccepted candidate must not start playback"
             );
             id += 1;
-            let (receipt, frame) = candidate(&mut story, &mut bridge, root, id, &pool);
+            let (receipt, frame) = candidate(&mut story, &mut bridge, root, id);
             // The renderer spends 180ms preparing/submitting this zero-progress candidate.
             let accepted = base + 180_000_000;
             assert_eq!(

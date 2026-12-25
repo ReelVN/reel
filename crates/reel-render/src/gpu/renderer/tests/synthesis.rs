@@ -51,8 +51,7 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
         let mut bridge = r01_fixture::bridge(root);
         let frame = build(
             bridge.record(FrameId(1)).unwrap(),
-            registry.freeze(&[handle], &pool).unwrap(),
-            &pool,
+            registry.freeze(&[handle]).unwrap(),
         );
         let mut count = 0;
         for command in frame.commands().iter() {

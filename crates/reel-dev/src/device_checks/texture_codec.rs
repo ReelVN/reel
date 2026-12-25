@@ -108,9 +108,8 @@ fn frame(lease: &ResourceLease, index: u64, pool: &BudgetPool) -> Result<RenderF
         Default::default(),
     ));
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let snapshot =
-        reel_ui::resources::ResourceSnapshot::capture([Ok(lease.clone())].into_iter(), pool)
-            .map_err(error)?;
+    let snapshot = reel_ui::resources::ResourceSnapshot::capture([Ok(lease.clone())].into_iter())
+        .map_err(error)?;
     bridge
         .record(FrameId(index))
         .map_err(error)?
@@ -121,8 +120,6 @@ fn frame(lease: &ResourceLease, index: u64, pool: &BudgetPool) -> Result<RenderF
                 physical_size: SIZE,
             },
             &[],
-            r01_fixture::limits(),
-            pool,
         )
         .map_err(error)
 }

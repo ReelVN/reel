@@ -132,12 +132,8 @@ pub fn groups() {
             cached.layers.len(),
             plan.layers.len()
         );
-        let mut bridge = reel_ui::bridge::PresentationBridge::new(
-            root,
-            reel_core::identity::SurfaceEpoch(1),
-            crate::bridge_limits(),
-        )
-        .unwrap();
+        let mut bridge =
+            reel_ui::bridge::PresentationBridge::new(root, reel_core::identity::SurfaceEpoch(1), 4);
         let candidate = bridge.record(reel_core::identity::FrameId(1)).unwrap();
         let rendered = VelloCpuRenderer::new(400, 300)
             .render_scene(candidate.scene().unwrap(), 400, 300)
@@ -161,7 +157,7 @@ pub fn disabled_child_route() {
         });
         f.root.redraw();
         if presented {
-            let view = Arc::new(f.root.capture_presented_geometry(super::limits()).unwrap());
+            let view = Arc::new(f.root.capture_presented_geometry());
             f.root
                 .set_input_geometry_source(reel_ui::app::InputGeometrySource::Presented(Some(
                     view,
@@ -229,7 +225,7 @@ pub fn terminal_bubble_removal() {
                 let (mut root, signals) = root(group);
                 root.redraw();
                 if presented {
-                    let view = Arc::new(root.capture_presented_geometry(super::limits()).unwrap());
+                    let view = Arc::new(root.capture_presented_geometry());
                     root.set_input_geometry_source(reel_ui::app::InputGeometrySource::Presented(
                         Some(view),
                     ));
@@ -321,12 +317,8 @@ pub fn base_layer_boundary() {
     root.handle_pointer_event(mouse("move", p));
     assert!(root.get_widget(id).unwrap().ctx().is_hovered());
     println!("base-layer forward transform: CPU draw and hit agree");
-    let mut bridge = reel_ui::bridge::PresentationBridge::new(
-        root,
-        reel_core::identity::SurfaceEpoch(1),
-        crate::bridge_limits(),
-    )
-    .unwrap();
+    let mut bridge =
+        reel_ui::bridge::PresentationBridge::new(root, reel_core::identity::SurfaceEpoch(1), 4);
     let candidate = bridge.record(reel_core::identity::FrameId(1)).unwrap();
     assert!(candidate.scene().unwrap().validate().is_ok());
     assert_eq!(bridge.pending_count(), 1);

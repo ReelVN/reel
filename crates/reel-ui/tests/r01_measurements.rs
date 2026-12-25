@@ -71,7 +71,7 @@ fn simultaneous_frames_and_recycled_command_storage() {
             let source = bridge.record(FrameId(id)).unwrap();
             let region = Region::new(ALLOCATOR);
             let start = Instant::now();
-            let frame = build(source, empty_snapshot(&pool), &pool);
+            let frame = build(source, empty_snapshot());
             let elapsed = start.elapsed();
             let stats = region.change();
             let storage = frame.commands().headers().as_ptr();
@@ -101,7 +101,7 @@ fn simultaneous_frames_and_recycled_command_storage() {
         println!(
             "draws={count} path={payload} ops={headers} header_bytes={} command_capacity={capacity} frame_bytes={} pair_bytes={paired_bytes} peak_live_delta={live_peak} samples=20 export_ns_p50={} export_ns_p95={} allocations={allocations} reallocations={reallocations} allocated_bytes={allocated}",
             size_of::<FrameOpHeader>(),
-            frame.accounted_bytes(),
+            frame.storage_bytes(),
             export_ns[9],
             export_ns[18]
         );

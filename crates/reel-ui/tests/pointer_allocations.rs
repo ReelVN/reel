@@ -9,7 +9,6 @@ use fixture::*;
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::bridge::*;
 use reel_ui::{
-    app::{GeometryLimits, PresentedGeometryView},
     core::*,
     kurbo::{Point, Rect, Size},
 };
@@ -48,20 +47,7 @@ fn real_uncaptured_pointer_dispatch_allocations() {
             1920, 1080,
         )));
         let nodes = count + 2;
-        let bytes = PresentedGeometryView::bytes_for_nodes(nodes).unwrap();
-        let mut bridge = PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits {
-                    max_bytes: 2 * bytes,
-                },
-                max_candidates: 1,
-                max_bridge_bytes: 64 * 1024,
-                max_snapshot_bytes: (bytes * 3 + 1024) as u64,
-            },
-        )
-        .unwrap();
+        let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 1);
         let candidate = bridge.record(FrameId(1)).unwrap();
         bridge.resolve(PresentationNotice::new(
             candidate.key(),
@@ -74,7 +60,7 @@ fn real_uncaptured_pointer_dispatch_allocations() {
             ("wide-miss", Point::new(1900., 1070.)),
         ] {
             for _ in 0..20 {
-                bridge.handle_pointer_event(mouse("move", point)).unwrap();
+                bridge.handle_pointer_event(mouse("move", point));
             }
             trace.borrow_mut().clear();
             signals.borrow_mut().clear();
@@ -85,7 +71,7 @@ fn real_uncaptured_pointer_dispatch_allocations() {
                 trace.borrow_mut().clear();
                 signals.borrow_mut().clear();
                 let start = Instant::now();
-                bridge.handle_pointer_event(mouse("move", point)).unwrap();
+                bridge.handle_pointer_event(mouse("move", point));
                 elapsed.push(start.elapsed().as_nanos());
             }
             let stats = region.change();
@@ -109,23 +95,19 @@ fn real_uncaptured_pointer_dispatch_allocations() {
         }
 
         for id in 2..=3 {
-            bridge
-                .handle_pointer_event(touch(
-                    "down",
-                    id,
-                    Point::new(15. + (id - 2) as f64 * 60., 10.),
-                ))
-                .unwrap();
+            bridge.handle_pointer_event(touch(
+                "down",
+                id,
+                Point::new(15. + (id - 2) as f64 * 60., 10.),
+            ));
         }
         for _ in 0..20 {
             for id in 2..=3 {
-                bridge
-                    .handle_pointer_event(touch(
-                        "move",
-                        id,
-                        Point::new(20. + (id - 2) as f64 * 60., 10.),
-                    ))
-                    .unwrap();
+                bridge.handle_pointer_event(touch(
+                    "move",
+                    id,
+                    Point::new(20. + (id - 2) as f64 * 60., 10.),
+                ));
             }
         }
         trace.borrow_mut().clear();
@@ -135,13 +117,11 @@ fn real_uncaptured_pointer_dispatch_allocations() {
             for id in 2..=3 {
                 trace.borrow_mut().clear();
                 signals.borrow_mut().clear();
-                bridge
-                    .handle_pointer_event(touch(
-                        "move",
-                        id,
-                        Point::new(20. + (id - 2) as f64 * 60., 10.),
-                    ))
-                    .unwrap();
+                bridge.handle_pointer_event(touch(
+                    "move",
+                    id,
+                    Point::new(20. + (id - 2) as f64 * 60., 10.),
+                ));
             }
         }
         let stats = region.change();

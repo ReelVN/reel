@@ -260,7 +260,6 @@ fn run_package_on(
     options.capture_bytes = 24 << 20;
     options.save_directory = Some(save_directory.into());
     options.save_bytes = 8 << 20;
-    options.frame_bytes = 4 << 20;
     options.media.pcm_bytes = 8 << 20;
     options.media.static_pcm_threshold_bytes = 256 << 10;
     options.media.stream_window_frames = 4096;

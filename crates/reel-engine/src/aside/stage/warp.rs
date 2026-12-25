@@ -124,24 +124,16 @@ impl Grid {
     fn project_offsets(
         &self,
         heap: &Heap,
-        pool: &BudgetPool,
         mix: Option<&Mix>,
         weights: &[f32; MAX_SHAPES],
     ) -> Result<WarpOffsets, AdapterError> {
-        // Keep the previous grid charged until its last recorded view drops.
-        let mut ticket = pool
-            .reserve(WarpOffsets::bytes(self.count as usize))
-            .map_err(|_| AdapterError::Allocation)?;
         let mut points = self.offsets()?;
-        ticket
-            .resize(WarpOffsets::bytes(points.capacity()))
-            .map_err(|_| AdapterError::Allocation)?;
         if let Some(mix) = mix {
             mix.blend(weights, &mut points);
         } else {
             self.visit(heap, self.points, |point| points.push(point))?;
         }
-        Ok(WarpOffsets::new(points, ticket))
+        Ok(WarpOffsets::new(points))
     }
 
     fn mix(&self, heap: &Heap, pose: Value) -> Result<Mix, AdapterError> {
@@ -335,7 +327,6 @@ impl Mix {
 
 pub(super) fn project(
     heap: &Heap,
-    pool: &BudgetPool,
     value: Value,
     strength: Value,
     ordinary_fit: bool,
@@ -382,14 +373,14 @@ pub(super) fn project(
         {
             old.offsets.clone()
         } else {
-            grid.project_offsets(heap, pool, Some(&mix), &stamp.weights)?
+            grid.project_offsets(heap, Some(&mix), &stamp.weights)?
         };
         stamp.mix = Some(mix);
         blended
     } else if let Some((old, _)) = previous {
         old.offsets.clone()
     } else {
-        grid.project_offsets(heap, pool, None, &stamp.weights)?
+        grid.project_offsets(heap, None, &stamp.weights)?
     };
     let image = ImageWarp {
         columns: grid.columns,

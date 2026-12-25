@@ -436,7 +436,6 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     player.tick(&mut host).unwrap();
     assert_eq!(x(&mut player), 50.);
 
-    let frame_pool = player.pool.clone();
     let fonts: Vec<_> = player
         .resources
         .iter()
@@ -458,12 +457,11 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     assert!(player.close_complete());
     drop(player);
     assert!(
-        frame_pool.usage().bytes > 0,
-        "submitted frame retains its resources"
+        fonts.iter().any(|font| !font.is_released()),
+        "submitted frame pins the font"
     );
     assert!(backend.inner.complete_render(last));
     backend.poll(&mut Vec::new(), 64).unwrap();
-    assert_eq!(frame_pool.usage().bytes, 0);
     assert!(
         fonts.iter().all(|font| font.is_released()),
         "departed player's font owners are released"
@@ -552,13 +550,6 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         cancelled: Vec::new(),
     };
     backend.configure(info).unwrap();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: u32::MAX,
-            max_bytes: 32 << 20,
-        },
-    );
     let mut events = Vec::new();
     view.poll(&mut backend, &mut events, 8).unwrap();
     assert_eq!(backend.polls, 0, "idle must not poll the device");
@@ -570,7 +561,7 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         let result = view
             .render(backend, host, |bridge, id, info| {
                 Ok(
-                    crate::player::build_frame(bridge, root, id, info, &pool, &[], Some(story))?
+                    crate::player::build_frame(bridge, root, id, info, &[], Some(story))?
                         .map(|(frame, receipt)| (frame, receipt.unwrap())),
                 )
             })
@@ -784,9 +775,4 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     );
     events.clear();
     view.poll(&mut backend, &mut events, 1).unwrap();
-    assert_eq!(
-        pool.usage().bytes,
-        0,
-        "last frame and input snapshots retire after completion"
-    );
 }

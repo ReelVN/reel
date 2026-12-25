@@ -15,7 +15,7 @@ use reel_ui::{
     widgets::Label,
 };
 
-fn font_fixture() -> (BudgetPool, Blob<u8>, ResourceRegistry, ResourceHandle) {
+fn font_fixture() -> (Blob<u8>, ResourceRegistry, ResourceHandle) {
     let pool = pool();
     let bytes = crate::test_support::SHAPING_FONT.to_vec();
     let ticket = pool.reserve(bytes.len() as u64).unwrap();
@@ -31,14 +31,13 @@ fn font_fixture() -> (BudgetPool, Blob<u8>, ResourceRegistry, ResourceHandle) {
             ticket,
         )
         .unwrap();
-    (pool, font, registry, handle)
+    (font, registry, handle)
 }
 
 fn label_frame(
     label: Label,
     font: &Blob<u8>,
     snapshot: ResourceSnapshot,
-    pool: &BudgetPool,
     brush_transform: Option<Affine>,
     color_space: ColorSpaceTag,
 ) -> RenderFrame {
@@ -82,7 +81,7 @@ fn label_frame(
     let mut widget = RecordWidget::new(recording);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    build(bridge.record(FrameId(1)).unwrap(), snapshot, pool)
+    build(bridge.record(FrameId(1)).unwrap(), snapshot)
 }
 
 fn runs(frame: &RenderFrame) -> impl Iterator<Item = &FrameGlyphRun> {
@@ -126,7 +125,7 @@ fn color_centroid(pixels: &[[f32; 4]], channel: usize) -> Point {
 
 #[test]
 fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
-    let (pool, font, registry, handle) = font_fixture();
+    let (font, registry, handle) = font_fixture();
     let mut renderer = renderer(Default::default());
     eprintln!("adapter={:?}", renderer.gpu.adapter.get_info());
     for mode in [
@@ -153,8 +152,7 @@ fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
                             step: 0.,
                         })),
                     &font,
-                    registry.freeze(&[handle], &pool).unwrap(),
-                    &pool,
+                    registry.freeze(&[handle]).unwrap(),
                     None,
                     ColorSpaceTag::Srgb,
                 )
@@ -223,7 +221,7 @@ fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
 
 #[test]
 fn glyph_gradient_brush_transform_preserves_srgb_and_linear_midpoints() {
-    let (pool, font, registry, handle) = font_fixture();
+    let (font, registry, handle) = font_fixture();
     let mut renderer = renderer(Default::default());
     let brush_transform = Affine::translate((0., -20.)) * Affine::scale_non_uniform(1., 1.25);
     for mode in [WritingMode::HorizontalTb, WritingMode::VerticalRl] {
@@ -239,8 +237,7 @@ fn glyph_gradient_brush_transform_preserves_srgb_and_linear_midpoints() {
                         space: TextGradientSpace::Bounds,
                     })),
                 &font,
-                registry.freeze(&[handle], &pool).unwrap(),
-                &pool,
+                registry.freeze(&[handle]).unwrap(),
                 Some(brush_transform),
                 color_space,
             );

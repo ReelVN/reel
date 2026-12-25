@@ -74,12 +74,8 @@ fn fixture() -> (
         ));
         handles.push(handle);
     }
-    let snapshot = registry.freeze(&handles, &pool).unwrap();
-    (
-        frame_from_widget(widget, snapshot, &pool),
-        registry,
-        handles,
-    )
+    let snapshot = registry.freeze(&handles).unwrap();
+    (frame_from_widget(widget, snapshot), registry, handles)
 }
 #[test]
 fn shared_page_views_keep_color() {

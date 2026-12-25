@@ -158,7 +158,7 @@ impl TextScene {
             .bridge
             .record(FrameId(index as u64 + 1))
             .map_err(error)?;
-        let snapshot = registry.freeze(handles, pool).map_err(error)?;
+        let snapshot = registry.freeze(handles).map_err(error)?;
         source
             .compile(
                 snapshot,
@@ -167,8 +167,6 @@ impl TextScene {
                     physical_size: SIZE,
                 },
                 &[],
-                r01_fixture::limits(),
-                pool,
             )
             .map_err(error)
     }

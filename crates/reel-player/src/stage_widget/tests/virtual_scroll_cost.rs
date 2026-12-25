@@ -67,17 +67,7 @@ fn scrolling_to_a_distant_measured_target_keeps_the_widget_count_bounded() {
                 default_font: Some(font.clone()),
             },
         );
-        let mut bridge = PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
         let mut peak = 0;
         for frame in 1..10 {
             driver.sync(&mut bridge, root_id).unwrap();

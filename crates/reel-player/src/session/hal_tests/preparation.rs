@@ -82,22 +82,21 @@ impl Fixture {
     }
 
     fn render(&mut self) -> PresentationResult<RecordedProjection> {
-        let result = self
-            .view
-            .render(&mut self.backend, &mut self.host, |bridge, id, info| {
-                self.builds += 1;
-                Ok(crate::player::build_frame(
-                    bridge,
-                    self.root,
-                    id,
-                    info,
-                    &self.pool,
-                    &[],
-                    Some(&self.story),
-                )?
-                .map(|(frame, receipt)| (frame, receipt.unwrap())))
-            })
-            .unwrap();
+        let result =
+            self.view
+                .render(&mut self.backend, &mut self.host, |bridge, id, info| {
+                    self.builds += 1;
+                    Ok(crate::player::build_frame(
+                        bridge,
+                        self.root,
+                        id,
+                        info,
+                        &[],
+                        Some(&self.story),
+                    )?
+                    .map(|(frame, receipt)| (frame, receipt.unwrap())))
+                })
+                .unwrap();
         if let Some(receipt) = &result.accepted {
             self.story
                 .presented_frame(
@@ -225,31 +224,6 @@ fn refusal_keeps_the_old_view_and_rebuilds_the_animated_stage_once() {
     );
 }
 
-#[test]
-fn compile_budget_refusal_preserves_input_until_a_new_drawing_fits() {
-    let mut f = Fixture::new();
-    f.sync(0);
-    let accepted = f.render().accepted.unwrap().key();
-    f.complete();
-    f.sync(0);
-    f.sync(250_000_000);
-    let full = std::mem::replace(
-        &mut f.pool,
-        BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: 1,
-            },
-        ),
-    );
-    assert!(f.render().refused.is_some());
-    assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
-    assert_eq!(f.view.bridge.pending_count(), 0);
-    f.pool = full;
-    assert!(f.render().accepted.is_some());
-    assert_ne!(f.view.bridge.accepted_key(), Some(&accepted));
-}
 #[test]
 fn busy_candidate_cancelled_on_surface_change_cannot_publish_geometry() {
     let mut f = Fixture::new();
@@ -487,15 +461,12 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
             Ok(Some((
                 recorded
                     .compile(
-                        ResourceSnapshot::capture(std::iter::once(Ok(source.clone())), &f.pool)
-                            .unwrap(),
+                        ResourceSnapshot::capture(std::iter::once(Ok(source.clone()))).unwrap(),
                         FrameInfo {
                             logical_size: [640., 420.],
                             physical_size: info.physical_size,
                         },
                         &[],
-                        BuildLimits { max_bytes: 8 << 20 },
-                        &f.pool,
                     )
                     .unwrap(),
                 receipt,

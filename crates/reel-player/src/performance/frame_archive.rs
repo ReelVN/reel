@@ -1,9 +1,7 @@
 //! Same-build accepted-frame artifacts for offline renderer analysis.
-#[cfg(target_os = "vita")]
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_ui::frame::SavedRetainedScene;
 #[cfg(target_os = "vita")]
-use reel_ui::frame::{BuildLimits, FrameDrawing, RenderFrame, RetainBuild, StepBudget};
+use reel_ui::frame::{FrameDrawing, RenderFrame, RetainBuild, StepBudget};
 #[cfg(target_os = "vita")]
 use std::{
     io,
@@ -37,22 +35,11 @@ pub(crate) fn save(
     assets: &crate::assets::Assets,
     path: &Path,
 ) -> io::Result<()> {
-    let pool = BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 1024,
-            max_bytes: 32 << 20,
-        },
-    );
-    let limits = BuildLimits {
-        max_bytes: 16 << 20,
-    };
     let error = |e| io::Error::other(format!("retain measured frame: {e:?}"));
-    let mut build = RetainBuild::new(frame, None, limits, &pool).map_err(error)?;
+    let mut build = RetainBuild::new(frame, None).map_err(error)?;
     let mut budget = StepBudget {
         max_commands: 1024,
         max_units: 4096,
-        max_bytes: 1 << 20,
     };
     loop {
         let progress = build.step(budget).map_err(error)?;
@@ -60,7 +47,6 @@ pub(crate) fn save(
             break;
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
     let retained = build.finish().map_err(error)?;
     recover_pixels(

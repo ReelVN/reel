@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Portable semantic frame compiler targeting backend-neutral render plans.
-use crate::bridge::{CandidateGuard, CandidateKey, RecordedSource};
+use crate::bridge::{Candidate, CandidateKey, RecordedSource};
 use crate::resources::{ResourceHandle, ResourceSnapshot};
 use crate::{
     app::{GroupMetadata, PresentedGeometryView, VisualLayerKind},
@@ -15,7 +15,7 @@ use crate::{
     peniko::{self, Brush, Gradient, ImageBrush, Style},
 };
 use reel_core::{
-    budget::{BudgetPool, BudgetTicket},
+    budget::BudgetPool,
     identity::{FrameId, SurfaceEpoch},
 };
 use std::{
@@ -47,23 +47,16 @@ pub struct FrameInfo {
     pub physical_size: [u32; 2],
 }
 #[derive(Clone, Copy, Debug)]
-pub struct BuildLimits {
-    pub max_bytes: u64,
-}
-#[derive(Clone, Copy, Debug)]
 pub struct StepBudget {
     pub max_commands: u32,
     pub max_units: u64,
-    pub max_bytes: u64,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildProgress {
     pub complete: bool,
     pub commands: u32,
     pub units: u64,
-    pub bytes: u64,
     pub minimum_units: u64,
-    pub minimum_bytes: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordLocation {
@@ -394,10 +387,9 @@ pub struct RenderFrame {
 }
 #[derive(Debug)]
 struct FrameData {
-    _guard: CandidateGuard,
+    candidate: Arc<Candidate>,
     key: CandidateKey,
     info: FrameInfo,
-    geometry: Arc<PresentedGeometryView>,
     drawing: Arc<FrameDrawing>,
     subtrees: Vec<FrameSubtree>,
     transition_roots: Vec<Option<WidgetId>>,
@@ -414,7 +406,6 @@ pub struct FrameDrawing {
     transitions: Vec<SceneTransition>,
     feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>>,
     _feedback_capture: Option<FeedbackCapture>,
-    ticket: BudgetTicket,
 }
 type FrameSubtree = crate::app::SubtreePaint;
 impl FrameDrawing {
@@ -481,10 +472,6 @@ impl FrameDrawing {
     pub fn transitions(&self) -> &[SceneTransition] {
         &self.transitions
     }
-    /// Storage charged to this drawing, excluding separate resource and nested drawing tickets.
-    pub fn accounted_bytes(&self) -> u64 {
-        self.ticket.bytes()
-    }
 }
 impl RenderFrame {
     /// Pin completed feedback before presentation or native submission.
@@ -512,7 +499,7 @@ impl RenderFrame {
         self.inner.info
     }
     pub fn geometry(&self) -> &PresentedGeometryView {
-        &self.inner.geometry
+        &self.inner.candidate.geometry
     }
     /// Borrow commands from the current drawing.
     pub fn commands(&self) -> Commands<'_> {
@@ -524,9 +511,33 @@ impl RenderFrame {
     pub fn resources(&self) -> &ResourceSnapshot {
         &self.inner.drawing.resources
     }
-    /// Storage charged to this frame's own drawing, shared by all frame clones.
-    pub fn accounted_bytes(&self) -> u64 {
-        self.inner.drawing.accounted_bytes()
+    /// Capacity of this frame's command arrays and payloads, including masks
+    /// and recording metadata. Excludes pixel buffers, prior scenes and input geometry.
+    pub fn storage_bytes(&self) -> u64 {
+        let d = self.drawing();
+        let payloads = d
+            .commands()
+            .iter()
+            .chain(d.masks.values().flat_map(|mask| mask.commands().iter()))
+            .map(retained::command_payload_bytes)
+            .sum::<u64>();
+        let metadata = size_of::<FrameData>()
+            + size_of::<FrameDrawing>()
+            + self.inner.subtrees.capacity() * size_of::<FrameSubtree>()
+            + self.inner.transition_roots.capacity() * size_of::<Option<WidgetId>>()
+            + d.recordings.capacity() * size_of::<Option<RecordingSource>>()
+            + d.recordings
+                .iter()
+                .flatten()
+                .map(|r| r.mask_path.capacity() * size_of::<record::MaskId>())
+                .sum::<usize>()
+            + d.capture_exclusions.capacity() * size_of::<Range<usize>>()
+            + d.masks.len() * size_of::<FrameMask>()
+            + d.transitions.capacity() * size_of::<SceneTransition>()
+            + d.feedback_snapshots.as_ref().map_or(0, |items| {
+                items.len() * (size_of::<FeedbackSnapshot>() + size_of::<Arc<FeedbackSnapshot>>())
+            });
+        (d.command_capacity_bytes() + metadata) as u64 + payloads
     }
 }
 
@@ -536,90 +547,14 @@ enum ScopeKind {
     Group,
 }
 mod build;
-use build::{DrawingBudget, storage_bytes, growth_bytes};
 
 mod validation;
 use validation::{finite, inflate_aa, valid_composite, validate_op};
-fn geometry_bytes(g: &Geometry) -> Option<usize> {
-    match g {
-        Geometry::Path(p) => p.elements().len().checked_mul(size_of::<PathEl>()),
-        _ => Some(0),
-    }
-}
-fn stroke_bytes(s: &Stroke) -> Option<usize> {
-    s.dash_pattern.len().checked_mul(size_of::<f64>())
-}
-fn brush_bytes(b: &imaging::Brush) -> Option<usize> {
-    match b {
-        imaging::Brush::Gradient(g) => g.stops.len().checked_mul(size_of::<peniko::ColorStop>()),
-        _ => Some(0),
-    }
-}
 fn filter_chain(group: &record::Group) -> Option<&[Filter]> {
     use imaging::filter::FilterEffects;
     match &group.filters {
         FilterEffects::Chain(filters) => Some(filters),
         FilterEffects::Graph(_) => None,
-    }
-}
-fn clip_bytes(c: &Clip) -> Option<usize> {
-    match c {
-        Clip::Fill { shape, .. } => geometry_bytes(shape),
-        Clip::Stroke { shape, stroke, .. } => {
-            geometry_bytes(shape)?.checked_add(stroke_bytes(stroke)?)
-        }
-    }
-}
-fn payload_bytes(scene: &Scene, c: &Command) -> Option<usize> {
-    match c {
-        Command::PushClip(id) => clip_bytes(scene.clip(*id)),
-        Command::PushGroup(id) => {
-            let g = scene.group(*id);
-            filter_chain(g)
-                .map_or(0, std::mem::size_of_val)
-                .checked_add(g.clip.as_ref().map_or(Some(0), clip_bytes)?)
-        }
-        Command::Draw(id) => match scene.draw_op(*id) {
-            Draw::Fill { shape, brush, .. } => {
-                geometry_bytes(shape)?.checked_add(brush_bytes(brush)?)
-            }
-            Draw::Stroke {
-                shape,
-                stroke,
-                brush,
-                ..
-            } => geometry_bytes(shape)?
-                .checked_add(stroke_bytes(stroke)?)?
-                .checked_add(brush_bytes(brush)?),
-            Draw::GlyphRun(g) => g
-                .glyphs
-                .len()
-                .checked_mul(size_of::<record::Glyph>())?
-                .checked_add(
-                    g.normalized_coords
-                        .len()
-                        .checked_mul(size_of::<imaging::NormalizedCoord>())?,
-                )?
-                .checked_add(brush_bytes(&g.brush)?)?
-                .checked_add(match &g.style {
-                    Style::Stroke(s) => stroke_bytes(s)?,
-                    _ => 0,
-                }),
-            _ => Some(0),
-        },
-        Command::PushContext(id) => {
-            let c = scene.context(*id).as_ref(scene);
-            let n = match c.kind {
-                imaging::ContextKindRef::Named(s) => s.len(),
-                _ => 0,
-            };
-            n.checked_add(match c.value {
-                imaging::ContextValueRef::Str(s) => s.len(),
-                _ => 0,
-            })?
-            .checked_add(c.source.map_or(0, |s| s.file.len()))
-        }
-        _ => Some(0),
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]

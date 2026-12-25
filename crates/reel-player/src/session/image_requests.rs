@@ -122,9 +122,7 @@ impl Game {
         bridge: &PresentationBridge,
         root: WidgetId,
     ) -> Result<bool, Error> {
-        let geometry = bridge
-            .layout_geometry()
-            .map_err(crate::player::record_failure)?;
+        let geometry = bridge.layout_geometry();
         Ok(view.virtual_images_visible_ready(
             bridge.root(),
             Self::physical_stages(bridge, root),
@@ -208,9 +206,7 @@ impl Game {
         } else {
             self.sync_popups(bridge, root_id);
         }
-        let geometry = bridge
-            .layout_geometry()
-            .map_err(crate::player::record_failure)?;
+        let geometry = bridge.layout_geometry();
         let mut regions = BTreeMap::new();
         let mut demand = BTreeMap::new();
         for stage in Self::physical_stages(bridge, root_id) {

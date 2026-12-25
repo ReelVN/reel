@@ -39,7 +39,7 @@ fn fixture() -> Fixture {
 }
 fn accept_view(root: &mut RenderRoot, presented: bool) {
     if presented {
-        let (_, view) = root.record_presented_geometry(support::limits()).unwrap();
+        let (_, view) = root.record_presented_geometry();
         root.set_input_geometry_source(InputGeometrySource::Presented(Some(Arc::new(view))));
     }
 }
@@ -426,16 +426,14 @@ fn modal_traps_input_restores_nested_focus_and_releases_capture_in_both_geometry
 #[test]
 fn modal_activation_follows_acceptance_and_clear_preserves_restoration() {
     let f = fixture();
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
     assert_eq!(bridge.handle_text_event(tab(false)), Handled::Yes);
     assert_eq!(bridge.root().focused_widget(), None);
     let initial = bridge.record(FrameId(1)).unwrap();
     bridge.resolve(accept(&initial));
     bridge.handle_text_event(tab(false));
     assert_eq!(bridge.root().focused_widget(), Some(f.outside));
-    bridge
-        .handle_pointer_event(mouse("down", Point::new(30., 30.)))
-        .unwrap();
+    bridge.handle_pointer_event(mouse("down", Point::new(30., 30.)));
     bridge.edit_widget(f.panel, |mut w| w.ctx.set_modal(true));
     let rejected = bridge.record(FrameId(2)).unwrap();
     assert_eq!(rejected.geometry().modal_scope(), Some(f.panel));
@@ -449,9 +447,7 @@ fn modal_activation_follows_acceptance_and_clear_preserves_restoration() {
     assert_eq!(bridge.root().pointer_capture_target(), None);
     bridge.clear();
     assert_eq!(
-        bridge
-            .handle_pointer_event(mouse("down", Point::new(30., 30.)))
-            .unwrap(),
+        bridge.handle_pointer_event(mouse("down", Point::new(30., 30.))),
         Handled::Yes
     );
     assert_eq!(bridge.handle_text_event(tab(false)), Handled::Yes);
@@ -465,7 +461,7 @@ fn modal_activation_follows_acceptance_and_clear_preserves_restoration() {
 #[test]
 fn explicit_focus_requires_visible_accepted_control_and_respects_modal_gates() {
     let f = fixture();
-    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), bridge_limits()).unwrap();
+    let mut bridge = PresentationBridge::new(f.root, SurfaceEpoch(1), 4);
     assert!(!bridge.request_focus(f.first, reel_ui::input::FocusVisibility::Show));
     bridge.edit_widget(f.panel, |mut w| {
         let mut panel = w.downcast::<StageGroup>();
@@ -508,7 +504,7 @@ fn explicit_focus_requires_visible_accepted_control_and_respects_modal_gates() {
         "container is not a focusable control"
     );
     assert!(bridge.request_focus(f.first, reel_ui::input::FocusVisibility::Show));
-    bridge.set_input_gates(&[f.second]).unwrap();
+    bridge.set_input_gates(&[f.second]);
     assert!(!bridge.request_focus(f.second, reel_ui::input::FocusVisibility::Show));
     assert_eq!(bridge.root().focused_widget(), Some(f.first));
     bridge.clear();

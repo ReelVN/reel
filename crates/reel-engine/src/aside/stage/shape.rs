@@ -166,7 +166,6 @@ impl Shape {
         heap: &Heap,
         fields: Value,
         origin: Option<&Arc<str>>,
-        projection_pool: &BudgetPool,
     ) -> Result<InitialProjection, AdapterError> {
         let mut input_declaration = None;
         let mut warp_source = None;
@@ -186,8 +185,7 @@ impl Shape {
                 } else {
                     (raw_source, raw_rect)
                 };
-                let (geometry, stamp) =
-                    image::Geometry::read(heap, &dict, projection_pool, None, None)?;
+                let (geometry, stamp) = image::Geometry::read(heap, &dict, None, None)?;
                 warp_source = stamp.map(Box::new);
                 let source = if self == Self::Video {
                     let path = text::read_string(heap, asset)?;

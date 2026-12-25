@@ -112,7 +112,6 @@ fn scrollbar_capture_continues_across_rotated_accepted_frames() {
     let world = f
         .bridge
         .layout_geometry()
-        .unwrap()
         .get(widget)
         .unwrap()
         .window_transform;

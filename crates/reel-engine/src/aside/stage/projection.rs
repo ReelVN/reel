@@ -275,7 +275,6 @@ impl StageBinding {
                         let (geometry, warp_source) = image::Geometry::read(
                             heap,
                             &dict,
-                            &self.projection_pool,
                             corners.as_ref(),
                             warp.as_ref().zip(binding.warp_source.as_deref()),
                         )?;

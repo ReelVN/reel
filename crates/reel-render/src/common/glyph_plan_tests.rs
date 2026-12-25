@@ -145,8 +145,8 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     let mut widget = r01_fixture::RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let snapshot = registry.freeze(&[handle], &pool).unwrap();
-    let frame = r01_fixture::build(bridge.record(FrameId(1)).unwrap(), snapshot, &pool);
+    let snapshot = registry.freeze(&[handle]).unwrap();
+    let frame = r01_fixture::build(bridge.record(FrameId(1)).unwrap(), snapshot);
     let group = frame
         .commands()
         .iter()
@@ -181,8 +181,7 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     let mut bridge = r01_fixture::widget_bridge(excluded, Affine::IDENTITY);
     let frame = r01_fixture::build(
         bridge.record(FrameId(2)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
     let mut probe = Probe::default();
     Plan::collect(
@@ -206,8 +205,7 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
     let frame = r01_fixture::build(
         bridge.record(FrameId(3)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
     let mut probe = Probe::default();
     Plan::collect(
@@ -246,14 +244,12 @@ fn finite_visual_frame(groups: usize) -> RenderFrame {
         }
         scene.pop_group();
     }
-    let pool = r01_fixture::pool();
     let mut widget = r01_fixture::RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
     r01_fixture::build(
         bridge.record(FrameId(1)).unwrap(),
-        r01_fixture::empty_snapshot(&pool),
-        &pool,
+        r01_fixture::empty_snapshot(),
     )
 }
 

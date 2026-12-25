@@ -59,19 +59,16 @@ fn compile_scene(scene: Scene) -> RenderFrame {
     let mut widget = RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let pool = pool();
     bridge
         .record(FrameId(1))
         .unwrap()
         .compile(
-            empty_snapshot(&pool),
+            empty_snapshot(),
             FrameInfo {
                 logical_size: [960., 544.],
                 physical_size: SIZE,
             },
             &[],
-            limits(),
-            &pool,
         )
         .unwrap()
 }

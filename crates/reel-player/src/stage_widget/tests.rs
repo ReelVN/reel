@@ -18,10 +18,9 @@ use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_engine::{Epoch, Reading, SessionId};
 use reel_ui::{
-    app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
+    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     bridge::{
-        BridgeLimits, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
-        RecordedSource,
+        NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome, RecordedSource,
     },
     dpi::PhysicalSize,
     kurbo::{Affine, Rect},
@@ -29,7 +28,7 @@ use reel_ui::{
 };
 #[cfg(feature = "gpu-tests")]
 use reel_ui::{
-    frame::{BuildLimits, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     resources::ResourceSnapshot,
 };
 use std::sync::Arc;
@@ -193,17 +192,7 @@ impl Fixture {
                 default_font: font,
             },
         );
-        let bridge = PresentationBridge::new(
-            root_widget,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let bridge = PresentationBridge::new(root_widget, SurfaceEpoch(1), 4);
         Self {
             ui,
             bridge,
@@ -257,14 +246,7 @@ impl Fixture {
     fn render_frame(&mut self) -> RenderFrame {
         let source = self.record();
         self.accept(&source);
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 32 << 20,
-            },
-        );
-        let resources = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
+        let resources = ResourceSnapshot::capture(std::iter::empty()).unwrap();
         source
             .source
             .compile(
@@ -274,8 +256,6 @@ impl Fixture {
                     physical_size: [640, 420],
                 },
                 &[],
-                BuildLimits { max_bytes: 8 << 20 },
-                &pool,
             )
             .unwrap()
     }
@@ -1150,7 +1130,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         image::{Yuv420Image, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
     };
     use reel_ui::{
-        frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp},
+        frame::{FrameDraw, FrameInfo, FrameOp},
         peniko::Brush,
         resources::{ResourceRegistry, ResourceSnapshot},
         stage::ImageSource,
@@ -1170,13 +1150,6 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         QueueLimits {
             max_requests: 4,
             max_bytes: 24,
-        },
-    );
-    let frames = BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 100,
-            max_bytes: 32 << 20,
         },
     );
     let mut registry = ResourceRegistry::new(4, 64 << 10).unwrap();
@@ -1285,8 +1258,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
         f.accept(&source);
         assert!(!f.ui.images_pending());
         let snapshot =
-            ResourceSnapshot::capture(f.ui.image_resources().iter().cloned().map(Ok), &frames)
-                .unwrap();
+            ResourceSnapshot::capture(f.ui.image_resources().iter().cloned().map(Ok)).unwrap();
         let reel_ui::resources::ResourceView::Yuv420(image) = snapshot.leases()[0].view() else {
             panic!("planar image expected")
         };
@@ -1302,8 +1274,6 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
                     physical_size: [640, 420],
                 },
                 &[],
-                BuildLimits { max_bytes: 8 << 20 },
-                &frames,
             )
             .unwrap();
         assert!(

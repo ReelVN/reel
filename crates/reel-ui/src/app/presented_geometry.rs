@@ -5,7 +5,7 @@
 use super::{RenderRoot, VisualLayerPlan};
 use crate::core::{WidgetArenaNode, WidgetId, WidgetState};
 use kurbo::{Affine, Insets, Point, Rect, Size, Vec2};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Input geometry and scope policy. Presented(None) blocks interaction.
 #[derive(Clone, Debug)]
@@ -23,17 +23,9 @@ impl InputGeometrySource {
         }
     }
 }
-/// Bounds applied before snapshot allocation/publication.
-#[derive(Clone, Copy, Debug)]
-pub struct GeometryLimits {
-    /// Maximum export allocation peak: snapshot capacities plus temporary child IDs.
-    pub max_bytes: usize,
-}
-/// A refused export does not change the input view.
+/// A caller-provided path was too small for the selected target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeometryError {
-    /// Snapshot bytes exhausted or arithmetic overflow.
-    Bytes,
     /// Path capacity exhausted.
     Path,
 }
@@ -116,7 +108,6 @@ impl GeometryRecord {
 #[derive(Debug)]
 pub struct PresentedGeometryView {
     storage: Arc<GeometryStorage>,
-    retention_guard: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
 }
 // A transform replaces the touched pages only. The accepted frame owns its
 // old pages until its last reader retires. The live tree holds no strong view.
@@ -145,7 +136,6 @@ impl GeometryCache {
 struct GeometryStorage {
     pages: Vec<Page>,
     tree: Arc<Topology>,
-    accounting: OnceLock<Arc<dyn std::fmt::Debug + Send + Sync>>,
 }
 
 #[derive(Debug)]
@@ -156,7 +146,6 @@ struct Topology {
     scale_factor: f64,
     modal_scope: Option<WidgetId>,
     max_depth: usize,
-    scratch_peak_bytes: usize,
 }
 impl std::ops::Index<usize> for PresentedGeometryView {
     type Output = GeometryRecord;
@@ -166,23 +155,6 @@ impl std::ops::Index<usize> for PresentedGeometryView {
 }
 
 impl PresentedGeometryView {
-    pub(crate) fn storage_is_accounted(&self) -> bool {
-        self.storage.accounting.get().is_some()
-    }
-    pub(crate) fn account_storage(&self, guard: Arc<dyn std::fmt::Debug + Send + Sync>) {
-        self.storage
-            .accounting
-            .set(guard)
-            .expect("unaccounted geometry storage");
-    }
-    /// Attach host accounting to the view itself, so every Arc lease retains its charge.
-    /// Masonry does not interpret this guard or depend on the host budget implementation.
-    pub fn with_retention_guard(mut self, guard: Arc<dyn std::fmt::Debug + Send + Sync>) -> Self {
-        if self.retention_guard.is_none() {
-            self.retention_guard = Some(guard);
-        }
-        self
-    }
     /// Registered node count.
     pub fn len(&self) -> usize {
         self.storage.tree.ids.len()
@@ -190,15 +162,6 @@ impl PresentedGeometryView {
     /// Whether this frame has no records.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-    /// Upper bound for this entire snapshot, including shared pages.
-    pub fn retained_bytes(&self) -> usize {
-        Self::bytes_for_nodes(self.len()).unwrap()
-            + self.storage.tree.input_layers.len() * size_of::<WidgetId>()
-    }
-    /// Peak explicit traversal stack and temporary child-ID heap storage during export.
-    pub fn scratch_peak_bytes(&self) -> usize {
-        self.storage.tree.scratch_peak_bytes
     }
     /// DPI used by this record.
     pub fn scale_factor(&self) -> f64 {
@@ -458,47 +421,14 @@ impl GeometryRef<'_> {
     }
 }
 impl RenderRoot {
-    pub(crate) fn cached_presented_geometry(
-        &self,
-        limits: GeometryLimits,
-    ) -> Result<Option<PresentedGeometryView>, GeometryError> {
-        let cache = self.global_state.geometry.borrow();
-        if !cache.changed.is_empty() {
-            return Ok(None);
-        }
-        let Some(storage) = cache.latest.upgrade() else {
-            return Ok(None);
-        };
-        let view = PresentedGeometryView {
-            storage,
-            retention_guard: None,
-        };
-        if view
-            .retained_bytes()
-            .checked_add(view.scratch_peak_bytes())
-            .is_none_or(|bytes| bytes > limits.max_bytes)
-        {
-            return Err(GeometryError::Bytes);
-        }
-        Ok(Some(view))
-    }
-    /// Export after compose/record, charging actual registered storage and traversal workspaces.
-    pub fn capture_presented_geometry(
-        &self,
-        limits: GeometryLimits,
-    ) -> Result<PresentedGeometryView, GeometryError> {
+    /// Export the composed tree, reusing unchanged pages shared by accepted frames.
+    pub fn capture_presented_geometry(&self) -> PresentedGeometryView {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiGeometry);
         let mut cache = self.global_state.geometry.borrow_mut();
         let storage = if let Some(storage) = cache.latest.upgrade() {
-            let view = PresentedGeometryView {
-                storage,
-                retention_guard: None,
-            };
-            if view.retained_bytes() > limits.max_bytes {
-                return Err(GeometryError::Bytes);
-            }
+            let view = PresentedGeometryView { storage };
             if cache.changed.is_empty() {
-                return Ok(view);
+                return view;
             }
             let mut pages = view.storage.pages.clone();
             for &id in &cache.changed {
@@ -513,46 +443,23 @@ impl RenderRoot {
             GeometryStorage {
                 pages,
                 tree: view.storage.tree.clone(),
-                accounting: OnceLock::new(),
             }
         } else {
-            self.build_geometry(limits)?
+            self.build_geometry()
         };
         let storage = Arc::new(storage);
         cache.latest = Arc::downgrade(&storage);
         cache.changed.clear();
-        Ok(PresentedGeometryView {
-            storage,
-            retention_guard: None,
-        })
+        PresentedGeometryView { storage }
     }
 
-    fn build_geometry(&self, limits: GeometryLimits) -> Result<GeometryStorage, GeometryError> {
+    fn build_geometry(&self) -> GeometryStorage {
         struct Visit<'a> {
             node: crate::tree_arena::ArenaRef<'a, WidgetArenaNode>,
             parent: Option<(usize, usize)>,
             depth: usize,
         }
         let registered = self.global_state.registered_widgets;
-        let snapshot_bytes = PresentedGeometryView::bytes_for_nodes(registered)
-            .and_then(|bytes| {
-                bytes.checked_add(
-                    self.global_state
-                        .input_layers
-                        .len()
-                        .checked_mul(size_of::<WidgetId>())?,
-                )
-            })
-            .ok_or(GeometryError::Bytes)?;
-        let stack_bytes = registered
-            .checked_mul(size_of::<Visit<'_>>())
-            .ok_or(GeometryError::Bytes)?;
-        if snapshot_bytes
-            .checked_add(stack_bytes)
-            .is_none_or(|n| n > limits.max_bytes)
-        {
-            return Err(GeometryError::Bytes);
-        }
         let mut pages: Vec<Page> = Vec::with_capacity(registered.div_ceil(PAGE));
         let mut tree = Topology {
             children: Vec::with_capacity(registered - 1),
@@ -561,7 +468,6 @@ impl RenderRoot {
             scale_factor: self.global_state.scale_factor,
             modal_scope: None,
             max_depth: 0,
-            scratch_peak_bytes: stack_bytes,
         };
         let root = self
             .widget_arena
@@ -582,21 +488,6 @@ impl RenderRoot {
         }) = pending.pop()
         {
             let children = node.item.widget.children_ids();
-            let child_bytes = if children.spilled() {
-                children.capacity() * size_of::<WidgetId>()
-            } else {
-                0
-            };
-            let scratch_bytes = stack_bytes
-                .checked_add(child_bytes)
-                .ok_or(GeometryError::Bytes)?;
-            if snapshot_bytes
-                .checked_add(scratch_bytes)
-                .is_none_or(|n| n > limits.max_bytes)
-            {
-                return Err(GeometryError::Bytes);
-            }
-            tree.scratch_peak_bytes = tree.scratch_peak_bytes.max(scratch_bytes);
             tree.max_depth = tree.max_depth.max(depth);
             let index = tree.ids.len();
             if let Some((_, slot)) = parent {
@@ -629,20 +520,15 @@ impl RenderRoot {
             }
         }
         tree.ids.sort_unstable_by_key(|e| e.0.to_raw());
-        Ok(GeometryStorage {
+        GeometryStorage {
             pages,
             tree: Arc::new(tree),
-            accounting: OnceLock::new(),
-        })
+        }
     }
     /// Actual rewrite/layout/compose/paint and matching geometry in a single operation.
-    pub fn record_presented_geometry(
-        &mut self,
-        limits: GeometryLimits,
-    ) -> Result<(VisualLayerPlan, PresentedGeometryView), GeometryError> {
-        let (plan, _accessibility) = self.redraw();
-        let geometry = self.capture_presented_geometry(limits)?;
-        Ok((plan, geometry))
+    pub fn record_presented_geometry(&mut self) -> (VisualLayerPlan, PresentedGeometryView) {
+        let (plan, _) = self.redraw();
+        (plan, self.capture_presented_geometry())
     }
     /// Current explicit input source.
     pub fn input_geometry_source(&self) -> &InputGeometrySource {
@@ -666,7 +552,7 @@ impl RenderRoot {
         self.run_rewrite_passes();
     }
     /// Reserve reusable pointer routes before presentation; existing active paths are preserved.
-    pub fn configure_input_path_storage(&mut self, limit: usize) -> usize {
+    pub fn configure_input_path_storage(&mut self, limit: usize) {
         self.global_state.max_input_path = limit;
         self.global_state.pointer_route = Vec::with_capacity(limit);
         self.global_state.navigation_walk = Vec::with_capacity(limit);
@@ -681,57 +567,6 @@ impl RenderRoot {
                 *path = replacement;
             }
         }
-        self.input_path_storage_bytes()
-    }
-    /// Retained route arrays and device/contact records.
-    pub fn input_path_storage_bytes(&self) -> usize {
-        let s = &self.global_state;
-        let contact_paths: usize = std::iter::once(&s.pointer)
-            .chain(&s.other_pointers)
-            .map(|p| p.active_path.capacity() + p.hovered_path.capacity())
-            .sum();
-        (s.pointer_route.capacity()
-            + s.navigation_walk.capacity()
-            + s.pointer_active_spare.capacity()
-            + s.pointer_hover_spare.capacity()
-            + contact_paths)
-            * size_of::<WidgetId>()
-            + 6 * size_of::<Vec<WidgetId>>()
-            + size_of::<Box<[WidgetId]>>()
-            + std::mem::size_of_val(s.input_gates.as_ref())
-            + s.other_pointers.capacity() * size_of::<super::pointer::PointerContact>()
-    }
-
-    /// Planned storage for a root with only its primary pointer.
-    pub fn input_path_storage_bytes_for(limit: usize) -> Option<usize> {
-        Self::planned_pointer_storage(limit, 0, 0)
-    }
-
-    pub(crate) fn planned_input_storage(
-        &self,
-        depth: usize,
-        event: Option<&crate::core::PointerEvent>,
-    ) -> Option<usize> {
-        let s = &self.global_state;
-        let additional = event.is_some_and(|event| {
-            let info = crate::core::pointer_info(event);
-            let born = matches!(event, crate::core::PointerEvent::Down(_))
-                || info.pointer_type != crate::core::PointerType::Touch;
-            born && s.pointer.info != info && !s.other_pointers.iter().any(|p| p.info == info)
-        }) as usize;
-        let count = s.other_pointers.len().checked_add(additional)?;
-        Self::planned_pointer_storage(depth, count, s.other_pointers.capacity().max(count))?
-            .checked_add(std::mem::size_of_val(s.input_gates.as_ref()))
-    }
-
-    fn planned_pointer_storage(depth: usize, others: usize, capacity: usize) -> Option<usize> {
-        let arrays = others.checked_mul(2)?.checked_add(6)?;
-        depth
-            .checked_mul(arrays)?
-            .checked_mul(size_of::<WidgetId>())?
-            .checked_add(6 * size_of::<Vec<WidgetId>>())?
-            .checked_add(size_of::<Box<[WidgetId]>>())?
-            .checked_add(capacity.checked_mul(size_of::<super::pointer::PointerContact>())?)
     }
     pub(crate) fn pointer_hit_test(&self, pos: Point, view: GeometryView<'_>) -> Option<WidgetId> {
         let hit = match view {
@@ -781,21 +616,5 @@ impl RenderRoot {
                 Ok(())
             }
         }
-    }
-}
-impl PresentedGeometryView {
-    /// Requested node/index storage plus header, before registered layer IDs.
-    pub fn bytes_for_nodes(n: usize) -> Option<usize> {
-        n.checked_mul(size_of::<GeometryRecord>() + size_of::<(WidgetId, usize)>())?
-            .checked_add(n.saturating_sub(1).checked_mul(size_of::<usize>())?)?
-            .checked_add(n.div_ceil(PAGE).checked_mul(
-                size_of::<Page>() + size_of::<Vec<GeometryRecord>>() + 2 * size_of::<usize>(),
-            )?)?
-            .checked_add(
-                size_of::<Self>()
-                    + size_of::<GeometryStorage>()
-                    + size_of::<Topology>()
-                    + 4 * size_of::<usize>(),
-            )
     }
 }

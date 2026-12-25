@@ -897,8 +897,7 @@ impl PaintCtx<'_> {
 
     /// Record centered sprites with one shared image, sampling state and lease.
     /// The rectangle supplies source pixels and aspect ratio; the transform maps
-    /// batch-local positions to widget coordinates. Failed payload admission is
-    /// reported by the frame builder at this command, preserving the accepted frame.
+    /// batch-local positions to widget coordinates.
     pub fn draw_resource_sprites<S: crate::imaging::PaintSink + ?Sized>(
         &mut self,
         painter: &mut crate::imaging::Painter<'_, S>,
@@ -906,12 +905,9 @@ impl PaintCtx<'_> {
         bounds: Rect,
         transform: Affine,
         sampler: peniko::ImageSampler,
-        instances: Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind>,
+        instances: crate::frame::SpriteInstances,
     ) {
-        if instances
-            .as_ref()
-            .is_ok_and(|values| values.as_slice().is_empty())
-        {
+        if instances.is_empty() {
             return;
         }
         self.image_draws

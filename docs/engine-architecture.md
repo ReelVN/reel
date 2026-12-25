@@ -41,7 +41,7 @@ The v2 host boundary has one owner per layer. A live game uses the same path as 
 
 ## 4. Memory budgets and ownership
 
-- **Accounting.** `BudgetPool` and `BudgetGroup` currently use shared accounts and tickets. They cover temporary storage, metadata, snapshots and completions as well as large resources. The target is to limit coarse physical domains such as the VM heap, textures, render targets, decoded assets, media buffers and mounted archive indexes.
+- **Accounting.** The VM owns its heap limit. Reel is moving physical limits to images, decode workspaces, media buffers (PCM and video), GPU textures, render targets and archive blocks. The presentation bridge bounds pending candidates by count. Geometry, input paths and frame commands follow their owners without individual budget reservations.
 - **Desktop defaults**: 1 GiB GPU resources, 1 GiB offscreen targets, 512 MiB CPU decoded assets.
 - **PS Vita**: Sized from measured MAIN/CDRAM free space and contiguous video memory; `[vita].script_memory_mib` sets the startup VM heap cap.
 - **Explicit lifetimes**: Removing a node or closing a `scope` cancels its owned tasks, activities, and media. Real-time audio callbacks never allocate, perform I/O, or block on the main thread.

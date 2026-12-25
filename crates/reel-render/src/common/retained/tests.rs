@@ -20,8 +20,8 @@ use reel_ui::{
     resources::{ColorEncoding, ResourceLease, ResourceRegistry, ResourceSnapshot},
 };
 
-fn retained(frame: &RenderFrame, pool: &BudgetPool) -> RetainedScene {
-    let mut build = RetainBuild::new(frame, None, f::limits(), pool).unwrap();
+fn retained(frame: &RenderFrame) -> RetainedScene {
+    let mut build = RetainBuild::new(frame, None).unwrap();
     let mut budget = f::step_budget();
     loop {
         let progress = build.step(budget).unwrap();
@@ -29,7 +29,6 @@ fn retained(frame: &RenderFrame, pool: &BudgetPool) -> RetainedScene {
             return build.finish().unwrap();
         }
         budget.max_units = budget.max_units.max(progress.minimum_units);
-        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
     }
 }
 fn build(
@@ -38,7 +37,6 @@ fn build(
     target: Option<WidgetId>,
     previous: &RetainedScene,
     resources: ResourceSnapshot,
-    pool: &BudgetPool,
 ) -> RenderFrame {
     bridge
         .record(FrameId(id))
@@ -55,8 +53,6 @@ fn build(
                 progress: 0.5,
                 mask: None,
             }],
-            f::limits(),
-            pool,
         )
         .unwrap()
 }
@@ -85,25 +81,16 @@ fn fill(color: Color) -> Scene {
     });
     scene
 }
-fn old(pool: &BudgetPool) -> RetainedScene {
+fn old() -> RetainedScene {
     let mut bridge = f::widget_bridge(f::RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let frame = f::build(
-        bridge.record(FrameId(1)).unwrap(),
-        f::empty_snapshot(pool),
-        pool,
-    );
-    retained(&frame, pool)
+    let frame = f::build(bridge.record(FrameId(1)).unwrap(), f::empty_snapshot());
+    retained(&frame)
 }
 
 #[test]
 fn ordinary_frames_do_not_allocate_a_retained_plan() {
-    let pool = f::pool();
     let mut bridge = f::widget_bridge(f::RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let frame = f::build(
-        bridge.record(FrameId(1)).unwrap(),
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = f::build(bridge.record(FrameId(1)).unwrap(), f::empty_snapshot());
     let budgets = Budgets::new(Default::default());
     let plan = Plan::collect(
         std::iter::once(&frame),
@@ -123,8 +110,7 @@ fn ordinary_frames_do_not_allocate_a_retained_plan() {
 
 #[test]
 fn an_earlier_empty_transition_mask_mapping_invalidates_the_later_backdrop() {
-    let pool = f::pool();
-    let previous = old(&pool);
+    let previous = old();
     let mut parent = f::RecordWidget::new(fill(Color::WHITE));
     let mut targets = Vec::new();
     for x in [0., 80.] {
@@ -152,7 +138,7 @@ fn an_earlier_empty_transition_mask_mapping_invalidates_the_later_backdrop() {
             .record(FrameId(id))
             .unwrap()
             .compile(
-                f::empty_snapshot(&pool),
+                f::empty_snapshot(),
                 FrameInfo {
                     logical_size: [400., 300.],
                     physical_size: [400, 300],
@@ -167,8 +153,6 @@ fn an_earlier_empty_transition_mask_mapping_invalidates_the_later_backdrop() {
                         mask: (index == 0).then(|| mask.clone()),
                     })
                     .collect::<Vec<_>>(),
-                f::limits(),
-                &pool,
             )
             .unwrap()
     };
@@ -214,8 +198,7 @@ fn an_earlier_empty_transition_mask_mapping_invalidates_the_later_backdrop() {
 
 #[test]
 fn unchanged_prefix_hits_while_parent_paint_transform_and_clip_invalidate() {
-    let pool = f::pool();
-    let previous = old(&pool);
+    let previous = old();
     let child = f::RecordWidget::new(Scene::new()).prepare();
     let target = child.id();
     let mut parent = f::RecordWidget::new(fill(Color::WHITE));
@@ -225,14 +208,7 @@ fn unchanged_prefix_hits_while_parent_paint_transform_and_clip_invalidate() {
     let mut bridge = f::bridge(fixture::root(parent).0);
     let budgets = Budgets::new(Default::default());
     let cache = Cache::default();
-    let first = build(
-        &mut bridge,
-        1,
-        Some(target),
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let first = build(&mut bridge, 1, Some(target), &previous, f::empty_snapshot());
     let cold = plan(&first, &cache, &budgets);
     let key = cold.entries[cold.warm.unwrap()].key.clone();
     let token = cache
@@ -240,14 +216,7 @@ fn unchanged_prefix_hits_while_parent_paint_transform_and_clip_invalidate() {
         .unwrap();
     cache.stage(token, (), 400 * 300 * 4, false);
     cache.complete(token);
-    let stable = build(
-        &mut bridge,
-        2,
-        Some(target),
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let stable = build(&mut bridge, 2, Some(target), &previous, f::empty_snapshot());
     let hot = plan(&stable, &cache, &budgets);
     assert!(hot.warm.is_none());
     assert!(hot.has_cached());
@@ -258,28 +227,14 @@ fn unchanged_prefix_hits_while_parent_paint_transform_and_clip_invalidate() {
     bridge.edit_widget(root, |mut widget| {
         widget.ctx.set_transform(Affine::translate((13., 7.)))
     });
-    let moved = build(
-        &mut bridge,
-        3,
-        Some(target),
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let moved = build(&mut bridge, 3, Some(target), &previous, f::empty_snapshot());
     assert!(plan(&moved, &cache, &budgets).warm.is_some());
     bridge.edit_widget(root, |mut widget| {
         let mut widget = widget.downcast::<f::RecordWidget>();
         widget.widget.inner.clip = Rect::new(20., 10., 300., 200.);
         widget.ctx.request_layout();
     });
-    let clipped = build(
-        &mut bridge,
-        4,
-        Some(target),
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let clipped = build(&mut bridge, 4, Some(target), &previous, f::empty_snapshot());
     let clipped = plan(&clipped, &cache, &budgets);
     assert!(clipped.entries[0].key != key);
     drop(first);
@@ -290,14 +245,7 @@ fn unchanged_prefix_hits_while_parent_paint_transform_and_clip_invalidate() {
         widget.widget.own = fill(Color::from_rgb8(20, 40, 80));
         widget.ctx.request_render();
     });
-    let painted = build(
-        &mut bridge,
-        5,
-        Some(target),
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let painted = build(&mut bridge, 5, Some(target), &previous, f::empty_snapshot());
     let painted = plan(&painted, &cache, &budgets);
     assert!(painted.entries[0].key != clipped.entries[0].key);
 }
@@ -339,18 +287,16 @@ fn cold_frontier_requests_old_images_and_hot_input_requests_only_new_images() {
     let mut old_bridge = f::widget_bridge(image_widget(&old_image), Affine::IDENTITY);
     let old_frame = f::build(
         old_bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(old_image.clone())].into_iter(), &pool).unwrap(),
-        &pool,
+        ResourceSnapshot::capture([Ok(old_image.clone())].into_iter()).unwrap(),
     );
-    let previous = retained(&old_frame, &pool);
+    let previous = retained(&old_frame);
     let mut bridge = f::widget_bridge(image_widget(&new_image), Affine::IDENTITY);
     let frame = build(
         &mut bridge,
         2,
         None,
         &previous,
-        ResourceSnapshot::capture([Ok(new_image.clone())].into_iter(), &pool).unwrap(),
-        &pool,
+        ResourceSnapshot::capture([Ok(new_image.clone())].into_iter()).unwrap(),
     );
     let budgets = Budgets::new(Default::default());
     let cache = Cache::default();
@@ -426,25 +372,10 @@ fn cold_frontier_requests_old_images_and_hot_input_requests_only_new_images() {
 
 #[test]
 fn cancelled_pending_tokens_cannot_complete_replacement_outputs() {
-    let pool = f::pool();
-    let previous = old(&pool);
+    let previous = old();
     let mut bridge = f::widget_bridge(f::RecordWidget::new(Scene::new()), Affine::IDENTITY);
-    let a = build(
-        &mut bridge,
-        1,
-        None,
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
-    let b = build(
-        &mut bridge,
-        2,
-        None,
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let a = build(&mut bridge, 1, None, &previous, f::empty_snapshot());
+    let b = build(&mut bridge, 2, None, &previous, f::empty_snapshot());
     let budgets = Budgets::new(Default::default());
     let plan = plan(&a, &Cache::default(), &budgets);
     let key = plan.entries[0].key.clone();
@@ -544,19 +475,11 @@ fn cached_old_drawing_requests_no_glyph_raster_or_atlas_work() {
     let mut bridge = f::bridge(root);
     let old_frame = f::build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
-    let previous = retained(&old_frame, &pool);
+    let previous = retained(&old_frame);
     let mut bridge = f::widget_bridge(f::RecordWidget::new(Scene::new()), Affine::IDENTITY);
-    let frame = build(
-        &mut bridge,
-        2,
-        None,
-        &previous,
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(&mut bridge, 2, None, &previous, f::empty_snapshot());
     let budgets = Budgets::new(Default::default());
     let cache = Cache::default();
     let cold = plan(&frame, &cache, &budgets);
@@ -601,13 +524,8 @@ fn cached_old_drawing_requests_no_glyph_raster_or_atlas_work() {
 
 #[test]
 fn selected_intervals_merge_per_drawing_and_preserve_gaps() {
-    let pool = f::pool();
     let mut bridge = f::widget_bridge(f::RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let frame = f::build(
-        bridge.record(FrameId(1)).unwrap(),
-        f::empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = f::build(bridge.record(FrameId(1)).unwrap(), f::empty_snapshot());
     let identity = frame.drawing() as *const _ as usize;
     let spans = vec![
         (identity, 30..40),

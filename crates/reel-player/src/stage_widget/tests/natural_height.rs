@@ -257,17 +257,7 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
                 default_font: None,
             },
         );
-        let mut bridge = PresentationBridge::new(
-            render,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let mut bridge = PresentationBridge::new(render, SurfaceEpoch(1), 4);
         let mut frame = 0;
         for _ in 0..10 {
             d.sync(&mut bridge, root).unwrap();
@@ -477,17 +467,7 @@ fn natural_scroll_motion(wheel: bool) {
                 default_font: None,
             },
         );
-        let mut bridge = PresentationBridge::new(
-            render,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let mut bridge = PresentationBridge::new(render, SurfaceEpoch(1), 4);
         let mut frame = 0;
         let mut render = |d: &mut Game, bridge: &mut PresentationBridge| {
             d.sync(bridge, root).unwrap();

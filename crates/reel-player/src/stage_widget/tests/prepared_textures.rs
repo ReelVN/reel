@@ -6,7 +6,7 @@ use reel_core::{
     texture::*,
 };
 use reel_ui::{
-    frame::{BuildLimits, FrameDraw, FrameInfo, FrameOp, RenderFrame},
+    frame::{FrameDraw, FrameInfo, FrameOp, RenderFrame},
     peniko::{Brush, ImageAlphaType, ImageFormat},
     resources::{ResourceRegistry, ResourceSnapshot},
     stage::particles::*,
@@ -68,47 +68,42 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
         seed: 42,
         size_scale: 1.,
         time: 0.,
-        batches: ParticleBatches::try_new(
-            &pool,
-            1,
-            [ParticleEmission {
-                sequence: 0,
-                config: ParticleConfig {
-                    rate: 6.,
-                    burst: 2,
-                    lifetime: 2.,
-                    size: 24.,
-                    opacity: [0.6, 0.6],
-                    lifetime_spread: 0.,
-                    seed: 42,
-                    velocity: [5., 8.],
-                    spread: [2., 3.],
-                    acceleration: [0., 0.],
-                    size_spread: 0.,
-                    size_end: None,
-                    size_curve: None,
-                    opacity_curve: None,
-                    angle: 0.,
-                    angle_spread: 0.,
-                    radial_speed: 0.,
-                    radial_spread: 0.,
-                    direction: 0.,
-                    direction_spread: 180.,
-                    damping: 0.,
-                    spin: 10.,
-                    spin_spread: 0.,
-                },
-                frame: ParticleFrame {
-                    origin: [20., 20.],
-                    elapsed: 0.5,
-                    duration: None,
-                    extent: [100., 60.],
-                },
-                started: 0.,
-                paused: false,
-            }],
-        )
-        .unwrap(),
+        batches: ParticleBatches::from_iter([ParticleEmission {
+            sequence: 0,
+            config: ParticleConfig {
+                rate: 6.,
+                burst: 2,
+                lifetime: 2.,
+                size: 24.,
+                opacity: [0.6, 0.6],
+                lifetime_spread: 0.,
+                seed: 42,
+                velocity: [5., 8.],
+                spread: [2., 3.],
+                acceleration: [0., 0.],
+                size_spread: 0.,
+                size_end: None,
+                size_curve: None,
+                opacity_curve: None,
+                angle: 0.,
+                angle_spread: 0.,
+                radial_speed: 0.,
+                radial_spread: 0.,
+                direction: 0.,
+                direction_spread: 180.,
+                damping: 0.,
+                spin: 10.,
+                spin_spread: 0.,
+            },
+            frame: ParticleFrame {
+                origin: [20., 20.],
+                elapsed: 0.5,
+                duration: None,
+                extent: [100., 60.],
+            },
+            started: 0.,
+            paused: false,
+        }]),
     };
     let samples: Vec<_> = batch.samples().collect();
     assert!(!samples.is_empty());
@@ -149,20 +144,9 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
             default_font: None,
         },
     );
-    let mut bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 4 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 65536,
-            max_snapshot_bytes: 24 << 20,
-        },
-    )
-    .unwrap();
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
     let source = bridge.record(FrameId(1)).unwrap();
-    let snapshot =
-        ResourceSnapshot::capture(view.resources.iter().cloned().map(Ok), &pool).unwrap();
+    let snapshot = ResourceSnapshot::capture(view.resources.iter().cloned().map(Ok)).unwrap();
     let frame = source
         .compile(
             snapshot,
@@ -171,8 +155,6 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
                 physical_size: [640, 420],
             },
             &[],
-            BuildLimits { max_bytes: 4 << 20 },
-            &pool,
         )
         .unwrap();
     let batches: Vec<_> = frame

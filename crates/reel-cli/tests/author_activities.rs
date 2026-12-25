@@ -1,7 +1,6 @@
 //! Source and ASB use the same real activity clock, stage and frame pipeline.
 use reel_engine::aside::{Step};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_engine::aside::{SliceBudget, source::CompiledStory};
@@ -38,13 +37,6 @@ fn frames(story: CompiledStory, canvas: Option<[u32; 2]>) -> Vec<[f64; 6]> {
     }
     assert!(driver.session.activities_need_time());
     let (mut bridge, root_id) = support::bridge_with_options(&driver, None, canvas);
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 32 << 20,
-        },
-    );
     let mut transforms = Vec::new();
     for second in 0..=2 {
         let mut woke = false;
@@ -78,8 +70,7 @@ fn frames(story: CompiledStory, canvas: Option<[u32; 2]>) -> Vec<[f64; 6]> {
 
         let frame = support::build_frame(
             recording,
-            ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap(),
-            &pool,
+            ResourceSnapshot::capture(std::iter::empty()).unwrap(),
             [640, 420],
             &[],
         );

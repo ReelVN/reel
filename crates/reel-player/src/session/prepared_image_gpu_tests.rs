@@ -1,26 +1,16 @@
 //! Device verification uses the ordinary image path as the sampling oracle.
 use super::*;
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
-    identity::FrameId,
-};
+use reel_core::{identity::FrameId};
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, Renderer};
 use reel_ui::{
-    frame::{BuildLimits, FrameInfo, RenderFrame},
+    frame::{FrameInfo, RenderFrame},
     resources::ResourceSnapshot,
     stage::CameraView,
 };
 
 fn frame(ui: &Game, bridge: &mut PresentationBridge, id: u64) -> RenderFrame {
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 16 << 20,
-        },
-    );
     let resources =
-        ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
+        ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok)).unwrap();
     bridge
         .record(FrameId(id))
         .unwrap()
@@ -31,8 +21,6 @@ fn frame(ui: &Game, bridge: &mut PresentationBridge, id: u64) -> RenderFrame {
                 physical_size: [640, 420],
             },
             &[],
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
         )
         .unwrap()
 }

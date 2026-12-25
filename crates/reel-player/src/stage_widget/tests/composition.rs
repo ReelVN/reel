@@ -288,21 +288,15 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         seed: 42,
         size_scale: 1.,
         time: 0.,
-        batches: ParticleBatches::try_new(
-            &pool,
-            frames.len(),
-            frames
-                .iter()
-                .enumerate()
-                .map(|(i, frame)| ParticleEmission {
-                    sequence: i as u64,
-                    config: config.clone(),
-                    frame: *frame,
-                    started: 0.,
-                    paused: false,
-                }),
-        )
-        .unwrap(),
+        batches: ParticleBatches::from_iter(frames.iter().enumerate().map(|(i, frame)| {
+            ParticleEmission {
+                sequence: i as u64,
+                config: config.clone(),
+                frame: *frame,
+                started: 0.,
+                paused: false,
+            }
+        })),
     };
     let mut stage = Stage::default();
     let id = stage
@@ -356,17 +350,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
             default_font: None,
         },
     );
-    let mut bridge = PresentationBridge::new(
-        root,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 8 << 20,
-        },
-    )
-    .unwrap();
+    let mut bridge = PresentationBridge::new(root, SurfaceEpoch(1), 4);
     fn record(
         bridge: &mut PresentationBridge,
         widget: WidgetId,
@@ -384,14 +368,13 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
             .iter()
             .flat_map(|layer| layer.command_owners())
             .filter_map(|range| range.sprites.as_ref())
-            .map(|batch| batch.as_ref().unwrap())
             .collect();
         assert_eq!(
             batches.len(),
             1,
             "one ordered sprite record per particle node"
         );
-        let instances = batches[0].as_slice();
+        let instances = &batches[0];
         assert_eq!(
             instances.len(),
             expected.samples().count(),

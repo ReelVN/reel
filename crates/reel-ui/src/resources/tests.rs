@@ -59,39 +59,9 @@ fn indexed_slots_preserve_versions_until_last_lease_and_recover_after_rejection(
     drop(second);
     assert!(register(&mut registry, 3).is_ok());
 }
-fn capture(values: &[ResourceLease], p: &BudgetPool) -> Result<ResourceSnapshot, ResourceError> {
-    ResourceSnapshot::capture(values.iter().cloned().map(Ok), p)
+fn capture(values: &[ResourceLease]) -> Result<ResourceSnapshot, ResourceError> {
+    ResourceSnapshot::capture(values.iter().cloned().map(Ok))
 }
-fn linear(values: &[ResourceLease], p: &BudgetPool) -> Result<ResourceSnapshot, ResourceError> {
-    let ticket = p
-        .reserve(std::mem::size_of_val(values) as u64)
-        .map_err(|_| ResourceError::Bytes)?;
-    let mut leases = Vec::with_capacity(values.len());
-    for lease in values.iter().cloned() {
-        if lease.is_retired() {
-            return Err(ResourceError::RetiredOrForeign);
-        }
-        if leases.iter().any(|other: &ResourceLease| {
-            other.handle() == lease.handle() || other.lookup_same_source(&lease)
-        }) {
-            return Err(ResourceError::ConflictingVersion);
-        }
-        leases.push(lease);
-    }
-    leases.sort_unstable_by_key(|r| {
-        (
-            r.source_blob_id().is_none(),
-            r.source_blob_id().unwrap_or(0),
-            r.handle(),
-        )
-    });
-    Ok(ResourceSnapshot {
-        leases,
-        handle_order: HandleOrder::Linear,
-        _ticket: ticket,
-    })
-}
-
 #[test]
 fn snapshot_resolves_handles_when_source_order_differs() {
     let p = pool();
@@ -106,99 +76,18 @@ fn snapshot_resolves_handles_when_source_order_differs() {
         .unwrap();
     leases.push(registry.acquire(font).unwrap());
 
-    let bytes = (leases.len() * size_of::<ResourceLease>()) as u64;
-    let before = p.usage().bytes;
-    let snapshot = capture(&leases, &p).unwrap();
-    assert!(matches!(snapshot.handle_order, HandleOrder::Indexed(_)));
+    let snapshot = capture(&leases).unwrap();
     assert_eq!(snapshot.leases()[0].handle(), font);
-    assert_eq!(p.usage().bytes - before, bytes + leases.len() as u64 * 4);
-    let tight = BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: bytes,
-        },
-    );
-    let unindexed = capture(&leases, &tight).unwrap();
-    assert!(matches!(unindexed.handle_order, HandleOrder::Linear));
     assert!(registry.retire(font));
-    for snapshot in [snapshot, unindexed] {
-        for lease in &leases {
-            let resolved = snapshot.lease(lease.handle()).unwrap();
-            assert_eq!(resolved.version(), lease.version());
-        }
-        let missing = ResourceHandle {
-            generation: font.generation + 1,
-            ..font
-        };
-        assert!(snapshot.lease(missing).is_none());
+    for lease in &leases {
+        let resolved = snapshot.lease(lease.handle()).unwrap();
+        assert_eq!(resolved.version(), lease.version());
     }
-}
-
-#[test]
-fn indexed_capture_preserves_conflicts_order_lifetimes_and_budget() {
-    let p = pool();
-    let mut registry = ResourceRegistry::new(80, 1 << 20).unwrap();
-    let leases: Vec<_> = (0..40)
-        .rev()
-        .map(|i| external(&mut registry, &p, i))
-        .collect();
-    for count in [0, 1, 15, 16, 40] {
-        let before = p.usage().bytes;
-        let a = capture(&leases[..count], &p).unwrap();
-        assert_eq!(
-            p.usage().bytes - before,
-            (count * size_of::<ResourceLease>()) as u64
-        );
-        let b = linear(&leases[..count], &p).unwrap();
-        assert_eq!(
-            a.leases()
-                .iter()
-                .map(ResourceLease::handle)
-                .collect::<Vec<_>>(),
-            b.leases()
-                .iter()
-                .map(ResourceLease::handle)
-                .collect::<Vec<_>>()
-        );
-        drop((a, b));
-        assert_eq!(p.usage().bytes, before);
-    }
-    let mut dup = leases.clone();
-    dup.push(leases[3].clone());
-    assert_eq!(
-        capture(&dup, &p).unwrap_err(),
-        ResourceError::ConflictingVersion
-    );
-    // Earlier conflict must win over an iterator error or a later retired lease.
-    let mut results: Vec<_> = dup.iter().cloned().map(Ok).collect();
-    results.push(Err(ResourceError::Bytes));
-    assert_eq!(
-        ResourceSnapshot::capture(results.into_iter(), &p).unwrap_err(),
-        ResourceError::ConflictingVersion
-    );
-    let tight = BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: (leases.len() * size_of::<ResourceLease>() - 1) as u64,
-        },
-    );
-    assert_eq!(capture(&leases, &tight).unwrap_err(), ResourceError::Bytes);
-    assert_eq!(tight.usage().bytes, 0);
-    let snapshot = capture(&leases, &p).unwrap();
-    registry.retire(leases[0].handle());
-    assert!(
-        snapshot
-            .leases()
-            .iter()
-            .any(|v| v.handle() == leases[0].handle())
-    );
-    assert_eq!(
-        capture(&leases, &p).unwrap_err(),
-        ResourceError::RetiredOrForeign
-    );
-    drop(snapshot);
+    let missing = ResourceHandle {
+        generation: font.generation + 1,
+        ..font
+    };
+    assert!(snapshot.lease(missing).is_none());
 }
 
 #[test]
@@ -235,12 +124,12 @@ fn indexed_capture_distinguishes_source_aliases_and_blob_id_collisions() {
     values.push(a.acquire(h1).unwrap());
     values.push(b.acquire(h2).unwrap());
     assert!(
-        capture(&values, &p).is_ok(),
+        capture(&values).is_ok(),
         "same blob ID does not imply equal source"
     );
     values.push(b.acquire(h3).unwrap());
     assert_eq!(
-        capture(&values, &p).unwrap_err(),
+        capture(&values).unwrap_err(),
         ResourceError::ConflictingVersion
     );
 }
@@ -290,7 +179,7 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
     values.push(a.acquire(h1).unwrap());
     values.push(b.acquire(h2).unwrap());
     assert_eq!(
-        capture(&values, &p).unwrap_err(),
+        capture(&values).unwrap_err(),
         ResourceError::ConflictingVersion
     );
     let color = YuvColor {
@@ -314,10 +203,10 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
     values = prefix;
     values.push(a.acquire(y1).unwrap());
     values.push(b.acquire(y2).unwrap());
-    assert!(capture(&values, &p).is_ok());
+    assert!(capture(&values).is_ok());
     values.push(b.acquire(y3).unwrap());
     assert_eq!(
-        capture(&values, &p).unwrap_err(),
+        capture(&values).unwrap_err(),
         ResourceError::ConflictingVersion
     );
 }
@@ -529,7 +418,7 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
             .unwrap();
         views.push(registry.acquire(h).unwrap());
     }
-    let snapshot = capture(&views, &p).unwrap();
+    let snapshot = capture(&views).unwrap();
     assert_eq!(snapshot.leases().len(), 20);
     assert!(
         snapshot
@@ -539,12 +428,12 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
     );
     assert_eq!(snapshot.leases()[0].image_size(), Some([4, 4]));
     assert_eq!(
-        capture(&[views[0].clone(), views[0].clone()], &p).unwrap_err(),
+        capture(&[views[0].clone(), views[0].clone()]).unwrap_err(),
         ResourceError::ConflictingVersion
     );
     views.push(views[0].clone());
     assert_eq!(
-        capture(&views, &p).unwrap_err(),
+        capture(&views).unwrap_err(),
         ResourceError::ConflictingVersion
     );
 }

@@ -31,7 +31,6 @@ fn frame(scene: Scene) -> RenderFrame {
     frame_with_logical(scene, [400., 300.])
 }
 fn frame_with_logical(scene: Scene, logical_size: [f64; 2]) -> RenderFrame {
-    let pool = f::pool();
     let mut widget = f::RecordWidget::new(scene);
     widget.clip = false;
     let mut bridge = f::widget_bridge(widget, Affine::IDENTITY);
@@ -39,14 +38,12 @@ fn frame_with_logical(scene: Scene, logical_size: [f64; 2]) -> RenderFrame {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            f::empty_snapshot(&pool),
+            f::empty_snapshot(),
             reel_ui::frame::FrameInfo {
                 logical_size,
                 physical_size: [400, 300],
             },
             &[],
-            f::limits(),
-            &pool,
         )
         .unwrap()
 }
@@ -423,8 +420,7 @@ fn image_frame_in_group(alpha: u8, clipped: bool, opacity: f32) -> RenderFrame {
     let mut bridge = f::widget_bridge(widget, Affine::IDENTITY);
     f::build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&handles, &pool).unwrap(),
-        &pool,
+        registry.freeze(&handles).unwrap(),
     )
 }
 
@@ -659,8 +655,7 @@ fn opaque_foreground_omits_real_recorded_text_before_glyph_preparation() {
     let mut bridge = f::widget_bridge(widget, Affine::IDENTITY);
     let frame = f::build(
         bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle], &pool).unwrap(),
-        &pool,
+        registry.freeze(&[handle]).unwrap(),
     );
     let selected = selection(&frame);
     let mut before = Glyphs::default();

@@ -1,16 +1,5 @@
 use super::*;
 use crate::stage::particles::ParticleEmission;
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
-
-fn pool(bytes: u64) -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 128,
-            max_bytes: bytes,
-        },
-    )
-}
 fn emission(sequence: u64, burst: u64, rate: f64) -> ParticleEmission {
     ParticleEmission {
         sequence,
@@ -49,15 +38,14 @@ fn emission(sequence: u64, burst: u64, rate: f64) -> ParticleEmission {
         },
     }
 }
-fn node(pool: &BudgetPool, emissions: &[ParticleEmission]) -> ParticleNode {
+fn node(emissions: &[ParticleEmission]) -> ParticleNode {
     ParticleNode {
         source: "sprite.png".into(),
         origin: None,
         seed: 0,
         size_scale: 1.,
         time: 0.,
-        batches: ParticleBatches::try_new(pool, emissions.len(), emissions.iter().cloned())
-            .unwrap(),
+        batches: emissions.iter().cloned().collect(),
     }
 }
 fn compare(sampler: &mut ParticleSampler, node: &ParticleNode) {
@@ -69,35 +57,28 @@ fn compare(sampler: &mut ParticleSampler, node: &ParticleNode) {
 
 #[test]
 fn cached_births_preserve_motion_order_jumps_pause_and_replacements() {
-    let pool = pool(1 << 20);
     let emissions = [emission(1, 200, 180.), emission(2, 150, 200.)];
-    let mut node = node(&pool, &emissions);
+    let mut node = node(&emissions);
     let mut sampler = ParticleSampler::default();
-    let base = pool.usage().bytes;
     for time in [0., 0.016, 0.5, 1.5, 2.5, 3.5, 1e6, 0.1] {
         node.time = time;
         node.size_scale = 2.;
         compare(&mut sampler, &node);
-        assert!(pool.usage().bytes - base <= MAX_CACHE_BYTES as u64);
     }
     let mut paused = emissions[0].clone();
     paused.paused = true;
     paused.frame.elapsed = 0.4;
     paused.config.seed = 9;
     paused.frame.extent = [42., 13.];
-    node.batches = ParticleBatches::try_new(&pool, 1, [paused]).unwrap();
+    node.batches = [paused].into_iter().collect();
     compare(&mut sampler, &node);
     node.time += 1e6;
     compare(&mut sampler, &node);
-    drop(node);
-    drop(sampler);
-    assert_eq!(pool.usage().bytes, 0);
 }
 
 #[test]
-fn oversize_populations_keep_a_rolling_prefix_and_budget_pressure_uses_direct_sampling() {
-    let pool = pool(1 << 20);
-    let mut node = node(&pool, &[emission(1, 0, 1_000.)]);
+fn oversize_populations_keep_a_rolling_prefix() {
+    let mut node = node(&[emission(1, 0, 1_000.)]);
     let mut sampler = ParticleSampler::default();
     node.time = 4.;
     compare(&mut sampler, &node);
@@ -112,11 +93,4 @@ fn oversize_populations_keep_a_rolling_prefix_and_budget_pressure_uses_direct_sa
         .filter(|(old, new)| **old == new.index)
         .count();
     assert!(retained >= cache.births.len() - 17);
-    assert!(cache._ticket.bytes() <= MAX_CACHE_BYTES as u64);
-    drop(sampler);
-    let spare = (1 << 20) - pool.usage().bytes;
-    let _pressure = pool.reserve(spare).unwrap();
-    let mut sampler = ParticleSampler::default();
-    compare(&mut sampler, &node);
-    assert!(sampler.0.is_none());
 }

@@ -4,39 +4,20 @@
 //! Image deformation shared by recorded widgets, portable frames and retained scenes.
 use super::*;
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-struct Storage {
-    points: Vec<[f32; 2]>,
-    // Restored drawings are covered by the retained frame's own reservation.
-    #[serde(skip)]
-    _ticket: Option<BudgetTicket>,
-}
-
 /// Immutable displacement pairs shared by a stage node and its recorded views.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct WarpOffsets(Arc<Storage>);
-
+pub struct WarpOffsets(Arc<[[f32; 2]]>);
 impl WarpOffsets {
-    /// CPU output reservation for the vector capacity and shared owner.
-    pub fn bytes(capacity: usize) -> u64 {
-        (size_of::<Storage>() + 2 * size_of::<usize>() + capacity * size_of::<[f32; 2]>()) as u64
-    }
-
-    /// The producer reserves before allocating and adjusts to actual capacity.
-    pub fn new(points: Vec<[f32; 2]>, ticket: BudgetTicket) -> Self {
-        assert_eq!(ticket.bytes(), Self::bytes(points.capacity()));
-        Self(Arc::new(Storage {
-            points,
-            _ticket: Some(ticket),
-        }))
+    /// Store a row-major displacement grid.
+    pub fn new(points: Vec<[f32; 2]>) -> Self {
+        Self(points.into())
     }
 }
 
 impl std::ops::Deref for WarpOffsets {
     type Target = [[f32; 2]];
     fn deref(&self) -> &Self::Target {
-        &self.0.points
+        &self.0
     }
 }
 
@@ -85,7 +66,7 @@ impl ImageWarp {
     }
 
     pub(super) fn storage_bytes(&self) -> usize {
-        WarpOffsets::bytes(self.offsets.0.points.capacity()) as usize
+        2 * size_of::<usize>() + size_of_val(&*self.offsets)
     }
 
     fn vertices(&self, bounds: Rect) -> impl DoubleEndedIterator<Item = ([f32; 2], [f32; 2])> + '_ {

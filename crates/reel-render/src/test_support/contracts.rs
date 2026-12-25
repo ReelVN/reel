@@ -80,14 +80,12 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
         .record(FrameId(1))
         .unwrap()
         .compile(
-            registry.freeze(&[h], &pool).unwrap(),
+            registry.freeze(&[h]).unwrap(),
             FrameInfo {
                 logical_size: [400., 300.],
                 physical_size: [400, 300],
             },
             &[],
-            r01_fixture::limits(),
-            &pool,
         )
         .unwrap();
     registry.retire(h);
@@ -210,16 +208,11 @@ fn owned_font_storage_follows_producer_blob_aliases_after_retirement() {
 }
 #[test]
 fn null_consumer_skips_without_accepting_or_submitting_a_frame() {
-    let pool = pool();
     let mut null = NullBackend;
     assert!(!null.capabilities().rasterizes);
     null.configure(surface()).unwrap();
     let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     let result = null.render_present(&frame, || panic!("a skipped frame cannot be presented"));
     assert!(!null.has_pending());
     assert_eq!(
@@ -248,13 +241,8 @@ fn linear_alpha_mask_group_and_crossfade_analytic_expectations() {
 
 #[test]
 fn submitted_frames_reserve_completion_slots_until_polled() {
-    let pool = pool();
     let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        empty_snapshot(&pool),
-        &pool,
-    );
+    let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     let mut backend = RecordingBackend::new(ConsumerLimits {
         max_events: 1,
         ..limits()
@@ -290,11 +278,7 @@ fn accepted_notice_survives_frame_drop_and_render_completion() {
     let mut backend = RecordingBackend::new(limits()).unwrap();
     backend.configure(surface()).unwrap();
     for id in 1..=3 {
-        let frame = build(
-            bridge.record(FrameId(id)).unwrap(),
-            empty_snapshot(&pool),
-            &pool,
-        );
+        let frame = build(bridge.record(FrameId(id)).unwrap(), empty_snapshot());
         let expected_transform = frame.geometry()[0].window_transform;
         assert!(
             presentation_notice::<RenderError>(
@@ -321,7 +305,6 @@ fn accepted_notice_survives_frame_drop_and_render_completion() {
             1,
             "Accepted notice owns candidate eligibility"
         );
-        assert!(bridge.snapshot_usage().bytes > 0);
         drop(notice);
         assert_eq!(
             bridge.pending_count(),
@@ -351,7 +334,6 @@ fn accepted_notice_survives_frame_drop_and_render_completion() {
         let mut events = vec![];
         backend.poll(&mut events, 16).unwrap();
     }
-    assert_eq!(bridge.snapshot_usage().bytes, 0);
 }
 
 fn test_image_data(lease: &reel_ui::resources::ResourceLease) -> reel_ui::peniko::ImageData {

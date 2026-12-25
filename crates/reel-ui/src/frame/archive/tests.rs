@@ -37,22 +37,19 @@ fn saved(commands: Vec<FrameCommand>, masks: BTreeMap<u32, Arc<FrameMask>>) -> S
         }],
         resources: Vec::new(),
         to_parent: Affine::IDENTITY,
-        _ticket: None,
     }))
 }
 fn restore(value: &SavedRetainedScene) -> Result<RetainedScene, RetainError> {
-    let mut work = value.restore_begin(BuildLimits { max_bytes: 2 << 20 }, &pool())?;
+    let mut work = value.restore_begin(&pool())?;
     let mut budget = StepBudget {
         max_commands: 2,
         max_units: 128,
-        max_bytes: 1024,
     };
     for _ in 0..10000 {
         let progress = work.step(budget)?;
         if progress.build.complete {
             return work.finish();
         }
-        budget.max_bytes = budget.max_bytes.max(progress.build.minimum_bytes);
         budget.max_units = budget.max_units.max(progress.build.minimum_units);
     }
     panic!("restore did not make bounded progress");
@@ -160,90 +157,6 @@ fn saved_drawing_rejects_broken_scopes_mask_cycles_and_nonfinite_geometry() {
 }
 
 #[test]
-fn saved_drawing_charges_large_clip_payload_before_copying_and_empty_masks_per_step() {
-    let mut path = BezPath::new();
-    path.move_to((0., 0.));
-    for i in 0..4096 {
-        path.line_to((i as f64, 1.));
-    }
-    let mut value = group();
-    value.clip = Some(Clip::Fill {
-        transform: Affine::IDENTITY,
-        shape: Geometry::Path(path),
-        fill_rule: Default::default(),
-    });
-    let source = saved(
-        vec![
-            command(FrameOp::PushGroup(value)),
-            command(FrameOp::PopGroup),
-        ],
-        BTreeMap::new(),
-    );
-    let storage = pool();
-    let mut work = source
-        .restore_begin(BuildLimits { max_bytes: 2 << 20 }, &storage)
-        .unwrap();
-    let progress = work
-        .step(StepBudget {
-            max_commands: 8,
-            max_units: 128,
-            max_bytes: 4096,
-        })
-        .unwrap();
-    assert!(progress.build.minimum_bytes > 4096 * size_of::<PathEl>() as u64);
-    assert!(progress.build.minimum_units > 128);
-    assert!(work.building.as_ref().unwrap().commands.ops.is_empty());
-    drop(work);
-    assert_eq!(storage.usage().bytes, 0);
-    assert_eq!(restore(&source).unwrap().drawing().commands().len(), 2);
-
-    let masks = (0..100)
-        .map(|id| {
-            (
-                id,
-                Arc::new(FrameMask {
-                    mode: MaskMode::Alpha,
-                    commands: Default::default(),
-                }),
-            )
-        })
-        .collect();
-    let source = saved(Vec::new(), masks);
-    let mut work = source
-        .restore_begin(BuildLimits { max_bytes: 2 << 20 }, &storage)
-        .unwrap();
-    let progress = work
-        .step(StepBudget {
-            max_commands: 2,
-            max_units: 1000,
-            max_bytes: 4096,
-        })
-        .unwrap();
-    assert!(!progress.build.complete);
-    assert_eq!(work.building.as_ref().unwrap().masks.len(), 1);
-    assert_eq!(progress.build.commands, 2);
-    let mask_bytes = size_of::<FrameMask>() as u64 + 128;
-    let remaining = StepBudget {
-        max_commands: 100,
-        max_units: 100,
-        max_bytes: 99 * mask_bytes,
-    };
-    let paused = work
-        .step(StepBudget {
-            max_bytes: 0,
-            ..remaining
-        })
-        .unwrap();
-    assert_eq!(paused.build.commands, 0);
-    assert_eq!(paused.build.minimum_bytes, mask_bytes);
-    let resumed = work.step(remaining).unwrap();
-    assert!(resumed.build.complete);
-    assert_eq!(resumed.build.commands, 100); // 99 empty masks and publication.
-    assert_eq!(resumed.build.bytes, remaining.max_bytes);
-    assert_eq!(work.finish().unwrap().drawing().masks().len(), 100);
-}
-
-#[test]
 fn saved_drawing_rejects_a_transition_cut_through_an_open_group() {
     let mut source = saved(
         vec![
@@ -283,27 +196,19 @@ fn saved_drawing_rejects_a_transition_cut_through_an_open_group() {
     assert_eq!(restore(&source).unwrap().drawing().transitions().len(), 1);
 }
 
-fn retained(
-    pool: &BudgetPool,
-    leases: Vec<ResourceLease>,
-    transitions: Vec<SceneTransition>,
-) -> RetainedScene {
-    let bytes =
-        (size_of::<FrameDrawing>() + transitions.capacity() * size_of::<SceneTransition>()) as u64;
+fn retained(leases: Vec<ResourceLease>, transitions: Vec<SceneTransition>) -> RetainedScene {
     RetainedScene {
         drawing: Arc::new(FrameDrawing {
             capture_exclusions: Vec::new(),
             recordings: Vec::new(),
             commands: Default::default(),
             masks: BTreeMap::new(),
-            resources: ResourceSnapshot::capture(leases.into_iter().map(Ok), pool).unwrap(),
+            resources: ResourceSnapshot::capture(leases.into_iter().map(Ok)).unwrap(),
             transitions,
             feedback_snapshots: None,
             _feedback_capture: None,
-            ticket: pool.reserve(bytes).unwrap(),
         }),
         to_parent: Affine::IDENTITY,
-        pool: pool.clone(),
     }
 }
 
@@ -325,7 +230,7 @@ fn accepting_an_asset_pins_its_registry_and_generation() {
     };
     let old = font();
     let current = font();
-    let scene = retained(&pool, vec![old.clone()], vec![]);
+    let scene = retained(vec![old.clone()], vec![]);
     let saved = scene
         .snapshot(|lease| {
             Some(RetainedAsset {
@@ -334,18 +239,10 @@ fn accepting_an_asset_pins_its_registry_and_generation() {
             })
         })
         .unwrap();
-    let mut work = saved
-        .restore_begin(
-            BuildLimits {
-                max_bytes: 64 << 10,
-            },
-            &pool,
-        )
-        .unwrap();
+    let mut work = saved.restore_begin(&pool).unwrap();
     let step = StepBudget {
         max_commands: 1,
         max_units: 1,
-        max_bytes: 4096,
     };
     assert_eq!(work.step(step).unwrap().missing_asset, Some(0));
     work.bind_asset(0, old.clone()).unwrap();
@@ -362,135 +259,6 @@ fn accepting_an_asset_pins_its_registry_and_generation() {
         restored.drawing.resources.leases()[0].handle(),
         current.handle()
     );
-}
-
-#[test]
-fn snapshot_metadata_refunds_workspace_and_counts_shared_resident_pixels_once() {
-    use crate::peniko::{ImageAlphaType, ImageFormat};
-    use reel_core::{
-        budget::OwnedBytes,
-        identity::{AssetKey, ContentVersion},
-    };
-    let pool = pool();
-    let producers = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 8 << 20,
-        },
-    );
-    let size = 4 << 20;
-    let mut registry = ResourceRegistry::new(1, 64 << 10).unwrap();
-    let handle = registry
-        .register_image(
-            ResourceVersion {
-                key: AssetKey("ordinary.png".into()),
-                version: ContentVersion([7; 32]),
-            },
-            OwnedBytes::new(vec![128; size], producers.reserve(size as u64).unwrap()).unwrap(),
-            [1024, 1024],
-            ImageFormat::Rgba8,
-            ImageAlphaType::Alpha,
-            ColorEncoding::Srgb,
-        )
-        .unwrap();
-    let lease = registry.acquire(handle).unwrap();
-    let child = retained(&pool, vec![lease.clone()], Vec::new());
-    let scene = retained(
-        &pool,
-        vec![lease.clone()],
-        (0..64)
-            .map(|_| SceneTransition {
-                capture_included: true,
-                commands: 0..0,
-                previous: child.clone(),
-                progress: 0.5,
-                mask: Some(FrameImageMask {
-                    program: crate::stage::MaskProgram::image("ordinary.png".into()),
-                    images: vec![handle],
-                    bounds: Rect::new(0., 0., 1., 1.),
-                    parameters: [0.5, 0.06, 0., 0., 0.],
-                }),
-                parent_to_window: Affine::IDENTITY,
-                mask_to_window: Affine::IDENTITY,
-            })
-            .collect(),
-    );
-    let baseline = pool.usage().bytes;
-    let saved = scene.snapshot(|_| None).unwrap();
-    assert_eq!(
-        saved.0.nodes.len(),
-        2,
-        "shared drawing was copied per transition"
-    );
-    assert_eq!(
-        saved.0.resources.len(),
-        1,
-        "shared pixels were copied per drawing"
-    );
-    let SavedResourceKind::Inline(InlineResource::Image { image, .. }) = &saved.0.resources[0].kind
-    else {
-        panic!()
-    };
-    let original = lease.read_pixels().unwrap();
-    assert_eq!(image.data.as_ref().as_ptr(), original.bytes().as_ptr());
-    drop(original);
-    let metadata = size_of::<Archive>()
-        + 2 * size_of::<usize>()
-        + saved.0.nodes.capacity() * size_of::<SavedNode>()
-        + saved.0.resources.capacity() * size_of::<SavedResource>()
-        + saved
-            .0
-            .nodes
-            .iter()
-            .map(|node| {
-                node.resources.capacity() * size_of::<u32>()
-                    + node.transitions.capacity() * size_of::<SavedTransition>()
-                    + node
-                        .transitions
-                        .iter()
-                        .map(|t| {
-                            t.mask
-                                .as_ref()
-                                .map_or(0, |m| m.images.capacity() * size_of::<ResourceHandle>())
-                        })
-                        .sum::<usize>()
-            })
-            .sum::<usize>();
-    assert_eq!(saved.0._ticket.as_ref().unwrap().bytes(), metadata as u64);
-    assert_eq!(
-        pool.usage().bytes - baseline,
-        metadata as u64,
-        "temporary ID maps or traversal remain charged"
-    );
-    assert!(
-        pool.usage().peak_bytes > pool.usage().bytes,
-        "workspace never entered the budget"
-    );
-    let retained_bytes: u64 = saved.retained_size_steps().sum();
-    assert!(retained_bytes >= size as u64);
-    assert!(
-        retained_bytes < size as u64 + (128 << 10),
-        "shared pixels counted repeatedly: {retained_bytes}"
-    );
-    drop(saved);
-    assert_eq!(pool.usage().bytes, baseline);
-    let saved = scene
-        .snapshot(|lease| {
-            Some(RetainedAsset {
-                version: lease.version().clone(),
-                kind: RetainedAssetKind::Image,
-            })
-        })
-        .unwrap();
-    assert_eq!(saved.assets().count(), 1);
-    assert!(
-        saved.retained_size_steps().sum::<u64>() >= size as u64,
-        "live ordinary asset pixels escaped save-queue admission"
-    );
-    drop((saved, scene, child, lease, registry));
-    assert_eq!(pool.usage().bytes, 0);
-    assert_eq!(producers.usage().bytes, 0);
 }
 
 #[test]
@@ -591,15 +359,11 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         columns: 1,
         rows: 1,
         weight: 0.5,
-        offsets: WarpOffsets::new(
-            vec![[0., 0.], [0., 0.], [0.1, 0.], [-0.1, 0.]],
-            pool.reserve(WarpOffsets::bytes(4)).unwrap(),
-        ),
+        offsets: WarpOffsets::new(vec![[0., 0.], [0., 0.], [0.1, 0.], [-0.1, 0.]]),
     };
     let mesh = FrameMesh::from_fill(commands[1].op.clone(), &warp).unwrap();
     commands.push(command(FrameOp::Draw(FrameDraw::Mesh(mesh))));
     let commands = buffer(commands);
-    let bytes = (size_of::<FrameDrawing>() + commands.layout().1 + warp.storage_bytes()) as u64;
     let scene = RetainedScene {
         drawing: Arc::new(FrameDrawing {
             commands,
@@ -611,13 +375,10 @@ fn image_color_appearance_restores_with_one_shared_resource() {
             _feedback_capture: None,
             resources: ResourceSnapshot::capture(
                 [Ok(registry.acquire(handle).unwrap())].into_iter(),
-                &pool,
             )
             .unwrap(),
-            ticket: pool.reserve(bytes).unwrap(),
         }),
         to_parent: Affine::IDENTITY,
-        pool: pool.clone(),
     };
     let mut saved = scene.snapshot(|_| None).unwrap();
     assert_eq!(saved.0.resources.len(), 1);
@@ -696,7 +457,6 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
         .register_atlas_view(version("b"), view(9), ColorEncoding::Srgb, page.clone())
         .unwrap();
     let scene = retained(
-        &pool,
         vec![registry.acquire(a).unwrap(), registry.acquire(b).unwrap()],
         vec![],
     );
@@ -709,47 +469,6 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
         })
         .unwrap();
     assert_eq!(assets.0.resources.len(), 2);
-    let expected = assets
-        .0
-        .resources
-        .iter()
-        .map(|r| {
-            512 + match &r.kind {
-                SavedResourceKind::Asset(asset) => asset.version.key.0.capacity() as u64,
-                _ => 0,
-            }
-        })
-        .sum::<u64>()
-        + 512;
-    assert_eq!(
-        assets.0.resources.iter().map(|r| r.live_bytes).sum::<u64>(),
-        expected
-    );
-    let metadata = |saved: &SavedRetainedScene| {
-        size_of::<Archive>()
-            + 2 * size_of::<usize>()
-            + saved.0.nodes.capacity() * size_of::<SavedNode>()
-            + saved.0.resources.capacity() * size_of::<SavedResource>()
-            + saved
-                .0
-                .nodes
-                .iter()
-                .map(|node| {
-                    node.resources.capacity() * size_of::<u32>()
-                        + node.transitions.capacity() * size_of::<SavedTransition>()
-                })
-                .sum::<usize>()
-            + saved
-                .0
-                .resources
-                .iter()
-                .map(|resource| match &resource.kind {
-                    SavedResourceKind::Asset(asset) => asset.version.key.0.capacity(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-    };
-    let before = pool.usage().bytes;
     let mut described_backing = false;
     let mut asset_backing = scene
         .snapshot(|lease| {
@@ -757,10 +476,6 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
                 return None;
             }
             described_backing = true;
-            assert!(
-                pool.usage().bytes >= before + page_name.len() as u64,
-                "backing name must be admitted before the producer can clone it"
-            );
             let mut version = lease.version().clone();
             version.key.0.reserve(128);
             Some(RetainedAsset {
@@ -771,11 +486,6 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
         .unwrap();
     assert!(described_backing);
     assert_eq!(asset_backing.0.resources.len(), 3);
-    assert_eq!(
-        asset_backing.0._ticket.as_ref().unwrap().bytes(),
-        metadata(&asset_backing) as u64
-    );
-    assert_eq!(pool.usage().bytes - before, metadata(&asset_backing) as u64);
     // A supplied future page cannot be used before its own slot is accepted.
     {
         let resources = &mut Arc::get_mut(&mut asset_backing.0).unwrap().resources;
@@ -784,33 +494,18 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
             panic!("expected the first atlas view");
         };
         *backing = 1;
-        let mut work = asset_backing
-            .restore_begin(
-                BuildLimits {
-                    max_bytes: 64 << 10,
-                },
-                &pool,
-            )
-            .unwrap();
+        let mut work = asset_backing.restore_begin(&pool).unwrap();
         work.bind_asset(1, page.clone()).unwrap();
         let step = StepBudget {
             max_commands: 1,
             max_units: 1,
-            max_bytes: 128,
         };
         assert_eq!(
             work.step(step).unwrap_err().kind,
             BuildErrorKind::InvalidRecord
         );
     }
-    drop(asset_backing);
-    assert_eq!(pool.usage().bytes, before);
     let saved = scene.snapshot(|_| None).unwrap();
-    assert_eq!(
-        saved.0._ticket.as_ref().unwrap().bytes(),
-        metadata(&saved) as u64
-    );
-    assert_eq!(pool.usage().bytes - before, metadata(&saved) as u64);
     assert_eq!(saved.0.resources.len(), 3);
     assert_eq!(
         saved

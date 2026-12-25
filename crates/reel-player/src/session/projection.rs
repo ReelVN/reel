@@ -148,12 +148,10 @@ impl Game {
             };
             let accepted_time = self.clock.at(accepted_host_ns) as f64 / 1_000_000_000.;
             if let Some(drawing) = transition_drawing {
-                let assets = self.assets();
                 self.transitions.accepted(
                     &mut self.session,
                     &frame.transitions,
                     drawing,
-                    &assets,
                     accepted_time,
                 )?;
             } else {
@@ -203,7 +201,7 @@ impl Game {
         }
         if Game::stage_widget(bridge, root).is_some() {
             self.transitions
-                .gate(&self.session, bridge, root, self.projection_stamp())?;
+                .gate(&self.session, bridge, root, self.projection_stamp());
         }
         if self.session.activities_pending() {
             return Ok(());
@@ -233,7 +231,7 @@ impl Game {
         self.sync_input(bridge, root)?;
         if Game::stage_widget(bridge, root).is_some() {
             self.transitions
-                .gate(&self.session, bridge, root, self.projection_stamp())?;
+                .gate(&self.session, bridge, root, self.projection_stamp());
         }
         Ok(())
     }

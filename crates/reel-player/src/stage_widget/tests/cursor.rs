@@ -156,14 +156,8 @@ fn fixture() -> (Fixture, NodeId, NodeId, NodeId, Rc<RefCell<Vec<bool>>>) {
             },
         ),
         SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 8 << 20,
-        },
-    )
-    .unwrap();
+        4,
+    );
     (f, owner, cursor, picture, visibility)
 }
 
@@ -746,14 +740,8 @@ fn pointer_coordinates_round_trip_accepted_canvas_fit_and_dpi() {
             },
         ),
         SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 8 << 20,
-        },
-    )
-    .unwrap();
+        4,
+    );
     let initial = f.record();
     f.accept(&initial);
     // 640x480 logical viewport: 2x canvas fit with 60px top letterbox.

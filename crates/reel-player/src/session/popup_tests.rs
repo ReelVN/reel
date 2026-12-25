@@ -7,7 +7,7 @@ use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_engine::aside::{SliceBudget, VmLimits, source};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{BridgeLimits, NoticeResult, PresentationNotice, PresentationOutcome, RecordedSource},
+    bridge::{NoticeResult, PresentationNotice, PresentationOutcome, RecordedSource},
     dpi::PhysicalSize,
     stage::{NodeId, NodeKind},
     widgets::Canvas,
@@ -145,20 +145,7 @@ fn mount(driver: &Game, canvas: bool) -> (PresentationBridge, WidgetId) {
             default_font: font,
         },
     );
-    (
-        PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap(),
-        id,
-    )
+    (PresentationBridge::new(root, SurfaceEpoch(1), 4), id)
 }
 fn counter(driver: &Game) -> String {
     driver
@@ -608,7 +595,7 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
             "portal content has one physical owner"
         );
         let gate = Game::transition_target(&bridge, root, Some(anchor)).unwrap();
-        bridge.set_input_gates(&[gate]).unwrap();
+        bridge.set_input_gates(&[gate]);
         let target = frame
             .geometry()
             .get(Game::projected_node(&bridge, root, option).unwrap())
@@ -630,7 +617,7 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
             first_bounds,
             "the previous candidate keeps its own immutable location"
         );
-        bridge.set_input_gates(&[content]).unwrap();
+        bridge.set_input_gates(&[content]);
         click(&mut driver, &mut bridge, Point::new(630., 410.));
         present(&mut driver, &mut bridge, root, 3);
         assert_eq!(
@@ -688,7 +675,7 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
         .popup_layers[0]
         .node;
     let gate = Game::transition_target(&bridge, root, Some(outer)).unwrap();
-    bridge.set_input_gates(&[gate]).unwrap();
+    bridge.set_input_gates(&[gate]);
     let nested = button_point(&driver, &bridge, root, &first, "nested");
     click(&mut driver, &mut bridge, nested);
     let second = present(&mut driver, &mut bridge, root, 2);
@@ -721,9 +708,8 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
 
 #[test]
 fn whole_stage_retention_groups_popups_once_and_excludes_the_host_background() {
-    use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
     use reel_ui::{
-        frame::{BuildLimits, FrameInfo, RetainBuild, StepBudget},
+        frame::{FrameInfo, RetainBuild, StepBudget},
         resources::ResourceSnapshot,
     };
     const SOURCE: &str = r##"fn main(){
@@ -748,20 +734,11 @@ fn whole_stage_retention_groups_popups_once_and_excludes_the_host_background() {
         !inside(&recording, popup, anchor),
         "a named target is its independent physical subtree"
     );
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 32 << 20,
-        },
-    );
-    let limits = BuildLimits { max_bytes: 8 << 20 };
     let step = StepBudget {
         max_commands: 1,
         max_units: 8192,
-        max_bytes: 64 << 10,
     };
-    let resources = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
+    let resources = ResourceSnapshot::capture(std::iter::empty()).unwrap();
     let frame = recording
         .compile(
             resources,
@@ -770,11 +747,9 @@ fn whole_stage_retention_groups_popups_once_and_excludes_the_host_background() {
                 physical_size: [640, 420],
             },
             &[],
-            limits,
-            &pool,
         )
         .unwrap();
-    let mut build = RetainBuild::new(&frame, Some(content), limits, &pool).unwrap();
+    let mut build = RetainBuild::new(&frame, Some(content)).unwrap();
     while !build.step(step).unwrap().complete {}
     let retained = build.finish().unwrap();
     assert!(
@@ -821,23 +796,15 @@ fn raster_frame(
     root: WidgetId,
     id: u64,
 ) -> reel_ui::frame::RenderFrame {
-    use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
     use reel_ui::{
-        frame::{BuildLimits, FrameInfo},
+        frame::{FrameInfo},
         resources::ResourceSnapshot,
     };
     settle_images(ui, bridge, root);
     let (source, receipt) = ui.record_view(bridge, root, FrameId(id)).unwrap();
     let key = source.key();
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 32 << 20,
-        },
-    );
     let resources =
-        ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok), &pool).unwrap();
+        ResourceSnapshot::capture(ui.image_resources().iter().cloned().map(Ok)).unwrap();
     let frame = source
         .compile(
             resources,
@@ -846,8 +813,6 @@ fn raster_frame(
                 physical_size: [640, 420],
             },
             &[],
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
         )
         .unwrap();
     assert_eq!(

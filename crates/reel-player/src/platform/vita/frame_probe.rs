@@ -95,7 +95,7 @@ impl FrameProbe {
             frame.resources().leases().len(),
             frame.info().physical_size[0],
             frame.info().physical_size[1],
-            frame.accounted_bytes()
+            frame.storage_bytes()
         );
         for lease in frame.resources().leases() {
             report!(
