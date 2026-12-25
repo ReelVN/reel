@@ -5,8 +5,8 @@ use crate::common::{
     scissor::Scissor,
 };
 use reel_ui::{
-    frame::{FrameDrawing, FrameOp, RecordLocation, SceneTransition},
-    imaging::{Composite, MaskMode},
+    frame::{FrameDrawing, RecordLocation, SceneTransition},
+    imaging::MaskMode,
     kurbo::Affine,
 };
 
@@ -134,20 +134,6 @@ impl Context<'_> {
             self.gpu.capabilities().max_texture_size,
         )
     }
-    pub fn composite_supported(
-        &self,
-        composite: Composite,
-        at: RecordLocation,
-    ) -> Result<(), GpuError> {
-        if composite.blend != Composite::default().blend {
-            Err(GpuError::Unsupported {
-                at,
-                record: "blend mode",
-            })
-        } else {
-            Ok(())
-        }
-    }
     pub fn native_scissor(&self) -> Option<[u32; 4]> {
         Some([
             self.state.scissor.x,
@@ -161,8 +147,20 @@ pub(super) use crate::common::blend::code as blend_code;
 
 #[path = "replay/composition.rs"]
 mod composition;
-#[path = "replay/schedule.rs"]
-mod schedule;
+impl ParentReplay for Context<'_> {
+    type Target = Target;
+    fn scratch(&mut self) -> &mut crate::common::target_cache::Scratch<Target> {
+        &mut self.available_targets
+    }
+
+    fn selection(&self) -> &crate::common::retained::Plan {
+        &self.selection
+    }
+
+    fn recycle_source(&mut self, source: Target) -> Result<(), GpuError> {
+        self.recycle_target(source)
+    }
+}
 
 #[path = "replay/feedback.rs"]
 mod feedback;

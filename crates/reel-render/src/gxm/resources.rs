@@ -47,20 +47,6 @@ impl Image {
     pub(super) fn texture_metadata(&self) -> [[f32; 4]; 2] {
         crate::common::effect_plan::texture_metadata(self.layout, self.encoding)
     }
-    pub fn uv_transform(&self) -> reel_ui::kurbo::Affine {
-        let [x, y] = self.layout.uv_scale();
-        let [ox, oy] = self.layout.uv_origin();
-        reel_ui::kurbo::Affine::translate((ox, oy))
-            * reel_ui::kurbo::Affine::scale_non_uniform(x, y)
-    }
-    pub(super) fn sampling(
-        &self,
-        source: Option<reel_ui::kurbo::Rect>,
-        repeat: [bool; 2],
-    ) -> crate::common::mesh::ImageSampling {
-        use crate::common::mesh::ImageSampling;
-        ImageSampling::for_image(source, self.layout, repeat)
-    }
 }
 
 struct Pending {

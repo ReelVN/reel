@@ -1,10 +1,7 @@
 //! One walk over the drawing. Native encoders own device errors, render passes,
 //! synchronization and the concrete lifetimes of render targets.
 use super::*;
-use crate::common::{
-    feedback,
-    scopes::{InlineFill, Kind},
-};
+use crate::common::{feedback, scopes::Kind};
 
 pub(crate) struct State {
     pub size: [u32; 2],
@@ -43,7 +40,12 @@ pub(crate) trait Replay<T> {
     fn flush(&mut self) -> Result<(), GpuError>;
     fn sampled(&mut self, output: &T) -> Result<(), GpuError>;
     fn blank(&mut self) -> Result<T, GpuError>;
-    fn inline(&mut self, current: &Stream<'_, T>, fill: &InlineFill<'_>) -> Result<(), GpuError>;
+    fn paint(
+        &mut self,
+        current: &Stream<'_, T>,
+        draw: &reel_ui::frame::FrameDraw,
+        origin: reel_ui::frame::CommandOrigin,
+    ) -> Result<(), GpuError>;
     fn ink(&self, group: &FrameGroup) -> InkBounds;
     fn project(
         &mut self,
@@ -152,7 +154,11 @@ impl<'a, T: Clone> Stream<'a, T> {
                         streams.push(child);
                     }
                 }
-                FrameOp::Draw(_) => current.replay_draw(capture, backend)?,
+                FrameOp::Draw(draw) => {
+                    if current.draw_selected(backend.selection(), current.cursor.next - 1) {
+                        backend.paint(current, draw, command.origin)?;
+                    }
+                }
             }
         }
     }
@@ -195,7 +201,8 @@ impl<'a, T: Clone> Stream<'a, T> {
             GroupStep::Inline(fill) => {
                 let parent = backend.state().scissor;
                 backend.state().scissor = parent.intersect(fill.scissor);
-                backend.inline(self, &fill)?;
+                let (draw, origin) = fill.materialize();
+                backend.paint(self, &draw, origin)?;
                 backend.state().scissor = parent;
                 self.cursor.next += fill.consumed;
                 return Ok(());

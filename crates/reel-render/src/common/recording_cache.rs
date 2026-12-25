@@ -1,14 +1,14 @@
 //! Bounded immutable geometry keyed by a live source recording.
 use super::{GpuError, mesh};
-use hashbrown::HashTable;
-use reel_ui::frame::{CommandOrigin, FrameDrawing, LocalId, RecordingSource};
+use hashbrown::{Equivalent, HashMap, hash_map::EntryRef};
 use reel_ui::{
+    frame::{CommandOrigin, FrameDrawing, FrameGlyphRun, LocalId, RecordingSource},
     imaging::record::Geometry,
-    kurbo::{Affine, RoundedRect, Stroke},
+    kurbo::{Affine, Rect, Stroke},
     peniko::Fill,
 };
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::sync::Arc;
+use smallvec::SmallVec;
+use std::{ops::Deref, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ShapeDependency {
@@ -45,222 +45,65 @@ impl<P, G> StorageSize for Glyphs<P, G> {
                 .sum::<u64>()
     }
 }
-impl<P: Clone, G: Clone> Glyphs<P, G> {
-    pub fn new() -> Self {
-        Self {
-            segments: Vec::new(),
-            leases: Vec::new(),
-        }
-    }
-    pub fn lease(capture: &mut Option<Self>, id: u32, glyph: &G) {
-        if let Some(value) = capture
-            && let Err(index) = value.leases.binary_search_by_key(&id, |(id, _)| *id)
-        {
-            value.leases.insert(index, (id, glyph.clone()));
-        }
-    }
-    pub fn capture(capture: &mut Option<Self>, mesh: mesh::Mesh, page: &P) -> Reference {
-        let Some(value) = capture else {
-            return mesh.into();
-        };
-        let shared = Arc::new(mesh);
-        value.segments.push((shared.clone(), page.clone()));
-        shared.into()
+
+type Id = (RecordingSource, LocalId);
+#[derive(Hash)]
+struct Key<'a>(&'a RecordingSource, LocalId);
+impl Equivalent<Id> for Key<'_> {
+    fn equivalent(&self, id: &Id) -> bool {
+        self.0 == &id.0 && self.1 == id.1
     }
 }
 
-/// A payload keeps any atlas allocation leases referenced by its vertices alive.
-pub(crate) struct Entry<D, T> {
-    source: RecordingSource,
-    local: LocalId,
-    hash: u64,
-    dependency: D,
-    value: Option<T>,
-}
-impl<D, T> Entry<D, T> {
-    pub fn value(&self) -> &T {
-        self.value
-            .as_ref()
-            .expect("cache lookup returns resident payloads")
-    }
-}
-pub(crate) struct Cache<D, T> {
-    entries: [Option<Arc<Entry<D, T>>>; 128],
-    index: HashTable<u8>,
-    next: usize,
-    lookup: usize,
-    located: Option<usize>,
-    high_water: usize,
-}
+/// A live recording owns its local command identities. Only cache a projection
+/// used twice without changing dependencies. Transient motion then needs no copy.
+pub(crate) struct Cache<D, T>(HashMap<Id, (D, Option<T>)>);
 impl<D, T> Default for Cache<D, T> {
     fn default() -> Self {
-        Self {
-            entries: std::array::from_fn(|_| None),
-            index: HashTable::new(),
-            next: 0,
-            lookup: 0,
-            located: None,
-            high_water: 0,
-        }
+        Self(HashMap::new())
     }
 }
 
-fn recording_hash(source: &RecordingSource, local: LocalId) -> u64 {
-    BuildHasherDefault::<DefaultHasher>::default().hash_one((source, local))
-}
-
-fn remove_index(index: &mut HashTable<u8>, hash: u64, slot: u8) {
-    index
-        .find_entry(hash, |&candidate| candidate == slot)
-        .expect("resident geometry has an index slot")
-        .remove();
-}
-
-impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
-    // Replay visits recordings in order even when their transforms change.
-    // Keep the ordered cursor for the common case, and probe the bounded
-    // index when recordings are reordered or a new one appears mid-frame.
-    fn locate(&mut self, source: &RecordingSource, local: LocalId) -> Option<usize> {
-        let matches = |index: usize| {
-            self.entries[index]
-                .as_ref()
-                .is_some_and(|entry| entry.source == *source && entry.local == local)
-        };
-        let index = if matches(self.lookup) {
-            Some(self.lookup)
-        } else {
-            self.located.filter(|&index| matches(index)).or_else(|| {
-                self.index
-                    .find(recording_hash(source, local), |&slot| matches(slot.into()))
-                    .map(|&slot| usize::from(slot))
-            })
-        };
-        self.located = index;
-        if let Some(index) = index {
-            self.lookup = (index + 1) % self.entries.len();
-        }
-        index
-    }
-    /// Repeatedly changing projections retain one small candidate, not a fresh
-    /// geometry copy every frame. Only a repeated dependency admits the payload.
-    pub fn observe(&mut self, frame: &FrameDrawing, origin: CommandOrigin, dependency: &D) -> bool {
-        let Some((source, local)) = frame.recording(origin) else {
-            return false;
-        };
-        if self
-            .locate(source, local)
-            .is_some_and(|index| self.entries[index].as_ref().unwrap().dependency == *dependency)
-        {
-            return true;
-        }
-        self.store(frame, origin, dependency.clone(), None);
-        false
-    }
-    pub fn get(
-        &mut self,
-        frame: &FrameDrawing,
-        origin: CommandOrigin,
-        dependency: &D,
-    ) -> Option<Arc<Entry<D, T>>> {
-        let Some((source, local)) = frame.recording(origin) else {
-            self.begin_replay();
-            return None;
-        };
-        let index = self.locate(source, local)?;
-        let entry = self.entries[index].as_ref().unwrap();
-        (entry.dependency == *dependency && entry.value.is_some()).then(|| entry.clone())
-    }
-    /// Retire expired recordings once before replay, including entries outside
-    /// the next draw's search prefix. Frame/flight references keep their payloads.
-    pub(crate) fn begin_replay(&mut self) {
-        for (slot, entry) in self.entries[..self.high_water].iter_mut().enumerate() {
-            if let Some(current) = entry.as_ref()
-                && !current.source.is_live()
-            {
-                remove_index(&mut self.index, current.hash, slot as u8);
-                *entry = None;
-            }
-        }
-        while self.high_water != 0 && self.entries[self.high_water - 1].is_none() {
-            self.high_water -= 1;
-        }
-        if self.index.is_empty() {
-            self.index = HashTable::new();
-        }
-        self.lookup = 0;
-        self.located = None;
-    }
-
-    pub fn insert(&mut self, frame: &FrameDrawing, origin: CommandOrigin, dependency: D, value: T) {
-        self.store(frame, origin, dependency, Some(value));
-    }
-    fn store(
+impl<D: PartialEq, T: StorageSize> Cache<D, T> {
+    fn slot(
         &mut self,
         frame: &FrameDrawing,
         origin: CommandOrigin,
         dependency: D,
-        value: Option<T>,
-    ) {
-        let Some((source, local)) = frame.recording(origin) else {
-            return;
-        };
-        let existing = self.locate(source, local);
-        if let Some(index) = existing
-            && let Some(entry) = self.entries[index].as_mut()
-            && let Some(entry) = Arc::get_mut(entry)
-        {
-            entry.dependency = dependency;
-            entry.value = value;
-            return;
-        }
-        let index = existing.unwrap_or(self.next);
-        let hash = recording_hash(source, local);
-        let new_slot = if existing.is_none() {
-            let entries = &self.entries;
-            let slot = index as u8;
-            if let Some(old) = &entries[index] {
-                remove_index(&mut self.index, old.hash, slot);
+    ) -> Option<&mut Option<T>> {
+        let (source, local) = frame.recording(origin)?;
+        let full = self.0.len() >= 128;
+        match self.0.entry_ref(&Key(source, local)) {
+            EntryRef::Occupied(entry) => {
+                let (previous, value) = entry.into_mut();
+                if dependency == *previous {
+                    return Some(value);
+                }
+                *previous = dependency;
+                *value = None;
             }
-            Some(slot)
-        } else {
-            None
-        };
-        self.high_water = self.high_water.max(index + 1);
-        self.entries[index] = Some(Arc::new(Entry {
-            source: source.clone(),
-            local,
-            hash,
-            dependency,
-            value,
-        }));
-        if let Some(slot) = new_slot {
-            let entries = &self.entries;
-            self.index.insert_unique(hash, slot, |&slot| {
-                entries[usize::from(slot)].as_ref().unwrap().hash
-            });
+            EntryRef::Vacant(entry) if !full => {
+                entry.insert_with_key((source.clone(), local), (dependency, None));
+            }
+            _ => {}
         }
-        self.located = Some(index);
-        self.lookup = (index + 1) % self.entries.len();
-        if index == self.next {
-            self.next = (self.next + 1) % self.entries.len();
-        }
+        None
+    }
+    pub fn begin_replay(&mut self) {
+        self.0.retain(|(source, _), _| source.is_live());
     }
     pub fn clear(&mut self) {
-        self.entries.fill_with(|| None);
-        self.index = HashTable::new();
-        self.next = 0;
-        self.lookup = 0;
-        self.located = None;
-        self.high_water = 0;
+        self.0 = HashMap::new();
     }
     pub fn bytes(&self) -> u64 {
-        self.entries
-            .iter()
-            .flatten()
-            .map(|entry| entry.value.as_ref().map_or(0, StorageSize::bytes))
+        self.0
+            .values()
+            .filter_map(|(_, value)| value.as_ref())
+            .map(StorageSize::bytes)
             .sum()
     }
 }
+
 impl StorageSize for Arc<mesh::Mesh> {
     fn bytes(&self) -> u64 {
         self.as_ref().bytes() as u64
@@ -290,85 +133,21 @@ impl std::ops::Deref for Reference {
     }
 }
 
-// Moving controls keep the same local outline even when the projected mesh
-// changes every frame. Only repeated rounded fills merit a local copy.
-struct RoundedFill {
-    rect: RoundedRect,
-    rule: Fill,
-    template: Option<Triangles>,
-    used: bool,
-}
-
-struct Triangles {
-    positions: Box<[[f32; 2]]>,
-    indices: Box<[u32]>,
-}
-
-impl Triangles {
-    fn copy(mesh: &mesh::Mesh) -> Self {
-        Self {
-            positions: mesh.vertices.iter().map(|v| v.position).collect(),
-            indices: mesh.indices.as_slice().into(),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Shapes {
     pub tessellators: mesh::Tessellators,
     projected: Cache<ShapeDependency, Arc<mesh::Mesh>>,
-    rounded: smallvec::SmallVec<[RoundedFill; 4]>,
 }
-
 impl Shapes {
     pub fn begin_replay(&mut self) {
         self.projected.begin_replay();
-        // Discard outlines that did not appear in the preceding replay.
-        self.rounded.retain(|fill| std::mem::take(&mut fill.used));
     }
-
     pub fn clear(&mut self) {
-        self.projected.clear();
-        self.rounded.clear();
-        self.tessellators = Default::default();
+        *self = Self::default();
     }
-
     pub fn bytes(&self) -> u64 {
-        let local: u64 = self
-            .rounded
-            .iter()
-            .filter_map(|fill| fill.template.as_ref())
-            .map(|template| {
-                (size_of_val(&*template.positions) + size_of_val(&*template.indices)) as u64
-            })
-            .sum();
-        self.projected.bytes() + local
+        self.projected.bytes()
     }
-
-    fn rounded_fill(
-        rounded: &mut smallvec::SmallVec<[RoundedFill; 4]>,
-        rect: RoundedRect,
-        rule: Fill,
-    ) -> Option<&mut RoundedFill> {
-        if let Some(index) = rounded
-            .iter()
-            .position(|fill| fill.rect == rect && fill.rule == rule)
-        {
-            let fill = &mut rounded[index];
-            fill.used = true;
-            return Some(fill);
-        }
-        if rounded.len() < rounded.inline_size() {
-            rounded.push(RoundedFill {
-                rect,
-                rule,
-                template: None,
-                used: true,
-            });
-        }
-        None
-    }
-
     pub fn shape(
         &mut self,
         frame: &FrameDrawing,
@@ -377,29 +156,18 @@ impl Shapes {
         dependency: ShapeDependency,
         enabled: bool,
     ) -> Result<Reference, GpuError> {
-        if let Some(cached) = self.projected.get(frame, origin, &dependency) {
-            return Ok(cached.value().clone().into());
-        }
-        let cache_projection = enabled && self.projected.observe(frame, origin, &dependency);
-        let (shape, fill, stroke) = geometry;
-        let repeated = match (shape, stroke) {
-            (Geometry::RoundedRect(rect), None) if enabled && frame.recording(origin).is_some() => {
-                Self::rounded_fill(&mut self.rounded, *rect, fill)
-            }
-            _ => None,
-        };
-        let template = repeated.as_ref().and_then(|fill| fill.template.as_ref());
-        let mut mesh = if let Some(template) = template {
-            mesh::Mesh::from_fill(&template.positions, &template.indices)
+        let slot = if enabled {
+            self.projected.slot(frame, origin, dependency)
         } else {
-            let mesh = self
-                .tessellators
-                .tessellate(shape, fill, stroke, origin.at)?;
-            if !cache_projection && let Some(slot) = repeated {
-                slot.template = Some(Triangles::copy(&mesh));
-            }
-            mesh
+            None
         };
+        if let Some(Some(cached)) = &slot {
+            return Ok(cached.clone().into());
+        }
+        let (shape, fill, stroke) = geometry;
+        let mut mesh = self
+            .tessellators
+            .tessellate(shape, fill, stroke, origin.at)?;
         mesh.set_image_sampling(dependency.sampling);
         mesh::transform(
             &mut mesh,
@@ -409,12 +177,111 @@ impl Shapes {
             dependency.color,
             origin.at,
         )?;
-        if cache_projection {
-            let cached = Arc::new(mesh);
-            self.projected
-                .insert(frame, origin, dependency, cached.clone());
-            return Ok(cached.into());
+        Ok(if let Some(slot) = slot {
+            let shared = Arc::new(mesh);
+            *slot = Some(shared.clone());
+            shared.into()
+        } else {
+            mesh.into()
+        })
+    }
+}
+
+pub(crate) struct Tile<'a, P> {
+    pub page: &'a P,
+    pub extent: [u32; 2],
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+    pub offset: [f64; 2],
+}
+
+type Segments<P> = SmallVec<[(Reference, P); 1]>;
+impl<P: Clone + Deref, G: Clone + Deref> Cache<GlyphDependency, Glyphs<P, G>> {
+    pub fn project(
+        &mut self,
+        (frame, origin): (&FrameDrawing, CommandOrigin),
+        run: &FrameGlyphRun,
+        dependency: GlyphDependency,
+        residents: Option<&HashMap<u32, G>>,
+        tile: impl Fn(&G) -> Option<Tile<'_, P>>,
+        capture: bool,
+    ) -> Result<Segments<P>, GpuError> {
+        let slot = if capture {
+            None
+        } else {
+            self.slot(frame, origin, dependency)
+        };
+        let glyph = |id: &u32| residents.and_then(|glyphs| glyphs.get(id));
+        if let Some(Some(cached)) = &slot
+            && cached
+                .leases
+                .iter()
+                .all(|(id, old)| glyph(id).is_some_and(|current| std::ptr::eq(&**current, &**old)))
+        {
+            return Ok(cached
+                .segments
+                .iter()
+                .map(|(mesh, page)| (mesh.clone().into(), page.clone()))
+                .collect());
         }
-        Ok(mesh.into())
+        let GlyphDependency {
+            transform,
+            size,
+            color,
+            ..
+        } = dependency;
+        let density = super::glyph::raster_density(transform);
+        let viewport = Rect::new(0., 0., f64::from(size[0]), f64::from(size[1]));
+        let mut pages = SmallVec::<[(mesh::Mesh, P); 1]>::new();
+        let mut leases = Vec::new();
+        for pos in &run.glyphs {
+            let item = glyph(&pos.id).ok_or(GpuError::Unsupported {
+                at: origin.at,
+                record: "glyph missing from preparation",
+            })?;
+            if slot.is_some()
+                && let Err(index) = leases.binary_search_by_key(&pos.id, |(id, _)| *id)
+            {
+                leases.insert(index, (pos.id, item.clone()));
+            }
+            let Some(tile) = tile(item) else { continue };
+            let bounds =
+                super::glyph_plan::bitmap_bounds([pos.x, pos.y], tile.offset, tile.size, density);
+            let visible = transform
+                .transform_rect_bbox(bounds)
+                .inflate(1., 1.)
+                .intersect(viewport);
+            if visible.width() <= 0. || visible.height() <= 0. {
+                continue;
+            }
+            if pages
+                .last()
+                .is_none_or(|(_, page)| !std::ptr::eq(&**page, &**tile.page))
+            {
+                pages.push((mesh::Mesh::new(), tile.page.clone()));
+            }
+            let [x, y] = tile.origin.map(f64::from);
+            let [w, h] = tile.size.map(f64::from);
+            let [pw, ph] = tile.extent.map(f64::from);
+            let uv = Rect::new(x / pw, y / ph, (x + w) / pw, (y + h) / ph);
+            pages.last_mut().unwrap().0.quad(bounds, uv)?;
+        }
+        let mut segments = Vec::new();
+        let mut result = Segments::new();
+        for (mut mesh, page) in pages {
+            mesh::transform_glyphs(&mut mesh, transform, size, color, origin.at)?;
+            let reference = if slot.is_some() {
+                let mesh = Arc::new(mesh);
+                segments.push((mesh.clone(), page.clone()));
+                mesh.into()
+            } else {
+                mesh.into()
+            };
+            result.push((reference, page));
+        }
+        if let Some(slot) = slot {
+            *slot = Some(Glyphs { segments, leases });
+        }
+        Ok(result)
     }
 }

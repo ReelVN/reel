@@ -167,24 +167,6 @@ impl<'a> Cursor<'a> {
         Step::Command(command)
     }
 
-    /// Bound a batch after its first draw without consuming the next gap.
-    pub(crate) fn batch_end(&self, capture: bool) -> usize {
-        let mut end = self.commands.len();
-        if let Domain::Drawing { transition, .. } = self.domain
-            && let Some(definition) = self.drawing.transitions().get(transition)
-        {
-            end = end.min(definition.commands.start);
-        }
-        if capture && let Some(offset) = self.offset() {
-            let exclusions = self.drawing.capture_exclusions();
-            let next = exclusions.partition_point(|range| range.end < offset + self.next);
-            if let Some(range) = exclusions.get(next) {
-                end = end.min(range.start.saturating_sub(offset));
-            }
-        }
-        end
-    }
-
     pub(crate) fn mask(
         &self,
         mask: MaskUse,

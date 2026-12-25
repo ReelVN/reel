@@ -25,7 +25,7 @@ impl Context<'_> {
             batch,
             outer,
             image.layout,
-            image.uv_transform(),
+            crate::common::replay::schedule::uv(image.layout),
             self.state.size,
             at,
         )?

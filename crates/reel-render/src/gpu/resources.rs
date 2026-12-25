@@ -1,5 +1,4 @@
 use super::{Gpu, GpuError};
-use crate::common::mesh::ImageSampling;
 use crate::common::resources::rgba8;
 use reel_core::budget::{BudgetPool, Domain};
 use reel_core::texture::ImageLayout;
@@ -63,19 +62,6 @@ impl Image {
                 Err(e)
             }
         }
-    }
-    pub(super) fn uv_transform(&self) -> reel_ui::kurbo::Affine {
-        let [x, y] = self.layout.uv_scale();
-        let [ox, oy] = self.layout.uv_origin();
-        reel_ui::kurbo::Affine::translate((ox, oy))
-            * reel_ui::kurbo::Affine::scale_non_uniform(x, y)
-    }
-    pub(super) fn sampling(
-        &self,
-        source: Option<reel_ui::kurbo::Rect>,
-        repeat: [bool; 2],
-    ) -> ImageSampling {
-        ImageSampling::for_image(source, self.layout, repeat)
     }
 }
 

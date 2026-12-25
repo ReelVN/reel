@@ -8,18 +8,28 @@ use super::{
     targets::{Scissor, Target, target_bytes},
 };
 use crate::common::replay::{self, ChildOutput, GroupPaint, Replay, schedule::ParentReplay};
-use reel_ui::frame::{FrameDrawing, FrameOp, RecordLocation, SceneTransition};
-use reel_ui::{
-    imaging::{Composite, MaskMode},
-    kurbo::Affine,
-};
+use reel_ui::frame::{FrameDrawing, RecordLocation, SceneTransition};
+use reel_ui::{imaging::MaskMode, kurbo::Affine};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 mod backdrop;
 mod composition;
-mod schedule;
+impl ParentReplay for Context<'_> {
+    type Target = Target;
+    fn scratch(&mut self) -> &mut crate::common::target_cache::Scratch<Target> {
+        &mut self.available_targets
+    }
+
+    fn selection(&self) -> &crate::common::retained::Plan {
+        &self.selection
+    }
+
+    fn recycle_source(&mut self, source: Target) -> Result<(), GpuError> {
+        self.recycle_target(source)
+    }
+}
 pub(super) struct Context<'a> {
     pub(super) capture: bool,
     pub(super) gpu: &'a Gpu,

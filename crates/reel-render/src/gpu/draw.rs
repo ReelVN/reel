@@ -4,8 +4,8 @@ use super::{GpuError, mesh, pipeline::Pipelines, replay::Context, resources, tar
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
 use reel_ui::{
     imaging::record::Clip,
-    kurbo::{Affine, Rect},
-    peniko::{Brush, Extend, Fill, ImageQuality, color::LinearSrgb},
+    kurbo::Affine,
+    peniko::{Extend, ImageQuality},
 };
 use std::sync::Arc;
 
@@ -114,12 +114,13 @@ impl Context<'_> {
             .unwrap()
             .tessellators
             .clip(clip, outer, self.state.size, at)?;
-        self.paint_solid(target, mesh)
+        self.paint_solid(target, mesh, None)
     }
     fn paint_solid(
         &mut self,
         target: &Target,
         mesh: impl Into<crate::common::recording_cache::Reference>,
+        paint: Option<crate::common::gradient::Uniform>,
     ) -> Result<(), GpuError> {
         let white = self.white()?;
         self.paint_mesh(
@@ -127,7 +128,7 @@ impl Context<'_> {
             mesh,
             SampledImage::plain(&white.view),
             [false; 2],
-            None,
+            paint,
         )
     }
     fn white(&mut self) -> Result<Arc<resources::WhiteTexture>, GpuError> {
@@ -155,10 +156,9 @@ impl Context<'_> {
         batch: &reel_ui::frame::FrameSprites,
         outer: Affine,
         at: RecordLocation,
+        image: &resources::Image,
     ) -> Result<(), GpuError> {
-        self.composite_supported(batch.composite, at)?;
-        let image = self.image_resource(batch.brush.image.resource, at)?;
-        if self.sprite_instances(target, batch, outer, at, &image)? {
+        if self.sprite_instances(target, batch, outer, at, image)? {
             return Ok(());
         }
         let mut mesh = mesh::Mesh::new();
@@ -166,14 +166,14 @@ impl Context<'_> {
             batch,
             outer,
             image.layout,
-            image.uv_transform(),
+            crate::common::replay::schedule::uv(image.layout),
             self.state.size,
             at,
         )?;
         self.paint_resource(
             target,
             mesh,
-            &image,
+            image,
             [
                 batch.brush.sampler.x_extend == Extend::Repeat,
                 batch.brush.sampler.y_extend == Extend::Repeat,
@@ -184,207 +184,37 @@ impl Context<'_> {
     }
     pub(super) fn draw(
         &mut self,
-        frame: &FrameDrawing,
-        target: &Target,
+        current: &crate::common::replay::Stream<'_, Target>,
         draw: &FrameDraw,
-        outer: Affine,
         origin: reel_ui::frame::CommandOrigin,
     ) -> Result<(), GpuError> {
-        let at = origin.at;
-        let (transform, shape, fill, stroke, brush, brush_transform, composite) = match draw {
-            FrameDraw::Fill {
-                transform,
-                shape,
-                fill_rule,
-                brush,
-                brush_transform,
-                composite,
-            } => (
-                *transform,
-                shape,
-                *fill_rule,
-                None,
-                brush,
-                *brush_transform,
-                *composite,
-            ),
-            FrameDraw::Stroke {
-                transform,
-                shape,
-                stroke,
-                brush,
-                brush_transform,
-                composite,
-            } => (
-                *transform,
-                shape,
-                Fill::NonZero,
-                Some(stroke),
-                brush,
-                *brush_transform,
-                *composite,
-            ),
-            FrameDraw::GlyphRun(run) => return self.glyphs(frame, target, run, outer, origin),
-            FrameDraw::Sprites(batch) => return self.draw_sprites(target, batch, outer, at),
-            FrameDraw::Mesh(draw) => {
-                self.composite_supported(draw.composite, at)?;
-                let brush = &draw.brush;
-                let image = self.image_resource(brush.image.resource, at)?;
-                let sampling = image.sampling(brush.image.source_rect, [false; 2]);
-                let mesh = mesh::Mesh::warped_image(
-                    draw,
-                    outer,
-                    self.state.size,
-                    image.uv_transform(),
-                    sampling,
-                    at,
-                )?;
-                return self.paint_resource(
-                    target,
-                    mesh,
-                    &image,
-                    [false; 2],
-                    brush.image.appearance.map(|a| a.transformed(outer)),
-                    brush.sampler.quality,
-                );
-            }
-            FrameDraw::External(_) => {
-                return Err(GpuError::Unsupported {
-                    at,
-                    record: "external producer",
-                });
-            }
-            FrameDraw::BlurredRoundedRect(_) => {
-                return Err(GpuError::Unsupported {
-                    at,
-                    record: "blurred rounded rect",
-                });
-            }
-        };
-        self.composite_supported(composite, at)?;
-        let (image, uv, color, repeat, appearance, quality) = match brush {
-            Brush::Solid(c) => {
-                let color = c
-                    .convert::<LinearSrgb>()
-                    .premultiply()
-                    .components
-                    .map(|v| v * composite.alpha);
-
-                let mesh = self.geometry_cache.shapes.lock().unwrap().shape(
-                    frame,
-                    origin,
-                    (shape, fill, stroke),
-                    crate::common::recording_cache::ShapeDependency {
-                        transform: outer * transform,
-                        size: self.state.size,
-                        uv: Affine::IDENTITY,
-                        color,
-                        sampling: Default::default(),
-                    },
-                    !self.capture,
-                )?;
-                return self.paint_solid(target, mesh);
-            }
-            Brush::Image(brush) => {
-                if brush.sampler.quality == ImageQuality::High {
-                    return Err(GpuError::Unsupported {
-                        at,
-                        record: "high-quality image sampling",
-                    });
-                }
-                if brush.sampler.x_extend == Extend::Reflect
-                    || brush.sampler.y_extend == Extend::Reflect
-                {
-                    return Err(GpuError::Unsupported {
-                        at,
-                        record: "image reflect",
-                    });
-                }
-                let image = self.image_resource(brush.image.resource, at)?;
-                let bt = brush_transform.unwrap_or(Affine::IDENTITY);
-                let uv = image.uv_transform() * bt;
-                let alpha = composite.alpha * brush.sampler.alpha;
-                (
-                    image,
-                    uv,
-                    brush.image.color.map(|channel| channel * alpha),
-                    [
-                        brush.sampler.x_extend == Extend::Repeat,
-                        brush.sampler.y_extend == Extend::Repeat,
-                    ],
-                    brush
-                        .image
-                        .appearance
-                        .map(|appearance| appearance.transformed(outer)),
-                    brush.sampler.quality,
-                )
-            }
-            Brush::Gradient(gradient) => {
-                let Some(paint) = super::gradient::uniform(
-                    gradient,
-                    outer * transform * brush_transform.unwrap_or(Affine::IDENTITY),
-                    at,
-                )?
-                else {
-                    return Ok(());
-                };
-
-                let mesh = self.geometry_cache.shapes.lock().unwrap().shape(
-                    frame,
-                    origin,
-                    (shape, fill, stroke),
-                    crate::common::recording_cache::ShapeDependency {
-                        transform: outer * transform,
-                        size: self.state.size,
-                        uv: Affine::IDENTITY,
-                        color: [composite.alpha; 4],
-                        sampling: Default::default(),
-                    },
-                    !self.capture,
-                )?;
-                let white = self.white()?;
-                return self.paint_mesh(
-                    target,
-                    mesh,
-                    SampledImage::plain(&white.view),
-                    [false; 2],
-                    Some(paint),
-                );
-            }
-        };
-        let sampling = if let Brush::Image(brush) = brush {
-            image.sampling(brush.image.source_rect, repeat)
-        } else {
-            Default::default()
-        };
-
-        let mesh = self.geometry_cache.shapes.lock().unwrap().shape(
-            frame,
+        use crate::common::replay::schedule::Primitive;
+        let target = current.scopes.last().target();
+        let outer = current.transform;
+        let primitive = current.primitive(
+            draw,
             origin,
-            (shape, fill, stroke),
-            crate::common::recording_cache::ShapeDependency {
-                transform: outer * transform,
-                size: self.state.size,
-                uv,
-                color,
-                sampling,
+            &mut self.geometry_cache.shapes.lock().unwrap(),
+            self.capture,
+            |handle| {
+                self.images
+                    .get(&handle)
+                    .map(|image| (image.clone(), image.layout))
             },
-            !self.capture,
         )?;
-        self.paint_resource(target, mesh, &image, repeat, appearance, quality)
-    }
-    pub(super) fn image_resource(
-        &self,
-        handle: reel_ui::resources::ResourceHandle,
-        at: RecordLocation,
-    ) -> Result<Arc<resources::Image>, GpuError> {
-        self.images
-            .get(&handle)
-            .cloned()
-            .ok_or(GpuError::Unsupported {
-                at,
-                record: "image missing from upload plan",
-            })
+        match primitive {
+            None => Ok(()),
+            Some(Primitive::Color(mesh, paint)) => self.paint_solid(target, mesh, paint),
+            Some(Primitive::Image(mesh, image, repeat, appearance, quality)) => {
+                self.paint_resource(target, mesh, &image, repeat, appearance, quality)
+            }
+            Some(Primitive::Sprites(batch, image)) => {
+                self.draw_sprites(target, batch, outer, origin.at, &image)
+            }
+            Some(Primitive::Glyphs(run, paint)) => {
+                self.glyphs(current.cursor.drawing, target, run, outer, origin, paint)
+            }
+        }
     }
     fn glyphs(
         &mut self,
@@ -393,183 +223,54 @@ impl Context<'_> {
         run: &reel_ui::frame::FrameGlyphRun,
         outer: Affine,
         origin: reel_ui::frame::CommandOrigin,
+        (color, paint): crate::common::replay::schedule::GlyphPaint,
     ) -> Result<(), GpuError> {
-        let at = origin.at;
-        self.composite_supported(run.composite, at)?;
-        let (color, paint) = match &run.brush {
-            Brush::Solid(color) => (
-                color
-                    .convert::<LinearSrgb>()
-                    .premultiply()
-                    .components
-                    .map(|x| x * run.composite.alpha),
-                None,
-            ),
-            Brush::Gradient(gradient) => {
-                let Some(paint) = super::gradient::uniform(
-                    gradient,
-                    outer * run.transform * run.brush_transform.unwrap_or(Affine::IDENTITY),
-                    at,
-                )?
-                else {
-                    return Ok(());
-                };
-                ([run.composite.alpha; 4], Some(paint))
-            }
-            Brush::Image(_) => {
-                return Err(GpuError::Unsupported {
-                    at,
-                    record: "image glyph brush",
-                });
-            }
-        };
-        let mut page: Option<Arc<super::glyph_cache::Page>> = None;
-        let mut batch = mesh::Mesh::new();
-        let density = super::glyph::raster_density(outer * run.transform);
-        let key = super::glyph_cache::RunKey::new(run, density);
-        let mut glyphs = self.glyphs.entries.get(&key);
-        let dependency = crate::common::recording_cache::GlyphDependency {
+        use crate::common::recording_cache::{GlyphDependency, Tile};
+        let dependency = GlyphDependency {
             transform: outer * run.transform,
             size: self.state.size,
             color,
             font: run.font,
         };
-        let cached = self
-            .geometry_cache
-            .glyphs
-            .lock()
-            .unwrap()
-            .get(frame, origin, &dependency);
-        if let Some(cached) = cached
-            && cached.value().leases.iter().all(|(id, lease)| {
-                glyphs
-                    .and_then(|run| run.glyphs.get(id))
-                    .is_some_and(|current| Arc::ptr_eq(current, lease))
-            })
-        {
-            for (mesh, page) in &cached.value().segments {
-                let mesh = mesh.clone();
-                self.paint_mesh(
-                    target,
-                    mesh,
-                    SampledImage::coverage(page),
-                    [false; 2],
-                    paint,
-                )?;
-            }
-            return Ok(());
-        }
-        let mut captured = if !self.capture
-            && self
-                .geometry_cache
-                .glyphs
-                .lock()
-                .unwrap()
-                .observe(frame, origin, &dependency)
-        {
-            Some(crate::common::recording_cache::Glyphs::new())
-        } else {
-            None
-        };
-
-        for position in &run.glyphs {
-            let glyph = glyphs.and_then(|run| run.glyphs.get(&position.id)).ok_or(
-                GpuError::Unsupported {
-                    at,
-                    record: "glyph missing from preparation",
-                },
-            )?;
-            crate::common::recording_cache::Glyphs::lease(&mut captured, position.id, glyph);
-            let super::glyph_cache::Glyph::Image {
-                page: glyph_page,
-                origin,
-                size,
-                offset,
-                ..
-            } = glyph.as_ref()
-            else {
-                continue;
-            };
-            let (origin, size, offset, page_size) = (*origin, *size, *offset, glyph_page.size);
-            let next_page = (!page
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, glyph_page)))
-            .then(|| glyph_page.clone());
-            if let Some(next_page) = next_page
-                && let Some(previous) = page.replace(next_page)
-            {
-                mesh::transform_glyphs(
-                    &mut batch,
-                    outer * run.transform,
-                    self.state.size,
-                    color,
-                    at,
-                )?;
-                let segment = crate::common::recording_cache::Glyphs::capture(
-                    &mut captured,
-                    batch,
-                    &previous,
-                );
-                self.paint_mesh(
-                    target,
-                    segment,
-                    SampledImage::coverage(&previous),
-                    [false; 2],
-                    paint,
-                )?;
-                batch = mesh::Mesh::new();
-                glyphs = self.glyphs.entries.get(&key);
-            }
-            let bounds = crate::common::glyph_plan::bitmap_bounds(
-                [position.x, position.y],
-                offset,
-                size,
-                density,
-            );
-            let visible = (outer * run.transform)
-                .transform_rect_bbox(bounds)
-                .inflate(1., 1.)
-                .intersect(Rect::new(
-                    0.,
-                    0.,
-                    f64::from(self.state.size[0]),
-                    f64::from(self.state.size[1]),
-                ));
-            if visible.width() <= 0. || visible.height() <= 0. {
-                continue;
-            }
-            let uv = Rect::new(
-                f64::from(origin[0]) / f64::from(page_size[0]),
-                f64::from(origin[1]) / f64::from(page_size[1]),
-                f64::from(origin[0] + size[0]) / f64::from(page_size[0]),
-                f64::from(origin[1] + size[1]) / f64::from(page_size[1]),
-            );
-            batch.quad(bounds, uv)?;
-        }
-        if let Some(page) = page {
-            mesh::transform_glyphs(
-                &mut batch,
-                outer * run.transform,
-                self.state.size,
-                color,
-                at,
-            )?;
-            let segment =
-                crate::common::recording_cache::Glyphs::capture(&mut captured, batch, &page);
+        let key = super::glyph_cache::RunKey::new(
+            run,
+            crate::common::glyph::raster_density(dependency.transform),
+        );
+        let residents = self.glyphs.entries.get(&key).map(|run| &run.glyphs);
+        let segments = self.geometry_cache.glyphs.lock().unwrap().project(
+            (frame, origin),
+            run,
+            dependency,
+            residents,
+            |glyph| {
+                let super::glyph_cache::Glyph::Image {
+                    page,
+                    origin,
+                    size,
+                    offset,
+                    ..
+                } = glyph.as_ref()
+                else {
+                    return None;
+                };
+                Some(Tile {
+                    page,
+                    extent: page.size,
+                    origin: *origin,
+                    size: *size,
+                    offset: *offset,
+                })
+            },
+            self.capture,
+        )?;
+        for (mesh, page) in segments {
             self.paint_mesh(
                 target,
-                segment,
+                mesh,
                 SampledImage::coverage(&page),
                 [false; 2],
                 paint,
             )?;
-        }
-        if let Some(captured) = captured {
-            self.geometry_cache
-                .glyphs
-                .lock()
-                .unwrap()
-                .insert(frame, origin, dependency, captured);
         }
         Ok(())
     }

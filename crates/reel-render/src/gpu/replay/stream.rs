@@ -1,7 +1,6 @@
 //! Start child streams while keeping target setup and pinning device-specific.
 use super::*;
 
-use crate::common::scopes::InlineFill;
 use reel_ui::{
     frame::{FrameGroup, InkBounds},
     imaging::record::Clip,
@@ -61,15 +60,13 @@ impl Replay<Target> for Context<'_> {
     fn blank(&mut self) -> Result<Target, GpuError> {
         self.target()
     }
-    fn inline(&mut self, current: &Stream<'_>, fill: &InlineFill<'_>) -> Result<(), GpuError> {
-        let (draw, origin) = fill.materialize();
-        self.draw(
-            current.cursor.drawing,
-            current.scopes.last().target(),
-            &draw,
-            current.transform,
-            origin,
-        )
+    fn paint(
+        &mut self,
+        current: &Stream<'_>,
+        draw: &reel_ui::frame::FrameDraw,
+        origin: reel_ui::frame::CommandOrigin,
+    ) -> Result<(), GpuError> {
+        self.draw(current, draw, origin)
     }
     fn ink(&self, group: &FrameGroup) -> InkBounds {
         self.glyph_plan.group_ink(group)
