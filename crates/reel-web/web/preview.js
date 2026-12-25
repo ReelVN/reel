@@ -273,7 +273,7 @@ function mediaSession(document, code, files, signal, options) {
 }
 
 async function archiveIndexes(code, names, ranges, limit, signal) {
-    const headerBytes = 160; // REELPAK 2
+    const headerBytes = 160; // REELPAK 3
     if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Expected Web index v4");
     let remaining = limit;
     for (const [size, length] of ranges) {

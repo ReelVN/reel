@@ -28,20 +28,30 @@ impl Seek for Counted<'_> {
 
 #[test]
 fn rejected_peak_admission_reads_only_header_and_allocates_no_index_storage() {
-    let bytes = fixture();
-    let mut input = Counted {
-        input: Cursor::new(&bytes),
-        read: 0,
-    };
-    let allocation = allocation_counter::measure(|| {
-        let error = ArchiveIndex::read_with_admission(&mut input, |_| {
-            Err(io::ErrorKind::OutOfMemory.into())
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
-    });
-    assert_eq!(input.read as u64, HEADER_LEN);
-    assert_eq!(allocation.count_total, 0);
+    let empty = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources)
+        .unwrap()
+        .with_game_id(&"a".repeat(128))
+        .unwrap()
+        .finish()
+        .unwrap()
+        .0
+        .into_inner();
+    for bytes in [empty, fixture()] {
+        let mut input = Counted {
+            input: Cursor::new(&bytes),
+            read: 0,
+        };
+        let allocation = allocation_counter::measure(|| {
+            let error = ArchiveIndex::read_with_admission(&mut input, |peak| {
+                assert!(peak >= 128);
+                Err(io::ErrorKind::OutOfMemory.into())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+        });
+        assert_eq!(input.read as u64, HEADER_LEN);
+        assert_eq!(allocation.count_total, 0);
+    }
 }
 
 #[test]

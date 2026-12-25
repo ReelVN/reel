@@ -246,13 +246,16 @@ impl ArchiveIndex {
         if path_bytes > isize::MAX as usize {
             return Err(invalid("archive paths exceed addressable memory"));
         }
+        let game_id = std::str::from_utf8(&header[32..])
+            .map_err(|_| invalid("invalid archive game_id"))?
+            .trim_end_matches('\0');
         let parsing_bytes = remaining.min(64 << 10);
         let capacity = (record_bytes as u64)
             .checked_add(path_bytes as u64)
             .ok_or_else(|| invalid("archive index capacity overflow"))?;
         admit(
             capacity
-                .checked_add(parsing_bytes)
+                .checked_add(parsing_bytes.max(game_id.len() as u64))
                 .ok_or_else(|| invalid("archive index capacity overflow"))?,
         )?;
         let input = open(index_offset)?;
@@ -267,10 +270,7 @@ impl ArchiveIndex {
         let entries = read_records(&mut input, index_offset, count, &mut paths, &mut hash, kind)?;
         drop(input);
         let index = Self {
-            game_id: std::str::from_utf8(&header[32..])
-                .map_err(|_| invalid("invalid archive game_id"))?
-                .trim_end_matches('\0')
-                .into(),
+            game_id: game_id.into(),
             identity: kind.identity(length, &hash),
             kind,
             entries,
