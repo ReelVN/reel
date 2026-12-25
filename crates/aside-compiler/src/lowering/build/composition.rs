@@ -41,7 +41,7 @@ impl FunctionBuilder<'_, '_> {
             Ok(Some(children))
         } else {
             if !matches!(demand, Demand::Into(_)) {
-                self.release(children)?;
+                self.release(children);
             }
             Ok(None)
         }
@@ -73,9 +73,9 @@ impl FunctionBuilder<'_, '_> {
             let window = self.registers.get(4, &mut self.l.b)?;
             let base = window.start;
             self.op(bc::Opcode::Move, base.operand(), lower.operand(), 0, left)?;
-            self.release(lower)?;
+            self.release(lower);
             let Some(upper) = self.value(right, depth)? else {
-                self.release_window(window, source)?;
+                self.registers.release(window);
                 return Ok(());
             };
             self.op(
@@ -85,7 +85,7 @@ impl FunctionBuilder<'_, '_> {
                 u32::from(operator.kind == K::RangeInclusive),
                 source,
             )?;
-            self.release(upper)?;
+            self.release(upper);
             (base, Some(window))
         } else {
             let Some(input) = self.value(source, depth)? else {
@@ -99,7 +99,7 @@ impl FunctionBuilder<'_, '_> {
                 0,
                 node,
             )?;
-            self.release(input)?;
+            self.release(input);
             (iterator, None)
         };
         let index_registers = match index {
@@ -154,7 +154,7 @@ impl FunctionBuilder<'_, '_> {
                 },
                 node,
             )?;
-            self.release(done)?;
+            self.release(done);
             (value, Some((region, exhausted)))
         };
         self.start(body_block)?;
@@ -170,7 +170,7 @@ impl FunctionBuilder<'_, '_> {
         }
         self.bind_value(pattern, value, depth, true)?;
         if range.is_none() {
-            self.release(value)?;
+            self.release(value);
         }
         self.l.b.push(
             &mut self.loops,
@@ -185,6 +185,7 @@ impl FunctionBuilder<'_, '_> {
         )?;
         self.discard(body, depth)?;
         if self.current.is_some() {
+            self.close_scope(node, node)?;
             self.terminate(Terminator::Jump(head), node)?;
         }
         self.loops.pop();
@@ -202,12 +203,12 @@ impl FunctionBuilder<'_, '_> {
         }
         self.start(end)?;
         if let Some((_, index)) = index_registers {
-            self.release(index)?;
+            self.release(index);
         }
         if let Some(window) = range {
-            self.release_window(window, source)?;
+            self.registers.release(window);
         } else {
-            self.release(base)?;
+            self.release(base);
         }
         Ok(())
     }

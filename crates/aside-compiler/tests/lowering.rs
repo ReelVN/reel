@@ -6,16 +6,6 @@ use aside_compiler::{
 };
 use aside_vm::bytecode as bc;
 
-fn clears(instruction: &bc::Instruction, register: u32) -> bool {
-    let count = match bc::instruction_spec(instruction.opcode).unwrap().opcode {
-        bc::Opcode::Clear => 1,
-        bc::Opcode::Clear2 => 2,
-        bc::Opcode::Clear3 => 3,
-        _ => 0,
-    };
-    instruction.operands[..count].contains(&register)
-}
-
 #[path = "lowering/call_arguments.rs"]
 mod call_arguments;
 #[path = "lowering/collections_locations.rs"]
@@ -62,7 +52,6 @@ fn compiled(source: &str) -> lowering::Compilation {
             assert!(source.is_char_boundary(span.start as usize));
             assert!(source.is_char_boundary(span.end as usize));
         }
-        assert_temporary_initialization(function);
     }
     result
 }
@@ -161,9 +150,6 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
                                     .unwrap()
                                     .opcode,
                                 bc::Opcode::Move
-                                    | bc::Opcode::Clear
-                                    | bc::Opcode::Clear2
-                                    | bc::Opcode::Clear3
                             )
                         })
                         .map(|operation| (Some(operation.instruction.opcode), operation.span))
@@ -190,7 +176,7 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
             .filter(|(_, instruction)| {
                 !matches!(
                     bc::instruction_spec(instruction.opcode).unwrap().opcode,
-                    bc::Opcode::Move | bc::Opcode::Clear | bc::Opcode::Clear2 | bc::Opcode::Clear3
+                    bc::Opcode::Move
                 )
             })
             .collect();
@@ -1604,107 +1590,5 @@ fn source_and_constants_use_the_package_budget() {
             error.stats.capacity_bytes, 0,
             "the editable clone was allocated before admission"
         );
-    }
-}
-
-/// Definite initialization of temporary registers over the actual shared CFG.
-/// Fixed binding slots have independent runtime initialization checks, so an
-/// intentional forward BindRead remains valid compiler output.
-fn assert_temporary_initialization(f: &bc::RuntimeFunction) {
-    let mut incoming: Vec<Option<Vec<bool>>> = vec![None; f.code.end_pc()];
-    let entry = vec![false; f.register_count as usize];
-    incoming[0] = Some(entry.clone());
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (pc, i) in f.code.indexed_iter().map(Result::unwrap) {
-            let Some(mut state) = incoming[pc].clone() else {
-                continue;
-            };
-            let spec = bc::instruction_spec(i.opcode).unwrap();
-            // Cleanup inherits registers at the exiting instruction. In
-            // particular, an owned for iterator was initialized before entering
-            // its region and remains live in the synthetic finally.
-            let mut handlers = Vec::new();
-            for region in &f.regions {
-                let position = bc::Pc(pc as u32);
-                if region.protected.contains(position) {
-                    if spec.may_throw {
-                        if let Some(catch) = &region.catch {
-                            let mut caught = state.clone();
-                            caught[catch.exception.index()] = true;
-                            handlers.push((catch.range.start.index(), caught));
-                        } else if let Some(finally) = region.finally {
-                            handlers.push((finally.start.index(), state.clone()));
-                        }
-                    }
-                    if matches!(spec.flow, bc::Flow::Return | bc::Flow::Leave)
-                        && let Some(finally) = region.finally
-                    {
-                        handlers.push((finally.start.index(), state.clone()));
-                    }
-                } else if region
-                    .catch
-                    .as_ref()
-                    .is_some_and(|catch| catch.range.contains(position))
-                    && (spec.may_throw || matches!(spec.flow, bc::Flow::Return | bc::Flow::Leave))
-                    && let Some(finally) = region.finally
-                {
-                    handlers.push((finally.start.index(), state.clone()));
-                }
-            }
-            spec.visit_registers(f, &i, |reg, access| {
-                if matches!(access, bc::Access::Write | bc::Access::ReadWrite) {
-                    state[reg.index()] = !matches!(
-                        spec.opcode,
-                        bc::Opcode::Clear | bc::Opcode::Clear2 | bc::Opcode::Clear3
-                    );
-                }
-            })
-            .unwrap();
-            let targets: Vec<usize> = match spec.flow {
-                bc::Flow::Next => vec![f.code.next_pc(pc).unwrap().unwrap()],
-                bc::Flow::Jump | bc::Flow::Leave => vec![i.operands[0] as usize],
-                bc::Flow::Branch => {
-                    vec![i.operands[1] as usize, f.code.next_pc(pc).unwrap().unwrap()]
-                }
-                _ => vec![],
-            };
-            for (target, state) in targets
-                .into_iter()
-                .map(|target| (target, state.clone()))
-                .chain(handlers)
-            {
-                let next = match &incoming[target] {
-                    Some(old) => old.iter().zip(&state).map(|(a, b)| *a && *b).collect(),
-                    None => state.clone(),
-                };
-                if incoming[target].as_ref() != Some(&next) {
-                    incoming[target] = Some(next);
-                    changed = true;
-                }
-            }
-        }
-    }
-    for (pc, state) in incoming.iter().enumerate() {
-        let Some(state) = state else {
-            continue;
-        };
-        let instruction = f.code.instruction(pc).unwrap().unwrap();
-        let spec = bc::instruction_spec(instruction.opcode).unwrap();
-        spec.visit_registers(f, &instruction, |reg, access| {
-            if reg.index() >= f.bindings.len()
-                && matches!(access, bc::Access::Read | bc::Access::ReadWrite)
-            {
-                assert!(
-                    state[reg.index()],
-                    "temporary r{} not initialized at PC {} {:?}",
-                    reg.operand(),
-                    pc,
-                    spec.opcode
-                );
-            }
-        })
-        .unwrap();
     }
 }

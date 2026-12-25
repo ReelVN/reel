@@ -33,12 +33,12 @@ impl FunctionBuilder<'_, '_> {
         let value = self.expression(n, depth, demand)?;
         match (demand, value) {
             (Demand::Discard, Some(value)) => {
-                self.release(value)?;
+                self.release(value);
                 Ok(None)
             }
             (Demand::Into(dest), Some(value)) if dest != value => {
                 self.op(bc::Opcode::Move, dest.operand(), value.operand(), 0, n)?;
-                self.release(value)?;
+                self.release(value);
                 Ok(Some(dest))
             }
             _ => Ok(value),
@@ -200,7 +200,7 @@ impl FunctionBuilder<'_, '_> {
                     return Ok(None);
                 };
                 let Some(right) = self.value(right, depth)? else {
-                    self.release(left)?;
+                    self.release(left);
                     return Ok(None);
                 };
                 let out = self.destination(demand)?;
@@ -215,8 +215,8 @@ impl FunctionBuilder<'_, '_> {
                     right.operand(),
                     n,
                 )?;
-                self.release(left)?;
-                self.release(right)?;
+                self.release(left);
+                self.release(right);
                 Ok(Some(out))
             }
             (H::Assignment, _) => {
@@ -246,7 +246,7 @@ impl FunctionBuilder<'_, '_> {
                 };
                 let result = self.destination(demand)?;
                 self.op(bc::Opcode::Yield, result.operand(), input.operand(), 0, n)?;
-                self.release(input)?;
+                self.release(input);
                 Ok(Some(result))
             }
             (H::Throw, Form::Transfer { value, .. }) => self.throw_value(n, value, depth),
@@ -324,7 +324,7 @@ impl FunctionBuilder<'_, '_> {
                 break;
             }
             if let Some(old) = result.take() {
-                self.release(old)?;
+                self.release(old);
             }
             let value = self.expr_use(
                 child,
@@ -338,7 +338,7 @@ impl FunctionBuilder<'_, '_> {
             if tail == Some(child) {
                 result = value;
             } else if let Some(value) = value {
-                self.release(value)?;
+                self.release(value);
             }
         }
         if demand != Demand::Discard
@@ -348,6 +348,7 @@ impl FunctionBuilder<'_, '_> {
         {
             result = Some(self.constant_to(bc::Const::Null, n, demand)?);
         }
+        self.close_scope(n, n)?;
         Ok(result)
     }
     fn statement_value(
@@ -369,7 +370,7 @@ impl FunctionBuilder<'_, '_> {
                     0,
                     expression,
                 )?;
-                self.release(value)?;
+                self.release(value);
             }
             return Ok(None);
         }
@@ -398,7 +399,7 @@ impl FunctionBuilder<'_, '_> {
         }
         if terminated || demand == Demand::Discard {
             if let Some(value) = value {
-                self.release(value)?;
+                self.release(value);
             }
             Ok(None)
         } else {
@@ -418,7 +419,7 @@ impl FunctionBuilder<'_, '_> {
                 return Ok(None);
             };
             self.bind_value(pattern, value, depth, false)?;
-            self.release(value)?;
+            self.release(value);
         }
         Ok(None)
     }
@@ -474,14 +475,50 @@ impl FunctionBuilder<'_, '_> {
         let Some(input) = self.value(value, depth)? else {
             return Ok(None);
         };
-        if opcode == bc::Opcode::Await && self.l.resume_calls[n.0 as usize] {
-            self.resume_nominal_guard(input, value, n)?;
-        }
+        let top = if opcode == bc::Opcode::Await {
+            if self.l.resume_calls[n.0 as usize] {
+                self.resume_nominal_guard(input, value, n)?;
+            }
+            self.prepare_await(n)?;
+            self.registers.high
+        } else {
+            0
+        };
         let out = self.destination(demand)?;
-        self.op(opcode, out.operand(), input.operand(), 0, n)?;
-        self.release(input)?;
+        self.op(opcode, out.operand(), input.operand(), top, n)?;
+        self.release(input);
         Ok(Some(out))
     }
+    fn prepare_await(&mut self, n: h::NodeId) -> Result<(), Box<Error>> {
+        // Free temporaries and lexical scopes suffice. A later iteration may
+        // also have used registers above the current high-water mark.
+        let mut dead = self.registers.dead_slots();
+        let span = self.span(n);
+        self.l.b.work(self.registers.high as u64)?;
+        for &(symbol, id) in &self.locals {
+            let symbol = &self.l.m.symbols()[symbol.0 as usize];
+            let scope = self.l.m.scopes()[symbol.scope.0 as usize].span;
+            if scope.end() <= span.start()
+                || (scope.start() >= span.end()
+                    && self
+                        .loops
+                        .iter()
+                        .any(|l| self.span(l.node).contains_range(scope)))
+            {
+                dead[self.def.bindings[id.index()].storage.reg().0 as usize] = true;
+            }
+        }
+        for (i, _) in dead
+            .iter()
+            .enumerate()
+            .take(self.registers.high as usize)
+            .filter(|(_, d)| **d)
+        {
+            self.constant_to(bc::Const::Null, n, Demand::Into(bc::Reg(i as u8)))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn binary_value(
         &mut self,
         n: h::NodeId,
@@ -495,7 +532,7 @@ impl FunctionBuilder<'_, '_> {
             let ty = self.l.ty(self.l.m.facts()[right.0 as usize].ty, 0)?;
             let out = self.destination(demand)?;
             self.op(bc::Opcode::Is, out.operand(), left.operand(), ty.0, n)?;
-            self.release(left)?;
+            self.release(left);
             return Ok(Some(out));
         }
         if matches!(operator.kind, K::AndAnd | K::OrOr | K::QuestionQuestion) {
@@ -508,7 +545,7 @@ impl FunctionBuilder<'_, '_> {
             )
         })?;
         let Some(right) = self.value(right, depth)? else {
-            self.release(left)?;
+            self.release(left);
             return Ok(None);
         };
         self.binary_op(opcode, left, right, n, demand).map(Some)
@@ -543,16 +580,16 @@ impl FunctionBuilder<'_, '_> {
             last.instruction =
                 bc::Instruction::new(op, out.operand(), left.operand(), imm as u8 as u32);
             last.span = span;
-            self.release(left)?;
+            self.release(left);
             if out != right {
-                self.registers.drop_temp(right, &mut self.l.b)?;
+                self.release(right);
             }
             return Ok(out);
         }
         let out = self.destination(demand)?;
         self.op(opcode, out.operand(), left.operand(), right.operand(), n)?;
-        self.release(left)?;
-        self.release(right)?;
+        self.release(left);
+        self.release(right);
         Ok(out)
     }
     fn return_value(
@@ -571,7 +608,7 @@ impl FunctionBuilder<'_, '_> {
             None => self.constant(bc::Const::Null, n)?,
         };
         self.terminate(Terminator::Return(value), n)?;
-        self.release(value)?;
+        self.release(value);
         Ok(None)
     }
     fn throw_value(
@@ -585,7 +622,7 @@ impl FunctionBuilder<'_, '_> {
                 return Ok(None);
             };
             self.terminate(Terminator::Throw(value), n)?;
-            self.release(value)?;
+            self.release(value);
         } else {
             self.terminate(Terminator::Rethrow, n)?;
         }
@@ -617,12 +654,14 @@ impl FunctionBuilder<'_, '_> {
         } else {
             target.next_protected_depth
         };
+        let loop_node = target.node;
         let target = if kind == H::Break {
             target.has_break = true;
             target.end
         } else {
             target.next
         };
+        self.close_scope(loop_node, n)?;
         self.terminate(
             if self.protected_depth > loop_depth {
                 Terminator::Leave(target)
@@ -669,7 +708,7 @@ impl FunctionBuilder<'_, '_> {
         };
         self.terminate(term, n)?;
         if out != left {
-            self.release(left)?;
+            self.release(left);
         }
         self.start(rhs)?;
         if !self.value_into(right, depth, out)? {
@@ -714,20 +753,16 @@ impl FunctionBuilder<'_, '_> {
         let yes_block = self.block()?;
         let no_block = self.block()?;
         let join = self.block()?;
-        let pattern_input = if let Some(pattern) = pattern {
+        if let Some(pattern) = pattern {
             let Some(value) = self.value(condition, depth)? else {
                 return Ok(None);
             };
             self.bind_match_pattern(pattern, pattern, value, no_block, depth, false)?;
-            self.release(value)?;
+            self.release(value);
             self.terminate(Terminator::Jump(yes_block), n)?;
-            Some(value)
-        } else {
-            if !self.branch_to(condition, n, yes_block, no_block, depth)? {
-                return Ok(None);
-            }
-            None
-        };
+        } else if !self.branch_to(condition, n, yes_block, no_block, depth)? {
+            return Ok(None);
+        }
         let out = if demand == Demand::Discard {
             None
         } else {
@@ -736,11 +771,6 @@ impl FunctionBuilder<'_, '_> {
         let mut falls = false;
         for (block, branch) in [(yes_block, Some(yes)), (no_block, no)] {
             self.start(block)?;
-            if let Some(value) = pattern_input
-                && block == no_block
-            {
-                self.op(bc::Opcode::Clear, value.operand(), 0, 0, n)?;
-            }
             if let Some(branch) = branch {
                 self.expr_use(branch, depth, out.map_or(Demand::Discard, Demand::Into))?;
             } else if let Some(out) = out {
@@ -756,7 +786,7 @@ impl FunctionBuilder<'_, '_> {
             Ok(out)
         } else {
             if let (Demand::Value, Some(out)) = (demand, out) {
-                self.release(out)?;
+                self.release(out);
             }
             Ok(None)
         }
@@ -838,7 +868,7 @@ impl FunctionBuilder<'_, '_> {
         self.protected_depth -= 1;
         self.ir.regions[region.index()].protected = begin..self.ir.layout.len() as u32;
         if let Some(catch) = catch {
-            let Form::Catch { body, .. } = self.l.m.hir().node(catch).form else {
+            let Form::Catch { body: handler, .. } = self.l.m.hir().node(catch).form else {
                 return Err(self.l.b.error(ErrorKind::InvalidIr, "catch form"));
             };
             let sym = self.l.m.facts()[catch.0 as usize].symbol.ok_or_else(|| {
@@ -850,15 +880,16 @@ impl FunctionBuilder<'_, '_> {
             let block = self.block()?;
             let begin = self.ir.layout.len() as u32;
             self.start(block)?;
+            self.close_scope(body, catch)?;
             if let Some(binding) = self.local(sym)? {
                 if matches!(
                     self.def.bindings[binding.index()].storage,
                     bc::BindingStorage::Cell(_)
                 ) {
                     self.op(bc::Opcode::CellNew, binding.0, 0, 0, catch)?;
-                } else {
+                } else if !self.loops.is_empty() {
                     self.op(
-                        bc::Opcode::Clear,
+                        bc::Opcode::LoadUninit,
                         self.def.bindings[binding.index()].storage.reg().operand(),
                         0,
                         0,
@@ -867,10 +898,11 @@ impl FunctionBuilder<'_, '_> {
                 }
             }
             self.write(sym, exception, true, catch)?;
-            self.release(exception)?;
+            self.release(exception);
             self.protected_depth += 1;
-            self.discard(body, depth)?;
+            self.discard(handler, depth)?;
             if self.current.is_some() {
+                self.close_scope(catch, catch)?;
                 self.terminate(Terminator::Leave(after), catch)?;
                 falls = true;
             }
@@ -926,12 +958,12 @@ impl FunctionBuilder<'_, '_> {
             };
             let Some(value) = value else {
                 if !matches!(demand, Demand::Into(_)) {
-                    self.release(out)?;
+                    self.release(out);
                 }
                 return Ok(None);
             };
             self.op(bc::Opcode::TextPush, out.operand(), value.operand(), 0, n)?;
-            self.release(value)?;
+            self.release(value);
         }
         self.op(bc::Opcode::TextFinish, out.operand(), out.operand(), 0, n)?;
         Ok(Some(out))

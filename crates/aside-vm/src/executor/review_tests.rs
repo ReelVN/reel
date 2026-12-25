@@ -379,7 +379,7 @@ fn named_native_arguments_survive_gc_and_retry_in_source_order() {
         if uninitialized {
             p.signatures[0].parameters[3].ty = TypeId(1);
             support.natives[0].signature = p.signatures[0].clone();
-            p.functions[0].code[2] = Instruction::new(Opcode::Clear, 2, 0, 0);
+            p.functions[0].code[2] = Instruction::new(Opcode::LoadUninit, 2, 0, 0);
         }
         let mut vm = load(p, support.clone());
         let task = vm

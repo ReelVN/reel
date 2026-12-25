@@ -49,13 +49,13 @@ impl FunctionBuilder<'_, '_> {
                         },
                         node,
                     )?;
-                    self.release(key)?;
+                    self.release(key);
                     self.start(present)?;
                     self.check_member_value(out, ty, node)?;
                     self.terminate(Terminator::Jump(join), node)?;
                     self.start(join)?;
                 } else {
-                    self.release(key)?;
+                    self.release(key);
                 }
                 Ok(())
             } else {
@@ -66,7 +66,7 @@ impl FunctionBuilder<'_, '_> {
                     key.operand(),
                     node,
                 )?;
-                self.release(key)?;
+                self.release(key);
                 self.check_member_value(out, ty, node)
             }
         } else {
@@ -153,7 +153,7 @@ impl FunctionBuilder<'_, '_> {
             },
             node,
         )?;
-        self.release(check)?;
+        self.release(check);
         self.start(read)?;
         let name = self.l.name("value")?;
         self.op(
@@ -165,7 +165,7 @@ impl FunctionBuilder<'_, '_> {
         )?;
         self.terminate(Terminator::Jump(join), node)?;
         self.start(join)?;
-        self.release(value)?;
+        self.release(value);
         Ok(Some(out))
     }
 
@@ -260,11 +260,11 @@ impl FunctionBuilder<'_, '_> {
             node,
         )?;
         if let Some((scale, offset)) = coefficients {
-            self.release(scale)?;
-            self.release(offset)?;
+            self.release(scale);
+            self.release(offset);
         }
-        self.release(object)?;
-        self.release(key)?;
+        self.release(object);
+        self.release(key);
         Ok(Some(out))
     }
 
@@ -308,7 +308,7 @@ impl FunctionBuilder<'_, '_> {
                         return Ok(None);
                     };
                     let Some(key) = self.value(index, depth + 1)? else {
-                        self.release(object)?;
+                        self.release(object);
                         return Ok(None);
                     };
                     return Ok(Some(PreparedLocation::Index {
@@ -431,12 +431,12 @@ impl FunctionBuilder<'_, '_> {
         match location {
             PreparedLocation::Index { object, key, node } => {
                 self.l.b.span = self.span(node);
-                self.release(object)?;
-                self.release(key)?;
+                self.release(object);
+                self.release(key);
             }
             PreparedLocation::Member { object, node, .. } => {
                 self.l.b.span = self.span(node);
-                self.release(object)?;
+                self.release(object);
             }
             PreparedLocation::Name { .. } => (),
         }
@@ -482,7 +482,7 @@ impl FunctionBuilder<'_, '_> {
                 .ok_or_else(|| self.l.b.error(ErrorKind::Unsupported, "compound operator"))?;
             let left = self.read_location(*targets.last().expect("assignment target"))?;
             let Some(right) = self.value(rhs, depth)? else {
-                self.release(left)?;
+                self.release(left);
                 self.release_locations(targets)?;
                 return Ok(());
             };
@@ -498,7 +498,7 @@ impl FunctionBuilder<'_, '_> {
         for &location in targets.iter().rev() {
             self.write_location(location, value)?;
         }
-        self.release(value)?;
+        self.release(value);
         self.release_locations(targets)?;
         Ok(())
     }

@@ -290,14 +290,22 @@ pub(super) fn validate_instruction(
                 "CellNew requires an explicit or defaulted cell binding",
             )?;
         }
-        Opcode::Await => check(
-            f.context == Context::Ordinary
-                && f.kind != FunctionKind::Generator
-                && p.signatures[f.signature.index()].effects.0 & Effects::WAIT != 0
-                && !in_finally(b)?,
-            ErrorKind::ControlFlow,
-            "Await in restricted context/effect",
-        )?,
+        Opcode::Await => {
+            let [_, input, top] = i.operands;
+            check(
+                top == 0 || (top >= prefix && top > input && top <= f.register_count),
+                ErrorKind::ControlFlow,
+                "Await top overlaps a live register or exceeds the frame",
+            )?;
+            check(
+                f.context == Context::Ordinary
+                    && f.kind != FunctionKind::Generator
+                    && p.signatures[f.signature.index()].effects.0 & Effects::WAIT != 0
+                    && !in_finally(b)?,
+                ErrorKind::ControlFlow,
+                "Await in restricted context/effect",
+            )?;
+        }
         Opcode::Yield => check(
             f.kind == FunctionKind::Generator
                 && matches!(f.context, Context::Ordinary | Context::NoWait)

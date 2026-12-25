@@ -156,7 +156,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
             };
             if !falls {
                 self.l.b.release(names);
-                self.release_window(window, call)?;
+                self.registers.release(window);
                 return Ok(None);
             };
             let name = self.l.name(&argument.name)?;
@@ -180,7 +180,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
                 names,
             },
         )?;
-        self.release_window(window, call)?;
+        self.registers.release(window);
         Ok(Some(out))
     }
 
@@ -219,7 +219,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
                         0,
                         *node,
                     )?;
-                    self.release(value)?;
+                    self.release(value);
                     self.op(
                         bc::Opcode::TextFinish,
                         value_slot.operand(),
@@ -236,7 +236,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
             };
             if !written {
                 self.l.b.release(pairs);
-                self.release_window(window, source)?;
+                self.registers.release(window);
                 return Ok(false);
             }
             self.l.b.push(&mut pairs, [key_slot, value_slot])?;
@@ -249,7 +249,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
             0,
             source,
         )?;
-        self.release_window(window, source)?;
+        self.registers.release(window);
         Ok(true)
     }
 }

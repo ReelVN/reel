@@ -70,13 +70,13 @@ impl FunctionBuilder<'_, '_> {
                 .binary_search_by_key(&name, |&(name, _)| name)
                 .expect("validated enum argument name");
             let Some(value) = self.value(value, depth)? else {
-                self.release_window(window, node)?;
+                self.registers.release(window);
                 self.l.b.release(fields);
                 return Ok(None);
             };
             let slot = window.start.operand() + index as u32 * 2 + 1;
             self.op(bc::Opcode::Move, slot, value.operand(), 0, argument)?;
-            self.release(value)?;
+            self.release(value);
         }
         let mut pairs = Vec::new();
         self.l.b.reserve(&mut pairs, fields.len())?;
@@ -100,7 +100,7 @@ impl FunctionBuilder<'_, '_> {
             0,
             node,
         )?;
-        self.release_window(window, node)?;
+        self.registers.release(window);
         let tag = self.l.b.string(tag)?;
         let tag = self.constant_id(bc::Const::Utf8(tag))?;
         self.op(bc::Opcode::LoadConst, tuple.start.operand(), tag.0, 0, node)?;
@@ -113,7 +113,7 @@ impl FunctionBuilder<'_, '_> {
             0,
             node,
         )?;
-        self.release_window(tuple, node)?;
+        self.registers.release(tuple);
         Ok(Some(output))
     }
 }

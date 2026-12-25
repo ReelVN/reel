@@ -43,17 +43,6 @@ pub(super) fn assert_live(f: &bc::RuntimeFunction, reg: u32, from: usize, to: us
         );
     }
 }
-pub(super) fn assert_cleared(f: &bc::RuntimeFunction, reg: u32, after: usize) {
-    let next = (after + 1..f.code.end_pc())
-        .find(|&pc| writes(f, pc, reg))
-        .unwrap();
-    assert!(matches!(
-        bc::instruction_spec(f.code.instruction(next).unwrap().unwrap().opcode)
-            .unwrap()
-            .opcode,
-        bc::Opcode::Clear | bc::Opcode::Clear2 | bc::Opcode::Clear3
-    ));
-}
 fn sequence(f: &bc::RuntimeFunction, pc: usize) -> bc::RegWindow {
     let bc::Descriptor::Sequence(window, _) =
         f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
@@ -115,11 +104,6 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     let make = makes[0];
     let pairs = dict(f, make);
     assert_eq!(pairs.len(), 3);
-    for pair in pairs {
-        for reg in pair {
-            assert_cleared(f, reg.operand(), make);
-        }
-    }
     let load = definition(f, pairs[0][0].operand(), make);
     assert_eq!(
         f.code.instruction(load).unwrap().unwrap().opcode,
@@ -194,16 +178,6 @@ fn index_reads_prepare_receiver_then_key_once_and_keep_nested_results() {
         get[0],
         get[1],
     );
-    assert_cleared(
-        f,
-        f.code.instruction(get[1]).unwrap().unwrap().operands[1],
-        get[1],
-    );
-    assert_cleared(
-        f,
-        f.code.instruction(get[1]).unwrap().unwrap().operands[2],
-        get[1],
-    );
 }
 
 #[test]
@@ -253,7 +227,6 @@ fn mixed_chain_prepares_left_to_right_and_writes_right_to_left() {
     ] {
         let reg = f.code.instruction(cp[call]).unwrap().unwrap().operands[0];
         assert_live(f, reg, cp[call], write);
-        assert_cleared(f, reg, write);
     }
     assert!(pcs(f, bc::Opcode::IndexGet).is_empty());
     println!(
@@ -337,7 +310,6 @@ fn index_compound_reads_old_value_before_rhs_and_writes_original_position() {
         for &reg in &f.code.instruction(set).unwrap().unwrap().operands[..2] {
             let def = definition(f, reg, get);
             assert_live(f, reg, def, set);
-            assert_cleared(f, reg, set);
         }
         assert_live(
             f,

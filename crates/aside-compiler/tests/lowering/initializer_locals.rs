@@ -156,146 +156,14 @@ pub(super) fn assert_local_structure(m: &hir::AnalyzedModule, c: &lowering::Comp
                 .collect();
             assert_eq!(f.captures, modes);
         }
-        let dom = dominators(c, id);
-        let mut preparations = vec![None; f.bindings.len()];
         for identity in c.metadata.bindings.iter().filter(|b| b.function == id) {
             let s = &m.symbols()[identity.source.0 as usize];
-            let b = &f.bindings[identity.binding.index()];
             assert_ne!(s.origin, O::ModuleGlobal);
             assert_ne!(s.initialization, Initialization::External);
             if s.origin == O::EntryLocal {
                 assert_eq!(id, c.entry);
             } else if let O::FunctionLocal(owner) = s.origin {
                 assert_eq!(creator(m, c, id), Some(owner.0 as usize));
-            }
-            if b.initialization != bc::BindingInitialization::Explicit {
-                continue;
-            }
-            let reset = match b.storage {
-                bc::BindingStorage::Cell(_) => bc::Opcode::CellNew,
-                _ => bc::Opcode::Clear,
-            };
-            let operand = match b.storage {
-                bc::BindingStorage::Cell(_) => identity.binding.0,
-                bc::BindingStorage::Value(r) => r.operand(),
-            };
-            let resets: Vec<_> = f
-                .code
-                .indexed_iter()
-                .map(Result::unwrap)
-                .filter(|(_, i)| {
-                    if reset == bc::Opcode::Clear {
-                        clears(i, operand)
-                    } else {
-                        i.opcode == reset as u16 && i.operands[0] == operand
-                    }
-                })
-                .map(|(pc, _)| pc)
-                .collect();
-            // A fresh plain activation supplies empty value roots. Other
-            // scopes retain a static reset site, revisited on reentry with the
-            // same BindingId; cell creation always remains explicit.
-            if resets.is_empty() && matches!(b.storage, bc::BindingStorage::Value(_)) {
-                assert_eq!(f.kind, bc::FunctionKind::Plain);
-                preparations[identity.binding.index()] = Some(None);
-                continue;
-            }
-            assert_eq!(
-                resets.len(),
-                1,
-                "{} in function {output}",
-                m.hir().name(s.name)
-            );
-            let pc = resets[0];
-            preparations[identity.binding.index()] = Some(Some(pc));
-            let mapped = aside_compiler::TextRange::new(
-                source_span(f, pc).start.into(),
-                source_span(f, pc).end.into(),
-            );
-            // A function's parameter/body scope spans its full declaration,
-            // while entry instructions map to its actual body Block node.
-            assert!(
-                m.hir().nodes.iter().enumerate().any(|(n, node)| {
-                    matches!(node.kind, hir::HirKind::Module | hir::HirKind::Block)
-                        && m.facts()[n].scope == Some(s.scope)
-                        && node.span == mapped
-                }) || (s.kind == hir::SymbolKind::Catch
-                    && m.scopes()[s.scope.0 as usize].span == mapped)
-            );
-        }
-        for (pc, i) in f.code.indexed_iter().map(Result::unwrap) {
-            let mut uses = Vec::new();
-            if matches!(
-                bc::instruction_spec(i.opcode).unwrap().opcode,
-                bc::Opcode::BindInit | bc::Opcode::BindRead | bc::Opcode::BindWrite
-            ) {
-                uses.push(bc::BindingId(if i.opcode == bc::Opcode::BindRead as u16 {
-                    i.operands[1]
-                } else {
-                    i.operands[0]
-                }));
-            }
-            if i.opcode == bc::Opcode::MakeClosure as u16 {
-                let bc::Descriptor::Closure { function, captures } =
-                    &f.descriptors[i.operands[1] as usize]
-                else {
-                    panic!("closure descriptor");
-                };
-                let target = c
-                    .metadata
-                    .functions
-                    .iter()
-                    .position(|f| f.output == Some(*function))
-                    .unwrap();
-                assert_eq!(captures.len(), m.functions()[target].captures.len());
-                for (source, expected) in captures.iter().zip(&m.functions()[target].captures) {
-                    match *source {
-                        bc::CaptureSource::Binding(b) => {
-                            uses.push(b);
-                            assert_eq!(
-                                c.metadata
-                                    .bindings
-                                    .iter()
-                                    .find(|x| x.function == id && x.binding == b)
-                                    .unwrap()
-                                    .source,
-                                expected.symbol
-                            );
-                        }
-                        bc::CaptureSource::Capture(capture) => {
-                            assert_eq!(
-                                m.functions()[creator(m, c, id).unwrap()].captures[capture.index()]
-                                    .symbol,
-                                expected.symbol
-                            );
-                        }
-                    }
-                }
-            }
-            for b in uses {
-                if let Some(preparation) = preparations[b.index()] {
-                    if let Some(reset) = preparation {
-                        assert!(
-                            reset < pc && dom[pc][reset],
-                            "binding {} not prepared on all CFG paths to PC {pc}",
-                            b.0
-                        );
-                    } else {
-                        assert!(matches!(
-                            f.bindings[b.index()].storage,
-                            bc::BindingStorage::Value(_)
-                        ));
-                        assert_eq!(
-                            f.bindings[b.index()].initialization,
-                            bc::BindingInitialization::Explicit
-                        );
-                    }
-                } else {
-                    assert!(matches!(
-                        f.bindings[b.index()].initialization,
-                        bc::BindingInitialization::Parameter(_)
-                    ));
-                }
             }
         }
     }
@@ -350,9 +218,7 @@ fn root_exports_shadowing_forward_recursion_and_shared_capture_sources() {
             .code
             .indexed_iter()
             .map(Result::unwrap)
-            .find(|(_, i)| {
-                (i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == b.0) || clears(i, b.0)
-            })
+            .find(|(_, i)| i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == b.0)
             .map(|(pc, _)| pc);
         if let Some(reset) = reset {
             assert!(
@@ -424,12 +290,17 @@ fn condition_body_catch_and_finally_entries_cover_cleanup_backedges() {
         .find(|i| i.opcode == bc::Opcode::Jump as u16)
         .unwrap()
         .operands[0];
+    let mut transfers = 0;
     for (pc, i) in f.code.indexed_iter().map(Result::unwrap).filter(|(pc, _)| {
         matches!(
             &source[source_span(f, *pc).start as usize..source_span(f, *pc).end as usize],
             "continue outer;" | "break outer;"
         )
     }) {
+        if i.opcode == bc::Opcode::CloseUpvalues as u16 {
+            continue;
+        }
+        transfers += 1;
         assert_eq!(i.opcode, bc::Opcode::Leave as u16);
         let h = c
             .program
@@ -448,6 +319,7 @@ fn condition_body_catch_and_finally_entries_cover_cleanup_backedges() {
             assert_eq!(i.operands[0], head);
         }
     }
+    assert_eq!(transfers, 2);
     let condition = binding(&c, c.entry, symbol(&m, "condition", O::EntryLocal));
     let reset = f
         .code

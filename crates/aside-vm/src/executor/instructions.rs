@@ -289,6 +289,11 @@ impl Vm {
                 self.start_dict(s, fields, key, action)?;
                 return Ok(false);
             }
+            Opcode::CloseUpvalues => {
+                if !s.generator {
+                    self.close_upvalues(s.regs.base + a).map_err(heap_fault)?;
+                }
+            }
             Opcode::CellNew => {
                 let binding = &f.bindings[a as usize];
                 let reg = binding.storage.reg();
@@ -455,6 +460,11 @@ impl Vm {
                 return Ok(false);
             }
             Opcode::Await => {
+                if c != 0 && c < s.regs.len {
+                    let base = s.regs.base as usize;
+                    self.active.stack[base + c as usize..base + s.regs.len as usize]
+                        .fill(Value::NULL);
+                }
                 self.start_await(s, r(a), r(b))?;
                 return Ok(true);
             }

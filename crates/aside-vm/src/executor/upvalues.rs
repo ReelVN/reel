@@ -18,25 +18,13 @@ impl Vm {
         reg: u32,
         contract: CellContract,
     ) -> Result<(), HeapError> {
-        let position = self.active.open.binary_search_by_key(&reg, |&cell| {
-            self.heap
-                .cell_slot(cell)
-                .expect("rooted upvalue")
-                .expect("open upvalue")
-                .reg
-        });
-        let slot = match position {
-            Ok(index) => {
-                self.heap
-                    .cell_slot(self.active.open[index])?
-                    .expect("open upvalue")
-                    .slot
-            }
-            Err(_) if self.active.stack.len() >= self.limits.max_stack_values as usize => {
-                return Err(HeapError::WindowCapacity);
-            }
-            Err(_) => self.active.stack.len() as u32,
-        };
+        // Stack slots and open cells have the same order. Rebinding a
+        // loop variable closes the previous iteration even on an early exit.
+        self.close_upvalues(reg)?;
+        if self.active.stack.len() >= self.limits.max_stack_values as usize {
+            return Err(HeapError::WindowCapacity);
+        }
+        let slot = self.active.stack.len() as u32;
         let cell = self.heap.alloc_language_cell(contract)?;
         self.heap.open_cell(
             cell,
@@ -46,19 +34,8 @@ impl Vm {
                 slot,
             },
         )?;
-        match position {
-            Ok(index) => {
-                // The next loop iteration reuses the slot, never the binding.
-                let previous = std::mem::replace(&mut self.active.open[index], cell);
-                self.heap
-                    .close_cell(previous, self.active.stack[slot as usize])?;
-                self.active.stack[slot as usize] = Value::UNINIT;
-            }
-            Err(index) => {
-                self.active.open.insert(index, cell);
-                self.active.stack.push(Value::UNINIT);
-            }
-        }
+        self.active.open.push(cell);
+        self.active.stack.push(Value::UNINIT);
         self.active.stack[reg as usize] = cell;
         Ok(())
     }
@@ -73,6 +50,7 @@ impl Vm {
             self.heap
                 .close_cell(cell, self.active.stack[location.slot as usize])?;
             self.active.open.pop();
+            self.active.stack.truncate(location.slot as usize);
         }
         Ok(())
     }

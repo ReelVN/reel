@@ -98,7 +98,7 @@ impl FunctionBuilder<'_, '_> {
                 // Retain strict bool validation at the original logical or
                 // condition node, even when both outcomes discard the result.
                 self.terminate(Terminator::BranchBool { value, yes, no }, checked_at)?;
-                self.release(value)?;
+                self.release(value);
                 Ok(Reach::BOTH)
             }
         }
@@ -213,7 +213,7 @@ impl FunctionBuilder<'_, '_> {
             },
             node,
         )?;
-        self.release(value)?;
+        self.release(value);
         self.start(rhs)?;
         self.discard(right, depth)?;
         if self.current.is_some() {

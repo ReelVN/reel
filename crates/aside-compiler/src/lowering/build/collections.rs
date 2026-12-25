@@ -104,7 +104,7 @@ impl FunctionBuilder<'_, '_> {
         self.l.b.work(count as u64)?;
         for (offset, child) in self.l.m.hir().children(n).enumerate() {
             if !self.value_into(child, depth, bc::Reg(window.start.0 + offset as u8))? {
-                self.release_window(window, n)?;
+                self.registers.release(window);
                 return Ok(None);
             }
         }
@@ -112,7 +112,7 @@ impl FunctionBuilder<'_, '_> {
         let out = self.destination(demand)?;
         let descriptor = self.descriptor(bc::Descriptor::Sequence(window, None))?;
         self.op(bc::Opcode::MakeTuple, out.operand(), descriptor.0, 0, n)?;
-        self.release_window(window, n)?;
+        self.registers.release(window);
         Ok(Some(out))
     }
 
@@ -161,7 +161,7 @@ impl FunctionBuilder<'_, '_> {
                 let Some(source) = self.value(value, depth)? else {
                     self.l.b.release(sources);
                     self.l.b.release(pairs);
-                    self.release_window(window, n)?;
+                    self.registers.release(window);
                     return Ok(None);
                 };
                 let empty = self.descriptor(bc::Descriptor::Dict(Vec::new()))?;
@@ -173,7 +173,7 @@ impl FunctionBuilder<'_, '_> {
                     0,
                     field,
                 )?;
-                self.release(source)?;
+                self.release(source);
                 self.l
                     .b
                     .push(&mut sources, bc::DictSource::Spread(key_slot))?;
@@ -197,7 +197,7 @@ impl FunctionBuilder<'_, '_> {
             if !key || !self.value_into(value, depth, value_slot)? {
                 self.l.b.release(sources);
                 self.l.b.release(pairs);
-                self.release_window(window, n)?;
+                self.registers.release(window);
                 return Ok(None);
             };
             if spread {
@@ -218,7 +218,7 @@ impl FunctionBuilder<'_, '_> {
         };
         let out = self.destination(demand)?;
         self.op(bc::Opcode::MakeDict, out.operand(), descriptor.0, 0, n)?;
-        self.release_window(window, n)?;
+        self.registers.release(window);
         Ok(Some(out))
     }
 
@@ -251,12 +251,12 @@ impl FunctionBuilder<'_, '_> {
             };
             let Some(value) = self.value(input, depth)? else {
                 if !matches!(demand, Demand::Into(_)) {
-                    self.release(out)?;
+                    self.release(out);
                 }
                 return Ok(None);
             };
             self.op(opcode, out.operand(), value.operand(), 0, child)?;
-            self.release(value)?;
+            self.release(value);
         }
         Ok(Some(out))
     }

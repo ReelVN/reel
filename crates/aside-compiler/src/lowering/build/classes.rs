@@ -173,11 +173,11 @@ impl FunctionBuilder<'_, '_> {
         let out = self.temp()?;
         self.op(bc::Opcode::MakeClass, out.operand(), descriptor.0, 0, node)?;
         if let Some(base) = base {
-            self.release(base)?;
+            self.release(base);
         }
         if let Some(symbol) = self.l.m.facts()[node.0 as usize].symbol {
             self.write(symbol, out, true, node)?;
-            self.release(out)?;
+            self.release(out);
             Ok(None)
         } else {
             Ok(Some(out))

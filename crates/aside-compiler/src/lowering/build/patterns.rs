@@ -48,7 +48,7 @@ impl FunctionBuilder<'_, '_> {
         self.prepare_binding(pattern, value, depth, &mut bindings)?;
         for &(node, symbol, value) in &bindings {
             self.commit_binding(node, symbol, value, fresh)?;
-            self.release(value)?;
+            self.release(value);
         }
         self.l.b.release(bindings);
         Ok(())
@@ -73,7 +73,7 @@ impl FunctionBuilder<'_, '_> {
                     self.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?
                 }
                 bc::BindingStorage::Value(reg) => {
-                    self.op(bc::Opcode::Clear, reg.operand(), 0, 0, node)?
+                    self.op(bc::Opcode::LoadUninit, reg.operand(), 0, 0, node)?
                 }
             }
         }
@@ -137,9 +137,9 @@ impl FunctionBuilder<'_, '_> {
                         index.operand(),
                         child,
                     )?;
-                    self.release(index)?;
+                    self.release(index);
                     self.prepare_binding(child, item, depth + 1, bindings)?;
-                    self.release(item)?;
+                    self.release(item);
                 }
             }
             Form::Sequence if self.l.m.hir().node(node).kind == H::ObjectPattern => {
@@ -167,9 +167,9 @@ impl FunctionBuilder<'_, '_> {
                         index.operand(),
                         field,
                     )?;
-                    self.release(index)?;
+                    self.release(index);
                     self.prepare_binding(pattern.unwrap_or(field), item, depth + 1, bindings)?;
-                    self.release(item)?;
+                    self.release(item);
                 }
             }
             _ => {
@@ -233,7 +233,8 @@ impl FunctionBuilder<'_, '_> {
             node,
         )?;
         self.op(bc::Opcode::PatternRequire, condition.operand(), 0, 0, node)?;
-        self.release(condition)
+        self.release(condition);
+        Ok(())
     }
 
     pub(super) fn match_value(
@@ -279,6 +280,8 @@ impl FunctionBuilder<'_, '_> {
                 let value = self.value(guard, depth)?;
                 self.no_wait = no_wait;
                 if let Some(value) = value {
+                    // Both guard edges may escape with a captured binding.
+                    self.close_scope(arm, arm)?;
                     self.pattern_branch(guard, value, next)?;
                 } else {
                     self.start(next)?;
@@ -302,6 +305,9 @@ impl FunctionBuilder<'_, '_> {
                         body,
                     )?;
                 }
+                if guard.is_none() {
+                    self.close_scope(arm, arm)?;
+                }
                 self.terminate(Terminator::Jump(join), body)?;
                 falls = true;
             }
@@ -310,12 +316,12 @@ impl FunctionBuilder<'_, '_> {
         self.terminate(Terminator::MatchFail, node)?;
         if falls {
             self.start(join)?;
-            self.release(source)?;
+            self.release(source);
             Ok(Some(out))
         } else {
-            self.release(source)?;
+            self.release(source);
             if !matches!(demand, Demand::Into(_)) {
-                self.release(out)?;
+                self.release(out);
             }
             Ok(None)
         }
@@ -337,47 +343,30 @@ impl FunctionBuilder<'_, '_> {
         self.l.b.work(symbols.len() as u64)?;
         let structured = projects_match_fields(self.l.m.hir(), pattern);
         let mut projection = MatchProjection::default();
-        let mismatch = if structured {
+        if structured {
             for &symbol in symbols {
                 let slot = self.temp()?;
                 self.l.b.push(&mut projection.bindings, (symbol, slot))?;
             }
-            self.block()?
-        } else {
-            failed
-        };
+        }
         self.value_pattern(
             pattern,
             source,
-            mismatch,
+            failed,
             depth,
             use_text_checks,
             &mut projection,
         )?;
         self.enter_scope(scope_node)?;
         if structured {
-            // Every successful alternative supplies the same symbols. Commit
-            // once and release projected values on both pattern edges.
+            // Every successful alternative supplies the same symbols.
             for &(symbol, slot) in &projection.bindings {
                 self.write(symbol, slot, true, pattern)?;
-                self.release(slot)?;
+                self.release(slot);
             }
             for &slot in &projection.scratch {
-                self.release(slot)?;
+                self.release(slot);
             }
-            let matched = self.block()?;
-            self.terminate(Terminator::Jump(matched), scope_node)?;
-            self.start(mismatch)?;
-            for slot in projection
-                .bindings
-                .iter()
-                .map(|&(_, slot)| slot)
-                .chain(projection.scratch.iter().copied())
-            {
-                self.op(bc::Opcode::Clear, slot.operand(), 0, 0, pattern)?;
-            }
-            self.terminate(Terminator::Jump(failed), scope_node)?;
-            self.start(matched)?;
             self.l.b.release(projection.bindings);
             self.l.b.release(projection.scratch);
         } else {
@@ -403,7 +392,7 @@ impl FunctionBuilder<'_, '_> {
             },
             node,
         )?;
-        self.release(condition)?;
+        self.release(condition);
         self.start(accepted)
     }
 
@@ -493,7 +482,7 @@ impl FunctionBuilder<'_, '_> {
                     literal.operand(),
                     node,
                 )?;
-                self.release(literal)?;
+                self.release(literal);
                 self.pattern_branch(node, condition, failed)
             }
             Form::TypePattern {
@@ -653,7 +642,7 @@ impl FunctionBuilder<'_, '_> {
             key.operand(),
             node,
         )?;
-        self.release(key)?;
+        self.release(key);
         Ok(part)
     }
 

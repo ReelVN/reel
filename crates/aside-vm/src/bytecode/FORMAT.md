@@ -65,7 +65,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 |---|---|---|---|---|---|
 | 0001 | LoadConst | d,k | next | yes | - |
 | 0002 | Move | d,x | next | no | - |
-| 0003 | Clear | d | next (writes the uninitialized value) | no | - |
+| 0003 | LoadUninit | d | next (reset a loop binding) | no | - |
 | 0004 | BindInit | b,x | next (one-time initialization) | yes | - |
 | 0005 | BindRead | d,b | next | yes | - |
 | 0006 | BindWrite | b,x | next (runtime mutable check) | yes | - |
@@ -76,8 +76,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 000b | GlobalRead | d,q:Global(module,global) | next | yes | - |
 | 000c | GlobalInit | x,q:Global | next | yes | - |
 | 000d | GlobalWrite | x,q:Global | next | yes | - |
-| 000e | Clear2 | d,d | next (sets both slots uninitialized) | no | - |
-| 000f | Clear3 | d,d,d | next (sets all three slots uninitialized) | no | - |
+| 000e | CloseUpvalues | x | next (close open cells at or above x) | no | - |
 | 0010–001e | Add,Sub,Mul,Div,Rem,BitAnd,BitOr,BitXor,Shl,Shr,Eq,Ne,Lt,Le,Gt | d,x,y (codes in order) | next | yes | - |
 | 001f | Ge | d,x,y | next | yes | - |
 | 0020–0023 | Neg,Pos,Not,BitNot | d,x | next | yes | - |
@@ -145,7 +144,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0072 | Leave | p | unwind cleanup then target | yes | - |
 | 0073 | EndFinally | RegionId | resume saved unwind | yes | - |
 | 0074 | Yield | d,x | yields x; resumes at next instruction with null in d; Generator only | yes | Y |
-| 0075 | Await | d,x | next scheduling step | yes | W |
+| 0075 | Await | d,x,top | next scheduling step | yes | W |
 | 0076 | Spawn | d,q:Spawn(call,owner Reg) | next (task Future) | yes | - |
 | 0077 | Cancel | x,y | next (cooperative request) | yes | - |
 | 0078 | ThreadNew | d,x | next | yes | - |
@@ -158,7 +157,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 - **Source maps**: Each entry starts a run until the next entry or function end (PCs before the first entry have no span). Adjacent identical spans may merge.
 - **Exception regions**: Laminar or disjoint `(protected, catch, finally)` half-open ranges sharing a lexical parent per nested region. `Leave`/`Return` and faults unwind inner-to-outer `finally`; faults inside `catch` skip that `catch`, and faults inside `finally` skip that `finally` while chaining causes. `finally` inherits `NoWait` and rejects suspension, `return`, and escaping jumps.
 - **Unwind cursor**: Consumes each entered `RegionId` and steps strictly up the original PC's ancestors; `EndFinally` requires its matching active record.
-- **Await**: Dispatches Host objects through a unary native adapter, sharing the scheduling and generation-checked cancellation protocol with pending waits.
+- **Await**: An unsigned nonzero `top` gives the first unused register. Reset the unused tail to null before suspending, including slots left by earlier iterations. Zero keeps the full window. Dispatches Host objects through a unary native adapter, sharing the scheduling and generation-checked cancellation protocol with pending waits.
 
 - `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores one unique symbol per value. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
 ## Literals and collection capture

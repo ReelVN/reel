@@ -291,7 +291,7 @@ impl FunctionBuilder<'_, '_> {
             if !falls {
                 self.l.b.release(names);
                 self.l.b.release(values);
-                self.release_window(window, n)?;
+                self.registers.release(window);
                 return Ok(None);
             }
         }
@@ -314,15 +314,12 @@ impl FunctionBuilder<'_, '_> {
         )?;
         self.check_call_result(n, out, contract)?;
         if matches!(demand, Demand::Into(_)) {
-            self.release_window(window, n)?;
+            self.registers.release(window);
         } else if len > 1 {
-            self.release_window(
-                bc::RegWindow {
-                    start: bc::Reg(out.0 + 1),
-                    len: len - 1,
-                },
-                n,
-            )?;
+            self.registers.release(bc::RegWindow {
+                start: bc::Reg(out.0 + 1),
+                len: len - 1,
+            });
         }
         Ok(Some(out))
     }
@@ -354,7 +351,7 @@ impl FunctionBuilder<'_, '_> {
                 }
             };
             let Some(value) = self.value(value, depth)? else {
-                self.release(builder)?;
+                self.release(builder);
                 return Ok(None);
             };
             let (opcode, symbol) = if spread {
@@ -368,11 +365,11 @@ impl FunctionBuilder<'_, '_> {
                 (bc::Opcode::ArgsPush, 0)
             };
             self.op(opcode, builder.operand(), value.operand(), symbol, arg)?;
-            self.release(value)?;
+            self.release(value);
         }
         if let Some(children) = children {
             let Some(value) = self.children_value(children, depth, Demand::Value)? else {
-                self.release(builder)?;
+                self.release(builder);
                 return Ok(None);
             };
             let name = self.l.name("children")?;
@@ -383,7 +380,7 @@ impl FunctionBuilder<'_, '_> {
                 name.0,
                 children,
             )?;
-            self.release(value)?;
+            self.release(value);
         }
         self.l.b.span = self.span(n);
         let contract = self.call_contract(n)?;
@@ -399,7 +396,7 @@ impl FunctionBuilder<'_, '_> {
             },
         )?;
         self.check_call_result(n, out, contract)?;
-        self.release(builder)?;
+        self.release(builder);
         Ok(Some(out))
     }
 }

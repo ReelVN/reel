@@ -205,17 +205,19 @@ impl Vm {
                 (
                     cost.0
                         + self.active.unwinds.data.len() as u64
+                        + if c == 0 {
+                            0
+                        } else {
+                            s.regs.len.saturating_sub(c) as u64
+                        }
                         + 1
                         + 2 * self.program.native_call_lookup_work(),
                     cost.1,
                 )
             }
             Opcode::GeneratorReady => generators::creation_cost(),
-            Opcode::CellNew => (
-                1 + self.upvalue_work(s)
-                    + u64::from(self.active.open.len().checked_ilog2().unwrap_or(0)),
-                crate::cell::CELL_BYTES,
-            ),
+            Opcode::CellNew => (1 + self.upvalue_work(s), crate::cell::CELL_BYTES),
+            Opcode::CloseUpvalues => (1 + self.upvalue_work(s), 0),
             Opcode::MakeClosure => {
                 let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
                     unreachable!()

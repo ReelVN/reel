@@ -1,5 +1,5 @@
 //! L07 inspects compilation and the shared CFG; it never evaluates bytecode.
-use super::collections_locations::{assert_cleared, assert_live, calls, definition, pcs, text};
+use super::collections_locations::{assert_live, calls, definition, pcs, text};
 use super::*;
 use aside_compiler::{DiagnosticCode, byte_range};
 
@@ -72,11 +72,6 @@ fn nested_member_index_receivers_are_evaluated_once_in_source_order() {
         index,
         set,
     );
-    assert_cleared(
-        f,
-        f.code.instruction(index).unwrap().unwrap().operands[0],
-        set,
-    );
 }
 
 #[test]
@@ -126,7 +121,6 @@ fn mixed_chain_keeps_all_positions_and_reverses_member_index_cell_global_writes(
     ] {
         let reg = f.code.instruction(from).unwrap().unwrap().operands[0];
         assert_live(f, reg, from, to);
-        assert_cleared(f, reg, to);
     }
 }
 
@@ -162,7 +156,6 @@ fn rhs_rebinding_uses_the_saved_object_value_for_simple_and_compound_writes() {
         );
         assert!(prepare < call && call < set);
         assert_live(f, saved, prepare, set);
-        assert_cleared(f, saved, set);
         let gets = pcs(f, bc::Opcode::GetFieldIC);
         assert_eq!(gets.len(), usize::from(operator == "+="));
         if let Some(&get) = gets.first() {
@@ -267,11 +260,6 @@ fn all_ten_member_compounds_read_before_rhs_and_write_the_original_receiver() {
             get,
             op,
         );
-        assert_cleared(
-            f,
-            f.code.instruction(set).unwrap().unwrap().operands[0],
-            set,
-        );
     }
 }
 
@@ -315,11 +303,6 @@ fn member_callees_precede_arguments_and_do_not_inject_self() {
         f,
         f.code.instruction(gets[0]).unwrap().unwrap().operands[0],
         gets[0],
-        cp[2],
-    );
-    assert_cleared(
-        f,
-        f.code.instruction(gets[0]).unwrap().unwrap().operands[0],
         cp[2],
     );
     let bc::Descriptor::Call(alias) =
@@ -583,38 +566,6 @@ fn member_positions_and_symbols_obey_register_work_capacity_and_depth_limits() {
     );
     assert_eq!(pcs(f, bc::Opcode::SetFieldIC).len(), 900);
     assert_eq!(pcs(f, bc::Opcode::IndexSet).len(), 300);
-    for opcode in [bc::Opcode::GetFieldIC, bc::Opcode::SetFieldIC] {
-        for pc in pcs(f, opcode) {
-            let receiver = f.code.instruction(pc).unwrap().unwrap().operands[if opcode
-                == bc::Opcode::GetFieldIC
-            {
-                1
-            } else {
-                0
-            }];
-            if let Some(binding) = f.bindings.get(receiver as usize) {
-                // An immutable parameter can be read from its existing root;
-                // that root stays live through the complete function call.
-                assert!(!binding.mutable);
-                assert_eq!(
-                    binding.storage,
-                    bc::BindingStorage::Value(bc::Reg(receiver as u8))
-                );
-                assert!(matches!(
-                    binding.initialization,
-                    bc::BindingInitialization::Parameter(_)
-                ));
-                assert!(
-                    f.code
-                        .iter()
-                        .map(Result::unwrap)
-                        .all(|i| !clears(&i, receiver))
-                );
-            } else {
-                assert_cleared(f, receiver, pc);
-            }
-        }
-    }
 }
 
 #[test]

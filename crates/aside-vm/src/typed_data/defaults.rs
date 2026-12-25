@@ -201,7 +201,7 @@ impl Proof {
             .next_pc(self.pc)
             .map_err(|_| SchemaError::Contract("default code cannot be read"))?
             .unwrap();
-        let [a, b, c] = i.operands;
+        let [a, b, _] = i.operands;
         let op = crate::bytecode::instruction_spec(i.opcode).unwrap().opcode;
         match op {
             Opcode::LoadInt16 => {
@@ -216,18 +216,10 @@ impl Proof {
                 let value = self.read(b)?;
                 self.registers.insert(a, value);
             }
-            Opcode::Clear => {
+            Opcode::LoadUninit => {
                 self.registers.remove(&a);
             }
-            Opcode::Clear2 => {
-                self.registers.remove(&a);
-                self.registers.remove(&b);
-            }
-            Opcode::Clear3 => {
-                for reg in [a, b, c] {
-                    self.registers.remove(&reg);
-                }
-            }
+            Opcode::CloseUpvalues => {}
             Opcode::CheckType => {
                 let old = self.plan.checks.capacity();
                 self.plan.checks.push((self.read(a)?, TypeId(b)));

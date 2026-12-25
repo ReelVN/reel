@@ -114,7 +114,7 @@ impl FunctionBuilder<'_, '_> {
                         .name(self.l.m.hir().name(key.name.expect("member name")))?;
                     let out = self.destination(dest)?;
                     self.read_member(out, value, name, node)?;
-                    self.release(value)?;
+                    self.release(value);
                     Some(out)
                 }
                 Form::Index { index, .. } => {
@@ -127,11 +127,11 @@ impl FunctionBuilder<'_, '_> {
                             key.operand(),
                             node,
                         )?;
-                        self.release(key)?;
-                        self.release(value)?;
+                        self.release(key);
+                        self.release(value);
                         Some(out)
                     } else {
-                        self.release(value)?;
+                        self.release(value);
                         None
                     }
                 }
@@ -148,7 +148,7 @@ impl FunctionBuilder<'_, '_> {
                         depth,
                         dest,
                     )?;
-                    self.release(value)?;
+                    self.release(value);
                     out
                 }
                 _ => unreachable!(),
@@ -202,7 +202,7 @@ impl FunctionBuilder<'_, '_> {
         let receiver = self.destination(demand)?;
         if !self.value_into(base, depth, receiver)? {
             if !matches!(demand, Demand::Into(_)) {
-                self.release(receiver)?;
+                self.release(receiver);
             }
             self.l.b.release(segments);
             return Ok(None);
@@ -253,7 +253,7 @@ impl FunctionBuilder<'_, '_> {
                             key.operand(),
                             node,
                         )?;
-                        self.release(key)?;
+                        self.release(key);
                         Some(receiver)
                     } else {
                         None

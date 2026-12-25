@@ -328,16 +328,9 @@ pub(crate) fn prepare_flow<'a>(
                     set_bit(allocated, at);
                     clear_bit(init, at);
                 }
-                bc::Opcode::Clear | bc::Opcode::Clear2 | bc::Opcode::Clear3 => {
-                    let n = if instruction.opcode == bc::Opcode::Clear as u16 {
-                        1
-                    } else if instruction.opcode == bc::Opcode::Clear2 as u16 {
-                        2
-                    } else {
-                        3
-                    };
+                bc::Opcode::LoadUninit => {
                     for (index, binding) in f.bindings.iter().enumerate() {
-                        if instruction.operands[..n].contains(&binding.storage.reg().operand()) {
+                        if instruction.operands[0] == binding.storage.reg().operand() {
                             clear_bit(init, index);
                             clear_bit(allocated, index);
                         }
@@ -738,9 +731,7 @@ fn readonly(
             | bc::Opcode::AddIntImm
             | bc::Opcode::LtIntImm
             | bc::Opcode::Move
-            | bc::Opcode::Clear
-            | bc::Opcode::Clear2
-            | bc::Opcode::Clear3
+            | bc::Opcode::CloseUpvalues
             | bc::Opcode::BindRead
             | bc::Opcode::GlobalRead
             | bc::Opcode::GetFieldIC
@@ -800,10 +791,10 @@ mod tests {
 
         for (instruction, expected) in [
             (
-                Instruction::new(Opcode::Clear, 2, 0, 0),
+                Instruction::new(Opcode::LoadUninit, 2, 0, 0),
                 Some(FunctionId(1)),
             ),
-            (Instruction::new(Opcode::Clear, 3, 0, 0), None),
+            (Instruction::new(Opcode::LoadUninit, 3, 0, 0), None),
             (Instruction::new(Opcode::CheckType, 3, 0, 0), None),
             (Instruction::new(Opcode::Jump, 4, 0, 0), None),
         ] {

@@ -1,5 +1,5 @@
 //! Independent source/IR/B02 structure checks. Never choose branches by values.
-use super::collections_locations::{assert_cleared, assert_live, calls, pcs, text};
+use super::collections_locations::{assert_live, calls, pcs, text};
 use super::initializer_locals::dominators;
 use super::*;
 use aside_compiler::byte_range;
@@ -115,7 +115,6 @@ fn packed_arguments_capture_in_source_order_and_keep_callee_builder_live() {
     };
     assert_live(f, callee.operand(), new[0] - 1, final_pc);
     assert_live(f, builder, new[0], final_pc);
-    assert_cleared(f, builder, final_pc);
     let append: Vec<_> = f
         .code
         .indexed_iter()
@@ -378,15 +377,11 @@ fn terminal_spread_sources_omit_pending_append_call_and_preserve_cleanup() {
                 .pc,
             f.regions[0].finally.unwrap().start
         );
-        let bc::Arguments::Packed(builder) = descriptor(f, cp[1]).arguments else {
-            panic!("packed")
-        };
-        assert_cleared(f, builder.operand(), cp[1]);
     }
 }
 
 #[test]
-fn sequential_builders_clear_and_reuse_registers_without_argument_windows() {
+fn sequential_builders_reuse_registers_without_argument_windows() {
     let statement = "g(1,...xs,中文:2);g?(...xs);";
     let once = compiled(&format!("fn f(g,xs){{{statement}}}"));
     let repeated = compiled(&format!("fn f(g,xs){{{}}}", statement.repeat(300)));
@@ -396,12 +391,6 @@ fn sequential_builders_clear_and_reuse_registers_without_argument_windows() {
         function(once.program.package(), "f").register_count
     );
     assert_eq!(pcs(f, bc::Opcode::ArgsNew).len(), 600);
-    for pc in call_sites(f) {
-        let bc::Arguments::Packed(builder) = descriptor(f, pc).arguments else {
-            panic!("packed")
-        };
-        assert_cleared(f, builder.operand(), pc);
-    }
     let many = compiled(&format!("fn f(g,xs){{g(...xs,{})}}", "1,".repeat(300)));
     let single = compiled("fn f(g,xs){g(...xs,1)}");
     assert_eq!(

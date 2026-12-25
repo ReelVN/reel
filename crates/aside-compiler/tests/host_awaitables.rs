@@ -12,6 +12,24 @@ fn producer() { throw "producer failed"; }
 fn consumer(request) { try { throw 7; } catch previous { await request } }
 fn cooperative(request) { try { await request } catch cancelled { return 42; } }
 fn repeat(request) { let mut total = 0; for i in 0..128 { total += await request; } total }
+fn add(first, second, ignored) { first[0] + second }
+fn window(request) {
+    let mut total = 0;
+    for i in 0..2 {
+        total += add([20], await request, await request);
+    }
+    total
+}
+fn retire(request) {
+    let live = [40];
+    try {
+        let mut dead = await request;
+        let read = || dead;
+        read();
+        throw 1;
+    } catch ignored {}
+    live[0] + await request
+}
 "#;
 
 fn fixture() -> Vm {
@@ -163,6 +181,41 @@ fn returned(vm: &mut Vm, task: TaskId, tiny: bool, expected: i64) {
     };
     assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(expected));
     vm.discard_delivery(id).unwrap();
+}
+
+#[test]
+fn waiting_releases_captures_from_an_exited_block_and_preserves_live_arrays() {
+    let mut vm = fixture();
+    let (object, root) = request(&mut vm);
+    for name in ["retire", "window"] {
+        let task = start(&mut vm, name, &[object], 1, bc::Context::Ordinary);
+        if name == "window" {
+            let left = ticket(&mut vm, task, object, false);
+            vm.respond(left, HostResponse::Ready(Value::int(0)))
+                .unwrap();
+        }
+        let first = ticket(&mut vm, task, object, false);
+        let dead = vm.heap_mut().alloc_array(&[Value::int(7)]).unwrap();
+        vm.respond(first, HostResponse::Ready(dead)).unwrap();
+        let second = ticket(&mut vm, task, object, false);
+        vm.respond(second, HostResponse::Pending(second.wait_id()))
+            .unwrap();
+        assert!(matches!(next(&mut vm, task, false), RunOutcome::Waiting(_)));
+        if vm.heap().phase() != GcPhase::Idle {
+            while !vm.gc_step(GcBudget::default()).unwrap().cycle_complete {}
+        }
+        vm.begin_collection().unwrap();
+        while !vm.gc_step(GcBudget::default()).unwrap().cycle_complete {}
+        assert!(vm.heap().info(dead).is_err(), "{name}");
+        vm.complete(second.wait_id(), Completion::Ready(Value::int(2)))
+            .unwrap();
+        if name == "window" {
+            let last = ticket(&mut vm, task, object, false);
+            vm.respond(last, HostResponse::Ready(Value::NULL)).unwrap();
+        }
+        returned(&mut vm, task, false, 42);
+    }
+    vm.heap_mut().release_root(root).unwrap();
 }
 
 #[test]

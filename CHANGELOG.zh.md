@@ -4,7 +4,7 @@
 
 ## 未发布
 
-- 已编译的 Aside 程序与 ASB 包需要按 B02 重新构建。解释器只接收新的 32 位编码，每个函数最多使用 255 个寄存器。Rust 字节码生成端的 `MemberGet` 和 `MemberSet` 分别更名为 `GetFieldIC` 和 `SetFieldIC`。数组字面量按源码顺序逐项追加，元素检查失败时停止求值。
+- 已编译的 Aside 程序与 ASB 包需要按 B02 重新构建。解释器只接收新的 32 位编码，每个函数最多使用 255 个寄存器。Rust 字节码生成端的 `MemberGet` 和 `MemberSet` 分别更名为 `GetFieldIC` 和 `SetFieldIC`。移除 `Clear`、`Clear2` 和 `Clear3`。循环重绑用 `LoadUninit`，离开作用域时用 `CloseUpvalues` 关闭捕获，`await` 挂起前给已失效的槽写入 `null`。数组字面量按源码顺序逐项追加，元素检查失败时停止求值。
 
 - 用 `Heap::configure_host_properties` 替换 `Heap::try_write_host_properties`。预算用尽时，宿主需要保留返回的批次作为 GC 根，并用相同输入继续执行。`commit_property_batch` 只接收批次和工作预算，提交准备阶段已记录的值。
 

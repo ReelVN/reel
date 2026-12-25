@@ -6,7 +6,7 @@ pub enum OperandKind {
     ReadReg,
     WriteReg,
     ReadWriteReg,
-    /// Raw two's-complement byte.
+    /// Raw byte. Signed arithmetic interprets it as two's complement.
     Imm8,
     /// Raw two's-complement half word.
     Imm16,
@@ -120,7 +120,7 @@ use OperandKind::*;
 instructions! {
     LoadConst = 0x0001 => [WriteReg, Const, Unused], Next, true, None;
     Move = 0x0002 => [WriteReg, ReadReg, Unused], Next, false, None;
-    Clear = 0x0003 => [WriteReg, Unused, Unused], Next, false, None;
+    LoadUninit = 0x0003 => [WriteReg, Unused, Unused], Next, false, None;
     BindInit = 0x0004 => [BindingInit, ReadReg, Unused], Next, true, None;
     BindRead = 0x0005 => [WriteReg, BindingRead, Unused], Next, true, None;
     BindWrite = 0x0006 => [BindingWrite, ReadReg, Unused], Next, true, None;
@@ -131,8 +131,7 @@ instructions! {
     GlobalRead = 0x000b => [WriteReg, Descriptor(D::Global), Unused], Next, true, None;
     GlobalInit = 0x000c => [ReadReg, Descriptor(D::Global), Unused], Next, true, None;
     GlobalWrite = 0x000d => [ReadReg, Descriptor(D::Global), Unused], Next, true, None;
-    Clear2 = 0x000e => [WriteReg, WriteReg, Unused], Next, false, None;
-    Clear3 = 0x000f => [WriteReg, WriteReg, WriteReg], Next, false, None;
+    CloseUpvalues = 0x000e => [ReadReg, Unused, Unused], Next, false, None;
     Add = 0x0010 => [WriteReg, ReadReg, ReadReg], Next, true, None;
     Sub = 0x0011 => [WriteReg, ReadReg, ReadReg], Next, true, None;
     Mul = 0x0012 => [WriteReg, ReadReg, ReadReg], Next, true, None;
@@ -217,7 +216,7 @@ instructions! {
     Leave = 0x0072 => [Pc, Unused, Unused], Leave, true, None;
     EndFinally = 0x0073 => [Region, Unused, Unused], EndFinally, true, None;
     Yield = 0x0074 => [WriteReg, ReadReg, Unused], Next, true, Yield;
-    Await = 0x0075 => [WriteReg, ReadReg, Unused], Next, true, Wait;
+    Await = 0x0075 => [WriteReg, ReadReg, Imm8], Next, true, Wait;
     Spawn = 0x0076 => [WriteReg, Descriptor(D::Spawn), Unused], Next, true, None;
     Cancel = 0x0077 => [ReadReg, ReadReg, Unused], Next, true, None;
     ThreadNew = 0x0078 => [WriteReg, ReadReg, Unused], Next, true, None;

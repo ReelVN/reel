@@ -17,9 +17,7 @@ const OP_LOAD_INT16: u8 = Opcode::LoadInt16 as u8;
 const OP_ADD_INT_IMM: u8 = Opcode::AddIntImm as u8;
 const OP_LT_INT_IMM: u8 = Opcode::LtIntImm as u8;
 const OP_MOVE: u8 = Opcode::Move as u8;
-const OP_CLEAR: u8 = Opcode::Clear as u8;
-const OP_CLEAR2: u8 = Opcode::Clear2 as u8;
-const OP_CLEAR3: u8 = Opcode::Clear3 as u8;
+const OP_LOAD_UNINIT: u8 = Opcode::LoadUninit as u8;
 const OP_BIND_INIT: u8 = Opcode::BindInit as u8;
 const OP_BIND_READ: u8 = Opcode::BindRead as u8;
 const OP_BIND_WRITE: u8 = Opcode::BindWrite as u8;
@@ -74,8 +72,6 @@ impl Vm {
                 1 + self.type_checks.extra(binding.ty)
             }
             OP_ITER_ADVANCE => iterators::ADVANCE_WORK,
-            OP_CLEAR2 => 2,
-            OP_CLEAR3 => 3,
             _ => 1,
         }
     }
@@ -281,7 +277,7 @@ impl Vm {
                             | OP_BIT_NOT
                             | OP_ITER_ADVANCE
                             | OP_MOVE
-                            | OP_CLEAR
+                            | OP_LOAD_UNINIT
                             | OP_BRANCH_BOOL
                             | OP_BRANCH_NULL
                             | OP_BRANCH_PROVIDED
@@ -297,8 +293,6 @@ impl Vm {
                             | OP_BIND_WRITE
                             | OP_CAPTURE_READ
                             | OP_GLOBAL_READ
-                            | OP_CLEAR2
-                            | OP_CLEAR3
                     ) {
                         let instruction = word.instruction(pc);
                         meter.admits(
@@ -310,10 +304,9 @@ impl Vm {
                         return Ok(ScalarStep::Budget);
                     }
                 }
-                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ | OP_CLEAR2
-                | OP_CLEAR3 => {
+                OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ => {
                     let instruction = word.instruction(pc);
-                    let [a, b, c] = instruction.operands;
+                    let [a, b, _] = instruction.operands;
                     let work = self.local_work(op_u8, func_idx, a);
                     if work > meter.budget.work - meter.usage.work - executed {
                         flush_fuel!();
@@ -333,7 +326,7 @@ impl Vm {
                             };
                             self.bind_local(&frame, op, a, b).map_err(Exit::Fault)
                         }
-                        OP_CAPTURE_READ | OP_GLOBAL_READ => {
+                        _ => {
                             let value = if op_u8 == OP_CAPTURE_READ {
                                 self.capture_read(&frame, b)
                             } else {
@@ -342,14 +335,6 @@ impl Vm {
                             value
                                 .and_then(|v| self.write(frame.regs, Reg(a as u8), v))
                                 .map_err(Exit::Fault)
-                        }
-                        _ => {
-                            self.active.stack[reg_base + a as usize] = Value::UNINIT;
-                            self.active.stack[reg_base + b as usize] = Value::UNINIT;
-                            if op_u8 == OP_CLEAR3 {
-                                self.active.stack[reg_base + c as usize] = Value::UNINIT;
-                            }
-                            Ok(())
                         }
                     };
                     if work >= 32 {
@@ -402,7 +387,7 @@ impl Vm {
                     write_val(&mut self.active.stack, reg_base, a, value);
                     advance!(next_pc);
                 }
-                OP_CLEAR => {
+                OP_LOAD_UNINIT => {
                     self.active.stack[reg_base + a as usize] = Value::UNINIT;
                     advance!(next_pc);
                 }

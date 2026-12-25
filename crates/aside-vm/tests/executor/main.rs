@@ -867,7 +867,7 @@ fn preparation_package(missing: bool, caller_catch: bool) -> BytecodePackage {
         if missing {
             Opcode::ArgsNew
         } else {
-            Opcode::Clear
+            Opcode::LoadUninit
         },
         0,
         0,

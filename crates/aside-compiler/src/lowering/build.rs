@@ -840,7 +840,7 @@ impl Lowerer<'_> {
                 None => builder.constant(bc::Const::Null, node)?,
             };
             builder.terminate(Terminator::Return(value), node)?;
-            builder.release(value)?;
+            builder.release(value);
         }
         builder.finish()
     }
@@ -1000,7 +1000,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 out.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?;
             }
             out.op(bc::Opcode::BindInit, binding.0, value.operand(), 0, node)?;
-            out.release(value)?;
+            out.release(value);
         }
         if let Some(owner) = owner {
             out.no_wait = true;
@@ -1033,7 +1033,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 self.op(bc::Opcode::CellNew, slot as u32, 0, 0, node)?;
             }
             self.op(bc::Opcode::BindInit, slot as u32, value.operand(), 0, node)?;
-            self.release(value)?;
+            self.release(value);
             self.terminate(Terminator::Jump(ready), node)?;
         }
         self.start(ready)
@@ -1091,6 +1091,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     ) -> Result<(), Box<Error>> {
         self.l.b.span = self.span(n);
         self.instruction()?;
+        self.registers.written(opcode, a, c);
         let current = self.current.ok_or_else(|| {
             self.l
                 .b
@@ -1119,29 +1120,8 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     fn temp(&mut self) -> Result<bc::Reg, Box<Error>> {
         self.registers.temp(&mut self.l.b)
     }
-    fn release(&mut self, reg: bc::Reg) -> Result<(), Box<Error>> {
-        if let Some(current) = self.current {
-            self.instruction()?;
-            let span = self.l.b.span;
-            self.l.b.push(
-                &mut self.ir.blocks[current.0 as usize].operations,
-                Operation {
-                    instruction: bc::Instruction::new(bc::Opcode::Clear, reg.operand(), 0, 0),
-                    span,
-                },
-            )?;
-        }
-        self.registers.drop_temp(reg, &mut self.l.b)
-    }
-    fn release_window(&mut self, window: bc::RegWindow, n: h::NodeId) -> Result<(), Box<Error>> {
-        self.l.b.span = self.span(n);
-        self.l.b.work(window.len as u64)?;
-        if self.current.is_some() {
-            for offset in 0..window.len {
-                self.op(bc::Opcode::Clear, window.start.operand() + offset, 0, 0, n)?;
-            }
-        }
-        self.registers.release(window, &mut self.l.b)
+    fn release(&mut self, reg: bc::Reg) {
+        self.registers.release(bc::RegWindow { start: reg, len: 1 });
     }
     fn descriptor(&mut self, descriptor: bc::Descriptor) -> Result<bc::DescriptorId, Box<Error>> {
         let id = bc::DescriptorId(self.def.descriptors.len() as u32);
@@ -1274,7 +1254,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             let cell = self.temp()?;
             self.op(bc::Opcode::CaptureRead, cell.operand(), capture.0, 0, n)?;
             self.op(bc::Opcode::CellWrite, cell.operand(), value.operand(), 0, n)?;
-            self.release(cell)?;
+            self.release(cell);
         } else {
             return Err(self.l.b.error(
                 ErrorKind::MissingLink,
@@ -1335,9 +1315,10 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                             bc::BindingStorage::Cell(_) => {
                                 self.op(bc::Opcode::CellNew, binding.0, 0, 0, n)?
                             }
-                            bc::BindingStorage::Value(reg) => {
-                                self.op(bc::Opcode::Clear, reg.operand(), 0, 0, n)?
+                            bc::BindingStorage::Value(reg) if !self.loops.is_empty() => {
+                                self.op(bc::Opcode::LoadUninit, reg.operand(), 0, 0, n)?
                             }
+                            _ => {}
                         }
                     }
                 }
@@ -1371,11 +1352,37 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 }
                 let value = self.closure(function, child, Demand::Value)?;
                 self.write(symbol, value, true, child)?;
-                self.release(value)?;
+                self.release(value);
             }
         }
         Ok(())
     }
+    // A loop transfer may leave several nested blocks at once.
+    fn close_scope(&mut self, block: h::NodeId, exit: h::NodeId) -> Result<(), Box<Error>> {
+        if self.current.is_none() || self.def.kind == bc::FunctionKind::Generator {
+            return Ok(());
+        }
+        let range = self.span(block);
+        self.l.b.work(self.locals.len() as u64)?;
+        let first = self
+            .locals
+            .iter()
+            .filter_map(|&(symbol, id)| {
+                let binding = &self.def.bindings[id.index()];
+                let bc::BindingStorage::Cell(reg) = binding.storage else {
+                    return None;
+                };
+                let scope = self.l.m.symbols()[symbol.0 as usize].scope;
+                let span = self.l.m.scopes()[scope.0 as usize].span;
+                (span == range || (block != exit && range.contains_range(span))).then_some(reg)
+            })
+            .min();
+        if let Some(reg) = first {
+            self.op(bc::Opcode::CloseUpvalues, reg.operand(), 0, 0, exit)?;
+        }
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<(), Box<Error>> {
         self.def.register_count = self.registers.high;
         self.l.b.stats.registers += self.registers.high as u64;
@@ -1385,7 +1392,6 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             .stats
             .max_function_registers
             .max(self.registers.high);
-        self.registers.finish(&mut self.l.b);
         self.l.b.work(self.locals.len() as u64)?;
         for &(source, binding) in &self.locals {
             self.l.b.push(
