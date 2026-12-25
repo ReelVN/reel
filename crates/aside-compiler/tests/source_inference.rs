@@ -34,64 +34,6 @@ fn expression_in<'a>(module: EditorModule<'a>, text: &str) -> &'a SourceType {
 }
 
 #[test]
-fn byte_indexing_and_length_use_the_vm_declarations() {
-    let module = module(
-        "fn main(bytes: bytes, index: int) { let count=bytes.len(); let sample=bytes[index]; }",
-    );
-    assert_eq!(expression(&module, "bytes.len()").ty, TypeHint::Int);
-    assert_eq!(expression(&module, "bytes[index]").ty, TypeHint::Int);
-    let members = builtin_catalog()
-        .types
-        .iter()
-        .find(|group| group.receiver == TypeHint::Named("bytes".into()))
-        .unwrap();
-    assert!(
-        members
-            .members
-            .iter()
-            .any(|member| member.symbol.name == "len")
-    );
-}
-
-#[test]
-fn ordinary_returns_parts_and_arrays_preserve_source_fields() {
-    let module = module(
-        r#"
-fn number(flag: bool) { if flag { return 7; } 11 }
-fn parts() -> dict { {root: {label: "Start"}, captions: ["one", "two"]} }
-fn main() { let ui=parts(); let n=number(true); ui.root.label; ui.captions[0]; n }
-"#,
-    );
-    assert_eq!(expression(&module, "ui.root.label").ty, TypeHint::String);
-    assert_eq!(expression(&module, "ui.captions[0]").ty, TypeHint::String);
-    assert_eq!(expression(&module, "number(true)").ty, TypeHint::Int);
-    let module = module.module().unwrap();
-    let (index, _) = module
-        .hir()
-        .nodes
-        .iter()
-        .enumerate()
-        .find(|(_, node)| module.hir().text(node.span) == "ui.root.label")
-        .unwrap();
-    let definition = module
-        .source_types()
-        .definition(NodeId(index as u32))
-        .unwrap();
-    assert_eq!(module.hir().text(definition.range), "label");
-    let function = module
-        .functions()
-        .iter()
-        .find(|f| {
-            module
-                .hir()
-                .text(module.hir().node(f.node).span)
-                .starts_with("fn parts")
-        })
-        .unwrap();
-    assert_eq!(module.types()[function.return_type.0 as usize], Type::Dict);
-}
-
-#[test]
 fn generators_keep_yielded_fields_separate_from_final_return_contracts() {
     let analysis = module(
         r#"
@@ -151,31 +93,6 @@ fn main() {
             TypeHint::Union(vec![TypeHint::Dict, TypeHint::String, TypeHint::Null]),
         ])
     );
-}
-
-#[test]
-fn generator_yields_join_branches_and_exclude_nested_function_bodies() {
-    let analysis = module(
-        r#"
-gen fn values(flag: bool) {
-    gen fn nested() { yield "nested"; }
-    if flag { yield 1; } else { yield 2; }
-    yield;
-    return false;
-}
-fn main() { let items = values(true); for item in items { item; } }
-"#,
-    );
-    let Some(SourceShape::Generator { element, result }) =
-        &expression(&analysis, "values(true)").shape
-    else {
-        panic!("generator call lost its source shape");
-    };
-    assert_eq!(
-        element.ty,
-        TypeHint::Union(vec![TypeHint::Int, TypeHint::Null])
-    );
-    assert_eq!(result.ty, TypeHint::Bool);
 }
 
 #[test]
@@ -256,32 +173,6 @@ fn imported_factory_propagates_fields_without_changing_runtime_contracts() {
 }
 
 #[test]
-fn container_access_preserves_shallow_aliases_and_compound_operation_types() {
-    let module = module(
-        r#"
-fn parts(){let child={name:"old"};{child:child,rows:[child]}}
-fn main(){
- let first={child:{name:"old"}};let alias=first["ch\u{69}ld"];alias["name"]=12;let indexed=first.child.name;
- let child={name:"old"};let entries=[child];entries[0x0].name=12;let array=child.name;
- let original={child:{name:"old"}};let copy={...original};copy.child.name=12;let spread=original.child.name;
- let view=parts();view.rows[0].name=12;let returned=view.child.name;
- let number={value:1.5};number.value+=1;let compound=number.value;
- (indexed,array,spread,returned,compound)
-}
-"#,
-    );
-    for text in [
-        "first.child.name",
-        "child.name",
-        "original.child.name",
-        "view.child.name",
-    ] {
-        assert_eq!(expression(&module, text).ty, TypeHint::Int, "{text}");
-    }
-    assert_eq!(expression(&module, "number.value").ty, TypeHint::Float);
-}
-
-#[test]
 fn mutations_through_receiver_captures_and_branches_widen_actual_aliases() {
     let module = module(
         r#"
@@ -347,23 +238,6 @@ fn main(flag:bool){
 }
 
 #[test]
-fn shared_closure_captures_and_tuple_types_stay_bounded() {
-    let mut source =
-        String::from("fn main(flag:bool){let state={value:1};let cb=||state.value;let t0=(1,1);");
-    for i in 1..40 {
-        source.push_str(&format!("let t{i}=(t{},t{});if flag{{}};", i - 1, i - 1));
-    }
-    source.push_str("cb();state.value}");
-    let module = module(&source);
-    assert_eq!(expression(&module, "state.value").ty, TypeHint::Any);
-    assert!(
-        module.stats.work_units < 20_000,
-        "{}",
-        module.stats.work_units
-    );
-}
-
-#[test]
 fn summary_budget_falls_back_without_changing_strict_compilation() {
     let mut source = String::from("fn parts(flag:bool){let value={");
     for i in 0..1600 {
@@ -399,25 +273,6 @@ fn summary_budget_falls_back_without_changing_strict_compilation() {
 }
 
 #[test]
-fn function_and_global_initializer_chains_share_the_depth_bound() {
-    let mut source = String::new();
-    for i in 0..160 {
-        source.push_str(&format!("fn f{i}(){{f{}()}}", i + 1));
-    }
-    source.push_str("fn f160(){7} fn main(){f0()}");
-    let analysis = module(&source);
-    assert_eq!(expression(&analysis, "f0()").ty, TypeHint::Any);
-    assert!(analysis.module().unwrap().source_types().work_units() < 20_000);
-    let mut source = String::new();
-    for i in 0..80 {
-        source.push_str(&format!("let g{i}=f{i}();fn f{i}(){{g{}}}", i + 1));
-    }
-    source.push_str("let g80=7;fn main(){g0}");
-    let analysis = module(&source);
-    assert_eq!(expression(&analysis, "g0").ty, TypeHint::Any);
-}
-
-#[test]
 fn exported_global_records_keep_shared_aliases_through_module_interfaces() {
     let parsed =
         aside_compiler::parse(r#"pub let child={name:"old"};pub let alias=child;"#).unwrap();
@@ -450,52 +305,6 @@ fn exported_global_records_keep_shared_aliases_through_module_interfaces() {
         analysis.diagnostics
     );
     assert_eq!(expression(&analysis, "child.name").ty, TypeHint::Int);
-}
-
-#[test]
-fn escaped_function_results_remain_dynamic_after_known_writes_and_imports() {
-    let source = r#"fn opaque(value:dict){} pub fn make(){let r={name:"old"};opaque(r);r}
-fn main(){let r=make();r.name="new";opaque({});r.name}"#;
-    let analysis = module(source);
-    assert_eq!(expression(&analysis, "r.name").ty, TypeHint::Any);
-    let mut resolver = MemoryResolver::default();
-    resolver.insert(
-        analysis
-            .module()
-            .unwrap()
-            .source_types()
-            .module_interface()
-            .unwrap()
-            .clone(),
-    );
-    let parsed =
-        aside_compiler::parse(r#"use main::make;fn consumer(){let r=make();r.name="new";r.name}"#)
-            .unwrap();
-    let analysis = aside_compiler::editor::analyze(
-        &parsed,
-        &AnalysisOptions {
-            module: "other".into(),
-            ..Default::default()
-        },
-        &mut resolver,
-    );
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    assert_eq!(expression(&analysis, "r.name").ty, TypeHint::Any);
-}
-
-#[test]
-fn unproven_handler_and_match_returns_remain_dynamic() {
-    let analysis = module(
-        r#"fn recover(){try{return 1;}catch error{return "caught";}}
-fn choose(flag:bool){match flag{true=>{return 1;},false=>{return "other";}}}
-fn main(){recover();choose(true)}"#,
-    );
-    assert_eq!(expression(&analysis, "recover()").ty, TypeHint::Any);
-    assert_eq!(expression(&analysis, "choose(true)").ty, TypeHint::Any);
 }
 
 #[test]

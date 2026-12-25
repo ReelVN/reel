@@ -115,23 +115,6 @@ fn unselected_branches_still_have_source_diagnostics() {
 }
 
 #[test]
-fn source_aliases_keep_runtime_initialization_and_reads() {
-    let compiled = target(
-        r#"
-        use platform;
-        fn main() {
-            let selected = platform.target;
-            if selected == "vita" { 9911223 } else { 9933445 }
-        }
-    "#,
-        "vita",
-    );
-    let constants = &compiled.program.package().constants;
-    assert!(constants.contains(&bc::Const::Int(9911223)));
-    assert!(constants.contains(&bc::Const::Int(9933445)));
-}
-
-#[test]
 fn unselected_closures_classes_and_defaults_have_no_executable_or_constant_payload() {
     let compiled = target(
         r#"

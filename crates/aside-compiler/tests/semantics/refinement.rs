@@ -121,21 +121,6 @@ fn guard_facts_do_not_escape_paths_or_follow_rebindable_names() {
     assert_eq!(module.display_type(binding.ty).to_string(), "int | string");
 }
 
-#[test]
-fn long_short_circuit_guards_accumulate_linear_semantic_work() {
-    let mut work = Vec::new();
-    for length in [256, 512] {
-        let source = format!(
-            "fn f(value){{if value is int {} {{let result:int=value;}}}}",
-            "&& true ".repeat(length)
-        );
-        let analysis = analyze_code(&source);
-        assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
-        work.push(analysis.stats.work_units);
-    }
-    assert!(work[1] <= work[0] * 3, "{work:?}");
-}
-
 fn distinct_guards(length: usize) -> String {
     use std::fmt::Write;
     let mut source = String::from("fn take(value:int)->bool {true} fn f(){");

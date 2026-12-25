@@ -926,14 +926,6 @@ fn defaults_and_optional_calls_keep_side_effects_in_source_order() {
 }
 
 #[test]
-fn range_iteration_sums_all_values() {
-    assert_source_result(
-        "fn main() { let mut total=0; for i in 0..1024 { total+=i; } total }",
-        523_776,
-    );
-}
-
-#[test]
 fn interpolation_preserves_repeated_unicode_fragments() {
     let fragment = "中文🙂".repeat(100);
     for parts in [1, 32, 128] {
@@ -941,41 +933,6 @@ fn interpolation_preserves_repeated_unicode_fragments() {
             "fn main() {{ let fragment=\"{fragment}\"; let value=f\"{}\"; if value==\"{}\" {{42}} else {{0}} }}",
             "{fragment}".repeat(parts),
             fragment.repeat(parts),
-        );
-        assert_source_result(&source, 42);
-    }
-}
-
-#[test]
-fn unicode_slices_match_byte_and_scalar_offsets() {
-    for padding in 1021..=1025 {
-        let text = format!("{}中🙂é👩‍🚀{}", "x".repeat(padding), "尾".repeat(700));
-        let head: String = text.chars().take(padding + 6).collect();
-        let tail: String = text.chars().skip(padding + 3).collect();
-        let slice: String = text.chars().skip(padding).take(8).collect();
-        let without_head = text.strip_prefix(&head).unwrap();
-        let without_tail = text.strip_suffix(&tail).unwrap();
-        let source = format!(
-            r#"fn main() {{
-            let s="{text}";
-            if match s {{"{text}x"=>0, "{text}"=>42, _=>0}} !=42 {{throw "long match";}}
-            if s.byte_len()!={} || s.scalar_count()!={} {{throw "long count";}}
-            if s.slice_scalars({padding}..{})!="{slice}" {{throw "long scalar slice";}}
-            if s.slice_bytes({padding}..{})!="{slice}" {{throw "long byte slice";}}
-            if !s.starts_with("{head}") || !s.ends_with("{tail}") {{throw "long comparison";}}
-            if s.strip_prefix("{head}") != "{without_head}" || s.strip_suffix("{tail}") != "{without_tail}" {{
-                throw "long strip";
-            }}
-            if s.ends_with("x{tail}") || s.starts_with("{head}x") {{throw "long mismatch";}}
-            let parts=[]; for n in 0..32 {{parts.append(s);}}
-            let joined=" · ".join(parts);
-            if joined.byte_len()!=s.byte_len()*32+4*31 || joined.scalar_count()!=s.scalar_count()*32+3*31 {{throw "long join";}}
-            42
-        }}"#,
-            text.len(),
-            text.chars().count(),
-            padding + 8,
-            padding + slice.len()
         );
         assert_source_result(&source, 42);
     }

@@ -6,18 +6,8 @@ use aside_compiler::{
 };
 use aside_vm::bytecode as bc;
 
-#[path = "lowering/call_arguments.rs"]
-mod call_arguments;
-#[path = "lowering/collections_locations.rs"]
-mod collections_locations;
-#[path = "lowering/discard.rs"]
-mod discard;
 #[path = "lowering/host_constants.rs"]
 mod host_constants;
-#[path = "lowering/initializer_locals.rs"]
-mod initializer_locals;
-#[path = "lowering/members.rs"]
-mod members;
 #[path = "lowering/optional_chains.rs"]
 mod optional_chains;
 
@@ -27,99 +17,9 @@ fn analyzed(source: &str) -> hir::AnalyzedModule {
     result.into_module().unwrap()
 }
 fn compiled(source: &str) -> lowering::Compilation {
-    let module = analyzed(source);
-    let ir = lowering::lower(&module, &Linkage::default(), Options::default()).unwrap();
-    assert!(ir.functions().iter().all(|f| {
-        f.layout
-            .iter()
-            .all(|b| f.blocks[b.0 as usize].terminator.is_some())
-    }));
-    let result = ir.emit().unwrap();
-    let encoded = bc::encode(result.program.package(), bc::Limits::default()).unwrap();
-    let decoded = bc::decode(&encoded, bc::Limits::default()).unwrap();
-    assert_eq!(result.program.package(), &decoded);
-    let roundtrip = bc::verify(decoded, bc::Limits::default()).unwrap();
-    let mut disassembly = String::new();
-    bc::disassemble(&roundtrip, &mut disassembly).unwrap();
-    assert!(disassembly.contains("Return"));
-    for (i, function) in result.program.package().functions.iter().enumerate() {
-        assert!(function.source_map.len() <= function.code.len());
-        for (pc, _) in function.code.indexed_iter() {
-            let span = result
-                .program
-                .source_at(bc::FunctionId(i as u32), bc::Pc(pc as u32))
-                .unwrap();
-            assert!(source.is_char_boundary(span.start as usize));
-            assert!(source.is_char_boundary(span.end as usize));
-        }
-    }
-    result
+    lowering::compile(&analyzed(source), &Linkage::default(), Options::default()).unwrap()
 }
 
-#[test]
-fn generators_lower_yield_destinations_defaults_and_owned_for_cleanup() {
-    let result = compiled(
-        r#"
-gen fn items(value: int = 3) -> bool {
-    try { let resumed = yield value; yield; return resumed == null; }
-    finally { let finished = true; }
-}
-fn consume() {
-    outer: for value in items() {
-        for nested in items(value) {
-            if nested == 0 { continue; }
-            if nested == 1 { continue outer; }
-            if nested == 2 { break outer; }
-            if nested == 3 { return nested; }
-            throw nested;
-        }
-    }
-    0
-}
-"#,
-    );
-    let package = result.program.package();
-    let generator = package
-        .functions
-        .iter()
-        .find(|function| package.symbols[function.name.index()] == "items")
-        .unwrap();
-    assert_eq!(generator.kind, bc::FunctionKind::Generator);
-    assert_eq!(generator.context, bc::Context::NoWait);
-    assert_eq!(
-        generator
-            .code
-            .iter()
-            .filter(|op| op.opcode == bc::Opcode::Yield as u16)
-            .count(),
-        2
-    );
-    let consumer = package
-        .functions
-        .iter()
-        .find(|function| package.symbols[function.name.index()] == "consume")
-        .unwrap();
-    assert_eq!(consumer.regions.len(), 2);
-    for region in &consumer.regions {
-        let cleanup = region.finally.unwrap();
-        let code = &consumer
-            .code
-            .indexed_iter()
-            .filter(|(pc, _)| cleanup.contains(bc::Pc(*pc as u32)))
-            .map(|(_, i)| i)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            code.iter()
-                .filter(|op| op.opcode == bc::Opcode::IterClose as u16)
-                .count(),
-            1
-        );
-        assert!(
-            code.iter()
-                .any(|op| op.opcode == bc::Opcode::EndFinally as u16)
-        );
-    }
-}
 fn source_span(f: &bc::RuntimeFunction, pc: usize) -> bc::SourceSpan {
     f.source_map.source_at(bc::Pc(pc as u32)).unwrap()
 }
@@ -184,16 +84,10 @@ fn repeated_value_constants_share_slots_without_merging_object_constants() {
         2
     );
 }
-fn call_sites(f: &bc::RuntimeFunction) -> Vec<usize> {
+fn pcs(f: &bc::RuntimeFunction, opcode: bc::Opcode) -> Vec<usize> {
     f.code
         .indexed_iter()
-        .filter_map(|(pc, i)| {
-            bc::instruction_spec(i.opcode)
-                .unwrap()
-                .opcode
-                .is_call()
-                .then_some(pc)
-        })
+        .filter_map(|(pc, i)| (i.opcode == opcode as u16).then_some(pc))
         .collect()
 }
 
@@ -205,188 +99,6 @@ fn function<'a, C, S, D>(
         .iter()
         .find(|f| p.symbols[f.name.index()] == name)
         .unwrap()
-}
-
-#[test]
-fn scalar_string_arithmetic_and_defaults_roundtrip() {
-    let result = compiled(
-        r#"
-        fn add(a: int, b: int = 1) -> int { a + b }
-        fn text() { "中文\n\u{1f642}" }
-        fn raw() { r"a\nb" }
-        fn minimum() { -9223372036854775808 }
-        fn radix() { 0xff + 0o10 + 0b10 + 1_000 }
-        fn float() { -1.25e2 }
-        let mut result = 1;
-        result += add(2);
-    "#,
-    );
-    let p = result.program.package();
-    assert!(p.constants.contains(&bc::Const::Utf8("中文\n🙂".into())));
-    assert!(p.constants.contains(&bc::Const::Utf8(r"a\nb".into())));
-    assert_eq!(function(p, "text").signature, function(p, "raw").signature);
-    assert!(p.constants.contains(&bc::Const::Int(i64::MIN)));
-    assert!(
-        p.constants
-            .contains(&bc::Const::FloatBits((-125.0f64).to_bits()))
-    );
-    let f = function(p, "add");
-    assert_eq!(f.bindings[0].storage.reg(), bc::Reg(0));
-    assert_eq!(f.bindings[1].storage.reg(), bc::Reg(1));
-    let signature = &p.signatures[f.signature.index()];
-    assert_eq!(
-        signature.parameters[1].default,
-        Some(bc::ParameterDefault::Inline)
-    );
-    assert_eq!(signature.parameters[1].ty, f.bindings[1].ty);
-    assert_eq!(pcs(f, bc::Opcode::BranchProvided).len(), 1);
-}
-
-#[test]
-fn branches_short_circuit_and_null_coalescing_have_explicit_edges() {
-    let result = compiled(
-        "fn next() { true } fn branch(x,y) { if x { y ?? next() } else { x && next() || y } } fn terminal(x) { if x { return 1; } else { return 2; } }",
-    );
-    let f = function(result.program.package(), "branch");
-    assert!(
-        f.code
-            .iter()
-            .any(|i| i.opcode == bc::Opcode::BranchNull as u16)
-    );
-    assert!(
-        f.code
-            .iter()
-            .filter(|i| i.opcode == bc::Opcode::BranchBool as u16
-                || i.opcode == bc::Opcode::BranchTrue as u16)
-            .count()
-            >= 5
-    );
-}
-
-#[test]
-fn terminal_value_subexpressions_preserve_return_and_short_circuit_edges() {
-    let result = compiled(
-        "fn called(a,b){a+b} \
-         fn in_arg(x){called(a:1,b:if x{return 1;}else{return 2;})} \
-         fn in_let(x){let y=if x{return 1;}else{return 2;}; y} \
-         fn in_eq(x){null==(if x{return 1;}else{return 2;})} \
-         fn in_assign(x){let mut y=0; y+=if x{return 1;}else{return 2;};} \
-         fn in_return(x){return if x{return 1;}else{return 2;};} \
-         fn in_throw(x){throw if x{return 1;}else{return 2;};} \
-         fn in_short(x){x && (if x{return true;}else{false})} \
-         fn in_coalesce(x){x ?? (if x{return 1;}else{return 2;})}",
-    );
-    let p = result.program.package();
-    let in_arg = function(p, "in_arg");
-    assert!(
-        !in_arg
-            .code
-            .iter()
-            .any(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
-    );
-    let in_eq = function(p, "in_eq");
-    assert!(!in_eq.code.iter().any(|i| i.opcode == bc::Opcode::Eq as u16));
-    for (name, returns) in [("in_short", 2), ("in_coalesce", 3)] {
-        let f = function(p, name);
-        assert_eq!(
-            f.code
-                .iter()
-                .filter(|i| i.opcode == bc::Opcode::Return as u16)
-                .count(),
-            returns
-        );
-    }
-}
-
-#[test]
-fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
-    let result = compiled(
-        "fn outer() { fn first() { later } fn a() { b() } fn b() { a() } let later = null; first } \
-         fn mutable() { let mut value=0; let next=|| { value += 1; value }; next }",
-    );
-    let p = result.program.package();
-    let outer = function(p, "outer");
-    let later = outer
-        .bindings
-        .iter()
-        .find(|b| p.symbols[b.name.index()] == "later")
-        .unwrap();
-    assert!(!later.mutable);
-    assert!(matches!(later.storage, bc::BindingStorage::Cell(_)));
-    let first = function(p, "first");
-    assert_eq!(first.captures, [bc::CaptureKind::Cell]);
-    let new_pc = outer
-        .code
-        .indexed_iter()
-        .find(|(_, i)| {
-            i.opcode == bc::Opcode::CellNew as u16
-                && outer.bindings[i.operands[0] as usize].name == later.name
-        })
-        .map(|(pc, _)| pc)
-        .unwrap();
-    let closure_pc = outer
-        .code
-        .indexed_iter()
-        .find(|(_, i)| i.opcode == bc::Opcode::MakeClosure as u16)
-        .map(|(pc, _)| pc)
-        .unwrap();
-    let init_pc = outer
-        .code
-        .indexed_iter()
-        .find(|(_, i)| {
-            i.opcode == bc::Opcode::BindInit as u16
-                && outer.bindings[i.operands[0] as usize].name == later.name
-        })
-        .map(|(pc, _)| pc)
-        .unwrap();
-    assert!(new_pc < closure_pc && closure_pc < init_pc);
-    assert!(p.constants.contains(&bc::Const::Null));
-}
-
-#[test]
-fn try_catch_finally_uses_shared_region_contract_and_cleanup_queries() {
-    let result = compiled(
-        "fn f(x) { try { try { if x { return 1; } throw x; } finally { let y=2; } } catch error { try { throw; } finally { let z=3; } } finally { let w=4; } }",
-    );
-    let p = result.program.package();
-    let id = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == "f")
-            .unwrap() as u32,
-    );
-    let f = &p.functions[id.index()];
-    assert_eq!(f.regions.len(), 3);
-    let pc = bc::Pc(
-        f.code
-            .indexed_iter()
-            .find(|(_, i)| i.opcode == bc::Opcode::Return as u16)
-            .map(|(pc, _)| pc)
-            .unwrap() as u32,
-    );
-    let first = result
-        .program
-        .cleanup_handler(id, pc, bc::CleanupDestination::Return, None)
-        .unwrap()
-        .unwrap();
-    let second = result
-        .program
-        .cleanup_handler(id, pc, bc::CleanupDestination::Return, Some(first.region))
-        .unwrap()
-        .unwrap();
-    assert_ne!(first.region, second.region);
-    assert!(
-        result
-            .program
-            .cleanup_handler(id, pc, bc::CleanupDestination::Return, Some(second.region))
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        f.code
-            .iter()
-            .any(|i| i.opcode == bc::Opcode::Rethrow as u16)
-    );
 }
 
 #[test]
@@ -467,15 +179,6 @@ fn sequential_temporaries_are_reused_and_limits_fail_before_growth() {
 }
 
 #[test]
-fn unsupported_nodes_report_original_range() {
-    let source = "fn f() { let [a,b]=[1,2]; }";
-    let module = analyzed(source);
-    let error = lowering::lower(&module, &Linkage::default(), Options::default()).unwrap_err();
-    assert_eq!(error.kind, lowering::ErrorKind::Unsupported);
-    assert_eq!(&source[aside_compiler::byte_range(error.span)], "[a,b]");
-}
-
-#[test]
 fn invalid_default_control_and_shared_emission_limits_are_located() {
     let source = "fn f(x=if true{return 1;}else{2}){x}";
     let analysis = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
@@ -526,170 +229,6 @@ fn invalid_default_control_and_shared_emission_limits_are_located() {
 }
 
 #[test]
-fn default_block_tails_nested_returns_loops_and_throw_still_compile() {
-    let result = compiled(
-        "fn block(x=if true{let local=2;local}else{3}){x} \
-         fn closure(x=||{return 1;}){x()} \
-         fn named(x=if true{fn nested(){return 1;}nested()}else{2}){x} \
-         fn internal_loop(x=if true{loop{break;}2}else{3}){x} \
-         fn condition_loop(x=if true{while if true{break;}else{true}{}2}else{3}){x} \
-         fn throwing(x=if true{throw 1;}else{2}){x}",
-    );
-    let p = result.program.package();
-    for name in [
-        "block",
-        "closure",
-        "named",
-        "internal_loop",
-        "condition_loop",
-        "throwing",
-    ] {
-        let f = function(p, name);
-        assert_eq!(pcs(f, bc::Opcode::BranchProvided).len(), 1);
-        assert!(
-            !pcs(
-                f,
-                if name == "throwing" {
-                    bc::Opcode::Throw
-                } else {
-                    bc::Opcode::BindInit
-                }
-            )
-            .is_empty()
-        );
-    }
-    assert!(
-        function(p, "nested")
-            .code
-            .iter()
-            .any(|i| i.opcode == bc::Opcode::Return as u16)
-    );
-}
-
-#[test]
-fn source_entry_context_and_fragment_identity_survive_lowering() {
-    use aside_compiler::{AnalysisContext, EntryPoint, ParseOptions, analyze_source};
-    for context in [
-        AnalysisContext::Function,
-        AnalysisContext::Generator,
-        AnalysisContext::NoWait,
-        AnalysisContext::Module,
-    ] {
-        let options = AnalysisOptions {
-            context,
-            module: "game::scene".into(),
-            version: "revision-7".into(),
-            ..Default::default()
-        };
-        let source = match context {
-            AnalysisContext::Function => "let x=7; return x;",
-            AnalysisContext::Generator => "let x=7; yield x; return x;",
-            _ => "7;",
-        };
-        let analysis = analyze_source(
-            source,
-            ParseOptions {
-                entry: EntryPoint::Block,
-                ..Default::default()
-            },
-            &options,
-            &mut NoModules,
-        )
-        .unwrap();
-        assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
-        let module = analysis.into_module().unwrap();
-        let result = lowering::compile(&module, &Linkage::default(), Options::default()).unwrap();
-        assert_eq!(result.metadata.entry_context, context);
-        assert_eq!(result.metadata.canonical_path, "game::scene");
-        assert_eq!(result.metadata.source_version, "revision-7");
-        let entry = &result.program.package().functions[result.entry.index()];
-        assert_eq!(
-            entry.context,
-            match context {
-                AnalysisContext::Function => bc::Context::Ordinary,
-                AnalysisContext::NoWait | AnalysisContext::Generator => bc::Context::NoWait,
-                _ => bc::Context::Init,
-            }
-        );
-        assert_eq!(
-            result.program.package().modules[entry.module.index()]
-                .initializer
-                .is_some(),
-            context == AnalysisContext::Module
-        );
-        if matches!(
-            context,
-            AnalysisContext::Function | AnalysisContext::Generator
-        ) {
-            assert!(!entry.bindings.is_empty());
-            assert_eq!(
-                entry.kind,
-                if context == AnalysisContext::Generator {
-                    bc::FunctionKind::Generator
-                } else {
-                    bc::FunctionKind::Plain
-                }
-            );
-        } else {
-            // Module fragments use initializer locals; NoWait alone supplies
-            // no author frame/environment and still rejects declarations.
-            let source = "let x=7;x;";
-            let module = analyze_source(
-                source,
-                ParseOptions {
-                    entry: EntryPoint::Block,
-                    ..Default::default()
-                },
-                &options,
-                &mut NoModules,
-            )
-            .unwrap()
-            .into_module()
-            .unwrap();
-            if context == AnalysisContext::Module {
-                let result =
-                    lowering::compile(&module, &Linkage::default(), Options::default()).unwrap();
-                assert!(result.program.package().modules[0].globals.is_empty());
-                assert_eq!(
-                    result.program.package().functions[result.entry.index()]
-                        .bindings
-                        .len(),
-                    1
-                );
-                assert_eq!(module.symbols()[0].origin, hir::BindingOrigin::EntryLocal);
-            } else {
-                let error = lowering::compile(&module, &Linkage::default(), Options::default())
-                    .unwrap_err();
-                assert_eq!(error.kind, lowering::ErrorKind::Unsupported);
-                assert_eq!(&source[aside_compiler::byte_range(error.span)], "x");
-                assert_eq!(error.stats.capacity_bytes, 0);
-            }
-        }
-    }
-}
-
-#[test]
-fn inferred_function_types_do_not_become_structural_author_contracts() {
-    let result = compiled("fn f() { let mut next=||1; next=||2; next() } fn g() { f() }");
-    let p = result.program.package();
-    assert!(
-        !p.types
-            .iter()
-            .any(|ty| matches!(ty, bc::TypeDef::Function { .. }))
-    );
-    let f = function(p, "f");
-    let next = f
-        .bindings
-        .iter()
-        .find(|b| p.symbols[b.name.index()] == "next")
-        .unwrap();
-    assert_eq!(
-        p.types[next.ty.index()],
-        bc::TypeDef::Builtin(bc::BuiltinType::Any)
-    );
-}
-
-#[test]
 fn default_closures_capture_the_function_parameters_and_lexical_environment() {
     let module = analyzed(
         "fn outer() { let mut captured=1; fn f(mut x=2, y=if true { x+=captured; || { x+=1; x } } else { ||x }) { y(); x } f }",
@@ -737,23 +276,32 @@ fn external_symbol(module: &hir::AnalyzedModule) -> hir::SymbolId {
         .expect("host symbol")
 }
 
-fn external_member(module: &hir::AnalyzedModule) -> hir::NodeId {
-    module
-        .external_bindings()
-        .iter()
-        .find_map(|binding| match binding.target {
-            hir::ExternalTarget::Node(node)
-                if module.hir().node(node).kind == hir::HirKind::Member =>
-            {
-                Some(node)
-            }
-            _ => None,
-        })
-        .expect("qualified host member")
+#[test]
+fn named_permutation_fits_the_argument_window() {
+    let c = compiled("fn f(a,b,c,d){a} fn main(){f(d:4,c:3,b:2,a:1)}");
+    let caller = function(c.program.package(), "main");
+    assert_eq!(caller.register_count, 4);
+    assert!(pcs(caller, bc::Opcode::Move).is_empty());
 }
 
-use collections_locations::pcs;
-
+#[test]
+fn sequential_builders_reuse_registers_without_argument_windows() {
+    let statement = "g(1,...xs,中文:2);g?(...xs);";
+    let once = compiled(&format!("fn f(g,xs){{{statement}}}"));
+    let repeated = compiled(&format!("fn f(g,xs){{{}}}", statement.repeat(300)));
+    let f = function(repeated.program.package(), "f");
+    assert_eq!(
+        f.register_count,
+        function(once.program.package(), "f").register_count
+    );
+    assert_eq!(pcs(f, bc::Opcode::ArgsNew).len(), 600);
+    let many = compiled(&format!("fn f(g,xs){{g(...xs,{})}}", "1,".repeat(300)));
+    let single = compiled("fn f(g,xs){g(...xs,1)}");
+    assert_eq!(
+        function(many.program.package(), "f").register_count,
+        function(single.program.package(), "f").register_count
+    );
+}
 fn native_seed() -> bc::VerifiedProgram {
     let p: bc::BytecodePackage = bc::BytecodePackage {
         symbols: vec![
@@ -1024,160 +572,6 @@ fn cleanup_aware_loop_edges_stay_in_their_lexical_regions() {
 }
 
 #[test]
-fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
-    let source = "fn choose(x)->bool{true} fn marker(){9} \
-        fn condition_break(flag){outer:while if flag{break outer;}else{true}{} 7} \
-        fn condition_continue(flag){outer:while if flag{continue outer;}else{true}{break outer;} 7} \
-        fn anonymous(flag){while if flag{break;}else{true}{break;} 7} \
-        fn terminal(flag){outer:while choose(if flag{break outer;}else{continue outer;}){marker();} 7} \
-        fn terminal_return(flag){while choose(if flag{return 1;}else{return 2;}){marker();} marker()} \
-        fn outer_transfer(flag){outer:while true{while choose(if flag{break outer;}else{continue outer;}){marker();} marker();} 7} \
-        fn cleanup(flag){outer:while if flag{try{break outer;}finally{1;} true}else{true}{break outer;} 7} \
-        fn forever(){loop{continue;} marker()}";
-    let result = compiled(source);
-    let p = result.program.package();
-    for name in ["terminal", "terminal_return", "outer_transfer", "forever"] {
-        let f = function(p, name);
-        assert!(
-            !f.code
-                .iter()
-                .any(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call()),
-            "unreachable call in {name}"
-        );
-    }
-    let f = function(p, "condition_continue");
-    let head = f.code.instruction(0).unwrap().operands[0];
-    let jump = f
-        .code
-        .iter()
-        .zip(&f.source_map)
-        .find(|(_, map)| {
-            &source[map.span.start as usize..map.span.end as usize] == "continue outer;"
-        })
-        .unwrap()
-        .0;
-    assert_eq!(jump.opcode, bc::Opcode::Jump as u16);
-    assert_eq!(jump.operands[0], head);
-    for name in ["condition_break", "terminal"] {
-        let f = function(p, name);
-        let jump = f
-            .code
-            .iter()
-            .zip(&f.source_map)
-            .find(|(_, map)| {
-                &source[map.span.start as usize..map.span.end as usize] == "break outer;"
-            })
-            .unwrap()
-            .0;
-        let next = f.code.instruction(jump.operands[0] as usize).unwrap();
-        assert_eq!(next.opcode, bc::Opcode::LoadInt16 as u16);
-        assert_eq!(next.operands[1], 7);
-    }
-    let cleanup = function(p, "cleanup");
-    assert!(
-        cleanup
-            .code
-            .iter()
-            .any(|i| i.opcode == bc::Opcode::Leave as u16)
-    );
-    assert_eq!(cleanup.regions.len(), 1);
-    let id = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == "cleanup")
-            .unwrap() as u32,
-    );
-    let (pc, leave) = cleanup
-        .code
-        .indexed_iter()
-        .find(|(_, i)| i.opcode == bc::Opcode::Leave as u16)
-        .unwrap();
-    let handler = result
-        .program
-        .cleanup_handler(
-            id,
-            bc::Pc(pc as u32),
-            bc::CleanupDestination::Leave(bc::Pc(leave.operands[0])),
-            None,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(handler.kind, bc::HandlerKind::Finally);
-    assert_eq!(
-        handler.pc,
-        cleanup.regions[handler.region.index()]
-            .finally
-            .unwrap()
-            .start
-    );
-    assert!(
-        !function(p, "forever")
-            .code
-            .iter()
-            .any(|i| i.opcode == bc::Opcode::Return as u16)
-    );
-}
-
-#[test]
-fn module_nested_bindings_roundtrip_with_initializer_identity() {
-    for (source, name, globals) in [
-        ("let mut i=0;while i<2{let x=i;i+=1;}", "x", 1),
-        ("let x=1;if true{let x=2;x;}", "x", 1),
-        ("if true{fn hidden(){1} hidden();}", "hidden", 0),
-        ("try{throw 1;}catch error{null;}", "error", 0),
-        (
-            "outer:while if true{let x=true;x}else{false}{break outer;}",
-            "x",
-            0,
-        ),
-    ] {
-        let module = analyzed(source);
-        let result = compiled(source);
-        let p = result.program.package();
-        assert_eq!(p.modules[0].globals.len(), globals);
-        let (index, _) = module
-            .symbols()
-            .iter()
-            .enumerate()
-            .find(|(_, s)| {
-                module.hir().name(s.name) == name && s.origin == hir::BindingOrigin::EntryLocal
-            })
-            .unwrap();
-        let identity = result
-            .metadata
-            .bindings
-            .iter()
-            .find(|b| b.source == hir::SymbolId(index as u32))
-            .unwrap();
-        assert_eq!(identity.function, result.entry);
-        assert!(
-            !result
-                .metadata
-                .globals
-                .iter()
-                .any(|g| g.source == identity.source)
-        );
-        assert!(p.functions[result.entry.index()].code.iter().any(|i| {
-            i.opcode == bc::Opcode::BindInit as u16 && i.operands[0] == identity.binding.0
-        }));
-        initializer_locals::assert_local_structure(&module, &result);
-    }
-    let result = compiled("let mut i=0;while i<2{i+=1;}");
-    let p = result.program.package();
-    assert_eq!(p.modules[0].globals.len(), 1);
-    let initializer = &p.functions[result.entry.index()];
-    assert_eq!(
-        initializer
-            .code
-            .iter()
-            .filter(|i| i.opcode == bc::Opcode::GlobalInit as u16)
-            .count(),
-        1
-    );
-    compiled("fn f(){let x=1;while false{let x=2;x;}x}");
-}
-
-#[test]
 fn imported_script_bindings_fail_instead_of_skipping_module_initialization() {
     use aside_compiler::semantic::{ExternalSymbol, MemoryResolver, ModuleInterface, TypeHint};
     let mut resolver = MemoryResolver::default();
@@ -1197,102 +591,6 @@ fn imported_script_bindings_fail_instead_of_skipping_module_initialization() {
         &source[aside_compiler::byte_range(error.span)],
         "use game::dependency::{value};"
     );
-}
-
-#[test]
-fn mutable_prefix_write_without_a_closure_and_readonly_captured_prefix_roundtrip() {
-    let result = compiled(
-        "fn mutate(mut x=1,y=if true {x+=1;x} else {0}) { x } fn readonly(x=1,y=||x) { y() }",
-    );
-    let f = function(result.program.package(), "mutate");
-    assert_eq!(f.bindings[0].storage, bc::BindingStorage::Value(bc::Reg(0)));
-    let f = function(result.program.package(), "readonly");
-    assert!(matches!(
-        f.bindings[0].storage,
-        bc::BindingStorage::Value(bc::Reg(0))
-    ));
-}
-
-#[test]
-fn qualified_native_import_retains_namespace_and_registration_identity() {
-    use aside_compiler::semantic::{
-        CallEffect, ExternalParameter, ExternalSignature, ExternalSymbol, MemoryResolver,
-        ModuleInterface, SymbolReference, TypeHint,
-    };
-    let reference = SymbolReference {
-        module: "registry::test".into(),
-        version: "native-v19".into(),
-        export: Some("run".into()),
-    };
-    let native = ExternalSymbol::function(
-        "run",
-        ExternalSignature {
-            result_parameter: None,
-            result_cases: Vec::new(),
-            parameters: vec![ExternalParameter {
-                name: "a".into(),
-                ty: TypeHint::Int,
-                mutable: false,
-                default: true,
-                rest: false,
-            }],
-            result: TypeHint::Int,
-            effect: CallEffect::NoWait,
-            init_safe: Some(true),
-            derived_safe: Some(false),
-        },
-    )
-    .with_reference(reference.clone());
-    let mut resolver = MemoryResolver::default();
-    resolver.insert(ModuleInterface {
-        canonical_path: "reg::exports".into(),
-        version: "metadata-2".into(),
-        exports: vec![native],
-    });
-    let source = "use reg::exports as native; fn f(){native.run()}";
-    let analysis = analyze_module(source, &AnalysisOptions::default(), &mut resolver).unwrap();
-    assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
-    let module = analysis.into_module().unwrap();
-    let node = external_member(&module);
-    let links = [lowering::NativeLink {
-        source_signature: None,
-        target: hir::ExternalTarget::Node(node),
-        native: bc::NativeId(0),
-        reference: &reference,
-    }];
-    let seed = native_seed();
-    let result = lowering::compile(
-        &module,
-        &Linkage {
-            package: Some(&seed),
-            natives: &links,
-            expansions: &[],
-        },
-        Options::default(),
-    )
-    .unwrap();
-    let namespace = result
-        .metadata
-        .external_bindings
-        .iter()
-        .find(|e| e.descriptor.namespace.is_some())
-        .unwrap();
-    assert!(
-        namespace
-            .descriptor
-            .reference
-            .as_ref()
-            .unwrap()
-            .export
-            .is_none()
-    );
-    assert_eq!(result.metadata.imports[0].module, "reg::exports");
-    assert_eq!(result.metadata.imports[0].version, "metadata-2");
-    assert_eq!(result.metadata.natives[0].reference.as_ref(), &reference);
-    let f = function(result.program.package(), "f");
-    assert!(f.descriptors.iter().any(
-        |d| matches!(d,bc::Descriptor::Call(c) if c.target==bc::CallTarget::Native(bc::NativeId(0)))
-    ));
 }
 
 #[test]

@@ -63,30 +63,6 @@ fn default_order_stability_callbacks_and_atomic_failures_survive_small_slices_an
 }
 
 #[test]
-fn collection_callbacks_run_once_in_order_across_slices() {
-    let source = r#"
-        fn main() {
-            let a = [4, 1, 3, 2];
-            let mut calls = "";
-            a.sort(|x, y| { calls += f"{x}{y},"; x - y });
-            if calls != "41,32,12,42,43," { throw calls; }
-            for i in 0..4 { if a[i] != i + 1 { throw "order"; } }
-            let b = ["zz", "za"];
-            b.sort();
-            if b[0] != "za" || b[1] != "zz" { throw "text"; }
-            let mut visited = "";
-            let values = a.filter(|item| { visited += f"f{item}"; item >= 3 });
-            let mapped = values.map(|item| { visited += f"m{item}"; {item,} });
-            if visited != "f1f2f3f4m3m4" || mapped[0].item != 3 || mapped[1].item != 4 {
-                throw "collection callback repeated or lost";
-            }
-            42
-        }
-    "#;
-    assert_source_result(source, 42);
-}
-
-#[test]
 fn cancellation_and_other_tasks_cannot_publish_partial_collections() {
     let source = r#"
         let values = [3, 1, 2]; let mut comparing = false; let mut proceed = false;

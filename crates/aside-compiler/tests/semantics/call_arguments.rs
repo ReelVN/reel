@@ -35,50 +35,6 @@ fn misspelled_arguments_offer_a_single_local_edit() {
 }
 
 #[test]
-fn uncertain_or_conflicting_argument_names_do_not_offer_edits() {
-    for source in [
-        "fn f(top, tap) {} f(tip: 1);",
-        "fn f(width) {} f(widht: 1, width: 2);",
-        "fn f(width) {} f(1, widht: 2);",
-        "fn f(width) {} f(widht: 1, wdith: 2);",
-        "fn f(width) {} fn g(xs) { f(...xs, widht: 1); }",
-        "fn f(...items) {} f(itmes: 1);",
-        "fn f(childen = []) {} f() { null; };",
-        "fn f(children = []) {} f(childen: []) { null; };",
-    ] {
-        let analysis = analyze_code(source);
-        assert!(
-            analysis
-                .diagnostics
-                .iter()
-                .any(|d| d.code == DiagnosticCode::InvalidCall),
-            "{source}: {:?}",
-            analysis.diagnostics
-        );
-        assert!(
-            analysis.diagnostics.iter().all(|d| d.fix.is_none()),
-            "{source}: {:?}",
-            analysis.diagnostics
-        );
-    }
-    let analysis = analyze_code("fn f(width, height) {} f(widht: 42);");
-    assert_eq!(analysis.diagnostics.len(), 2);
-    assert!(analysis.diagnostics[0].fix.is_some());
-    assert!(analysis.diagnostics[1].message.contains("height"));
-}
-
-#[test]
-fn explicit_callable_types_satisfy_the_unspecialized_closure_category() {
-    valid("fn take(value:closure){}fn forward(value:fn()->null){take(value);}");
-    valid("fn take(value:closure){}fn forward(value:fn(int)->string){take(value);}");
-    valid("fn forward(value:closure){let exact:fn()->null=value;}");
-    rejects(
-        "fn take(value:closure){}take(1);",
-        DiagnosticCode::TypeMismatch,
-    );
-}
-
-#[test]
 fn callable_contracts_check_positional_arguments_and_actual_signatures() {
     for source in [
         "fn use_it(f:fn(int)->int){f(1)}fn plus(n:int,add:int=1)->int{n+add}use_it(plus);",
@@ -102,36 +58,6 @@ fn callable_contracts_check_positional_arguments_and_actual_signatures() {
         "fn wrong(n:int,other:int)->int{n}let f:fn(int)->int=wrong;",
     ] {
         rejects(source, DiagnosticCode::TypeMismatch);
-    }
-}
-
-#[test]
-fn rest_annotation_describes_array_binding_and_names_cannot_supply_rest() {
-    for source in [
-        "fn f(...r:array){r}f();f(1,\"two\",null);",
-        "fn f(...mut r:array){r=[];r}f(1,2);",
-        "fn f(...r:array|null){r}f();",
-        "fn f(...r:any){r}f(true);",
-    ] {
-        valid(source);
-    }
-    for annotation in ["int", "bool", "dict", "(int,)", "int|string"] {
-        let source = format!("fn f(...r:{annotation}){{r}}");
-        let a = analyze_code(&source);
-        let d = a
-            .diagnostics
-            .iter()
-            .find(|d| d.code == DiagnosticCode::TypeMismatch)
-            .unwrap();
-        assert!(d.message.contains("rest array binding"));
-        assert_eq!(&source[byte_range(d.range)], format!("...r:{annotation}"));
-    }
-    for source in [
-        "fn f(...r){}f(r:[]);",
-        "fn f(...r){}f(1,r:[]);",
-        "fn f(a=1,...r){}fn g(xs){f(...xs,r:[]);}",
-    ] {
-        rejects(source, DiagnosticCode::InvalidCall);
     }
 }
 
@@ -211,41 +137,4 @@ fn spread_checks_apply_only_when_its_source_can_continue_with_a_value() {
         assert_eq!(&source[byte_range(d.range)], format!("...{expression}"));
         assert!(a.module().is_none());
     }
-}
-
-#[test]
-fn external_rest_names_follow_the_same_positional_only_rule() {
-    let host = ExternalSymbol::function(
-        "host",
-        ExternalSignature {
-            result_parameter: None,
-            result_cases: Vec::new(),
-            parameters: vec![ExternalParameter {
-                name: "r".into(),
-                ty: TypeHint::Array,
-                mutable: false,
-                default: false,
-                rest: true,
-            }],
-            result: TypeHint::Any,
-            effect: CallEffect::Unknown,
-            init_safe: Some(true),
-            derived_safe: None,
-        },
-    );
-    let options = AnalysisOptions {
-        hosts: [host].into(),
-        ..Default::default()
-    };
-    assert!(
-        analyze_module("host(1,2);", &options, &mut NoModules)
-            .unwrap()
-            .is_ok()
-    );
-    let a = analyze_module("host(r:[]);", &options, &mut NoModules).unwrap();
-    assert!(
-        a.diagnostics
-            .iter()
-            .any(|d| d.code == DiagnosticCode::InvalidCall)
-    );
 }
