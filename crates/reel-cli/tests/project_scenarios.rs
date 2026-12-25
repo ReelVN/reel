@@ -101,37 +101,16 @@ fn scenario_advances() -> Vec<String> {
     titles
 }
 
-fn execute_project_with_capture(
+fn scenario_files(
     path: &Path,
-    timeout: Duration,
-    gpu_capture: bool,
-    clicks: &[(u64, [f64; 2])],
-    first_capture_pressure: bool,
-) -> (Vec<audio::AudioStats>, Vec<scenario_capture::CaptureStats>) {
-    // Scale game time and offline PCM together; timeouts and CPU slices retain wall time.
-    let time_scale: f64 = std::env::var("REEL_SCENARIO_TIME_SCALE")
-        .map(|value| value.parse().expect("scenario time scale must be a number"))
-        .unwrap_or(1.);
-    assert!(
-        time_scale.is_finite() && time_scale > 0.,
-        "scenario time scale must be finite and positive"
-    );
-    assert!(
-        gpu_capture || clicks.is_empty(),
-        "scenario clicks require GPU captures"
-    );
-    let advance_titles = scenario_advances();
-    let gpu = gpu_capture || std::env::var("REEL_SCENARIO_GPU").is_ok_and(|value| value == "1");
-    assert!(
-        !gpu_capture || advance_titles.is_empty(),
-        "manual Advance markers use CPU presentation"
-    );
+    package_directory: &Path,
+    package: Option<std::ffi::OsString>,
+) -> (FileStory, FileStory) {
     let loaded =
         reel_cli::project::load(path).unwrap_or_else(|error| panic!("{:?}", error.failure));
     let checked = loaded.check().unwrap();
     let entry = reel_cli::project::ENTRY;
-    let package_directory = tempfile::tempdir().unwrap();
-    let (source, packaged) = if let Some(path) = std::env::var_os("REEL_SCENARIO_PACKAGE") {
+    if let Some(path) = package {
         let launch = |source: Option<reel_engine::aside::source::CompiledStory>| {
             let distribution = reel_player::distribution::load(Path::new(&path), None).unwrap();
             let loose = distribution.loose.clone();
@@ -187,7 +166,7 @@ fn execute_project_with_capture(
     } else {
         let artifact =
             reel_cli::build_export(&checked, entry, reel_cli::BuildProfile::Release).unwrap();
-        let output = package_directory.path().join("distribution");
+        let output = package_directory.join("distribution");
         reel_cli::distribution::export(
             &loaded,
             &artifact,
@@ -224,40 +203,78 @@ fn execute_project_with_capture(
             reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
                 .unwrap();
         (source, packaged)
-    };
+    }
+}
+
+fn launch(game: FileStory, saves: &Path) -> (Game, audio::AudioClock, Arc<DirectorySaves>) {
+    let FileStory {
+        story,
+        files,
+        options,
+    } = game;
+    let assets = files.open().unwrap();
+    let audio = audio::AudioClock::default();
+    let media = audio.factory(assets.clone());
+    let driver = Game::from_compiled(
+        Reading::new(SessionId(1), Epoch(1)).unwrap(),
+        story,
+        "en",
+        VmLimits::default(),
+        assets,
+        options.catalogs,
+    )
+    .unwrap();
+    let directory = Arc::new(DirectorySaves::new(saves, 256 << 20));
+    let storage = SaveService::new(
+        directory.clone(),
+        QueueLimits {
+            max_requests: 16,
+            max_bytes: 256 << 20,
+        },
+        WakeSignal::new(|| {}),
+    );
+    let runtime = driver
+        .with_storage(Some(storage))
+        .with_media_for_all_sessions(media);
+    (runtime, audio, directory)
+}
+
+fn execute_project_with_capture(
+    path: &Path,
+    timeout: Duration,
+    gpu_capture: bool,
+    clicks: &[(u64, [f64; 2])],
+    first_capture_pressure: bool,
+) -> (Vec<audio::AudioStats>, Vec<scenario_capture::CaptureStats>) {
+    // Scale game time and offline PCM together; timeouts and CPU slices retain wall time.
+    let time_scale: f64 = std::env::var("REEL_SCENARIO_TIME_SCALE")
+        .map(|value| value.parse().expect("scenario time scale must be a number"))
+        .unwrap_or(1.);
+    assert!(
+        time_scale.is_finite() && time_scale > 0.,
+        "scenario time scale must be finite and positive"
+    );
+    assert!(
+        gpu_capture || clicks.is_empty(),
+        "scenario clicks require GPU captures"
+    );
+    let advance_titles = scenario_advances();
+    let gpu = gpu_capture || std::env::var("REEL_SCENARIO_GPU").is_ok_and(|value| value == "1");
+    assert!(
+        !gpu_capture || advance_titles.is_empty(),
+        "manual Advance markers use CPU presentation"
+    );
+    let package_directory = tempfile::tempdir().unwrap();
+    let (source, packaged) = scenario_files(
+        path,
+        package_directory.path(),
+        std::env::var_os("REEL_SCENARIO_PACKAGE"),
+    );
     let mut audio_stats = Vec::new();
     let mut capture_stats = Vec::new();
     for (kind, game) in [("source", source), ("ASB", packaged)] {
-        let FileStory {
-            story,
-            files,
-            options,
-        } = game;
         let saves = tempfile::tempdir().unwrap();
-        let assets = files.open().unwrap();
-        let mut audio = audio::AudioClock::default();
-        let media = audio.factory(assets.clone());
-        let driver = Game::from_compiled(
-            Reading::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-            assets,
-            options.catalogs,
-        )
-        .unwrap();
-        let directory = Arc::new(DirectorySaves::new(saves.path(), 256 << 20));
-        let storage = SaveService::new(
-            directory.clone(),
-            QueueLimits {
-                max_requests: 16,
-                max_bytes: 256 << 20,
-            },
-            WakeSignal::new(|| {}),
-        );
-        let mut runtime = driver
-            .with_storage(Some(storage))
-            .with_media_for_all_sessions(media);
+        let (mut runtime, mut audio, directory) = launch(game, saves.path());
         let mut captures = if gpu {
             scenario_capture::ScenarioCapture::new(kind, gpu_capture, first_capture_pressure)
         } else {
@@ -646,6 +663,136 @@ fn copies(w){
     )
     .unwrap();
     execute_project(project.path(), Duration::from_secs(90));
+}
+
+#[test]
+fn edited_release_replays_the_saved_game_then_rebranches_through_accepted_buttons() {
+    let project = scenario_project();
+    let saves = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("resources/chime.wav"),
+        include_bytes!("../../../tests/fixtures/assets/chime.wav"),
+    )
+    .unwrap();
+    let chapter = r#"
+fn main() {
+    game.configure(width:640, height:420, text_speed:0);
+    saves.track_history(true);
+    story.play("trip",{score:0});
+}
+fn trip(data) {
+    let bgm=audio.play("chime.wav", group:"music", looping:true, continuous:"trip");
+    let token=stack(y:100,width:12,height:12);
+    stage.replace(stack(width:640,height:420){
+        token;
+        button(x:0,width:90,height:48,on_click:||{let c=game.choice(); c.select(c.options[0].id);});
+        button(x:100,width:90,height:48,on_click:||{let c=game.choice(); c.select(c.options[1].id);});
+        button(x:200,width:90,height:48,on_click:||{await saves.save("crossing");});
+        button(x:300,width:90,height:48,on_click:||{await saves.load("crossing"); throw "old load resumed";});
+        button(x:400,width:90,height:48,on_click:||{await saves.jump(game.history()[0].group_id); throw "old jump resumed";});
+    });
+    await tween(token,x:24,duration:0.02).run();
+    if token.x!=24 {throw "motion incomplete";}
+    narrator("First");
+    let road=choose([{key:"A",label:"East"},{key:"B",label:"West"}]);
+    data.score+=story.record("round",||{
+        let shot=choose([{key:"hit",label:"Hit"},{key:"miss",label:"Miss"}]);
+        if shot=="hit" { return 7; }
+        return 0;
+    });
+    narrator(f"COPY {road} {data.score}");
+}"#;
+    for (copy, original) in [("draft", true), ("修订", false)] {
+        std::fs::write(
+            project.path().join("src/main.aside"),
+            chapter.replace("COPY", copy),
+        )
+        .unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let (source, release) = scenario_files(project.path(), output.path(), None);
+        let (mut game, mut audio, directory) =
+            launch(if original { source } else { release }, saves.path());
+        let mut display = scenario_capture::ScenarioCapture::cpu();
+        let (mut bridge, root) = display.bridge(&game);
+        let start = Instant::now();
+        let mut frame = 0;
+        let mut reach = |click: Option<f64>, expected: &str| {
+            if let Some(x) = click {
+                for event in support::click_events(x, 20., reel_ui::core::PointerType::Mouse) {
+                    game.handle_pointer(&mut bridge, event).unwrap();
+                }
+                game.wake_input();
+            }
+            let mut presented = false;
+            loop {
+                let elapsed = start.elapsed();
+                let ns = elapsed.as_nanos() as u64;
+                let peak = audio.advance(elapsed);
+                game.tick(SliceBudget::default(), || ns).unwrap();
+                frame += 1;
+                display.present(&mut game, &mut bridge, root, frame, ns);
+                let reading = game.session.reader().view();
+                let at = match reading.interaction {
+                    Some(InteractionView::Dialogue(line))
+                        if line.lines().iter().all(|l| l.playback_complete()) =>
+                    {
+                        line.text()
+                    }
+                    Some(InteractionView::Choice(c)) => c.options()[0].key(),
+                    _ => "",
+                };
+                if bridge
+                    .accepted_key()
+                    .is_some_and(|k| k.frame_id().0 == frame)
+                    && !game.session.jumping()
+                    && (at == expected
+                        || (expected == "saved" && !directory.list().unwrap().is_empty()))
+                {
+                    // Sample the offline mixer after this specific frame was accepted.
+                    if presented && peak > 0.01 {
+                        break;
+                    }
+                    presented = true;
+                }
+                assert!(
+                    elapsed < Duration::from_secs(10),
+                    "{copy}: expected {expected}, got {at}, {:?}",
+                    game.session.state()
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        reach(None, "First");
+        if original {
+            reach(Some(550.), "A");
+            reach(Some(40.), "hit");
+            reach(Some(40.), "draft A 7");
+            reach(Some(240.), "saved");
+        } else {
+            reach(Some(340.), "修订 A 7");
+            reach(Some(440.), "First");
+            reach(Some(550.), "A");
+            reach(Some(140.), "hit");
+            reach(Some(140.), "修订 B 0");
+            let history: Vec<_> = game
+                .session
+                .reader()
+                .view()
+                .history
+                .iter()
+                .map(|g| g.text())
+                .collect();
+            assert_eq!(history, ["First", "修订 B 0"]);
+        }
+        game.close().unwrap();
+        while !game.close_complete() {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            audio.advance(start.elapsed());
+            game.tick(SliceBudget::default(), || start.elapsed().as_nanos() as u64)
+                .unwrap();
+        }
+        display.finish();
+    }
 }
 
 #[test]

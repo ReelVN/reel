@@ -99,7 +99,9 @@ impl AudioClock {
     /// audio commands. Fractional frames carry through the absolute clock;
     /// repeated VM/UI slices at one time add none. This host estimates timing
     /// at its tick boundaries and makes no physical presentation-clock claim.
-    pub fn advance(&mut self, elapsed: Duration) {
+    /// Returns the peak of the new PCM only, so an earlier cue cannot mask silence.
+    pub fn advance(&mut self, elapsed: Duration) -> f32 {
+        let mut peak = 0.0_f32;
         let target = (elapsed.as_nanos() * u128::from(RATE) / 1_000_000_000) as u64;
         assert!(
             target >= self.elapsed_frames,
@@ -124,11 +126,13 @@ impl AudioClock {
                 self.stats.frames += frames as u64;
                 for sample in pcm.iter() {
                     assert!(sample.is_finite(), "non-finite mixed PCM");
-                    self.stats.peak = self.stats.peak.max(sample.abs());
+                    peak = peak.max(sample.abs());
                 }
             }
             self.elapsed_frames += frames as u64;
         }
+        self.stats.peak = self.stats.peak.max(peak);
+        peak
     }
 
     pub fn stats(&self) -> AudioStats {
