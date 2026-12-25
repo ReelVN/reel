@@ -5,7 +5,7 @@
 ## 未发布
 
 - `PresentationBridge::new` 接收候选帧数量上限并直接返回桥接对象。导出几何、分发指针事件和设置输入门控不再需要字节预算。单独保留候选帧标识无法让已丢弃的帧重新获得呈现资格。
-- `ReadDeadline::default()` 创建共享调度提示，暂停读取时清除期限。资产请求在取回或取消前占用有限的队列位置。
+- `ReadDeadline::default()` 创建共享调度提示，暂停时清除期限。至多 4096 个客户端资产请求可以等待取回或取消。`DescribeRequest`、`ReadRequest` 和 `IoEvent` 不再携带完成额度。接纳的操作保留队列位置，直至取出终态事件。
 - `ResourceRegistry::new(max_resources)` 限制资源数量，`register(version, data)` 共享生产方的载荷。`ResourceData` 直接接收 `OwnedBytes`，移除 `OwnedResource` 和 `PixelReservation`。可重载图片释放 CPU 像素后仍保留原身份。
 - 特效反馈只在呈现成功或无窗口提交获接受后更新。拒帧不再影响下一帧，也不会上报呈现成功。
 - WGPU 按帧上传动态着色参数。原来逐特效分配的缓冲及其统计字段 `EffectInputPlans::idle_target_bindings_released` 已移除。

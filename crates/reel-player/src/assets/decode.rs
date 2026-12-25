@@ -3,7 +3,7 @@ use super::{DecodePlan, ImageStep, PreparedPixels, Workspace};
 use crate::worker::Worker;
 use image::DynamicImage;
 use reel_core::{
-    budget::{BudgetTicket, COMPLETION_BYTES, OwnedBytes, QueueLimits, checked_bytes},
+    budget::{BudgetTicket, OwnedBytes, QueueLimits, checked_bytes},
     identity::{Priority, WorkId},
     request_ids::RequestIds,
     result::{Rejected, Terminal},
@@ -113,7 +113,6 @@ struct ImageJob {
     input: OwnedBytes,
     task: ImageTask,
     temporary: BudgetTicket,
-    completion: BudgetTicket,
 }
 
 pub(super) enum ImageResult {
@@ -125,10 +124,7 @@ pub(super) enum ImageResult {
 pub(super) struct ImageEvent {
     pub(super) id: WorkId,
     pub(super) result: Terminal<ImageResult, String>,
-    _completion: BudgetTicket,
 }
-
-const _: () = assert!(size_of::<ImageEvent>() as u64 <= COMPLETION_BYTES);
 
 pub(super) struct ImageDecoder {
     worker: Worker<ImageJob, ImageEvent>,
@@ -159,7 +155,6 @@ impl ImageDecoder {
         input: OwnedBytes,
         task: ImageTask,
         temporary: BudgetTicket,
-        completion: BudgetTicket,
     ) -> Result<WorkId, Rejected<OwnedBytes>> {
         let output = match &task {
             ImageTask::Pixels {
@@ -172,7 +167,6 @@ impl ImageDecoder {
             input.ticket().bytes(),
             output,
             temporary.bytes(),
-            completion.bytes(),
             size_of::<ImageJob>() as u64,
         ]) {
             Ok(bytes) => bytes,
@@ -189,7 +183,6 @@ impl ImageDecoder {
                 input,
                 task,
                 temporary,
-                completion,
             };
             self.worker
                 .accept(id.0, job, bytes, Priority::Visible)
@@ -220,7 +213,6 @@ impl ImageJob {
             task,
             input,
             temporary,
-            completion,
         } = self;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if cancelled.load(Ordering::Acquire) {
@@ -246,7 +238,6 @@ impl ImageJob {
         .unwrap_or_else(|_| Err("image decoder panicked".into()));
         ImageEvent {
             id,
-            _completion: completion,
             result: match result {
                 Ok(result) => Terminal::Completed(result),
                 Err(message) => Terminal::Failed(message),

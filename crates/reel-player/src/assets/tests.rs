@@ -1160,7 +1160,6 @@ fn concurrent_images_share_decode_capacity_and_source_identities() {
             assets.0.borrow().storage.io_workspace_bytes
         );
         assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
-        assert_eq!(assets.0.borrow().storage.completion.usage().bytes, 0);
         assert!(!assets.needs_poll());
         assets.close();
         assets.0.borrow().wake.wake(); // A worker may finish after service shutdown.
@@ -1246,7 +1245,6 @@ fn io_completions_keep_their_request_identity_when_neighbours_are_cancelled() {
     let service = assets.0.borrow();
     assert!(service.open_adapters().io_loads.is_empty());
     assert!(service.loads.is_empty());
-    assert_eq!(service.storage.completion.usage().tickets, 0);
 }
 
 #[test]
@@ -1333,7 +1331,6 @@ fn worker_stream_reads_ranges_seeks_and_cancels_through_the_shared_asset_service
         drop(control);
         assets.maintain();
         assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
-        assert_eq!(assets.0.borrow().storage.completion.usage().bytes, 0);
         let (control, mut reader) = assets.stream("assets/panels.png").unwrap();
         control.cancel();
         assert_eq!(
@@ -1392,7 +1389,6 @@ fn stream_input_headroom_survives_full_ordinary_admission_and_tiny_budgets() {
         assert_eq!(service.storage.input.usage().bytes, ordinary);
         assert_eq!(service.storage.stream_input.usage().bytes, 0);
         assert!(service.storage.stream_input.usage().peak_bytes <= bytes / 4);
-        assert_eq!(service.storage.completion.usage().bytes, 0);
         drop(service);
         drop(held);
     }
@@ -1444,30 +1440,6 @@ fn catalog_batch_keeps_ready_bytes_when_the_parse_queue_fills() {
 }
 
 #[test]
-fn idle_asset_service_preserves_external_wakes_without_polling_empty_workers() {
-    let assets = cwd_assets(AssetOptions::default());
-    assets.maintain();
-    let before = assets.0.borrow().pumps;
-    for _ in 0..4096 {
-        assets.maintain();
-    }
-    assert_eq!(assets.0.borrow().pumps, before);
-    println!(
-        "idle_assets maintenance_calls=4096 worker_pumps={}",
-        assets.0.borrow().pumps - before
-    );
-    assets.0.borrow().wake.wake();
-    assets.maintain();
-    assert_eq!(assets.0.borrow().pumps, before + 1);
-    let completion = assets.0.borrow().storage.completion.reserve(64).unwrap();
-    assets.maintain();
-    assert_eq!(assets.0.borrow().pumps, before + 2);
-    drop(completion);
-    assets.maintain();
-    assert_eq!(assets.0.borrow().pumps, before + 2);
-}
-
-#[test]
 fn host_drains_cancelled_worker_completions_without_waking_settled_images() {
     let assets = cwd_assets(AssetOptions::default());
     let (send, wake) = mpsc::channel();
@@ -1482,19 +1454,9 @@ fn host_drains_cancelled_worker_completions_without_waking_settled_images() {
     let request = assets.request_encoded("cancelled.png".into(), PNG).unwrap();
     assets.maintain();
     wake.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(assets.0.borrow().storage.completion.usage().tickets, 1);
     assert_eq!(assets.0.borrow().open_adapters().image_jobs.len(), 1);
     assets.cancel(request);
     assert!(assets.0.borrow().loads.is_empty());
-    assert!(
-        assets
-            .0
-            .borrow()
-            .open_adapters()
-            .image_jobs
-            .values()
-            .all(|ticket| ticket.waiter.is_none())
-    );
     assert!(assets.pending_io());
     assert!(!images.has_result_pending());
     assert!(assets.needs_poll());
@@ -1510,7 +1472,6 @@ fn host_drains_cancelled_worker_completions_without_waking_settled_images() {
     let service = assets.0.borrow();
     assert!(service.open_adapters().image_jobs.is_empty());
     for pool in [
-        &service.storage.completion,
         &service.storage.input,
         &service.storage.output,
         &service.storage.temporary,

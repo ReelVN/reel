@@ -512,7 +512,6 @@ impl RemoteIo {
         &mut self,
         slot: reel_core::queue::CompletionSlot,
         scope: Scope,
-        completion: BudgetTicket,
         result: Terminal<IoPayload, IoError>,
     ) {
         self.queue.finish(
@@ -520,18 +519,17 @@ impl RemoteIo {
                 id: IoId(slot.id()),
                 scope,
                 result,
-                completion,
             },
             slot,
         );
     }
 
     fn cancel_entry(&mut self, entry: Entry<Job>) {
-        let (scope, completion) = match entry.request {
-            Job::Describe(request) => (request.scope, request.completion),
-            Job::Read(read) => (read.request.scope, read.request.completion),
+        let scope = match entry.request {
+            Job::Describe(request) => request.scope,
+            Job::Read(read) => read.request.scope,
         };
-        self.finish(entry.slot, scope, completion, Terminal::Cancelled);
+        self.finish(entry.slot, scope, Terminal::Cancelled);
         self.wake.wake();
     }
 
@@ -542,7 +540,7 @@ impl RemoteIo {
                     Ok(asset) => Terminal::Completed(IoPayload::Described(asset.info())),
                     Err(error) => Terminal::Failed(error),
                 };
-                self.finish(entry.slot, request.scope, request.completion, result);
+                self.finish(entry.slot, request.scope, result);
                 return;
             }
             Job::Read(read) => read,
@@ -572,12 +570,7 @@ impl RemoteIo {
             },
             Err(error) => Terminal::Failed(error),
         };
-        self.finish(
-            entry.slot,
-            read.request.scope,
-            read.request.completion,
-            result,
-        );
+        self.finish(entry.slot, read.request.scope, result);
     }
 }
 

@@ -603,31 +603,24 @@ pub(in crate::aside) fn dispatch(
     // Prepare immutable selection replacements before the atomic publication. Old
     // frames keep their original replay values; the final queue swap allocates nothing.
     let queue = history.queue.as_ref().unwrap();
-    let (remap, work) = match publication(
-        vm,
-        &mut plan,
-        &updates,
-        budget,
-        queue.remap_work(),
-        |heap| {
-            queue.prepare_remap(
-                heap,
+    let (remap, work) =
+        match publication(vm, &mut plan, &updates, budget, queue.remap_work(), |_| {
+            Ok(queue.prepare_remap(
                 delta.start,
                 delta.replaced_len(redo),
                 delta.replacement_len(redo),
-            )
-        },
-    )? {
-        Publication::Committed(remap, work) => (remap, work),
-        Publication::Pending(progress) => {
-            let values = [current, builder, history_revision, plan];
-            call.respond(HostResponse::Continue(native_continuation(
-                PUBLISH_HISTORY,
-                &values,
-            )))?;
-            return Ok((progress, None));
-        }
-    };
+            ))
+        })? {
+            Publication::Committed(remap, work) => (remap, work),
+            Publication::Pending(progress) => {
+                let values = [current, builder, history_revision, plan];
+                call.respond(HostResponse::Continue(native_continuation(
+                    PUBLISH_HISTORY,
+                    &values,
+                )))?;
+                return Ok((progress, None));
+            }
+        };
     let expected = vm.heap().handle(builder)?;
     stage
         .handles

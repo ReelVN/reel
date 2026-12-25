@@ -89,19 +89,12 @@ pub struct DescribeRequest {
     pub resource: AssetSource,
     pub priority: Priority,
     pub scope: Scope,
-    pub completion: BudgetTicket,
 }
 
 impl DescribeRequest {
-    /// Validate the completion reservation and charge the key and ticket in
-    /// addition to the adapter's queued representation (including this request).
+    /// Count the adapter entry and its source key against the bounded queue.
     pub fn queue_bytes(&self, storage: usize) -> Result<u64, RejectReason> {
-        self.completion.check_completion()?;
-        checked_bytes(&[
-            storage as u64,
-            self.resource.key.0.capacity() as u64,
-            self.completion.bytes(),
-        ])
+        checked_bytes(&[storage as u64, self.resource.key.0.capacity() as u64])
     }
 }
 
@@ -124,15 +117,13 @@ pub struct ReadRequest {
     pub priority: Priority,
     pub scope: Scope,
     pub output: BudgetTicket,
-    pub completion: BudgetTicket,
 }
 
 impl ReadRequest {
-    /// Validate both reservations and charge the key and full ticket sizes.
+    /// Include the full output allocation and source key in queued bytes.
     /// Include the request and any adapter-owned continuation state in `storage`.
     /// The actual byte range is resolved against the asset at dispatch.
     pub fn queue_bytes(&self, storage: usize) -> Result<u64, RejectReason> {
-        self.completion.check_completion()?;
         if !matches!(
             self.output.category(),
             BudgetCategory::CpuInput | BudgetCategory::CpuOutput
@@ -145,7 +136,6 @@ impl ReadRequest {
         checked_bytes(&[
             storage as u64,
             self.resource.key.0.capacity() as u64,
-            self.completion.bytes(),
             self.output.bytes(),
         ])
     }
@@ -183,7 +173,6 @@ pub struct IoEvent {
     pub id: IoId,
     pub scope: Scope,
     pub result: Terminal<IoPayload, IoError>,
-    pub completion: BudgetTicket,
 }
 
 /// `poll` appends at most `limit` events. Callers preallocate their output vector.

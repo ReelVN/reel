@@ -1,6 +1,6 @@
 //! Decoder workers submit and drain readers on the shared bounded IO lane.
 use reel_core::{
-    budget::{BudgetPool, BudgetTicket, COMPLETION_BYTES, OwnedBytes},
+    budget::{BudgetPool, OwnedBytes},
     identity::{AssetKey, AssetSource, Priority, Scope},
     io::{AssetIo, DescribeRequest, IoEvent, IoPayload, ReadDeadline, ReadRequest},
     result::{RejectCode, RejectReason, Terminal},
@@ -27,7 +27,6 @@ enum Response {
 }
 struct State {
     source: AssetSource,
-    completion: Option<BudgetTicket>,
     closed: bool,
 }
 struct Shared {
@@ -43,15 +42,6 @@ struct Shared {
     wake: WakeSignal,
 }
 impl Shared {
-    fn recycle_completion(&self, completion: BudgetTicket) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.closed {
-            return false;
-        }
-        assert!(state.completion.is_none(), "one completion slot per stream");
-        state.completion = Some(completion);
-        true
-    }
     fn notify(&self) {
         // Serialize notification with the predicate check before Condvar::wait.
         let _state = self.state.lock().unwrap();
@@ -92,16 +82,14 @@ impl Shared {
         self.wake_next();
     }
     fn cancel(&self) {
-        let completion = {
+        {
             let mut state = self.state.lock().unwrap();
             if state.closed {
                 return;
             }
             state.closed = true;
-            state.completion.take()
-        };
+        }
         self.deadline.pause(true);
-        drop(completion);
         let reader = self.reader.lock().unwrap().take();
         drop(reader);
         self.admission
@@ -172,44 +160,34 @@ impl AssetStream {
         } else {
             None
         };
-        let (source, completion) = {
-            let mut state = self.shared.state.lock().unwrap();
+        let source = {
+            let state = self.shared.state.lock().unwrap();
             if state.closed {
                 return Err(closed_reason());
             }
-            (
-                state.source.clone(),
-                state
-                    .completion
-                    .take()
-                    .expect("idle reader owns its completion slot"),
-            )
+            state.source.clone()
         };
         let mut endpoint = self.shared.reader.lock().unwrap();
         let reader = endpoint.as_mut().ok_or_else(closed_reason)?;
-        let (result, returned) = match request {
-            Request::Describe => match reader.describe(DescribeRequest {
-                resource: source,
-                scope: Scope::Process,
-                priority: Priority::Realtime,
-                completion,
-            }) {
-                Ok(id) => (Ok(id), None),
-                Err(error) => (Err(error.reason), Some(error.request.completion)),
-            },
-            Request::Read { offset, len } => match reader.read(ReadRequest {
-                deadline: Some(self.shared.deadline.clone()),
-                resource: source,
-                offset,
-                len,
-                scope: Scope::Process,
-                priority: Priority::Realtime,
-                output: output.unwrap(),
-                completion,
-            }) {
-                Ok(id) => (Ok(id), None),
-                Err(error) => (Err(error.reason), Some(error.request.completion)),
-            },
+        let result = match request {
+            Request::Describe => reader
+                .describe(DescribeRequest {
+                    resource: source,
+                    scope: Scope::Process,
+                    priority: Priority::Realtime,
+                })
+                .map_err(|e| e.reason),
+            Request::Read { offset, len } => reader
+                .read(ReadRequest {
+                    deadline: Some(self.shared.deadline.clone()),
+                    resource: source,
+                    offset,
+                    len,
+                    scope: Scope::Process,
+                    priority: Priority::Realtime,
+                    output: output.unwrap(),
+                })
+                .map_err(|e| e.reason),
         };
         if result.is_ok()
             && let Some(index) = selected
@@ -218,9 +196,6 @@ impl AssetStream {
         }
         drop(endpoint);
         drop(admission);
-        if let Some(completion) = returned {
-            self.shared.recycle_completion(completion);
-        }
         if result.is_ok() {
             self.shared.wake_next();
         }
@@ -268,7 +243,7 @@ impl AssetStream {
                 }
                 if let Some(event) = self.events.pop() {
                     assert_eq!(Some(event.id), active, "reader owns one in-flight request");
-                    if !self.shared.recycle_completion(event.completion) {
+                    if self.shared.state.lock().unwrap().closed {
                         return Err(closed());
                     }
                     return match event.result {
@@ -417,16 +392,10 @@ impl Streams {
         source: String,
         io: &dyn AssetIo,
         input: BudgetPool,
-        completion: BudgetPool,
         chunk: u32,
     ) -> Result<(StreamControl, AssetStream), String> {
         #[cfg(target_os = "vita")]
         let ready = Wake::new().map_err(|error| error.to_string())?;
-        // Reserve the reader's one completion before it can wait. The same
-        // ticket follows each request/terminal and is recycled after draining.
-        let completion = completion
-            .reserve(COMPLETION_BYTES)
-            .map_err(|reason| reason.message)?;
         let deadline = ReadDeadline::default();
         let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
             let target = weak.clone();
@@ -438,7 +407,6 @@ impl Streams {
                         key: AssetKey(source),
                         version: None,
                     },
-                    completion: Some(completion),
                     closed: false,
                 }),
                 reader: Mutex::new(None),
@@ -502,7 +470,6 @@ mod tests {
                     key: AssetKey("stream".into()),
                     version: None,
                 },
-                completion: None,
                 closed: false,
             }),
             reader: Mutex::new(None),

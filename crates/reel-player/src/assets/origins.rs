@@ -118,6 +118,7 @@ impl Origins {
     pub(super) fn make_output_room(&mut self, output: &BudgetPool, bytes: u64) {
         self.recent.make_room(output, bytes);
     }
+    #[cfg(any(feature = "window", test))]
     pub(super) fn release_idle(&mut self) {
         self.recent = RecentImages::default();
         self.prune_released();

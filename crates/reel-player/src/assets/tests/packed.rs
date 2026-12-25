@@ -86,7 +86,6 @@ fn source(key: &str, version: Option<ContentVersion>) -> AssetSource {
     }
 }
 struct Requests {
-    completion: BudgetPool,
     output: BudgetPool,
     temporary: BudgetPool,
     metadata: BudgetPool,
@@ -94,7 +93,6 @@ struct Requests {
 impl Requests {
     fn new() -> Self {
         Self {
-            completion: BudgetPool::new(BudgetCategory::Completion, LIMITS),
             output: BudgetPool::new(BudgetCategory::CpuInput, LIMITS),
             temporary: BudgetPool::new(
                 BudgetCategory::Temporary,
@@ -127,7 +125,6 @@ impl Requests {
             len,
             priority,
             scope: Scope::Process,
-            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
             output: self.output.reserve(u64::from(len)).unwrap(),
         }
     }
@@ -136,11 +133,9 @@ impl Requests {
             resource: source(key, None),
             scope: Scope::Process,
             priority: Priority::Normal,
-            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn settled(&self) {
-        assert_eq!(self.completion.usage().bytes, 0);
         assert_eq!(self.output.usage().bytes, 0);
     }
 }
@@ -511,7 +506,6 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
         max_bytes: 24 << 20,
     };
     let output = BudgetPool::new(BudgetCategory::CpuInput, limits);
-    let completion = BudgetPool::new(BudgetCategory::Completion, limits);
     let temporary = BudgetPool::new(BudgetCategory::Temporary, limits);
     let metadata = BudgetPool::new(BudgetCategory::Metadata, limits);
     let mut io = PackIo::observed(
@@ -540,7 +534,6 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
         priority,
         scope: Scope::Process,
         output: output.reserve(length as u64).unwrap(),
-        completion: completion.reserve(COMPLETION_BYTES).unwrap(),
     };
     let large = io
         .read(read(large_key, large_length, Priority::Visible))
@@ -608,7 +601,6 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
     );
     drop(result);
     assert_eq!(output.usage().bytes, 0);
-    assert_eq!(completion.usage().bytes, 0);
     eprintln!(
         "packed read {large_key}: media finishes between large blocks1/2; ordinary full preserves reserved admission; {} quanta share one output allocation; input peak={} cursor={} scratch={} native_seeks first={},resumed={},last={}",
         large_steps.len(),

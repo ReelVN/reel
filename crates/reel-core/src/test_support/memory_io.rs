@@ -96,7 +96,7 @@ impl MemoryAssetIo {
         let Some(entry) = self.reads.pop() else {
             return false;
         };
-        let (scope, completion, result) = match entry.request {
+        let (scope, result) = match entry.request {
             ReadOp::Describe(r) => {
                 let result = self.find(&r.resource).map(|(version, a)| {
                     IoPayload::Described(AssetInfo {
@@ -107,7 +107,7 @@ impl MemoryAssetIo {
                         media_type: a.media_type.clone(),
                     })
                 });
-                (r.scope, r.completion, terminal(result))
+                (r.scope, terminal(result))
             }
             ReadOp::Read(r) => {
                 let result = self.find(&r.resource).and_then(|(version, a)| {
@@ -132,7 +132,7 @@ impl MemoryAssetIo {
                         version: version.version,
                     }))
                 });
-                (r.scope, r.completion, terminal(result))
+                (r.scope, terminal(result))
             }
         };
         self.reads.finish(
@@ -140,7 +140,6 @@ impl MemoryAssetIo {
                 id: IoId(entry.slot.id()),
                 scope,
                 result,
-                completion,
             },
             entry.slot,
         );
@@ -237,16 +236,15 @@ impl AssetIo for MemoryAssetIo {
     }
     fn cancel(&mut self, id: IoId) {
         if let Some(entry) = self.reads.take(id.0) {
-            let (scope, completion) = match entry.request {
-                ReadOp::Describe(r) => (r.scope, r.completion),
-                ReadOp::Read(r) => (r.scope, r.completion),
+            let scope = match entry.request {
+                ReadOp::Describe(r) => r.scope,
+                ReadOp::Read(r) => r.scope,
             };
             self.reads.finish(
                 IoEvent {
                     id,
                     scope,
                     result: Terminal::Cancelled,
-                    completion,
                 },
                 entry.slot,
             );

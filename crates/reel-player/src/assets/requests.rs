@@ -103,7 +103,10 @@ impl Loads {
         id: LoadId,
         complete: impl FnOnce(&mut Load) -> Result<Phase, String>,
     ) {
-        let load = self.get_mut(&id).expect("active ticket has a live waiter");
+        // Cancellation detaches the consumer. The worker still returns one terminal event.
+        let Some(load) = self.get_mut(&id) else {
+            return;
+        };
         load.phase = complete(load).unwrap_or_else(Phase::failed);
         if load.phase.needs_submission() {
             let at = self.order.binary_search(&id).unwrap_err();

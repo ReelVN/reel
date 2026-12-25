@@ -1,24 +1,22 @@
-//! Route adapter tickets and admit load phases against the shared storage pools.
+//! Route worker results and schedule loads against physical storage limits.
 use super::*;
 use decode::{ImageDecoder, ImageEvent, ImageResult, ImageTask, PixelSource};
 use reel_core::{identity::Priority, result::RejectCode};
 
 const DELIVERY_BATCH: usize = 32;
 
-pub(super) struct ImageTicket {
-    pub(super) waiter: Option<LoadId>,
+pub(super) struct ActiveDecode {
+    load: LoadId,
     source: AssetSource,
     pub(super) png_helper: bool,
 }
 
-struct DecodeReservation {
+struct DecodePlanCost {
     temporary: u64,
     png_helper: bool,
 }
 
-/// A worker completion wakes the host, but a caller can also drop a budget
-/// ticket directly. Remember the minimums of the last submission pass so
-/// those returns can unblock the queue without retrying each frame.
+/// Retry only when a worker wakes us or a blocked allocation can now fit.
 #[derive(Default)]
 pub(super) struct Admission {
     input: Option<u64>,
@@ -40,13 +38,12 @@ impl Admission {
     }
 }
 
-/// Cancelled image jobs retain their slot and source until the executor
-/// publishes a terminal. Only the waiter detaches at cancellation time.
+/// Each accepted job stays here until its terminal event, including cancellation.
 pub(super) struct Adapters {
     pub(super) io: Box<dyn AssetIo>,
     decoder: ImageDecoder,
     pub(super) io_loads: HashMap<IoId, LoadId>,
-    pub(super) image_jobs: HashMap<WorkId, ImageTicket>,
+    pub(super) image_jobs: HashMap<WorkId, ActiveDecode>,
     io_events: Vec<IoEvent>,
     image_events: Vec<ImageEvent>,
 }
@@ -63,47 +60,37 @@ impl Adapters {
         }
     }
 
+    pub(super) fn pending(&self) -> bool {
+        !self.io_loads.is_empty() || !self.image_jobs.is_empty()
+    }
+
     pub(super) fn cancel(&mut self, phase: &Phase) {
         match *phase {
-            Phase::Describing(id) | Phase::Reading(id) => {
-                self.io_loads.remove(&id);
-                self.io.cancel(id);
-            }
-            Phase::Probing(id) | Phase::Decoding(id, _) => {
-                self.image_jobs
-                    .get_mut(&id)
-                    .expect("active image ticket")
-                    .waiter = None;
-                self.decoder.cancel(id);
-            }
+            Phase::Describing(id) | Phase::Reading(id) => self.io.cancel(id),
+            Phase::Probing(id) | Phase::Decoding(id, _) => self.decoder.cancel(id),
             _ => {}
         }
     }
 
-    /// Advance cooperative work once. Drain revoked events too so their tickets
-    /// become available before the next admission pass.
+    /// Drain worker events before admitting new requests.
     pub(super) fn collect(&mut self, loads: &mut Loads, storage: &mut AssetStorage) -> bool {
         let images_pending = self.decoder.collect(&mut self.image_events, DELIVERY_BATCH);
         self.io.poll(&mut self.io_events, DELIVERY_BATCH);
         let more = images_pending || self.io_events.len() == DELIVERY_BATCH;
         if !self.io_events.is_empty() || !self.image_events.is_empty() {
-            // Even a cancelled event can release a blocked producer's ticket.
             loads.retry();
         }
         for event in self.io_events.drain(..) {
-            if event.scope != Scope::Process {
-                continue;
+            if let Some(id) = self.io_loads.remove(&event.id)
+                && event.scope == Scope::Process
+            {
+                loads.complete(id, |load| load.accept_io(event, &storage.origins));
             }
-            let Some(id) = self.io_loads.remove(&event.id) else {
-                continue;
-            };
-            loads.complete(id, |load| load.accept_io(event, &storage.origins));
         }
         for event in self.image_events.drain(..) {
-            let Some(id) = self.image_jobs.remove(&event.id).and_then(|job| job.waiter) else {
-                continue;
-            };
-            loads.complete(id, |load| load.accept_work(event, storage));
+            if let Some(job) = self.image_jobs.remove(&event.id) {
+                loads.complete(job.load, |load| load.accept_work(event, storage));
+            }
         }
         more
     }
@@ -131,7 +118,7 @@ impl Adapters {
             }
         }
         let next = match load.phase {
-            Phase::Describe(_) => self.describe(id, load, storage),
+            Phase::Describe(_) => self.describe(id, load),
             Phase::Read(len) | Phase::WaitingForInput(len) => {
                 self.read(id, load, len, storage, admission)
             }
@@ -151,17 +138,11 @@ impl Adapters {
         load.phase.resource_ready()
     }
 
-    fn describe(
-        &mut self,
-        id: LoadId,
-        load: &Load,
-        storage: &AssetStorage,
-    ) -> Result<Phase, String> {
+    fn describe(&mut self, id: LoadId, load: &Load) -> Result<Phase, String> {
         let request = DescribeRequest {
             resource: load.source.clone(),
             priority: Priority::Visible,
             scope: Scope::Process,
-            completion: storage.reserve_completion()?,
         };
         match self.io.describe(request) {
             Ok(ticket) => {
@@ -202,7 +183,6 @@ impl Adapters {
             priority: Priority::Visible,
             scope: Scope::Process,
             output,
-            completion: storage.reserve_completion()?,
         };
         match self.io.read(request) {
             Ok(ticket) => {
@@ -222,7 +202,7 @@ impl Adapters {
         workspace: Workspace,
         storage: &AssetStorage,
         admission: &mut Admission,
-    ) -> Result<Option<DecodeReservation>, String> {
+    ) -> Result<Option<DecodePlanCost>, String> {
         let limit = storage.decode_bytes();
         let (temporary, with_png_helper) = match workspace {
             Workspace::Bounded {
@@ -271,12 +251,12 @@ impl Adapters {
             && free >= 3
             && bytes <= available - temporary
         {
-            return Ok(Some(DecodeReservation {
+            return Ok(Some(DecodePlanCost {
                 temporary: bytes,
                 png_helper: true,
             }));
         }
-        Ok(Some(DecodeReservation {
+        Ok(Some(DecodePlanCost {
             temporary,
             png_helper: false,
         }))
@@ -357,13 +337,12 @@ impl Adapters {
             .temporary
             .reserve(reservation.temporary)
             .map_err(|e| format!("image decode limit: {}", e.message))?;
-        let completion = storage.reserve_completion()?;
-        match self.decoder.submit(input, task, temporary, completion) {
+        match self.decoder.submit(input, task, temporary) {
             Ok(ticket) => {
                 self.image_jobs.insert(
                     ticket,
-                    ImageTicket {
-                        waiter: Some(id),
+                    ActiveDecode {
+                        load: id,
                         source: load.source.clone(),
                         png_helper: reservation.png_helper,
                     },
@@ -378,14 +357,6 @@ impl Adapters {
             }
             Err(error) => Err(error.reason.message),
         }
-    }
-}
-
-impl AssetStorage {
-    fn reserve_completion(&self) -> Result<reel_core::budget::BudgetTicket, String> {
-        self.completion
-            .reserve(COMPLETION_BYTES)
-            .map_err(|error| error.message)
     }
 }
 

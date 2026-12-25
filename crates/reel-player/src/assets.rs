@@ -18,7 +18,7 @@ pub(crate) mod tests;
 use hashbrown::HashMap;
 pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo};
 use reel_core::{
-    budget::{BudgetCategory, BudgetGroup, BudgetPool, COMPLETION_BYTES, OwnedBytes, QueueLimits},
+    budget::{BudgetCategory, BudgetGroup, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, AssetSource, IoId, ResourceVersion, Scope, WorkId},
     io::{AssetInfo, AssetIo, DescribeRequest, IoError, IoEvent, IoPayload, ReadRequest},
     result::{RejectCode, RejectReason, Terminal},
@@ -324,7 +324,6 @@ struct AssetStorage {
     output: BudgetPool,
     temporary: BudgetPool,
     io_workspace_bytes: u64,
-    completion: BudgetPool,
     origins: origins::Origins,
 }
 
@@ -337,8 +336,6 @@ struct Service {
     loads: Loads,
     atlas_pages: atlas::Pages,
     streams: stream::Streams,
-    #[cfg(test)]
-    pumps: usize,
 }
 
 /// Cloneable main-thread handle. Closing it cancels all consumers using this service.
@@ -457,13 +454,6 @@ impl Assets {
             origins: origins::Origins::new(),
             io_workspace_bytes: temporary.usage().bytes,
             temporary,
-            completion: BudgetPool::new(
-                BudgetCategory::Completion,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: 1 << 20,
-                },
-            ),
             options,
         };
         Ok(Self(Rc::new(RefCell::new(Service {
@@ -475,8 +465,6 @@ impl Assets {
             loads: Loads::default(),
             atlas_pages: atlas::Pages::default(),
             streams: stream::Streams::default(),
-            #[cfg(test)]
-            pumps: 0,
         }))))
     }
 
@@ -577,8 +565,6 @@ impl Assets {
     /// Read/seek may block a decoder worker or native media callback. Its reader
     /// shares the adapter's bounded IO lane and progresses without host polling.
     /// Adapters must provide [`AssetIo::background_reader`].
-    /// Creation admits one 512-byte completion ticket, reused until cancellation
-    /// or reader drop; insufficient completion capacity rejects creation.
     pub fn stream(
         &self,
         source: impl Into<String>,
@@ -603,7 +589,6 @@ impl Assets {
             source.into(),
             adapters.io.as_ref(),
             storage.stream_input.clone(),
-            storage.completion.clone(),
             chunk,
         )
     }
@@ -851,12 +836,12 @@ impl Assets {
             _ => unreachable!(),
         }
     }
-    /// Includes cancelled IO whose owned buffers/completions have not returned yet.
+    /// Includes work cancelled by a caller until its terminal event is drained.
     pub fn pending_io(&self) -> bool {
         let service = self.0.borrow();
-        service.storage.completion.usage().tickets != 0
-            || service.storage.input.usage().tickets != 0
-            || service.storage.stream_input.usage().tickets != 0
+        service.adapters.as_ref().is_some_and(Adapters::pending)
+            || service.storage.input.usage().bytes != 0
+            || service.storage.stream_input.usage().bytes != 0
     }
     pub fn cancel(&self, id: LoadId) {
         self.0.borrow_mut().cancel_load(id);
@@ -912,16 +897,10 @@ impl Service {
         let Some(adapters) = &mut self.adapters else {
             return;
         };
-        // Cancelled requests keep their completion tickets until workers drain.
-        // Their cleanup remains live even after the last consumer was removed.
-        if !self.wake.is_pending() && self.storage.completion.usage().tickets == 0 {
+        if !self.wake.is_pending() && !adapters.pending() {
             return;
         }
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AssetPump);
-        #[cfg(test)]
-        {
-            self.pumps += 1;
-        }
         if self.wake.acknowledge() {
             self.loads.retry();
         }

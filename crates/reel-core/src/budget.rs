@@ -3,10 +3,6 @@ pub mod collections;
 use crate::result::{RejectCode, RejectReason, Rejected};
 use std::sync::{Arc, Mutex};
 
-/// Minimum terminal record reservation for asset IO and image work, also used
-/// by the in-memory IO and cooperative work fixtures.
-pub const COMPLETION_BYTES: u64 = 512;
-
 /// Sum the byte charges of one request. A sum outside the representable
 /// range can never be admitted, even when the entire budget is available.
 pub fn checked_bytes(parts: &[u64]) -> Result<u64, RejectReason> {
@@ -29,7 +25,6 @@ pub enum BudgetCategory {
     /// Archive index records, paths and their bounded mounting workspace.
     Metadata,
     Temporary,
-    Completion,
     GpuResource,
     Offscreen,
     Snapshot,
@@ -238,17 +233,6 @@ impl BudgetTicket {
     }
     pub fn bytes(&self) -> u64 {
         self.bytes
-    }
-
-    /// Require a completion ticket covering at least [`COMPLETION_BYTES`].
-    /// A larger reservation remains charged in full until the caller releases it.
-    pub fn check_completion(&self) -> Result<(), RejectReason> {
-        if self.category != BudgetCategory::Completion || self.bytes < COMPLETION_BYTES {
-            return Err(RejectReason::invalid(
-                "completion ticket missing or too small",
-            ));
-        }
-        Ok(())
     }
 
     /// Move this reservation to another local pool while retaining its bytes.

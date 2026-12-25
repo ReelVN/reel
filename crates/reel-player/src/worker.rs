@@ -141,7 +141,7 @@ impl<R, E> Lane<R, E> {
             let clients = state.clients.clone();
             drop(state);
             drop(event);
-            // Discard can release a reader's input tickets. Peers waiting on
+            // Discard can release a reader's input buffers. Peers waiting on
             // that budget before queue admission need the release signal too.
             notify_all(&clients);
         }
@@ -519,7 +519,10 @@ fn notify_all(clients: &Clients) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use reel_core::budget::{BudgetCategory, BudgetTicket};
+    use reel_core::budget::{BudgetCategory, BudgetPool, OwnedBytes};
+    fn payload(pool: &BudgetPool) -> OwnedBytes {
+        OwnedBytes::new(vec![0; 128], pool.reserve(128).unwrap()).unwrap()
+    }
     use std::{
         sync::{atomic::AtomicUsize, mpsc},
         time::{Duration, Instant},
@@ -528,12 +531,12 @@ mod tests {
     struct Job {
         id: u64,
         left: usize,
-        _ticket: BudgetTicket,
+        payload: OwnedBytes,
     }
     struct Event {
         id: u64,
         cancelled: bool,
-        _ticket: BudgetTicket,
+        _payload: OwnedBytes,
     }
     fn cancel(event: &mut Event) {
         event.cancelled = true;
@@ -552,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn continuations_preserve_slots_tickets_cancellation_and_shutdown_settlement() {
+    fn continuations_settle_once_on_cancellation_and_shutdown() {
         for shutdown in [false, true] {
             let pool = reel_core::budget::BudgetPool::new(
                 BudgetCategory::CpuInput,
@@ -588,7 +591,7 @@ mod tests {
                         Step::Complete(Event {
                             id: job.id,
                             cancelled: false,
-                            _ticket: job._ticket,
+                            _payload: job.payload,
                         })
                     } else {
                         job.left -= 1;
@@ -603,7 +606,7 @@ mod tests {
                     Job {
                         id: 1,
                         left: 2,
-                        _ticket: pool.reserve(128).unwrap(),
+                        payload: payload(&pool),
                     },
                     128,
                     Priority::Visible,
@@ -616,7 +619,7 @@ mod tests {
                     Job {
                         id: 2,
                         left: 3,
-                        _ticket: pool.reserve(128).unwrap(),
+                        payload: payload(&pool),
                     },
                     128,
                     Priority::Visible,
@@ -639,7 +642,7 @@ mod tests {
                         Job {
                             id: 3,
                             left: 0,
-                            _ticket: pool.reserve(128).unwrap(),
+                            payload: payload(&pool),
                         },
                         128,
                         Priority::Realtime,
@@ -682,7 +685,7 @@ mod tests {
             |job: Job, _| Event {
                 id: job.id,
                 cancelled: false,
-                _ticket: job._ticket,
+                _payload: job.payload,
             },
             cancel,
         );
@@ -698,7 +701,7 @@ mod tests {
                     Job {
                         id,
                         left: 0,
-                        _ticket: pool.reserve(128).unwrap(),
+                        payload: payload(&pool),
                     },
                     128,
                     Priority::Realtime,
@@ -720,7 +723,7 @@ mod tests {
                 Job {
                     id: 3,
                     left: 0,
-                    _ticket: pool.reserve(128).unwrap(),
+                    payload: payload(&pool),
                 },
                 128,
                 Priority::Realtime,
@@ -732,7 +735,7 @@ mod tests {
         assert_eq!(events.iter().map(|event| event.id).collect::<Vec<_>>(), [1]);
         assert_eq!(owner.lane.state.lock().unwrap().queue.usage().requests, 1);
         drop(first);
-        drop(second); // Undrained client terminal releases its own slot/ticket.
+        drop(second); // Undrained results release their slots and payloads with the client.
         assert!(owner.is_idle());
         assert_eq!(pool.usage().bytes, 128);
         drop(events);
@@ -753,7 +756,7 @@ mod tests {
                 ..limits
             },
         );
-        let residency = pool.reserve(128).unwrap();
+        let residency = payload(&pool);
         let (entered, ready) = mpsc::channel();
         let (resume, gate) = mpsc::channel();
         let gate = Mutex::new(gate);
@@ -770,7 +773,7 @@ mod tests {
                 Event {
                     id: job.id,
                     cancelled: false,
-                    _ticket: job._ticket,
+                    _payload: job.payload,
                 }
             },
             cancel,
@@ -782,7 +785,7 @@ mod tests {
                 Job {
                     id: 1,
                     left: 0,
-                    _ticket: pool.reserve(128).unwrap(),
+                    payload: payload(&pool),
                 },
                 128,
                 Priority::Realtime,
@@ -796,7 +799,7 @@ mod tests {
                 Job {
                     id: 2,
                     left: 0,
-                    _ticket: pool.reserve(128).unwrap(),
+                    payload: payload(&pool),
                 },
                 128,
                 Priority::Realtime,
@@ -849,7 +852,7 @@ mod tests {
                 Event {
                     id: job.id,
                     cancelled: false,
-                    _ticket: job._ticket,
+                    _payload: job.payload,
                 }
             },
             cancel,
@@ -863,7 +866,7 @@ mod tests {
                 Job {
                     id: 1,
                     left: 0,
-                    _ticket: input.reserve(128).unwrap(),
+                    payload: payload(&input),
                 },
                 128,
                 Priority::Realtime,

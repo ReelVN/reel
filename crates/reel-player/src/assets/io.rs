@@ -347,7 +347,7 @@ impl FileIo {
                 2,
                 move |(id, request), cancelled, read_ahead| {
                     let _timing = Scope::new(Phase::Read);
-                    let (scope, completion, result) = match request {
+                    let (scope, result) = match request {
                         Request::Describe(r) => {
                             let result = files
                                 .lock()
@@ -362,7 +362,7 @@ impl FileIo {
                                         media_type: None,
                                     })
                                 });
-                            (r.scope, r.completion, result)
+                            (r.scope, result)
                         }
                         Request::Read(mut reading) => {
                             let mut files = files.lock().unwrap();
@@ -386,7 +386,6 @@ impl FileIo {
                             }
                             let r = reading.request;
                             let scope = r.scope;
-                            let completion = r.completion;
                             let result = result.and_then(|_| {
                                 let bytes = OwnedBytes::new(reading.data, r.output)
                                     .map_err(|e| failure(e.reason.message))?;
@@ -396,7 +395,7 @@ impl FileIo {
                                     version: reading.version.expect("completed read has a version"),
                                 }))
                             });
-                            (scope, completion, result)
+                            (scope, result)
                         }
                     };
                     Step::Complete(IoEvent {
@@ -406,7 +405,6 @@ impl FileIo {
                             Ok(v) => Terminal::Completed(v),
                             Err(e) => Terminal::Failed(e),
                         },
-                        completion,
                     })
                 },
                 |event| event.result = Terminal::Cancelled,

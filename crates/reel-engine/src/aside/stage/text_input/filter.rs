@@ -411,11 +411,10 @@ pub(super) fn dispatch(
         let (removed, inserted) =
             edit_fragments(heap, original, &edit, replacement, replacement_len);
         let remap = history.queue.as_ref().unwrap().prepare_remap(
-            heap,
             edit.range.start,
             edit.range.len(),
             replacement_len,
-        )?;
+        );
         prepared = Some(history.prepare(&edit, removed, inserted)?);
         Ok(remap)
     });

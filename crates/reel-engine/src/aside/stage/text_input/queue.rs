@@ -1,18 +1,10 @@
-//! Only unresolved editor work enters this charged, node-owned intent queue.
+//! Deferred edits belong to a node and stay bounded by its event and text limits.
 use super::*;
 use crate::aside::{CallbackTarget, Session};
-use aside_vm::{HeapReservation, bytecode::Context, executor::TaskId};
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
-    result::{RejectCode, RejectReason},
-};
+use aside_vm::{bytecode::Context, executor::TaskId};
+use reel_core::result::{RejectCode, RejectReason};
 use reel_ui::widgets::{TextInputEditingLimits, TextInputIntent, TextInputReplay, TextInputReplayId};
 use std::collections::VecDeque;
-
-const REPLAY_OVERHEAD: usize = size_of::<TextInputIntent>()
-    + size_of::<TextInputReplay>()
-    + size_of::<BudgetTicket>()
-    + size_of::<[usize; 8]>();
 
 struct ActiveEdit {
     task: TaskId,
@@ -26,44 +18,21 @@ pub(super) struct Queue {
     entries: VecDeque<Arc<TextInputReplay>>,
     limits: TextInputEditingLimits,
     text_bytes: usize,
-    pool: BudgetPool,
-    charge: HeapReservation,
 }
 
 impl Queue {
-    fn new(
-        heap: &Heap,
-        limits: TextInputEditingLimits,
-        revision: u64,
-    ) -> Result<Box<Self>, AdapterError> {
-        let charge = heap.budget_usage().reserve(size_of::<Self>() as u64)?;
-        Ok(Box::new(Self {
+    fn new(limits: TextInputEditingLimits, revision: u64) -> Box<Self> {
+        Box::new(Self {
             active: None,
             original_revision: revision,
             next_sequence: 1,
             entries: VecDeque::new(),
             limits,
             text_bytes: 0,
-            pool: Self::pool(limits),
-            charge,
-        }))
-    }
-
-    fn pool(limits: TextInputEditingLimits) -> BudgetPool {
-        // Remapped selections can coexist with replays retained by an older frame.
-        let replay_slots = (limits.max_events as u64).saturating_mul(2);
-        BudgetPool::new(
-            BudgetCategory::CpuInput,
-            QueueLimits {
-                max_requests: u32::try_from(replay_slots).unwrap_or(u32::MAX),
-                max_bytes: (limits.max_text_bytes as u64)
-                    .saturating_add((REPLAY_OVERHEAD as u64).saturating_mul(replay_slots)),
-            },
-        )
+        })
     }
     fn configure(&mut self, limits: TextInputEditingLimits) {
         if self.limits != limits && !self.pending() {
-            self.pool = Self::pool(limits);
             self.limits = limits;
         }
     }
@@ -96,40 +65,19 @@ impl Queue {
                 "asynchronous text editing queue is full",
             )));
         }
-        let bytes = text_bytes + REPLAY_OVERHEAD;
-        let ticket = self
-            .pool
-            .reserve(bytes as u64)
-            .map_err(AdapterError::InputQueue)?;
-        if self.entries.len() == self.entries.capacity() {
-            let capacity = (self.entries.capacity() * 2)
-                .max(4)
-                .min(self.limits.max_events);
-            self.charge.resize(
-                (size_of::<Self>() + capacity * size_of::<Arc<TextInputReplay>>()) as u64,
-            )?;
-            self.entries
-                .try_reserve_exact(capacity - self.entries.len())
-                .map_err(|_| AdapterError::Allocation)?;
-            self.charge.resize(
-                (size_of::<Self>() + self.entries.capacity() * size_of::<Arc<TextInputReplay>>())
-                    as u64,
-            )?;
-        }
         let sequence = self.next_sequence;
         self.next_sequence = self
             .next_sequence
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
         self.text_bytes += text_bytes;
-        self.entries.push_back(Arc::new(TextInputReplay::new(
-            TextInputReplayId {
+        self.entries.push_back(Arc::new(TextInputReplay {
+            id: TextInputReplayId {
                 generation: self.original_revision,
                 sequence,
             },
             intent,
-            Arc::new(ticket),
-        )));
+        }));
         Ok(())
     }
 
@@ -164,25 +112,8 @@ impl Queue {
 
     /// Explicit byte selections refer to the text actually shown when they were accepted.
     /// Relative keyboard intentions remain unresolved and use the post-edit cursor.
-    pub(super) fn prepare_remap(
-        &self,
-        heap: &Heap,
-        start: usize,
-        old: usize,
-        new: usize,
-    ) -> Result<Remap, AdapterError> {
-        let count = self
-            .entries
-            .iter()
-            .filter(|e| matches!(e.intent.as_ref(), TextInputIntent::Selection { .. }))
-            .count();
-        let charge = heap
-            .budget_usage()
-            .reserve((count * size_of::<(usize, Arc<TextInputReplay>)>()) as u64)?;
+    pub(super) fn prepare_remap(&self, start: usize, old: usize, new: usize) -> Remap {
         let mut entries = Vec::new();
-        entries
-            .try_reserve_exact(count)
-            .map_err(|_| AdapterError::Allocation)?;
         let map = |offset: usize| {
             if offset <= start {
                 offset
@@ -198,31 +129,23 @@ impl Queue {
                     anchor: map(selection.anchor),
                     focus: map(selection.focus),
                 };
-                let ticket = self
-                    .pool
-                    .reserve(REPLAY_OVERHEAD as u64)
-                    .map_err(AdapterError::InputQueue)?;
                 entries.push((
                     index,
-                    Arc::new(TextInputReplay::new(
-                        entry.id,
-                        Arc::new(TextInputIntent::Selection { selection }),
-                        Arc::new(ticket),
-                    )),
+                    Arc::new(TextInputReplay {
+                        id: entry.id,
+                        intent: Arc::new(TextInputIntent::Selection { selection }),
+                    }),
                 ));
             }
         }
-        Ok(Remap {
-            entries,
-            _charge: charge,
-        })
+        entries
     }
     fn retire(&mut self, task: TaskId, remap: Option<Remap>) -> bool {
         let Some(edit) = self.active.take_if(|edit| edit.task == task) else {
             return false;
         };
         if let Some(remap) = remap {
-            for (index, entry) in remap.entries {
+            for (index, entry) in remap {
                 self.entries[index] = entry;
             }
         }
@@ -233,10 +156,7 @@ impl Queue {
     }
 }
 
-pub(super) struct Remap {
-    entries: Vec<(usize, Arc<TextInputReplay>)>,
-    _charge: HeapReservation,
-}
+type Remap = Vec<(usize, Arc<TextInputReplay>)>;
 
 pub(super) fn project(history: Option<&History>, kind: &mut NodeKind) {
     if let NodeKind::TextInput { options, .. } = kind {
@@ -256,11 +176,6 @@ impl StageBinding {
             .as_ref()?
             .queue
             .as_deref()
-    }
-
-    #[cfg(test)]
-    pub(in crate::aside) fn text_queue_budget(&self, node: NodeId) -> Option<BudgetPool> {
-        Some(self.text_queue(node)?.pool.clone())
     }
 
     fn text_queue_mut(&mut self, node: NodeId) -> Option<&mut Queue> {
@@ -283,10 +198,9 @@ impl StageBinding {
         let history = binding.text_history.as_mut().unwrap();
         if history.queue.is_none() {
             history.queue = Some(Queue::new(
-                heap,
                 self.editing_limits,
                 revision(heap, heap.import_handle(binding.handle)?)?,
-            )?);
+            ));
         }
         let queue = history.queue.as_deref_mut().unwrap();
         queue.configure(self.editing_limits);

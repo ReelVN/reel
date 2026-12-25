@@ -2,12 +2,7 @@
 #![allow(clippy::result_large_err)]
 
 use reel_core::{
-    budget::*,
-    identity::*,
-    io::*,
-    request_ids::RequestIds,
-    result::*,
-    test_support::*,
+    budget::*, identity::*, io::*, request_ids::RequestIds, result::*, test_support::*,
     wake::WakeSignal,
 };
 use std::sync::{
@@ -48,7 +43,6 @@ fn wake() -> (WakeSignal, Arc<AtomicUsize>) {
 struct Pools {
     input: BudgetPool,
     output: BudgetPool,
-    completion: BudgetPool,
 }
 impl Pools {
     fn new() -> Self {
@@ -56,7 +50,6 @@ impl Pools {
         Self {
             input: pool(BudgetCategory::CpuInput),
             output: pool(BudgetCategory::CpuOutput),
-            completion: pool(BudgetCategory::Completion),
         }
     }
     fn bytes(&self, bytes: &[u8]) -> OwnedBytes {
@@ -73,7 +66,6 @@ impl Pools {
             scope,
             priority: Priority::Visible,
             output: self.output.reserve(len.into()).unwrap(),
-            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn describe(&self, resource: ResourceVersion, scope: Scope) -> DescribeRequest {
@@ -81,11 +73,10 @@ impl Pools {
             resource: resource.into(),
             scope,
             priority: Priority::Normal,
-            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn empty(&self) {
-        for pool in [&self.input, &self.output, &self.completion] {
+        for pool in [&self.input, &self.output] {
             assert_eq!((pool.usage().tickets, pool.usage().bytes), (0, 0));
         }
     }
@@ -322,44 +313,6 @@ fn transfer_between_unrelated_groups_preserves_old_ticket_on_failure() {
     assert_eq!(ticket.category(), BudgetCategory::CpuInput);
     drop(ticket);
     assert_eq!(a.usage().bytes, 0);
-}
-
-#[test]
-fn grouped_zero_byte_tickets_and_byte_overflow_preserve_accounting() {
-    let group = BudgetGroup::new(u64::MAX);
-    let a = group.pool(BudgetCategory::CpuInput, limits(1, u64::MAX));
-    let b = group.pool(BudgetCategory::GpuResource, limits(1, u64::MAX));
-    let mut large = a.reserve(u64::MAX).unwrap();
-    assert_eq!(b.reserve(1).unwrap_err().code, RejectCode::Busy);
-    let mut zero = b.reserve(0).unwrap();
-    assert_eq!(group.usage().tickets, 2);
-    assert_eq!(zero.resize(1).unwrap_err().code, RejectCode::Busy);
-    assert_eq!(zero.bytes(), 0);
-    large.resize(0).unwrap();
-    zero.resize(u64::MAX).unwrap();
-    drop((large, zero));
-    assert_eq!(
-        group.usage(),
-        BudgetUsage {
-            tickets: 0,
-            bytes: 0,
-            peak_bytes: u64::MAX
-        }
-    );
-    let empty = BudgetGroup::new(0);
-    let pool = empty.pool(BudgetCategory::Completion, limits(2, 1));
-    let ticket = pool.reserve(0).unwrap();
-    assert_eq!(pool.reserve(1).unwrap_err().code, RejectCode::Busy);
-    assert_eq!(
-        empty.usage(),
-        BudgetUsage {
-            tickets: 1,
-            bytes: 0,
-            peak_bytes: 0
-        }
-    );
-    drop(ticket);
-    assert_eq!(empty.usage(), BudgetUsage::default());
 }
 
 #[test]

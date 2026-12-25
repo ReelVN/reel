@@ -149,36 +149,16 @@ impl TextInputIntent {
     }
 }
 
-/// A node's queue generation and its ordered event identity survive save restoration.
+/// The queue generation and sequence identify a replay within its owning node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TextInputReplayId {
     pub generation: u64,
     pub sequence: u64,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// Immutable edit shared with a projected text widget.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextInputReplay {
     pub id: TextInputReplayId,
     pub intent: Arc<TextInputIntent>,
-    // Ownership follows the last queue/projection reference, including an old UI frame.
-    #[serde(skip)]
-    _retention: Option<Arc<reel_core::budget::BudgetTicket>>,
-}
-impl TextInputReplay {
-    pub fn new(
-        id: TextInputReplayId,
-        intent: Arc<TextInputIntent>,
-        retention: Arc<reel_core::budget::BudgetTicket>,
-    ) -> Self {
-        Self {
-            id,
-            intent,
-            _retention: Some(retention),
-        }
-    }
-}
-impl PartialEq for TextInputReplay {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.intent == other.intent
-    }
 }

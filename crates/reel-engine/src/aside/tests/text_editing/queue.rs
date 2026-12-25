@@ -188,10 +188,7 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             next.intent.as_ref(),
             &TextInputIntent::Paste("accepted".into())
         );
-        let pool = vm.stage.text_queue_budget(node).unwrap();
-        let retained = pool.usage();
-        assert_eq!(retained.tickets, 1);
-        assert!(retained.bytes > next.intent.text_bytes() as u64);
+        let pending = Arc::downgrade(&next);
         assert!(
             vm.text_input(&NodeText {
                 node,
@@ -202,14 +199,8 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
         assert_eq!(vm.vm.heap().mutation_revision(), before);
         assert!(!input_options(&vm, node).pending_edit);
         assert!(input_options(&vm, node).replay.is_none());
-        assert_eq!(
-            pool.usage(),
-            retained,
-            "the previous frame still owns the replay"
-        );
         drop(next);
-        assert_eq!(pool.usage().tickets, 0);
-        assert_eq!(pool.usage().bytes, 0);
+        assert!(pending.upgrade().is_none());
         assert_eq!(value(&vm, node), "committed");
     }
 }
@@ -333,9 +324,16 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
             .ui
             .handle_text_event(TextEvent::key_down(Key::Character(key.into())));
     }
+    let accepted = editor
+        .events
+        .borrow()
+        .iter()
+        .find_map(|e| match e {
+            TextInputEvent::Deferred { intent, .. } => Some(Arc::downgrade(intent)),
+            _ => None,
+        })
+        .unwrap();
     editor.send(&mut vm);
-    let pool = vm.stage.text_queue_budget(node).unwrap();
-    assert_eq!(pool.usage().tickets, 2);
     let payload: Arc<str> = "too large".into();
     editor
         .ui
@@ -356,18 +354,13 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
         Err(AdapterError::InputQueue(_))
     ));
     assert_eq!(value(&vm, node), "original");
-    assert_eq!(
-        pool.usage().tickets,
-        2,
-        "rejection preserves accepted queue"
-    );
+    assert!(accepted.upgrade().is_some());
     vm.click(button(&vm, "close")).unwrap();
     drive(&mut vm);
     assert_eq!(vm.stage().nodes().count(), 1);
     assert_eq!(vm.stage.text_history_entries(node), None);
     drop(editor);
-    assert_eq!(pool.usage().tickets, 0);
-    assert_eq!(pool.usage().bytes, 0);
+    assert!(accepted.upgrade().is_none());
 }
 
 #[test]

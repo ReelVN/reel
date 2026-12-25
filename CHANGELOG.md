@@ -5,7 +5,7 @@ English · [简体中文](CHANGELOG.zh.md)
 ## Unreleased
 
 - `PresentationBridge::new` takes a candidate count and returns the bridge directly. Geometry export, pointer dispatch and input gates no longer need byte budgets. A key alone cannot keep a discarded frame eligible for presentation.
-- `ReadDeadline::default()` creates a shared scheduling hint. Pausing a reader clears its deadline. Asset requests remain bounded while awaiting collection or cancellation.
+- `ReadDeadline::default()` creates a shared scheduling hint. Pause clears the deadline. Up to 4096 client asset requests can await collection or cancellation. `DescribeRequest`, `ReadRequest` and `IoEvent` no longer carry completion reservations. Each accepted operation retains its queue slot until the terminal event is drained.
 - `ResourceRegistry::new(max_resources)` bounds resource identities. `register(version, data)` shares the producer's payload. `ResourceData` accepts `OwnedBytes` directly and replaces `OwnedResource` and `PixelReservation`. Image reload keeps the same identity after releasing CPU pixels.
 - Effect feedback now advances only after a successful presentation or an accepted headless submission. A rejected frame no longer changes the next frame or reports a successful presentation.
 - WGPU now uploads dynamic shader parameters by frame. The profiling field `EffectInputPlans::idle_target_bindings_released` was removed along with the per-effect buffers.
