@@ -23,7 +23,7 @@ fn compile(code: &str) -> Result<CompiledEffect, EffectDiagnostic> {
         module: 0,
         function: h::FunctionId((module.functions().len() - 1) as u32),
     };
-    compile_effect(&[module], entry, EffectCompileLimits::default())
+    compile_effect(&[(&module).into()], entry)
 }
 
 #[test]
@@ -56,7 +56,6 @@ fn surface(pixel, time: float, strength: float = 0.2) -> (float, float, float, f
         output.program.parameters()[1].default,
         Some(Constant::Float(0.2_f32.to_bits()))
     );
-    assert_eq!(output.program.nodes().len(), output.node_sources.len());
     assert!(matches!(
         output.program.nodes()[output.program.output().0 as usize].op,
         Op::Select { .. }
@@ -78,12 +77,6 @@ fn surface(pixel, time: float, strength: float = 0.2) -> (float, float, float, f
             .filter(|n| matches!(n.op, Op::Unary { op: Unary::Sin, .. }))
             .count(),
         6
-    );
-    assert!(
-        output
-            .node_sources
-            .iter()
-            .any(|source| &code[aside_compiler::byte_range(source.span)] == "atan2(x: x, y: y)")
     );
     for expected in [Binary::Min, Binary::Max] {
         assert!(
@@ -234,52 +227,8 @@ fn unsupported_effect_state_and_structure_report_original_ranges() {
         ),
     ] {
         let error = compile(code).unwrap_err();
-        assert!(error.message.contains(expected), "{error}");
-        assert_eq!(error.module, "src/effects.aside");
+        assert!(error.message.contains(expected), "{error:?}");
         assert!(!error.span.is_empty());
         assert!(code.get(aside_compiler::byte_range(error.span)).is_some());
     }
-}
-
-#[test]
-fn imported_helpers_follow_canonical_module_and_export_identities() {
-    use aside_compiler::semantic::{SourceModule, analyze_project};
-    let sources = [
-        SourceModule { canonical_path: "game::math".into(), source_path: Some("src/math.aside".into()), version: "1".into(), source: "pub fn double(value: float) -> float { value * 2.0 }".into() },
-        SourceModule { canonical_path: "game::surface".into(), source_path: Some("src/surface.aside".into()), version: "1".into(), source: "use game::math::double as scale; fn surface(pixel, time: float) { (scale(time),0.0,0.0,1.0) }".into() },
-    ];
-    let environment = super::super::environment();
-    let modules = analyze_project(
-        &sources,
-        &aside_compiler::AnalysisOptions {
-            hosts: environment.globals(),
-            ..Default::default()
-        },
-        &mut environment.resolver(&Default::default()),
-    )
-    .unwrap()
-    .into_modules()
-    .unwrap();
-    let module = modules
-        .iter()
-        .position(|m| m.canonical_path() == "game::surface")
-        .unwrap();
-    let entry = EffectFunction {
-        module,
-        function: h::FunctionId(0),
-    };
-    let output = compile_effect(&modules, entry, EffectCompileLimits::default()).unwrap();
-    assert!(
-        output
-            .node_sources
-            .iter()
-            .any(|source| output.source_files[source.module].as_ref() == "src/math.aside")
-    );
-    assert!(output.program.nodes().iter().any(|node| matches!(
-        node.op,
-        Op::Binary {
-            op: Binary::Multiply,
-            ..
-        }
-    )));
 }

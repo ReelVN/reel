@@ -17,8 +17,7 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn start(executable: impl AsRef<std::ffi::OsStr>) -> Self {
-        let mut command = Command::new(executable);
+    pub fn start(command: &mut Command) -> Self {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

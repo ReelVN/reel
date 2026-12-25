@@ -35,17 +35,17 @@ enum Operation {
 }
 type Environment = HashMap<(usize, h::SymbolId), Static>;
 struct Proof<'a> {
-    modules: &'a [h::AnalyzedModule],
+    modules: &'a [EditorModule<'a>],
     initializers: &'a [HashMap<h::SymbolId, h::NodeId>],
     aliases: HashMap<(usize, h::SymbolId), Static>,
     active: HashSet<(usize, h::SymbolId)>,
     work: usize,
 }
 
-pub(super) fn collect(
-    modules: &[h::AnalyzedModule],
+pub(in crate::aside::source::authoring) fn collect(
+    modules: &[EditorModule<'_>],
     selected: &[aside_compiler::lowering::BranchSelection],
-) -> Result<Vec<CompiledEffect>, EffectDiagnostic> {
+) -> Vec<CompiledEffect> {
     let initializers: Vec<_> = modules
         .iter()
         .map(|module| {
@@ -130,22 +130,11 @@ pub(super) fn collect(
                     function,
                 },
                 mask: Some(mask),
-                node_sources: vec![
-                    EffectSource {
-                        module: module_index,
-                        span: node.span
-                    };
-                    program.nodes().len()
-                ],
-                source_files: modules
-                    .iter()
-                    .map(|module| Arc::from(module.source_path()))
-                    .collect(),
                 program,
             });
         }
     }
-    Ok(output)
+    output
 }
 impl Proof<'_> {
     fn value(

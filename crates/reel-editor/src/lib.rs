@@ -17,17 +17,10 @@ pub fn options() -> ServerOptions {
 pub fn options_with_api(api: &Api) -> ServerOptions {
     ServerOptions {
         host: host_context(api),
-        source_analysis: Some(Arc::new(|module, _| analyze_source(module))),
+        project_diagnostics: Some(reel_engine::aside::source::target_diagnostics),
+        source_analysis: Some(Arc::new(|module, _| translations::analyze(module))),
         ..Default::default()
     }
-}
-
-fn analyze_source(module: aside_compiler::editor::EditorModule<'_>) -> aside_lsp::SourceFeatures {
-    let mut features = translations::analyze(module);
-    features
-        .diagnostics
-        .extend(reel_engine::aside::source::audio_diagnostics(module));
-    features
 }
 
 /// Project one host API into transport metadata and generated declaration views.

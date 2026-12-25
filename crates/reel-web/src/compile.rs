@@ -57,9 +57,8 @@ pub(super) fn snippet(source: &str) -> Result<CompiledStory, RunResult> {
                 .into_iter()
                 .map(compiler_diagnostic)
                 .collect(),
-            SourceError::NativeArgument(entry) => vec![compiler_diagnostic(entry.diagnostic)],
-            SourceError::Effect(entry) => {
-                vec![diagnostic("effect", entry.message, Some(entry.span))]
+            SourceError::NativeArgument(entry) | SourceError::Effect(entry) => {
+                vec![compiler_diagnostic(entry.diagnostic)]
             }
             SourceError::Translation(entry) => {
                 vec![diagnostic("translation", entry.message, Some(entry.span))]

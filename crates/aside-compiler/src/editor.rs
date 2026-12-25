@@ -29,7 +29,7 @@ impl EditorProjectAnalysis {
 
 /// A read-only view of a source module, including partial facts after errors.
 #[derive(Debug, Clone, Copy)]
-pub struct EditorModule<'a>(&'a AnalyzedModule);
+pub struct EditorModule<'a>(pub(crate) &'a AnalyzedModule);
 impl<'a> From<&'a AnalyzedModule> for EditorModule<'a> {
     fn from(module: &'a AnalyzedModule) -> Self {
         Self(module)
@@ -51,6 +51,10 @@ impl<'a> EditorModule<'a> {
     /// Format a resolved `TypeId` for editor display.
     pub fn display_type(self, ty: TypeId) -> impl std::fmt::Display + 'a {
         self.0.display_type(ty)
+    }
+    /// Version used in references to this module, including unsaved buffers.
+    pub fn version(self) -> &'a str {
+        self.0.version()
     }
     pub fn canonical_path(self) -> &'a str {
         self.0.canonical_path()
@@ -94,8 +98,10 @@ impl<'a> EditorModule<'a> {
         self.0.canonical_reference(node)
     }
     /// Apply compile-time branch conditions without lowering the module.
-    pub fn selected_branches(self) -> Option<crate::lowering::BranchSelection> {
-        crate::lowering::select_branches(self.0, Default::default()).ok()
+    pub fn selected_branches(
+        self,
+    ) -> Result<crate::lowering::BranchSelection, Box<crate::lowering::Error>> {
+        crate::lowering::select_branches(self.0, Default::default())
     }
 }
 

@@ -15,7 +15,7 @@ fn query(source: &str, needle: &str, inside: usize) -> Value {
 fn open(source: &str) -> Server {
     let executable = std::env::var_os("REEL_LSP_EXECUTABLE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_reel-lsp").into());
-    let mut server = Server::start(executable);
+    let mut server = Server::start(&mut std::process::Command::new(executable));
     server.request(1, "initialize", json!({"capabilities":{}}));
     server.notify("initialized", json!({}));
     server.notify(

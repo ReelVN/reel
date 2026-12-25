@@ -251,6 +251,7 @@ pub(crate) struct Workspace {
     pub host: Arc<HostIndex>,
     source_root: Option<SourceRootQuery>,
     project_prefix: Option<String>,
+    project_diagnostics: Option<fn(&EditorProjectAnalysis) -> Vec<ModuleDiagnostic>>,
     source_analysis: Option<SourceAnalysis>,
     source_watch_root: Option<fn(&Path) -> Option<PathBuf>>,
     pub(crate) source_completion: Option<SourceCompletion>,
@@ -266,6 +267,7 @@ impl Workspace {
             host: Arc::new(options.host.into()),
             source_root: options.source_root,
             project_prefix: options.project_prefix,
+            project_diagnostics: options.project_diagnostics,
             source_analysis: options.source_analysis,
             source_watch_root: options.source_watch_root,
             source_completion: options.source_completion,
@@ -624,11 +626,30 @@ impl Workspace {
         let mut sources = BTreeMap::from([(entry.clone(), source)]);
         dependencies.insert(key.clone());
         let mut queue = VecDeque::from([entry.clone()]);
-        let mut attempted = BTreeSet::from([entry.clone()]);
+        let mut attempted = BTreeSet::new();
         let mut aliases = BTreeMap::new();
         let prefix = roots.last().map_or("", |root| root.prefix.as_str());
+        // An imported function may only acquire its host role at a call in the entry graph.
+        if self.project_diagnostics.is_some() && !prefix.is_empty() {
+            queue.push_back(format!("{prefix}::main"));
+        }
         while let Some(module) = queue.pop_front() {
-            let requests = sources[&module].imports.clone();
+            if !attempted.insert(module.clone()) {
+                continue;
+            }
+            if !sources.contains_key(&module) {
+                let Some(path) = module_file(&module, &roots) else {
+                    continue;
+                };
+                let Ok(uri) = file_uri(&path) else { continue };
+                let key = source_key(&uri);
+                dependencies.insert(key.clone());
+                let Some(source) = self.file_source(&path, uri, &key)? else {
+                    continue;
+                };
+                sources.insert(module.clone(), source);
+            }
+            let requests = &sources[&module].imports;
             for (request, _) in requests.iter() {
                 if let Some(first) = request.path.first()
                     && !aliases.contains_key(first)
@@ -643,23 +664,7 @@ impl Workspace {
                 {
                     continue;
                 }
-                for candidate in request.module_candidates() {
-                    if !attempted.insert(candidate.to_owned()) {
-                        continue;
-                    }
-                    let Some(path) = module_file(candidate, &roots) else {
-                        continue;
-                    };
-                    let Ok(candidate_uri) = file_uri(&path) else {
-                        continue;
-                    };
-                    let candidate_key = source_key(&candidate_uri);
-                    dependencies.insert(candidate_key.clone());
-                    if let Some(source) = self.file_source(&path, candidate_uri, &candidate_key)? {
-                        sources.insert(candidate.to_owned(), source);
-                        queue.push_back(candidate.to_owned());
-                    }
-                }
+                queue.extend(request.module_candidates().map(str::to_owned));
             }
         }
         let inputs: Vec<_> = sources
@@ -678,12 +683,15 @@ impl Workspace {
             hosts: self.host.environment.globals(),
             ..Default::default()
         };
-        let project = editor::analyze_project(
+        let mut project = editor::analyze_project(
             &inputs,
             &options,
             &mut self.host.environment.resolver(&aliases),
         )
         .map_err(|error| error.to_string())?;
+        if let Some(check) = self.project_diagnostics {
+            project.diagnostics.extend(check(&project));
+        }
         let features = self
             .source_analysis
             .as_ref()

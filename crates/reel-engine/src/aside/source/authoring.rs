@@ -24,11 +24,7 @@ mod effects;
 mod resources;
 mod translations;
 
-pub use audio::audio_diagnostics;
-pub use effects::{
-    CompiledEffect, EffectCompileLimits, EffectDiagnostic, EffectFunction, EffectSource,
-    collect_effects, compile_effect, resolve_effect_function,
-};
+use effects::CompiledEffect;
 pub use resources::{ResourceLiteral, resource_literals};
 pub use translations::{
     TranslationAnalysis, TranslationDiagnostic, TranslationHole, TranslationSite,
@@ -47,7 +43,7 @@ pub enum SourceError {
     ProjectLowering(lowering::ProjectError),
     NativeArgument(ModuleDiagnostic),
     Translation(TranslationDiagnostic),
-    Effect(EffectDiagnostic),
+    Effect(ModuleDiagnostic),
     EffectProduct(EffectProductError),
 }
 
@@ -79,23 +75,113 @@ struct SourceProducts {
     effects: Vec<CompiledEffect>,
 }
 
+fn select_branches(
+    modules: &[EditorModule<'_>],
+) -> Result<Vec<BranchSelection>, TranslationDiagnostic> {
+    modules
+        .iter()
+        .map(|module| {
+            module
+                .selected_branches()
+                .map_err(|error| TranslationDiagnostic {
+                    module: module.source_path().into(),
+                    span: error.span,
+                    message: error.detail,
+                })
+        })
+        .collect()
+}
+
+fn audio_errors<'a>(
+    modules: &'a [EditorModule<'a>],
+    selected: &'a [BranchSelection],
+) -> impl Iterator<Item = (EditorModule<'a>, aside_compiler::Diagnostic)> + 'a {
+    modules
+        .iter()
+        .zip(selected)
+        .flat_map(|(&module, selection)| {
+            audio::check_selected(module, selection).map(move |d| (module, d))
+        })
+}
+
+fn invalid_call(path: &str, range: aside_compiler::TextRange, message: String) -> ModuleDiagnostic {
+    ModuleDiagnostic {
+        module: path.into(),
+        diagnostic: aside_compiler::Diagnostic {
+            code: aside_compiler::DiagnosticCode::InvalidCall,
+            severity: aside_compiler::Severity::Error,
+            range,
+            message,
+            related: vec![],
+            fix: None,
+        },
+    }
+}
+
+/// Check the editor's resolved project, including its current unsaved imports.
+/// Keep recovered syntax useful for completion without lowering incomplete functions.
+pub fn target_diagnostics(
+    project: &aside_compiler::editor::EditorProjectAnalysis,
+) -> Vec<ModuleDiagnostic> {
+    let modules: Vec<_> = project.modules().collect();
+    let selected = match select_branches(&modules) {
+        Ok(branches) => branches,
+        Err(error) => {
+            let module = modules
+                .iter()
+                .find(|m| m.source_path() == error.module)
+                .unwrap();
+            return vec![invalid_call(
+                module.canonical_path(),
+                error.span,
+                error.message,
+            )];
+        }
+    };
+    let mut errors = audio_errors(&modules, &selected)
+        .map(|(m, diagnostic)| ModuleDiagnostic {
+            module: m.canonical_path().into(),
+            diagnostic,
+        })
+        .collect::<Vec<_>>();
+    if !project.exhausted
+        && project.diagnostics.is_empty()
+        && let Err(e) = effects::collect_registered(&modules, &selected)
+    {
+        errors.push(invalid_call(
+            modules[e.module].canonical_path(),
+            e.span,
+            e.message,
+        ));
+    }
+    errors
+}
+
 fn collect_source_products(
     modules: &[AnalyzedModule],
     check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
 ) -> Result<SourceProducts, SourceError> {
-    let selected = translations::select_branches(modules).map_err(SourceError::Translation)?;
-    for (module, selected) in modules.iter().zip(&selected) {
-        if let Some(diagnostic) = audio::check_selected(module.into(), Some(selected)).next() {
-            return Err(SourceError::NativeArgument(ModuleDiagnostic {
-                module: module.source_path().into(),
-                diagnostic,
-            }));
-        }
-        check(module.into(), selected);
+    let modules = modules.iter().map(EditorModule::from).collect::<Vec<_>>();
+    let selected = select_branches(&modules).map_err(SourceError::Translation)?;
+    if let Some((module, diagnostic)) = audio_errors(&modules, &selected).next() {
+        return Err(SourceError::NativeArgument(ModuleDiagnostic {
+            module: module.source_path().into(),
+            diagnostic,
+        }));
+    }
+    for (&module, selection) in modules.iter().zip(&selected) {
+        check(module, selection);
     }
     let (catalogs, expansions) =
-        translations::extract_selected(modules, &selected).map_err(SourceError::Translation)?;
-    let effects = effects::collect_registered(modules, &selected).map_err(SourceError::Effect)?;
+        translations::extract_selected(&modules, &selected).map_err(SourceError::Translation)?;
+    let mut effects = effects::collect_registered(&modules, &selected).map_err(|e| {
+        SourceError::Effect(invalid_call(
+            modules[e.module].source_path(),
+            e.span,
+            e.message,
+        ))
+    })?;
+    effects.extend(effects::masks::collect(&modules, &selected));
     Ok(SourceProducts {
         catalogs,
         expansions,
@@ -161,7 +247,8 @@ fn compile_module_for_target(
         aside_host::BuildError::Format(error) => SourceError::Format(error),
         aside_host::BuildError::Lowering(error) => SourceError::Lowering(error),
     })?;
-    let effects = effects::bind_single(effects, &compiled).map_err(SourceError::EffectProduct)?;
+    let effects = effects::bind(effects, &compiled.program, |_| &compiled.metadata)
+        .map_err(SourceError::EffectProduct)?;
     Ok(SourceCompilation {
         module,
         compilation: compiled,
@@ -352,10 +439,6 @@ fn compile_analyzed_project(
         expansions,
         effects,
     } = collect_source_products(&modules, check)?;
-    let module_paths = modules
-        .iter()
-        .map(|module| module.canonical_path().to_owned())
-        .collect::<Vec<_>>();
 
     let compilation = aside_host::lower_project_with_progress(
         modules,
@@ -375,8 +458,11 @@ fn compile_analyzed_project(
     )
     .map_err(SourceError::ProjectLowering)?;
 
-    let effects = effects::bind_project(effects, &module_paths, &compilation)
-        .map_err(SourceError::EffectProduct)?;
+    // Analysis and project lowering both emit modules in canonical path order.
+    let effects = effects::bind(effects, &compilation.program, |index| {
+        &compilation.modules[index].metadata
+    })
+    .map_err(SourceError::EffectProduct)?;
     Ok(ProjectSourceCompilation {
         compilation,
         catalogs: Arc::new(catalogs),

@@ -1,38 +1,18 @@
 //! Discover effect entries through resolved calls while preserving ordinary lowering.
 use super::*;
-use aside_compiler::{lowering, semantic::SymbolReference};
-use std::{borrow::Borrow, collections::HashSet};
+use aside_compiler::lowering;
+use std::collections::HashSet;
 
-/// Collect static entries referenced by this exact native declaration. The source
-/// call, Function value and parameter expressions retain their normal VM lowering.
-pub fn collect_effects(
-    modules: &[h::AnalyzedModule],
-    native: &SymbolReference,
-    limits: EffectCompileLimits,
+pub(in crate::aside::source::authoring) fn collect_registered(
+    modules: &[EditorModule<'_>],
+    selected: &[lowering::BranchSelection],
 ) -> Result<Vec<CompiledEffect>, EffectDiagnostic> {
-    let selected = modules.iter().map(|module| {
-        lowering::select_branches(module, lowering::Limits::default()).map_err(|error| {
-            EffectDiagnostic {
-                module: module.source_path().into(),
-                span: error.span,
-                message: error.detail,
-            }
-        })
-    });
-    collect_selected(modules, selected, native, limits)
-}
-
-fn collect_selected<S: Borrow<lowering::BranchSelection>>(
-    modules: &[h::AnalyzedModule],
-    selected: impl Iterator<Item = Result<S, EffectDiagnostic>>,
-    native: &SymbolReference,
-    limits: EffectCompileLimits,
-) -> Result<Vec<CompiledEffect>, EffectDiagnostic> {
+    let native = super::super::contract("reel::effect")
+        .expect("effect is registered")
+        .reference();
     let mut entries = HashSet::new();
     let mut output = Vec::new();
     for ((module_index, module), selected) in modules.iter().enumerate().zip(selected) {
-        let selected = selected?;
-        let selected = selected.borrow();
         for (index, node) in module.hir().nodes.iter().enumerate() {
             if !selected.contains(h::NodeId(index as u32)) {
                 continue;
@@ -46,11 +26,11 @@ fn collect_selected<S: Borrow<lowering::BranchSelection>>(
             else {
                 continue;
             };
-            if module.canonical_reference(callee) != Some(native) {
+            if module.canonical_reference(callee) != Some(&native) {
                 continue;
             }
             let error = |span, message: &str| EffectDiagnostic {
-                module: module.source_path().into(),
+                module: module_index,
                 span,
                 message: message.into(),
             };
@@ -93,78 +73,24 @@ fn collect_selected<S: Borrow<lowering::BranchSelection>>(
                     )
                 })?;
             if entries.insert(entry) {
-                output.push(compile_effect(modules, entry, limits)?);
+                output.push(compile_effect(modules, entry)?);
             }
         }
     }
     Ok(output)
 }
 
-pub(in crate::aside::source::authoring) fn collect_registered(
-    modules: &[h::AnalyzedModule],
-    selected: &[lowering::BranchSelection],
-) -> Result<Vec<CompiledEffect>, EffectDiagnostic> {
-    let Some(contract) = super::super::contract("reel::effect") else {
-        return Ok(Vec::new());
-    };
-    let mut entries = collect_selected(
-        modules,
-        selected.iter().map(Ok),
-        &contract.reference(),
-        EffectCompileLimits::default(),
-    )?;
-    entries.extend(super::masks::collect(modules, selected)?);
-    Ok(entries)
-}
-
-pub(in crate::aside::source::authoring) fn bind_single(
+pub(in crate::aside::source::authoring) fn bind<'a>(
     entries: Vec<CompiledEffect>,
-    compiled: &lowering::Compilation,
+    program: &aside_vm::bytecode::VerifiedProgram,
+    metadata: impl Fn(usize) -> &'a lowering::Metadata,
 ) -> Result<EffectProducts, EffectProductError> {
     let mut products = EffectProducts::default();
     for entry in entries {
-        let function = compiled
-            .metadata
-            .functions
-            .get(entry.entry.function.0 as usize)
-            .ok_or_else(|| {
-                EffectProductError(
-                    "effect source function is missing from lowering metadata".into(),
-                )
-            })?
-            .output;
-        let Some(function) = function else { continue };
-        products.insert(&compiled.program, function, entry.program, entry.mask)?;
-    }
-    Ok(products)
-}
-
-pub(in crate::aside::source::authoring) fn bind_project(
-    entries: Vec<CompiledEffect>,
-    module_paths: &[String],
-    compiled: &lowering::ProjectCompilation,
-) -> Result<EffectProducts, EffectProductError> {
-    let mut products = EffectProducts::default();
-    for entry in entries {
-        let module = compiled
-            .modules
-            .iter()
-            .find(|module| module.metadata.canonical_path == module_paths[entry.entry.module])
-            .ok_or_else(|| {
-                EffectProductError("effect source module is missing from lowering metadata".into())
-            })?;
-        let function = module
-            .metadata
-            .functions
-            .get(entry.entry.function.0 as usize)
-            .ok_or_else(|| {
-                EffectProductError(
-                    "effect source function is missing from lowering metadata".into(),
-                )
-            })?
-            .output;
-        let Some(function) = function else { continue };
-        products.insert(&compiled.program, function, entry.program, entry.mask)?;
+        let module = metadata(entry.entry.module);
+        if let Some(function) = module.functions[entry.entry.function.0 as usize].output {
+            products.insert(program, function, entry.program, entry.mask)?;
+        }
     }
     Ok(products)
 }

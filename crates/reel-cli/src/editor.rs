@@ -5,8 +5,6 @@ use reel_engine::aside::source::{api_for_target, resource_literals};
 use reel_package::resource_target::ResourceTarget;
 use std::{collections::HashMap, sync::Arc};
 
-pub use reel_editor::host_context;
-
 /// Use Reel's editor declarations and discover source roots on the local disk.
 pub fn options() -> ServerOptions {
     options_for_target(ResourceTarget::default())
@@ -35,7 +33,7 @@ pub fn options_for_target(target: ResourceTarget) -> ServerOptions {
         let mut features = analyze(module, path);
         if let Some(directory) = path.and_then(std::path::Path::parent)
             && let Ok(project) = crate::project::locate(directory)
-            && let Some(selected) = module.selected_branches()
+            && let Ok(selected) = module.selected_branches()
         {
             let resources = diagnostic_target
                 .clone()

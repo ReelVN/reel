@@ -270,11 +270,11 @@ pub fn select_branches(
 /// semantics. Runtime values return None. Host compilers charge the returned
 /// work when sharing this evaluator with another source expansion pass.
 pub fn fold_condition(
-    module: &hir::AnalyzedModule,
+    module: crate::editor::EditorModule<'_>,
     node: hir::NodeId,
     limits: Limits,
 ) -> Result<(Option<bool>, Stats), Box<Error>> {
     let mut budget = budget::Budget::new(limits);
-    let value = build::constants::condition(module, node, &mut budget)?;
+    let value = build::constants::condition(module.0, node, &mut budget)?;
     Ok((value, budget.stats))
 }

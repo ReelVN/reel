@@ -12,75 +12,53 @@ use std::{collections::HashMap, sync::Arc};
 
 mod collect;
 mod lower;
-mod masks;
+pub(super) mod masks;
 use crate::aside::source::effect_products as products;
-pub use collect::collect_effects;
-pub(super) use collect::{bind_project, bind_single, collect_registered};
+use aside_compiler::editor::EditorModule;
+pub(super) use collect::{bind, collect_registered};
 use products::{EffectProductError, EffectProducts};
 #[cfg(test)]
 mod tests;
 
 /// A function identity from the bound module set, never an unbound source name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EffectFunction {
+struct EffectFunction {
     pub module: usize,
     pub function: h::FunctionId,
 }
 
 /// Source metadata is separate from shared GPU structure and live parameter values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EffectSource {
+struct EffectSource {
     pub module: usize,
     pub span: TextRange,
 }
 
 /// A compile diagnostic at the original expression or parameter declaration.
 #[derive(Clone, Debug)]
-pub struct EffectDiagnostic {
-    pub module: String,
+pub(super) struct EffectDiagnostic {
+    pub module: usize,
     pub span: TextRange,
     pub message: String,
 }
-impl std::fmt::Display for EffectDiagnostic {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{:?}: {}", self.module, self.span, self.message)
-    }
-}
-impl std::error::Error for EffectDiagnostic {}
-
-/// Bounds for source expansion, independent of a renderer's target resource limits.
-#[derive(Clone, Copy, Debug)]
-pub struct EffectCompileLimits {
-    pub nodes: usize,
-    pub work: usize,
-    pub call_depth: usize,
-}
-impl Default for EffectCompileLimits {
-    fn default() -> Self {
-        Self {
-            nodes: 16_384,
-            work: 1_000_000,
-            call_depth: 64,
-        }
-    }
-}
+// These limits apply to the source expression, before device-specific preparation.
+const MAX_NODES: usize = 16_384;
+const MAX_WORK: usize = 1_000_000;
+const MAX_DEPTH: usize = 64;
 
 /// Source compilation product consumed by package preparation and editor tooling.
 #[derive(Debug)]
-pub struct CompiledEffect {
-    pub entry: EffectFunction,
+pub(super) struct CompiledEffect {
+    entry: EffectFunction,
     /// A proven existing mask constructor graph using the same shader definition.
-    pub mask: Option<Arc<reel_ui::stage::MaskProgram>>,
-    pub program: Arc<EffectProgram>,
-    /// One location per expression, indexed by EffectNodeId.
-    pub node_sources: Vec<EffectSource>,
-    pub source_files: Vec<Arc<str>>,
+    mask: Option<Arc<reel_ui::stage::MaskProgram>>,
+    program: Arc<EffectProgram>,
 }
 
 /// Resolve a bound local function or canonical imported export to its exact HIR id.
 /// Module aliases and spelling do not participate in function identity.
-pub fn resolve_effect_function(
-    modules: &[h::AnalyzedModule],
+fn resolve_effect_function(
+    modules: &[EditorModule<'_>],
     module: usize,
     node: h::NodeId,
 ) -> Option<EffectFunction> {
@@ -114,29 +92,15 @@ pub fn resolve_effect_function(
 }
 
 /// Compile a pure effect function with a fragment first parameter and typed live parameters.
-pub fn compile_effect(
-    modules: &[h::AnalyzedModule],
+fn compile_effect(
+    modules: &[EditorModule<'_>],
     entry: EffectFunction,
-    limits: EffectCompileLimits,
 ) -> Result<CompiledEffect, EffectDiagnostic> {
-    let Some(module) = modules.get(entry.module) else {
-        return Err(EffectDiagnostic {
-            module: String::new(),
-            span: TextRange::empty(0.into()),
-            message: "unknown effect module".into(),
-        });
-    };
-    let Some(function) = module.functions().get(entry.function.0 as usize) else {
-        return Err(EffectDiagnostic {
-            module: module.source_path().into(),
-            span: TextRange::empty(0.into()),
-            message: "unknown effect function".into(),
-        });
-    };
+    let module = &modules[entry.module];
+    let function = &module.functions()[entry.function.0 as usize];
     let site = Site(entry.module, function.node);
     let mut compiler = Compiler {
         modules,
-        limits,
         work: 0,
         nodes: Vec::new(),
         sources: Vec::new(),
@@ -169,7 +133,7 @@ pub fn compile_effect(
             continue;
         }
         let ty = drawing_type(module, symbol.ty).ok_or_else(|| EffectDiagnostic {
-            module: module.source_path().into(),
+            module: entry.module,
             span: symbol.declaration,
             message: "effect parameters require bool, float, or a float tuple of length 2 to 4"
                 .into(),
@@ -209,7 +173,7 @@ pub fn compile_effect(
             source.map_or_else(
                 || compiler.error(site, error.to_string()),
                 |source| EffectDiagnostic {
-                    module: modules[source.module].source_path().into(),
+                    module: source.module,
                     span: source.span,
                     message: error.to_string(),
                 },
@@ -219,15 +183,10 @@ pub fn compile_effect(
         entry,
         mask: None,
         program,
-        node_sources: compiler.sources,
-        source_files: modules
-            .iter()
-            .map(|module| Arc::from(module.source_path()))
-            .collect(),
     })
 }
 
-fn drawing_type(module: &h::AnalyzedModule, ty: h::TypeId) -> Option<Ty> {
+fn drawing_type(module: &EditorModule<'_>, ty: h::TypeId) -> Option<Ty> {
     match &module.types()[ty.0 as usize] {
         h::Type::Bool => Some(Ty::Bool),
         h::Type::Float => Some(Ty::Float),
@@ -269,8 +228,7 @@ struct Frame {
 }
 
 struct Compiler<'a> {
-    modules: &'a [h::AnalyzedModule],
-    limits: EffectCompileLimits,
+    modules: &'a [EditorModule<'a>],
     work: usize,
     nodes: Vec<EffectNode>,
     sources: Vec<EffectSource>,
@@ -280,21 +238,21 @@ struct Compiler<'a> {
 impl Compiler<'_> {
     fn error(&self, site: Site, message: impl Into<String>) -> EffectDiagnostic {
         EffectDiagnostic {
-            module: self.modules[site.0].source_path().into(),
+            module: site.0,
             span: self.modules[site.0].hir().node(site.1).span,
             message: message.into(),
         }
     }
     fn work(&mut self, site: Site) -> Result<(), EffectDiagnostic> {
         self.work += 1;
-        if self.work > self.limits.work {
+        if self.work > MAX_WORK {
             Err(self.error(site, "effect source expansion work limit exceeded"))
         } else {
             Ok(())
         }
     }
     fn push(&mut self, site: Site, ty: Ty, op: Op) -> Result<Id, EffectDiagnostic> {
-        if self.nodes.len() >= self.limits.nodes.min(u32::MAX as usize) {
+        if self.nodes.len() >= MAX_NODES {
             return Err(self.error(site, "effect expression capacity exceeded"));
         }
         let id = Id(self.nodes.len() as u32);

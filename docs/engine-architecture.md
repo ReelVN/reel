@@ -23,7 +23,8 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 | **Player & tooling** | `reel-player`, `reel-cli`, `reel-editor`, `reel-web`, `reel-android`, `reel-dev` | Platform adapters, main loop, resource loading, packaging/export CLI, WebGPU & Android entry points, and benchmark/validation tools. |
 
 - Compiler output and packaged programs use B02. The loader admits only this format. Execution, source spans, and exception handlers share instruction boundaries. Inline caches belong to the running VM. A different receiver layout, a structural edit or a restored VM must never reuse an invalid lookup.
-- Reel resolves a native operation from one `NativeBinding` declaration. Its handler, ABI contract, editor signature, English documentation and replay policy travel together. Only the host interprets `Pure`, `Recorded`, `LiveOnly` and `Forbidden`. Chapter replay remains a v2 target.
+- Reel resolves a native operation from one `NativeBinding` declaration. Its handler, ABI contract, editor signature, English documentation and replay policy travel together. Only the host interprets `Pure`, `Recorded`, `LiveOnly` and `Forbidden`.
+- The editor and packager select the same target branches for audio and effect checks. Diagnostics refer to the original source span, including imported functions. The editor reads the current project snapshot with unsaved buffers.
 - Platform adapters own native handles. `aside-vm` and `reel-ui` currently forbid unsafe Rust.
 - Borrowed upstream bases (`reel-ui` from Masonry, `reel-text` from Parley, `reel-audio` from Kira, `aside-syntax` from Rowan) stay in dedicated crates with preserved licenses and provenance.
 

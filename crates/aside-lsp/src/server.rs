@@ -370,12 +370,24 @@ fn publish(
     related_information: bool,
     published: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let mut current = BTreeMap::new();
+    let mut current = BTreeMap::<String, PublishDiagnosticsParams>::new();
     for uri in workspace.open_uris() {
         match workspace.diagnostics(&uri, encoding) {
             Ok(diagnostics) => {
                 for diagnostic in diagnostics {
-                    current.insert(diagnostic.uri.as_str().to_owned(), diagnostic);
+                    match current.entry(diagnostic.uri.as_str().to_owned()) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(diagnostic);
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut slot) => {
+                            let known = &mut slot.get_mut().diagnostics;
+                            for item in diagnostic.diagnostics {
+                                if !known.contains(&item) {
+                                    known.push(item);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Err(error) => {

@@ -146,6 +146,12 @@ pub type SourceRootQuery = fn(directory: &Path, exists: &dyn Fn(&Path) -> bool) 
 #[derive(Clone, Default)]
 pub struct ServerOptions {
     pub host: HostContext,
+    /// Host diagnostics for an entire resolved project, keyed by canonical module.
+    pub project_diagnostics: Option<
+        fn(
+            &aside_compiler::editor::EditorProjectAnalysis,
+        ) -> Vec<aside_compiler::semantic::ModuleDiagnostic>,
+    >,
     /// Read-only host hook for diagnostics, hovers, and completions over recovered facts.
     pub source_analysis: Option<SourceAnalysis>,
     /// Watch this external directory for cached source features of a file.

@@ -7,7 +7,7 @@ use support::Server;
 fn server() -> Server {
     let executable = std::env::var_os("ASIDE_LSP_EXECUTABLE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_aside-lsp").into());
-    Server::start(executable)
+    Server::start(&mut std::process::Command::new(executable))
 }
 
 #[test]

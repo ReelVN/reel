@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Report audio and effect errors for the selected target in the editor, including unsaved changes to imported shader functions.
+
 - Drive scripts, reading and the stage from one Rust `Session`. The player owns input, presentation and media. The session diagnostic runs an ordinary Aside scene.
 
 - Replace logical VM resumption and `REELCHK2` slots with chapter entry data and recorded decisions. Use ordinary functions with `story.play` and `story.record`. Rebuild game packages. Old saves and `root`, `state`, `flow`, `point` and `run_flow` declarations are unsupported.

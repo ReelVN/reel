@@ -8,13 +8,9 @@ use aside_compiler::{
 };
 
 /// Report statically known misuse at the argument, including through imports.
-pub fn audio_diagnostics(module: EditorModule<'_>) -> impl Iterator<Item = Diagnostic> {
-    check_selected(module, None)
-}
-
 pub(super) fn check_selected<'a>(
     module: EditorModule<'a>,
-    selected: Option<&'a BranchSelection>,
+    selected: &'a BranchSelection,
 ) -> impl Iterator<Item = Diagnostic> + 'a {
     let contract = super::contract("reel::audio::play").expect("audio.play is registered");
     let hir = module.hir();
@@ -33,7 +29,7 @@ pub(super) fn check_selected<'a>(
             let reference = module.canonical_reference(callee)?;
             if reference.module != "reel::audio"
                 || reference.export.as_deref() != Some("play")
-                || selected.is_some_and(|selected| !selected.contains(NodeId(index as u32)))
+                || !selected.contains(NodeId(index as u32))
             {
                 return None;
             }

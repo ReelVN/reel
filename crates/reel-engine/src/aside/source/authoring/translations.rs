@@ -333,36 +333,19 @@ impl Context<'_> {
 pub fn extract_translations(
     modules: &[h::AnalyzedModule],
 ) -> Result<(CatalogProducts, Vec<Vec<CallExpansion>>), TranslationDiagnostic> {
-    let selected = select_branches(modules)?;
-    extract_selected(modules, &selected)
-}
-
-pub(super) fn select_branches(
-    modules: &[h::AnalyzedModule],
-) -> Result<Vec<aside_compiler::lowering::BranchSelection>, TranslationDiagnostic> {
-    modules
-        .iter()
-        .map(|module| {
-            aside_compiler::lowering::select_branches(module, Default::default()).map_err(|error| {
-                TranslationDiagnostic {
-                    module: module.source_path().into(),
-                    span: error.span,
-                    message: error.detail,
-                }
-            })
-        })
-        .collect()
-}
-
-pub(super) fn extract_selected(
-    modules: &[h::AnalyzedModule],
-    selected: &[aside_compiler::lowering::BranchSelection],
-) -> Result<(CatalogProducts, Vec<Vec<CallExpansion>>), TranslationDiagnostic> {
     let views = modules
         .iter()
         .map(aside_compiler::editor::EditorModule::from)
         .collect::<Vec<_>>();
-    let (products, expansions, analysis) = extract_views(&views, Some(selected));
+    let selected = super::select_branches(&views)?;
+    extract_selected(&views, &selected)
+}
+
+pub(super) fn extract_selected(
+    modules: &[aside_compiler::editor::EditorModule<'_>],
+    selected: &[aside_compiler::lowering::BranchSelection],
+) -> Result<(CatalogProducts, Vec<Vec<CallExpansion>>), TranslationDiagnostic> {
+    let (products, expansions, analysis) = extract_views(modules, Some(selected));
     if let Some(error) = analysis.diagnostics.into_iter().next() {
         return Err(error);
     }

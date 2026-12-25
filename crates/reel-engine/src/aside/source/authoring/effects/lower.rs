@@ -11,15 +11,15 @@ enum Action {
 impl Compiler<'_> {
     fn condition(&mut self, frame: &mut Frame, node: h::NodeId) -> Result<Value, EffectDiagnostic> {
         let (constant, stats) = aside_compiler::lowering::fold_condition(
-            &self.modules[frame.module],
+            self.modules[frame.module],
             node,
             aside_compiler::lowering::Limits {
-                max_work: (self.limits.work - self.work) as u64,
+                max_work: (MAX_WORK - self.work) as u64,
                 ..Default::default()
             },
         )
         .map_err(|error| EffectDiagnostic {
-            module: self.modules[frame.module].source_path().into(),
+            module: frame.module,
             span: error.span,
             message: error.detail,
         })?;
@@ -39,7 +39,7 @@ impl Compiler<'_> {
         if self.active.contains(&identity) {
             return Err(self.error(call, "effect functions cannot recurse"));
         }
-        if self.active.len() >= self.limits.call_depth {
+        if self.active.len() >= MAX_DEPTH {
             return Err(self.error(call, "effect function expansion depth exceeded"));
         }
         let module = &self.modules[identity.module];
@@ -209,7 +209,7 @@ impl Compiler<'_> {
                     .max(0);
                     let body = self.actions(frame.module, body, false);
                     let expanded = count * (body.len() as i128 + 1);
-                    if expanded > self.limits.work.saturating_sub(self.work) as i128 {
+                    if expanded > MAX_WORK.saturating_sub(self.work) as i128 {
                         return Err(
                             self.error(site, "effect loop expansion exceeds source work limit")
                         );
@@ -758,7 +758,7 @@ impl Compiler<'_> {
             ))
         }
     }
-    fn contract_holds(&self, module: &h::AnalyzedModule, ty: h::TypeId, value: &Value) -> bool {
+    fn contract_holds(&self, module: &EditorModule<'_>, ty: h::TypeId, value: &Value) -> bool {
         match &module.types()[ty.0 as usize] {
             h::Type::Any => true,
             h::Type::Function(_) | h::Type::Callable(..) | h::Type::Closure => {

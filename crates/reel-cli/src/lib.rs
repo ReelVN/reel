@@ -152,16 +152,14 @@ fn check_sources_with_module_check(
 pub fn source_failure(failure: SourceError) -> Failure {
     use aside_compiler::DiagnosticCode;
     match failure {
-        SourceError::Effect(failure) => {
-            let mut result = error(
-                "effect",
-                DiagnosticCode::InvalidCall,
-                failure.span,
-                failure.message,
-            );
-            result.diagnostics[0].source = Some(failure.module);
-            result
-        }
+        SourceError::Effect(failure) => Failure {
+            stage: "effect",
+            diagnostics: vec![ReportedDiagnostic {
+                source: Some(failure.module),
+                diagnostic: failure.diagnostic,
+            }],
+            code: None,
+        },
         SourceError::EffectProduct(failure) => error(
             "effect",
             DiagnosticCode::InvalidHir,

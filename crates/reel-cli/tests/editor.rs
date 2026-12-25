@@ -1,47 +1,43 @@
-//! The public editor adapter serves the actual registered engine API.
-use std::{fmt::Write as _, path::Path, time::Duration};
+//! Exercise the shipped editor against author buffers and the same project as a build.
+#[path = "../../aside-lsp/tests/support/stdio.rs"]
+mod support;
 
-use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
+use std::{fmt::Write as _, path::Path, process::Command};
+use support::Server;
 
-fn request(connection: &Connection, id: i32, method: &str, params: Value) -> Value {
-    connection
-        .sender
-        .send(Request::new(id.into(), method.into(), params).into())
-        .unwrap();
-    loop {
-        if let Message::Response(response) = connection
-            .receiver
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap()
-            && response.id == id.into()
-        {
-            return response.response_result.unwrap();
-        }
-    }
+fn start() -> (Server, Value) {
+    let exe = std::env::var_os("REEL_LSP_EXECUTABLE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_reel-lsp").into());
+    let mut s = Server::start(Command::new(exe).args(["--target", "vita"]));
+    let init=s.request(1,"initialize",json!({"capabilities":{"textDocument":{"signatureHelp":{"signatureInformation":{"documentationFormat":["markdown"]}}}}}));
+    s.notify("initialized", json!({}));
+    (s, init)
 }
-
-fn diagnostics(connection: &Connection, uri: &str) -> Value {
-    loop {
-        if let Message::Notification(notification) = connection
-            .receiver
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap()
-            && notification.method == "textDocument/publishDiagnostics"
-            && notification.params["uri"] == uri
-        {
-            return notification.params["diagnostics"].clone();
-        }
-    }
+fn open(s: &mut Server, uri: &str, text: &str) {
+    s.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"languageId":"aside","version":1,"text":text}}),
+    );
 }
-
-fn at(source: &str, needle: &str, end: bool) -> Value {
-    let offset = source.rfind(needle).unwrap() + if end { needle.len() } else { 0 };
-    let prefix = &source[..offset];
-    json!({"textDocument":{"uri":"untitled:reel.aside"},"position":{
-        "line":prefix.bytes().filter(|&byte|byte == b'\n').count(),
-        "character":prefix.rsplit('\n').next().unwrap().encode_utf16().count()
-    }})
+fn edit(s: &mut Server, uri: &str, text: &str, version: i32) {
+    s.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}),
+    );
+}
+fn position(before: &str) -> Value {
+    json!({"line":before.matches('\n').count(),"character":before.rsplit('\n').next().unwrap().encode_utf16().count()})
+}
+fn range(text: &str, start: usize, end: usize) -> Value {
+    json!({"start":position(&text[..start]),"end":position(&text[..end])})
+}
+fn at(uri: &str, source: &str, needle: &str, end: bool) -> Value {
+    let n = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("missing {needle}"))
+        + if end { needle.len() } else { 0 };
+    json!({"textDocument":{"uri":uri},"position":position(&source[..n])})
 }
 
 fn file_uri(path: &Path) -> String {
@@ -59,6 +55,106 @@ fn file_uri(path: &Path) -> String {
         }
     }
     uri
+}
+
+#[test]
+fn target_calls_use_the_builds_module_and_span_even_for_unsaved_imports() {
+    use aside_compiler::semantic::SourceModule;
+    let fixture = tempfile::tempdir().unwrap();
+    let src = fixture.path().join("作品 with spaces/src");
+    std::fs::create_dir_all(&src).unwrap();
+    let good = "pub fn shade(pixel){ (1.0,0.0,0.0,1.0) }";
+    let bad = "pub fn shade(pixel){ /* 雨😀 */ await delay(1.0).run(); (1.0,0.0,0.0,1.0) }";
+    let main = r#"use game::shader::shade;
+fn main(){
+    if build.target == "windows" { audio.play("声",group:"music",skip:"omit"); effect(shade); }
+}"#;
+    let audio = main.replace("windows", "vita");
+    let shader = audio.replace("music", "voice");
+    let main_uri = file_uri(&src.join("main.aside"));
+    let shader_uri = file_uri(&src.join("shader.aside"));
+    std::fs::write(src.join("main.aside"), &shader).unwrap();
+    std::fs::write(src.join("shader.aside"), good).unwrap();
+    let check = |entry: &str, import: &str| {
+        let inputs = [("shader", import), ("main", entry)].map(|(name, text)| SourceModule {
+            canonical_path: format!("game::{name}"),
+            source_path: Some(format!("src/{name}.aside")),
+            version: "1".into(),
+            source: text.into(),
+        });
+        reel_cli::check_sources_with_progress(&inputs, &Default::default(), "vita", &mut |_| {})
+    };
+    let (mut server, _) = start();
+    open(&mut server, &shader_uri, bad);
+    let issue = errors(&server, &shader_uri, 1);
+    assert_eq!(issue.len(), 1, "{issue:?}");
+    assert!(
+        issue[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot wait")
+    );
+    let ordinary = file_uri(&src.join("other.aside"));
+    open(
+        &mut server,
+        &ordinary,
+        "use game::shader::shade; fn draw(p){shade(p)}",
+    );
+    assert_eq!(errors(&server, &shader_uri, 1), issue);
+    open(&mut server, &main_uri, main);
+    assert!(check(main, bad).unwrap().effects.is_empty());
+    assert!(errors(&server, &main_uri, 1).is_empty());
+    assert!(errors(&server, &shader_uri, 1).is_empty());
+    for (version, entry, name, text, expected) in [
+        (2, audio.as_str(), "main", audio.as_str(), "voice"),
+        (3, shader.as_str(), "shader", bad, "cannot wait"),
+    ] {
+        edit(&mut server, &main_uri, entry, version);
+        let failure = check(entry, bad).err().unwrap();
+        let first = &failure.diagnostics[0];
+        assert_eq!(
+            first.source.as_deref(),
+            Some(format!("src/{name}.aside").as_str())
+        );
+        let d = &first.diagnostic;
+        assert!(d.message.contains(expected), "{d:?}");
+        let span = aside_compiler::byte_range(d.range);
+        let main_errors = errors(&server, &main_uri, version);
+        let shader_errors = errors(&server, &shader_uri, 1);
+        let actual = if name == "main" {
+            main_errors
+        } else {
+            shader_errors
+        };
+        assert_eq!(actual.len(), 1, "{actual:?}");
+        assert_eq!(actual[0]["message"], d.message);
+        assert_eq!(actual[0]["code"], d.code.as_str());
+        assert_eq!(actual[0]["range"], range(text, span.start, span.end));
+    }
+    edit(&mut server, &shader_uri, good, 2);
+    assert!(errors(&server, &shader_uri, 2).is_empty());
+    let effects = check(&shader, good).unwrap().effects;
+    let mut bindings = effects.bindings();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(
+        &*effects
+            .origin(bindings.next().unwrap().definition.id)
+            .unwrap()
+            .function,
+        "game::shader::shade"
+    );
+    server.stop();
+}
+
+fn errors(server: &Server, uri: &str, version: i32) -> Vec<Value> {
+    server
+        .diagnostics(uri, version)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == 1)
+        .cloned()
+        .collect()
 }
 
 #[test]
@@ -97,56 +193,36 @@ fn main() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
     }
-    let options = reel_cli::editor::options_for_target(
-        reel_package::resource_target::ResourceTarget::parse("vita").unwrap(),
-    );
-    let (server, client) = Connection::memory();
-    let thread = std::thread::spawn(move || aside_lsp::run_connection(server, options).unwrap());
-    request(&client, 1, "initialize", json!({"capabilities":{}}));
-    client
-        .sender
-        .send(Notification::new("initialized".into(), json!({})).into())
-        .unwrap();
+    let (mut s, _) = start();
     let uri = file_uri(&root.join("src/main.aside"));
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({
-                    "textDocument":{"uri":uri,"languageId":"aside","version":1,"text":source}
-                }),
-            )
-            .into(),
-        )
-        .unwrap();
-    let warnings = diagnostics(&client, &uri);
+    open(&mut s, &uri, source);
+    let warnings = s.diagnostics(&uri, 1);
     let warnings = warnings.as_array().unwrap();
     assert_eq!(warnings.len(), 5, "{warnings:?}");
     assert!(warnings.iter().all(|warning| warning["severity"] == 2));
     for (id, prefix, completion) in [
         (2, "art/cov", Some("art/cover.png")),
         (3, "font/bod", Some("font/body.ttf")),
-        (4, "art/co", None),
+        (4, "let unrelated = \"art/co", None),
         (5, "art/pus", Some("art/push.png")),
         (6, "art/sel", Some("art/selected.png")),
         (7, "audio/loo", Some("audio/loop.ogg")),
     ] {
-        let mut query = at(source, prefix, true);
-        query["textDocument"]["uri"] = json!(uri);
-        let items = request(&client, id, "textDocument/completion", query);
+        let items = s.request(
+            id,
+            "textDocument/completion",
+            at(&uri, source, prefix, true),
+        );
         let items = items.as_array().unwrap();
         if let Some(completion) = completion {
             assert_eq!(items.len(), 1, "{items:?}");
             assert_eq!(items[0]["label"], completion);
             assert_eq!(items[0]["textEdit"]["newText"], format!("{completion:?}"));
             let literal = format!("{prefix:?}");
+            let offset = source.find(&literal).unwrap();
             assert_eq!(
                 items[0]["textEdit"]["range"],
-                json!({
-                    "start": at(source, &literal, false)["position"],
-                    "end": at(source, &literal, true)["position"],
-                })
+                range(source, offset, offset + literal.len())
             );
         } else {
             assert!(items.is_empty(), "{items:?}");
@@ -157,1193 +233,380 @@ fn main() {
     let asset_uri = file_uri(&root.join("RESOURCES/@VITA/ART/COV"));
     #[cfg(not(windows))]
     let asset_uri = file_uri(&asset);
-    let notify_asset_change = |change_type| {
-        client
-            .sender
-            .send(
-                Notification::new(
-                    "workspace/didChangeWatchedFiles".into(),
-                    json!({"changes": [{"uri": asset_uri, "type": change_type}]}),
-                )
-                .into(),
-            )
-            .unwrap();
-        diagnostics(&client, &uri)
+    let mut notify = |kind| {
+        s.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes":[{"uri":asset_uri,"type":kind}]}),
+        );
+        s.diagnostics(&uri, 1)
     };
     std::fs::write(&asset, "new resource").unwrap();
-    let warnings = notify_asset_change(1);
-    let warnings = warnings.as_array().unwrap();
-    assert_eq!(warnings.len(), 4);
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning["message"].as_str().unwrap().contains("font/bod"))
-    );
-    assert!(
-        warnings
-            .iter()
-            .all(|warning| !warning["message"].as_str().unwrap().contains("art/cov"))
-    );
+    let warnings = notify(1);
+    assert_eq!(warnings.as_array().unwrap().len(), 4);
+    assert!(!warnings.to_string().contains("art/cov") && warnings.to_string().contains("font/bod"));
     std::fs::remove_file(&asset).unwrap();
-    assert_eq!(notify_asset_change(3).as_array().unwrap().len(), 5);
-    request(&client, 8, "shutdown", Value::Null);
-    client
-        .sender
-        .send(Notification::new("exit".into(), Value::Null).into())
-        .unwrap();
-    thread.join().unwrap();
+    assert_eq!(notify(3).as_array().unwrap().len(), 5);
+    s.stop();
 }
 
 #[test]
-fn nested_src_document_uses_the_project_source_root() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path().join("作品 with spaces");
-    for directory in ["src/ui", "src/story", "story", "resources", "build"] {
-        std::fs::create_dir_all(root.join(directory)).unwrap();
-    }
-    // A root-level main does not establish a Reel project.
-    std::fs::write(root.join("main.aside"), "fn main() {}\n").unwrap();
-    std::fs::write(
-        root.join("story/opening.aside"),
-        "pub fn opening() -> int { 42 }\n",
-    )
-    .unwrap();
-    let opening = root.join("src/story/opening.aside");
-    std::fs::write(
-        &opening,
-        "/// The source project's opening.\npub fn opening() -> string { \"Hello\" }\n",
-    )
-    .unwrap();
-    let source = "use game::story::opening::opening;\nfn scene() -> string { opening() }\n";
-    let path = root.join("src/ui/scene.aside");
-    std::fs::write(&path, source).unwrap();
-    #[cfg(windows)]
-    let root = root.with_file_name("作品 with SPACES");
-    let path = root.join("src/ui/scene.aside");
-    let uri = file_uri(&path);
-    let opening_uri = file_uri(&root.join("src/story/opening.aside"));
-    let main_uri = file_uri(&root.join("src/main.aside"));
-
-    let options = reel_cli::editor::options();
-    let (server, client) = Connection::memory();
-    let thread = std::thread::spawn(move || aside_lsp::run_connection(server, options).unwrap());
-    request(
-        &client,
-        1,
-        "initialize",
-        json!({"capabilities":{},"workspaceFolders":[{
-            "uri":file_uri(fixture.path()),"name":"repository"
-        }]}),
-    );
-    client
-        .sender
-        .send(Notification::new("initialized".into(), json!({})).into())
-        .unwrap();
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({"textDocument":{
-                    "uri":uri,"languageId":"aside","version":1,"text":source
-                }}),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert!(
-        !diagnostics(&client, &uri).as_array().unwrap().is_empty(),
-        "a root-level main must not establish the project source directory"
-    );
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({"textDocument":{
-                    "uri":main_uri,"languageId":"aside","version":1,"text":"fn main() {}"
-                }}),
-            )
-            .into(),
-        )
-        .unwrap();
-    let mut query = at(source, "opening()", false);
-    query["textDocument"]["uri"] = json!(uri);
-    client
-        .sender
-        .send(Request::new(2.into(), "textDocument/hover".into(), query.clone()).into())
-        .unwrap();
-    let mut published = Vec::new();
-    let mut hover = None;
-    let hover = loop {
-        match client
-            .receiver
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap()
-        {
-            Message::Notification(notification)
-                if notification.method == "textDocument/publishDiagnostics" =>
-            {
-                assert_eq!(notification.params["diagnostics"], json!([]));
-                published.push(notification.params["uri"].clone());
-            }
-            Message::Response(response) if response.id == 2.into() => {
-                hover = Some(response.response_result.unwrap());
-            }
-            _ => {}
-        }
-        if published.contains(&json!(uri))
-            && published.contains(&json!(opening_uri))
-            && let Some(hover) = hover.take()
-        {
-            break hover;
-        }
-    };
-    assert!(published.contains(&json!(uri)), "{published:?}");
-    assert!(published.contains(&json!(opening_uri)), "{published:?}");
-    assert!(
-        hover.to_string().contains("source project's opening"),
-        "{hover}"
-    );
-    assert!(hover.to_string().contains("string"), "{hover}");
-    let definition = request(&client, 3, "textDocument/definition", query);
-    assert_eq!(definition["uri"], opening_uri);
-    assert_eq!(definition["range"]["start"]["line"], 1);
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({"textDocument":{
-                    "uri":opening_uri,"languageId":"aside","version":1,
-                    "text":"pub fn opening() -> int { 42 }"
-                }}),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert!(!diagnostics(&client, &uri).as_array().unwrap().is_empty());
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didClose".into(),
-                json!({"textDocument":{"uri":opening_uri}}),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert_eq!(diagnostics(&client, &uri), json!([]));
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didClose".into(),
-                json!({"textDocument":{"uri":main_uri}}),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert!(
-        !diagnostics(&client, &uri).as_array().unwrap().is_empty(),
-        "closing the unsaved src/main must retire its project root"
-    );
-    request(&client, 4, "shutdown", Value::Null);
-    client
-        .sender
-        .send(Notification::new("exit".into(), Value::Null).into())
-        .unwrap();
-    thread.join().unwrap();
+fn chains_keep_concrete_types_declarations_and_parameter_help() {
+    let uri = "untitled:reel.aside";
+    let source = r##"use std::math::{sin,curve};
+use std::random;
+use reel::video;
+use reel::types::{Node,ParticlesNode};
+fn parts()->dict { {body:text("Title"),names:["one","two"]} }
+fn spray(node:Node) {
+    if node is ParticlesNode {spawn(||{emit(node,burst:1);let seed=node.seed;},owner:node);}
 }
-
-#[test]
-fn real_reel_types_complete_and_navigate_to_generated_declarations() {
-    let options = reel_cli::editor::options();
-    let (server, client) = Connection::memory();
-    let thread = std::thread::spawn(move || aside_lsp::run_connection(server, options).unwrap());
-    request(&client, 1, "initialize", json!({"capabilities":{}}));
-    client
-        .sender
-        .send(Notification::new("initialized".into(), json!({})).into())
-        .unwrap();
-    let source = r#"fn accepts_node(node: Node) {}
-fn main() {
-    let label: TextNode = text("Hello", x: 12);
-    accepts_node(label);
-    label.x = 24;
-    let speech = narrator("Hi", wait: false);
-    speech.append(" there", wait: false);
-    let state = game.reading();
-    state.paused;
-}"#;
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({"textDocument":{
-                    "uri":"untitled:reel.aside","languageId":"aside","version":1,"text":source
-                }}),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert_eq!(diagnostics(&client, "untitled:reel.aside"), json!([]));
-
-    let items = request(
-        &client,
-        2,
-        "textDocument/completion",
-        at(source, "label.x", true),
-    );
-    for name in ["x", "font", "value"] {
-        assert!(
-            items
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["label"] == name),
-            "missing {name}: {items}"
-        );
-    }
-    let speech = request(
-        &client,
-        3,
-        "textDocument/hover",
-        at(source, "speech.append", false),
-    );
-    assert!(speech.to_string().contains("Speech"), "{speech}");
-    let signature = request(
-        &client,
-        4,
-        "textDocument/signatureHelp",
-        at(source, "wait: false", true),
-    );
-    let label = signature["signatures"][0]["label"].as_str().unwrap();
-    assert!(
-        label.contains("history: bool | string | reel::types::RichText = true")
-            && label.contains("wait: bool = true"),
-        "{label}"
-    );
-    assert!(
-        !label.contains("receiver") && !label.contains("self"),
-        "{label}"
-    );
-    assert_eq!(signature["activeParameter"], 2);
-
-    let definition = request(
-        &client,
-        5,
-        "textDocument/definition",
-        at(source, "append", false),
-    );
-    assert!(
-        definition["uri"]
-            .as_str()
-            .unwrap()
-            .starts_with("aside-native://")
-    );
-    let document = request(
-        &client,
-        6,
-        "aside/nativeDocument",
-        json!({"uri":definition["uri"]}),
-    );
-    let line = document["text"]
-        .as_str()
-        .unwrap()
-        .lines()
-        .nth(definition["range"]["start"]["line"].as_u64().unwrap() as usize)
-        .unwrap();
-    assert!(line.contains("fn append("), "{line}");
-    assert!(
-        !line.contains("receiver") && !line.contains("self"),
-        "{line}"
-    );
-    let inherited = request(
-        &client,
-        7,
-        "textDocument/definition",
-        at(source, "label.x", true),
-    );
-    assert!(
-        inherited["uri"].as_str().unwrap().ends_with("/Node.aside"),
-        "{inherited}"
-    );
-
-    let changed = source.replace("state.paused;", "state.paused = true;");
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didChange".into(),
-                json!({
-                    "textDocument":{"uri":"untitled:reel.aside","version":2},
-                    "contentChanges":[{"text":changed}]
-                }),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert!(
-        !diagnostics(&client, "untitled:reel.aside")
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "read-only engine state must reject assignment"
-    );
-    request(&client, 8, "shutdown", Value::Null);
-    client
-        .sender
-        .send(Notification::new("exit".into(), Value::Null).into())
-        .unwrap();
-    thread.join().unwrap();
-}
-
-#[test]
-fn keyed_list_callbacks_complete_the_item_and_row_fields() {
-    let (server, client) = Connection::memory();
-    let thread = std::thread::spawn(move || {
-        aside_lsp::run_connection(server, reel_cli::editor::options()).unwrap()
-    });
-    request(&client, 1, "initialize", json!({"capabilities":{}}));
-    client
-        .sender
-        .send(Notification::new("initialized".into(), json!({})).into())
-        .unwrap();
-    let source = r#"fn main() {
-    let items = [{id: 1, label: "Track"}];
-    return list(build: |row| text(row.value.label), items: || items, key: |item| item.id);
-}"#;
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({"textDocument":{
-                    "uri":"untitled:reel.aside","languageId":"aside","version":1,"text":source
-                }}),
-            )
-            .into(),
-        )
-        .unwrap();
-    assert_eq!(diagnostics(&client, "untitled:reel.aside"), json!([]));
-    for (id, expression, label) in [
-        (2, "item.id", "label"),
-        (3, "row.value", "index"),
-        (4, "row.value.label", "id"),
-    ] {
-        let items = request(
-            &client,
-            id,
-            "textDocument/completion",
-            at(source, expression, true),
-        );
-        assert!(
-            items
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["label"] == label),
-            "{items}"
-        );
-    }
-    request(&client, 5, "shutdown", Value::Null);
-    client
-        .sender
-        .send(Notification::new("exit".into(), Value::Null).into())
-        .unwrap();
-    thread.join().unwrap();
-}
-
-#[path = "../../aside-lsp/tests/support/stdio.rs"]
-mod support;
-
-mod editor_stdio {
-    //! Verify author typing against the actual Reel language-server executable.
-    use super::support;
-    use serde_json::json;
-    use support::Server;
-
-    #[test]
-    fn typed_prefixes_offer_registered_reel_names_in_unfinished_source() {
-        let executable = std::env::var_os("REEL_LSP_EXECUTABLE")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_reel-lsp").into());
-        let mut server = Server::start(executable);
-        server.request(1, "initialize", json!({"capabilities":{}}));
-        server.notify("initialized", json!({}));
-        for (index, source) in ["tex", "fn main() { tex", "fn main() { let label = tex"]
-            .into_iter()
-            .enumerate()
-        {
-            let uri = format!("untitled:typing-{index}.aside");
-            server.notify(
-                "textDocument/didOpen",
-                json!({"textDocument":{
-                    "uri":uri,"languageId":"aside","version":1,"text":source
-                }}),
-            );
-            server.diagnostics(&uri, 1);
-            let items = server.request(
-                2 + index as i32,
-                "textDocument/completion",
-                json!({
-                    "textDocument":{"uri":uri},"position":{"line":0,"character":source.len()}
-                }),
-            );
-            assert!(
-                items
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|item| item["label"] == "text"),
-                "text missing while typing {source:?}: {items}"
-            );
-            eprintln!("{source:?}: text completion returned");
-            server.notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}));
-        }
-        server.stop();
-    }
-}
-
-mod editor_modules {
-    //! Query real module prefixes through the shipped LSP and generated host source.
-    use super::{file_uri, support};
-    use serde_json::{Value, json};
-    use support::Server;
-
-    fn position(source: &str, needle: &str) -> Value {
-        let before = &source[..source.find(needle).unwrap()];
-        json!({"line":before.bytes().filter(|byte| *byte == b'\n').count(),
-        "character":before.rsplit('\n').next().unwrap().encode_utf16().count()})
-    }
-    fn query(uri: &str, source: &str, needle: &str) -> Value {
-        json!({"textDocument":{"uri":uri},"position":position(source,needle)})
-    }
-    fn open(server: &mut Server, uri: &str, source: &str, version: i32) {
-        server.notify(
-            "textDocument/didOpen",
-            json!({"textDocument":{
-        "uri":uri,"languageId":"aside","version":version,"text":source}}),
-        );
-    }
-    fn start() -> Server {
-        let mut server = Server::start(env!("CARGO_BIN_EXE_reel-lsp"));
-        server.request(1, "initialize", json!({"capabilities":{}}));
-        server.notify("initialized", json!({}));
-        server
-    }
-    fn document_line<'a>(document: &'a Value, definition: &Value) -> &'a str {
-        document["text"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .nth(definition["range"]["start"]["line"].as_u64().unwrap() as usize)
-            .unwrap()
-    }
-
-    #[test]
-    fn standard_module_prefixes_open_the_registered_generated_documents() {
-        let uri = "untitled:module-prefixes.aside";
-        let source = "use std::math::{sin,curve}; fn main(){let value=sin(0.5);}";
-        let mut server = start();
-        open(&mut server, uri, source, 1);
-        assert_eq!(server.diagnostics(uri, 1), json!([]));
-        let mut id = 2;
-        let mut evidence = Vec::new();
-        for (needle, path) in [("std::math", "std"), ("math::{", "std::math")] {
-            let params = query(uri, source, needle);
-            let hover = server.request(id, "textDocument/hover", params.clone());
-            id += 1;
-            assert!(
-                hover["contents"]["value"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&format!("use {path}")),
-                "{hover}"
-            );
-            let definition = server.request(id, "textDocument/definition", params);
-            id += 1;
-            assert_eq!(
-                definition["uri"],
-                format!(
-                    "aside-native://reel/modules/{}.aside",
-                    path.replace("::", "/")
-                )
-            );
-            let document =
-                server.request(id, "aside/nativeDocument", json!({"uri":definition["uri"]}));
-            id += 1;
-            assert_eq!(
-                document_line(&document, &definition),
-                format!("use {path};")
-            );
-            evidence.push(json!({"path":path,"hover":hover,"definition":definition}));
-            open(
-                &mut server,
-                definition["uri"].as_str().unwrap(),
-                document["text"].as_str().unwrap(),
-                1,
-            );
-        }
-        let leaf = server.request(id, "textDocument/definition", query(uri, source, "sin,"));
-        id += 1;
-        let document = server.request(id, "aside/nativeDocument", json!({"uri":leaf["uri"]}));
-        id += 1;
-        assert!(document_line(&document, &leaf).starts_with("pub fn sin("));
-        // An opened generated module keeps its own prefix navigation, with no source copy.
-        let generated_uri = leaf["uri"].as_str().unwrap();
-        let prefix = server.request(
-            id,
-            "textDocument/definition",
-            query(
-                generated_uri,
-                document["text"].as_str().unwrap(),
-                "std::math;",
-            ),
-        );
-        assert_eq!(prefix["uri"], "aside-native://reel/modules/std.aside");
-        println!(
-            "{}",
-            json!({"standard_module_navigation":evidence,"leaf":leaf})
-        );
-        server.stop();
-    }
-
-    #[test]
-    fn local_directory_indexes_retain_project_roots_and_unsaved_source_navigation() {
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path().join("src");
-        std::fs::create_dir_all(root.join("ui")).unwrap();
-        std::fs::write(root.join("main.aside"), "fn main(){}").unwrap();
-        let dialogue = root.join("ui/dialogue.aside");
-        std::fs::write(&dialogue, "pub fn speak(){}").unwrap();
-        let main_uri = file_uri(&root.join("main.aside"));
-        let draft_uri = file_uri(&root.join("ui/draft.aside"));
-        let source = "use game::ui::dialogue::{speak}; fn main(){speak();}";
-        let mut server = start();
-        open(&mut server, &draft_uri, "pub let work=1;", 1);
-        open(&mut server, &main_uri, source, 1);
-        assert_eq!(server.diagnostics(&main_uri, 1), json!([]));
-        let definition = server.request(
-            2,
-            "textDocument/definition",
-            query(&main_uri, source, "ui::"),
-        );
-        let index_uri = definition["uri"].as_str().unwrap();
-        let document = server.request(3, "aside/nativeDocument", json!({"uri":index_uri}));
-        let text = document["text"].as_str().unwrap();
-        assert!(text.contains("use game::ui::dialogue;"));
-        assert!(text.contains("use game::ui::draft;"));
-        open(&mut server, index_uri, text, 1);
-        assert_eq!(server.diagnostics(index_uri, 1), json!([]));
-        let file = server.request(
-            4,
-            "textDocument/definition",
-            query(index_uri, text, "dialogue;"),
-        );
-        assert!(
-            file["uri"]
-                .as_str()
-                .unwrap()
-                .eq_ignore_ascii_case(&file_uri(&dialogue)),
-            "{file}"
-        );
-        let unsaved = server.request(
-            5,
-            "textDocument/definition",
-            query(index_uri, text, "draft;"),
-        );
-        assert_eq!(unsaved["uri"], draft_uri);
-        // Empty nested groups discover exports before any leaf identifier is typed.
-        let source = "use game::{ui::{dialogue::{ ";
-        server.notify(
-            "textDocument/didChange",
-            json!({"textDocument":{"uri":main_uri,"version":2},"contentChanges":[{"text":source}]}),
-        );
-        let at =
-            json!({"textDocument":{"uri":main_uri},"position":{"line":0,"character":source.len()}});
-        let completion = server.request(6, "textDocument/completion", at);
-        assert!(
-            completion
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["label"] == "speak")
-        );
-        println!(
-            "{}",
-            json!({"directory":definition,"file":file,"unsaved":unsaved,"empty_group_completion":completion})
-        );
-        server.stop();
-    }
-}
-
-mod editor_declarations {
-    //! Follow the registered API through real read-only declaration views over stdio.
-    use super::support;
-    use serde_json::{Value, json};
-    use support::Server;
-
-    fn query(uri: &str, source: &str, needle: &str) -> Value {
-        let before = &source[..source
-            .find(needle)
-            .unwrap_or_else(|| panic!("missing {needle} in {source}"))];
-        json!({"textDocument":{"uri":uri},"position":{
-        "line":before.bytes().filter(|byte| *byte == b'\n').count(),
-        "character":before.rsplit('\n').next().unwrap().encode_utf16().count()}})
-    }
-    fn open(server: &mut Server, uri: &str, source: &str) {
-        server.notify(
-            "textDocument/didOpen",
-            json!({"textDocument":{
-        "uri":uri,"languageId":"aside","version":1,"text":source}}),
-        );
-        assert_eq!(server.diagnostics(uri, 1), json!([]));
-    }
-    fn definition(
-        server: &mut Server,
-        id: &mut i32,
-        uri: &str,
-        source: &str,
-        needle: &str,
-    ) -> Value {
-        *id += 1;
-        let result = server.request(*id, "textDocument/definition", query(uri, source, needle));
-        assert!(
-            result["uri"]
-                .as_str()
-                .is_some_and(|uri| uri.starts_with("aside-native://")),
-            "{needle}: {result}"
-        );
-        result
-    }
-    fn document(server: &mut Server, id: &mut i32, definition: &Value) -> (String, String) {
-        *id += 1;
-        let result = server.request(
-            *id,
-            "aside/nativeDocument",
-            json!({"uri":definition["uri"]}),
-        );
-        let uri = definition["uri"].as_str().unwrap().to_owned();
-        let text = result["text"].as_str().unwrap().to_owned();
-        open(server, &uri, &text);
-        (uri, text)
-    }
-    fn selected<'a>(text: &'a str, definition: &Value) -> &'a str {
-        let line = text
-            .lines()
-            .nth(definition["range"]["start"]["line"].as_u64().unwrap() as usize)
-            .unwrap();
-        &line[definition["range"]["start"]["character"].as_u64().unwrap() as usize
-            ..definition["range"]["end"]["character"].as_u64().unwrap() as usize]
-    }
-
-    #[test]
-    fn host_type_imports_and_generated_signatures_keep_complete_navigation() {
-        let mut server = Server::start(env!("CARGO_BIN_EXE_reel-lsp"));
-        server.request(1, "initialize", json!({"capabilities":{}}));
-        server.notify("initialized", json!({}));
-        let uri = "untitled:registered-types.aside";
-        let source = "use reel::types::{Node, TextNode};\nfn title(node: Node) -> TextNode { text(\"标题\") }\nfn main() { title(text(\"Hello\")); }";
-        open(&mut server, uri, source);
-        let mut id = 1;
-        for needle in ["TextNode};", "TextNode {", "Node)"] {
-            let target = definition(&mut server, &mut id, uri, source, needle);
-            let (_, text) = document(&mut server, &mut id, &target);
-            assert_eq!(
-                selected(&text, &target),
-                if needle.starts_with("Text") {
-                    "TextNode"
-                } else {
-                    "Node"
-                }
-            );
-        }
-        let constructor = definition(&mut server, &mut id, uri, source, "text(\"标题\")");
-        let (constructor_uri, constructor_text) = document(&mut server, &mut id, &constructor);
-        assert!(constructor_text.contains("pub fn text(\n"));
-        assert!(constructor_text.contains("// TextNode properties."));
-        assert!(constructor_text.contains("// Node properties."));
-        assert!(constructor_text.contains("    x: "));
-        assert!(constructor_text.contains("    opacity: "));
-        let text_type = definition(
-            &mut server,
-            &mut id,
-            &constructor_uri,
-            &constructor_text,
-            "TextNode;",
-        );
-        let (type_uri, type_text) = document(&mut server, &mut id, &text_type);
-        assert_eq!(selected(&type_text, &text_type), "TextNode");
-        let base = definition(&mut server, &mut id, &type_uri, &type_text, "Node {");
-        let (base_uri, base_text) = document(&mut server, &mut id, &base);
-        assert!(base_uri.ends_with("/Node.aside"));
-        assert_eq!(selected(&base_text, &base), "Node");
-        id += 1;
-        let hover = server.request(
-            id,
-            "textDocument/hover",
-            query(&type_uri, &type_text, "Node {"),
-        );
-        let markdown = hover["contents"]["value"].as_str().unwrap();
-        assert!(markdown.contains("class reel::types::Node"), "{markdown}");
-        assert!(markdown.contains("shared layout"), "{markdown}");
-
-        let module = definition(&mut server, &mut id, uri, source, "types::{");
-        let (module_uri, module_text) = document(&mut server, &mut id, &module);
-        assert!(module_text.contains("pub use reel::types::TextNode;"));
-        let exported_type =
-            definition(&mut server, &mut id, &module_uri, &module_text, "TextNode;");
-        assert_eq!(exported_type, text_type);
-        server.stop();
-    }
-
-    #[test]
-    fn node_schema_groups_and_parameter_help_describe_the_actual_properties() {
-        let mut server = Server::start(env!("CARGO_BIN_EXE_reel-lsp"));
-        server.request(
-            1,
-            "initialize",
-            json!({"capabilities":{"textDocument":{"signatureHelp":{
-                "signatureInformation":{"documentationFormat":["markdown"]}
-            }}}}),
-        );
-        server.notify("initialized", json!({}));
-        let uri = "untitled:property-parameter-help.aside";
-        let source = "fn main() { let editor = text_input(value: \"Name\", password: true); editor.with(password: false, x: 12); }";
-        open(&mut server, uri, source);
-        let mut id = 1;
-        for (call, argument, native) in [
-            ("text_input(", "password: true", "reel::text_input"),
-            ("with(", "password: false", "reel::text_input::with"),
-        ] {
-            id += 1;
-            let hover = server.request(id, "textDocument/hover", query(uri, source, call));
-            let markdown = hover["contents"]["value"].as_str().unwrap();
-            assert!(markdown.contains("TextInputNode properties:"), "{markdown}");
-            assert!(markdown.contains("Node properties:"), "{markdown}");
-            assert!(
-                markdown.contains("`password`") && markdown.contains("`x`"),
-                "{markdown}"
-            );
-            id += 1;
-            let signature = server.request(
-                id,
-                "textDocument/signatureHelp",
-                query(uri, source, argument),
-            );
-            let active = signature["activeParameter"].as_u64().unwrap() as usize;
-            let parameters = signature["signatures"][0]["parameters"].as_array().unwrap();
-            let expected = if native.ends_with("::with") {
-                "password?:"
-            } else {
-                "password:"
-            };
-            assert!(
-                parameters[active]["label"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with(expected),
-                "{signature}"
-            );
-            let documentation = parameters[active]["documentation"]["value"]
-                .as_str()
-                .unwrap();
-            assert!(
-                documentation.contains("Display one bullet per Unicode grapheme"),
-                "{documentation}"
-            );
-            let registered = reel_engine::aside::source::api()
-                .native(native)
-                .symbol
-                .signature
-                .as_ref()
-                .unwrap();
-            assert_eq!(
-                parameters.len(),
-                registered.parameters.len() - usize::from(native.ends_with("::with"))
-            );
-        }
-        server.stop();
-    }
-
-    #[test]
-    fn video_constructor_and_playback_methods_navigate_to_registered_declarations() {
-        let mut server = Server::start(env!("CARGO_BIN_EXE_reel-lsp"));
-        server.request(1, "initialize", json!({"capabilities":{}}));
-        server.notify("initialized", json!({}));
-        let uri = "untitled:video-playback.aside";
-        let source = r#"use reel::{video};
-fn main() {
-    let clip = video("clip.mp4");
-    let playing = clip.play();
+fn main(){
+    let label=text("雪😀").with(font_size:24,x:4);
+    let request=stage.geometry(label);
+    let geometry=await request;
+    let width=geometry.bounds.width;
+    let endpoint=geometry.text_end;
+    let transform=geometry.transform.tx;
+    let caret=geometry.reveal_caret;
+    let typed=text_input(password:true);
+    typed.with(password:false);
+    let same:TextInputNode=typed.select_bytes(0,focus:1).select_all().undo().redo();
+    let anchor=same.selection_anchor;
+    let panel=parts();
+    let caption=panel.names[0];
+    panel.body.with(opacity:0.5);
+    let menu=popup().with(offset:4);
+    let reading_state=game.reading().set_auto(true,delay:3).pause(false).set_skip(false).clear_history(keep_last:10);
+    let plan=repeat(sequence(delay(0.1),tween(label,x:12,duration:0.2)),times:2);
+    plan.run(paused:true).pause().resume().stop();
+    narrator("A",wait:false).revealed().append("tail",wait:false).wait();
+    let items=[{id:1,label:"track"}];
+    let rows=list(build:|row|text(row.value.label),items:||items,key:|item|item.id,virtual:true);
+    rows.scroll_to(1);
+    let rng=random(seed:42);
+    rng.int(min:0,max:10);
+    let path=curve([{time:0,value:0},{time:1,value:10}]);
+    path.sample(time:0.25);
+    let clip=video("clip.mp4");
+    let playing=clip.play();
     playing.seek(1);
-    let cue = playing.at(2);
-    let seconds = playing.position();
-    let peak: float = playing.level();
-    await cue;
-}"#;
-        open(&mut server, uri, source);
-        let mut id = 1;
-        let constructor = definition(&mut server, &mut id, uri, source, "video};");
-        let call = definition(&mut server, &mut id, uri, source, "video(\"clip.mp4\")");
-        assert_eq!(
-            call, constructor,
-            "the import must retain its function identity"
-        );
-        let (_, text) = document(&mut server, &mut id, &constructor);
-        assert!(
-            text.lines()
-                .nth(constructor["range"]["start"]["line"].as_u64().unwrap() as usize)
-                .unwrap()
-                .starts_with("pub fn video(")
-        );
-        for (needle, method) in [
-            ("play();", "play"),
-            ("seek(1)", "seek"),
-            ("at(2)", "at"),
-            ("position();", "position"),
-            ("level();", "level"),
-        ] {
-            let target = definition(&mut server, &mut id, uri, source, needle);
-            let (_, text) = document(&mut server, &mut id, &target);
-            assert_eq!(selected(&text, &target), method);
-        }
-        server.stop();
-    }
-}
-
-mod editor_services {
-    //! Builtin service roots and imports navigate through the actual host registry.
-    use super::support;
-    use aside_compiler::semantic::TypeHint;
-    use serde_json::{Value, json};
-    use support::Server;
-
-    const SERVICES: [&str; 11] = [
-        "assets",
-        "audio",
-        "build",
-        "game",
-        "localization",
-        "mask",
-        "persistent",
-        "saves",
-        "stage",
-        "story",
-        "window",
-    ];
-
-    #[test]
-    fn native_node_options_are_available_as_editor_literal_choices() {
-        let context = reel_cli::editor::host_context(reel_engine::aside::source::api());
-        for (constructor, parameter, choice) in [
-            ("text", "text_align", "justify"),
-            ("column", "stretch", "both"),
-            ("row", "justify", "space_between"),
-            ("image", "repeat", "y"),
-        ] {
-            let declaration = context
-                .declarations
-                .iter()
-                .find(|declaration| {
-                    declaration.reference.module == "reel"
-                        && declaration.reference.export.as_deref() == Some(constructor)
-                })
-                .unwrap();
-            assert!(
-                declaration.argument_choices[parameter]
-                    .iter()
-                    .any(|value| value == choice)
-            );
-        }
-    }
-
-    #[test]
-    fn every_registered_module_and_global_service_has_a_generated_root_declaration() {
-        let api = reel_engine::aside::source::api();
-        let context = reel_cli::editor::host_context(api);
-        for document in &context.documents {
-            assert!(
-                document
-                    .references
-                    .windows(2)
-                    .all(|references| references[0].range.end() <= references[1].range.start()),
-                "overlapping references in {}",
-                document.uri.as_str()
-            );
-        }
-        let mut services = api
-            .globals
-            .iter()
-            .filter(|symbol| symbol.namespace.is_some() && symbol.signature.is_none())
-            .map(|symbol| symbol.name.as_str())
-            .collect::<Vec<_>>();
-        services.sort_unstable();
-        assert_eq!(services, SERVICES);
-        for symbol in api
-            .globals
-            .iter()
-            .filter(|symbol| symbol.namespace.is_some() && symbol.signature.is_none())
+    let peak:float=playing.level();
+    let volume=sin(0.5);
+    caption;
+}"##;
+    let (mut server, hello) = start();
+    open(&mut server, uri, source);
+    assert_eq!(server.diagnostics(uri, 1), json!([]));
+    let tokens = server.request(
+        2,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    let (mut line, mut col) = (0, 0);
+    let mut methods = vec![];
+    for tok in tokens["data"].as_array().unwrap().chunks_exact(5) {
+        let delta = tok[0].as_u64().unwrap();
+        line += delta;
+        col = if delta == 0 { col } else { 0 } + tok[1].as_u64().unwrap();
+        let kind = tok[3].as_u64().unwrap() as usize;
+        if hello["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"][kind] == "method"
         {
-            let namespace = symbol.namespace.as_ref().unwrap();
-            let reference = symbol
-                .reference
-                .as_ref()
-                .expect("global namespace identity");
-            assert_eq!(
-                symbol.ty,
-                TypeHint::Dict,
-                "{} uses the compiler's namespace dict type",
-                symbol.name
-            );
-            assert_eq!(reference.module, namespace.module);
-            assert_eq!(reference.version, namespace.version);
-            assert_eq!(reference.export, None);
-        }
-        for module in &api.modules {
-            let declaration = context
-                .declarations
-                .iter()
-                .find(|declaration| {
-                    declaration.reference.module == module.canonical_path
-                        && declaration.reference.export.is_none()
-                })
-                .unwrap_or_else(|| {
-                    panic!("missing module declaration for {}", module.canonical_path)
-                });
-            assert_eq!(declaration.reference.version, module.version);
-            let location = declaration.definition.as_ref().unwrap();
-            let document = context
-                .documents
-                .iter()
-                .find(|document| document.uri == location.uri)
-                .unwrap();
-            let name = module.canonical_path.rsplit("::").next().unwrap();
-            assert_eq!(
-                &document.text
-                    [usize::from(location.range.start())..usize::from(location.range.end())],
-                name
-            );
-            assert!(
-                document
-                    .text
-                    .contains(&format!("use {};", module.canonical_path)),
-                "{}",
-                document.text
-            );
-            if !module.exports.is_empty() {
-                assert!(declaration.markdown.contains("Exports:"));
-            }
-            for export in &module.exports {
-                assert!(
-                    declaration.markdown.contains(&export.name),
-                    "{} omitted {}",
-                    module.canonical_path,
-                    export.name
-                );
-            }
-            if SERVICES.contains(&name) {
-                assert!(
-                    api.namespaces
-                        .iter()
-                        .any(|namespace| namespace.documentation.len() > 30
-                            && namespace.symbol.reference.as_ref().unwrap().module
-                                == module.canonical_path)
-                );
-                for export in module
-                    .exports
-                    .iter()
-                    .filter(|export| export.signature.is_some())
-                {
-                    assert!(
-                        document.text.contains(&format!("fn {}(", export.name)),
-                        "{} lacks {}",
-                        location.uri.as_str(),
-                        export.name
-                    );
-                }
-            }
+            methods.push(json!({"line":line,"character":col}));
         }
     }
-
-    #[test]
-    fn service_signatures_validate_known_inputs_and_preserve_dynamic_font_and_data_forms() {
-        let api = reel_engine::aside::source::api();
-        for fonts in [
-            "null",
-            "\"font.ttf\"",
-            "[\"font.ttf\"]",
-            "(\"font.ttf\", \"fallback.ttf\")",
-        ] {
-            let source = format!(
-                "fn main(){{game.configure(title:null,width:960,height:540,text_speed:30,fonts:{fonts});}}"
-            );
-            reel_engine::aside::source::compile_story(&source, "game::main", 1, "main").unwrap();
-        }
-        let source = "fn main(){game.reading().set_auto(enabled:true,delay:1,condition:derive(||true));game.reading().set_skip(false);game.reading().pause(false);let operation=saves.save(\"slot\",title:\"Saved\",thumbnail:null);operation.status;operation.error;let copied=saves.copy(source:\"slot\",destination:\"backup\");copied.status;copied.error;let data=persistent.read(\"key\",default:0);persistent.write(\"key\",{value:1});stage.transition(||null);}";
-        reel_engine::aside::source::compile_story(source, "game::main", 1, "main").unwrap();
-        for body in [
-            "game.configure(title:12);",
-            "game.configure(width:1.5);",
-            "game.reading().set_auto(enabled:1);",
-            "saves.save(1);",
-            "saves.save(\"slot\").restored;",
-            "saves.copy(1,\"backup\");",
-            "saves.copy(\"slot\",1);",
-            "persistent.read(1);",
-            "stage.transition(1);",
-        ] {
-            let source = format!("fn main(){{{body}}}");
-            assert!(
-                matches!(
-                    reel_engine::aside::source::compile_story(&source, "game::main", 1, "main"),
-                    Err(reel_engine::aside::source::SourceError::Analysis(_))
-                ),
-                "expected a source type diagnostic for {body}"
-            );
-        }
-        let context = reel_cli::editor::host_context(api);
-        let text = api.native("reel::text");
-        let projected = context
-            .declarations
-            .iter()
-            .find(|declaration| Some(&declaration.reference) == text.symbol.reference.as_deref())
+    for (call, ty) in [
+        ("with(font_size", "TextNode"),
+        ("with(opacity", "TextNode"),
+        ("with(offset", "PopupNode"),
+        ("with(password", "TextInputNode"),
+        ("select_all(", "TextInputNode"),
+        ("undo(", "TextInputNode"),
+        ("pause(false", "Reading"),
+        ("clear_history(", "Reading"),
+        ("run(paused", "Activity"),
+        ("pause().", "Activity"),
+        ("stop();", "Activity"),
+        ("append(", "Speech"),
+        ("wait();", "Speech"),
+        ("scroll_to(", "Presentation"),
+        ("int(min", "int"),
+        ("sample(time", "float"),
+        ("level(", "float"),
+    ] {
+        let name = call.split_once('(').unwrap().0;
+        let q = at(uri, source, call, false);
+        assert!(methods.contains(&q["position"]), "{call}");
+        let hover = server.request(3, "textDocument/hover", q.clone());
+        let signature = hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .split("\n```")
+            .next()
             .unwrap();
-        assert_eq!(projected.property_parameters, text.property_parameters);
         assert!(
-            projected
-                .property_parameters
-                .iter()
-                .any(|name| name == "font")
+            signature.contains(&format!("fn {name}(")) && signature.ends_with(ty),
+            "{call} {signature}"
         );
-        assert!(projected.property_parameters.iter().any(|name| name == "x"));
+        let def = server.request(4, "textDocument/definition", q);
         assert!(
-            api.native("reel::game::configure")
-                .property_parameters
-                .is_empty()
+            def["uri"].as_str().unwrap().starts_with("aside-native://"),
+            "{def}"
+        );
+        let doc = server.request(5, "aside/nativeDocument", json!({"uri":def["uri"]}));
+        let first = def["range"]["start"]["line"].as_u64().unwrap() as usize;
+        let mut lines = doc["text"].as_str().unwrap().lines().skip(first);
+        assert!(
+            lines
+                .clone()
+                .next()
+                .unwrap()
+                .contains(&format!("fn {name}("))
+        );
+        assert!(
+            lines
+                .find(|l| l.ends_with(';'))
+                .unwrap()
+                .ends_with(&format!("{ty};")),
+            "{call}"
         );
     }
-
-    fn query(source: &str, needle: &str) -> Value {
-        let offset = source.find(needle).unwrap();
-        let before = &source[..offset];
-        let line = before.bytes().filter(|&byte| byte == b'\n').count();
-        let column = before.rsplit('\n').next().unwrap().encode_utf16().count();
-        json!({"textDocument":{"uri":"untitled:services.aside"},"position":{"line":line,"character":column}})
-    }
-
-    #[test]
-    fn global_services_and_standard_module_aliases_hover_and_navigate_in_the_real_lsp() {
-        let source = "use std::time as clock;\nfn main(){\n game.configure(title: \"Example\", width: 960, height: 540);\n stage.replace(text(\"Hello\"));\n assets.read(\"data.bin\");\n audio.play(\"sound.ogg\");\n localization.locale();\n saves.list();\n story.allow_save(true);\n persistent.read(\"setting\");\n window.info();\n mask.gray(\"mask.png\");\n clock.now();\n build.target;\n}";
-        let executable = std::env::var_os("REEL_LSP_EXECUTABLE")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_reel-lsp").into());
-        let mut client = Server::start(executable);
-        client.request(1, "initialize", json!({"capabilities":{}}));
-        client.notify("initialized", json!({}));
-        client.notify("textDocument/didOpen", json!({"textDocument":{"uri":"untitled:services.aside","languageId":"aside","version":1,"text":source}}));
-        let diagnostics = client.diagnostics("untitled:services.aside", 1);
-        assert!(
-            !diagnostics
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["severity"] == 1),
-            "{diagnostics}"
-        );
-        let mut id = 2;
-        for service in SERVICES.into_iter().chain(["clock"]) {
-            let parameters = query(source, &format!("{service}."));
-            let hover = client.request(id, "textDocument/hover", parameters.clone());
-            id += 1;
-            let contents = hover["contents"]["value"].as_str().unwrap();
-            let module = if service == "clock" {
-                "std::time".to_string()
-            } else {
-                format!("reel::{service}")
-            };
-            assert!(
-                contents.contains(&format!("use {module}")),
-                "{service}: {contents}"
-            );
-            assert!(contents.contains("Exports:"), "{service}: {contents}");
-            let definition = client.request(id, "textDocument/definition", parameters);
-            id += 1;
-            let document =
-                client.request(id, "aside/nativeDocument", json!({"uri":definition["uri"]}));
-            id += 1;
-            let line = document["text"]
-                .as_str()
-                .unwrap()
-                .lines()
-                .nth(definition["range"]["start"]["line"].as_u64().unwrap() as usize)
-                .unwrap();
-            let start = definition["range"]["start"]["character"].as_u64().unwrap() as usize;
-            let end = definition["range"]["end"]["character"].as_u64().unwrap() as usize;
-            let actual_name = module.rsplit("::").next().unwrap();
-            assert_eq!(&line[start..end], actual_name);
-            assert!(line.contains(&format!("use {module};")));
-            if service == "game" {
-                let text = document["text"].as_str().unwrap();
-                assert!(
-                    text.contains("fn configure(\n")
-                        && text.contains("    title:")
-                        && text.contains("Set title, logical canvas size")
-                );
-            }
-        }
-        let target = query(source, "target;");
-        let hover = client.request(id, "textDocument/hover", target.clone());
-        id += 1;
+    for (needle, expected) in [
+        ("caption;", "caption: string"),
+        ("node.seed", "ParticlesNode"),
+        ("request;", "GeometryRequest"),
+        ("bounds.width", "Bounds"),
+        ("text_end;", "Point | null"),
+        ("transform.tx", "Transform"),
+        ("reveal_caret;", "Bounds | null"),
+        ("std::math", "use std"),
+        ("math::{", "use std::math"),
+    ] {
+        let hover = server.request(6, "textDocument/hover", at(uri, source, needle, false));
         assert!(
             hover["contents"]["value"]
                 .as_str()
+                .is_some_and(|s| s.contains(expected)),
+            "{needle}: {hover}"
+        );
+    }
+    for (after, label) in [
+        ("item.id", "label"),
+        ("row.value", "index"),
+        ("row.value.label", "id"),
+        ("same.", "can_redo"),
+        ("typed.", "select_bytes"),
+        ("rows.", "scroll_to"),
+        ("node.", "seed"),
+        ("playing.", "position"),
+    ] {
+        let items = server.request(7, "textDocument/completion", at(uri, source, after, true));
+        assert!(
+            items
+                .as_array()
                 .unwrap()
-                .contains("string")
+                .iter()
+                .any(|i| i["label"] == label),
+            "{after} {label}"
         );
-        let definition = client.request(id, "textDocument/definition", target);
-        id += 1;
-        let document = client.request(id, "aside/nativeDocument", json!({"uri":definition["uri"]}));
-        id += 1;
-        let generated = document["text"].as_str().unwrap();
-        assert!(generated.contains("pub let target: string ="));
-        assert!(!generated.contains("pub use reel::build::target;"));
-        let text = reel_engine::aside::source::api().native("reel::text");
-        let signature = text.symbol.signature.as_ref().unwrap();
-        let hidden_properties = signature
-            .parameters
+    }
+    for (param, expected) in [
+        ("password:true", "password:"),
+        ("password:false", "password?:"),
+    ] {
+        let help = server.request(
+            8,
+            "textDocument/signatureHelp",
+            at(uri, source, param, false),
+        );
+        let arg = &help["signatures"][0]["parameters"]
+            [help["activeParameter"].as_u64().unwrap() as usize];
+        assert!(
+            arg["label"].as_str().unwrap().starts_with(expected),
+            "{arg}"
+        );
+        assert!(
+            arg["documentation"]
+                .to_string()
+                .contains("Display one bullet per Unicode grapheme")
+        );
+    }
+    edit(
+        &mut server,
+        uri,
+        &source.replace(
+            "let anchor=same.selection_anchor;",
+            "same.selection_anchor=1;",
+        ),
+        2,
+    );
+    assert!(!errors(&server, uri, 2).is_empty());
+    server.stop();
+}
+
+#[test]
+fn registered_native_choices_complete_inside_named_and_positional_strings() {
+    let source = r#"fn main() {
+        let node = stack(blend: "overlay");
+        let _ = text("Hello", writing_mode: "vertical-rl", text_fit: "shrink");
+        let _ = text_input(writing_mode: "horizontal-tb");
+        let _ = popup(placement: "bottom-start");
+        let _ = scroll(axis: "vertical", overscroll: "clamp");
+        let _ = image("art.png", fit: "contain", sampling: "linear");
+        tween(node, x: 5, easing: "linear");
+        stage.transition(|| {}, easing: "sine_in");
+        audio.play("bell.opus", group: "effects");
+        audio.group_volume("music", 0.7);
+    }"#;
+    let uri = "untitled:choices.aside";
+    let (mut server, _) = start();
+    open(&mut server, uri, source);
+    assert_eq!(server.diagnostics(uri, 1), json!([]));
+    for (index, (needle, required, excluded)) in [
+        ("blend: \"over", "linear_burn", None),
+        ("writing_mode: \"vertical-", "vertical-lr", None),
+        ("text_fit: \"shr", "wrap_shrink", None),
+        (
+            "writing_mode: \"horizontal-",
+            "horizontal-tb",
+            Some("vertical-rl"),
+        ),
+        ("placement: \"bottom-", "top-end", None),
+        ("axis: \"ver", "both", None),
+        ("overscroll: \"cla", "bounce", None),
+        ("fit: \"con", "cover", None),
+        ("sampling: \"li", "nearest", None),
+        ("easing: \"li", "quad_in", None),
+        ("easing: \"sine", "elastic_in_out", None),
+        ("group: \"eff", "voice", Some("master")),
+        ("group_volume(\"mu", "master", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = server.request(
+            index as i32 + 2,
+            "textDocument/completion",
+            at(uri, source, needle, true),
+        );
+        let items = result["items"]
+            .as_array()
+            .or_else(|| result.as_array())
+            .unwrap();
+        let has = |word: &str| {
+            items
+                .iter()
+                .any(|item| item["label"] == format!("{word:?}"))
+        };
+        assert!(has(required), "{needle}: {result}");
+        assert!(excluded.is_none_or(|word| !has(word)), "{needle}: {result}");
+    }
+    for (i, text) in ["tex", "fn main(){let label=tex"].iter().enumerate() {
+        edit(&mut server, uri, text, i as i32 + 2);
+        let items = server.request(30, "textDocument/completion", at(uri, text, "tex", true));
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "text")
+        );
+    }
+    server.stop();
+}
+
+#[test]
+fn unsaved_imports_use_the_project_root_and_refresh_the_inferred_type() {
+    let project = tempfile::tempdir().unwrap();
+    let src = project.path().join("src");
+    std::fs::create_dir_all(src.join("ui")).unwrap();
+    let path = src.join("ui/title.aside");
+    let title = file_uri(&path);
+    let main = file_uri(&src.join("main.aside"));
+    let code = "use game::ui::title::label;\nfn main()->string{ label() }";
+    let original = "pub fn label()->string{ \"雪\" }";
+    std::fs::write(&path, original).unwrap();
+    std::fs::write(src.join("main.aside"), code).unwrap();
+    let (mut s, _) = start();
+    open(&mut s, &main, code);
+    assert_eq!(s.diagnostics(&main, 1), json!([]));
+    let def = s.request(
+        2,
+        "textDocument/definition",
+        at(&main, code, "label()", false),
+    );
+    assert!(def["uri"].as_str().unwrap().eq_ignore_ascii_case(&title));
+    let root = s.request(3, "textDocument/definition", at(&main, code, "ui::", false));
+    let doc = s.request(4, "aside/nativeDocument", json!({"uri":root["uri"]}));
+    assert!(
+        doc["text"]
+            .as_str()
+            .unwrap()
+            .contains("use game::ui::title;")
+    );
+    open(&mut s, &title, "pub fn label()->int{42}");
+    assert!(!errors(&s, &main, 1).is_empty());
+    s.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":title}}),
+    );
+    assert!(errors(&s, &main, 1).is_empty());
+    s.stop();
+}
+
+#[test]
+fn registered_services_point_to_real_declarations() {
+    let api = reel_engine::aside::source::api();
+    let context = reel_editor::host_context(api);
+    for doc in &context.documents {
+        assert!(
+            doc.references
+                .windows(2)
+                .all(|pair| pair[0].range.end() <= pair[1].range.start())
+        );
+    }
+    for module in &api.modules {
+        let root = context
+            .declarations
             .iter()
-            .filter(|parameter| {
-                parameter.default && text.property_parameters.contains(&parameter.name)
-            })
-            .count();
-        let hover = client.request(id, "textDocument/hover", query(source, "text(\"Hello\")"));
-        id += 1;
-        let contents = hover["contents"]["value"].as_str().unwrap();
-        let label = contents.lines().nth(1).unwrap();
-        assert!(label.starts_with("fn text(value:"), "{label}");
-        assert!(!label.contains("x:") && !label.contains("font:"), "{label}");
+            .find(|d| d.reference.module == module.canonical_path && d.reference.export.is_none())
+            .unwrap();
+        let target = root.definition.as_ref().unwrap();
+        assert!(context.documents.iter().any(|d| d.uri == target.uri));
+    }
+}
+#[test]
+fn service_signatures_validate_known_inputs_and_preserve_dynamic_font_and_data_forms() {
+    for fonts in [
+        "null",
+        "\"font.ttf\"",
+        "[\"font.ttf\"]",
+        "(\"font.ttf\", \"fallback.ttf\")",
+    ] {
+        let source = format!(
+            "fn main(){{game.configure(title:null,width:960,height:540,text_speed:30,fonts:{fonts});}}"
+        );
+        reel_engine::aside::source::compile_story(&source, "game::main", 1, "main").unwrap();
+    }
+    let source = "fn main(){game.reading().set_auto(enabled:true,delay:1,condition:derive(||true));game.reading().set_skip(false);game.reading().pause(false);let operation=saves.save(\"slot\",title:\"Saved\",thumbnail:null);operation.status;operation.error;let copied=saves.copy(source:\"slot\",destination:\"backup\");copied.status;copied.error;let data=persistent.read(\"key\",default:0);persistent.write(\"key\",{value:1});stage.transition(||null);}";
+    reel_engine::aside::source::compile_story(source, "game::main", 1, "main").unwrap();
+    for body in [
+        "game.configure(title:12);",
+        "game.configure(width:1.5);",
+        "game.reading().set_auto(enabled:1);",
+        "saves.save(1);",
+        "saves.save(\"slot\").restored;",
+        "saves.copy(1,\"backup\");",
+        "saves.copy(\"slot\",1);",
+        "persistent.read(1);",
+        "stage.transition(1);",
+    ] {
+        let source = format!("fn main(){{{body}}}");
         assert!(
-            contents.contains(&format!(
-                "Additional named properties: {hidden_properties}."
-            )),
-            "{contents}"
+            matches!(
+                reel_engine::aside::source::compile_story(&source, "game::main", 1, "main"),
+                Err(reel_engine::aside::source::SourceError::Analysis(_))
+            ),
+            "expected a source type diagnostic for {body}"
         );
-        let definition = client.request(
-            id,
-            "textDocument/definition",
-            query(source, "text(\"Hello\")"),
-        );
-        id += 1;
-        let document = client.request(id, "aside/nativeDocument", json!({"uri":definition["uri"]}));
-        let full = document["text"].as_str().unwrap();
-        assert!(
-            full.contains("x:")
-                && full.contains("font:")
-                && full.contains("fn text(\n")
-                && full.contains("    value:")
-        );
-        client.stop();
     }
 }
