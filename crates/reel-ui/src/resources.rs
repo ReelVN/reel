@@ -728,9 +728,9 @@ impl ResourceSnapshot {
     /// Capture prepared leases from independent resource producers. Existing
     /// snapshots survive retirement; a new snapshot cannot admit retired data.
     pub fn capture(
-        mut resources: impl ExactSizeIterator<Item = Result<ResourceLease, ResourceError>>,
+        mut resources: impl Iterator<Item = Result<ResourceLease, ResourceError>>,
     ) -> Result<Self, ResourceError> {
-        let mut leases = Vec::with_capacity(resources.len());
+        let mut leases = Vec::with_capacity(resources.size_hint().0);
         let collected = resources.try_for_each(|lease| {
             let lease = lease?;
             if lease.is_retired() {

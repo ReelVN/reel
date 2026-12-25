@@ -3358,6 +3358,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "stats_alloc",
  "tempfile",
  "toml",
  "ui-events-winit",

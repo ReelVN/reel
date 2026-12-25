@@ -1126,15 +1126,12 @@ pub(crate) fn build_frame(
     };
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Compile);
     let snapshot = reel_ui::resources::ResourceSnapshot::capture(
-        (0..resources.len() + images.len() + transitions.len()).map(|index| {
-            if index < resources.len() {
-                Ok(resources[index].clone())
-            } else if index < resources.len() + images.len() {
-                Ok(images[index - resources.len()].clone())
-            } else {
-                Ok(transitions[index - resources.len() - images.len()].clone())
-            }
-        }),
+        resources
+            .iter()
+            .chain(images)
+            .chain(transitions)
+            .cloned()
+            .map(Ok),
     )
     .map_err(|error| -> Error {
         use reel_ui::resources::ResourceError;

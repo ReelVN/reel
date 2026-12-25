@@ -1,0 +1,28 @@
+fn actor(source, left, drift) {
+    let portrait = image(source, x: left, y: 24, width: 400, height: 520, opacity: 0.2);
+    repeat(sequence(
+        tween(portrait, opacity: 1, x: left + drift, duration: 0.85, easing: "sine_in_out"),
+        tween(portrait, opacity: 0.2, x: left, duration: 0.85, easing: "sine_in_out")
+    )).run();
+    portrait
+}
+
+fn main() {
+    game.configure(width: 960, height: 544, frame_rate: 60);
+    let line = game.dialogue();
+    let left = actor("left.webp", -60, 50);
+    let center = actor("center.webp", 300, -40);
+    let right = actor("right.webp", 620, -55);
+    stage.replace(stack(width: 960, height: 544) {
+        image("station.webp", width: 960, height: 544);
+        left;
+        right;
+        center;
+        stack(x: 32, y: 370, width: 896, height: 154, background: "#142039e8") {
+            text("Mira", x: 26, y: 14, font_size: 24, color: "#f8df86");
+            text(value: bind(line.text), reveal: bind(line.reveal), x: 26, y: 52,
+                 width: 840, font_size: 21, color: "#fafafb");
+        }
+    });
+    narrator("The departure board still says seven minutes. We have enough time to find the blue notebook, buy three tickets, and get everyone on the train before it leaves the station.");
+}
