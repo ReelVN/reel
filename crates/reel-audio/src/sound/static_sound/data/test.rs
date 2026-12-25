@@ -5,48 +5,7 @@ use crate::frame::Frame;
 use super::StaticSoundData;
 
 #[test]
-fn duration() {
-	let static_sound = StaticSoundData {
-		sample_rate: 1,
-		frames: vec![Frame::from_mono(0.0); 4].into(),
-		settings: Default::default(),
-		slice: None,
-	};
-	assert_eq!(static_sound.duration(), Duration::from_secs(4));
-}
-
-#[test]
-fn unsliced_duration() {
-	let static_sound = StaticSoundData {
-		sample_rate: 1,
-		frames: vec![Frame::from_mono(0.0); 4].into(),
-		settings: Default::default(),
-		slice: Some((2, 3)),
-	};
-	assert_eq!(static_sound.unsliced_duration(), Duration::from_secs(4));
-}
-
-#[test]
-fn sliced_duration() {
-	let static_sound = StaticSoundData {
-		sample_rate: 1,
-		frames: vec![Frame::from_mono(0.0); 4].into(),
-		settings: Default::default(),
-		slice: None,
-	};
-	assert_eq!(static_sound.duration(), Duration::from_secs(4));
-
-	let static_sound = StaticSoundData {
-		sample_rate: 1,
-		frames: vec![Frame::from_mono(0.0); 4].into(),
-		settings: Default::default(),
-		slice: Some((2, 3)),
-	};
-	assert_eq!(static_sound.duration(), Duration::from_secs(1));
-}
-
-#[test]
-fn slice() {
+fn slice_keeps_the_original_duration_and_offsets_frames() {
 	let static_sound = StaticSoundData {
 		sample_rate: 1,
 		frames: (0..10).map(|i| Frame::from_mono(i as f32)).collect(),
@@ -54,6 +13,8 @@ fn slice() {
 		slice: None,
 	}
 	.slice(3.0..6.0);
+	assert_eq!(static_sound.duration(), Duration::from_secs(3));
+	assert_eq!(static_sound.unsliced_duration(), Duration::from_secs(10));
 	for i in 0..3 {
 		assert_eq!(
 			static_sound.frame_at_index(i),

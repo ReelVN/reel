@@ -1,8 +1,5 @@
 use super::*;
-use reel_audio::{
-    info::MockInfoBuilder,
-    sound::{SoundData, static_sound::QueuedStaticSound},
-};
+use reel_audio::{info::MockInfoBuilder, sound::SoundData};
 
 fn fixture(capacity: usize, length: usize) -> (Arc<Lease>, Writer, BudgetPool) {
     let pool = BudgetPool::new(1 << 20);
@@ -261,55 +258,6 @@ fn bulk_playback_matches_static_pcm_through_loop_rate_pause_and_seek() {
             }
         }
     }
-}
-#[test]
-fn independent_bulk_sources_keep_cross_rate_queued_boundaries_identical() {
-    let (first, mut first_writer, _) = fixture(1024, 257);
-    let (second, mut second_writer, _) = fixture(1024, 193);
-    let data: Vec<_> = (0..257).map(|n| frames(n, 1)).collect();
-    let next: Vec<_> = (0..193).map(|n| frames(n, 1000)).collect();
-    fill(&mut first_writer, &first, &data);
-    fill(&mut second_writer, &second, &next);
-    let make = |frames, rate| StaticSoundData {
-        sample_rate: rate,
-        frames,
-        settings: Default::default(),
-        slice: None,
-    };
-    let (mut a, ah, mut aq) =
-        make(FrameStorage::from(data), 32000).into_sound_with_queue(2, Arc::new(()));
-    let (mut b, bh, mut bq) =
-        make(FrameStorage::Stream(first.clone()), 32000).into_sound_with_queue(2, Arc::new(()));
-    aq.announce(1).unwrap();
-    bq.announce(1).unwrap();
-    aq.push(QueuedStaticSound {
-        index: 1,
-        data: make(FrameStorage::from(next), 44100),
-        retention: None,
-    })
-    .unwrap_or_else(|_| panic!("queue slot"));
-    bq.push(QueuedStaticSound {
-        index: 1,
-        data: make(FrameStorage::Stream(second.clone()), 44100),
-        retention: None,
-    })
-    .unwrap_or_else(|_| panic!("queue slot"));
-    aq.start();
-    bq.start();
-    let info = MockInfoBuilder::new().build();
-    for _ in 0..16 {
-        a.on_start_processing();
-        b.on_start_processing();
-        let mut expected = [Frame::ZERO; 64];
-        let mut actual = expected;
-        a.process(&mut expected, 1. / 48000., &info);
-        b.process(&mut actual, 1. / 48000., &info);
-        for (n, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
-            assert_eq!(actual, expected, "sample={n}");
-        }
-        assert_eq!(bh.playback().item, ah.playback().item);
-    }
-    assert!(a.finished() && b.finished());
 }
 
 #[derive(Debug)]

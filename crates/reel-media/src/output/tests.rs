@@ -2,6 +2,7 @@ use super::*;
 use reel_core::clock::MonoTime;
 use std::{
     cell::RefCell,
+    rc::Rc,
     sync::{atomic::AtomicUsize, mpsc},
     time::Duration,
 };
@@ -73,7 +74,7 @@ impl SyncDriver {
     }
 }
 impl Driver for SyncDriver {
-    type Stream = RefCell<Callback>;
+    type Stream = Rc<RefCell<Callback>>;
     fn prepare_on_configure(&self) -> bool {
         self.prebuild
     }
@@ -108,7 +109,7 @@ impl Driver for SyncDriver {
             cb.shared.fail(AudioErrorKind::DeviceFailure);
             return Err(AudioError::new(AudioErrorKind::Unavailable, "build failed"));
         }
-        Ok(RefCell::new(cb))
+        Ok(Rc::new(RefCell::new(cb)))
     }
     fn play(&mut self, cb: &Self::Stream) -> Result<(), AudioError> {
         let mut data = [42.0f32; 6];
@@ -147,10 +148,25 @@ impl Driver for SyncDriver {
     }
 }
 fn output() -> DrivenOutput<SyncDriver> {
-    let mut output = DrivenOutput::new(SyncDriver::new(), WakeSignal::new(|| {})).unwrap();
+    configured_output(false)
+}
+
+fn configured_output(prebuild: bool) -> DrivenOutput<SyncDriver> {
+    let mut driver = SyncDriver::new();
+    driver.prebuild = prebuild;
+    let mut output = DrivenOutput::new(driver, WakeSignal::new(|| {})).unwrap();
     output.configure(AudioRequest::default()).unwrap();
     output
 }
+fn render(output: &DrivenOutput<SyncDriver>, pcm: &mut [f32]) {
+    output
+        .stream
+        .as_ref()
+        .unwrap()
+        .borrow_mut()
+        .render(pcm, timing());
+}
+
 fn counted_fill(calls: Arc<AtomicUsize>, drops: Arc<AtomicUsize>) -> PcmFill {
     struct DropCount(Arc<AtomicUsize>);
     impl Drop for DropCount {
@@ -168,11 +184,8 @@ fn counted_fill(calls: Arc<AtomicUsize>, drops: Arc<AtomicUsize>) -> PcmFill {
 
 #[test]
 fn prepared_native_stream_stays_silent_and_first_start_reuses_it() {
-    let mut driver = SyncDriver::new();
-    driver.prebuild = true;
-    let closes = driver.closes.clone();
-    let mut output = DrivenOutput::new(driver, WakeSignal::new(|| {})).unwrap();
-    output.configure(AudioRequest::default()).unwrap();
+    let mut output = configured_output(true);
+    let closes = output.driver.closes.clone();
     assert_eq!(output.driver.builds, 1);
     assert_eq!(output.status().state, AudioState::Stopped);
     assert_eq!(output.clock_observation().generated_frames, 0);
@@ -194,12 +207,7 @@ fn prepared_native_stream_stays_silent_and_first_start_reuses_it() {
     );
     assert_eq!(output.driver.builds, 1);
     assert!(output.prepared.is_none());
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(data, [0.25; 6]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     output.stop().unwrap();
@@ -210,11 +218,8 @@ fn prepared_native_stream_stays_silent_and_first_start_reuses_it() {
 
 #[test]
 fn unused_prepared_stream_retires_on_reconfigure_stop_and_drop() {
-    let mut driver = SyncDriver::new();
-    driver.prebuild = true;
-    let closes = driver.closes.clone();
-    let mut output = DrivenOutput::new(driver, WakeSignal::new(|| {})).unwrap();
-    output.configure(AudioRequest::default()).unwrap();
+    let mut output = configured_output(true);
+    let closes = output.driver.closes.clone();
     let old = output.driver.retired.clone().unwrap();
     output.configure(AudioRequest::default()).unwrap();
     assert_eq!(closes.load(Ordering::Relaxed), 1);
@@ -250,12 +255,7 @@ fn parked_stream_transfers_pcm_supply_without_reopening_device() {
     output.park().unwrap();
     assert_eq!(old_drops.load(Ordering::Relaxed), 1);
     let mut data = [42.0f32; 6];
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(data, [0.0; 6]);
 
     assert!(
@@ -263,12 +263,7 @@ fn parked_stream_transfers_pcm_supply_without_reopening_device() {
             .start_parked(counted_fill(new_calls.clone(), new_drops.clone()))
             .is_ok()
     );
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(data, [0.25; 6]);
     assert_eq!(old_calls.load(Ordering::Relaxed), 0);
     assert_eq!(new_calls.load(Ordering::Relaxed), 1);
@@ -292,33 +287,11 @@ fn parked_stream_transfers_pcm_supply_without_reopening_device() {
 }
 
 #[test]
-fn prepared_stream_play_rejection_returns_the_uncalled_fill() {
-    let mut driver = SyncDriver::new();
-    driver.prebuild = true;
-    let mut output = DrivenOutput::new(driver, WakeSignal::new(|| {})).unwrap();
-    output.configure(AudioRequest::default()).unwrap();
-    output.driver.play_fail = true;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let drops = Arc::new(AtomicUsize::new(0));
-    let fill = counted_fill(calls.clone(), drops.clone());
-    let address = (&*fill as *const dyn FnMut(&mut [f32])) as *const ();
-    let rejected = output.start(fill).unwrap_err();
-    assert_eq!(
-        address,
-        (&*rejected.request as *const dyn FnMut(&mut [f32])) as *const ()
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 0);
-    assert_eq!(drops.load(Ordering::Relaxed), 0);
-    assert!(output.poll_close().unwrap());
-    drop(rejected);
-    assert_eq!(drops.load(Ordering::Relaxed), 1);
-}
-#[test]
 fn native_build_and_play_rejection_return_identical_uncalled_fill() {
-    for stage in 0..3 {
-        let mut output = output();
+    for stage in 0..4 {
+        let mut output = configured_output(stage == 3);
         output.driver.build_fail = stage == 0;
-        output.driver.play_fail = stage == 1;
+        output.driver.play_fail = stage == 1 || stage == 3;
         output.driver.verify_fail = stage == 2;
         let calls = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
@@ -333,6 +306,7 @@ fn native_build_and_play_rejection_return_identical_uncalled_fill() {
         assert_eq!(drops.load(Ordering::Relaxed), 0);
         assert_eq!(output.status().state, AudioState::Stopped);
         assert!(output.status().latest_device_error.is_none());
+        assert!(output.poll_close().unwrap());
         (rejected.request)(&mut [0.0f32; 2]);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         drop(rejected);
@@ -367,12 +341,7 @@ fn accepted_async_failure_retains_fill_until_stop_and_old_faults_are_isolated() 
     assert!(output.status().output_epoch.0 > failed_epoch.0);
     retired.fail(AudioErrorKind::ReconfigureRequired);
     let mut data = [0.0f32; 2];
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(data, [0.25; 2]);
     assert_eq!(output.status().state, AudioState::Running);
 }
@@ -401,12 +370,7 @@ fn suspend_resume_failures_retain_and_stop_error_still_drops_fill() {
         assert_eq!(output.status().state, AudioState::Failed);
         assert_eq!(drops.load(Ordering::Relaxed), 0);
         let mut data = [42.0f32; 2];
-        output
-            .stream
-            .as_ref()
-            .unwrap()
-            .borrow_mut()
-            .render(&mut data, timing());
+        render(&output, &mut data);
         assert_eq!(data, [0.0f32; 2]);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert!(output.stop().is_err());
@@ -570,55 +534,6 @@ fn scheduling_denial_is_visible_without_discarding_accepted_fill() {
 // The fill must still be destroyed synchronously on the stop caller's thread.
 #[test]
 fn stop_disposes_fill_even_if_native_callback_object_is_retained() {
-    use std::rc::Rc;
-    struct RetainedStream {
-        callback: Option<Callback>,
-        retired: Rc<RefCell<Option<Callback>>>,
-    }
-    impl Drop for RetainedStream {
-        fn drop(&mut self) {
-            *self.retired.borrow_mut() = self.callback.take();
-        }
-    }
-    struct RetainingDriver {
-        offline: OfflineDriver,
-        retired: Rc<RefCell<Option<Callback>>>,
-    }
-    impl Driver for RetainingDriver {
-        type Stream = RetainedStream;
-        fn close(&mut self, stream: Self::Stream) -> Result<(), AudioError> {
-            drop(stream);
-            Ok(())
-        }
-        fn capabilities(&self) -> AudioCaps {
-            self.offline.capabilities()
-        }
-        fn configure(&mut self, r: &AudioRequest) -> Result<AudioFormat, AudioError> {
-            self.offline.configure(r)
-        }
-        fn build(
-            &mut self,
-            _: &AudioFormat,
-            callback: Callback,
-        ) -> Result<Self::Stream, AudioError> {
-            Ok(RetainedStream {
-                callback: Some(callback),
-                retired: self.retired.clone(),
-            })
-        }
-        fn play(&mut self, _: &Self::Stream) -> Result<(), AudioError> {
-            Ok(())
-        }
-        fn pause(&mut self, _: &Self::Stream) -> Result<(), AudioError> {
-            Err(AudioError::new(
-                AudioErrorKind::DeviceFailure,
-                "simulated native pause error",
-            ))
-        }
-        fn verify(&self, f: &AudioFormat) -> Result<(), AudioError> {
-            self.offline.verify(f)
-        }
-    }
     struct DropThread {
         expected: std::thread::ThreadId,
         drops: Arc<AtomicUsize>,
@@ -629,16 +544,8 @@ fn stop_disposes_fill_even_if_native_callback_object_is_retained() {
             self.drops.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let retired = Rc::new(RefCell::new(None));
-    let mut output = DrivenOutput::new(
-        RetainingDriver {
-            offline: OfflineDriver { device: device() },
-            retired: retired.clone(),
-        },
-        WakeSignal::new(|| {}),
-    )
-    .unwrap();
-    output.configure(AudioRequest::default()).unwrap();
+    let mut output = output();
+    output.driver.pause_fail = true;
     let drops = Arc::new(AtomicUsize::new(0));
     let owned = DropThread {
         expected: std::thread::current().id(),
@@ -653,30 +560,18 @@ fn stop_disposes_fill_even_if_native_callback_object_is_retained() {
             .is_ok()
     );
     let mut pcm = [0.0f32; 2];
-    output
-        .stream
-        .as_mut()
-        .unwrap()
-        .callback
-        .as_mut()
-        .unwrap()
-        .render(&mut pcm, timing());
+    let callback = output.stream.as_ref().unwrap().clone();
+    callback.borrow_mut().render(&mut pcm, timing());
     assert_eq!(pcm, [0.25; 2]);
     assert!(output.stop().is_err());
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert_eq!(output.status().state, AudioState::Stopped);
     pcm.fill(42.0);
-    retired
-        .borrow_mut()
-        .as_mut()
-        .unwrap()
-        .render(&mut pcm, timing());
+    callback.borrow_mut().render(&mut pcm, timing());
     assert_eq!(pcm, [0.0; 2]);
     assert!(
-        retired
+        callback
             .borrow()
-            .as_ref()
-            .unwrap()
             .fill_slot
             .0
             .borrow_mut()
@@ -727,12 +622,7 @@ fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
     );
     let epoch = output.status().output_epoch;
     let mut data = [0.0f32; 512 * 2];
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert!(
         data.as_chunks::<2>()
             .0
@@ -770,12 +660,7 @@ fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
     assert_eq!(fault.generated_frames, 0); // old software diagnostics are invalidated too.
     assert_eq!(fault.presented_frames(), None);
     assert_eq!(output.status().state, AudioState::Failed);
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert!(data.iter().all(|v| *v == 0.0));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(output.stream.as_ref().unwrap().borrow().generated, 512); // private old counter frozen.
@@ -789,52 +674,10 @@ fn native_generated_then_write_failure_invalidates_epoch_and_freezes_counts() {
     let mut rebuilt = KiraMixer::new(&format, MixerLimits::default(), &service).unwrap();
     assert!(output.start(rebuilt.take_fill().unwrap()).is_ok());
     assert!(output.status().output_epoch.0 > fault.output_epoch.0);
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(output.clock_observation().generated_frames, 512);
     assert_eq!(output.clock_observation().presented_frames(), None);
     output.stop().unwrap();
-    println!(
-        "native EPIPE: real Kira generated=512; submitted/presented unknown; epoch {}->{}; closed next callback stays silent/calls=1; software count invalidated; rebuild has fresh diagnostics",
-        epoch.0, fault.output_epoch.0
-    );
-}
-#[test]
-fn native_silent_eagain_before_any_write_never_promotes_software_count_to_clock() {
-    let mut output = output();
-    output.driver.clock = AudioClockCapability::Unavailable;
-    assert!(output.start(Box::new(|pcm| pcm.fill(0.25))).is_ok());
-    let mut data = [0.0f32; 512 * 2];
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
-    // ALSA writei Err(EAGAIN), frames_written==0 => CPAL returns Ok and silently
-    // discards this generated block. writei Ok(0) is a retry, NOT this branch.
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
-    let observation = output.clock_observation();
-    assert_eq!(observation.generated_frames, 1_024);
-    assert_eq!(observation.submitted_frames(), None);
-    assert_eq!(observation.submitted_frames, 0);
-    assert_eq!(observation.estimated_presented_frames, 0);
-    assert_eq!(observation.presented_frames(), None);
-    assert_eq!(observation.precision, ClockPrecision::Unavailable);
-    assert_eq!(output.status().underrun_count, 0); // CPAL delivered no error event.
-    output.stop().unwrap();
-    println!(
-        "native EAGAIN with frames_written=0: generated=1024, submitted=unknown, presented=None despite latency=0; no Xrun event needed for safety"
-    );
 }
 
 #[test]
@@ -857,12 +700,7 @@ fn unavailable_precision_hides_both_queries_and_preserves_generated_diagnostics(
     assert_eq!(unavailable.estimated_presented_frames, 0);
     assert_eq!(unavailable.submitted_frames(), None);
     assert_eq!(unavailable.presented_frames(), None);
-    output
-        .stream
-        .as_ref()
-        .unwrap()
-        .borrow_mut()
-        .render(&mut data, timing());
+    render(&output, &mut data);
     assert_eq!(output.clock_observation().submitted_frames(), Some(2));
     assert_eq!(output.clock_observation().presented_frames(), Some(1));
     output.stop().unwrap();

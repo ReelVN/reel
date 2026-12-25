@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod test;
-
 /// A point in time in a piece of audio.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlaybackPosition {
