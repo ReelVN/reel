@@ -67,7 +67,7 @@ fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFram
             max_bytes: 64 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(8, 1 << 20).map_err(error)?;
+    let mut registry = ResourceRegistry::new(8).map_err(error)?;
     let mut handles = Vec::new();
     let mut images = Vec::new();
     for image in 0..if kind >= 3 { 2 } else { 1 } {

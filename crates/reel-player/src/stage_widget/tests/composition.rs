@@ -275,13 +275,6 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         duration: None,
         extent: [1000., 700.],
     };
-    let pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 32,
-            max_bytes: 1 << 20,
-        },
-    );
     let make_node = |frames: &[ParticleFrame]| ParticleNode {
         source: "sprite.png".into(),
         origin: None,
@@ -314,7 +307,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         .unwrap();
     stage.replace(id).unwrap();
     let mut view = StageView::capture(&stage);
-    let mut registry = reel_ui::resources::ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = reel_ui::resources::ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             reel_core::identity::ResourceVersion {
@@ -331,7 +324,6 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
                 },
                 encoding: reel_ui::resources::ColorEncoding::Srgb,
             },
-            pool.reserve(32).unwrap(),
         )
         .unwrap();
     let picture = Arc::make_mut(view.root.as_mut().unwrap());

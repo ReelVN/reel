@@ -26,8 +26,7 @@ pub(super) fn load(
         version: ContentVersion(*blake3::hash(&bytes).as_bytes()),
     };
     let bytes = OwnedBytes::new(bytes, ticket).map_err(|e| format!("font bytes: {e:?}"))?;
-    let mut registry =
-        ResourceRegistry::new(1, 64 << 10).map_err(|e| format!("font registry: {e:?}"))?;
+    let mut registry = ResourceRegistry::new(1).map_err(|e| format!("font registry: {e:?}"))?;
     let handle = registry
         .register_font(version, bytes)
         .map_err(|e| format!("font: {e:?}"))?;

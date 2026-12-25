@@ -12,9 +12,7 @@ use reel_core::{
 };
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
-    resources::{
-        ColorEncoding, ImageDescriptor, OwnedResource, PixelReservation, PreparedResource,
-    },
+    resources::{ColorEncoding, ImageDescriptor, ResourceData, PreparedResource},
 };
 use std::{
     io::Cursor,
@@ -107,11 +105,7 @@ pub(super) enum PixelSource {
 
 pub(super) enum ImageTask {
     Probe,
-    Pixels {
-        source: PixelSource,
-        allocation: PixelReservation,
-        reload: bool,
-    },
+    Pixels { source: PixelSource, reload: bool },
 }
 
 struct ImageJob {
@@ -125,7 +119,7 @@ struct ImageJob {
 pub(super) enum ImageResult {
     Probed(OwnedBytes, DecodePlan),
     Prepared(PreparedResource),
-    Reloaded(OwnedResource),
+    Reloaded(ResourceData),
 }
 
 pub(super) struct ImageEvent {
@@ -167,22 +161,16 @@ impl ImageDecoder {
         temporary: BudgetTicket,
         completion: BudgetTicket,
     ) -> Result<WorkId, Rejected<OwnedBytes>> {
-        let (output, metadata) = match &task {
-            ImageTask::Probe => (0, 0),
-            ImageTask::Pixels { source, .. } => {
-                let output = match source {
-                    PixelSource::Transferred(_) => 0,
-                    PixelSource::Copy(_, ticket) | PixelSource::Decode { output: ticket, .. } => {
-                        ticket.bytes()
-                    }
-                };
-                (output, OwnedResource::PIXEL_METADATA_BYTES)
-            }
+        let output = match &task {
+            ImageTask::Pixels {
+                source: PixelSource::Copy(_, ticket) | PixelSource::Decode { output: ticket, .. },
+                ..
+            } => ticket.bytes(),
+            _ => 0,
         };
         let bytes = match checked_bytes(&[
             input.ticket().bytes(),
             output,
-            metadata,
             temporary.bytes(),
             completion.bytes(),
             size_of::<ImageJob>() as u64,
@@ -243,12 +231,8 @@ impl ImageJob {
                     let plan = probe(input.as_slice(), temporary.bytes())?;
                     Ok(ImageResult::Probed(input, plan))
                 }
-                ImageTask::Pixels {
-                    source,
-                    allocation,
-                    reload,
-                } => {
-                    let resource = source.bind(input, allocation, temporary.bytes(), cancelled)?;
+                ImageTask::Pixels { source, reload } => {
+                    let resource = source.bind(input, temporary.bytes(), cancelled)?;
                     if reload {
                         return Ok(ImageResult::Reloaded(resource));
                     }
@@ -275,15 +259,14 @@ impl PixelSource {
     fn bind(
         self,
         input: OwnedBytes,
-        allocation: PixelReservation,
         temporary: u64,
         cancelled: &AtomicBool,
-    ) -> Result<OwnedResource, String> {
+    ) -> Result<ResourceData, String> {
         match self {
-            Self::Transferred(header) => header.bind(input, allocation),
+            Self::Transferred(header) => header.bind(input),
             Self::Copy(header, output) => {
                 let data = input.as_slice()[header.header_len()..].to_vec();
-                header.bind(owned_pixels(data, output)?, allocation)
+                header.bind(owned_pixels(data, output)?)
             }
             Self::Decode {
                 size,
@@ -297,7 +280,7 @@ impl PixelSource {
                     png_helper,
                     cancelled,
                 )?;
-                Ok(rgba8(allocation, size, owned_pixels(data, output)?))
+                Ok(rgba8(size, owned_pixels(data, output)?))
             }
         }
     }
@@ -311,28 +294,20 @@ fn owned_pixels(data: Vec<u8>, mut output: BudgetTicket) -> Result<OwnedBytes, S
 }
 
 impl PreparedPixels {
-    fn bind(
-        self,
-        pixels: OwnedBytes,
-        allocation: PixelReservation,
-    ) -> Result<OwnedResource, String> {
+    fn bind(self, pixels: OwnedBytes) -> Result<ResourceData, String> {
         Ok(match self {
-            Self::Raster(header) => rgba8(allocation, header.size(), pixels),
+            Self::Raster(header) => rgba8(header.size(), pixels),
             Self::Texture(header) => {
                 let payload =
                     TexturePayload::new(header.descriptor(), pixels).map_err(|e| e.to_string())?;
-                allocation.texture(payload)
+                ResourceData::texture(payload)
             }
         })
     }
 }
 
-fn rgba8(
-    allocation: PixelReservation,
-    [width, height]: [u32; 2],
-    pixels: OwnedBytes,
-) -> OwnedResource {
-    allocation.image(
+fn rgba8([width, height]: [u32; 2], pixels: OwnedBytes) -> ResourceData {
+    ResourceData::image(
         ImageDescriptor {
             width,
             height,

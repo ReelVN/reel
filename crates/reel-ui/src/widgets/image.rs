@@ -1026,7 +1026,7 @@ mod tests {
                 max_bytes: 4096,
             },
         );
-        let mut registry = ResourceRegistry::new(2, 8192).unwrap();
+        let mut registry = ResourceRegistry::new(2).unwrap();
         let version = |key: &str| ResourceVersion {
             key: AssetKey(key.into()),
             version: ContentVersion([0; 32]),

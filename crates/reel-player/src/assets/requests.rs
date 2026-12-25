@@ -1,28 +1,21 @@
 //! Load identities own their source until take or cancellation. The order index
 //! keeps admission deterministic across table growth and out-of-order completion.
 use super::*;
-use hashbrown::HashTable;
-use reel_core::budget::{BudgetTicket, collections::reserve_table};
-
-struct Slot {
-    id: LoadId,
-    load: Load,
-    _source: BudgetTicket,
-}
+use hashbrown::HashMap;
 
 #[derive(Default)]
 pub(super) struct Loads {
-    slots: HashTable<Slot>,
-    storage: Option<BudgetTicket>,
-    // Only local candidates. A ticket leaves this list during IO or decoding.
+    slots: HashMap<LoadId, Load>,
     order: Vec<LoadId>,
     changed: bool,
     admission: driver::Admission,
-    order_storage: Option<BudgetTicket>,
     wake_on_release: Option<WakeSignal>,
 }
 
 impl Loads {
+    // The client queue includes completed results until take or cancellation.
+    pub(super) const MAX_PENDING: usize = 4096;
+
     pub(super) fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
@@ -32,16 +25,16 @@ impl Loads {
     }
 
     pub(super) fn get(&self, id: &LoadId) -> Option<&Load> {
-        Some(&self.slots.find(id.0, |slot| slot.id == *id)?.load)
+        self.slots.get(id)
     }
 
     pub(super) fn get_mut(&mut self, id: &LoadId) -> Option<&mut Load> {
-        Some(&mut self.slots.find_mut(id.0, |slot| slot.id == *id)?.load)
+        self.slots.get_mut(id)
     }
 
     #[cfg(test)]
     pub(super) fn values(&self) -> impl Iterator<Item = &Load> {
-        self.slots.iter().map(|slot| &slot.load)
+        self.slots.values()
     }
 
     pub(super) fn clear(&mut self) {
@@ -53,103 +46,37 @@ impl Loads {
     }
 
     pub(super) fn remove(&mut self, id: &LoadId) -> Option<Load> {
-        let (slot, _) = self
-            .slots
-            .find_entry(id.0, |slot| slot.id == *id)
-            .ok()?
-            .remove();
+        let load = self.slots.remove(id)?;
         if self.is_empty() {
             self.clear();
         } else {
             self.unschedule(*id);
             // Cancelling an exclusive candidate releases later decodes from
             // its workspace barrier even though no worker will report it.
-            if matches!(slot.load.phase, Phase::Image(..)) {
+            if matches!(load.phase, Phase::Image(..)) {
                 self.retry();
             }
             if let Some(wake) = self.wake_on_release.take() {
                 wake.wake();
             }
         }
-        Some(slot.load)
-    }
-
-    fn reserve(&mut self, pool: &BudgetPool, load: &Load) -> Result<BudgetTicket, RejectReason> {
-        let bytes = load.source.key.0.capacity() as u64;
-        // Check growth with room for the first delivery. The actual blob and
-        // descriptor are reserved only on a miss, not once per queued request.
-        let key_len = load.source.key.0.len();
-        let delivery = match load.kind {
-            AssetKind::Bytes => 0,
-            AssetKind::Image if load.image_use == ImageUse::Reload => {
-                OwnedResource::PIXEL_METADATA_BYTES
-            }
-            AssetKind::Image => {
-                OwnedResource::PIXEL_METADATA_BYTES + OwnedResource::base_descriptor_bytes(key_len)
-            }
-            AssetKind::Font | AssetKind::EffectShader => {
-                OwnedResource::BLOB_METADATA_BYTES + OwnedResource::base_descriptor_bytes(key_len)
-            }
-        };
-        let mut source = pool.reserve(bytes + delivery)?;
-        // Keep space for every admitted worker to return to the queue.
-        if self.slots.len() == self.order.capacity() {
-            let capacity = self.order.capacity().max(2) * 2;
-            let mut ticket = pool.reserve((capacity * size_of::<LoadId>()) as u64)?;
-            self.order
-                .try_reserve_exact(capacity - self.order.len())
-                .map_err(|_| RejectReason::new(RejectCode::OutOfMemory, "asset request order"))?;
-            ticket.resize((self.order.capacity() * size_of::<LoadId>()) as u64)?;
-            self.order_storage = Some(ticket);
-        }
-        reserve_table(&mut self.slots, 1, &mut self.storage, pool, |slot| {
-            slot.id.0
-        })?;
-        source.resize(bytes)?;
-        Ok(source)
+        Some(load)
     }
 
     pub(super) fn insert(
         &mut self,
         id: LoadId,
         load: Load,
-        storage: &mut AssetStorage,
         wake: &WakeSignal,
     ) -> Result<(), RejectReason> {
-        let key_capacity = load.source.key.0.capacity() as u64;
-        let mut result = self.reserve(&storage.metadata, &load);
-        if result.as_ref().is_err_and(|e| e.code == RejectCode::Busy) {
-            if key_capacity > storage.metadata.snapshot().limits.max_bytes {
-                return Err(RejectReason::invalid(
-                    "asset source exceeds metadata capacity",
-                ));
-            }
-            let before = storage.metadata.available_bytes();
-            storage.origins.make_metadata_room(u64::MAX);
-            if storage.metadata.available_bytes() > before {
-                result = self.reserve(&storage.metadata, &load);
-            }
+        if self.len() == Self::MAX_PENDING {
+            self.wake_on_release.get_or_insert_with(|| wake.clone());
+            return Err(RejectReason::new(
+                RejectCode::Busy,
+                "asset request queue full",
+            ));
         }
-        let source = result.map_err(|error| {
-            if self.is_empty() {
-                self.clear();
-                if error.code == RejectCode::Busy {
-                    return RejectReason::invalid("asset request exceeds available metadata");
-                }
-            } else if error.code == RejectCode::Busy {
-                self.wake_on_release.get_or_insert_with(|| wake.clone());
-            }
-            error
-        })?;
-        self.slots.insert_unique(
-            id.0,
-            Slot {
-                id,
-                load,
-                _source: source,
-            },
-            |slot| slot.id.0,
-        );
+        self.slots.insert(id, load);
         self.order.push(id);
         self.changed = true;
         Ok(())
@@ -191,9 +118,9 @@ impl Loads {
         self.changed = false;
         self.admission = driver::Admission::default();
         self.order.retain(|&id| {
-            let slot = self.slots.find_mut(id.0, |slot| slot.id == id).unwrap();
-            submit(id, &mut slot.load, &mut self.admission);
-            slot.load.phase.needs_submission()
+            let load = self.slots.get_mut(&id).unwrap();
+            submit(id, load, &mut self.admission);
+            load.phase.needs_submission()
         });
     }
 

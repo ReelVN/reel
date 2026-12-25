@@ -331,7 +331,6 @@ fn optimistic_control_proposal_is_reconciled_through_unchanged_ancestors() {
 #[test]
 fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
     use reel_core::{
-        budget::{BudgetCategory, BudgetPool, QueueLimits},
         identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::resources::{ColorEncoding, ResourceRegistry};
@@ -374,14 +373,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         width: 2,
         height: 2,
     };
-    let mask_pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 16,
-        },
-    );
-    let mut masks = ResourceRegistry::new(1, 64 << 10).unwrap();
+    let mut masks = ResourceRegistry::new(1).unwrap();
     let mask = masks
         .register(
             ResourceVersion {
@@ -392,18 +384,10 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb,
             },
-            mask_pool.reserve(16).unwrap(),
         )
         .unwrap();
     let mask = masks.acquire(mask).unwrap();
-    let image_pool = BudgetPool::new(
-        BudgetCategory::CpuOutput,
-        QueueLimits {
-            max_requests: 2,
-            max_bytes: 32,
-        },
-    );
-    let mut registry = ResourceRegistry::new(2, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let original = registry
         .register(
             ResourceVersion {
@@ -414,7 +398,6 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb,
             },
-            image_pool.reserve(16).unwrap(),
         )
         .unwrap();
     let original = registry.acquire(original).unwrap();
@@ -443,7 +426,6 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
                 image: replacement_data,
                 encoding: ColorEncoding::Srgb,
             },
-            image_pool.reserve(16).unwrap(),
         )
         .unwrap();
     let replacement = registry.acquire(replacement).unwrap();
@@ -541,7 +523,7 @@ fn resolved_rgba_asset_records_one_resource_identity() {
             max_bytes: 1024,
         },
     );
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
             ResourceVersion {

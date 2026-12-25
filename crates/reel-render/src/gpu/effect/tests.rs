@@ -32,7 +32,7 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
         fragment.source.as_bytes(),
     )
     .unwrap();
-    let mut registry = ResourceRegistry::new(1, 16384).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_effect_shader(
             ResourceVersion {
@@ -245,7 +245,7 @@ fn coverage_program_frame(
     } else {
         descriptor
     };
-    let mut registry = ResourceRegistry::new(1, 32768).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_effect_shader(
             ResourceVersion {

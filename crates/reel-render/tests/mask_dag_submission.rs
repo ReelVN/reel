@@ -32,7 +32,7 @@ fn split_masks_submit_parameter_updates_with_wgpu() {
 
 fn submit_masks() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(4, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let handles: Vec<_> = (0..4)
         .map(|index: u8| {
             registry

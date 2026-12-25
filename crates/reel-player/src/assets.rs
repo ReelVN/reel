@@ -28,7 +28,7 @@ use reel_core::{prepared_image::TileEncoding, prepared_raster::RasterHeader, tex
 use reel_package::resource_target::ResourceDirectory;
 use reel_ui::{
     frame::{RetainedAsset, RetainedAssetKind},
-    resources::{OwnedResource, ResourceLease},
+    resources::{ResourceData, ResourceLease},
 };
 use std::{
     cell::RefCell,
@@ -44,8 +44,7 @@ pub struct AssetOptions {
     /// Decoded source payload budget: 512 MiB on desktop hosts and 256 MiB
     /// elsewhere by default. Vita shares this allowance with archive metadata.
     pub resident_bytes: u64,
-    /// Retained descriptors and archive indexes. Initial ASB mounting admits
-    /// the parsing peak against the default 32 MiB before service creation.
+    /// Archive index storage, including the ASB parsing peak.
     pub metadata_bytes: u64,
     /// Total encoded input ceiling. Streaming reserves min(128 KiB, one quarter)
     /// within this ceiling; ordinary resources must fit the remaining capacity.
@@ -112,7 +111,7 @@ impl AssetOptions {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LoadId(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssetKind {
@@ -139,12 +138,12 @@ enum Phase {
     Probing(WorkId),
     Decoding(WorkId, [u32; 2]),
     /// The consumer must still confirm that this version is needed.
-    Reloaded(OwnedResource),
+    Reloaded(ResourceData),
     Done(Result<ResourceLease, String>),
     Bytes(OwnedBytes),
     ImageManifest(reel_core::prepared_image::PreparedImage),
-    AtlasResolve(atlas::ViewRequest),
-    AtlasWait(atlas::ViewRequest),
+    AtlasResolve(reel_core::prepared_atlas::PreparedAtlasView),
+    AtlasWait(reel_core::prepared_atlas::PreparedAtlasView),
 }
 
 impl Phase {
@@ -323,7 +322,6 @@ struct AssetStorage {
     input: BudgetPool,
     stream_input: BudgetPool,
     output: BudgetPool,
-    metadata: BudgetPool,
     temporary: BudgetPool,
     io_workspace_bytes: u64,
     completion: BudgetPool,
@@ -456,8 +454,7 @@ impl Assets {
             input: input_pool(options.ordinary_input_bytes()),
             stream_input: input_pool(options.stream_input_bytes()),
             output,
-            origins: origins::Origins::new(metadata.clone()),
-            metadata,
+            origins: origins::Origins::new(),
             io_workspace_bytes: temporary.usage().bytes,
             temporary,
             completion: BudgetPool::new(
@@ -607,7 +604,6 @@ impl Assets {
             adapters.io.as_ref(),
             storage.stream_input.clone(),
             storage.completion.clone(),
-            storage.metadata.clone(),
             chunk,
         )
     }
@@ -713,7 +709,7 @@ impl Assets {
     /// Origin is registered by the producer; keys never imply file provenance.
     pub fn retained_asset(&self, lease: &ResourceLease) -> Option<RetainedAsset> {
         let service = self.0.borrow();
-        let kind = service.storage.origins.kind(lease.handle())?;
+        let kind = service.storage.origins.kind(lease)?;
         Some(RetainedAsset {
             version: lease.version().clone(),
             kind,
@@ -747,7 +743,7 @@ impl Assets {
                 AssetKind::Image,
             )
         })?;
-        // Both input and request metadata are admitted before copying the payload.
+        // Reserve the encoded input before copying.
         let input = OwnedBytes::new(bytes.to_vec(), ticket).expect("exact-length encoded input");
         service.loads.get_mut(&id).unwrap().phase = Phase::Input(input);
         Ok(id)
@@ -896,7 +892,7 @@ impl Service {
             RejectReason::new(RejectCode::ServiceFault, "asset request identity exhausted")
         })?;
         let id = LoadId(next);
-        self.loads.insert(id, load, &mut self.storage, &self.wake)?;
+        self.loads.insert(id, load, &self.wake)?;
         self.next = next;
         Ok(id)
     }
@@ -906,7 +902,7 @@ impl Service {
             return;
         };
         if let Phase::AtlasWait(view) = &load.phase {
-            self.release_atlas(&view.manifest.page);
+            self.release_atlas(&view.page);
         } else if let Some(adapters) = &mut self.adapters {
             adapters.cancel(&load.phase);
         }
@@ -994,7 +990,9 @@ impl AssetStorage {
         if load.kind == AssetKind::Image {
             let bytes = data.as_slice();
             if reel_core::prepared_atlas::PreparedAtlasView::recognizes(bytes) {
-                return atlas::ViewRequest::decode(bytes, self).map(Phase::AtlasResolve);
+                return reel_core::prepared_atlas::PreparedAtlasView::decode(bytes)
+                    .map(Phase::AtlasResolve)
+                    .map_err(str::to_owned);
             }
             if bytes.starts_with(reel_core::prepared_image::PreparedImage::MAGIC) {
                 return reel_core::prepared_image::PreparedImage::decode(bytes)
@@ -1011,10 +1009,8 @@ impl AssetStorage {
         self.origins.make_output_room(&self.output, requested);
         data.transfer_to(&self.output)
             .map_err(|error| self.resident_error("asset", requested, &error.message))?;
-        self.origins
-            .make_metadata_room(OwnedResource::BLOB_METADATA_BYTES);
         let resource = match load.kind {
-            AssetKind::Font => OwnedResource::font(&self.metadata, data),
+            AssetKind::Font => ResourceData::font(data),
             AssetKind::EffectShader => {
                 let (descriptor, raw) = reel_ui::resources::EffectShaderDescriptor::decode_payload(
                     data.as_slice(),
@@ -1022,11 +1018,10 @@ impl AssetStorage {
                 )
                 .map_err(|e| format!("effect shader: {e}"))?;
                 let payload = data.into_slice(raw).map_err(|e| e.reason.message)?;
-                OwnedResource::effect_shader(&self.metadata, descriptor, payload)
+                ResourceData::effect_shader(descriptor, payload)
             }
             AssetKind::Bytes | AssetKind::Image => unreachable!("not a descriptor-backed blob"),
-        }
-        .map_err(|e| format!("asset payload: {e:?}"))?;
+        };
         let lease = self.origins.publish(load, resource.prepare())?;
         Ok(Phase::Done(Ok(lease)))
     }

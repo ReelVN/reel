@@ -190,7 +190,7 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                     max_bytes: 64 << 20,
                 },
             );
-            let mut registry = ResourceRegistry::new(4, 65536).map_err(error)?;
+            let mut registry = ResourceRegistry::new(4).map_err(error)?;
             let start = Instant::now();
             let lease = load(
                 &root.join(format!("{name}.reel-texture")),

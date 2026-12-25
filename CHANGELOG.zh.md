@@ -5,9 +5,11 @@
 ## 未发布
 
 - `PresentationBridge::new` 接收候选帧数量上限并直接返回桥接对象。导出几何、分发指针事件和设置输入门控不再需要字节预算。单独保留候选帧标识无法让已丢弃的帧重新获得呈现资格。
+- `ReadDeadline::default()` 创建共享调度提示，暂停读取时清除期限。资产请求在取回或取消前占用有限的队列位置。
+- `ResourceRegistry::new(max_resources)` 限制资源数量，`register(version, data)` 共享生产方的载荷。`ResourceData` 直接接收 `OwnedBytes`，移除 `OwnedResource` 和 `PixelReservation`。可重载图片释放 CPU 像素后仍保留原身份。
 - 特效反馈只在呈现成功或无窗口提交获接受后更新。拒帧不再影响下一帧，也不会上报呈现成功。
 - WGPU 按帧上传动态着色参数。原来逐特效分配的缓冲及其统计字段 `EffectInputPlans::idle_target_bindings_released` 已移除。
-- Rust 宿主用 `source.compile(resources, info, transitions)` 编译实时帧，用 `RetainBuild::new(frame, root)` 保留绘制，用 `restore_begin(pool)` 恢复归档，用 `ResourceSnapshot::capture(leases)` 建立资源快照。跨帧保留按命令数和工作量分步。`RenderFrame::storage_bytes()` 按需统计存储。移除 `FrameBuild` 分步接口和 `PlayerOptions::frame_bytes`，帧上下文文本改用 `String`。
+- Rust 宿主用 `source.compile(resources, info, transitions)` 编译实时帧，用 `RetainBuild::new(frame, root)` 保留绘制，用 `restore_begin()` 恢复归档，用 `ResourceSnapshot::capture(leases)` 建立资源快照。跨帧保留按命令数和工作量分步。`RenderFrame::storage_bytes()` 按需统计存储。移除 `FrameBuild` 分步接口和 `PlayerOptions::frame_bytes`，帧上下文文本改用 `String`。
 - Rust 渲染器从绘图和遮罩借用 `Commands`，用 `at`、`get`、`slice` 或 `iter` 读取载荷。外部绘制改用 `FrameDraw::External`。
 - 拒帧后播放器保留已接受的命中几何。宿主可调用 `Player::set_accessibility_active` 启用无障碍支持，通过 `RenderRootSignal::Accessibility` 接收已接受帧的 AccessKit 更新，并用 `Player::access_event` 提交请求。
 

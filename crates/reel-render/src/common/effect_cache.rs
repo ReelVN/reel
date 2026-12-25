@@ -169,7 +169,7 @@ mod tests {
                 max_bytes: 1 << 20,
             },
         );
-        let mut registry = ResourceRegistry::new(8, 1 << 20).unwrap();
+        let mut registry = ResourceRegistry::new(8).unwrap();
         let mut register = |definition| {
             let raw = b"void main() {}".to_vec();
             let descriptor = EffectShaderDescriptor::new(

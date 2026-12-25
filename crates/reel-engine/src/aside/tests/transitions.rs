@@ -39,7 +39,7 @@ fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
         max_units: 8192,
     };
     let source = bridge.record(FrameId(1)).unwrap();
-    let resources = ResourceRegistry::new(0, 0).unwrap().freeze(&[]).unwrap();
+    let resources = ResourceRegistry::new(0).unwrap().freeze(&[]).unwrap();
     let frame = source
         .compile(
             resources,

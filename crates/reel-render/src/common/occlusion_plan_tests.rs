@@ -379,7 +379,7 @@ fn image_frame(alpha: u8, clipped: bool) -> RenderFrame {
 }
 fn image_frame_in_group(alpha: u8, clipped: bool, opacity: f32) -> RenderFrame {
     let pool = f::pool();
-    let mut registry = ResourceRegistry::new(3, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(3).unwrap();
     let mut widget = f::RecordWidget::new(Scene::new());
     widget.clip = false;
     widget.opacity = opacity;
@@ -601,8 +601,7 @@ fn opaque_foreground_omits_real_recorded_text_before_glyph_preparation() {
         resources::ResourceData,
         widgets::Label,
     };
-    let pool = f::pool();
-    let mut registry = ResourceRegistry::new(1, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let font = Blob::from(
         include_bytes!(
             "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
@@ -616,7 +615,6 @@ fn opaque_foreground_omits_real_recorded_text_before_glyph_preparation() {
                 version: ContentVersion([7; 32]),
             },
             ResourceData::Font(font.clone()),
-            pool.reserve(font.len() as u64).unwrap(),
         )
         .unwrap();
     let mut root = RenderRoot::new(

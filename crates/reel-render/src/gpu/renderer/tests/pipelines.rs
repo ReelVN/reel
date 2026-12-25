@@ -103,7 +103,7 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
             pixels,
         )
         .unwrap();
-        let mut registry = ResourceRegistry::new(1, 64 << 10).unwrap();
+        let mut registry = ResourceRegistry::new(1).unwrap();
         let handle = registry
             .register_yuv420(
                 ResourceVersion {
@@ -599,7 +599,7 @@ fn subtree_invert_and_image_threshold_share_composite() {
         resources::{ColorEncoding, ResourceRegistry},
     };
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
             ResourceVersion {
@@ -681,7 +681,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
     };
     use std::sync::Arc;
     let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let mut handles = Vec::new();
     let mut images = Vec::new();
     let alphas = [[0_u8, 128, 192, 255], [255_u8, 64, 128, 0]];

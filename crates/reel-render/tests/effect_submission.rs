@@ -149,7 +149,7 @@ fn frames_with_chain(
         },
     );
     let bytes = OwnedBytes::new(bytes.clone(), pool.reserve(bytes.len() as u64).unwrap()).unwrap();
-    let mut registry = ResourceRegistry::new(8, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(8).unwrap();
     let shader = registry
         .register_effect_shader(
             ResourceVersion {
@@ -313,7 +313,7 @@ fn frames_with_chain(
     let saved = retained.snapshot(|_| None).unwrap();
     let encoded = postcard::to_allocvec(&saved).unwrap();
     let saved: reel_ui::frame::SavedRetainedScene = postcard::from_bytes(&encoded).unwrap();
-    let mut restore = saved.restore_begin(&pool).unwrap();
+    let mut restore = saved.restore_begin().unwrap();
     let budget = reel_ui::frame::StepBudget {
         max_commands: 1024,
         max_units: 1 << 20,
@@ -411,7 +411,7 @@ fn mixed_extent_effect_frame() -> RenderFrame {
     let payload = fragment.source.into_bytes();
     let bytes =
         OwnedBytes::new(payload.clone(), pool.reserve(payload.len() as u64).unwrap()).unwrap();
-    let mut registry = ResourceRegistry::new(8, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(8).unwrap();
     let shader = registry
         .register_effect_shader(
             ResourceVersion {

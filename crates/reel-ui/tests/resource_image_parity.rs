@@ -29,7 +29,6 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
         properties::ObjectFit,
         widgets::Image,
     };
-    let pool = pool();
     let image = ImageData {
         data: Blob::new(Arc::new(vec![100; 64 * 32 * 4])),
         format: ImageFormat::Rgba8,
@@ -37,7 +36,7 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
         width: 64,
         height: 32,
     };
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             version(92),
@@ -45,7 +44,6 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb,
             },
-            pool.reserve((64 * 32 * 4) as u64).unwrap(),
         )
         .unwrap();
     let crop = Some(Rect::new(4., 3., 44., 25.));

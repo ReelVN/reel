@@ -41,15 +41,6 @@ enum InlineResource {
     Yuv(reel_core::image::Yuv420Image),
 }
 impl InlineResource {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::EffectShader { bytes, .. } => bytes.len(),
-            Self::Texture { bytes, .. } => bytes.len(),
-            Self::Image { image, .. } => image.data.len(),
-            Self::Font(font) => font.len(),
-            Self::Yuv(image) => image.byte_len(),
-        }
-    }
     fn data(&self) -> ResourceData {
         match self {
             Self::EffectShader { descriptor, bytes } => ResourceData::EffectShader {
@@ -369,17 +360,16 @@ impl SavedRetainedScene {
     /// Begin an incremental restore. Asset slots can be bound in advance or
     /// supplied as [`RestoreProgress::missing_asset`] requests them. Inline
     /// atlas views must refer to an earlier, already restored backing slot.
-    pub fn restore_begin(&self, pool: &BudgetPool) -> Result<RetainedRestore, RetainError> {
+    pub fn restore_begin(&self) -> Result<RetainedRestore, RetainError> {
         if self.0.nodes.is_empty() || !finite(self.0.to_parent) {
             return Err(retained::error(BuildErrorKind::InvalidRecord));
         }
         let count = u32::try_from(self.0.resources.len())
             .map_err(|_| retained::error(BuildErrorKind::Capacity))?;
-        let registry = ResourceRegistry::new(count, pool.snapshot().limits.max_bytes)
-            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
+        let registry =
+            ResourceRegistry::new(count).map_err(|_| retained::error(BuildErrorKind::Capacity))?;
         Ok(RetainedRestore {
             source: self.clone(),
-            pool: pool.clone(),
             resources: ArchiveResources {
                 registry,
                 slots: vec![None; self.0.resources.len()],
@@ -590,7 +580,6 @@ impl ArchiveResources {
     fn restore(
         &mut self,
         saved: &[SavedResource],
-        pool: &BudgetPool,
         budget: StepBudget,
         progress: &mut RestoreProgress,
     ) -> Result<bool, RetainError> {
@@ -613,10 +602,7 @@ impl ArchiveResources {
             let registration = match &resource.kind {
                 SavedResourceKind::Asset(_) => None,
                 SavedResourceKind::Inline(data) => {
-                    let ticket = pool
-                        .reserve(data.bytes() as u64)
-                        .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
-                    Some(self.registry.register(version(), data.data(), ticket))
+                    Some(self.registry.register(version(), data.data()))
                 }
                 SavedResourceKind::InlineView {
                     image,
@@ -658,7 +644,6 @@ struct DrawingResources {
 /// Restores immutable resources before replaying each drawing in postorder.
 pub struct RetainedRestore {
     source: SavedRetainedScene,
-    pool: BudgetPool,
     resources: ArchiveResources,
     drawings: Vec<Arc<FrameDrawing>>,
     building: Option<Building>,
@@ -690,7 +675,7 @@ impl RetainedRestore {
         let source = &self.source.0;
         if !self
             .resources
-            .restore(&source.resources, &self.pool, budget, &mut progress)?
+            .restore(&source.resources, budget, &mut progress)?
         {
             return Ok(progress);
         }

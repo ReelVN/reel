@@ -281,7 +281,7 @@ fn image_widget(image: &ResourceLease) -> f::RecordWidget {
 #[test]
 fn cold_frontier_requests_old_images_and_hot_input_requests_only_new_images() {
     let pool = f::pool();
-    let mut registry = ResourceRegistry::new(2, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let old_image = image(&mut registry, 1, &pool);
     let new_image = image(&mut registry, 2, &pool);
     let mut old_bridge = f::widget_bridge(image_widget(&old_image), Affine::IDENTITY);
@@ -442,14 +442,13 @@ fn cached_old_drawing_requests_no_glyph_raster_or_atlas_work() {
             Ok(InkBounds::Empty)
         }
     }
-    let pool = f::pool();
     let font = Blob::from(
         include_bytes!(
             "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             ResourceVersion {
@@ -457,7 +456,6 @@ fn cached_old_drawing_requests_no_glyph_raster_or_atlas_work() {
                 version: ContentVersion([8; 32]),
             },
             ResourceData::Font(font.clone()),
-            pool.reserve(font.len() as u64).unwrap(),
         )
         .unwrap();
     let root = RenderRoot::new(

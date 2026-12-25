@@ -109,8 +109,8 @@ fn picture(first: ResourceLease, second: ResourceLease) -> RetainedScene {
     );
     retained
 }
-fn restore_inline(saved: &SavedRetainedScene, pool: &BudgetPool) -> RetainedScene {
-    let mut restore = saved.restore_begin(pool).unwrap();
+fn restore_inline(saved: &SavedRetainedScene) -> RetainedScene {
+    let mut restore = saved.restore_begin().unwrap();
     loop {
         let progress = restore.step(STEP).unwrap();
         assert_eq!(progress.missing_asset, None);
@@ -156,7 +156,6 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
         ),
     ] {
         let storage_pool = pool();
-        let frame_pool = pool();
         let (data, strides) = match layout {
             Yuv420Layout::Planar => (
                 [
@@ -209,7 +208,7 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
             legacy_picture.extend_from_slice(plane);
         }
         assert_eq!(postcard::to_stdvec(&image).unwrap(), legacy_picture);
-        let mut registry = ResourceRegistry::new(2, 64 << 10).unwrap();
+        let mut registry = ResourceRegistry::new(2).unwrap();
         let yuv = registry
             .register_yuv420(version("dynamic-video", 1), image.clone())
             .unwrap();
@@ -235,7 +234,7 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
         let scene = picture(registry.acquire(yuv).unwrap(), rgba_lease.clone());
         let saved = scene.snapshot(|_| None).unwrap();
         assert_eq!(saved.assets().count(), 0);
-        let live = restore_inline(&saved, &frame_pool);
+        let live = restore_inline(&saved);
         for lease in live.drawing().resources().leases() {
             match lease.view() {
                 reel_ui::resources::ResourceView::Yuv420(retained) => assert!(
@@ -255,7 +254,7 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
         }
         let bytes = postcard::to_stdvec(&saved).unwrap();
         let decoded: SavedRetainedScene = postcard::from_bytes(&bytes).unwrap();
-        let restored = restore_inline(&decoded, &frame_pool);
+        let restored = restore_inline(&decoded);
         assert_eq!(restored.drawing().resources().leases().len(), 2);
         for lease in restored.drawing().resources().leases() {
             match lease.view() {
@@ -288,11 +287,6 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
             0,
             "producer pixels outlived their final drawing"
         );
-        assert_eq!(
-            frame_pool.usage().bytes,
-            0,
-            "retained drawing or restore budget was not returned"
-        );
     }
 }
 
@@ -315,7 +309,6 @@ fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
     };
     let first = load("assets/panels.png");
     let second = load("assets/sun.jpg");
-    let pool = pool();
     let scene = picture(first.clone(), second.clone());
     let saved = scene
         .snapshot(|lease| assets.retained_asset(lease))
@@ -336,7 +329,7 @@ fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
         bytes.len()
     );
     let saved: SavedRetainedScene = postcard::from_bytes(&bytes).unwrap();
-    let mut restore = saved.restore_begin(&pool).unwrap();
+    let mut restore = saved.restore_begin().unwrap();
     let (slot, asset) = saved.assets().next().unwrap();
     let wrong = if asset.version == *first.version() {
         &second
@@ -384,7 +377,6 @@ fn retain_frame(frame: &reel_ui::frame::RenderFrame, root: Option<WidgetId>) -> 
 }
 #[test]
 fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
-    let pool = pool();
     let mut f = Fixture::new(None);
     let ordinary = capture_frame(&mut f, vec![]);
     f.edit(f.red, |p| p.capture_included = false);
@@ -406,7 +398,7 @@ fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
     let saved = retained.snapshot(|_| None).unwrap();
     let decoded: SavedRetainedScene =
         postcard::from_bytes(&postcard::to_stdvec(&saved).unwrap()).unwrap();
-    let restored = restore_inline(&decoded, &pool);
+    let restored = restore_inline(&decoded);
     assert_eq!(
         restored.drawing().capture_exclusions(),
         retained.drawing().capture_exclusions()
@@ -422,12 +414,10 @@ fn capture_exclusion_freezes_subtrees_and_survives_retention_and_archive() {
     drop((
         ordinary, excluded, retained, restored, saved, decoded, current,
     ));
-    assert_eq!(pool.usage().bytes, 0);
 }
 #[test]
 fn excluded_parent_covers_descendants_and_empty_transition_target() {
     use reel_ui::frame::FrameTransition;
-    let pool = pool();
     let mut f = Fixture::new(None);
     let old_frame = capture_frame(&mut f, vec![]);
     let red = f.widgets()[&f.red];
@@ -464,7 +454,7 @@ fn excluded_parent_covers_descendants_and_empty_transition_target() {
     let saved = scene.snapshot(|_| None).unwrap();
     let decoded: SavedRetainedScene =
         postcard::from_bytes(&postcard::to_stdvec(&saved).unwrap()).unwrap();
-    let restored = restore_inline(&decoded, &pool);
+    let restored = restore_inline(&decoded);
     assert!(!restored.drawing().transitions()[0].capture_included);
     assert_eq!(
         restored.drawing().capture_exclusions(),

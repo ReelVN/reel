@@ -1,6 +1,6 @@
 use super::*;
 use reel_core::identity::{AssetKey, ContentVersion};
-
+use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 fn pool() -> BudgetPool {
     BudgetPool::new(
         BudgetCategory::Snapshot,
@@ -16,28 +16,19 @@ fn version(i: usize) -> ResourceVersion {
         version: ContentVersion([i as u8; 32]),
     }
 }
-fn external(registry: &mut ResourceRegistry, p: &BudgetPool, i: usize) -> ResourceLease {
+fn external(registry: &mut ResourceRegistry, i: usize) -> ResourceLease {
     let h = registry
-        .register(
-            version(i),
-            ResourceData::External { token: i as u64 },
-            p.reserve(0).unwrap(),
-        )
+        .register(version(i), ResourceData::External { token: i as u64 })
         .unwrap();
     registry.acquire(h).unwrap()
 }
 
 #[test]
 fn indexed_slots_preserve_versions_until_last_lease_and_recover_after_rejection() {
-    let p = pool();
-    let mut registry = ResourceRegistry::new(1, 1 << 20).unwrap();
-    let first = external(&mut registry, &p, 1);
+    let mut registry = ResourceRegistry::new(1).unwrap();
+    let first = external(&mut registry, 1);
     let register = |registry: &mut ResourceRegistry, i| {
-        registry.register(
-            version(i),
-            ResourceData::External { token: i as u64 },
-            p.reserve(0).unwrap(),
-        )
+        registry.register(version(i), ResourceData::External { token: i as u64 })
     };
     assert_eq!(register(&mut registry, 1), Ok(first.handle()));
     assert!(registry.release(first.handle()));
@@ -46,7 +37,7 @@ fn indexed_slots_preserve_versions_until_last_lease_and_recover_after_rejection(
     assert_eq!(register(&mut registry, 2), Err(ResourceError::Capacity));
     let old = first.handle();
     drop(first);
-    let second = external(&mut registry, &p, 2);
+    let second = external(&mut registry, 2);
     assert_eq!(second.handle().slot, old.slot);
     assert_ne!(second.handle().generation, old.generation);
     assert!(registry.acquire(old).is_err());
@@ -64,14 +55,12 @@ fn capture(values: &[ResourceLease]) -> Result<ResourceSnapshot, ResourceError> 
 }
 #[test]
 fn snapshot_resolves_handles_when_source_order_differs() {
-    let p = pool();
-    let mut registry = ResourceRegistry::new(32, 1 << 20).unwrap();
-    let mut leases: Vec<_> = (0..20).map(|i| external(&mut registry, &p, i)).collect();
+    let mut registry = ResourceRegistry::new(32).unwrap();
+    let mut leases: Vec<_> = (0..20).map(|i| external(&mut registry, i)).collect();
     let font = registry
         .register(
             version(20),
             ResourceData::Font(Blob::new(Arc::new([0u8; 4]))),
-            p.reserve(4).unwrap(),
         )
         .unwrap();
     leases.push(registry.acquire(font).unwrap());
@@ -92,34 +81,21 @@ fn snapshot_resolves_handles_when_source_order_differs() {
 
 #[test]
 fn indexed_capture_distinguishes_source_aliases_and_blob_id_collisions() {
-    let p = pool();
-    let mut a = ResourceRegistry::new(40, 1 << 20).unwrap();
-    let mut b = ResourceRegistry::new(4, 1 << 20).unwrap();
-    let mut values: Vec<_> = (0..20).map(|i| external(&mut a, &p, i)).collect();
+    let mut a = ResourceRegistry::new(40).unwrap();
+    let mut b = ResourceRegistry::new(4).unwrap();
+    let mut values: Vec<_> = (0..20).map(|i| external(&mut a, i)).collect();
     let one: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([1u8, 2, 3, 4]);
     let two: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([5u8, 6, 7, 8]);
     let blob_a = Blob::from_raw_parts(one, 7);
     let blob_b = Blob::from_raw_parts(two, 7);
     let h1 = a
-        .register(
-            version(100),
-            ResourceData::Font(blob_a.clone()),
-            p.reserve(4).unwrap(),
-        )
+        .register(version(100), ResourceData::Font(blob_a.clone()))
         .unwrap();
     let h2 = b
-        .register(
-            version(101),
-            ResourceData::Font(blob_b),
-            p.reserve(4).unwrap(),
-        )
+        .register(version(101), ResourceData::Font(blob_b))
         .unwrap();
     let h3 = b
-        .register(
-            version(102),
-            ResourceData::Font(blob_a),
-            p.reserve(4).unwrap(),
-        )
+        .register(version(102), ResourceData::Font(blob_a))
         .unwrap();
     values.push(a.acquire(h1).unwrap());
     values.push(b.acquire(h2).unwrap());
@@ -144,10 +120,9 @@ impl reel_core::image::Yuv420Storage for Planes {
 #[test]
 fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
     use reel_core::image::{Yuv420Image, YuvColor, YuvMatrix, YuvTransfer};
-    let p = pool();
-    let mut a = ResourceRegistry::new(32, 1 << 20).unwrap();
-    let mut b = ResourceRegistry::new(8, 1 << 20).unwrap();
-    let prefix: Vec<_> = (0..20).map(|i| external(&mut a, &p, i)).collect();
+    let mut a = ResourceRegistry::new(32).unwrap();
+    let mut b = ResourceRegistry::new(8).unwrap();
+    let prefix: Vec<_> = (0..20).map(|i| external(&mut a, i)).collect();
     let image = ImageData {
         data: Blob::new(Arc::new([255u8; 4])),
         format: ImageFormat::Rgba8,
@@ -162,7 +137,6 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb,
             },
-            p.reserve(4).unwrap(),
         )
         .unwrap();
     let h2 = b
@@ -172,7 +146,6 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
                 image,
                 encoding: ColorEncoding::Linear,
             },
-            p.reserve(4).unwrap(),
         )
         .unwrap();
     let mut values = prefix.clone();
@@ -214,7 +187,7 @@ fn indexed_capture_matches_image_encoding_and_yuv_storage_rules() {
 #[test]
 fn image_pixel_reader_retains_original_storage_after_resource_retirement() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
             version(999),
@@ -239,8 +212,8 @@ fn image_pixel_reader_retains_original_storage_after_resource_retirement() {
 #[test]
 fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     let p = pool();
-    let mut first = ResourceRegistry::new(8, 1 << 20).unwrap();
-    let mut second = ResourceRegistry::new(8, 1 << 20).unwrap();
+    let mut first = ResourceRegistry::new(8).unwrap();
+    let mut second = ResourceRegistry::new(8).unwrap();
     let register = |registry: &mut ResourceRegistry, fill| {
         registry
             .register_image(
@@ -259,14 +232,7 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
         !image.discard_uploaded_pixels(),
         "generated content remains resident"
     );
-    let cache_metadata = BudgetPool::new(
-        BudgetCategory::Metadata,
-        QueueLimits {
-            max_requests: 8,
-            max_bytes: 1 << 20,
-        },
-    );
-    image.permit_pixel_reload(Some(&cache_metadata));
+    image.permit_pixel_reload();
     let reader = image.read_pixels().unwrap();
     let id = reader.blob().id();
     assert!(
@@ -276,21 +242,6 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     drop(reader);
     assert!(image.discard_uploaded_pixels());
     assert_eq!(p.usage().bytes, 0);
-    assert_eq!(
-        image
-            .0
-            .pixels
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .allocation
-            .as_ref()
-            .unwrap()
-            .bytes(),
-        OwnedResource::PIXEL_METADATA_BYTES,
-        "the dropped producer object stays allocated with its weak identity"
-    );
     assert!(image.read_pixels().is_none());
     assert_eq!(image.image_size(), Some([2, 2]));
     let wrong_handle = second
@@ -313,9 +264,7 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     drop(wrong);
     let replacement_handle = register(&mut second, 7);
     let replacement = second.acquire(replacement_handle).unwrap();
-    let unshared = second.usage();
     image.restore_pixels(&replacement).unwrap();
-    assert_eq!(second.usage().tickets, unshared.tickets + 1);
     let restored = image.read_pixels().unwrap();
     assert_eq!(restored.bytes(), &[7; 16]);
     assert_eq!(restored.blob().id(), id);
@@ -328,49 +277,29 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     drop(replacement);
     assert!(second.release(replacement_handle));
     assert!(image.discard_uploaded_pixels());
-    assert_eq!(second.usage().bytes, unshared.bytes);
     assert_eq!(p.usage().bytes, 0);
 
-    // A refill only needs a new backing. There is no spare descriptor ticket.
-    let refill = BudgetPool::new(
-        BudgetCategory::Metadata,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: OwnedResource::PIXEL_METADATA_BYTES,
+    let pixels = ResourceData::image(
+        ImageDescriptor {
+            width: 2,
+            height: 2,
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            encoding: ColorEncoding::Srgb,
         },
-    );
-    let pixels = OwnedResource::image(
-        &refill,
         OwnedBytes::new(vec![7; 16], p.reserve(16).unwrap()).unwrap(),
-        [2, 2],
-        ImageFormat::Rgba8,
-        ImageAlphaType::Alpha,
-        ColorEncoding::Srgb,
-    )
-    .unwrap();
-    assert_eq!(refill.available_bytes(), 0);
-    image.restore_owned_pixels(&version(42), pixels).unwrap();
-    assert_eq!(
-        second.usage().bytes,
-        unshared.bytes - OwnedResource::PIXEL_METADATA_BYTES,
-        "the new backing supersedes the last weak identity of the shared pixels"
     );
+    image.restore_owned_pixels(&version(42), pixels).unwrap();
     assert_eq!(image.read_pixels().unwrap().blob().id(), id);
     assert!(image.discard_uploaded_pixels());
 
     let cached = image.retain_uploaded_image().unwrap();
-    assert_eq!(
-        cache_metadata.usage().bytes,
-        image.descriptor_bytes() + OwnedResource::PIXEL_METADATA_BYTES,
-        "an independent device cache owns its own retention allowance"
-    );
     let weak = image.downgrade();
     assert!(first.release(handle));
     assert!(!cached.is_only_owner());
     drop(image);
     assert!(cached.is_only_owner());
     drop(cached);
-    assert_eq!(cache_metadata.usage().bytes, 0);
     assert!(weak.is_released());
 }
 
@@ -380,7 +309,7 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
         ImageView, TextureDescriptor, TextureFormat, TextureLayout, TexturePayload,
     };
     let p = pool();
-    let mut registry = ResourceRegistry::new(32, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(32).unwrap();
     let descriptor = TextureDescriptor {
         storage_layout: Default::default(),
         mip_count: 1,
@@ -442,7 +371,7 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
 fn shifted_yuv_atlas_views_fit_after_the_leading_column() {
     use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
     let p = pool();
-    let mut registry = ResourceRegistry::new(4, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let descriptor = TextureDescriptor {
         format: TextureFormat::Yuv422,
         storage_layout: TextureStorageLayout::Yuv422Shifted,

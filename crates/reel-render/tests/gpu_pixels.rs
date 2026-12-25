@@ -446,7 +446,7 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
     let mut renderer = device();
     eprintln!("adapter={:?}", renderer.gpu().adapter.get_info());
     let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let version = |n| ResourceVersion {
         key: AssetKey(format!("test-{n}")),
         version: ContentVersion([n; 32]),
@@ -497,14 +497,9 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
         "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
     )
     .to_vec();
-    let bytes = data.len();
     let font = Blob::from(data);
     let handle = registry
-        .register(
-            version(2),
-            ResourceData::Font(font.clone()),
-            pool.reserve(bytes as u64).unwrap(),
-        )
+        .register(version(2), ResourceData::Font(font.clone()))
         .unwrap();
     for (text, font_size) in [("office ffi Reel 25", 24.), ("R", 400.)] {
         let root = RenderRoot::new(
@@ -769,7 +764,7 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
                     composite: Composite::default(),
                 });
             }
-            let mut registry = ResourceRegistry::new(1, 8192).unwrap();
+            let mut registry = ResourceRegistry::new(1).unwrap();
             let size = bytes.len();
             let handle = registry
                 .register_image(

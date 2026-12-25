@@ -418,7 +418,6 @@ impl Streams {
         io: &dyn AssetIo,
         input: BudgetPool,
         completion: BudgetPool,
-        metadata: BudgetPool,
         chunk: u32,
     ) -> Result<(StreamControl, AssetStream), String> {
         #[cfg(target_os = "vita")]
@@ -428,7 +427,7 @@ impl Streams {
         let completion = completion
             .reserve(COMPLETION_BYTES)
             .map_err(|reason| reason.message)?;
-        let deadline = ReadDeadline::charged(&metadata).map_err(|reason| reason.message)?;
+        let deadline = ReadDeadline::default();
         let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
             let target = weak.clone();
             Shared {

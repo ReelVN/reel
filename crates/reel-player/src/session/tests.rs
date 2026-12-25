@@ -292,7 +292,7 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
             max_bytes: 128 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(16, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(16).unwrap();
     let mut handles = Vec::new();
     let font = {
         let bytes = crate::TEST_SHAPING_FONT.to_vec();

@@ -1152,7 +1152,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
             max_bytes: 24,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let kind = |source, source_rect| NodeKind::Image {
         sampling: Default::default(),
         source_rect,

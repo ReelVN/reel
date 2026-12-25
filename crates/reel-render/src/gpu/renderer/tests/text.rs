@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
     use crate::common::glyph::{RasterLimits, RasterRun, Rasterizer};
-    let (_pool, _registry, _handle, frame, _bridge) = long_text_fixture();
+    let (_registry, _handle, frame, _bridge) = long_text_fixture();
     let budgets = Budgets::new(Default::default());
     let limits = RasterLimits {
         available: u64::MAX,
@@ -62,7 +62,7 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
 #[cfg(feature = "gpu-tests")]
 fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
-    let (_, registry, handle, frame, mut bridge) = long_text_fixture();
+    let (registry, handle, frame, mut bridge) = long_text_fixture();
     let mut retain = RetainBuild::new(&frame, None).unwrap();
     let mut budget = step_budget();
     loop {
@@ -162,11 +162,10 @@ fn alternating_font_handles_preserve_rasterized_pixels() {
     };
     let pool = pool();
     let bytes = crate::test_support::LATIN_FONT;
-    let mut registry = ResourceRegistry::new(2, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let mut handles = Vec::new();
     let mut fonts = Vec::new();
     for index in 0..2 {
-        let storage = pool.reserve(bytes.len() as u64).unwrap();
         let font = Blob::from(bytes.to_vec());
         handles.push(
             registry
@@ -176,7 +175,6 @@ fn alternating_font_handles_preserve_rasterized_pixels() {
                         version: reel_core::identity::ContentVersion([index; 32]),
                     },
                     ResourceData::Font(font.clone()),
-                    storage,
                 )
                 .unwrap(),
         );
@@ -250,9 +248,8 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
     };
     let pool = pool();
     let bytes = crate::test_support::LATIN_FONT.to_vec();
-    let reservation = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
-    let mut registry = ResourceRegistry::new(1, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             reel_core::identity::ResourceVersion {
@@ -260,7 +257,6 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
                 version: reel_core::identity::ContentVersion([1; 32]),
             },
             ResourceData::Font(font.clone()),
-            reservation,
         )
         .unwrap();
     let root = RenderRoot::new(

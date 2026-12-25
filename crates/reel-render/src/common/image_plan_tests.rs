@@ -49,7 +49,7 @@ fn widget(source: &ResourceLease) -> RecordWidget {
 #[test]
 fn demand_omits_unused_snapshot_images_and_preserves_each_command_location() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(3, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(3).unwrap();
     let drawn = image(&mut registry, 1, &pool);
     let mask = image(&mut registry, 2, &pool);
     let unused = image(&mut registry, 3, &pool);
@@ -105,7 +105,7 @@ fn demand_omits_unused_snapshot_images_and_preserves_each_command_location() {
 #[test]
 fn capture_demand_omits_excluded_commands_and_their_masks() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let source = image(&mut registry, 1, &pool);
     let mut widget = widget(&source);
     widget.capture_included = false;
@@ -145,7 +145,7 @@ fn capture_demand_omits_excluded_commands_and_their_masks() {
 #[test]
 fn transition_zero_demand_includes_previous_target_and_mask_without_unused_leases() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(4, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let images = (1..=4)
         .map(|key| image(&mut registry, key, &pool))
         .collect::<Vec<_>>();
@@ -203,7 +203,7 @@ fn transition_zero_demand_includes_previous_target_and_mask_without_unused_lease
 #[test]
 fn missing_pixel_demand_retains_only_absent_sources_and_charges_capacity() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let present = image(&mut registry, 1, &pool);
     let missing = image(&mut registry, 2, &pool);
     let before = pool.usage().bytes;
@@ -213,7 +213,7 @@ fn missing_pixel_demand_retains_only_absent_sources_and_charges_capacity() {
             .is_none()
     );
     assert_eq!(pool.usage().bytes, before);
-    missing.permit_pixel_reload(None);
+    missing.permit_pixel_reload();
     assert!(missing.discard_uploaded_pixels());
     let before = pool.usage().bytes;
     let Err(GpuError::PixelsNeeded(single)) = required_pixels(&missing, &pool, u64::MAX) else {

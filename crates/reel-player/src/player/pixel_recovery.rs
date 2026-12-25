@@ -291,7 +291,7 @@ mod tests {
                 max_bytes: 1 << 20,
             },
         );
-        let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+        let mut registry = ResourceRegistry::new(1).unwrap();
         let handle = registry
             .register_image(
                 ResourceVersion {
@@ -306,7 +306,7 @@ mod tests {
             )
             .unwrap();
         let source = registry.acquire(handle).unwrap();
-        source.permit_pixel_reload(None);
+        source.permit_pixel_reload();
         assert!(source.discard_uploaded_pixels());
         let session = crate::session::tests::session();
         let session_id = session.identity();

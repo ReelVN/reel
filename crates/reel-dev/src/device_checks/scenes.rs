@@ -46,7 +46,7 @@ impl Assets {
                     max_bytes: 64 << 20,
                 },
             ),
-            registry: ResourceRegistry::new(32, 16 << 20).map_err(error)?,
+            registry: ResourceRegistry::new(32).map_err(error)?,
             handles: Vec::new(),
             text: None,
             static_mask: None,

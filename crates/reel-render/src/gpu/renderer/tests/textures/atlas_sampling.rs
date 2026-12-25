@@ -115,7 +115,7 @@ fn atlas_repeat_and_alias_match_standalone_pixels() {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let pixels: Vec<u8> = (0..4)
         .flat_map(|y| (0..4).flat_map(move |x| [x * 60, y * 60, 240 - x * 40, 255]))
         .collect();

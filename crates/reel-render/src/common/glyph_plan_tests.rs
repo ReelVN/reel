@@ -58,14 +58,13 @@ impl Prepare for Probe {
 
 #[test]
 fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
-    let pool = r01_fixture::pool();
     let font = Blob::from(
         include_bytes!(
             "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             ResourceVersion {
@@ -73,7 +72,6 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
                 version: ContentVersion([1; 32]),
             },
             ResourceData::Font(font.clone()),
-            pool.reserve(font.len() as u64).unwrap(),
         )
         .unwrap();
     let mut root = RenderRoot::new(

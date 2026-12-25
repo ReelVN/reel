@@ -97,7 +97,7 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 1 << 20).map_err(error)?;
+    let mut registry = ResourceRegistry::new(4).map_err(error)?;
     let bytes = vec![
         0, 0, 0, 0, 48, 16, 32, 64, 16, 100, 48, 128, 200, 160, 80, 255, 0, 0, 0, 255, 64, 64, 64,
         255, 128, 128, 128, 255, 255, 255, 255, 255,

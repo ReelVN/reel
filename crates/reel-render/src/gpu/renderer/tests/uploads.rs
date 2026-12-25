@@ -50,7 +50,7 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
     ] {
         let size = [64, 48];
         let pool = pool();
-        let mut registry = ResourceRegistry::new(2, 65536).unwrap();
+        let mut registry = ResourceRegistry::new(2).unwrap();
         let mut renderer = renderer(crate::gpu::GpuLimits {
             image_upload_bytes_per_prepare: u64::from(stage_rows) * 64 * 8,
             ..Default::default()
@@ -135,7 +135,7 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
     };
 
     let pool = pool();
-    let mut registry = ResourceRegistry::new(6, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(6).unwrap();
     let mut images = Vec::new();
     let size = [64, 4]; // The opaque rows match WGPU's copy alignment.
     let bytes = size.into_iter().product::<u32>() as usize * 4;
@@ -353,10 +353,9 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
 
     let mut renderer = renderer(Default::default());
     let (source, mut registry, handles) = image_restore_fixture([8, 8], true);
-    let metadata = pool();
     let weak = source.resources().leases()[0].downgrade();
     for image in source.resources().leases() {
-        image.permit_pixel_reload(Some(&metadata));
+        image.permit_pixel_reload();
     }
     let prepared = renderer.prepare(&source).unwrap();
     renderer.submit(prepared).unwrap();
@@ -373,16 +372,11 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
             .iter()
             .all(|image| !image.pixels_resident())
     );
-    assert!(
-        metadata.usage().bytes > 0,
-        "the device retained the uploaded sources"
-    );
     for handle in handles {
         assert!(registry.retire(handle));
         assert!(registry.acquire(handle).is_err());
     }
     renderer.poll().unwrap();
-    assert_eq!(metadata.usage().bytes, 0, "release the cache's own leases");
     assert!(weak.upgrade().is_none());
     assert!(!weak.is_released(), "the old frame owns its leases");
     let blank = frame(Scene::new());
@@ -435,7 +429,7 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     };
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
-        resources::{ColorEncoding, OwnedResource, ResourceLease, ResourceSnapshot},
+        resources::{ColorEncoding, ResourceData, ResourceLease, ResourceSnapshot},
     };
     fn prepare_full(
         renderer: &mut Renderer,
@@ -462,38 +456,29 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         }
     }
     let pool = pool();
-    let metadata = BudgetPool::new(
-        BudgetCategory::Metadata,
-        QueueLimits {
-            max_requests: u32::MAX,
-            max_bytes: 65536,
-        },
-    );
     let version = ResourceVersion {
         key: AssetKey("reloadable-test".into()),
         version: ContentVersion([9; 32]),
     };
     let pixels = || {
-        OwnedResource::image(
-            &metadata,
+        ResourceData::image(
+            reel_ui::resources::ImageDescriptor {
+                width: 1024,
+                height: 1024,
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::Alpha,
+                encoding: ColorEncoding::Srgb,
+            },
             OwnedBytes::new(
                 vec![255; 4 * 1024 * 1024],
                 pool.reserve(4 * 1024 * 1024).unwrap(),
             )
             .unwrap(),
-            [1024, 1024],
-            ImageFormat::Rgba8,
-            ImageAlphaType::Alpha,
-            ColorEncoding::Srgb,
         )
-        .unwrap()
     };
     let lease = ResourceLease::from_owned(version.clone(), pixels()).unwrap();
     let handle = lease.handle();
-    let descriptor = lease.descriptor_bytes();
-    let resident = descriptor + OwnedResource::PIXEL_METADATA_BYTES;
-    assert_eq!(metadata.usage().bytes, resident);
-    lease.permit_pixel_reload(Some(&metadata));
+    lease.permit_pixel_reload();
     let mut widget = RecordWidget::new(Scene::new());
     widget.resource_draws.push((
         lease.clone(),
@@ -523,7 +508,6 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         !lease.pixels_resident(),
         "completed cached texture releases reloadable pixels"
     );
-    assert_eq!(metadata.usage().bytes, resident);
     let released = before - pool.usage().bytes;
     assert_eq!(released, 1024 * 1024 * 4);
     eprintln!(
@@ -545,7 +529,6 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     lease.restore_owned_pixels(&version, pixels()).unwrap();
     assert_eq!(lease.handle(), handle);
     assert_eq!(pool.usage().bytes, before);
-    assert_eq!(metadata.usage().bytes, resident);
     let prepared = prepare_full(&mut renderer, &frame, &lease);
     renderer.submit(prepared).unwrap();
     renderer
@@ -559,11 +542,7 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     drop(frame);
     drop(lease);
     assert!(weak.upgrade().is_some());
-    assert_eq!(metadata.usage().bytes, resident);
     renderer.release_idle();
     assert!(weak.is_released());
-    assert_eq!(metadata.usage().bytes, descriptor);
-    drop(weak);
-    assert_eq!(metadata.usage().bytes, 0);
     assert_eq!(renderer.usage().cached_images, 0);
 }

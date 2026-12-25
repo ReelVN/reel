@@ -18,7 +18,7 @@ use reel_ui::{
 };
 
 fn resource(pool: &BudgetPool) -> (ResourceRegistry, ResourceLease) {
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let descriptor = TextureDescriptor {
         storage_layout: TextureStorageLayout::Linear,
         mip_count: 1,
@@ -124,7 +124,7 @@ fn sprite_payload_keeps_ownership_and_retained_resource_identity() {
         lease.handle()
     );
     let saved = retained.snapshot(|_| None).unwrap();
-    let mut restore = saved.restore_begin(&pool).unwrap();
+    let mut restore = saved.restore_begin().unwrap();
     let mut slice = step_budget();
     for _ in 0..10000 {
         let p = restore.step(slice).unwrap().build;

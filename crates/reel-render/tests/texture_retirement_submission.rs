@@ -28,14 +28,12 @@ fn font_frame() -> (
         resources::ResourceData,
         widgets::Label,
     };
-    let pool = pool();
     let bytes = include_bytes!(
         "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
     )
     .to_vec();
-    let ticket = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
-    let mut registry = ResourceRegistry::new(1, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             ResourceVersion {
@@ -43,7 +41,6 @@ fn font_frame() -> (
                 version: ContentVersion([1; 32]),
             },
             ResourceData::Font(font.clone()),
-            ticket,
         )
         .unwrap();
     let weak = registry.acquire(handle).unwrap().downgrade();

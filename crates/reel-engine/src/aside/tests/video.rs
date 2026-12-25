@@ -32,7 +32,7 @@ impl Backend {
                 if i == 0 { &[16; 4] } else { &[128] }
             }
         }
-        let mut registry = ResourceRegistry::new(4, 16 << 10).unwrap();
+        let mut registry = ResourceRegistry::new(4).unwrap();
         let image = Yuv420Image::new(
             [2, 2],
             YuvColor {

@@ -167,5 +167,5 @@ pub fn build(source: RecordedSource, snapshot: ResourceSnapshot) -> RenderFrame 
         .unwrap()
 }
 pub fn empty_snapshot() -> ResourceSnapshot {
-    ResourceRegistry::new(0, 0).unwrap().freeze(&[]).unwrap()
+    ResourceRegistry::new(0).unwrap().freeze(&[]).unwrap()
 }

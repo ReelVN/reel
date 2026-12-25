@@ -2,8 +2,6 @@
 use super::*;
 use crate::test_support::r01_fixture;
 use r01_fixture::*;
-#[cfg(feature = "gpu-tests")]
-use reel_core::budget::BudgetCategory;
 use reel_core::identity::FrameId;
 use reel_ui::frame::{FrameInfo};
 use reel_ui::{
@@ -104,7 +102,6 @@ fn frame_from_widget(
 
 #[cfg(feature = "gpu-tests")]
 fn long_text_fixture() -> (
-    BudgetPool,
     reel_ui::resources::ResourceRegistry,
     reel_ui::resources::ResourceHandle,
     RenderFrame,
@@ -117,11 +114,9 @@ fn long_text_fixture() -> (
         peniko::Blob,
         resources::{ResourceData, ResourceRegistry},
     };
-    let pool = pool();
     let bytes = crate::test_support::LATIN_FONT.to_vec();
-    let reservation = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
-    let mut registry = ResourceRegistry::new(4, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let handle = registry
         .register(
             reel_core::identity::ResourceVersion {
@@ -129,7 +124,6 @@ fn long_text_fixture() -> (
                 version: reel_core::identity::ContentVersion([1; 32]),
             },
             ResourceData::Font(font.clone()),
-            reservation,
         )
         .unwrap();
     let text = "Chat history: office ffi Reel 0123456789. ".repeat(160);
@@ -166,7 +160,7 @@ fn long_text_fixture() -> (
         bridge.record(FrameId(1)).unwrap(),
         registry.freeze(&[handle]).unwrap(),
     );
-    (pool, registry, handle, frame, bridge)
+    (registry, handle, frame, bridge)
 }
 
 #[cfg(feature = "gpu-tests")]
@@ -329,7 +323,7 @@ fn image_restore_fixture_with_packed(
         resources::ResourceRegistry,
     };
     let pool = pool();
-    let mut registry = ResourceRegistry::new(3, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(3).unwrap();
     let mut handles = Vec::new();
     let mut widget = RecordWidget::new(Scene::new());
     for (index, (size, pixel)) in sizes
@@ -584,7 +578,6 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
 #[cfg(feature = "gpu-tests")]
 fn retained_transition_reuploads_retired_images_and_releases_them_after_completion() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
-    let pool = pool();
     let (old, mut registry, handles) = image_restore_fixture([4, 4], true);
     let mut retaining = RetainBuild::new(&old, None).unwrap();
     let mut budget = step_budget();
@@ -597,7 +590,7 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     }
     let previous = retaining.finish().unwrap();
     let saved = previous.snapshot(|_| None).unwrap();
-    let mut restore = saved.restore_begin(&pool).unwrap();
+    let mut restore = saved.restore_begin().unwrap();
     let mut budget = step_budget();
     loop {
         let progress = restore.step(budget).unwrap();

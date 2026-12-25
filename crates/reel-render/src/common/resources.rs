@@ -241,7 +241,7 @@ impl UploadOwners {
 /// A usable device cache entry can own the source identity after pixel release.
 pub(crate) struct ResidentImage<T> {
     pub(crate) image: T,
-    source: Option<reel_ui::resources::UploadedImageSource>,
+    source: Option<reel_ui::resources::ResourceLease>,
 }
 
 impl<T> ResidentImage<T> {

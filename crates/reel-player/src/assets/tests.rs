@@ -1190,39 +1190,20 @@ fn concurrent_images_share_decode_capacity_and_source_identities() {
 }
 
 #[test]
-fn request_storage_charges_owned_key_capacity_and_returns_on_retirement() {
-    let assets = cwd_assets(AssetOptions {
-        metadata_bytes: 32 << 10,
-        ..Default::default()
-    });
-    let pool = assets.0.borrow().storage.metadata.clone();
-    let baseline = pool.usage().bytes;
-    let mut key = String::with_capacity(24 << 10);
-    key.push('a');
-    let first = assets.request(key, AssetKind::Bytes).unwrap();
-    assert!(pool.usage().bytes >= baseline + (24 << 10));
-    let busy = assets
-        .request_encoded("b".repeat(10 << 10), PNG)
-        .unwrap_err();
-    assert_eq!(busy.code, RejectCode::Busy);
-    assert!(!assets.pending_io(), "rejection must release input");
-    let second = assets.request("s", AssetKind::Bytes).unwrap();
-    assert_eq!(second.0, first.0 + 1);
-    assets.cancel(first);
-    assert!(assets.wake_signal().is_pending());
-    assets.cancel(second);
-    assert_eq!(pool.usage().bytes, baseline);
-    let id = assets.request_encoded("b".repeat(10 << 10), PNG).unwrap();
-    assets.cancel(id);
-    assert_eq!(pool.usage().bytes, baseline);
+fn cancelling_a_full_request_queue_reopens_admission() {
+    let assets = cwd_assets(AssetOptions::default());
+    let ids: Vec<_> = (0..requests::Loads::MAX_PENDING)
+        .map(|_| assets.request("a", AssetKind::Bytes).unwrap())
+        .collect();
     assert_eq!(
-        assets
-            .request("x".repeat(32 << 10), AssetKind::Bytes)
-            .unwrap_err()
-            .code,
-        RejectCode::InvalidRequest
+        assets.request_encoded("b".into(), PNG).unwrap_err().code,
+        RejectCode::Busy
     );
-    assert_eq!(pool.usage().bytes, baseline);
+    assert!(!assets.pending_io());
+    assets.cancel(ids[0]);
+    assert!(assets.wake_signal().is_pending());
+    let next = assets.request("b", AssetKind::Bytes).unwrap();
+    assert_eq!(next.0, ids.last().unwrap().0 + 1);
 }
 
 #[test]

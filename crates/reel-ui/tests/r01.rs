@@ -6,7 +6,6 @@ mod fixture;
 mod r01_fixture;
 use r01_fixture::*;
 use reel_core::{
-    budget::BudgetPool,
     identity::{AssetKey, ContentVersion, FrameId, SurfaceEpoch},
 };
 use reel_ui::{bridge::*, frame::*, resources::*};
@@ -44,7 +43,7 @@ fn rotated_images_crop_object_fit_in_geometry_without_clip_layers() {
     use reel_core::{budget::OwnedBytes, texture::*};
     use reel_ui::{properties::ObjectFit, widgets::Image};
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let descriptor = TextureDescriptor {
         storage_layout: reel_core::texture::TextureStorageLayout::Linear,
         mip_count: 1,
@@ -175,7 +174,7 @@ fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
 fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
     use reel_core::{budget::OwnedBytes, texture::*};
     let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let handles = [TextureFormat::Bc1Rgb, TextureFormat::Bc3Rgba].map(|format| {
         let descriptor = TextureDescriptor {
             storage_layout: reel_core::texture::TextureStorageLayout::Linear,
@@ -559,9 +558,6 @@ fn debug_bounds_are_drawn_once_in_window_space_even_when_singular() {
         assert!(frame.geometry().get(child).is_some());
     }
 }
-fn ticket(pool: &BudgetPool, n: usize) -> reel_core::budget::BudgetTicket {
-    pool.reserve(n as u64).unwrap()
-}
 
 fn affine_agrees(actual: Affine, expected: Affine) {
     for (a, e) in actual.as_coeffs().into_iter().zip(expected.as_coeffs()) {
@@ -700,14 +696,9 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
         let transform = Affine::translate((70., 50.))
             * Affine::scale_non_uniform(if singular { 0. } else { 1.5 }, 1.2);
         let mut bridge = widget_bridge(parent, transform);
-        let pool = pool();
-        let mut registry = ResourceRegistry::new(1, 4096).unwrap();
+        let mut registry = ResourceRegistry::new(1).unwrap();
         let h = registry
-            .register(
-                version(42),
-                ResourceData::External { token: 42 },
-                ticket(&pool, 0),
-            )
+            .register(version(42), ResourceData::External { token: 42 })
             .unwrap();
         for frame_id in 1..=3 {
             if frame_id == 3 {
@@ -835,7 +826,6 @@ fn portable_profile_rejects_crossed_lifetimes_with_location_and_releases() {
     scene.pop_group();
     assert!(scene.validate().is_ok());
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let pool = pool();
     let error = bridge
         .record(FrameId(1))
         .unwrap()
@@ -851,7 +841,6 @@ fn portable_profile_rejects_crossed_lifetimes_with_location_and_releases() {
     assert_eq!(error.kind, BuildErrorKind::UnsupportedRecord);
     assert_eq!(error.at.mask_depth, 0);
     assert_eq!(bridge.pending_count(), 0);
-    assert_eq!(pool.usage().bytes, 0);
 }
 #[test]
 fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
@@ -949,16 +938,11 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
 }
 #[test]
 fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 8192).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let blob = Blob::new(Arc::new([1u8, 2, 3, 4]));
     let font = FontData::new(blob, 3);
     let handle = registry
-        .register(
-            version(1),
-            ResourceData::Font(font.data.clone()),
-            ticket(&pool, 4),
-        )
+        .register(version(1), ResourceData::Font(font.data.clone()))
         .unwrap();
     let weak = registry.acquire(handle).unwrap().downgrade();
     assert_eq!(weak.upgrade().unwrap().handle(), handle);
@@ -1053,13 +1037,8 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
     drop(frame);
     assert!(weak.is_released());
     assert_eq!(bridge.pending_count(), 0);
-    assert_eq!(pool.usage().bytes, 0);
     let next = registry
-        .register(
-            version(2),
-            ResourceData::External { token: 7 },
-            ticket(&pool, 0),
-        )
+        .register(version(2), ResourceData::External { token: 7 })
         .unwrap();
     // Unused slots may be admitted before a released slot is recycled.
     assert_ne!(next, handle);
@@ -1070,34 +1049,21 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_survive_retirement() {
 }
 #[test]
 fn blob_collision_is_not_a_content_version_and_old_registry_handles_are_foreign() {
-    let pool = pool();
     let a: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([1u8, 2, 3, 4]);
     let b: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new([5u8, 6, 7, 8]);
     let fa = FontData::new(Blob::from_raw_parts(a, 9), 0);
     let fb = FontData::new(Blob::from_raw_parts(b, 9), 0);
-    let mut r = ResourceRegistry::new(2, 8192).unwrap();
-    let registry_tickets = r.usage().tickets;
+    let mut r = ResourceRegistry::new(2).unwrap();
     let h = r
-        .register(
-            version(1),
-            ResourceData::Font(fa.data.clone()),
-            ticket(&pool, 4),
-        )
+        .register(version(1), ResourceData::Font(fa.data.clone()))
         .unwrap();
     let other = r
-        .register(
-            version(2),
-            ResourceData::Font(fb.data.clone()),
-            ticket(&pool, 4),
-        )
+        .register(version(2), ResourceData::Font(fb.data.clone()))
         .unwrap();
     assert_ne!(h, other);
-    let again = r
-        .register(version(1), ResourceData::Font(fa.data), ticket(&pool, 4))
-        .unwrap();
+    let again = r.register(version(1), ResourceData::Font(fa.data)).unwrap();
     assert_eq!(h, again);
-    assert_eq!(r.usage().tickets, registry_tickets + 2);
-    let foreign = ResourceRegistry::new(2, 8192).unwrap();
+    let foreign = ResourceRegistry::new(2).unwrap();
     assert!(foreign.acquire(h).is_err());
     let mut scene = Scene::new();
     scene.draw(Draw::GlyphRun(record::GlyphRun::new(fb)));
@@ -1141,7 +1107,6 @@ fn nested_masks_keep_the_innermost_drawing_and_release_with_the_frame() {
         scene = parent;
     }
     let mut bridge = widget_bridge(RecordWidget::new(scene), Affine::IDENTITY);
-    let pool = pool();
     let frame = build(bridge.record(FrameId(1)).unwrap(), empty_snapshot());
     assert_eq!(frame.masks().len(), 96);
     assert_eq!(
@@ -1150,7 +1115,6 @@ fn nested_masks_keep_the_innermost_drawing_and_release_with_the_frame() {
     );
     drop(frame);
     assert_eq!(bridge.pending_count(), 0);
-    assert_eq!(pool.usage().bytes, 0);
 }
 #[test]
 fn ink_bounds_cover_stroke_aa_at_dpi_and_finite_overflow_is_unbounded() {
@@ -1266,7 +1230,6 @@ fn actual_parley_label_glyphs_are_copied_without_reshaping() {
     };
     let data = include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf")
         .to_vec();
-    let bytes = data.len();
     let font = Blob::from(data);
     let root = RenderRoot::new(
         reel_ui::widgets::Label::new("office ffi Reel 25").prepare(),
@@ -1280,10 +1243,9 @@ fn actual_parley_label_glyphs_are_copied_without_reshaping() {
             default_font: Some(font.clone()),
         },
     );
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 4096).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
-        .register(version(9), ResourceData::Font(font), ticket(&pool, bytes))
+        .register(version(9), ResourceData::Font(font))
         .unwrap();
     let mut bridge = bridge(root);
     let source = bridge.record(FrameId(1)).unwrap();
@@ -1328,8 +1290,7 @@ fn actual_parley_label_glyphs_are_copied_without_reshaping() {
 
 #[test]
 fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources() {
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 8192).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let old_image = fixture::image_data([255, 0, 0, 255]);
     let sibling_image = fixture::image_data([0, 255, 0, 255]);
     let handles = [old_image.clone(), sibling_image.clone()]
@@ -1343,7 +1304,6 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
                         image,
                         encoding: ColorEncoding::Srgb,
                     },
-                    ticket(&pool, 4),
                 )
                 .unwrap()
         })
@@ -1426,7 +1386,7 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
     );
     assert_eq!(retained.to_parent(), Affine::scale(1. / 1.5));
     let saved = retained.snapshot(|_| None).unwrap();
-    let mut restoring = saved.restore_begin(&pool).unwrap();
+    let mut restoring = saved.restore_begin().unwrap();
     let mut budget = step_budget();
     loop {
         let progress = restoring.step(budget).unwrap().build;

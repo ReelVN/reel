@@ -1,6 +1,6 @@
 use super::*;
 use crate::kurbo::BezPath;
-use reel_core::budget::{BudgetCategory, QueueLimits};
+use reel_core::budget::{BudgetPool, BudgetCategory, QueueLimits};
 
 fn pool() -> BudgetPool {
     BudgetPool::new(
@@ -40,7 +40,7 @@ fn saved(commands: Vec<FrameCommand>, masks: BTreeMap<u32, Arc<FrameMask>>) -> S
     }))
 }
 fn restore(value: &SavedRetainedScene) -> Result<RetainedScene, RetainError> {
-    let mut work = value.restore_begin(&pool())?;
+    let mut work = value.restore_begin()?;
     let mut budget = StepBudget {
         max_commands: 2,
         max_units: 128,
@@ -215,17 +215,14 @@ fn retained(leases: Vec<ResourceLease>, transitions: Vec<SceneTransition>) -> Re
 #[test]
 fn accepting_an_asset_pins_its_registry_and_generation() {
     use reel_core::identity::{AssetKey, ContentVersion};
-    let pool = pool();
     let font = || {
-        let mut registry = ResourceRegistry::new(1, 4096).unwrap();
+        let mut registry = ResourceRegistry::new(1).unwrap();
         let version = ResourceVersion {
             key: AssetKey("caption".into()),
             version: ContentVersion([7; 32]),
         };
         let data = ResourceData::Font(peniko::Blob::new(Arc::new(vec![1])));
-        let handle = registry
-            .register(version, data, pool.reserve(1).unwrap())
-            .unwrap();
+        let handle = registry.register(version, data).unwrap();
         registry.acquire(handle).unwrap()
     };
     let old = font();
@@ -239,7 +236,7 @@ fn accepting_an_asset_pins_its_registry_and_generation() {
             })
         })
         .unwrap();
-    let mut work = saved.restore_begin(&pool).unwrap();
+    let mut work = saved.restore_begin().unwrap();
     let step = StepBudget {
         max_commands: 1,
         max_units: 1,
@@ -307,7 +304,7 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         identity::{AssetKey, ContentVersion},
     };
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
             ResourceVersion {
@@ -422,7 +419,7 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
         texture::{ImageView, TextureDescriptor, TextureFormat, TextureLayout, TexturePayload},
     };
     let pool = pool();
-    let mut registry = ResourceRegistry::new(4, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let version = |name: &str| ResourceVersion {
         key: AssetKey(name.into()),
         version: ContentVersion([0; 32]),
@@ -494,7 +491,7 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
             panic!("expected the first atlas view");
         };
         *backing = 1;
-        let mut work = asset_backing.restore_begin(&pool).unwrap();
+        let mut work = asset_backing.restore_begin().unwrap();
         work.bind_asset(1, page.clone()).unwrap();
         let step = StepBudget {
             max_commands: 1,

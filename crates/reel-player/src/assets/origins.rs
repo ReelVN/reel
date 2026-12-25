@@ -1,21 +1,15 @@
-//! Active resource identities, recent CPU images and reclaimable lookup storage.
+//! Active source identities and recently decoded stage images.
 use super::{AssetKind, ImageUse, Load, RetainedAssetKind};
 use hashbrown::HashTable;
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::budget::BudgetPool;
 use reel_ui::resources::{PreparedResource, ResourceHandle, ResourceLease, ResourceWeak};
-use std::{
-    collections::{BTreeMap, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
-};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Entry {
     hash: u64,
     handle: ResourceHandle,
-}
-struct Index {
-    entries: HashTable<Entry>,
-    ticket: Option<BudgetTicket>,
+    kind: RetainedAssetKind,
+    weak: ResourceWeak,
 }
 // The CPU cache keeps only decoded images. Uploaded sources stay addressable
 // through their device cache entries and the ordinary weak origin index.
@@ -46,9 +40,7 @@ impl RecentImages {
         let Some(pixel_bytes) = lease.pixel_byte_len().filter(|_| lease.pixels_resident()) else {
             return;
         };
-        let bytes = pixel_bytes as u64
-            + lease.descriptor_bytes()
-            + (source.capacity() + size_of::<(String, RecentImage)>()) as u64;
+        let bytes = pixel_bytes as u64;
         if bytes > decoded_limit {
             return;
         }
@@ -80,9 +72,7 @@ impl RecentImages {
 
 pub(super) struct Origins {
     recent: RecentImages,
-    items: BTreeMap<ResourceHandle, (ResourceWeak, RetainedAssetKind)>,
-    index: Option<Index>,
-    metadata: BudgetPool,
+    items: HashTable<Entry>,
     sweep_at: usize,
 }
 fn kind(kind: AssetKind) -> Option<RetainedAssetKind> {
@@ -93,54 +83,20 @@ fn kind(kind: AssetKind) -> Option<RetainedAssetKind> {
         AssetKind::Bytes => None,
     }
 }
-fn fingerprint(key: &str, kind: RetainedAssetKind) -> u64 {
-    let mut hash = DefaultHasher::new();
-    key.hash(&mut hash);
-    (match kind {
-        RetainedAssetKind::Image => 0_u8,
-        RetainedAssetKind::Font => 1,
-        RetainedAssetKind::EffectShader => 2,
-    })
-    .hash(&mut hash);
-    hash.finish()
+fn fingerprint(key: &str) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(key)
 }
-impl Index {
-    // Reserve both old and new vectors while growth reallocates. If metadata is
-    // occupied, the caller discards this optional accelerator and scans instead.
-    fn push(&mut self, item: Entry, metadata: &BudgetPool) -> bool {
-        if reel_core::budget::collections::reserve_table(
-            &mut self.entries,
-            1,
-            &mut self.ticket,
-            metadata,
-            |entry| entry.hash,
-        )
-        .is_err()
-        {
-            return false;
-        }
-        self.entries
-            .insert_unique(item.hash, item, |entry| entry.hash);
-        true
-    }
-}
+
 impl Origins {
-    pub(super) fn new(metadata: BudgetPool) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             recent: RecentImages::default(),
-            items: BTreeMap::new(),
-            index: Some(Index {
-                entries: HashTable::new(),
-                ticket: None,
-            }),
-            metadata,
+            items: HashTable::new(),
             sweep_at: 64,
         }
     }
     pub(super) fn clear(&mut self) {
-        self.recent = RecentImages::default();
-        self.items.clear();
-        self.index = None;
+        *self = Self::new();
     }
     pub(super) fn remember_stage_image(
         &mut self,
@@ -148,7 +104,7 @@ impl Origins {
         lease: ResourceLease,
         limit: u64,
     ) {
-        if self.kind(lease.handle()) == Some(RetainedAssetKind::Image) {
+        if self.kind(&lease) == Some(RetainedAssetKind::Image) {
             self.recent.insert(source, lease, limit);
         }
     }
@@ -161,29 +117,7 @@ impl Origins {
 
     pub(super) fn make_output_room(&mut self, output: &BudgetPool, bytes: u64) {
         self.recent.make_room(output, bytes);
-        // Some mounts share physical memory between descriptors and pixels.
-        // Reclaim the cache's dead weak references before refusing a visible image.
-        if bytes > output.available_bytes() && output.snapshot().group.is_some() {
-            self.prune_released();
-            if bytes > output.available_bytes() {
-                self.index = None;
-            }
-        }
     }
-
-    pub(super) fn make_metadata_room(&mut self, bytes: u64) {
-        if bytes <= self.metadata.available_bytes() {
-            return;
-        }
-        self.prune_released();
-        if bytes > self.metadata.available_bytes() {
-            self.index = None;
-        }
-        if bytes > self.metadata.available_bytes() {
-            self.release_idle();
-        }
-    }
-
     pub(super) fn release_idle(&mut self) {
         self.recent = RecentImages::default();
         self.prune_released();
@@ -195,7 +129,6 @@ impl Origins {
         resource: PreparedResource,
     ) -> Result<ResourceLease, String> {
         let version = load.version();
-        self.make_metadata_room(resource.additional_descriptor_bytes(&version));
         let lease = resource
             .publish(version)
             .map_err(|e| format!("asset resource: {e:?}"))?;
@@ -205,8 +138,12 @@ impl Origins {
         Ok(lease)
     }
 
-    pub(super) fn kind(&self, handle: ResourceHandle) -> Option<RetainedAssetKind> {
-        self.items.get(&handle).map(|(_, kind)| *kind)
+    pub(super) fn kind(&self, lease: &ResourceLease) -> Option<RetainedAssetKind> {
+        self.items
+            .find(fingerprint(&lease.version().key.0), |entry| {
+                entry.handle == lease.handle()
+            })
+            .map(|entry| entry.kind)
     }
     pub(super) fn shared(&self, load: &Load) -> Option<ResourceLease> {
         if !load.reloadable {
@@ -236,63 +173,34 @@ impl Origins {
         kind: RetainedAssetKind,
         accepts: impl Fn(&ResourceLease) -> bool,
     ) -> Option<ResourceLease> {
-        let candidate = |(weak, candidate_kind): &(ResourceWeak, RetainedAssetKind)| {
-            (*candidate_kind == kind)
-                .then(|| weak.upgrade())
-                .flatten()
-                .filter(|lease| lease.version().key.0 == key && accepts(lease))
-        };
-        if self.items.len() >= 16
-            && let Some(index) = &self.index
-        {
-            let hash = fingerprint(key, kind);
-            index
-                .entries
-                .iter_hash(hash)
-                .filter(|entry| entry.hash == hash)
-                .find_map(|entry| self.items.get(&entry.handle).and_then(candidate))
-        } else {
-            self.items.values().find_map(candidate)
-        }
+        self.items
+            .iter_hash(fingerprint(key))
+            .filter(|entry| entry.kind == kind)
+            .filter_map(|entry| entry.weak.upgrade())
+            .find(|lease| lease.version().key.0 == key && accepts(lease))
     }
     fn remember(&mut self, asset_kind: AssetKind, lease: &ResourceLease) {
-        let kind = kind(asset_kind).expect("bytes do not have resource leases");
+        let kind = kind(asset_kind).expect("raw bytes have no resource identity");
         if kind == RetainedAssetKind::Image {
-            lease.permit_pixel_reload(Some(&self.metadata));
-        }
-        let handle = lease.handle();
-        if self
-            .items
-            .insert(handle, (lease.downgrade(), kind))
-            .is_some()
-        {
-            return;
+            lease.permit_pixel_reload();
         }
         if self.items.len() >= self.sweep_at {
             self.prune_released();
         }
-        let Some(index) = &mut self.index else {
-            return;
-        };
-        let item = Entry {
-            hash: fingerprint(&lease.version().key.0, kind),
-            handle,
-        };
-        if !index.push(item, &self.metadata) {
-            self.prune_released();
-            if !self.index.as_mut().unwrap().push(item, &self.metadata) {
-                self.index = None;
-            }
-        }
+        let hash = fingerprint(&lease.version().key.0);
+        self.items.insert_unique(
+            hash,
+            Entry {
+                hash,
+                handle: lease.handle(),
+                kind,
+                weak: lease.downgrade(),
+            },
+            |entry| entry.hash,
+        );
     }
-
     fn prune_released(&mut self) {
-        self.items.retain(|_, (weak, _)| !weak.is_released());
-        if let Some(index) = &mut self.index {
-            index
-                .entries
-                .retain(|entry| self.items.contains_key(&entry.handle));
-        }
+        self.items.retain(|entry| !entry.weak.is_released());
         self.sweep_at = self.items.len() + self.items.len().max(64);
     }
 }
@@ -308,7 +216,7 @@ mod tests {
     use reel_ui::resources::ResourceRegistry;
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
-        resources::{ColorEncoding, OwnedResource},
+        resources::ColorEncoding,
     };
 
     fn pool(bytes: u64) -> BudgetPool {
@@ -324,64 +232,10 @@ mod tests {
         Load::new(version.into(), AssetKind::Image)
     }
 
-    #[test]
-    fn one_image_budget_survives_upload_and_reclaims_expired_descriptors() {
-        let metadata = pool(8192);
-        let pixels = pool(4);
-        let load = load(ResourceVersion {
-            key: AssetKey("one.png".into()),
-            version: ContentVersion([1; 32]),
-        });
-        let image = || {
-            OwnedResource::image(
-                &metadata,
-                OwnedBytes::new(vec![255; 4], pixels.reserve(4).unwrap()).unwrap(),
-                [1, 1],
-                ImageFormat::Rgba8,
-                ImageAlphaType::Alpha,
-                ColorEncoding::Srgb,
-            )
-            .unwrap()
-        };
-        let mut origins = Origins::new(metadata.clone());
-        let first = image();
-        let descriptor = first.additional_descriptor_bytes(&load.version());
-        let held = metadata
-            .reserve(metadata.available_bytes() - descriptor)
-            .unwrap();
-        let lease = origins.publish(&load, first.prepare()).unwrap();
-        assert_eq!(metadata.available_bytes(), 0);
-        assert!(lease.discard_uploaded_pixels());
-        assert_eq!(pixels.usage().bytes, 0);
-        let cached = lease.retain_uploaded_image().unwrap();
-        let weak = lease.downgrade();
-        drop(lease);
-        assert!(cached.is_only_owner());
-        drop(cached);
-        assert!(weak.is_released());
-
-        // An external weak reference still owns the previous allocation.
-        assert!(origins.publish(&load, image().prepare()).is_err());
-        assert_eq!(pixels.usage().bytes, 0);
-        assert_eq!(metadata.usage().bytes, held.bytes() + descriptor);
-        drop(weak);
-        for _ in 0..2 {
-            let next = origins.publish(&load, image().prepare()).unwrap();
-            assert_eq!(metadata.available_bytes(), 0);
-            drop(next);
-        }
-        origins.release_idle();
-        drop(held);
-        assert_eq!(metadata.usage().bytes, 0);
-    }
-
-    fn fixture(
-        count: usize,
-        metadata: BudgetPool,
-    ) -> (Origins, ResourceRegistry, Vec<ResourceLease>) {
-        let mut registry = ResourceRegistry::new(count as u32, 1 << 20).unwrap();
+    fn fixture(count: usize) -> (Origins, ResourceRegistry, Vec<ResourceLease>) {
+        let mut registry = ResourceRegistry::new(count as u32).unwrap();
         let data = pool(1 << 20);
-        let mut origins = Origins::new(metadata);
+        let mut origins = Origins::new();
         let mut leases = Vec::new();
         for i in 0..count {
             let version = ResourceVersion {
@@ -405,54 +259,21 @@ mod tests {
         (origins, registry, leases)
     }
     #[test]
-    fn indexed_weak_reuse_respects_collisions_retirement_and_metadata_pressure() {
-        let metadata = pool(1 << 20);
-        let (mut origins, mut registry, leases) = fixture(20, metadata.clone());
+    fn source_lookup_checks_version_kind_and_retirement() {
+        let (origins, _registry, leases) = fixture(20);
         let expected = &leases[10];
         let request = load(expected.version().clone());
         assert_eq!(
             origins.shared(&request).unwrap().handle(),
             expected.handle()
         );
-        let index = origins.index.as_mut().unwrap();
-        let hash = fingerprint(&request.source.key.0, RetainedAssetKind::Image);
-        index
-            .entries
-            .retain(|entry| entry.handle != leases[0].handle());
-        index.entries.insert_unique(
-            hash,
-            Entry {
-                hash,
-                handle: leases[0].handle(),
-            },
-            |entry| entry.hash,
-        );
-        assert_eq!(
-            origins.shared(&request).unwrap().handle(),
-            expected.handle()
-        );
+        let mut other = load(expected.version().clone());
+        other.source.version = Some(ContentVersion([0; 32]));
+        assert!(origins.shared(&other).is_none());
         let mut wrong_kind = load(expected.version().clone());
         wrong_kind.kind = AssetKind::Font;
         assert!(origins.shared(&wrong_kind).is_none());
         expected.prohibit_new_leases();
         assert!(origins.shared(&request).is_none());
-        assert!(metadata.usage().bytes > 0);
-        origins.clear();
-        assert_eq!(metadata.usage().bytes, 0);
-        for lease in leases {
-            assert!(registry.retire(lease.handle()));
-        }
-
-        let limited = pool(0);
-        let (origins, _, leases) = fixture(2, limited.clone());
-        assert!(origins.index.is_none());
-        assert_eq!(
-            origins
-                .shared(&load(leases[1].version().clone()))
-                .unwrap()
-                .handle(),
-            leases[1].handle()
-        );
-        assert_eq!(limited.usage().bytes, 0);
     }
 }

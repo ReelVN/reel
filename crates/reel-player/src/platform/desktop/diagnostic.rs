@@ -111,8 +111,7 @@ fn checker(pool: &BudgetPool) -> Result<(ImageData, ResourceLease), super::Error
         key: AssetKey("diagnostic/checker-v1".into()),
         version: ContentVersion(*blake3::hash(bytes.as_slice()).as_bytes()),
     };
-    let mut registry =
-        ResourceRegistry::new(1, 64 << 10).map_err(|e| format!("registry: {e:?}"))?;
+    let mut registry = ResourceRegistry::new(1).map_err(|e| format!("registry: {e:?}"))?;
     let handle = registry
         .register_image(
             version,

@@ -20,7 +20,7 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
             max_bytes: 16 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let version = ResourceVersion {
         key: AssetKey("sprite".into()),
         version: ContentVersion([u8::from(compressed); 32]),

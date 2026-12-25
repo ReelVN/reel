@@ -423,7 +423,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     f.sync(0);
     assert!(f.render().accepted.is_some());
     let accepted = f.view.bridge.accepted_key().unwrap().clone();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let h = registry
         .register_image(
             ResourceVersion {
@@ -438,7 +438,7 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
         )
         .unwrap();
     let source = registry.acquire(h).unwrap();
-    source.permit_pixel_reload(None);
+    source.permit_pixel_reload();
     assert!(source.discard_uploaded_pixels());
     let resources = vec![source.clone()];
     let ticket = f

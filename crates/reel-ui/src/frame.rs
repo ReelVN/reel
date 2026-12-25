@@ -15,7 +15,6 @@ use crate::{
     peniko::{self, Brush, Gradient, ImageBrush, Style},
 };
 use reel_core::{
-    budget::BudgetPool,
     identity::{FrameId, SurfaceEpoch},
 };
 use std::{
@@ -68,7 +67,6 @@ pub struct RecordLocation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildErrorKind {
     Capacity,
-    Bytes,
     InvalidRecord,
     UnsupportedRecord,
     MissingGroupMetadata,

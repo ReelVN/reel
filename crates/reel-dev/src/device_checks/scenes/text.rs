@@ -35,11 +35,7 @@ impl TextScene {
     ) -> Result<Self> {
         let font = Blob::from(FONT.to_vec());
         let handle = registry
-            .register(
-                version(200),
-                ResourceData::Font(font.clone()),
-                pool.reserve(font.len() as u64).map_err(error)?,
-            )
+            .register(version(200), ResourceData::Font(font.clone()))
             .map_err(error)?;
         handles.push(handle);
         let scenery = case == "text";

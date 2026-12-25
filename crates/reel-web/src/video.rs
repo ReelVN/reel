@@ -12,7 +12,7 @@ use reel_engine::{
 };
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
-    resources::{ColorEncoding, OwnedResource, ResourceLease},
+    resources::{ColorEncoding, ResourceData, ResourceLease},
 };
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue};
@@ -121,15 +121,16 @@ impl Reader {
         let mut version = ContentVersion([0; 32]);
         version.0[..8].copy_from_slice(&serial.to_le_bytes());
         let key = AssetKey(format!("{source}#video-frame"));
-        let frame = OwnedResource::image(
-            &budget.frames,
+        let frame = ResourceData::image(
+            reel_ui::resources::ImageDescriptor {
+                width,
+                height,
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::Alpha,
+                encoding: ColorEncoding::Srgb,
+            },
             pixels,
-            [width, height],
-            ImageFormat::Rgba8,
-            ImageAlphaType::Alpha,
-            ColorEncoding::Srgb,
-        )
-        .map_err(|error| format!("video frame: {error:?}"))?;
+        );
         ResourceLease::from_owned(ResourceVersion { key, version }, frame)
             .map_err(|error| format!("video lease: {error:?}"))
     }

@@ -1088,9 +1088,7 @@ pub(crate) fn record_failure(error: reel_ui::bridge::RecordError) -> Error {
 fn build_failure(error: reel_ui::frame::BuildError) -> Error {
     use reel_ui::frame::BuildErrorKind;
     match error.kind {
-        BuildErrorKind::Capacity | BuildErrorKind::Bytes => {
-            Box::new(reel_render::RenderError::ResourcesUnavailable)
-        }
+        BuildErrorKind::Capacity => Box::new(reel_render::RenderError::ResourcesUnavailable),
         _ => format!("frame: {error:?}").into(),
     }
 }
@@ -1139,9 +1137,7 @@ pub(crate) fn build_frame(
     .map_err(|error| -> Error {
         use reel_ui::resources::ResourceError;
         match error {
-            ResourceError::Capacity | ResourceError::Bytes => {
-                Box::new(reel_render::RenderError::ResourcesUnavailable)
-            }
+            ResourceError::Capacity => Box::new(reel_render::RenderError::ResourcesUnavailable),
             _ => format!("snapshot: {error:?}").into(),
         }
     })?;

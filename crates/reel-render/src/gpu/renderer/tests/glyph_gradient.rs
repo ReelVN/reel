@@ -16,11 +16,9 @@ use reel_ui::{
 };
 
 fn font_fixture() -> (Blob<u8>, ResourceRegistry, ResourceHandle) {
-    let pool = pool();
     let bytes = crate::test_support::SHAPING_FONT.to_vec();
-    let ticket = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
-    let mut registry = ResourceRegistry::new(1, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             reel_core::identity::ResourceVersion {
@@ -28,7 +26,6 @@ fn font_fixture() -> (Blob<u8>, ResourceRegistry, ResourceHandle) {
                 version: reel_core::identity::ContentVersion([1; 32]),
             },
             ResourceData::Font(font.clone()),
-            ticket,
         )
         .unwrap();
     (font, registry, handle)

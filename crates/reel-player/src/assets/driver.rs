@@ -2,7 +2,6 @@
 use super::*;
 use decode::{ImageDecoder, ImageEvent, ImageResult, ImageTask, PixelSource};
 use reel_core::{identity::Priority, result::RejectCode};
-use reel_ui::resources::PixelReservation;
 
 const DELIVERY_BATCH: usize = 32;
 
@@ -323,11 +322,13 @@ impl Adapters {
                 step = ImageStep::Transferred(header);
             }
         }
+        let reload = load.image_use == ImageUse::Reload;
         let task = match step {
             ImageStep::Probe => ImageTask::Probe,
-            ImageStep::Transferred(header) => {
-                storage.pixels(load, PixelSource::Transferred(header))?
-            }
+            ImageStep::Transferred(header) => ImageTask::Pixels {
+                source: PixelSource::Transferred(header),
+                reload,
+            },
             ImageStep::Decode(plan) => {
                 storage
                     .origins
@@ -349,7 +350,7 @@ impl Adapters {
                         png_helper: reservation.png_helper,
                     },
                 };
-                storage.pixels(load, source)?
+                ImageTask::Pixels { source, reload }
             }
         };
         let temporary = storage
@@ -381,18 +382,6 @@ impl Adapters {
 }
 
 impl AssetStorage {
-    fn pixels(&mut self, load: &Load, source: PixelSource) -> Result<ImageTask, String> {
-        self.origins
-            .make_metadata_room(OwnedResource::PIXEL_METADATA_BYTES);
-        let allocation =
-            PixelReservation::new(&self.metadata).map_err(|e| format!("asset payload: {e:?}"))?;
-        Ok(ImageTask::Pixels {
-            source,
-            allocation,
-            reload: load.image_use == ImageUse::Reload,
-        })
-    }
-
     fn reserve_completion(&self) -> Result<reel_core::budget::BudgetTicket, String> {
         self.completion
             .reserve(COMPLETION_BYTES)

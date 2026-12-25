@@ -12,7 +12,7 @@ use reel_ui::{
 fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
     let font = Blob::from(crate::test_support::SHAPING_FONT.to_vec());
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65264).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register(
             reel_core::identity::ResourceVersion {
@@ -20,7 +20,6 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
                 version: reel_core::identity::ContentVersion([1; 32]),
             },
             ResourceData::Font(font.clone()),
-            pool.reserve(font.data().len() as u64).unwrap(),
         )
         .unwrap();
     let mut raster = crate::gpu::glyph::Rasterizer::default();

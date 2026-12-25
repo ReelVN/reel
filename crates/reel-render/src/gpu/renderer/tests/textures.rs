@@ -127,7 +127,7 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(3, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(3).unwrap();
     let mut leases = Vec::new();
     for (index, format) in [
         TextureFormat::Rgba8,
@@ -282,7 +282,7 @@ fn mip_chains_submit_every_level_with_exact_residency() {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
         None,
@@ -372,7 +372,7 @@ fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let version = |name: &str| ResourceVersion {
         key: AssetKey(name.into()),
         version: ContentVersion([1; 32]),
@@ -493,7 +493,7 @@ fn packed_color_matches_rgba_after_row_bounded_uploads() {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let mut renderer = Renderer::new(
         pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
@@ -660,7 +660,7 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
         fragment.source.as_bytes(),
     )
     .unwrap();
-    let mut registry = ResourceRegistry::new(1, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let data = fragment.source.as_bytes().to_vec();
     let bytes = data.len() as u64;
     let shader = registry

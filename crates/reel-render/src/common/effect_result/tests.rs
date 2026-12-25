@@ -24,7 +24,7 @@ fn early_lookup_requires_complete_ordered_image_sources() {
         resources::{ColorEncoding, ResourceRegistry},
     };
     let pool = r01_fixture::pool();
-    let mut registry = ResourceRegistry::new(4, 16384).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let image = registry
         .register_image(
             ResourceVersion {

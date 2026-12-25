@@ -72,7 +72,7 @@ fn frame(pool: &BudgetPool, color: YuvColor, layout: Yuv420Layout, id: u8) -> Re
         .collect::<Result<Vec<_>>>()?;
     let image = Yuv420Image::with_layout([32, 8], color, layout, strides, Arc::new(Planes(owned)))
         .map_err(error)?;
-    let mut registry = ResourceRegistry::new(4, 1 << 20).map_err(error)?;
+    let mut registry = ResourceRegistry::new(4).map_err(error)?;
     let handle = registry
         .register_yuv420(
             ResourceVersion {

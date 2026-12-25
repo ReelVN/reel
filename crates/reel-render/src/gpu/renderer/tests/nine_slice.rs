@@ -32,7 +32,7 @@ fn packed_alpha_frame(
             &self.0[index]
         }
     }
-    let mut registry = ResourceRegistry::new(1, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let version = ResourceVersion {
         key: AssetKey("packed-alpha".into()),
         version: ContentVersion([3; 32]),
@@ -203,7 +203,7 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
             ]);
         }
     }
-    let mut registry = ResourceRegistry::new(1, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
             ResourceVersion {
@@ -310,7 +310,7 @@ fn assert_samples(pixels: &[[f32; 4]]) {
 #[test]
 fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 64 << 10).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let handle = registry
         .register_image(
             ResourceVersion {
@@ -375,7 +375,7 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
     let saved = retained.snapshot(|_| None).unwrap();
     let bytes = postcard::to_allocvec(&saved).unwrap();
     let saved: SavedRetainedScene = postcard::from_bytes(&bytes).unwrap();
-    let mut restore = saved.restore_begin(&pool).unwrap();
+    let mut restore = saved.restore_begin().unwrap();
     loop {
         let p = restore.step(budget).unwrap();
         if p.build.complete {

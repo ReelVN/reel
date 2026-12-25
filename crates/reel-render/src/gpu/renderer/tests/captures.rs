@@ -4,7 +4,7 @@ use reel_core::wake::WakeSignal;
 
 #[test]
 fn thumbnail_keeps_live_targets_during_and_after_readback() {
-    let (_pool, _registry, _font, frame, _bridge) = long_text_fixture();
+    let (_registry, _font, frame, _bridge) = long_text_fixture();
     let mut subject = renderer(Default::default());
     let output = pool();
     let live = subject.prepare(&frame).unwrap();

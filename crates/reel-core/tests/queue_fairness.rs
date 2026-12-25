@@ -159,23 +159,11 @@ fn soft_deadlines_refresh_after_pause_and_reduce_trace_misses_without_changing_p
 }
 
 #[test]
-fn deadline_metadata_lives_until_last_queued_handle_and_rate_uses_buffer_time() {
-    use reel_core::{
-        budget::{BudgetCategory, BudgetPool},
-        io::ReadDeadline,
-    };
+fn shared_deadline_tracks_buffer_time_rate_and_pause() {
+    use reel_core::io::ReadDeadline;
     use std::time::{Duration, Instant};
-    let pool = BudgetPool::new(
-        BudgetCategory::Metadata,
-        QueueLimits {
-            max_requests: 1,
-            max_bytes: 1024,
-        },
-    );
-    let hint = ReadDeadline::charged(&pool).unwrap();
+    let hint = ReadDeadline::default();
     let reader = hint.clone();
-    let bytes = pool.usage().bytes;
-    assert!(bytes > 0);
     hint.rate(4.);
     let before = Instant::now();
     hint.buffered(Duration::from_secs(4));
@@ -183,8 +171,8 @@ fn deadline_metadata_lives_until_last_queued_handle_and_rate_uses_buffer_time() 
     assert!(hint.get().unwrap() >= before + Duration::from_secs(1));
     assert!(hint.get().unwrap() <= after + Duration::from_secs(1));
     hint.pause(true);
-    drop(hint);
-    assert_eq!(pool.usage().bytes, bytes);
-    drop(reader);
-    assert_eq!(pool.usage().bytes, 0);
+    reader.buffered(Duration::from_secs(1));
+    assert!(reader.get().is_none());
+    hint.pause(false);
+    assert!(reader.get().unwrap() <= Instant::now());
 }

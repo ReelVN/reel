@@ -69,8 +69,7 @@ fn feedback_preserves_unclipped_overflow_in_the_current_subtree() {
     };
 
     let lifetime = Arc::new(());
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let image = registry
         .register(
             ResourceVersion {
@@ -81,7 +80,6 @@ fn feedback_preserves_unclipped_overflow_in_the_current_subtree() {
                 image: fixture::image_data([255, 0, 0, 255]),
                 encoding: ColorEncoding::Srgb,
             },
-            pool.reserve(4).unwrap(),
         )
         .unwrap();
     let mut feedback = RecordWidget::new(Scene::new());

@@ -15,7 +15,7 @@ fn fixture() -> (
     Vec<reel_ui::resources::ResourceHandle>,
 ) {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(3, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(3).unwrap();
     let version = |name: &str| ResourceVersion {
         key: AssetKey(name.into()),
         version: ContentVersion([1; 32]),
@@ -120,7 +120,7 @@ fn shared_page_reloads_once_after_gpu_eviction() {
         .unwrap()
         .image_backing()
         .clone();
-    page.permit_pixel_reload(None);
+    page.permit_pixel_reload();
     let mut renderer = renderer(Default::default());
     let prepared = loop {
         match renderer.prepare(&frame) {

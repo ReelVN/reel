@@ -4,7 +4,7 @@ use crate::assets::StreamControl;
 use reel_core::{identity::ContentVersion, image::Yuv420Image};
 use reel_engine::video::VideoPlaybackState;
 use reel_media::video::{VideoOptions, VideoPlayback, VideoTerminal};
-use reel_ui::resources::{OwnedResource, ResourceLease};
+use reel_ui::resources::{ResourceData, ResourceLease};
 
 /// Memory and buffering policy for video decode within one session.
 #[derive(Clone, Debug)]
@@ -276,7 +276,6 @@ impl Movie {
         &mut self,
         audio: &mut SessionOutput,
         voice_available: bool,
-        budget: &BudgetPool,
         suspended: bool,
         elapsed: Duration,
     ) -> Result<(), String> {
@@ -294,7 +293,7 @@ impl Movie {
             let version = source
                 .version()
                 .expect("decoded picture has described source");
-            self.frame = Some(register_frame(version, frame, budget)?);
+            self.frame = Some(register_frame(version, frame)?);
         }
         match playback.terminal() {
             Some(VideoTerminal::Completed) if self.state.request.looping => {
@@ -418,13 +417,7 @@ impl MediaPlayer {
                 Ok(())
             };
             if let Err(error) = result.and_then(|()| {
-                movie.advance(
-                    &mut self.audio,
-                    free_voices > 0,
-                    source.budget,
-                    self.suspended,
-                    elapsed,
-                )
+                movie.advance(&mut self.audio, free_voices > 0, self.suspended, elapsed)
             }) {
                 movie.settle(MediaResult::Failed(format!(
                     "{}: {error}",
@@ -451,7 +444,6 @@ impl MediaPlayer {
 fn register_frame(
     mut version: ResourceVersion,
     frame: reel_media::video::VideoFrameLease,
-    budget: &BudgetPool,
 ) -> Result<ResourceLease, String> {
     // Immutable file digest plus presentation timestamp identifies the decoded
     // picture. No full-picture hashing or RGBA conversion on the control thread.
@@ -470,6 +462,6 @@ fn register_frame(
         frame,
     )
     .map_err(|e| format!("video picture: {e:?}"))?;
-    ResourceLease::from_owned(version, OwnedResource::yuv420(budget, image))
+    ResourceLease::from_owned(version, ResourceData::Yuv420(image))
         .map_err(|e| format!("video resource: {e:?}"))
 }

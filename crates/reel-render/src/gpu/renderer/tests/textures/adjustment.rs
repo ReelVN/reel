@@ -56,7 +56,7 @@ fn zero_gain_preserves_filtered_alpha_for_native_and_packed_images() {
             max_bytes: 8 << 20,
         },
     );
-    let mut registry = ResourceRegistry::new(4, 1 << 20).unwrap();
+    let mut registry = ResourceRegistry::new(4).unwrap();
     let bytes = vec![
         0, 0, 0, 0, 48, 16, 32, 64, 16, 100, 48, 128, 200, 160, 80, 255, 0, 0, 0, 255, 64, 64, 64,
         255, 128, 128, 128, 255, 255, 255, 255, 255,

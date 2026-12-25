@@ -54,13 +54,12 @@ fn image_scene(image: &reel_ui::peniko::ImageData) -> Scene {
 }
 #[test]
 fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
-    let pool = pool();
     let source_pool = r01_fixture::pool();
     let mut pixels = Vec::with_capacity(128);
     pixels.extend([255, 0, 0, 255]);
     let capacity = pixels.capacity() as u64;
     let pixels = OwnedBytes::new(pixels, source_pool.reserve(capacity).unwrap()).unwrap();
-    let mut registry = ResourceRegistry::new(2, 8192).unwrap();
+    let mut registry = ResourceRegistry::new(2).unwrap();
     let old = version(1);
     let h = registry
         .register_image(
@@ -96,8 +95,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
             ResourceData::Image {
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb
-            },
-            pool.reserve(4).unwrap(),
+            }
         ),
         Err(ResourceError::RetiredOrForeign),
         "registration cannot resurrect a retired version while its old leases exist"
@@ -139,7 +137,6 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
                 image: new_image,
                 encoding: ColorEncoding::Srgb,
             },
-            pool.reserve(4).unwrap(),
         )
         .unwrap();
     assert_ne!(newer.slot, h.slot);
@@ -161,11 +158,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
         [RenderEvent::RenderFinished { id, frame: FrameId(1) }] if *id == submit
     ));
     let reused = registry
-        .register(
-            version(3),
-            ResourceData::External { token: 9 },
-            pool.reserve(0).unwrap(),
-        )
+        .register(version(3), ResourceData::External { token: 9 })
         .unwrap();
     assert_eq!(reused.slot, h.slot);
     assert!(reused.generation > h.generation);
@@ -187,7 +180,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
 #[test]
 fn owned_font_storage_follows_producer_blob_aliases_after_retirement() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 8192).unwrap();
+    let mut registry = ResourceRegistry::new(1).unwrap();
     let mut bytes = Vec::with_capacity(64);
     bytes.extend([1, 2, 3]);
     let capacity = bytes.capacity() as u64;
