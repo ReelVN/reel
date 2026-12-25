@@ -66,14 +66,17 @@ impl Renderer {
         wake: WakeSignal,
     ) -> Result<GpuCapture, GpuError> {
         let _feedback = frame.drawing().capture_feedback();
-        let mut prepared = self.prepare_capture(frame, size)?;
-        let row = size[0]
-            .checked_mul(4)
-            .ok_or(GpuError::InvalidSize)?
-            .div_ceil(256)
-            * 256;
+        let pitch = size[0].checked_mul(4).ok_or(GpuError::InvalidSize)?;
+        let row = pitch
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or(GpuError::InvalidSize)?;
         let bytes = u64::from(row) * u64::from(size[1]);
-        let length = u64::from(size[0]) * u64::from(size[1]) * 4;
+        let length = u64::from(pitch) * u64::from(size[1]);
+        let storage_cost = bytes.checked_add(length).ok_or(GpuError::InvalidSize)?;
+        if bytes > self.gpu.device.limits().max_buffer_size {
+            return Err(GpuError::InvalidSize);
+        }
+        let mut prepared = self.prepare_frames(frame, None, size, Some(storage_cost))?;
         let pixels = OwnedBytes::with_capacity(
             usize::try_from(length).map_err(|_| GpuError::InvalidSize)?,
             output,
@@ -86,7 +89,9 @@ impl Renderer {
                 wgpu::TextureFormat::Rgba8UnormSrgb,
             )?);
         }
-        let storage_cost = bytes + length;
+        if self.budgets.available(Domain::Target) < storage_cost {
+            self.release_idle_targets();
+        }
         self.budgets
             .try_reserve(Domain::Target, storage_cost)
             .map_err(|_| GpuError::Pressure {

@@ -337,7 +337,7 @@ impl Renderer {
     /// were submitted; poll completions and retry this same candidate. Cancellation
     /// releases cache ownership while submitted owners remain until their fence.
     pub fn prepare(&self, frame: &RenderFrame) -> Result<Prepared, GpuError> {
-        self.prepare_frames(frame, None, frame.info().physical_size, false)
+        self.prepare_frames(frame, None, frame.info().physical_size, None)
     }
     /// Cancel exact-candidate continuation while submitted owners await their fence.
     pub fn cancel_preparation(&mut self, frame: &RenderFrame) {
@@ -363,12 +363,10 @@ impl Renderer {
         self.retained.inputs.clear();
         *self.retained.ceiling.lock().unwrap() = None;
     }
-    pub(super) fn prepare_capture(
-        &self,
-        frame: &RenderFrame,
-        size: [u32; 2],
-    ) -> Result<Prepared, GpuError> {
-        self.prepare_frames(frame, None, size, true)
+    pub(super) fn release_idle_targets(&self) {
+        self.effect_results.release_outputs();
+        self.targets.release_idle();
+        self.coverage_targets.release_idle();
     }
     /// Both immutable input frames stay leased through queue completion. No input acceptance.
     /// On `Preparing`, poll completions and continue with the same input frames.
@@ -385,16 +383,16 @@ impl Renderer {
         {
             return Err(GpuError::InvalidSize);
         }
-        self.prepare_frames(from, Some((to, progress)), from.info().physical_size, false)
+        self.prepare_frames(from, Some((to, progress)), from.info().physical_size, None)
     }
-    fn prepare_frames(
+    pub(super) fn prepare_frames(
         &self,
         frame: &RenderFrame,
         second: Option<(&RenderFrame, f32)>,
         size: [u32; 2],
-        capture: bool,
+        readback: Option<u64>,
     ) -> Result<Prepared, GpuError> {
-        let result = self.prepare_frames_inner(frame, second, size, capture);
+        let result = self.prepare_frames_inner(frame, second, size, readback);
         #[cfg(feature = "profiling")]
         {
             use crate::profiling::EffectInputEvent;
@@ -415,8 +413,9 @@ impl Renderer {
         frame: &RenderFrame,
         second: Option<(&RenderFrame, f32)>,
         size: [u32; 2],
-        capture: bool,
+        readback: Option<u64>,
     ) -> Result<Prepared, GpuError> {
+        let capture = readback.is_some();
         if !capture {
             self.feedback.prune();
         }
@@ -432,7 +431,7 @@ impl Renderer {
         if !capture && self.retained.inputs.pending(&frame.key()) {
             return Err(GpuError::Preparing);
         }
-        let result = self.prepare_cached(frame, second, size, capture, None);
+        let result = self.prepare_cached(frame, second, size, readback, None);
         if matches!(result, Err(GpuError::Pressure { .. })) {
             let cause = result.err().unwrap();
             #[cfg(feature = "profiling")]
@@ -444,17 +443,10 @@ impl Renderer {
                 }
             }
             let resident = pressured_usage(&cause, self.usage());
-            if pressure_pool(&cause) == Some(Domain::Target) {
-                self.effect_results.release_outputs();
-            } else {
-                self.effect_results.clear();
-            }
             match pressure_pool(&cause) {
-                Some(Domain::Target) => {
-                    self.targets.release_idle();
-                    self.coverage_targets.release_idle();
-                }
+                Some(Domain::Target) => self.release_idle_targets(),
                 Some(Domain::Texture) => {
+                    self.effect_results.clear();
                     self.images.clear_staging_and_retired();
                     let mut white = self.white.lock().unwrap();
                     if white
@@ -464,7 +456,7 @@ impl Renderer {
                         *white = None;
                     }
                 }
-                _ => {}
+                _ => self.effect_results.clear(),
             }
             // Rebuild demand before replaying. If optional cache reclamation
             // releases no capacity, preserve the original pressure result.
@@ -472,7 +464,7 @@ impl Renderer {
                 frame,
                 second,
                 size,
-                capture,
+                readback,
                 Some(CacheRetry {
                     released: resident.is_some_and(|before| {
                         pressured_usage(&cause, self.usage()).is_some_and(|after| after < before)
@@ -488,9 +480,10 @@ impl Renderer {
         frame: &RenderFrame,
         second: Option<(&RenderFrame, f32)>,
         size: [u32; 2],
-        capture: bool,
+        readback: Option<u64>,
         mut retry: Option<CacheRetry>,
     ) -> Result<Prepared, GpuError> {
+        let capture = readback.is_some();
         // Capture owns a separate scratch namespace. A thumbnail must not
         // reconfigure the live viewport's target pool or publish its output there.
         let capture_targets = super::target_cache::TargetCache::default();
@@ -639,9 +632,12 @@ impl Renderer {
                     )
                 },
             )?;
-            // History pixels occupy the same capacity during both quality
-            // selection and optional effect retention. They cannot be scratch.
-            let scratch_capacity = self.gpu.limits.target_bytes.saturating_sub(feedback_bytes);
+            // Feedback and the capture's sRGB target and aligned readback buffer
+            // stay resident alongside scratch, regardless of the selected tier.
+            let fixed_bytes = feedback_bytes
+                .checked_add(readback.unwrap_or(0))
+                .ok_or(GpuError::InvalidSize)?;
+            let scratch_capacity = self.gpu.limits.target_bytes.saturating_sub(fixed_bytes);
             let mut target_plan = |quality: Quality| {
                 selected_effect_inputs = None;
                 offscreen = Default::default();
@@ -689,7 +685,7 @@ impl Renderer {
                 required_target_bytes = targets;
                 selected_effect_inputs = Some(inputs);
                 targets
-                    .checked_add(feedback_bytes)
+                    .checked_add(fixed_bytes)
                     .ok_or(GpuError::InvalidSize)
             };
             let quality = if let Some(quality) = preferred {

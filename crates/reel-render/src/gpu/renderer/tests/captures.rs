@@ -58,7 +58,7 @@ fn thumbnail_keeps_live_targets_during_and_after_readback() {
 }
 
 #[test]
-fn capture_reclaims_idle_live_targets_only_when_its_budget_requires_it() {
+fn capture_fits_readback_and_scene_by_reclaiming_idle_targets_and_lowering_quality() {
     let pool = pool();
     let frame = frame(workload(1, 0, Color::WHITE));
     let mut subject = renderer(crate::gpu::GpuLimits {
@@ -74,7 +74,7 @@ fn capture_reclaims_idle_live_targets_only_when_its_budget_requires_it() {
     subject.poll().unwrap();
     assert_eq!(subject.usage().targets, subject.gpu.limits.target_bytes);
     let mut capture = subject
-        .capture(&frame, [32, 24], &pool, WakeSignal::new(|| {}))
+        .capture(&frame, [63, 48], &pool, WakeSignal::new(|| {}))
         .unwrap();
     subject
         .gpu
@@ -85,6 +85,7 @@ fn capture_reclaims_idle_live_targets_only_when_its_budget_requires_it() {
         .poll_capture(&mut capture, u64::MAX)
         .unwrap()
         .unwrap();
+    assert_eq!(pixels.rgba.as_slice().len(), 63 * 48 * 4);
     assert!(pixels.rgba.as_slice().iter().all(|&channel| channel == 255));
     drop((capture, pixels));
     subject.poll().unwrap();
