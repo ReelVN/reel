@@ -73,4 +73,21 @@ impl Files {
             });
         }
     }
+    pub fn effects(&mut self) {
+        self.background();
+        self.image("wipe.webp", ImageLayout::identity(super::SIZE), |x, _| {
+            let g = (x * 255 / (super::SIZE[0] - 1)) as u8;
+            [g, g, g, 255]
+        });
+        self.image("noise.webp", ImageLayout::identity(super::SIZE), |x, y| {
+            let i = y * super::SIZE[0] + x;
+            let bits = i.wrapping_mul(0x85ebca6b);
+            let g = ((bits ^ (bits >> 16)).wrapping_mul(0xc2b2ae35) >> 24) as u8;
+            [g, g, g, 255]
+        });
+        self.image("light.webp", ImageLayout::identity([16, 16]), |x, y| {
+            let radius = (x as f32 - 7.5).hypot(y as f32 - 7.5);
+            [255, 220, 100, ((8. - radius) * 32.) as u8]
+        });
+    }
 }

@@ -12,6 +12,7 @@ use reel_engine::{
     aside::{SliceBudget, VmLimits, source},
 };
 use reel_player::{assets::AssetKind, session::Game};
+use reel_render::effect::{prepare_shader, ShaderTarget};
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuError, Renderer, SurfacePass};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
@@ -20,7 +21,7 @@ use reel_ui::{
     dpi::PhysicalSize,
     frame::{FrameDraw, FrameInfo, FrameOp, RenderFrame},
     peniko::Brush,
-    resources::{ResourceLease, ResourceSnapshot, ResourceView},
+    resources::{EffectShaderFormat, ResourceLease, ResourceSnapshot, ResourceView},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{
@@ -50,6 +51,10 @@ struct Scene {
 impl Scene {
     fn new(code: &str, mut files: Files) -> Self {
         let story = source::compile_story(code, "whole_frame", 1, "main").unwrap();
+        for def in story.effects.definitions() {
+            let shader = prepare_shader(def.id, &def.program, ShaderTarget::Wgsl).unwrap();
+            files.write(EffectShaderFormat::Wgsl.asset_path(def.id), &shader.bytes);
+        }
         files.write("latin.ttf".into(), include_bytes!(
             "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         ));
@@ -336,4 +341,48 @@ fn dialogue() {
     assert!(reveals > 30, "only {reveals} reveal updates");
     eprintln!("actors=3 reveal_updates={reveals}");
     report("dialogue", &rows);
+}
+
+#[test]
+#[ignore = "release GPU measurement"]
+fn transition() {
+    let mut files = Files::new();
+    files.effects();
+    let mut scene = Scene::new(include_str!("whole_frame/transition.aside"), files);
+    let mut rows = Vec::with_capacity(FRAMES as usize);
+    let mut progress = 0.;
+    let mut minimum = usize::MAX;
+    for index in 1..=WARM + FRAMES {
+        let (frame, sample) = scene.frame(index);
+        if index <= WARM {
+            continue;
+        }
+        let [wipe] = frame.drawing().transitions() else {
+            panic!("expected one transition at tick {index}")
+        };
+        assert!(wipe.mask.is_some() && wipe.capture_included);
+        assert!(
+            wipe.progress > progress && wipe.progress < 1.,
+            "stalled at tick {index} ({progress} to {})",
+            wipe.progress
+        );
+        progress = wipe.progress;
+        let mut blur = false;
+        let mut sprites = 0;
+        for command in frame.commands().iter() {
+            match command.op {
+                FrameOp::PushGroup(group) => blur |= group.effect.is_some(),
+                FrameOp::Draw(FrameDraw::Sprites(batch)) => sprites += batch.instances.len(),
+                _ => {}
+            }
+        }
+        assert!(
+            blur && sprites >= 300,
+            "tick {index} blur={blur} sprites={sprites}"
+        );
+        minimum = minimum.min(sprites);
+        rows.push(sample);
+    }
+    eprintln!("transition_progress={progress} min_particles={minimum}");
+    report("transition", &rows);
 }

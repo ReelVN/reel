@@ -1,0 +1,35 @@
+use reel::types::Fragment;
+
+fn blur(pixel: Fragment) -> (float, float, float, float) {
+    let (u, v) = pixel.uv;
+    let (w, h) = pixel.size;
+    let x = 2.5 / w;
+    let y = 2.5 / h;
+    let (r, g, b, a) = pixel.sample();
+    let (lr, lg, lb, la) = pixel.sample((u-x, v));
+    let (rr, rg, rb, ra) = pixel.sample((u+x, v));
+    let (tr, tg, tb, ta) = pixel.sample((u, v-y));
+    let (br, bg, bb, ba) = pixel.sample((u, v+y));
+    ((4.0*r+lr+rr+tr+br)/8.0, (4.0*g+lg+rg+tg+bg)/8.0,
+     (4.0*b+lb+rb+tb+bb)/8.0, (4.0*a+la+ra+ta+ba)/8.0)
+}
+
+fn main() {
+    game.configure(width: 960, height: 544, frame_rate: 60);
+    let platform = stack(width: 960, height: 544, background: "#241842") {
+        text("Night service", x: 128, y: 230, font_size: 52, color: "#f9eac2");
+    };
+    stage.replace(platform);
+    let rank = mask.add(mask.multiply(0.74, mask.gray("wipe.webp")),
+                        mask.multiply(0.26, mask.gray("noise.webp")));
+    let wipe = mask.smoothstep(mask.subtract(rank, 0.04), mask.add(rank, 0.04),
+                               mask.subtract(mask.multiply(1.08, mask.param("progress")), 0.04));
+    stage.transition(target: platform, duration: 4, easing: "linear", mask: wipe, change: || {
+        platform.add(image("station.webp", width: 960, height: 544));
+        let lights = platform.add(particles("light.webp", width: 960, height: 544, seed: 17));
+        emit(lights, burst: 0, rate: 160, x: 480, y: 270, velocity_y: -12,
+             lifetime: 2, prewarm: 2, spread_x: 145, spread_y: 85, size: 14);
+        platform.effect = effect(blur);
+    });
+    narrator("Morning");
+}
