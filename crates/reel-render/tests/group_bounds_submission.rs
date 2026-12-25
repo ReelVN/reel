@@ -284,45 +284,79 @@ fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
         )
     });
     let mut renderer = Renderer::new(gpu);
-    let mut elapsed = [0u128; WARM_FRAMES];
-    let (mut allocs, mut bytes, mut reallocs, mut peak, mut present_allocs, mut present_bytes) =
-        (0, 0, 0, 0, 0, 0);
-    for i in 0..=WARM_FRAMES {
+    // Measure an entire submit, including wgpu's own CPU allocations.
+    const WARMUP: usize = 8;
+    let mut samples = [[0u64; WARM_FRAMES]; 9];
+    let mut peak = 0;
+    for tick in 0..WARMUP + WARM_FRAMES {
         let region = Region::new(GLOBAL);
         let start = std::time::Instant::now();
         let mut prepared = renderer.prepare(&frame).unwrap();
-        assert_eq!(renderer.usage().targets, target_bytes);
-        peak = peak.max(renderer.usage().total());
+        let usage = renderer.usage();
+        peak = peak.max(usage.total());
+        assert_eq!(usage.targets, target_bytes);
         if let Some((pass, view)) = &output {
-            let encode = Region::new(GLOBAL);
             pass.encode(&renderer.gpu().device, &mut prepared, view);
-            if i != 0 {
-                let cost = encode.change();
-                present_allocs += cost.allocations;
-                present_bytes += cost.bytes_allocated;
-            }
         }
+        let before_submit = region.change();
+        let ready = start.elapsed();
         renderer.submit(prepared).unwrap();
+        let submitted = start.elapsed();
+        let after_submit = region.change();
         renderer
             .gpu()
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
         renderer.poll().unwrap();
-        if i != 0 {
-            elapsed[i - 1] = start.elapsed().as_nanos();
-            let cost = region.change();
-            allocs += cost.allocations;
-            reallocs += cost.reallocations;
-            bytes += cost.bytes_allocated;
+        let elapsed = start.elapsed();
+        let cost = region.change();
+        if let Some(i) = tick.checked_sub(WARMUP) {
+            let allocations = |s: stats_alloc::Stats| (s.allocations + s.reallocations) as u64;
+            let prep = allocations(before_submit);
+            let submit = allocations(after_submit) - prep;
+            for (series, value) in samples.iter_mut().zip([
+                ready.as_nanos() as u64,
+                (submitted - ready).as_nanos() as u64,
+                submitted.as_nanos() as u64,
+                (elapsed - submitted).as_nanos() as u64,
+                elapsed.as_nanos() as u64,
+                prep,
+                submit,
+                allocations(cost),
+                cost.bytes_allocated as u64,
+            ]) {
+                series[i] = value;
+            }
         }
     }
-    elapsed.sort_unstable();
-    eprintln!(
-        "wgpu case={case} targets={target_bytes} peak_gpu={peak} frames={WARM_FRAMES} allocations={allocs} reallocations={reallocs} allocated_bytes={bytes} encode_allocations={present_allocs} encode_bytes={present_bytes} p50_ns={} p95_ns={}",
-        elapsed[WARM_FRAMES / 2],
-        elapsed[WARM_FRAMES * 95 / 100 - 1]
-    );
+    eprint!("wgpu case={case} targets={target_bytes} peak_gpu={peak} frames={WARM_FRAMES}");
+    for (name, mut values) in [
+        "prepare_ns",
+        "submit_ns",
+        "cpu_ns",
+        "completion_ns",
+        "frame_ns",
+        "prepare_allocs",
+        "submit_allocs",
+        "allocs",
+        "bytes",
+    ]
+    .into_iter()
+    .zip(samples)
+    {
+        values.sort_unstable();
+        let q = |p: usize| values[(WARM_FRAMES * p).div_ceil(100) - 1];
+        eprint!(
+            " {name}={}/{}/{} max_{}={}",
+            q(50),
+            q(95),
+            q(99),
+            name,
+            q(100)
+        );
+    }
+    eprintln!();
 }
 
 fn separable_frame(blend: reel_ui::frame::BlendMode, masked: bool) -> RenderFrame {
