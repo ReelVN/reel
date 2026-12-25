@@ -3,13 +3,19 @@ use super::{AdapterError, stage, text};
 
 // The source compiler and the VM share these constructor names and payload opcodes.
 macro_rules! constructors {
-    ($($variant:ident => ($name:literal, $opcode:literal)),+ $(,)?) => {
+    ( $($(#[doc = $line:expr])+ $variant:ident => ($name:literal, $opcode:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
         pub(super) enum Constructor { $($variant = $opcode),+ }
 
         impl Constructor {
             const ALL: &[Self] = &[$(Self::$variant),+];
+
+            fn documentation(self) -> &'static str {
+                match self {
+                    $(Self::$variant => aside_host::doc_comments!($($line,)+),)+
+                }
+            }
 
             pub(super) fn from_export(name: &str) -> Option<Self> {
                 match name {
@@ -35,14 +41,28 @@ macro_rules! constructors {
 }
 
 constructors! {
+    /// Create an immutable mask expression sampling image alpha. x/y and scale_x/y
+    /// transform sampling; repeat accepts none, x, y or both. Source is a whole
+    /// PNG, JPEG or prepared texture.
     Alpha => ("alpha", 0),
+    /// Create an immutable mask expression sampling image grayscale. Sampling
+    /// transform and repetition follow mask.alpha.
     Gray => ("gray", 1),
+    /// Read the mask's live progress, softness, x or y parameter inside an immutable
+    /// expression. Bind or animate the corresponding node property to vary it.
     Parameter => ("param", 2),
+    /// Add two scalar mask expressions or numeric constants.
     Add => ("add", 3),
+    /// Subtract the second mask expression or number from the first.
     Subtract => ("subtract", 4),
+    /// Multiply two scalar mask expressions or numeric constants.
     Multiply => ("multiply", 5),
+    /// Raise a scalar mask expression to a finite nonnegative power.
     Pow => ("pow", 6),
+    /// Clamp a mask expression or number between numeric `min` and `max` bounds.
+    /// The bounds default to zero and one.
     Clamp => ("clamp", 7),
+    /// Apply smoothstep between edge0 and edge1 to a scalar mask expression.
     Smoothstep => ("smoothstep", 8),
 }
 
@@ -73,16 +93,20 @@ impl Constructor {
     }
 }
 
-pub(super) fn contracts() -> impl Iterator<Item = aside_host::NativeContract> {
-    use super::registry::{ALLOCATE, native};
+pub(super) fn bindings() -> impl Iterator<Item = super::registry::Binding> {
+    use super::registry::{ALLOCATE, command, native};
     use aside_vm::bytecode::BuiltinType::Any;
-
     Constructor::ALL.iter().map(|&constructor| {
-        native(
-            constructor.symbol(),
-            constructor.parameters(),
-            Any,
-            ALLOCATE,
+        command(
+            super::dispatch::Kind::Mask(constructor),
+            aside_host::ReplayPolicy::Pure,
+            native(
+                constructor.symbol(),
+                constructor.parameters(),
+                Any,
+                ALLOCATE,
+            ),
+            constructor.documentation(),
         )
     })
 }
@@ -118,33 +142,6 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     ));
 }
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Create an immutable mask expression sampling image alpha. x/y and scale_x/y
-        /// transform sampling; repeat accepts none, x, y or both. Source is a whole
-        /// PNG, JPEG or prepared texture.
-        "reel::mask::alpha";
-        /// Create an immutable mask expression sampling image grayscale. Sampling
-        /// transform and repetition follow mask.alpha.
-        "reel::mask::gray";
-        /// Read the mask's live progress, softness, x or y parameter inside an immutable
-        /// expression. Bind or animate the corresponding node property to vary it.
-        "reel::mask::param";
-        /// Add two scalar mask expressions or numeric constants.
-        "reel::mask::add";
-        /// Subtract the second mask expression or number from the first.
-        "reel::mask::subtract";
-        /// Multiply two scalar mask expressions or numeric constants.
-        "reel::mask::multiply";
-        /// Raise a scalar mask expression to a finite nonnegative power.
-        "reel::mask::pow";
-        /// Clamp a mask expression or number between numeric `min` and `max` bounds.
-        /// The bounds default to zero and one.
-        "reel::mask::clamp";
-        /// Apply smoothstep between edge0 and edge1 to a scalar mask expression.
-        "reel::mask::smoothstep";
-    }
-}
 use aside_vm::{Heap, HeapError, RootHandle, ObjectKind, Value};
 use reel_ui::stage::{MaskChannel, MaskOp, MaskProgram};
 use smallvec::{SmallVec, smallvec};

@@ -2,37 +2,6 @@
 use super::{AdapterError, HostTicket, SessionVm, text};
 use crate::Session;
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Set title, logical canvas size, font assets, text speed and animation rate. Omitted values
-        /// remain unchanged. Register fonts before first presentation. The canvas uses
-        /// contain scaling and one transform for drawing and input.
-        /// `title` accepts string or null; `width` and `height` accept positive integers
-        /// or null; `text_speed` accepts nonnegative numeric values or null.
-        /// `fonts` accepts one asset-path string, an array or tuple of asset-path strings,
-        /// or null.
-        /// `frame_rate` accepts 1..1000 Hz, rounded to 0.001 Hz; 0 selects automatic
-        /// display refresh rate (60 Hz when unknown). The default is automatic.
-        /// `"uncapped"` samples continuous animation whenever the player can produce a frame.
-        /// It controls tweens, particles and transitions; explicit clock intervals,
-        /// text reveal speed and window vsync retain their own settings.
-        /// Indefinite animation loops advance through segment boundaries at this
-        /// cadence. Finite actions and explicit delays still wake at their deadlines.
-        /// `history_limit` sets the maximum recent lines retained by each reading,
-        /// default 200. Zero disables retained history. `history_bytes` sets its
-        /// positive logical storage allowance, default 1048576 bytes (1 MiB).
-        /// Old entries release in batches. A newest line exceeding the byte
-        /// allowance remains readable until replaced. Current Root configuration
-        /// controls retention after loading a save; omitted values stay unchanged.
-        "reel::game::configure";
-        /// Replace the current session with a fresh invocation of entry. Persistent
-        /// storage remains available; tasks and transient stage state belong to the new session.
-        "reel::game::start";
-        /// Request that the host close this game session.
-        "reel::game::exit";
-    }
-}
-
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{nullable, number};

@@ -54,4 +54,6 @@ Only verified, read-only parameters can share the caller’s stack suffix. Argum
 
 Hosts register native functions, observable properties, nominal types, and `Awaitable`s via [aside-host](aside-host.md) (`#[native]`, `#[derive(Properties)]`). `HostCall` hands a `HostTicket` to the host, which responds with `Ready`, `Pending`, `CallScript`, `Continue`, or `Error`. Pure leaf natives execute inline inside VM slices. Scheduled and read-triggered observers resume through the same native callback and commit their result through `Vm::respond_derive` for the standard `derive` function.
 
+`NativeBinding` carries the handler, ABI contract, source signature, documentation and host replay policy. `#[native]` defaults to `ReplayPolicy::Pure`. The host selects and applies the policy independently of bytecode and VM scheduling.
+
 Compilation, semantic analysis, formatting, and `aside-lsp` share one lossless syntax tree (`aside-syntax`) and project model. Bytecode wire details live in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md).

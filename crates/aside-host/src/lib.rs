@@ -20,14 +20,6 @@ pub use property::*;
 /// can use this macro and assign the resulting constant to their binding.
 #[macro_export]
 macro_rules! native_documentation {
-    ($vis:vis fn $name:ident { $($(#[doc = $line:expr])+ $($symbol:literal)|+;)* }) => {
-        $vis fn $name(symbol: &str) -> Option<&'static str> {
-            match symbol {
-                $($($symbol)|+ => Some($crate::doc_comments!($($line,)+)),)*
-                _ => None,
-            }
-        }
-    };
     ($(#[doc = $line:expr])* $vis:vis const $name:ident;) => {
         $(#[doc = $line])*
         $vis const $name: &str = $crate::doc_comments!($($line,)*);

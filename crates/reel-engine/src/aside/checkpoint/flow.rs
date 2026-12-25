@@ -378,21 +378,3 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
 }
-aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Run one declared business flow with the current Root State in the main task.
-        /// The entry is an ordinary function without captures. Its callback inherits
-        /// the current Reading, Scope, owner and effects, and returns its normal result.
-        /// Declare the State class with `std::resume::state` and the bootstrap with
-        /// `std::resume::root`; the instance's registered type must match that Root.
-        /// Root State stays independently rooted until the boundary returns or retires.
-        /// Pass `context` to call entry(State, context) with current Root services.
-        /// Its direct live aliases reconnect to the current context on loading;
-        /// its fields and callbacks remain owned by the current Root definition.
-        /// A dict context explicitly names current services, such as
-        /// `{scene: scene, poem: poem, selection: completion}`. Live aliases of
-        /// its direct object members reconnect by the same string key on loading.
-        /// Build the current operations and their terminal state from State first.
-        "reel::run_flow";
-    }
-}

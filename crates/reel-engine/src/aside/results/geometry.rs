@@ -3,25 +3,6 @@ use super::*;
 use aside_vm::HeapReservation;
 pub(super) mod types;
 
-aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Request geometry from a newly accepted frame. Await returns the local layout
-        /// width and height plus bounds and transform in the requested reference space.
-        /// text_end is the lower endpoint of the caret after the complete text, as
-        /// {x,y} in the same reference space. It follows wrapping, alignment, rich text
-        /// and ruby, independently of reveal progress. Empty text and non-text nodes
-        /// return null.
-        /// text_caret provides the same caret's transformed {x,y,width,height} bounds,
-        /// with its extent taken from the actual final line. Center an overlay at
-        /// x + width / 2, y + height / 2 instead of estimating from font size.
-        /// reveal_caret uses the same coordinates at the end of the revealed prefix.
-        /// It follows the accepted frame's reveal boundary, ignoring fade opacity,
-        /// and is null for an empty prefix or a non-text node.
-        /// Unavailable geometry rejects with {code: GeometryUnavailable}; retirement cancels
-        /// it. Saved pending requests wait for a fresh presentation after restore.
-        "reel::stage::geometry";
-    }
-}
 use crate::aside::observable;
 use reel_ui::stage::{NodeId, StageIdentity};
 

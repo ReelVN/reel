@@ -2,32 +2,6 @@
 //! key indexing and reconciliation resume through the same native roots.
 use super::keys::{find, sort};
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Create a keyed list from `items()`, `key(item)` and `build(row)`.
-        /// The builder receives observable row fields `value` and `index`. The editor
-        /// infers inline callback parameter types from known `items()` elements.
-        /// Keys must be unique: scalars preserve their type, strings compare by content, and other
-        /// objects compare by identity. Stable keys retain mounted rows through reordering.
-        /// With `virtual: true`, mount the nearest enclosing scroll's visible window and
-        /// navigation targets through ordinary containers, accounting for their layout,
-        /// transforms and clipping. An empty viewport retains only pinned targets.
-        /// Retire rows outside that window. Keep persistent row state in the
-        /// item model because remounting creates fresh row nodes. The returned
-        /// VirtualListNode exposes scroll_to(key, align: "nearest"). Key indexing
-        /// and duplicate validation use bounded native continuations, including
-        /// long string comparisons. Source changes invalidate the private index.
-        "reel::list";
-        /// Locate a keyed virtual row, scroll it into view, then return its mounted node
-        /// after presentation. Align accepts nearest, start, center or end. Removing the
-        /// key, retiring the list, starting another request, or user scrolling/navigation
-        /// that supersedes this target cancels the pending request. The result is owned by
-        /// the list; cancelling one consumer's await does not cancel the producer.
-        /// Positioning uses the owner's logical vertical axis, including container
-        /// scaling. An unreachable target reports a source-located native error.
-        "reel::list::scroll_to";
-    }
-}
 use super::*;
 use aside_vm::{Heap, ObjectKind, ValueTag};
 pub(super) mod virtualized;

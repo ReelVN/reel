@@ -2,34 +2,6 @@
 use super::queue::ChargedQueue;
 use super::{AdapterError, HostTicket, SessionVm, activity::Command, results, stage, text};
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Create a particle node from an image source and deterministic seed.
-        /// Emission batches are started with emit and use the ordinary node transform.
-        /// size_scale multiplies every living sprite's size, including its age curve,
-        /// while keeping emission positions and motion unchanged. It supports binding
-        /// and tween animation through the ordinary node property system.
-        "reel::particles";
-        /// Start an emission batch and return its activity. Burst/rate/duration control
-        /// births; lifetime, velocity, acceleration, size, opacity and spin control motion.
-        /// A repeated emit adds a batch. Pause freezes it; stop clears it. Finite batches
-        /// can finish; owner retirement cancels them. State and random sequence survive saves.
-        /// `size_curve: Curve | null` multiplies the interpolated size at normalized age
-        /// 0..1. Negative size multipliers clamp to zero. `opacity_curve: Curve | null`
-        /// multiplies the linear fade from `opacity_start` to `opacity_end` at the same
-        /// age and clamps the result to 0..1. Set both endpoints to 1 to use the curve
-        /// directly. Omit either curve to keep that channel's linear interpolation.
-        /// `angle` and `angle_spread` set the
-        /// initial rotation in degrees. `radial_speed` and `radial_spread` add a uniformly
-        /// sampled speed to Cartesian velocity; `direction` and `direction_spread`
-        /// choose its direction in degrees (0 points right; 180 spread covers the circle).
-        /// Spreads are symmetric half-ranges. `damping` is nonnegative linear drag per
-        /// second, integrated with acceleration. `prewarm` advances emission before
-        /// the first frame; duration still specifies future emission time after the call.
-        /// Prewarming samples only living births and does not replay elapsed frames.
-        "reel::emit";
-    }
-}
 use aside_vm::{Heap, HeapError, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::{
     NodeId, NodeKind,

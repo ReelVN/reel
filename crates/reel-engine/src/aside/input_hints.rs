@@ -68,15 +68,6 @@ fn buttons(heap: &mut Heap, layout: GamepadLayout) -> Result<Value, AdapterError
     }
     observable::record(heap, &fields, &[])
 }
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Return shared read-only input hints. Fields are observable, so bind or
-        /// derive can select game-owned icons when the input source changes.
-        /// Connections, releases and navigation repeats do not select a new source.
-        /// Gamepad axes and analog buttons must exceed the 0.2 hint dead zone.
-        "reel::stage::input";
-    }
-}
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{Member, NamedType, named};

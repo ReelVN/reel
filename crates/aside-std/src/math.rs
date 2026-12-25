@@ -335,7 +335,7 @@ fn to_int_value(heap: &Heap, value: Value) -> Result<i64, NativeError> {
     Ok(value as i64)
 }
 
-pub(super) fn bindings() -> Vec<NativeBinding<NativeWork, NativeError>> {
+pub(super) fn bindings() -> Vec<NativeBinding<aside_host::NativeHandler<NativeWork, NativeError>>> {
     vec![
         sin::binding(),
         cos::binding(),

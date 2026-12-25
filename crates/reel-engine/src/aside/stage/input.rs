@@ -640,12 +640,3 @@ pub(crate) fn value(
         .ok_or(AdapterError::Input("unknown input action"))?;
     Ok(value.value.into())
 }
-
-// Keep the native declarations above as the single source of their English docs.
-pub(in crate::aside) fn documentation(symbol: &str) -> Option<&'static str> {
-    match symbol {
-        "reel::binding" => Some(binding::DOCUMENTATION),
-        "reel::node::input_value" => Some(value::DOCUMENTATION),
-        _ => None,
-    }
-}

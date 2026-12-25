@@ -91,7 +91,7 @@
 
 范围为 `reel-{engine,player,media,audio,storage,package,cli,editor,web}` 和旧链涉及的 Aside crate。剧情存读档只有新入口，普通脚本可独立运行。将依赖同一切换的工作放在同一批交付，不发布双轨过渡版本。
 
-- [ ] **M3-01 宿主声明**　签名、处理、文档、编辑器元数据与四类 ReplayPolicy 同源，删除 registry、source、routes 的重复清单。语言层无剧情依赖。
+- [x] **M3-01 宿主声明**　签名、处理、文档、编辑器元数据与四类 ReplayPolicy 同源，删除 registry、source、routes 的重复清单。语言层无剧情依赖。
 - [ ] **M3-02 入口与隔离**　story.play 先消费当前宿主票据，停驻父任务再运行前台剧情，验证全程不占交付槽。仅可保存段隔离可变写入，入口数据深拷贝，禁止通过全局或捕获改写现场。不保存 main 栈。
 - [ ] **M3-03 存档与历史**　记录 game_id、format_ver、story_ver、chapter_id、entry_state、已完成 events、pending_target、reading_presentation、history_prefix、thumbnail。事件含 site_id、occurrence、kind、key_or_guard、outcome_or_err。历史按条数和实际字节双限，改选成功后才截断。
 - [ ] **M3-04 跨版本反例**　稳定站点与选项 key 支持改字、翻译、调序及增删纯表现。影响计算的更改强制升级 story_ver。版本或事件不符走作者迁移或拒绝并保留旧局，即使事件顺序未变也不能静默改分数。

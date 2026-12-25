@@ -2,16 +2,17 @@ use super::*;
 
 #[test]
 fn source_api_examples_run_with_the_real_reel_registry() {
-    let missing: Vec<_> = source::documentation()
-        .into_iter()
-        .filter(|entry| entry.markdown.trim().is_empty())
-        .map(|entry| entry.contract.symbol)
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "registered APIs missing source documentation: {missing:?}"
-    );
-    for entry in source::documentation() {
+    let mut entries = source::documentation();
+    entries.sort_unstable_by(|a, b| a.contract.symbol.cmp(&b.contract.symbol));
+    for pair in entries.windows(2) {
+        assert_ne!(pair[0].contract.symbol, pair[1].contract.symbol);
+    }
+    for entry in entries {
+        assert!(
+            !entry.markdown.trim().is_empty(),
+            "missing docs for {}",
+            entry.contract.symbol
+        );
         for example in aside_compiler::documentation::examples(entry.markdown) {
             let code = format!("{}\nfn opening() {{ main() }}", example.source);
 

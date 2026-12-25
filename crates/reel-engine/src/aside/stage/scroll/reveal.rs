@@ -4,18 +4,6 @@ use crate::aside::SessionVm;
 use aside_vm::bytecode::FunctionId;
 use aside_vm::executor::{HostTicket, NativeInput};
 
-aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Wait for an accepted frame and show a descendant of this scroll viewport.
-        /// Margins inset each scrolling axis in logical pixels. A target larger than
-        /// the usable area aligns its start. The nearest scroll ancestor must be this viewport.
-        /// Return null for an immediate move or an already visible target. A nonzero
-        /// duration returns an Activity, owned by the viewport unless an owner is given.
-        /// Newer offset writes take priority over the accepted request's captured offset.
-        "reel::scroll::reveal_child";
-    }
-}
-
 impl SessionVm {
     pub(in crate::aside) fn dispatch_scroll_reveal(
         &mut self,

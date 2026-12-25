@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 在原生处理函数旁声明宿主重放策略。Rust `NativeBinding<I>` 接收处理函数类型，导出签名、文档和策略。已有 `#[native]` 函数的默认策略为 `Pure`。
+
 - 脚本与宿主声明统一使用小写 Aside 类型名。`Bytes`、`Future`、`Set`、`Range`、`Iterator` 和 `Binding` 依次改为 `bytes`、`future`、`set`、`range`、`iterator` 和 `binding`。缓冲区用 `text_buffer` 和 `byte_buffer`。编辑器仅补全运行时支持的内置类型，去掉未实现的 `AsyncIterator` 提示。
 
 - 发布版对白引用改用两个 32 位字节数。每个外置 UTF-8 文本池上限为 4 GiB 减 1 字节。内联文本、字节串和元组常量使用定长堆切片。已验证的函数直接持有指令，Rust 宿主可直接读取，移除指令页缓存。

@@ -11,7 +11,7 @@ pub use capture::{CapturedCheckpoint, CheckpointCapture, CheckpointError};
 #[cfg(test)]
 pub(in crate::aside) use flow::FlowPreparation;
 pub(in crate::aside) use flow::{FlowRuntime, flow_continuation};
-pub(in crate::aside) use flow::{contract, describe, documentation};
+pub(in crate::aside) use flow::{contract, describe};
 pub(in crate::aside) use interaction::ChoiceKeys;
 pub use load::CheckpointLoad;
 pub use record::{CheckpointBinding, CheckpointRecord};

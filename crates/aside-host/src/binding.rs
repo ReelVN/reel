@@ -36,10 +36,30 @@ pub struct CallContext<'a, H> {
     pub ticket: HostTicket,
 }
 
+/// Entry point called by a host with an active native ticket.
 pub type NativeHandler<H, E> = fn(&mut H, &mut Vm, HostTicket) -> Result<(), E>;
-pub struct NativeBinding<H = (), E = Error> {
+
+/// How an embedding host handles the operation in a replayable segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayPolicy {
+    /// Deterministic computation or a write confined to the replay's local state.
+    Pure,
+    /// Execute once and reuse its recorded result or error during replay.
+    Recorded,
+    /// Suppress the transient effect during replay.
+    LiveOnly,
+    /// Reject the operation inside a replayable segment.
+    Forbidden,
+}
+
+/// One native declaration shared by the embedder, compiler and editor.
+pub struct NativeBinding<I = NativeHandler<(), Error>> {
+    /// ABI used to admit bytecode and marshal arguments.
     pub contract: NativeContract,
-    pub invoke: NativeHandler<H, E>,
+    /// The direct entry point or the embedder's operation descriptor.
+    pub invoke: I,
+    /// Execution policy interpreted by the host.
+    pub replay: ReplayPolicy,
     /// Markdown extracted from the exported function's Rust documentation.
     /// Tooling reads this static text by canonical symbol; VM linkage stores only the contract.
     pub documentation: &'static str,
@@ -49,15 +69,38 @@ pub struct NativeBinding<H = (), E = Error> {
 
 /// The registered signature and its source-authored Markdown, for editor tooling.
 pub struct NativeDocumentation {
+    /// Execution policy of the registered handler.
+    pub replay: ReplayPolicy,
     pub contract: NativeContract,
     pub markdown: &'static str,
     pub signature: aside_compiler::semantic::ExternalSignature,
 }
 
-impl<H, E> NativeBinding<H, E> {
+impl<I> NativeBinding<I> {
+    /// Project the handler into a host dispatch table, retaining its declaration.
+    pub fn map_handler<J>(self, map: impl FnOnce(I) -> J) -> NativeBinding<J> {
+        NativeBinding {
+            contract: self.contract,
+            invoke: map(self.invoke),
+            replay: self.replay,
+            documentation: self.documentation,
+            source_signature: self.source_signature,
+        }
+    }
+
+    /// Project the registered defaults, Markdown and author types into the compiler.
+    pub fn declaration(&self) -> crate::source::Declaration {
+        let mut declaration =
+            crate::source::Declaration::native(&self.contract, self.documentation);
+        declaration.symbol.signature = Some((self.source_signature)(&self.contract));
+        declaration
+    }
+
+    /// Export the source-level signature and Markdown to tooling.
     pub fn into_documentation(self) -> NativeDocumentation {
         let signature = (self.source_signature)(&self.contract);
         NativeDocumentation {
+            replay: self.replay,
             contract: self.contract,
             markdown: self.documentation,
             signature,

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Declare the host replay policy beside each native handler. Rust `NativeBinding<I>` takes the handler type and exports the policy with the signature and documentation. Existing `#[native]` functions default to `Pure`.
+
 - Use lowercase Aside type names in scripts and host declarations. Rename `Bytes`, `Future`, `Set`, `Range`, `Iterator` and `Binding` to `bytes`, `future`, `set`, `range`, `iterator` and `binding`. Use `text_buffer` and `byte_buffer` for buffers. Completion now lists only runtime types, dropping the unsupported `AsyncIterator` entry.
 
 - Release dialogue references now use a pair of 32-bit byte counts. Each external UTF-8 pool is limited to 4 GiB minus one byte. Inline text, byte and tuple constants use boxed slices. Verified functions hold their instructions directly. Rust hosts can read instructions without a page cache.

@@ -2,9 +2,7 @@
 #![forbid(unsafe_code)]
 
 use moxy::ast::*;
-use moxy::token::{
-    Delim, Group, Lit, LitStr, LitVerbatim, Span, Spanner, ToTokenStream, TokenStream,
-};
+use moxy::token::{Delim, Group, Lit, LitStr, LitVerbatim, Span, Spanner, ToTokenStream, TokenStream};
 
 fn literal(value: impl std::fmt::Display) -> moxy::token::Lit {
     LitVerbatim::new(&value.to_string(), Span::call_site()).into()
@@ -200,6 +198,7 @@ fn native_impl(
             "capabilities",
             "doc_result",
             "read_only_leaf",
+            "replay",
         ],
     )?;
     let mut function: ItemFn = moxy::parse!(item)?;
@@ -247,6 +246,10 @@ fn native_impl(
             || moxy::template! { None },
             |leaf| moxy::template! { Some({{ leaf }}) },
         );
+    let replay = find(&opts, "replay")
+        .map(expression)
+        .transpose()?
+        .unwrap_or_else(|| moxy::template! { ::aside_host::ReplayPolicy::Pure });
     let mut host = moxy::template! { () };
     let mut context_seen = false;
     let mut params = Vec::new();
@@ -410,8 +413,9 @@ fn native_impl(
             use super::*;
             pub const SYMBOL: &str = {{ &symbol }};
             pub const DOCUMENTATION: &str = {{ documentation }};
-            pub fn binding() -> ::aside_host::NativeBinding<{{ &host }}, {{ &error }}> {
+            pub fn binding() -> ::aside_host::NativeBinding<::aside_host::NativeHandler<{{ &host }}, {{ &error }}>> {
                 ::aside_host::NativeBinding {
+                    replay: {{ replay }},
                     contract: ::aside_host::NativeContract {
                         symbol: SYMBOL.into(), abi_version: {{ abi }},
                         read_only_leaf: {{ read_only_leaf }},

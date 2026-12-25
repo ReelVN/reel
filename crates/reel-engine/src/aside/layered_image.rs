@@ -2,34 +2,6 @@
 //! state belongs to the VM heap, including work suspended between native slices.
 use super::*;
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Compose a stable container from an array of image descriptors or null slots.
-        /// The array, a slot or an individual image property can be a binding.
-        /// Array position identifies the slot. Descriptors use image constructor fields.
-        /// Reusing a slot updates its existing node. A null slot hides its previous node
-        /// while retaining that node and its source; shortening the array retires its tail.
-        /// Observable descriptor fields participate in dependency tracking.
-        /// Each slot inherits saturation, brightness and color_offset from the container
-        /// before blending. A descriptor overrides only the fields it specifies.
-        /// Replacing the descriptor without an override reconnects that field.
-        /// Update the container by assigning its properties or calling `with`.
-        ///
-        /// ```aside
-        /// fn main() {
-        ///     let portrait = layered_image([
-        ///         {source: "body.png"},
-        ///         {source: "face.png", brightness: 1.1},
-        ///     ], saturation: 0);
-        ///     portrait.saturation = 1;
-        ///     portrait.brightness = [0.8, 0.9, 1];
-        ///     portrait.color_offset = 0.05;
-        ///     stage.replace(portrait);
-        /// }
-        /// ```
-        "reel::layered_image";
-    }
-}
 use aside_host::PropertySchema;
 use aside_vm::bytecode::Const;
 use aside_vm::{Heap, ObjectKind, PropertyId, ValueTag};

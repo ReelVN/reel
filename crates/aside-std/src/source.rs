@@ -18,13 +18,7 @@ pub(super) fn api() -> &'static Api {
         let mut api = Api {
             functions: super::bindings()
                 .into_iter()
-                .map(|binding| {
-                    let mut declaration =
-                        Declaration::native(&binding.contract, binding.documentation);
-                    declaration.symbol.signature =
-                        Some((binding.source_signature)(&binding.contract));
-                    declaration
-                })
+                .map(|b| b.declaration())
                 .collect(),
             ..Default::default()
         };

@@ -134,43 +134,6 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     geometry::types::describe(api);
 }
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Return (accepted frames, current logical seconds) for this session.
-        /// Count fully prepared frames accepted while running, including frames
-        /// with no presentation waiters. Reading this sample never requests a draw.
-        /// Divide the change in count by the change in seconds to measure submission rate.
-        "reel::stage::frame_sample";
-        /// Wait until an accepted frame includes current stage changes and prepared assets.
-        /// Return an awaitable result owned by the supplied node or current owner.
-        /// Other tasks and media continue while presentation is pending.
-        "reel::stage::presented";
-        /// Create a one-shot awaitable with observable `pending`. Resolve accepts any
-        /// value; reject throws the supplied value; cancel throws Cancelled. The first
-        /// settlement returns true, later attempts false. Owner retirement cancels it.
-        "reel::completion";
-        /// Settle a pending completion with the supplied value, defaulting to null.
-        /// Return true only for the first settlement. Values are returned without adoption.
-        "reel::completion::resolve";
-        /// Reject a pending completion with this error value. Await rethrows it while
-        /// preserving the producer fault when available. Return true on first settlement.
-        "reel::completion::reject";
-        /// Cancel a pending completion. Its waiters receive Cancelled. Return true only
-        /// when this call settles the result.
-        "reel::completion::cancel";
-        /// Wait for a completion or task result. Repeated awaits observe its terminal
-        /// value or fault; cancellation of one consumer removes only that consumer's wait.
-        "reel::completion::await";
-        /// Start a zero-argument callable as an owned task and return its awaitable result.
-        /// It begins after the caller yields or returns. Background tasks can animate and
-        /// handle input; main-story dialogue and choice remain on the main task.
-        "reel::spawn";
-        /// Request cancellation of this task. Return true for the first request.
-        /// `pending` stays true until cleanup finishes. Cancellation retires owned work
-        /// without executing script finally blocks.
-        "reel::task::cancel";
-    }
-}
 use aside_vm::{
     Heap, HeapError, RootKind, RootToken, Value, ValueTag,
     executor::{Completion, HostResponse, Vm, WaitId},

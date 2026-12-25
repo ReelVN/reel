@@ -17,7 +17,7 @@ mod api;
 mod ducking;
 mod protocol;
 mod startup;
-pub(super) use api::{describe, documentation};
+pub(super) use api::describe;
 pub(in crate::aside) use protocol::{MediaCapture, MediaKind};
 
 const TAG: i64 = super::host_tag::HostTag::Media as i64;

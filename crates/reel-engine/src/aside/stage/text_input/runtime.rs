@@ -3,7 +3,6 @@ use super::*;
 use crate::aside::{NativeBudget, NativeCall, NativeDispatch, native_continuation};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
-    NativeContract,
     source::{Api, Member, named, nullable},
 };
 use aside_vm::{
@@ -12,36 +11,47 @@ use aside_vm::{
 };
 
 aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Select UTF-8 byte endpoints without moving keyboard focus. Null focus collapses
-        /// at anchor; out-of-range or non-UTF-8 boundaries fail at this call. The shared
-        /// editor snaps display endpoints to cluster starts on the next presentation.
-        /// Return the same TextInputNode. Selection changes split undo transactions.
-        "reel::text_input::select_bytes";
-        /// Select the complete committed text without requesting focus. Return this input.
-        "reel::text_input::select_all";
-        /// Restore the preceding edit transaction and its selection. Continuous typing
-        /// and same-direction deletion merge; selection moves and IME commits split them.
-        /// on_change observes the committed value once. No history leaves the value alone.
-        /// Read-only inputs reject mutation. Another task's pending edit or unreplayed
-        /// accepted input throws ConcurrentModification before changing the value.
-        /// UI shortcuts retain their queue order. Return the same TextInputNode.
-        "reel::text_input::undo";
-        /// Reapply the next undone transaction and its selection. A new edit or external
-        /// value replacement discards redo. Concurrent pending edits are rejected
-        /// before mutation, as with undo. Return the same TextInputNode.
-        "reel::text_input::redo";
-    }
+    /// Select UTF-8 byte endpoints without moving keyboard focus. Null focus collapses
+    /// at anchor; out-of-range or non-UTF-8 boundaries fail at this call. The shared
+    /// editor snaps display endpoints to cluster starts on the next presentation.
+    /// Return the same TextInputNode. Selection changes split undo transactions.
+    const SELECT_BYTES;
+}
+aside_host::native_documentation! {
+    /// Select the complete committed text without requesting focus. Return this input.
+    const SELECT_ALL;
+}
+aside_host::native_documentation! {
+    /// Restore the preceding edit transaction and its selection. Continuous typing
+    /// and same-direction deletion merge; selection moves and IME commits split them.
+    /// on_change observes the committed value once. No history leaves the value alone.
+    /// Read-only inputs reject mutation. Another task's pending edit or unreplayed
+    /// accepted input throws ConcurrentModification before changing the value.
+    /// UI shortcuts retain their queue order. Return the same TextInputNode.
+    const UNDO;
+}
+aside_host::native_documentation! {
+    /// Reapply the next undone transaction and its selection. A new edit or external
+    /// value replacement discards redo. Concurrent pending edits are rejected
+    /// before mutation, as with undo. Return the same TextInputNode.
+    const REDO;
 }
 
-const EDIT_METHODS: [&str; 4] = ["select_bytes", "select_all", "undo", "redo"];
+const EDIT_METHODS: [(&str, Command, &str); 4] = [
+    ("select_bytes", Command::SelectBytes, SELECT_BYTES),
+    ("select_all", Command::SelectAll, SELECT_ALL),
+    ("undo", Command::Undo, UNDO),
+    ("redo", Command::Redo, REDO),
+];
 
-pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
+pub(in crate::aside) fn bindings() -> impl Iterator<Item = registry::Binding> {
+    use crate::aside::dispatch::Kind;
+    use aside_host::ReplayPolicy::Pure;
     EDIT_METHODS
         .into_iter()
-        .map(|name| {
+        .map(|(name, command, doc)| {
             let receiver = registry::required("receiver");
-            let parameters = if name == "select_bytes" {
+            let parameters = if matches!(command, Command::SelectBytes) {
                 vec![
                     receiver,
                     registry::typed("anchor", BuiltinType::Int),
@@ -50,15 +60,27 @@ pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
             } else {
                 vec![receiver]
             };
-            registry::stage_command(format!("reel::text_input::{name}"), parameters)
+            registry::command(
+                Kind::TextInput(command),
+                Pure,
+                registry::stage_command(format!("reel::text_input::{name}"), parameters),
+                doc,
+            )
         })
-        .chain(std::iter::once_with(super::filter::contract))
+        .chain(std::iter::once_with(|| {
+            registry::command(
+                Kind::TextInput(Command::Filter),
+                Pure,
+                super::filter::contract(),
+                "",
+            )
+        }))
 }
 
 pub(in crate::aside::stage) fn describe(api: &mut Api, members: &mut Vec<Member>) {
     super::filter::describe(api);
     let owner = "reel::types::TextInputNode";
-    for name in EDIT_METHODS {
+    for (name, ..) in EDIT_METHODS {
         let symbol = format!("reel::text_input::{name}");
         api.refine(&symbol, named(owner), &[("receiver", named(owner))]);
         if name == "select_bytes" {

@@ -39,7 +39,7 @@ struct NativeWork {
     used: u32,
 }
 
-fn bindings() -> Vec<NativeBinding<NativeWork, NativeError>> {
+fn bindings() -> Vec<NativeBinding<aside_host::NativeHandler<NativeWork, NativeError>>> {
     let mut bindings = vec![
         random::random::binding(),
         random::int::binding(),
@@ -56,6 +56,13 @@ fn bindings() -> Vec<NativeBinding<NativeWork, NativeError>> {
     bindings.push(curve::sample::binding());
     bindings.push(core::error_info::binding());
     bindings
+}
+
+/// Native declarations with directly callable standard handlers for embedders.
+pub fn native_bindings() -> impl Iterator<Item = NativeBinding<StandardNative>> {
+    bindings()
+        .into_iter()
+        .map(|b| b.map_handler(StandardNative))
 }
 
 /// The same trusted ABI declarations are used by the compiler and VM admission.

@@ -1,33 +1,6 @@
 use super::source::CatalogProducts;
 use super::{AdapterError, HostTicket, SessionVm, observable, text};
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Translate literal source text with an adjacent static locale dict.
-        /// Interpolated source holes execute once in source order; translated
-        /// holes refer to those values and never execute another expression.
-        /// Use bracketed string keys for tags such as ["zh-CN"].
-        /// The compiler extracts catalogs and supplies the internal lookup key.
-        /// Literal templates can use explicit Fluent params; interpolated strings
-        /// supply their own parameters and use normal Aside text conversion.
-        /// Interpolated values use Fluent's bidirectional text isolation.
-        /// An explicit locale selects its loaded catalog; otherwise use the current
-        /// observable locale. Missing translations use the supplied source text.
-        "reel::tr";
-        /// Preload and retain a locale's indexed catalogs, including its available base locale.
-        /// An explicit source loads one custom Fluent asset for that locale instead.
-        /// Wait for complete parsing; failures or task cancellation preserve installed catalogs.
-        "reel::localization::load";
-        /// Load the indexed locale and its available base before selecting it atomically.
-        /// Missing catalogs use source text. Failures or task cancellation preserve the
-        /// current language; a newer selection supersedes an older pending call.
-        /// Superseded calls finish with null and do not publish their selection.
-        /// Retain only current/base automatic catalogs and explicitly preloaded catalogs.
-        "reel::localization::set_locale";
-        /// Read the current observable locale identifier.
-        "reel::localization::locale";
-    }
-}
 use crate::localization::{CatalogLoader, Localization, language_id};
 use aside_vm::{
     RootKind, RootToken, Value, ValueTag,

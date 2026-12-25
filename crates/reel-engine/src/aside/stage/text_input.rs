@@ -10,7 +10,7 @@ mod queue;
 mod runtime;
 pub(super) use history::History;
 pub(super) use runtime::describe;
-pub(in crate::aside) use runtime::{Command, contracts, dispatch, documentation};
+pub(in crate::aside) use runtime::{Command, bindings, dispatch};
 
 /// UI batches and editor transactions can commit at different times. Both
 /// handles are weak, even while an older frame still displays its own string.

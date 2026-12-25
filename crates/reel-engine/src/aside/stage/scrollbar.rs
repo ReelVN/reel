@@ -239,16 +239,37 @@ impl StageBinding {
     }
 }
 
-const SCROLL_METHODS: [(&str, &str); 2] = [("scroll_by", "delta"), ("scroll_to", "offset")];
+aside_host::native_documentation! {
+    /// Move the linked viewport by delta logical pixels on the bar's axis.
+    /// Apply viewport scroll stops, clamp to the range, and return the offset.
+    const SCROLL_BY;
+}
+aside_host::native_documentation! {
+    /// Set the linked viewport's offset on this axis, applying its scroll
+    /// stops and measured range. Return the resulting offset.
+    const SCROLL_TO;
+}
 
-pub(in crate::aside) fn contracts() -> impl Iterator<Item = registry::NativeContract> {
+const SCROLL_METHODS: [(&str, &str, bool, &str); 2] = [
+    ("scroll_by", "delta", true, SCROLL_BY),
+    ("scroll_to", "offset", false, SCROLL_TO),
+];
+
+pub(in crate::aside) fn bindings() -> impl Iterator<Item = registry::Binding> {
     SCROLL_METHODS
         .into_iter()
-        .map(|(name, argument)| registry::NativeContract {
-            effects: registry::HOST_WRITE,
-            ..registry::stage_command(
-                format!("reel::scrollbar::{name}"),
-                vec![registry::required("bar"), registry::required(argument)],
+        .map(|(name, argument, relative, doc)| {
+            registry::command(
+                crate::aside::dispatch::Kind::ScrollbarOffset { relative },
+                aside_host::ReplayPolicy::Pure,
+                registry::NativeContract {
+                    effects: registry::HOST_WRITE,
+                    ..registry::stage_command(
+                        format!("reel::scrollbar::{name}"),
+                        vec![registry::required("bar"), registry::required(argument)],
+                    )
+                },
+                doc,
             )
         })
 }
@@ -271,7 +292,7 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
                 None,
             ));
     }
-    for (method, argument) in SCROLL_METHODS {
+    for (method, argument, ..) in SCROLL_METHODS {
         let symbol = format!("reel::scrollbar::{method}");
         api.refine(
             &symbol,
@@ -285,38 +306,5 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
             .unwrap()
             .members
             .push(member);
-    }
-}
-aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Create a native scrollbar linked to an existing ScrollNode. The bar owns
-        /// stable track/thumb content slots; it borrows the viewport. Add artwork to
-        /// either slot, using stretch: "both" to fill the available rectangle.
-        /// Null thumb_size follows viewport/content proportion; a number fixes its
-        /// logical length. Insets reserve space at the ends of its travel track.
-        /// Track clicks center the thumb. Dragging follows accepted measurements as
-        /// virtual rows refine the scroll range. Arrows,
-        /// controller navigation, PageUp/PageDown, Home/End and accessibility range
-        /// actions use the same target offset. No per-move script callback is started.
-        ///
-        /// ```aside
-        /// fn main() {
-        /// let viewport = scroll(width: 280, height: 120) {
-        ///     column() { for i in 0 .. 20 { text(f"Line {i}"); } }
-        /// };
-        /// let bar = scrollbar(viewport, width: 16, height: 120,
-        ///     visible: derive(|| viewport.max_scroll_y > 0));
-        /// bar.track.background = "#28303a";
-        /// bar.thumb.background = "#9daabe";
-        /// stage.replace(row(gap: 8) { viewport; bar; });
-        /// }
-        /// ```
-        "reel::scrollbar";
-        /// Move the linked viewport by delta logical pixels on the bar's axis.
-        /// Apply viewport scroll stops, clamp to the range, and return the offset.
-        "reel::scrollbar::scroll_by";
-        /// Set the linked viewport's offset on this axis, applying its scroll
-        /// stops and measured range. Return the resulting offset.
-        "reel::scrollbar::scroll_to";
     }
 }

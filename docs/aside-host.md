@@ -18,6 +18,7 @@ let binding = add::binding();
 ```
 
 `#[native]` generates a same-named module exposing `SYMBOL`, `DOCUMENTATION`, `binding()`, and `invoke()`.
+- `NativeBinding<I>` pairs a handler of type `I` with its contract, source signature, Markdown and `ReplayPolicy`. For `#[native]`, `I` is `NativeHandler<H, E>`. The default policy is `Pure`. Use `replay = aside_host::ReplayPolicy::Recorded` for nondeterministic results, `LiveOnly` for transient effects and `Forbidden` when the operation cannot run in a replayable segment. Policy enforcement belongs to the embedding host.
 - `NativeBinding::into_documentation()` pairs the registered signature with the function's English `///` Markdown (handwritten resumable bindings use `native_documentation!`). Runnable `aside` code fences are extracted by `aside_compiler::documentation::examples` for validation.
 - `NativeContract::external()` feeds source analysis (`aside-compiler` / `aside-lsp`).
 - `aside_host::lower()` emits bytecode native linkage and constant defaults.

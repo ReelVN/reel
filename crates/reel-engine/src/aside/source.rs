@@ -97,25 +97,16 @@ const HOST_BUILD_TARGET: &str = if cfg!(all(target_arch = "wasm32", target_os = 
 /// Trusted native ABI declarations, shared by compilation and VM admission.
 pub fn contracts() -> &'static [aside_host::NativeContract] {
     static CONTRACTS: OnceLock<Vec<aside_host::NativeContract>> = OnceLock::new();
-    CONTRACTS.get_or_init(registry::contracts)
-}
-
-// Declaration order is part of the source API. Sort only the borrowed index.
-fn contracts_by_name() -> &'static [&'static aside_host::NativeContract] {
-    static BY_NAME: OnceLock<Vec<&aside_host::NativeContract>> = OnceLock::new();
-    BY_NAME.get_or_init(|| {
-        let mut entries = contracts().iter().collect::<Vec<_>>();
-        entries.sort_unstable_by_key(|entry| &entry.symbol);
-        entries
+    CONTRACTS.get_or_init(|| {
+        registry::bindings()
+            .iter()
+            .map(|b| b.contract.clone())
+            .collect()
     })
 }
 
 pub(super) fn contract(symbol: &str) -> Option<&'static aside_host::NativeContract> {
-    let entries = contracts_by_name();
-    let index = entries
-        .binary_search_by_key(&symbol, |entry| entry.symbol.as_str())
-        .ok()?;
-    Some(entries[index])
+    registry::binding(symbol).map(|b| &b.contract)
 }
 
 /// Precise source types and English declarations shared by compilation and editors.
@@ -138,79 +129,19 @@ pub fn types() -> &'static [bc::HostTypeSupport] {
 /// Read the current registered signatures and English source documentation.
 /// Editor clients use the resolved canonical symbol to select a hover entry.
 pub fn documentation() -> Vec<aside_host::NativeDocumentation> {
-    let declared = aside_std::documentation()
-        .into_iter()
-        .chain(super::stage::bindings().map(aside_host::NativeBinding::into_documentation))
-        .collect::<Vec<_>>();
-    let mut signatures = declared
+    registry::bindings()
         .iter()
-        .map(|entry| (entry.contract.symbol.clone(), entry.signature.clone()))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let mut markdown: std::collections::BTreeMap<_, _> = declared
-        .into_iter()
-        .map(|entry| (entry.contract.symbol, entry.markdown))
-        .collect();
-    markdown.insert("reel::when".into(), super::conditions::DOCUMENTATION);
-    contracts()
-        .iter()
-        .filter(|contract| {
-            !matches!(
-                contract.symbol.as_str(),
-                "reel::when::evaluate"
-                    | "reel::page_stack::produce"
-                    | "reel::page_stack::commit_selection"
-                    | "reel::tab_bar::observe_label"
-                    | super::stage::text_input::filter::SYMBOL
-            )
-        })
-        .cloned()
-        .map(|contract| {
-            let documentation = markdown
-                .remove(&contract.symbol)
-                .filter(|text| !text.is_empty())
-                .or_else(|| super::narrative::documentation(&contract.symbol))
-                .or_else(|| super::activity::documentation(&contract.symbol))
-                .or_else(|| super::dispatch::documentation(&contract.symbol))
-                .or_else(|| super::scopes::documentation(&contract.symbol))
-                .or_else(|| super::checkpoint::documentation(&contract.symbol))
-                .or_else(|| super::results::documentation(&contract.symbol))
-                .or_else(|| super::observable::documentation(&contract.symbol))
-                .or_else(|| super::lists::documentation(&contract.symbol))
-                .or_else(|| super::pages::documentation(&contract.symbol))
-                .or_else(|| super::views::documentation(&contract.symbol))
-                .or_else(|| super::layered_image::documentation(&contract.symbol))
-                .or_else(|| super::localization::documentation(&contract.symbol))
-                .or_else(|| super::rich_text::documentation(&contract.symbol))
-                .or_else(|| super::particles::documentation(&contract.symbol))
-                .or_else(|| super::stage::documentation(&contract.symbol))
-                .or_else(|| super::stage::scrollbar::documentation(&contract.symbol))
-                .or_else(|| super::stage::scroll::documentation(&contract.symbol))
-                .or_else(|| super::stage::text_input::documentation(&contract.symbol))
-                .or_else(|| super::stage::configure::documentation(&contract.symbol))
-                .or_else(|| super::game::documentation(&contract.symbol))
-                .or_else(|| super::transitions::documentation(&contract.symbol))
-                .or_else(|| super::results::geometry::documentation(&contract.symbol))
-                .or_else(|| super::masks::documentation(&contract.symbol))
-                .or_else(|| super::effects::documentation(&contract.symbol))
-                .or_else(|| super::gradients::documentation(&contract.symbol))
-                .or_else(|| super::stage::interaction_appearance::documentation(&contract.symbol))
-                .or_else(|| super::stage::image_skin::documentation(&contract.symbol))
-                .or_else(|| super::media::documentation(&contract.symbol))
-                .or_else(|| super::data::documentation(&contract.symbol))
-                .or_else(|| super::saves::documentation(&contract.symbol))
-                .or_else(|| super::window::documentation(&contract.symbol))
-                .or_else(|| super::input_hints::documentation(&contract.symbol))
-                .or_else(|| super::capture::documentation(&contract.symbol))
-                .or_else(|| super::assets::documentation(&contract.symbol))
-                .or_else(|| super::stage::input::documentation(&contract.symbol))
-                .unwrap_or("");
-            aside_host::NativeDocumentation {
-                signature: signatures
-                    .remove(&contract.symbol)
-                    .unwrap_or_else(|| contract.external().signature.unwrap()),
-                contract,
-                markdown: documentation,
-            }
+        .filter(|b| b.invoke.is_public())
+        .map(|b| aside_host::NativeDocumentation {
+            contract: b.contract.clone(),
+            signature: api()
+                .native(&b.contract.symbol)
+                .symbol
+                .signature
+                .clone()
+                .unwrap(),
+            markdown: b.documentation,
+            replay: b.replay,
         })
         .collect()
 }
@@ -372,11 +303,20 @@ fn compiler_intrinsic(
 // and the target-specific prelude are built separately for source clients.
 fn host_declarations() -> Api {
     let mut api = Api {
-        functions: documentation()
-            .into_iter()
-            .map(|doc| {
-                let mut declaration = Declaration::native(&doc.contract, doc.markdown);
-                declaration.symbol.signature = Some(doc.signature);
+        functions: registry::bindings()
+            .iter()
+            .filter(|b| b.invoke.is_public())
+            .map(|b| {
+                let mut declaration = b.declaration();
+                declaration.symbol.must_use_result =
+                    registry::is_node_constructor(&b.contract.symbol);
+                if matches!(
+                    b.invoke,
+                    super::dispatch::Route::Native(super::dispatch::Kind::Derive)
+                ) {
+                    declaration.symbol.intrinsic =
+                        Some(aside_compiler::semantic::Intrinsic::Derive);
+                }
                 declaration
             })
             .collect(),
@@ -423,28 +363,21 @@ fn host_declarations() -> Api {
 /// Use [`api`] to share the host's default declarations across compilations.
 pub fn api_for_target(target: &str) -> Api {
     let mut api = host_declarations();
-    let contracts = contracts();
-    let references = contracts
-        .iter()
-        .map(registry::NativeContract::reference)
-        .collect::<Vec<_>>();
-    let exports = contracts
-        .iter()
-        .zip(&references)
-        .map(|(contract, reference)| {
-            let mut external = api
-                .functions
-                .iter()
-                .find(|declaration| declaration.symbol.reference.as_deref() == Some(reference))
-                .map(|declaration| declaration.symbol.clone())
-                .unwrap_or_else(|| contract.external());
-            external.must_use_result = registry::is_node_constructor(&contract.symbol);
-            if contract.symbol == "reel::derive" {
-                external.intrinsic = Some(aside_compiler::semantic::Intrinsic::Derive);
-            }
-            external
-        })
-        .collect::<Vec<_>>();
+    let mut exports: BTreeMap<String, Vec<ExternalSymbol>> = BTreeMap::new();
+    for declaration in &api.functions {
+        let symbol = &declaration.symbol;
+        let Some(reference) = symbol.reference.as_deref() else {
+            continue;
+        };
+        // The await adapter is a bound method, not a module export.
+        if reference.module == "reel::audio" && reference.export.as_deref() == Some("await") {
+            continue;
+        }
+        exports
+            .entry(reference.module.clone())
+            .or_default()
+            .push(symbol.clone());
+    }
     let mut resolver = MemoryResolver::default();
     let target = Declaration::constant(
         BUILD_MODULE,
@@ -462,12 +395,7 @@ pub fn api_for_target(target: &str) -> Api {
     for module in aside_std::modules() {
         resolver.insert(module);
     }
-    let mut prelude = exports
-        .iter()
-        .zip(&references)
-        .filter(|(_, reference)| reference.module == "reel")
-        .map(|(export, _)| export.clone())
-        .collect::<Vec<_>>();
+    let mut prelude = exports.remove("reel").unwrap_or_default();
     prelude.extend_from_slice(&aside_std::prelude());
     use aside_compiler::semantic::{Intrinsic, TypeHint};
     for declaration in [
@@ -534,16 +462,7 @@ pub fn api_for_target(target: &str) -> Api {
         resolver.insert(ModuleInterface {
             canonical_path: module.into(),
             version: "1".into(),
-            exports: exports
-                .iter()
-                .zip(&references)
-                .filter(|(_, reference)| {
-                    reference.module == module
-                        && !(module == "reel::audio"
-                            && reference.export.as_deref() == Some("await"))
-                })
-                .map(|(e, _)| e.clone())
-                .collect(),
+            exports: exports.remove(module).unwrap_or_default(),
         });
     }
 
@@ -579,20 +498,6 @@ pub fn api_for_target(target: &str) -> Api {
                 version: "1".into(),
                 exports,
             });
-        }
-    }
-    for symbol in prelude.iter_mut().chain(
-        resolver
-            .modules
-            .values_mut()
-            .flat_map(|module| module.exports.iter_mut()),
-    ) {
-        if let Some(declaration) = api
-            .functions
-            .iter()
-            .find(|declaration| declaration.symbol.reference == symbol.reference)
-        {
-            symbol.signature = declaration.symbol.signature.clone();
         }
     }
     api.globals = prelude.into();

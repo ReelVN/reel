@@ -26,7 +26,7 @@ pub(super) fn readonly(
 ///     if first.int(0, 100) != second.int(0, 100) { throw "seed"; }
 /// }
 /// ```
-#[native(symbol = "std::random", effects = Effects(Effects::ALLOCATE | Effects::HOST), doc_result = named(crate::source::RANDOM))]
+#[native(symbol = "std::random", replay = aside_host::ReplayPolicy::Recorded, effects = Effects(Effects::ALLOCATE | Effects::HOST), doc_result = named(crate::source::RANDOM))]
 pub(super) fn random(
     #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(default = null)] seed: Option<i64>,

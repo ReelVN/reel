@@ -34,25 +34,6 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         .returns_callback("change");
 }
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Retain the accepted drawing of target, call change in the current task, then
-        /// blend into the newly presented drawing. A null target captures the full stage
-        /// including popups. A mounted body node scopes the transition to its presentation
-        /// layer; target a popup directly to transition it independently. Cursor nodes are
-        /// excluded as targets.
-        /// Duration, easing and masks control the blend. The call waits for final frame
-        /// acceptance and returns the original value returned by `change`.
-        /// `skip: "finish"` lets fast-forward in the current reading context finish
-        /// the blend early. `change` still runs once and the final drawing must be accepted.
-        /// `skip: "keep"` preserves the authored blend timing.
-        /// A string mask reveals the new drawing through the image's grayscale ranks as
-        /// progress advances. A Mask expression supplies coverage directly; compose it
-        /// with mask.param("progress") when its coverage should change during the blend.
-        /// Retained drawing owns resources independently of retired script nodes.
-        "reel::stage::transition";
-    }
-}
 use crate::reading::ReadingId;
 use aside_vm::executor::FrameId;
 use aside_vm::{HeapReservation, ValueTag};

@@ -86,11 +86,7 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
     })
 }
 
-pub(in crate::aside) fn schema(symbol: &str) -> Option<&'static Schema> {
-    schemas().iter().find(|schema| schema.symbol == symbol)
-}
-
-pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
+pub(in crate::aside) fn bindings() -> impl Iterator<Item = registry::Binding> {
     schemas().iter().map(|schema| {
         let fields = schema
             .fields
@@ -99,12 +95,19 @@ pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
         let parameters = std::iter::once(registry::required("receiver"))
             .chain(fields)
             .collect();
-        NativeContract {
+        let contract = NativeContract {
             abi_version: match schema.type_name {
                 "reel::types::ImageNode" | "reel::types::VideoNode" => 3,
                 _ => 1,
             },
             ..registry::stage_command(&schema.symbol, parameters)
+        };
+        registry::Binding {
+            contract,
+            invoke: crate::aside::dispatch::Route::Configure(schema),
+            replay: aside_host::ReplayPolicy::Pure,
+            documentation: DOCUMENTATION,
+            source_signature: |c| c.external().signature.unwrap(),
         }
     })
 }
@@ -172,10 +175,6 @@ pub(in crate::aside) fn describe(api: &mut Api) {
 }
 
 const DOCUMENTATION: &str = "Set the supplied writable properties together and return this same node. Omitted properties remain unchanged; an explicit null is assigned only when that property accepts null. Binding values retain the property's registered access permissions. A rejected proposal preserves the previous properties, bindings and animation ownership. Configuration uses the ordinary node lifecycle and save protocol.";
-
-pub(in crate::aside) fn documentation(symbol: &str) -> Option<&'static str> {
-    schema(symbol).map(|_| DOCUMENTATION)
-}
 
 #[test]
 fn configuration_receivers_follow_the_registered_node_types() {

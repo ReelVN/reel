@@ -54,4 +54,6 @@ Aside 解释执行经验证的寄存器字节码，不使用 JIT。B02 使用 32
 
 宿主通过 [aside-host](aside-host.md)（`#[native]`、`#[derive(Properties)]`）注册原生函数、可观察属性、名义类型与 `Awaitable`。`HostCall` 交出 `HostTicket`，宿主以 `Ready`、`Pending`、`CallScript`、`Continue` 或 `Error` 响应；纯叶原生函数直接在 VM 切片内执行。调度和读取触发的观察者共用原生回调入口，标准 `derive` 通过 `Vm::respond_derive` 提交结果。
 
+`NativeBinding` 同时声明处理函数、ABI 契约、源码签名、文档与宿主重放策略。`#[native]` 默认使用 `ReplayPolicy::Pure`。由宿主选择和执行策略，字节码与 VM 调度保持独立。
+
 编译、语义分析、格式化与 `aside-lsp` 共用同一无损语法树（`aside-syntax`）与项目模型。字节码二进制格式见 [Aside 字节码格式](../crates/aside-vm/src/bytecode/FORMAT.md)。

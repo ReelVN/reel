@@ -6,7 +6,6 @@ use reel_ui::{
     widgets::{ScrollAlign, ScrollAxis, ScrollOverscroll},
 };
 mod reveal;
-pub(in crate::aside) use reveal::documentation;
 
 #[derive(aside_host::Properties)]
 pub(in crate::aside) enum ScrollField {

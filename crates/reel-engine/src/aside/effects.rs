@@ -11,70 +11,9 @@ use std::sync::{Arc, Weak};
 const TAG: i64 = super::host_tag::HostTag::Effect as i64;
 const TEXTURE_TAG: i64 = super::host_tag::HostTag::EffectTexture as i64;
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Bind a pure drawing function to named parameters. The function receives a
-        /// Fragment followed by typed Texture, float, bool or float-tuple parameters. Defaults
-        /// come from its declaration; supplied values may be bind/derive references.
-        /// Assign the result to effect, or a float result to mask. The compiler prepares the
-        /// drawing program; parameter changes reuse it across frames and nodes.
-        /// A float result supplies coverage; a four-float tuple supplies linear
-        /// premultiplied RGBA. Functions must be statically resolved without captures.
-        /// Drawing arithmetic uses 32-bit floats. Effects cover the node's logical
-        /// rectangle and run before its invert, opacity, mask and blend properties.
-        ///
-        /// ```aside
-        /// use reel::types::Fragment;
-        /// fn tint(pixel: Fragment, amount: float = 0.5) -> (float, float, float, float) {
-        ///     let (r, g, b, a) = pixel.sample();
-        ///     (r * amount, g, b, a)
-        /// }
-        /// fn main() {
-        ///     let state = model({amount: 0.5});
-        ///     let paint = effect(tint, params: {amount: bind(state.amount)});
-        ///     stage.replace(stack(width: 320, height: 180,
-        ///         background: "#ffffff", effect: paint));
-        ///     state.amount = 0.8;
-        /// }
-        /// ```
-        "reel::effect";
-        /// Create an immutable whole-image source for a typed Texture parameter.
-        /// The path uses the ordinary project resource namespace and target rules.
-        /// Loading begins when a visible effect needs it; prepared textures are accepted.
-        /// A Texture parameter accepts this value and observable bindings to it.
-        ///
-        /// ```aside
-        /// use reel::types::{Fragment, Texture};
-        /// fn dissolve(pixel: Fragment, noise: Texture, progress: float) -> float {
-        ///     if noise.gray(pixel.uv) <= progress { 1.0 } else { 0.0 }
-        /// }
-        /// fn main() {
-        ///     let scene = stack(width: 640, height: 360,
-        ///         background: "#ffffff", mask_progress: 0.25);
-        ///     scene.mask = effect(dissolve, params: {
-        ///         noise: texture("assets/noise.png"), progress: bind(scene.mask_progress)
-        ///     });
-        ///     stage.replace(scene);
-        ///     scene.mask_progress = 0.75;
-        /// }
-        /// ```
-        "reel::texture";
-        /// Sample a whole image in linear premultiplied RGBA at normalized uv.
-        /// Coordinates clamp to content texel centers. Available in compiled effects.
-        "reel::texture::sample";
-        /// Sample image alpha at normalized uv, using the same image rules as masks.
-        "reel::texture::alpha";
-        /// Sample the mask grayscale channel after filtering and color decoding.
-        "reel::texture::gray";
-        /// Sample the completed subtree in linear premultiplied RGBA. Omitted uv
-        /// selects the current fragment. Coordinates are normalized to the node's
-        /// logical rectangle and clamp to its edges. Available within compiled
-        /// drawing functions.
-        "reel::fragment::sample";
-    }
-}
-
-pub(super) fn contracts() -> [aside_host::NativeContract; 6] {
+pub(super) fn bindings() -> [super::registry::Binding; 6] {
+    use super::dispatch::Kind;
+    use aside_host::ReplayPolicy::Pure;
     use super::registry::{ALLOCATE, native, nullable, required, typed};
     use aside_vm::bytecode::BuiltinType::{Any, Closure, Float, String, Tuple};
 
@@ -87,22 +26,98 @@ pub(super) fn contracts() -> [aside_host::NativeContract; 6] {
         )
     };
     [
-        native("reel::texture", vec![typed("path", String)], Any, ALLOCATE),
-        native(
-            "reel::effect",
-            vec![typed("function", Closure), nullable("params")],
-            Any,
-            ALLOCATE,
+        super::registry::declare!(
+            /// Create an immutable whole-image source for a typed Texture parameter.
+            /// The path uses the ordinary project resource namespace and target rules.
+            /// Loading begins when a visible effect needs it; prepared textures are accepted.
+            /// A Texture parameter accepts this value and observable bindings to it.
+            ///
+            /// ```aside
+            /// use reel::types::{Fragment, Texture};
+            /// fn dissolve(pixel: Fragment, noise: Texture, progress: float) -> float {
+            ///     if noise.gray(pixel.uv) <= progress { 1.0 } else { 0.0 }
+            /// }
+            /// fn main() {
+            ///     let scene = stack(width: 640, height: 360,
+            ///         background: "#ffffff", mask_progress: 0.25);
+            ///     scene.mask = effect(dissolve, params: {
+            ///         noise: texture("assets/noise.png"), progress: bind(scene.mask_progress)
+            ///     });
+            ///     stage.replace(scene);
+            ///     scene.mask_progress = 0.75;
+            /// }
+            /// ```
+            Kind::Texture,
+            Pure,
+            native("reel::texture", vec![typed("path", String)], Any, ALLOCATE)
         ),
-        native(
-            "reel::fragment::sample",
-            vec![required("receiver"), nullable("uv")],
-            Tuple,
-            ALLOCATE,
+        super::registry::declare!(
+            /// Bind a pure drawing function to named parameters. The function receives a
+            /// Fragment followed by typed Texture, float, bool or float-tuple parameters. Defaults
+            /// come from its declaration; supplied values may be bind/derive references.
+            /// Assign the result to effect, or a float result to mask. The compiler prepares the
+            /// drawing program; parameter changes reuse it across frames and nodes.
+            /// A float result supplies coverage; a four-float tuple supplies linear
+            /// premultiplied RGBA. Functions must be statically resolved without captures.
+            /// Drawing arithmetic uses 32-bit floats. Effects cover the node's logical
+            /// rectangle and run before its invert, opacity, mask and blend properties.
+            ///
+            /// ```aside
+            /// use reel::types::Fragment;
+            /// fn tint(pixel: Fragment, amount: float = 0.5) -> (float, float, float, float) {
+            ///     let (r, g, b, a) = pixel.sample();
+            ///     (r * amount, g, b, a)
+            /// }
+            /// fn main() {
+            ///     let state = model({amount: 0.5});
+            ///     let paint = effect(tint, params: {amount: bind(state.amount)});
+            ///     stage.replace(stack(width: 320, height: 180,
+            ///         background: "#ffffff", effect: paint));
+            ///     state.amount = 0.8;
+            /// }
+            /// ```
+            Kind::Effect,
+            Pure,
+            native(
+                "reel::effect",
+                vec![typed("function", Closure), nullable("params")],
+                Any,
+                ALLOCATE,
+            )
         ),
-        sample("reel::texture::sample", Tuple),
-        sample("reel::texture::alpha", Float),
-        sample("reel::texture::gray", Float),
+        super::registry::declare!(
+            /// Sample the completed subtree in linear premultiplied RGBA. Omitted uv
+            /// selects the current fragment. Coordinates are normalized to the node's
+            /// logical rectangle and clamp to its edges. Available within compiled
+            /// drawing functions.
+            Kind::FragmentSampling,
+            Pure,
+            native(
+                "reel::fragment::sample",
+                vec![required("receiver"), nullable("uv")],
+                Tuple,
+                ALLOCATE,
+            )
+        ),
+        super::registry::declare!(
+            /// Sample a whole image in linear premultiplied RGBA at normalized uv.
+            /// Coordinates clamp to content texel centers. Available in compiled effects.
+            Kind::TextureSampling,
+            Pure,
+            sample("reel::texture::sample", Tuple)
+        ),
+        super::registry::declare!(
+            /// Sample image alpha at normalized uv, using the same image rules as masks.
+            Kind::TextureSampling,
+            Pure,
+            sample("reel::texture::alpha", Float)
+        ),
+        super::registry::declare!(
+            /// Sample the mask grayscale channel after filtering and color decoding.
+            Kind::TextureSampling,
+            Pure,
+            sample("reel::texture::gray", Float)
+        ),
     ]
 }
 

@@ -39,8 +39,9 @@ aside_host::native_documentation! {
     const DOCUMENTATION;
 }
 
-pub(super) fn binding() -> NativeBinding<NativeWork, NativeError> {
+pub(super) fn binding() -> NativeBinding<aside_host::NativeHandler<NativeWork, NativeError>> {
     NativeBinding {
+        replay: aside_host::ReplayPolicy::Pure,
         documentation: DOCUMENTATION,
         contract: NativeContract {
             read_only_leaf: None,

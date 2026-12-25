@@ -8,7 +8,7 @@ use reel_ui::stage::{NodeKind, NodeProps, NodeSemantics};
 mod api;
 mod stack;
 mod tabs;
-pub(super) use api::{contracts, describe, documentation, operation};
+pub(super) use api::{bindings, describe};
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {

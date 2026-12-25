@@ -18,7 +18,7 @@ fn datetime(timestamp: i64, timezone: Option<String>) -> Result<ZonedDateTime, N
 }
 
 /// Return the current UTC Unix timestamp in whole seconds.
-#[native(symbol = "std::time::now", effects = Effects(Effects::HOST))]
+#[native(replay = aside_host::ReplayPolicy::Recorded, symbol = "std::time::now", effects = Effects(Effects::HOST))]
 pub(super) fn now(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
 ) -> Result<i64, NativeError> {
@@ -38,7 +38,7 @@ pub(super) fn now(
 ///     if epoch.year != 1970 || epoch.month != 1 { throw "civil time"; }
 /// }
 /// ```
-#[native(symbol = "std::time::parts", effects = Effects(Effects::HOST | Effects::ALLOCATE), doc_result = aside_host::aside_compiler::semantic::TypeHint::Dict)]
+#[native(replay = aside_host::ReplayPolicy::Recorded, symbol = "std::time::parts", effects = Effects(Effects::HOST | Effects::ALLOCATE), doc_result = aside_host::aside_compiler::semantic::TypeHint::Dict)]
 pub(super) fn parts(
     #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     timestamp: i64,
@@ -76,7 +76,7 @@ pub(super) fn parts(
 ///     if format(0, "%Y-%m-%d", "UTC") != "1970-01-01" { throw "date"; }
 /// }
 /// ```
-#[native(symbol = "std::time::format", effects = Effects(Effects::HOST | Effects::ALLOCATE))]
+#[native(replay = aside_host::ReplayPolicy::Recorded, symbol = "std::time::format", effects = Effects(Effects::HOST | Effects::ALLOCATE))]
 pub(super) fn format(
     #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     timestamp: i64,

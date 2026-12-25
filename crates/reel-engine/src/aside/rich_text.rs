@@ -44,29 +44,6 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     ));
 }
 
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Parse immutable rich text. Style spans use `[b]`, `[i]`, `[u]`, `[s]`,
-        /// `[em]`, `[size=24]`, `[font=Family]`, `[line_height=46]`,
-        /// `[weight=400]` and `[color=#RRGGBB]`. Color also accepts `#RRGGBBAA`.
-        /// Font spans select configured families. Weights range from 1 to 1000,
-        /// and `[b]` selects 700. Line height is absolute, in logical units.
-        /// Use `[ruby=annotation]base[/ruby]` for ruby and `[link=id]label[/link]`
-        /// for links. Close nested spans in reverse order to restore the enclosing style.
-        /// `[speed=30]` sets the reveal rate in graphemes per second.
-        /// `[speed=2x]` scales the configured rate. `[pause=0.5]` waits in seconds.
-        /// `[next]` advances dialogue after reveal when every line in the group uses it.
-        /// Write `[[` for a literal open bracket. Use `rich_escape` for dynamic
-        /// plain text inside markup. Parse errors report their
-        /// UTF-8 byte offset; plain and parsed text use the same dialogue/layout pipeline.
-        "reel::rich";
-        /// Escape plain text for literal insertion into rich markup.
-        "reel::rich_escape";
-        /// Join two strings or rich text values in order. Strings are inserted
-        /// literally, while rich values retain their markup and reveal cues.
-        "reel::rich_concat";
-    }
-}
 use aside_vm::{Heap, ObjectKind, Value};
 use reel_core::text::Text;
 const TAG: i64 = super::host_tag::HostTag::RichText as i64;

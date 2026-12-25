@@ -26,35 +26,6 @@ const PROPERTIES: &[&str] = &[
     "text_shadow_color",
 ];
 
-aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Create immutable, shareable interaction appearance for common stage nodes.
-        /// Each argument is a dict of visual properties, copied and validated once.
-        /// Precedence is base, highlight, hover, focus_visible, pressed, disabled, then scope
-        /// overrides. Unspecified properties retain the node's ordinary values.
-        /// Selection preserves bindings, node identity, focus and ongoing presses.
-        ///
-        /// Supported properties: opacity, invert, color, text_gradient, background,
-        /// border_width, border_color, corner_radius, rotation, scale_x, scale_y,
-        /// anchor_x, anchor_y, text_outline, text_outline_color, text_shadow_x,
-        /// text_shadow_y and text_shadow_color. Values are literal property values;
-        /// bindings belong on the node. Null clears nullable paint properties.
-        /// Use `highlight` to share paint between hover and navigation focus.
-        ///
-        /// ```aside
-        /// fn main() {
-        ///     let look = appearance(base: {background: "#304060", corner_radius: 6},
-        ///         hover: {background: "#506080"}, pressed: {background: "#203040"},
-        ///         focus_visible: {border_width: 2, border_color: "#ffffff"},
-        ///         disabled: {opacity: 0.4});
-        ///     stage.replace(button("Continue", decorated: false, padding: 12,
-        ///         appearance: look));
-        /// }
-        /// ```
-        "reel::appearance";
-    }
-}
-
 pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{NamedType, named, nullable};

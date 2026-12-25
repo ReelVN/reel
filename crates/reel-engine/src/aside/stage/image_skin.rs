@@ -9,19 +9,6 @@ const VARIANT_START: usize = 3;
 /// Image state parameters in call order, after the control.
 pub(in crate::aside) const STATE_NAMES: &[&str] = VisualState::NAMES;
 
-aside_host::native_documentation! {
-    pub(in crate::aside) fn documentation {
-        /// Select an image source and optional atlas region from a stage control's state.
-        /// Pass the result as image source. A state accepts an asset path, image bytes,
-        /// or `{source, source_rect}`. Use `highlight` for shared hover and navigation
-        /// focus artwork. Disabled, pressed, focus_visible and hover overrides take
-        /// precedence, in that order. A state can also be a crop tuple on the base
-        /// image. Omit source_rect to use the image's crop.
-        /// Only the selected state requests an image.
-        "reel::image_skin";
-    }
-}
-
 pub(in crate::aside) fn contract() -> aside_host::NativeContract {
     use registry::{ALLOCATE, nullable, required, stage_command};
 

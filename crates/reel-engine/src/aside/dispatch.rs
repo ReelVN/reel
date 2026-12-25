@@ -1,17 +1,8 @@
 //! Native operation dispatch and source diagnostics.
 mod routes;
 
-pub(super) use self::routes::{Bindings, ReadingWait, resolve};
-use self::routes::{Kind, Route};
+pub(super) use self::routes::{Bindings, Kind, ReadingWait, Route, resolve};
 use super::*;
-
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Write a line to the host's diagnostic console, when available.
-        /// Use string interpolation to include values, such as `log(f"score={score}")`.
-        "reel::log";
-    }
-}
 
 impl SessionVm {
     /// Execute one native operation or report its next indivisible grant.
@@ -26,10 +17,10 @@ impl SessionVm {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HostCall);
         let work = budget.with_minimum(1);
         let argument_count = self.check_ticket(session, ticket)?.len() as u32;
-        let route = self.natives.route(ticket);
+        let binding = self.natives.binding(ticket);
         let mut call = self.scheduler.native_call(&mut self.vm, ticket);
-        let (kind, symbol) = match route {
-            Route::Native(kind, contract) => (kind, contract.symbol.as_str()),
+        let (kind, symbol) = match binding.invoke {
+            Route::Native(kind) => (kind, binding.contract.symbol.as_str()),
             Route::Configure(schema) => {
                 return call.deliver(|vm, ticket| {
                     stage::configure::runtime::dispatch(&self.stage, vm, ticket, schema, budget)
