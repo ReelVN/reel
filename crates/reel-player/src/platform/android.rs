@@ -15,12 +15,7 @@ use reel_render::{
     gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, SurfaceFailure, WgpuBackend},
 };
 use reel_ui::core::TextEvent;
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::mpsc,
-    time::Duration,
-};
+use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 use winit::{
     dpi::PhysicalPosition,
     event::{DeviceId, Force, Touch, TouchPhase},
@@ -38,14 +33,23 @@ pub use crate::assets::file::File as GameFile;
 /// Decoded game and still-open archives ready for the Android event thread.
 pub type LoadedGame = distribution::FileStory;
 
-/// Load a release from package-relative files. Archive ownership transfers to
-/// the asset worker when the activity acquires a window.
+/// Load package-relative files with local patches from the app data directory.
+/// Archive ownership transfers to the asset worker on window acquisition.
 pub fn load_game(
+    root: PathBuf,
     saves: PathBuf,
     mut source: impl FnMut(&str) -> io::Result<GameFile>,
 ) -> io::Result<LoadedGame> {
-    let loaded = distribution::load_from(PathBuf::new(), Path::new("game.asb"), None, |path| {
-        source(path.to_str().ok_or(io::ErrorKind::InvalidInput)?)
+    let loaded = distribution::load_from(root.clone(), &root.join("game.asb"), None, |path| {
+        let name = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_str()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if name.starts_with("patch") {
+            return GameFile::open(path);
+        }
+        source(name)
     })?;
     if loaded.loose.is_some() {
         return Err(io::Error::other("Android requires a packaged release"));

@@ -183,11 +183,11 @@ impl Resources {
             return Err("Web index exceeds its startup limit".into());
         }
         let manifest: WebManifest = serde_json::from_str(json)?;
-        if manifest.version != 3
+        if manifest.version != 4
             || manifest.ranges.len() != distribution.volumes.len()
             || indexes.length() as usize != manifest.ranges.len()
         {
-            return Err("Expected Web resource manifest v3 for this ASB".into());
+            return Err("Expected Web resource manifest v4 for this ASB".into());
         }
         let mut assets = Vec::with_capacity(manifest.media.len());
         for (key, asset) in manifest.media {
@@ -221,7 +221,10 @@ impl Resources {
             let bytes = raw
                 .dyn_into::<Uint8Array>()
                 .map_err(|_| "Expected Web archive index")?;
-            if total > MAX_SAFE_INTEGER || len.checked_add(32) != Some(u64::from(bytes.length())) {
+            if total > MAX_SAFE_INTEGER
+                || len.checked_add(reel_package::archive::HEADER_LEN)
+                    != Some(u64::from(bytes.length()))
+            {
                 return Err("Invalid Web index length".into());
             }
             remaining = remaining

@@ -57,7 +57,7 @@ pub const WEB_MANIFEST: &str = "game.web.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebManifest {
-    /// Format revision, currently 3.
+    /// Format revision, currently 4.
     pub version: u32,
     /// ASB length and startup prefix length, both in bytes.
     pub code: [u64; 2],

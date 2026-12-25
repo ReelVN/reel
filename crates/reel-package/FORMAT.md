@@ -6,7 +6,7 @@ ASB packages verified Aside bytecode, source metadata, and optional distribution
 
 All integers are little-endian.
 - The 200-byte header contains `REELASB\0`, `major:u16` (4), `minor:u16` (0), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (200), `index_len:u64`, a 32-byte BLAKE3 digest and `game_id` in 128 zero-padded UTF-8 bytes. The digest covers `game_id` and both tables that follow. An ASB without a distribution uses an empty ID.
-- The index begins with `volume_count` records of 41 bytes each. Each stores `kind:u8` (2 for RTP, 1 for RPK), `byte_len:u64` and the 32-byte BLAKE3 digest of the archive's on-disk index. The optional text volume comes first, then the resource volumes in manifest order. Mounting rejects mismatches before playback.
+- The index begins with `volume_count` records of 41 bytes each. Each stores `kind:u8` (2 for RTP, 1 for RPK), `byte_len:u64` and the 32-byte BLAKE3 digest of the archive’s padded game ID and on-disk index. The optional text volume comes first, then the resource volumes in manifest order. Mounting rejects mismatches before playback.
 - **56-byte index records**: `kind:u32`, `flags:u32`, `offset:u64` (file-relative), `length:u64`, and 32-byte BLAKE3 payload digest.
 
 | Kind | Payload | Presence |
@@ -40,11 +40,11 @@ Each binding names a function in the specified bytecode module and a zero-based 
 
 The engine validates mask keys and the typed `EffectProgram` before runtime admission.
 
-## Resource and text archives (`REELPAK\0` v1)
+## Resource and text archives (`REELPAK\0` v2)
 
 RPK (kind `1`) and RTP (kind `2`) share the seekable `REELPAK\0` format:
-- **32-byte header**: `magic:[u8;8]`, `version:u32`, `kind:u32`, `index_offset:u64`, `entry_count:u64`.
-- The main index ends at EOF. Each record contains `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64`, `directory_offset:u64`, `storage:u32`, and a UTF-8 path. Writers sort records by path. Readers also accept unsorted v1 records and reject duplicate paths.
+- The 160-byte header contains `magic:[u8;8]`, `version:u32` (2), `kind:u32`, `index_offset:u64`, `entry_count:u64` and the same 128-byte game ID field as ASB. Patches are ordinary RPKs with a matching game ID.
+- The main index ends at EOF. Each record contains `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64`, `directory_offset:u64`, `storage:u32`, and a UTF-8 path. Writers sort records by path. Readers also accept unsorted records and reject duplicate paths.
 
 Storage modes:
 - `0` (raw): contiguous bytes (`stored_length == logical_length`, `directory_offset == 0`).
@@ -52,8 +52,8 @@ Storage modes:
 
 Mounting loads only the header and main index; range reads fetch addressed directory records and blocks into a reusable 128 KiB workspace while checking cancellation between chunks.
 
-## Web resources (`game.web.json` v3)
+## Web resources (`game.web.json` v4)
 
-The UTF-8 JSON object contains `version` (3), `code` (ASB length and startup prefix length), ordered `ranges` and `media`. Each range gives the file length and index length of the corresponding ASB volume, starting with the text archive. The browser fetches the ASB prefix and each archive's 32-byte header and exact index range. It requests function bodies and raw UTF-8 pages as needed.
+The UTF-8 JSON object contains `version` (4), `code` (ASB length and startup prefix length), ordered `ranges` and `media`. Each range gives the file length and index length of the corresponding ASB volume, starting with the text archive. The browser fetches the ASB prefix and each archive's 160-byte header and exact index range. It requests function bodies and raw UTF-8 pages as needed.
 
 Media entries map logical names to a relative `file` (`media/<hash>.<extension>`), `length` and lowercase BLAKE3 `hash`. Equal media contents with the same extension share a file. The RTP stores the text pool and catalogs. All lengths must be nonnegative safe JavaScript integers. Logical names must be unique across volumes, media and text.

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Native players load `patch*.rpk` from the game folder and `patches/` in ASCII filename order. Use the game’s `game_id` when exporting replacement resources. A mismatched patch stops loading. Re-export for REELPAK 2 and Web manifest 4.
+
 - Releases group resources by kind in `image.rpk`, `audio.rpk`, `video.rpk` and `data.rpk`. Only platform size limits create numbered volumes. Set `game_id` in `distribution.toml` to keep the same identity when moving a project. The `--pack-bytes` option is removed.
 
 - Export and preview convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.

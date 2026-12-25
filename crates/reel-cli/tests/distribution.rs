@@ -529,7 +529,7 @@ fn web_release_separates_player_game_and_save_identity() {
     let first = publish();
     let index: reel_package::distribution::WebManifest =
         serde_json::from_slice(&fs::read(output.join("game.web.json")).unwrap()).unwrap();
-    assert_eq!(index.version, 3);
+    assert_eq!(index.version, 4);
     let [total, end] = index.code.map(|n| n as usize);
     let code = fs::read(output.join("game.asb")).unwrap();
     assert_eq!(total, code.len());
@@ -556,7 +556,11 @@ fn web_release_separates_player_game_and_save_identity() {
     let volume = fs::read(output.join(&manifest.resources[0])).unwrap();
     let rtp = fs::read(output.join(manifest.text.as_ref().unwrap())).unwrap();
     let [size, tail] = index.ranges[0];
-    let spans = [&rtp[..32], &rtp[rtp.len() - tail as usize..]].concat();
+    let spans = [
+        &rtp[..reel_package::archive::HEADER_LEN as usize],
+        &rtp[rtp.len() - tail as usize..],
+    ]
+    .concat();
     let text = ArchiveIndex::read_ranges(&spans, size, 32 << 20).unwrap();
     assert_eq!(text.identity, manifest.volumes[0]);
     assert!(matches!(
@@ -565,7 +569,11 @@ fn web_release_separates_player_game_and_save_identity() {
     ));
     let [len, tail] = index.ranges[1];
     assert_eq!(len, volume.len() as u64);
-    let ranges = [&volume[..32], &volume[volume.len() - tail as usize..]].concat();
+    let ranges = [
+        &volume[..reel_package::archive::HEADER_LEN as usize],
+        &volume[volume.len() - tail as usize..],
+    ]
+    .concat();
     let directory = ArchiveIndex::read_ranges(&ranges, len, 32 << 20).unwrap();
     assert_eq!(directory.identity, manifest.volumes[1]);
     let background = directory.get("background.bin").unwrap();
@@ -818,6 +826,36 @@ fn release_separates_media_and_keeps_mp4_seekable() {
         index.get("data.bin").unwrap().storage,
         EntryStorage::Blocks { .. }
     ));
+    fs::create_dir(output.join("patches")).unwrap();
+    let patch = |path: &str, game: &str, bytes: &[u8]| {
+        let mut writer = ArchiveWriter::new(
+            File::create(output.join(path)).unwrap(),
+            ArchiveKind::Resources,
+        )
+        .unwrap()
+        .with_game_id(game)
+        .unwrap();
+        writer.add_raw("data.bin", &mut &bytes[..]).unwrap();
+        writer.finish().unwrap();
+    };
+    let mount = || reel_player::distribution::load(&output.join("game.asb"), None);
+    let read = || {
+        let game = mount()
+            .unwrap()
+            .into_file_story(ResourceTarget::default(), None)
+            .unwrap();
+        let assets = game.files.open().unwrap();
+        let bytes = asset_bytes(&assets, "data.bin").unwrap();
+        assets.close();
+        bytes
+    };
+    patch("patch_01.rpk", &manifest.game_id, b"hotfix");
+    patch("patches/patch_00.rpk", &manifest.game_id, b"older");
+    assert_eq!(read(), b"hotfix");
+    patch("patches/patch_01.rpk", &manifest.game_id, b"translator");
+    assert_eq!(read(), b"translator");
+    patch("patch_02.rpk", "another.game", b"unrelated");
+    assert!(mount().err().unwrap().to_string().contains("game_id"));
 }
 
 #[test]

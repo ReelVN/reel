@@ -7,11 +7,12 @@ pub(super) fn run(app: AndroidApp) -> Result<(), Box<dyn Error>> {
     let private = app
         .internal_data_path()
         .ok_or("no app-private data directory")?;
+    let root = app.external_data_path().unwrap_or_else(|| private.clone());
     let assets = app.asset_manager();
     let activity = app.clone();
     android::run(app, move || {
         let external = assets.open(c"reel.volumes").is_some();
-        let game = android::load_game(private.join("saves"), |name| {
+        let game = android::load_game(root, private.join("saves"), |name| {
             if external && name.ends_with(".rpk") {
                 return open_document(&activity, name);
             }

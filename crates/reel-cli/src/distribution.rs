@@ -358,7 +358,7 @@ fn resource_volumes(
             let name = volume_name(kind, number);
             let file = File::create_new(staging.join(&name))?;
             manifest.resources.push(name);
-            ArchiveWriter::new_lz4hc(file, ArchiveKind::Resources)
+            ArchiveWriter::new_lz4hc(file, ArchiveKind::Resources)?.with_game_id(&manifest.game_id)
         };
         let mut writer = start(manifest)?;
         for (name, path) in files {
@@ -850,7 +850,7 @@ fn stage_export(
         let mut asset_bytes = 0;
         let mut index = (web_resources && artifact.profile == BuildProfile::Release).then(|| {
             reel_package::distribution::WebManifest {
-                version: 3,
+                version: 4,
                 code: [0; 2],
                 media: BTreeMap::new(),
                 ranges: Vec::new(),
@@ -861,7 +861,8 @@ fn stage_export(
             let mut writer = ArchiveWriter::new(
                 File::create_new(staging.join("game.rtp"))?,
                 ArchiveKind::Text,
-            )?;
+            )?
+            .with_game_id(&manifest.game_id)?;
             if release {
                 let pool = artifact
                     .text_pool

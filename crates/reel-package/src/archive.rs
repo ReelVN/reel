@@ -9,8 +9,9 @@ mod blocks;
 pub use blocks::{BLOCK_BYTES, ReadCursor, ReadScratch, SCRATCH_BYTES};
 
 pub const MAGIC: [u8; 8] = *b"REELPAK\0";
-pub const HEADER_LEN: u64 = 32;
-const VERSION: u32 = 1;
+/// Fixed seekable prefix including the zero-padded game identity.
+pub const HEADER_LEN: u64 = 32 + crate::distribution::GAME_ID_BYTES as u64;
+const VERSION: u32 = 2;
 const ENTRY_FIXED_LEN: u64 = 72;
 
 /// Physical representation of one entry's logical bytes.
@@ -146,6 +147,8 @@ enum Records {
 #[derive(Debug)]
 pub struct ArchiveIndex {
     /// Identity computed while reading the index, before sorting the in-memory records.
+    /// Project identifier, empty for non-distribution standalone archives.
+    pub game_id: Box<str>,
     pub identity: VolumeId,
     kind: ArchiveKind,
     entries: Records,
@@ -198,7 +201,7 @@ impl ArchiveIndex {
             Records::Compact(entries) => entries.capacity() * size_of::<IndexRecord<u32>>(),
             Records::Wide(entries) => entries.capacity() * size_of::<IndexRecord<u64>>(),
         };
-        bytes as u64 + self.paths.capacity() as u64
+        bytes as u64 + self.paths.capacity() as u64 + self.game_id.len() as u64
     }
     /// Reads the header and index only. Payloads are neither loaded nor hashed.
     /// Runtime owners use [`Self::read_with_admission`] to retain a capacity reservation.
@@ -233,7 +236,7 @@ impl ArchiveIndex {
     /// The caller verifies the range responses against the containing file length.
     pub fn read_ranges(bytes: &[u8], length: u64, limit: u64) -> io::Result<Self> {
         let (header, tail) = bytes
-            .split_first_chunk::<32>()
+            .split_first_chunk::<{ HEADER_LEN as usize }>()
             .ok_or_else(|| invalid("truncated archive header"))?;
         Self::parse(
             header,
@@ -254,7 +257,7 @@ impl ArchiveIndex {
     }
 
     fn parse<R: Read>(
-        header: &[u8; 32],
+        header: &[u8; HEADER_LEN as usize],
         length: u64,
         open: impl FnOnce(u64) -> io::Result<R>,
         mut admit: impl FnMut(u64) -> io::Result<()>,
@@ -311,6 +314,7 @@ impl ArchiveIndex {
             .map_err(io::Error::other)?;
         paths.resize(path_bytes, 0);
         let mut hash = blake3::Hasher::new();
+        hash.update(&header[32..]);
         let (entries, has_block_entries) = if compact {
             let (entries, blocks) = read_records(
                 &mut input,
@@ -334,6 +338,10 @@ impl ArchiveIndex {
         };
         drop(input);
         let index = Self {
+            game_id: std::str::from_utf8(&header[32..])
+                .map_err(|_| invalid("invalid archive game_id"))?
+                .trim_end_matches('\0')
+                .into(),
             identity: kind.identity(length, &hash),
             kind,
             entries,
@@ -430,6 +438,7 @@ fn read_records<Offset: Copy + Into<u64>>(
 pub struct ArchiveWriter<W> {
     output: W,
     kind: ArchiveKind,
+    game_id: [u8; crate::distribution::GAME_ID_BYTES],
     entries: BTreeMap<String, EntryData>,
     index_bytes: u64,
     payload_end: Option<u64>,
@@ -446,9 +455,18 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             index_bytes: 0,
             payload_end: Some(HEADER_LEN),
             kind,
+            game_id: [0; crate::distribution::GAME_ID_BYTES],
             entries: BTreeMap::new(),
             scratch: blocks::WriteScratch::default(),
         })
+    }
+    /// Bind this archive to the same project as its ASB. Matching resource
+    /// volumes can be distributed as patches without re-encoding their entries.
+    pub fn with_game_id(mut self, id: &str) -> io::Result<Self> {
+        crate::distribution::validate_game_id(id)?;
+        self.game_id.fill(0);
+        self.game_id[..id.len()].copy_from_slice(id.as_bytes());
+        Ok(self)
     }
     /// Create an export writer that encodes independent LZ4 blocks at HC level 9.
     /// The archive uses the same block codec and reader as the fast writer.
@@ -550,6 +568,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
     pub fn finish(mut self) -> io::Result<(W, VolumeId)> {
         let index_offset = self.write_offset()?;
         let mut hash = blake3::Hasher::new();
+        hash.update(&self.game_id);
         {
             let mut index = BufWriter::new(&mut self.output);
             for (path, entry) in &self.entries {
@@ -567,6 +586,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         self.output.write_all(&index_offset.to_le_bytes())?;
         self.output
             .write_all(&(self.entries.len() as u64).to_le_bytes())?;
+        self.output.write_all(&self.game_id)?;
         self.output.flush()?;
         let length = self.output.seek(SeekFrom::End(0))?;
         Ok((self.output, self.kind.identity(length, &hash)))

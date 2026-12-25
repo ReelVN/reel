@@ -165,8 +165,8 @@ fn mount_reads_only_index_and_preserves_offsets_beyond_four_gib() {
     let offset = 1u64 << 34;
     let mut input = IndexOnly {
         position: 0,
-        header: bytes[..32].to_vec(),
-        index: bytes[32..].to_vec(),
+        header: bytes[..HEADER_LEN as usize].to_vec(),
+        index: bytes[HEADER_LEN as usize..].to_vec(),
         offset,
         bytes_read: 0,
     };

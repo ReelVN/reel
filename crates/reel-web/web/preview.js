@@ -273,21 +273,22 @@ function mediaSession(document, code, files, signal, options) {
 }
 
 async function archiveIndexes(code, names, ranges, limit, signal) {
-    if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Expected Web index v3");
+    const headerBytes = 160; // REELPAK 2
+    if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Expected Web index v4");
     let remaining = limit;
     for (const [size, length] of ranges) {
-        remaining -= 32 + length;
+        remaining -= headerBytes + length;
         if (!Number.isSafeInteger(size) || !Number.isSafeInteger(length) ||
-            length < 0 || length > size - 32 || remaining < 0) throw new Error("Invalid Web index range");
+            length < 0 || length > size - headerBytes || remaining < 0) throw new Error("Invalid Web index range");
     }
     const indexes = [];
     for (const [i, file] of names.entries()) {
         const [fileSize, length] = ranges[i];
         const read = (fileOffset, length) => downloadRange(code, { file, fileSize, fileOffset, length }, signal);
-        const [header, tail] = await Promise.all([read(0, 32), length ? read(fileSize - length, length) : new Uint8Array()]);
-        const bytes = new Uint8Array(32 + length);
+        const [header, tail] = await Promise.all([read(0, headerBytes), length ? read(fileSize - length, length) : new Uint8Array()]);
+        const bytes = new Uint8Array(headerBytes + length);
         bytes.set(header);
-        bytes.set(tail, 32);
+        bytes.set(tail, headerBytes);
         indexes.push(bytes);
     }
     return indexes;

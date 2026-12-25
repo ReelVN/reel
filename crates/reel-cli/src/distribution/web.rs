@@ -52,7 +52,12 @@ pub(super) fn stage_media(
 
 pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64> {
     if index.code[1] > WEB_BOOT_FILE_BYTES as u64
-        || index.ranges.iter().map(|range| range[1] + 32).sum::<u64>() > WEB_MANIFEST_BYTES as u64
+        || index
+            .ranges
+            .iter()
+            .map(|range| range[1] + reel_package::archive::HEADER_LEN)
+            .sum::<u64>()
+            > WEB_MANIFEST_BYTES as u64
     {
         return Err(io::Error::other(
             "Web archive indexes exceed the startup limit",

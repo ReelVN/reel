@@ -234,6 +234,29 @@ pub fn resource_context(
     }
 }
 
+fn append_patches(root: &Path, packages: &mut Vec<PathBuf>) -> io::Result<()> {
+    let base = packages.len();
+    for directory in [root.to_owned(), root.join("patches")] {
+        let entries = match std::fs::read_dir(directory) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|s| s.is_ascii() && s.starts_with("patch") && s.ends_with(".rpk"))
+                && entry.file_type()?.is_file()
+            {
+                packages.push(entry.path());
+            }
+        }
+    }
+    packages[base..].sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    Ok(())
+}
+
 /// Decode and verify an ASB, bind its external original text, and resolve its
 /// resource and catalog index. Resource payloads remain in their archives.
 /// `project_resources` follows [`resource_context`]; native distribution hosts
@@ -268,14 +291,27 @@ pub(crate) fn load_from(
         });
     let ids = std::mem::take(&mut manifest.volumes);
     let has_text = manifest.text.is_some();
-    let context = resource_context(&root, manifest, project_resources);
+    let game_id = std::mem::take(&mut manifest.game_id);
+    let mut context = resource_context(&root, manifest, project_resources);
+    if !game_id.is_empty() {
+        append_patches(&root, &mut context.packages)?;
+    }
     let archives = Archives::read(
         &context.packages,
         AssetOptions::default().metadata_bytes,
         open,
     )?;
-    if archives.volumes.iter().map(|v| v.identity).ne(ids) {
+    let (base, patches) = archives.volumes.split_at(ids.len());
+    if base.iter().map(|v| v.identity).ne(ids) {
         return Err(io::Error::other("archive volume does not match ASB"));
+    }
+    for (patch, path) in patches.iter().zip(&context.packages[base.len()..]) {
+        if patch.kind() != ArchiveKind::Resources || patch.game_id.as_ref() != game_id {
+            return Err(io::Error::other(format!(
+                "{}: expected an RPK for game_id {game_id:?}",
+                path.display()
+            )));
+        }
     }
     if has_text {
         let file = archives.files[0].clone();
