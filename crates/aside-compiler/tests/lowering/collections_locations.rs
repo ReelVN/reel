@@ -27,7 +27,8 @@ fn writes(f: &bc::RuntimeFunction, pc: usize, reg: u32) -> bool {
     bc::instruction_spec(f.code.instruction(pc).unwrap().unwrap().opcode)
         .unwrap()
         .visit_registers(f, &f.code.instruction(pc).unwrap().unwrap(), |r, access| {
-            found |= r.0 == reg && matches!(access, bc::Access::Write | bc::Access::ReadWrite);
+            found |=
+                r.operand() == reg && matches!(access, bc::Access::Write | bc::Access::ReadWrite);
         })
         .unwrap();
     found
@@ -57,7 +58,7 @@ pub(super) fn assert_cleared(f: &bc::RuntimeFunction, reg: u32, after: usize) {
     ));
 }
 fn sequence(f: &bc::RuntimeFunction, pc: usize) -> bc::RegWindow {
-    let bc::Descriptor::Sequence(window) =
+    let bc::Descriptor::Sequence(window, _) =
         f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
     else {
         panic!("sequence descriptor")
@@ -88,13 +89,8 @@ fn empty_unary_nested_collections_and_group_have_distinct_constructors() {
     }
     assert!(pcs(function(p, "group"), bc::Opcode::MakeTuple).is_empty());
     let f = function(p, "arrays");
-    assert_eq!(
-        pcs(f, bc::Opcode::MakeArray)
-            .iter()
-            .map(|&pc| sequence(f, pc).len)
-            .collect::<Vec<_>>(),
-        [0, 2, 2]
-    );
+    assert_eq!(pcs(f, bc::Opcode::MakeArray).len(), 3);
+    assert_eq!(pcs(f, bc::Opcode::ArrayPush).len(), 4);
     let f = function(p, "objects");
     assert_eq!(
         pcs(f, bc::Opcode::MakeDict)
@@ -104,47 +100,6 @@ fn empty_unary_nested_collections_and_group_have_distinct_constructors() {
         [0, 1, 2]
     );
     assert_eq!(pcs(f, bc::Opcode::MakeTuple).len(), 1);
-}
-
-#[test]
-fn sequence_elements_are_saved_in_order_and_live_across_calls() {
-    let c = compiled("fn one(){1} fn two(){2} fn take(x){x} fn f(){[one(),take(two()),one()]}");
-    let p = c.program.package();
-    let f = function(p, "f");
-    assert_eq!(calls(p, f), ["one()", "two()", "take(two())", "one()"]);
-    let make = pcs(f, bc::Opcode::MakeArray)[0];
-    let window = sequence(f, make);
-    assert_eq!(window.len, 3);
-    let call_pcs = pcs(f, bc::Opcode::Call);
-    for (offset, call) in [call_pcs[0], call_pcs[2], call_pcs[3]]
-        .into_iter()
-        .enumerate()
-    {
-        let slot = window.start.0 + offset as u32;
-        let def = definition(f, slot, make);
-        assert_eq!(
-            f.code.instruction(def).unwrap().unwrap().opcode,
-            bc::Opcode::Move as u16
-        );
-        assert_eq!(
-            f.code.instruction(def).unwrap().unwrap().operands[1],
-            f.code.instruction(call).unwrap().unwrap().operands[0]
-        );
-        assert!(call < def);
-        assert_live(f, slot, def, make);
-        assert_cleared(f, slot, make);
-        for &later in call_pcs.iter().filter(|&&pc| pc > def) {
-            let bc::Descriptor::Call(desc) =
-                &f.descriptors[f.code.instruction(later).unwrap().unwrap().operands[1] as usize]
-            else {
-                panic!()
-            };
-            let bc::Arguments::Window(w) = desc.arguments else {
-                panic!()
-            };
-            assert!(!(w.start.0..w.start.0 + w.len).contains(&slot));
-        }
-    }
 }
 
 #[test]
@@ -166,14 +121,14 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     let mut definitions = Vec::new();
     for pair in pairs {
         for reg in pair {
-            let def = definition(f, reg.0, make);
+            let def = definition(f, reg.operand(), make);
             assert_eq!(
                 f.code.instruction(def).unwrap().unwrap().opcode,
                 bc::Opcode::Move as u16
             );
             definitions.push(def);
-            assert_live(f, reg.0, def, make);
-            assert_cleared(f, reg.0, make);
+            assert_live(f, reg.operand(), def, make);
+            assert_cleared(f, reg.operand(), make);
         }
     }
     assert!(definitions.windows(2).all(|w| w[0] < w[1]));
@@ -212,7 +167,7 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     let pairs = dict(f, make);
     assert_eq!(pairs.len(), 2);
     for pair in pairs {
-        let save = definition(f, pair[0].0, make);
+        let save = definition(f, pair[0].operand(), make);
         let load = if f.code.instruction(save).unwrap().unwrap().opcode == bc::Opcode::Move as u16 {
             definition(
                 f,
@@ -508,13 +463,13 @@ fn terminal_collection_element_or_key_omits_make_and_later_evaluation() {
         let p = c.program.package();
         let f = function(p, "f");
         assert!(calls(p, f).iter().all(|&s| s == "before()"));
-        for op in [
-            bc::Opcode::MakeArray,
-            bc::Opcode::MakeTuple,
-            bc::Opcode::MakeDict,
-        ] {
+        for op in [bc::Opcode::MakeTuple, bc::Opcode::MakeDict] {
             assert!(pcs(f, op).is_empty());
         }
+        assert_eq!(
+            pcs(f, bc::Opcode::ArrayPush).len(),
+            usize::from(expression.starts_with('['))
+        );
         assert_eq!(f.regions.len(), 1);
         let id =
             bc::FunctionId(p.functions.iter().position(|d| std::ptr::eq(d, f)).unwrap() as u32);
@@ -571,10 +526,15 @@ fn conditional_fallthrough_keeps_prepared_values_and_shared_cfg_dominance() {
     let make = pcs(f, bc::Opcode::MakeArray)[0];
     let set = pcs(f, bc::Opcode::IndexSet)[0];
     assert!(dom[set][make]);
-    let window = sequence(f, make);
-    let first = definition(f, window.start.0, make);
-    assert!(dom[make][first]);
-    assert_live(f, window.start.0, first, make);
+    let pushes = pcs(f, bc::Opcode::ArrayPush);
+    assert_eq!(pushes.len(), 2);
+    assert!(dom[pushes[1]][pushes[0]] && dom[set][pushes[1]]);
+    assert_live(
+        f,
+        f.code.instruction(make).unwrap().unwrap().operands[0],
+        make,
+        set,
+    );
     for &reg in &f.code.instruction(set).unwrap().unwrap().operands[..2] {
         let def = definition(f, reg, set);
         assert!(dom[set][def]);
@@ -652,7 +612,7 @@ fn collection_spreads_roundtrip_in_calls_and_optional_chains() {
 
 #[test]
 fn collection_and_location_quotas_refuse_at_the_failing_source() {
-    for source in ["fn f(){[1,2,3,4,5,6,7,8]}", "fn f(){({a:1,b:2,c:3,d:4})}"] {
+    for source in ["fn f(){(1,2,3,4,5,6,7,8)}", "fn f(){({a:1,b:2,c:3,d:4})}"] {
         let m = analyzed(source);
         let e = lowering::lower(
             &m,
@@ -669,7 +629,7 @@ fn collection_and_location_quotas_refuse_at_the_failing_source() {
         assert_eq!(e.kind, lowering::ErrorKind::Limit);
         assert!(e.detail.contains("window"));
         let text = &source[byte_range(e.span)];
-        assert!(text.starts_with('[') || text.starts_with('{'));
+        assert!(text.starts_with('(') || text.starts_with('{'));
         assert!(!text.starts_with("fn"));
     }
     let source = "fn f(a){a[0]=a[1]=a[2]=1;}";

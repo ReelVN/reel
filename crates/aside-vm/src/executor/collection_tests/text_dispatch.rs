@@ -17,7 +17,7 @@ fn match_package(cases: &[&str], reject_first: bool) -> BytecodePackage {
         let entry = code.len() as u32;
         code.extend([
             op(Opcode::Is, 1, 0, ty),
-            op(Opcode::BranchBool, 1, entry + 2, entry + 4),
+            op(Opcode::BranchBool, 1, entry + 4, 0),
             if index == 0 && reject_first {
                 op(Opcode::Jump, entry + 4, 0, 0)
             } else {

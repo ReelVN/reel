@@ -283,8 +283,10 @@ impl GeneratorValidation {
 
 pub(super) fn generator_action_valid(action: GeneratorAction, registers: u32) -> bool {
     match action {
-        GeneratorAction::Pair(reg) | GeneratorAction::Close(Some(reg)) => reg.0 < registers,
-        GeneratorAction::Advance { done, value } => done.0 < registers && value.0 < registers,
+        GeneratorAction::Pair(reg) | GeneratorAction::Close(Some(reg)) => reg.operand() < registers,
+        GeneratorAction::Advance { done, value } => {
+            done.operand() < registers && value.operand() < registers
+        }
         GeneratorAction::Close(None) => true,
     }
 }
@@ -477,15 +479,15 @@ impl Vm {
                 self.heap.set_field(pair, 0, Value::bool(done))?;
                 self.heap.set_field(pair, 1, value)?;
                 self.heap.seal_tuple(pair)?;
-                self.put(parent.regs, reg.0, pair)?;
+                self.put(parent.regs, reg.operand(), pair)?;
             }
             GeneratorAction::Advance { done: d, value: v } => {
-                self.put(parent.regs, d.0, Value::bool(done))?;
-                self.put(parent.regs, v.0, value)?;
+                self.put(parent.regs, d.operand(), Value::bool(done))?;
+                self.put(parent.regs, v.operand(), value)?;
             }
             GeneratorAction::Close(reg) => {
                 if let Some(reg) = reg {
-                    self.put(parent.regs, reg.0, Value::NULL)?;
+                    self.put(parent.regs, reg.operand(), Value::NULL)?;
                 }
             }
         }

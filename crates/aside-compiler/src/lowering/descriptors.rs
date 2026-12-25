@@ -8,7 +8,7 @@ use std::mem::size_of;
 enum Key<'a> {
     Global(bc::ModuleId, bc::GlobalId),
     Call(&'a bc::CallDesc),
-    Sequence(bc::RegWindow),
+    Sequence(bc::RegWindow, Option<bc::TypeId>),
     Dict(&'a [[bc::Reg; 2]]),
     DictSources(&'a [bc::DictSource]),
     Super(bc::Reg, bc::SymbolId),
@@ -21,7 +21,7 @@ fn key(descriptor: &bc::Descriptor) -> Option<Key<'_>> {
     Some(match descriptor {
         bc::Descriptor::Global { module, global } => Key::Global(*module, *global),
         bc::Descriptor::Call(call) => Key::Call(call),
-        bc::Descriptor::Sequence(window) => Key::Sequence(*window),
+        bc::Descriptor::Sequence(window, ty) => Key::Sequence(*window, *ty),
         bc::Descriptor::Dict(fields) => Key::Dict(fields),
         bc::Descriptor::DictSources(fields) => Key::DictSources(fields),
         bc::Descriptor::Super { base, member } => Key::Super(*base, *member),

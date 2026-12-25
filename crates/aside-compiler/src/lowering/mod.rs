@@ -39,7 +39,7 @@ impl Default for Limits {
             max_records: u32::MAX as usize,
             max_instructions: u32::MAX as usize,
             max_blocks: u32::MAX as usize,
-            max_registers: u32::MAX,
+            max_registers: bc::MAX_REGISTERS,
             max_depth: 128,
         }
     }
@@ -123,7 +123,7 @@ pub enum ExpandedValue {
     TextRecord(Vec<(String, hir::NodeId)>),
 }
 /// The embedder supplies a trusted package with real native signatures,
-/// capabilities, ABI and default function implementations. B01 verification
+/// capabilities, ABI and default function implementations. B02 verification
 /// establishes format validity; trusting a host registration remains the
 /// embedder's responsibility. Borrowed input storage is outside lowering's ledger.
 #[derive(Debug, Default)]

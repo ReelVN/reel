@@ -22,6 +22,7 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 | **Audio & media** | `reel-audio`, `reel-media` | Real-time lock-free audio mixing (Kira-based), CPAL / Vita `AudioOut`, software and Vita hardware (`AvPlayer` NV12) video decoding. |
 | **Player & tooling** | `reel-player`, `reel-cli`, `reel-editor`, `reel-web`, `reel-android`, `reel-dev` | Platform adapters, main loop, resource loading, packaging/export CLI, WebGPU & Android entry points, and benchmark/validation tools. |
 
+- Compiler output and packaged programs use B02. The loader admits only this format. Execution, source spans, and exception handlers share instruction boundaries.
 - Platform adapters own native handles. `aside-vm` and `reel-ui` currently forbid unsafe Rust.
 - Borrowed upstream bases (`reel-ui` from Masonry, `reel-text` from Parley, `reel-audio` from Kira, `aside-syntax` from Rowan) stay in dedicated crates with preserved licenses and provenance.
 
@@ -60,6 +61,6 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 The current checkpoint format and the planned replay model have different restoration contracts.
 
-- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. The `std.random` v2 resource encodes its position as eight little-endian bytes with no graph edges. Earlier random descriptors and incompatible script changes can prevent restoration. The separate exact VM snapshot API uses format 9 to record execution state, task stacks, open captures, boxed integers, native stream state, fixed instance layouts and one weak subscription per observed source. The snapshot preserves the scheduling order of live observers without retaining abandoned ones. Unpublished property batches restart from their rooted inputs after a restore. Their temporary indexes contain heap-local identities.
+- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. The `std.random` v2 resource encodes its position as eight little-endian bytes with no graph edges. Earlier random descriptors and incompatible script changes can prevent restoration. The separate exact VM snapshot API uses format 10 to record byte-sized register indices, execution state, task stacks, open captures, boxed integers, native stream state, fixed instance layouts and one weak subscription per observed source. The snapshot preserves the scheduling order of live observers without retaining abandoned ones. Unpublished property batches restart from their rooted inputs after a restore. Their temporary indexes contain heap-local identities.
 - **V2 target.** `StoryRunner` will replay a chapter from its entry data and recorded decisions in the same session. It will skip transient effects while seeking and reconcile stage and audio at commit. `story.record` and this replay model are planned interfaces.
 - **Persistent data.** `persistent` storage is independent of individual story slots and survives rollback.

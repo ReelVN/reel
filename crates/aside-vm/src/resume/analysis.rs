@@ -14,6 +14,13 @@ pub struct SiteLayout {
     pub work_units: u64,
     pub capacity_bytes: usize,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    Unknown,
+    Function(FunctionId),
+    Array(Pc),
+}
+
 struct Op {
     pc: Pc,
     end: Pc,
@@ -22,7 +29,7 @@ struct Op {
     next_count: u8,
     incoming: Option<(Pc, Pc)>,
     block_entry: Pc,
-    known_callee: Option<FunctionId>,
+    operand: Known,
 }
 impl Op {
     fn successors(&self) -> impl ExactSizeIterator<Item = usize> + Clone {
@@ -95,7 +102,7 @@ pub(crate) fn prepare_flow<'a>(
             next_count: 0,
             incoming: None,
             block_entry: Pc(0),
-            known_callee: None,
+            operand: Known::Unknown,
         });
     }
     let search_work = u64::from(ops.len().max(1).ilog2()) + 1;
@@ -141,12 +148,11 @@ pub(crate) fn prepare_flow<'a>(
                 1
             }
             bc::Flow::Branch => {
-                b.work(2 * search_work)?;
-                for (target, slot) in targets.iter_mut().zip([1, 2]) {
-                    *target = ops
-                        .binary_search_by_key(&Pc(instruction.operands[slot]), |op| op.pc)
-                        .map_err(|_| ResumeError::new("resume branch target"))?;
-                }
+                b.work(search_work)?;
+                targets[0] = i + 1;
+                targets[1] = ops
+                    .binary_search_by_key(&Pc(instruction.operands[1]), |op| op.pc)
+                    .map_err(|_| ResumeError::new("resume branch target"))?;
                 2
             }
             _ => 0,
@@ -164,9 +170,9 @@ pub(crate) fn prepare_flow<'a>(
     let register_words = registers.div_ceil(usize::BITS as usize);
     let binding_words = count.div_ceil(usize::BITS as usize);
     let mut access = Matrix::new(ops.len(), 2 * register_words.max(binding_words))?;
-    // Known targets belong to one straight-line block. Other targets use the
-    // existing backward proof with the active host registrations.
-    let mut callees = filled(registers, None::<FunctionId>)?;
+    // Callees are local to a basic block. A private array can span a forward
+    // join only if every incoming path goes through its allocation.
+    let mut known = filled(registers, Known::Unknown)?;
     let mut new_block = true;
     let mut entry = Pc(0);
     for (i, op) in ops.iter_mut().enumerate() {
@@ -175,7 +181,16 @@ pub(crate) fn prepare_flow<'a>(
         let spec = bc::instruction_spec(op.instruction.opcode).unwrap();
         if new_block || op.pc == op.block_entry {
             b.work(registers as u64)?;
-            callees.fill(None);
+            for value in &mut known {
+                if let Known::Array(created) = *value
+                    && op
+                        .incoming
+                        .is_some_and(|(lo, hi)| lo >= created && hi < op.pc)
+                {
+                    continue;
+                }
+                *value = Known::Unknown;
+            }
         }
         new_block = spec.flow != bc::Flow::Next;
         let [a, d, _] = op.instruction.operands.map(|value| value as usize);
@@ -183,11 +198,13 @@ pub(crate) fn prepare_flow<'a>(
             && let bc::Descriptor::Call(call) = &f.descriptors[d]
             && let bc::CallTarget::Register(reg) = call.target
         {
-            op.known_callee = callees[reg.index()];
+            op.operand = known[reg.index()];
+        } else if spec.opcode == bc::Opcode::ArrayPush {
+            op.operand = known[a];
         }
         let (destination, target) = match spec.opcode {
-            bc::Opcode::CheckType => (a, None),
-            bc::Opcode::Move => (a, callees[d]),
+            bc::Opcode::CheckType => (a, Known::Unknown),
+            bc::Opcode::Move => (a, known[d]),
             bc::Opcode::GlobalRead => {
                 let bc::Descriptor::Global { module, global } = f.descriptors[d] else {
                     unreachable!("verified global descriptor");
@@ -196,7 +213,7 @@ pub(crate) fn prepare_flow<'a>(
                     .globals
                     .get(global.index())
                     .and_then(|binding| binding.linked_function);
-                (a, target)
+                (a, target.map_or(Known::Unknown, Known::Function))
             }
             bc::Opcode::MakeClosure => {
                 let bc::Descriptor::Closure {
@@ -206,13 +223,20 @@ pub(crate) fn prepare_flow<'a>(
                 else {
                     unreachable!("verified closure descriptor");
                 };
-                (a, captures.is_empty().then_some(function))
+                (
+                    a,
+                    if captures.is_empty() {
+                        Known::Function(function)
+                    } else {
+                        Known::Unknown
+                    },
+                )
             }
             bc::Opcode::BindRead if !f.bindings[d].mutable => {
-                (a, callees[f.bindings[d].storage.reg().index()])
+                (a, known[f.bindings[d].storage.reg().index()])
             }
-            bc::Opcode::BindInit => (f.bindings[a].storage.reg().index(), callees[d]),
-            _ => (registers, None),
+            bc::Opcode::BindInit => (f.bindings[a].storage.reg().index(), known[d]),
+            _ => (registers, Known::Unknown),
         };
         let (uses, defs) = access[i].split_at_mut(register_words);
         spec.visit_registers_budgeted(
@@ -225,7 +249,7 @@ pub(crate) fn prepare_flow<'a>(
             |reg, access| {
                 let reg = reg.index();
                 if access != bc::Access::Read {
-                    callees[reg] = None;
+                    known[reg] = Known::Unknown;
                 }
                 match access {
                     bc::Access::Read => set_bit(uses, reg),
@@ -239,11 +263,13 @@ pub(crate) fn prepare_flow<'a>(
             },
         )
         .map_err(|e| ResumeError::new(e.to_string()))?;
-        if destination < registers {
-            callees[destination] = target;
+        if spec.opcode == bc::Opcode::MakeArray {
+            known[a] = Known::Array(op.pc);
+        } else if destination < registers && !matches!(target, Known::Array(_)) {
+            known[destination] = target;
         }
     }
-    drop(callees);
+    drop(known);
     let mut live = Matrix::new(ops.len(), register_words)?;
     loop {
         let mut changed = false;
@@ -308,7 +334,7 @@ pub(crate) fn prepare_flow<'a>(
                         3
                     };
                     for (index, binding) in f.bindings.iter().enumerate() {
-                        if instruction.operands[..n].contains(&binding.storage.reg().0) {
+                        if instruction.operands[..n].contains(&binding.storage.reg().operand()) {
                             clear_bit(init, index);
                             clear_bit(allocated, index);
                         }
@@ -404,7 +430,7 @@ impl<'a> FlowAnalysis<'a> {
             .binary_search_by_key(&call, |op| op.pc)
             .map_err(|_| ResumeError::new("resume PC is not an instruction boundary"))?;
         let op = &self.ops[index];
-        if let Some(target) = op.known_callee {
+        if let Known::Function(target) = op.operand {
             return Ok(target);
         }
         super::verify::instruction_target(
@@ -499,7 +525,7 @@ impl<'a> FlowAnalysis<'a> {
         if prepare.is_some() {
             for (offset, op) in ops[entry..call_index].iter().enumerate() {
                 b.work(1 + op.successors().len() as u64)?;
-                readonly(self.program, f, op, host_types, b)?;
+                readonly(self.program, f, op, start, host_types, b)?;
                 if offset != 0
                     && op
                         .incoming
@@ -524,7 +550,7 @@ impl<'a> FlowAnalysis<'a> {
             return Err(ResumeError::new("unreachable resume entry"));
         }
         let (init, allocated) = self.bindings[entry].split_at(self.bindings.columns / 2);
-        let result = Reg(call_op.operands[0]);
+        let result = Reg(call_op.operands[0] as u8);
         let mut bindings = Vec::new();
         reserve(&mut bindings, count)?;
         b.work(registers as u64)?;
@@ -603,7 +629,7 @@ fn admit_scratch(
                 .and_then(|m| n.checked_add(m))
         })
         .and_then(|n| n.checked_add(2 * binding_row_bytes + 3 * size_of::<usize>()))
-        .and_then(|n| n.checked_add(registers * size_of::<Option<FunctionId>>()))
+        .and_then(|n| n.checked_add(registers * size_of::<Known>()))
         .ok_or_else(overflow)?;
     // Include the live and shared rows, outgoing binding row and returned bindings.
     b.bytes(bytes)?;
@@ -670,6 +696,7 @@ fn readonly(
     program: &bc::VerifiedProgram,
     f: &bc::RuntimeFunction,
     op: &Op,
+    start: Pc,
     host_types: &[crate::HostTypeSupport],
     b: &mut Verification,
 ) -> Result<(), ResumeError> {
@@ -679,9 +706,9 @@ fn readonly(
         let bc::Descriptor::Call(call) = &f.descriptors[instruction.operands[1] as usize] else {
             unreachable!()
         };
-        let target = match op.known_callee {
-            Some(target) => target,
-            None => super::targets::static_target(
+        let target = match op.operand {
+            Known::Function(target) => target,
+            _ => super::targets::static_target(
                 program,
                 f,
                 call.target,
@@ -700,6 +727,11 @@ fn readonly(
                 "point arguments require read-only, non-waiting preparation",
             ));
         }
+        return Ok(());
+    }
+    if spec.opcode == bc::Opcode::ArrayPush
+        && matches!(op.operand, Known::Array(created) if created >= start)
+    {
         return Ok(());
     }
     if matches!(
@@ -770,6 +802,7 @@ mod tests {
                 Some(FunctionId(1)),
             ),
             (Instruction::new(Opcode::Clear, 3, 0, 0), None),
+            (Instruction::new(Opcode::CheckType, 3, 0, 0), None),
             (Instruction::new(Opcode::Jump, 4, 0, 0), None),
         ] {
             let mut package = bc::fixtures::helper_native();
@@ -796,8 +829,15 @@ mod tests {
             let limits = ResumeLimits::default();
             let flow = FlowAnalysis::new(&program, function, limits).unwrap();
             let op = &flow.ops[4];
-            assert_eq!(op.known_callee, expected);
+            assert_eq!(op.operand, expected.map_or(Known::Unknown, Known::Function));
             let call = op.pc;
+            // An explicit type check requires the host-aware lookup. Here the
+            // checked type is Any, so that lookup still resolves the closure.
+            let expected = if instruction.opcode == Opcode::CheckType as u16 {
+                Some(FunctionId(1))
+            } else {
+                expected
+            };
             assert_eq!(
                 flow.target(call, &[], limits)
                     .ok()

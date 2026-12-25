@@ -21,11 +21,40 @@ indices!(
     DescriptorId,
     RegionId,
     SourceId,
-    Reg,
     Pc
 );
 
-pub const FORMAT_VERSION: u32 = 1;
+/// Maximum number of registers in one B02 function.
+pub const MAX_REGISTERS: u32 = u8::MAX as u32;
+
+/// Register within a verified function. The exclusive end is valid for an empty window.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[repr(transparent)]
+pub struct Reg(pub u8);
+impl Reg {
+    /// Index into the current frame.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+    /// Logical operand before word packing.
+    pub const fn operand(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+pub const FORMAT_VERSION: u32 = 2;
 pub const LANGUAGE_VERSION: u32 = 1;
 pub const HOST_ABI_VERSION: u32 = 1;
 
@@ -294,19 +323,16 @@ pub struct FunctionDef<C = Vec<Instruction>, S = Vec<SourceMapEntry>, D = Vec<De
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instruction {
     pub opcode: u16,
-    pub flags: u16,
     pub operands: [u32; 3],
 }
 impl Instruction {
     pub const fn new(op: super::Opcode, a: u32, b: u32, c: u32) -> Self {
         Self {
             opcode: op as u16,
-            flags: 0,
             operands: [a, b, c],
         }
     }
 }
-const _: () = assert!(std::mem::size_of::<Instruction>() == 16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RegWindow {
@@ -426,7 +452,7 @@ pub enum Descriptor {
         captures: Vec<CaptureSource>,
     },
     Call(CallDesc),
-    Sequence(RegWindow),
+    Sequence(RegWindow, Option<TypeId>),
     Dict(Vec<[Reg; 2]>),
     DictSources(Vec<DictSource>),
     Class(ClassDesc),
@@ -469,7 +495,7 @@ impl Descriptor {
             Self::Global { .. } => DescriptorKind::Global,
             Self::Closure { .. } => DescriptorKind::Closure,
             Self::Call(_) => DescriptorKind::Call,
-            Self::Sequence(_) => DescriptorKind::Sequence,
+            Self::Sequence(..) => DescriptorKind::Sequence,
             Self::Dict(_) | Self::DictSources(_) => DescriptorKind::Dict,
             Self::Class(_) => DescriptorKind::Class,
             Self::Super { .. } => DescriptorKind::Super,

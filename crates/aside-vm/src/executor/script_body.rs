@@ -15,7 +15,7 @@ impl Vm {
         let next = s.instruction_end;
         let mut plan = InstructionPlan::None;
         let (work, allocation) = if op == Opcode::Is
-            && let Some((branch, accepted, work)) = self.indexed_text_test(s, Reg(b), m)
+            && let Some((branch, accepted, work)) = self.indexed_text_test(s, Reg(b as u8), m)
         {
             plan = InstructionPlan::TextMatch { branch, accepted };
             (work, 0)
@@ -54,7 +54,7 @@ impl Vm {
         s.instruction = None;
         let step = match plan {
             InstructionPlan::Constant(load) => {
-                self.execute_constant(s, Reg(a), ConstId(b), load, next)
+                self.execute_constant(s, Reg(a as u8), ConstId(b), load, next)
             }
             InstructionPlan::StringLiteral(subject) => subject.and_then(|subject| {
                 let TypeDef::StringLiteral(text) = &self.program.package().types[c as usize] else {
@@ -63,17 +63,17 @@ impl Vm {
                 let accepted = subject.is_some_and(|value| {
                     types::string_equal_bytes(&self.heap, value, text).unwrap_or(false)
                 });
-                self.write(s.regs, Reg(a), Value::bool(accepted))?;
+                self.write(s.regs, Reg(a as u8), Value::bool(accepted))?;
                 s.pc = next;
                 Ok(false)
             }),
-            InstructionPlan::TextMatch { branch, accepted } => {
-                self.write(s.regs, Reg(a), Value::bool(accepted)).map(|()| {
+            InstructionPlan::TextMatch { branch, accepted } => self
+                .write(s.regs, Reg(a as u8), Value::bool(accepted))
+                .map(|()| {
                     s.pc = branch;
                     s.instruction_end = branch;
                     false
-                })
-            }
+                }),
             InstructionPlan::None => self.execute(s, op, a, b, c, next),
         };
         match step {

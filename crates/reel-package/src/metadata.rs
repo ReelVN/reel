@@ -53,7 +53,7 @@ impl Metadata {
                 && self.host_abi_version == p.host_abi_version
                 && self.content_version == p.content_version,
             Invalid,
-            "metadata/B01 version mismatch",
+            "metadata/B02 version mismatch",
         )?;
         require(
             !program.writes_linked_globals(),
@@ -227,7 +227,6 @@ impl Metadata {
         let load = instructions.next().expect("validated initializer length")?;
         require(
             load.opcode == bc::Opcode::LoadConst as u16
-                && load.flags == 0
                 && load.operands[0] == 0
                 && load.operands[2] == 0
                 && p.constants[load.operands[1] as usize] == bc::Const::Null
@@ -523,14 +522,14 @@ impl ModuleMetadata {
             require(
                 global.linked_function == Some(bc::FunctionId(d.function_id)),
                 Invalid,
-                "declaration does not match linked B01 global/function binding",
+                "declaration does not match linked B02 global/function binding",
             )?;
             require(
                 p.symbols[global.name.index()] == d.name
                     && names.insert(&d.name)
                     && declaration_functions.insert(d.function_id),
                 Invalid,
-                "declaration/B01 name mismatch or duplicate declaration",
+                "declaration/B02 name mismatch or duplicate declaration",
             )?;
         }
         Ok(())

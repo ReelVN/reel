@@ -190,7 +190,7 @@ impl ResumeCaptureCursor {
                 [binding.binding.index()];
             let value = script
                 .regs
-                .read_from(&state.stack, def.storage.reg().0)
+                .read_from(&state.stack, def.storage.reg().operand())
                 .map_err(error)?;
             let value = match def.storage {
                 BindingStorage::Value(_) => value,

@@ -421,7 +421,7 @@ pub struct CellCase {
     pub invoke_returned_closure: bool,
     pub expected: CellOutcome,
 }
-/// Runtime acceptance cases. B01 verifies their format; the later dispatcher
+/// Runtime acceptance cases. B02 verifies their format; the later dispatcher
 /// must assert these distinct outcomes rather than treating them as executed.
 pub const CELL_CASES: &[CellCase] = &[
     CellCase {
@@ -498,7 +498,7 @@ pub fn readonly_cell_write() -> BytecodePackage {
 /// and returns a closure, then the owner increments it again. Expected owner
 /// tuple: (43, closure reading 43). Main also CALLS THE SAME default FunctionDef
 /// normally with 41: that invocation owns a new cell and its closure reads 42.
-/// These are runtime expectations, not semantic execution claims by B01.
+/// These are runtime expectations, not semantic execution claims by B02.
 pub fn parameter_cell_default() -> BytecodePackage {
     let mut p = base();
     p.symbols.extend(["y".into(), "default_y".into()]);
@@ -550,10 +550,13 @@ pub fn parameter_cell_default() -> BytecodePackage {
             }),
             names: vec![],
         }),
-        Descriptor::Sequence(RegWindow {
-            start: Reg(1),
-            len: 2,
-        }),
+        Descriptor::Sequence(
+            RegWindow {
+                start: Reg(1),
+                len: 2,
+            },
+            None,
+        ),
     ];
     let mut owner = function(
         2,
@@ -574,10 +577,13 @@ pub fn parameter_cell_default() -> BytecodePackage {
         parameter_binding(4, 1, true, BindingStorage::Cell(Reg(0)), 0),
         parameter_binding(14, 0, false, BindingStorage::Value(Reg(1)), 1),
     ];
-    owner.descriptors = vec![Descriptor::Sequence(RegWindow {
-        start: Reg(2),
-        len: 2,
-    })];
+    owner.descriptors = vec![Descriptor::Sequence(
+        RegWindow {
+            start: Reg(2),
+            len: 2,
+        },
+        None,
+    )];
     let mut default = function(
         15,
         2,
@@ -665,7 +671,7 @@ pub fn native_parameter_defaults() -> BytecodePackage {
         ty: TypeId(1),
         mutable,
         storage: BindingStorage::Cell(Reg(i)),
-        initialization: BindingInitialization::Parameter(i),
+        initialization: BindingInitialization::Parameter(u32::from(i)),
     };
     let mut main = function(
         1,

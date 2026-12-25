@@ -70,7 +70,7 @@ pub(super) fn eliminate(
                 if !discardable[temporary.index()] {
                     // The old BindRead overwrote this root before its consumer.
                     // Retain that release point even when its contents are unknown.
-                    let clear = bc::Instruction::new(bc::Opcode::Clear, temporary.0, 0, 0);
+                    let clear = bc::Instruction::new(bc::Opcode::Clear, temporary.operand(), 0, 0);
                     block.operations[write] = Operation {
                         instruction: clear,
                         span: block.operations[read].span,
@@ -139,7 +139,7 @@ fn replacement(
     if read.opcode != bc::Opcode::BindRead as u16 {
         return Ok(None);
     }
-    let temporary = bc::Reg(read.operands[0]);
+    let temporary = bc::Reg(read.operands[0] as u8);
     let binding = &definition.bindings[read.operands[1] as usize];
     let bc::BindingStorage::Value(source) = binding.storage else {
         return Ok(None);
@@ -151,7 +151,8 @@ fn replacement(
     for (index, operation) in operations.iter().enumerate().skip(1) {
         budget.work(1)?;
         let instruction = operation.instruction;
-        if instruction.opcode == bc::Opcode::Clear as u16 && instruction.operands[0] == temporary.0
+        if instruction.opcode == bc::Opcode::Clear as u16
+            && instruction.operands[0] == temporary.operand()
         {
             return Ok(consumer.map(|(consumer, instruction)| Replacement {
                 temporary,
@@ -165,7 +166,9 @@ fn replacement(
             .operands
             .iter()
             .zip(spec.operands)
-            .filter(|(operand, kind)| *kind == bc::OperandKind::ReadReg && **operand == temporary.0)
+            .filter(|(operand, kind)| {
+                *kind == bc::OperandKind::ReadReg && **operand == temporary.operand()
+            })
             .count();
         let (mut reads, mut writes) = (0, false);
         visit(definition, &instruction, budget, |reg, access| {
@@ -185,8 +188,8 @@ fn replacement(
         if direct_reads != 0 {
             let mut replacement = instruction;
             for (operand, kind) in replacement.operands.iter_mut().zip(spec.operands) {
-                if kind == bc::OperandKind::ReadReg && *operand == temporary.0 {
-                    *operand = source.0;
+                if kind == bc::OperandKind::ReadReg && *operand == temporary.operand() {
+                    *operand = source.operand();
                 }
             }
             consumer = Some((index, replacement));
@@ -309,14 +312,14 @@ pub(super) fn proven_scalar_reads(
         .expect("lowered opcode")
         .opcode
     {
-        Neg | Pos | Not | BitNot => [Some(bc::Reg(b)), None],
+        Neg | Pos | Not | BitNot => [Some(bc::Reg(b as u8)), None],
         Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Lt | Le | Gt | Ge => {
-            [Some(bc::Reg(b)), Some(bc::Reg(c))]
+            [Some(bc::Reg(b as u8)), Some(bc::Reg(c as u8))]
         }
         // Only two strings can concatenate; one scalar operand proves the other.
         Add => [
-            scalar[c as usize].then_some(bc::Reg(b)),
-            scalar[b as usize].then_some(bc::Reg(c)),
+            scalar[c as usize].then_some(bc::Reg(b as u8)),
+            scalar[b as usize].then_some(bc::Reg(c as u8)),
         ],
         _ => [None, None],
     }
@@ -345,7 +348,7 @@ pub(super) fn scalar_write(
         // Only two strings can take Add's heap-allocating concatenation path.
         Add => discardable.is_some_and(|flags| flags[left as usize] || flags[right as usize]),
         // IterAdvance always writes a bool to operand 0; operand 2 may hold an object.
-        IterAdvance => register.0 == first,
+        IterAdvance => register.operand() == first,
         Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Eq | Ne | Lt | Le | Gt
         | Ge | Neg | Pos | Not | BitNot | Is | EqNumber => true,
         _ => false,

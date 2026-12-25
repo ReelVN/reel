@@ -171,7 +171,7 @@ impl FunctionBuilder<'_, '_> {
             methods,
         }))?;
         let out = self.temp()?;
-        self.op(bc::Opcode::MakeClass, out.0, descriptor.0, 0, node)?;
+        self.op(bc::Opcode::MakeClass, out.operand(), descriptor.0, 0, node)?;
         if let Some(base) = base {
             self.release(base)?;
         }

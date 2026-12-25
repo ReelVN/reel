@@ -424,7 +424,6 @@ pub const SUPPORTED_OPCODES: &[Opcode] = &[
     Opcode::MakeClosure,
     Opcode::MakeTuple,
     Opcode::MakeArray,
-    Opcode::MakeTypedArray,
     Opcode::MakeDict,
     Opcode::MakeClass,
     Opcode::SuperRef,

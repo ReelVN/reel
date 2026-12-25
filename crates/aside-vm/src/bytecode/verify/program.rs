@@ -213,6 +213,11 @@ pub(super) fn validate_program(
     }
     for (si, s) in p.signatures.iter().enumerate() {
         check(
+            s.parameters.len() + usize::from(s.rest.is_some()) <= MAX_REGISTERS as usize,
+            ErrorKind::Signature,
+            "too many parameter slots",
+        )?;
+        check(
             s.effects.0 & !Effects::ALL.0 == 0,
             ErrorKind::Signature,
             "unknown effects",

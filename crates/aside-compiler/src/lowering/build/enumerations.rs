@@ -74,33 +74,45 @@ impl FunctionBuilder<'_, '_> {
                 self.l.b.release(fields);
                 return Ok(None);
             };
-            let slot = window.start.0 + index as u32 * 2 + 1;
-            self.op(bc::Opcode::Move, slot, value.0, 0, argument)?;
+            let slot = window.start.operand() + index as u32 * 2 + 1;
+            self.op(bc::Opcode::Move, slot, value.operand(), 0, argument)?;
             self.release(value)?;
         }
         let mut pairs = Vec::new();
         self.l.b.reserve(&mut pairs, fields.len())?;
         for (index, &(name, ty)) in fields.iter().enumerate() {
-            let key = bc::Reg(window.start.0 + index as u32 * 2);
+            let key = bc::Reg(window.start.0 + index as u8 * 2);
             let value = bc::Reg(key.0 + 1);
             let ty = self.l.ty(ty, 0)?;
-            self.op(bc::Opcode::CheckType, value.0, ty.0, 0, node)?;
+            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, node)?;
             let name = self.l.b.string(name)?;
             let name = self.constant_id(bc::Const::Utf8(name))?;
-            self.op(bc::Opcode::LoadConst, key.0, name.0, 0, node)?;
+            self.op(bc::Opcode::LoadConst, key.operand(), name.0, 0, node)?;
             self.l.b.push(&mut pairs, [key, value])?;
         }
         self.l.b.release(fields);
         let tuple = self.registers.get(2, &mut self.l.b)?;
         let payload = self.descriptor(bc::Descriptor::Dict(pairs))?;
-        self.op(bc::Opcode::MakeDict, tuple.start.0 + 1, payload.0, 0, node)?;
+        self.op(
+            bc::Opcode::MakeDict,
+            tuple.start.operand() + 1,
+            payload.0,
+            0,
+            node,
+        )?;
         self.release_window(window, node)?;
         let tag = self.l.b.string(tag)?;
         let tag = self.constant_id(bc::Const::Utf8(tag))?;
-        self.op(bc::Opcode::LoadConst, tuple.start.0, tag.0, 0, node)?;
-        let descriptor = self.descriptor(bc::Descriptor::Sequence(tuple))?;
+        self.op(bc::Opcode::LoadConst, tuple.start.operand(), tag.0, 0, node)?;
+        let descriptor = self.descriptor(bc::Descriptor::Sequence(tuple, None))?;
         let output = self.temp()?;
-        self.op(bc::Opcode::MakeTuple, output.0, descriptor.0, 0, node)?;
+        self.op(
+            bc::Opcode::MakeTuple,
+            output.operand(),
+            descriptor.0,
+            0,
+            node,
+        )?;
         self.release_window(tuple, node)?;
         Ok(Some(output))
     }

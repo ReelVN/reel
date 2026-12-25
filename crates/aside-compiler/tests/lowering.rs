@@ -377,7 +377,7 @@ fn dynamic_calls_have_contiguous_windows_and_preserve_live_values() {
             .unwrap()
             .visit_registers(f, i, |reg, access| {
                 assert!(
-                    !(reg.0 == saved_left
+                    !(reg.operand() == saved_left
                         && matches!(access, bc::Access::Write | bc::Access::ReadWrite)),
                     "live left operand overwritten across a call"
                 );
@@ -596,6 +596,25 @@ fn try_catch_finally_uses_shared_region_contract_and_cleanup_queries() {
             .map(Result::unwrap)
             .any(|i| i.opcode == bc::Opcode::Rethrow as u16)
     );
+}
+
+#[test]
+fn register_limit_is_a_source_error_even_with_a_larger_host_budget() {
+    let source = |n| {
+        let names = (0..n).map(|i| format!("p{i}")).collect::<Vec<_>>();
+        format!("fn f({}) {{ 42 }}", names.join(","))
+    };
+    let ok = compiled(&source(254));
+    assert_eq!(
+        function(ok.program.package(), "f").register_count,
+        bc::MAX_REGISTERS
+    );
+    let text = source(255);
+    let mut options = Options::default();
+    options.limits.max_registers = u32::MAX;
+    let error = lowering::lower(&analyzed(&text), &Linkage::default(), options).unwrap_err();
+    assert_eq!(error.kind, lowering::ErrorKind::Limit);
+    assert_eq!(&text[aside_compiler::byte_range(error.span)], "42");
 }
 
 #[test]
@@ -1806,7 +1825,9 @@ fn assert_temporary_initialization(f: &bc::RuntimeFunction) {
             let targets: Vec<usize> = match spec.flow {
                 bc::Flow::Next => vec![f.code.next_pc(pc).unwrap().unwrap()],
                 bc::Flow::Jump | bc::Flow::Leave => vec![i.operands[0] as usize],
-                bc::Flow::Branch => vec![i.operands[1] as usize, i.operands[2] as usize],
+                bc::Flow::Branch => {
+                    vec![i.operands[1] as usize, f.code.next_pc(pc).unwrap().unwrap()]
+                }
                 _ => vec![],
             };
             for (target, state) in targets
@@ -1838,7 +1859,7 @@ fn assert_temporary_initialization(f: &bc::RuntimeFunction) {
                 assert!(
                     state[reg.index()],
                     "temporary r{} not initialized at PC {} {:?}",
-                    reg.0,
+                    reg.operand(),
                     pc,
                     spec.opcode
                 );

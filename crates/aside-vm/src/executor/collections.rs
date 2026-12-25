@@ -33,7 +33,7 @@ impl Vm {
                     s.pending = Some(Pending::Dictionary);
                 }
                 Ok(equal) => {
-                    self.put(s.regs, dest.0, Value::bool(equal != negated))?;
+                    self.put(s.regs, dest.operand(), Value::bool(equal != negated))?;
                     s.pc = s.instruction_end;
                     s.pending = None;
                 }
@@ -77,7 +77,7 @@ impl Vm {
         key: Value,
     ) -> Result<(), FaultKind> {
         self.put(frame.env, 2, key).map_err(vm_fault)?;
-        let host = self.value(frame.regs, object.0).map_err(vm_fault)?;
+        let host = self.value(frame.regs, object.operand()).map_err(vm_fault)?;
         match self.heap.host_fields(host) {
             Ok(fields) => {
                 // The named field was absent. Keep the structure version until
@@ -107,7 +107,7 @@ impl Vm {
         dest: Reg,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let host = self.value(frame.regs, object.0)?;
+        let host = self.value(frame.regs, object.operand())?;
         let key = self.value(frame.env, 2)?;
         let name = frame.member_symbol;
         let bytes = if name.is_none() && key.tag() == ValueTag::Object {
@@ -144,7 +144,7 @@ impl Vm {
         let result = self.host_binding_value(host, function, frame.effects);
         match result {
             Ok(value) => {
-                self.put(frame.regs, dest.0, value)?;
+                self.put(frame.regs, dest.operand(), value)?;
                 self.clear(frame.env, 2)?;
                 frame.pc = frame.instruction_end;
                 frame.pending = None;
@@ -165,8 +165,8 @@ impl Vm {
     ) -> Result<bool, VmError> {
         // The immutable operands remain rooted in their original registers until
         // publication, including when dest aliases one of those registers.
-        let left_value = self.value(s.regs, left.0)?;
-        let right_value = self.value(s.regs, right.0)?;
+        let left_value = self.value(s.regs, left.operand())?;
+        let right_value = self.value(s.regs, right.operand())?;
         let left_len = self.heap.info(left_value)?.len;
         let total = left_len + self.heap.info(right_value)?.len;
         let builder = self.value(s.env, 1)?;
@@ -320,7 +320,7 @@ impl Vm {
             }
             self.write(s.regs, dest, builder)
         } else {
-            self.read(s.regs, Reg(window.start.0 + index))
+            self.read(s.regs, Reg(window.start.0 + index as u8))
                 .and_then(|value| self.heap.array_push(builder, value).map_err(heap_fault))
         };
         match result {
@@ -460,7 +460,7 @@ impl Vm {
         let dict = self.value(s.env, 1)?;
         s.dict_work = None;
         let Some(source) = self.dict_source(*s, descriptor, field) else {
-            self.put(s.regs, dest.0, dict)?;
+            self.put(s.regs, dest.operand(), dict)?;
             self.clear(s.env, 1)?;
             self.clear(s.env, 2)?;
             s.dict_work = None;
@@ -561,7 +561,7 @@ impl Vm {
         if let DictAction::Spread(spread) = work.action
             && self
                 .heap
-                .info(self.value(s.regs, spread.source.0)?)?
+                .info(self.value(s.regs, spread.source.operand())?)?
                 .content_version
                 != spread.version
         {
@@ -673,7 +673,7 @@ impl Vm {
             && let DictAction::GetHost { object, .. } | DictAction::SetHost { object, .. } =
                 work.action
         {
-            let host = self.value(s.regs, object.0)?;
+            let host = self.value(s.regs, object.operand())?;
             let key = self.value(s.env, 2)?;
             let name = s.member_symbol;
             let bytes = if name.is_none() && key.tag() == ValueTag::Object {
@@ -709,7 +709,7 @@ impl Vm {
         let property = if scan && work.matched {
             match work.action {
                 DictAction::GetHost { object, .. } => Some(crate::PropertyId {
-                    host: self.value(s.regs, object.0)?,
+                    host: self.value(s.regs, object.operand())?,
                     field: work.entry,
                 }),
                 DictAction::Get(_)
@@ -913,7 +913,7 @@ impl Vm {
                 return Ok(());
             }
             DictAction::Spread(mut spread) => {
-                let source = self.value(s.regs, spread.source.0)?;
+                let source = self.value(s.regs, spread.source.operand())?;
                 let value = self.heap.dict_entry(source, spread.index)?.1;
                 let position = if work.matched {
                     work.entry
@@ -935,13 +935,13 @@ impl Vm {
                 if !work.matched {
                     return self.collection_fault(s, FaultKind::MissingKey);
                 }
-                let host = self.value(s.regs, object.0)?;
+                let host = self.value(s.regs, object.operand())?;
                 let property = crate::PropertyId {
                     host,
                     field: self.heap.model_field(host, work.entry)?,
                 };
                 match self.create_property_ref(s, property, work.action) {
-                    Ok(reference) => self.put(s.regs, dest.0, reference)?,
+                    Ok(reference) => self.put(s.regs, dest.operand(), reference)?,
                     Err(error) => return self.collection_fault(s, error),
                 }
             }
@@ -951,10 +951,10 @@ impl Vm {
                     .then(|| self.heap.model_field(dict, work.entry))
                     .transpose()?;
                 self.heap.observe_read(dict, field)?;
-                self.put(s.regs, dest.0, Value::bool(work.matched))?;
+                self.put(s.regs, dest.operand(), Value::bool(work.matched))?;
             }
             DictAction::GetHost { object, dest } => {
-                let host = self.value(s.regs, object.0)?;
+                let host = self.value(s.regs, object.operand())?;
                 if !work.matched {
                     let Some(function) = host_method else {
                         return self.collection_fault(s, FaultKind::MissingKey);
@@ -963,7 +963,7 @@ impl Vm {
                         Ok(value) => value,
                         Err(kind) => return self.collection_fault(s, kind),
                     };
-                    self.put(s.regs, dest.0, value)?;
+                    self.put(s.regs, dest.operand(), value)?;
                     s.dict_work = None;
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
@@ -974,7 +974,7 @@ impl Vm {
                 let Some(value) = self.read_matched_member(s, dict, work.entry, Some(host))? else {
                     return Ok(());
                 };
-                self.put(s.regs, dest.0, value)?;
+                self.put(s.regs, dest.operand(), value)?;
             }
             DictAction::Get(dest)
             | DictAction::PatternRead { dest, .. }
@@ -1024,9 +1024,9 @@ impl Vm {
                 } else {
                     return self.collection_fault(s, FaultKind::MissingKey);
                 };
-                self.put(s.regs, dest.0, value)?;
+                self.put(s.regs, dest.operand(), value)?;
                 if let DictAction::PatternRead { present, .. } = work.action {
-                    self.put(s.regs, present.0, Value::bool(work.matched))?;
+                    self.put(s.regs, present.operand(), Value::bool(work.matched))?;
                 }
             }
             DictAction::Set(reg) | DictAction::SetHost { value: reg, .. } => {
@@ -1058,7 +1058,7 @@ impl Vm {
                     return self.collection_fault(s, heap_fault(error));
                 }
                 let result = if let DictAction::SetHost { object, .. } = work.action {
-                    let host = self.value(s.regs, object.0)?;
+                    let host = self.value(s.regs, object.operand())?;
                     self.heap.write_host_property(
                         crate::PropertyId {
                             host,

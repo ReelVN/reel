@@ -431,7 +431,7 @@ impl Vm {
         for source in captures {
             let value = match *source {
                 CaptureSource::Binding(id) => {
-                    self.value(s.regs, f.bindings[id.index()].storage.reg().0)?
+                    self.value(s.regs, f.bindings[id.index()].storage.reg().operand())?
                 }
                 CaptureSource::Capture(id) => self
                     .heap
@@ -986,7 +986,7 @@ impl Vm {
                     ClassSlot::State as u32,
                     Value::int(State::Ready as i64),
                 )?;
-                self.put(s.regs, dest.0, class)?;
+                self.put(s.regs, dest.operand(), class)?;
                 self.clear(s.env, 3)?;
                 s.pc = s.instruction_end;
                 s.pending = None;
@@ -1097,7 +1097,7 @@ impl Vm {
                     }
                 }
                 self.heap.set_instance_state(instance, State::Ready)?;
-                self.put(s.regs, dest.0, instance)?;
+                self.put(s.regs, dest.operand(), instance)?;
                 self.clear(s.env, 2)?;
                 self.clear(s.env, 3)?;
                 s.pc = s.instruction_end;

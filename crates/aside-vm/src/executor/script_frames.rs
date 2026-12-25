@@ -160,7 +160,10 @@ impl Vm {
             call.names
                 .iter()
                 .all(|arg| parameters[(arg.offset + prefix) as usize].name == arg.name)
-                .then_some((parent.regs.base + args.start.0, call.names.is_empty()))
+                .then_some((
+                    parent.regs.base + args.start.operand(),
+                    call.names.is_empty(),
+                ))
         } else {
             None
         };

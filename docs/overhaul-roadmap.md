@@ -79,7 +79,7 @@
 
 范围为 `aside-{syntax,compiler,vm,std,host,lsp}`，同步 `reel-{package,engine,cli,editor,player,web}` 的编译、发布和加载边界。新格式整条替换，不维护旧解码器。保留 root、state、flow、point、run_flow 到 M3。
 
-- [ ] **M2-01 指令格式**　先定 B01 后继格式与字节码文档。实现 32 位主字 ABC、ABx、AsBx、sAx 及唯一 ExtraArg。验证 255/256 寄存器边界、宽常量、远跳、异常与源码位置，拒绝进入扩展字。
+- [x] **M2-01 指令格式**　先定 B01 后继格式与字节码文档。实现 32 位主字 ABC、ABx、AsBx、sAx 及唯一 ExtraArg。验证 255/256 寄存器边界、宽常量、远跳、异常与源码位置，拒绝进入扩展字。
 - [ ] **M2-02 常用指令**　落地 LoadInt16、AddIntImm、LtIntImm、ForRangeInit、ForRangeStep、GetFieldIC、SetFieldIC、CallMethodIC、CallFast、CallNamed。按站点复用缓存，验证多形态、写入与失效。
 - [ ] **M2-03 直接落位**　表达式直出目标寄存器，默认参数在函数入口内联求值，静态具名参数按绑定槽排列且保持源码求值顺序。补 MakeConstTable 与 MakeConstArray，验证大字面量实例互不串改。
 - [ ] **M2-04 移除清理 pass**　循环头 LoadUninit，捕获块发 CloseUpvalues，跨 await 的死槽清 Null。验证重复绑定、闭包存活、挂起期间回收后删除 Clear、Clear2、Clear3 及旧清理 pass。

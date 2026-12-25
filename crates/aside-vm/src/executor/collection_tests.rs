@@ -113,7 +113,7 @@ fn sequence(opcode: Opcode, len: u32) -> BytecodePackage {
     package(
         vec![Const::Int(17)],
         code,
-        vec![Descriptor::Sequence(RegWindow { start: Reg(0), len })],
+        vec![Descriptor::Sequence(RegWindow { start: Reg(0), len }, None)],
         len + 1,
     )
 }
@@ -131,10 +131,13 @@ fn packed_clears_charge_each_slot_and_release_only_the_named_roots() {
                 op(opcode, 0, 2, if count == 3 { 3 } else { 0 }),
                 op(Opcode::Return, 1, 0, 0),
             ],
-            vec![Descriptor::Sequence(RegWindow {
-                start: Reg(0),
-                len: 0,
-            })],
+            vec![Descriptor::Sequence(
+                RegWindow {
+                    start: Reg(0),
+                    len: 0,
+                },
+                None,
+            )],
             4,
         ));
         let task = vm
@@ -188,7 +191,7 @@ fn packed_clears_charge_each_slot_and_release_only_the_named_roots() {
 #[test]
 fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
     for opcode in [Opcode::MakeTuple, Opcode::MakeArray] {
-        let mut vm = load(sequence(opcode, 513));
+        let mut vm = load(sequence(opcode, 254));
         let task = vm
             .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
             .unwrap();
@@ -203,7 +206,7 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
             panic!()
         };
         assert!(matches!(s.pending, Some(Pending::Sequence { .. })));
-        assert!(vm.value(s.regs, 513).is_err());
+        assert!(vm.value(s.regs, 254).is_err());
         let before = vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len;
         let RunOutcome::BudgetYield(usage) = vm
             .run_slice(
@@ -223,10 +226,11 @@ fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
             vm.heap().info(vm.value(s.env, 1).unwrap()).unwrap().len,
             before
         );
+        let (mut vm, task) = super::review_tests::restore(vm, task, RuntimeSupport::default());
         let value = returned(&mut vm, task);
-        assert_eq!(vm.heap().sequence_len(value).unwrap(), 513);
+        assert_eq!(vm.heap().sequence_len(value).unwrap(), 254);
         assert_eq!(
-            vm.heap().sequence_get(value, 512).unwrap().as_int(),
+            vm.heap().sequence_get(value, 253).unwrap().as_int(),
             Some(17)
         );
         assert_eq!(
@@ -276,10 +280,13 @@ fn sequence_index_rejects_float_negative_and_bounds_without_coercion() {
                 op(Opcode::IndexGet, 3, 1, 2),
                 op(Opcode::Return, 3, 0, 0),
             ],
-            vec![Descriptor::Sequence(RegWindow {
-                start: Reg(0),
-                len: 1,
-            })],
+            vec![Descriptor::Sequence(
+                RegWindow {
+                    start: Reg(0),
+                    len: 1,
+                },
+                None,
+            )],
             4,
         ));
         let task = vm
@@ -302,10 +309,13 @@ fn tuple_index_write_is_read_only_but_array_aliases_share_mutation() {
                 op(Opcode::IndexGet, 4, 1, 0),
                 op(Opcode::Return, 4, 0, 0),
             ],
-            vec![Descriptor::Sequence(RegWindow {
-                start: Reg(0),
-                len: 1,
-            })],
+            vec![Descriptor::Sequence(
+                RegWindow {
+                    start: Reg(0),
+                    len: 1,
+                },
+                None,
+            )],
             5,
         ));
         let task = vm
@@ -332,7 +342,7 @@ fn dict_package(keys: Vec<Const>, values: Vec<Const>) -> BytecodePackage {
         code,
         vec![Descriptor::Dict(
             (0..len)
-                .map(|i| [Reg(i as u32), Reg((len + i) as u32)])
+                .map(|i| [Reg(i as u8), Reg((len + i) as u8)])
                 .collect(),
         )],
         (len * 2 + 1) as u32,
@@ -412,7 +422,7 @@ fn member_set_operand_order_and_missing_null_are_distinct() {
 
 #[test]
 fn cancellation_during_sequence_build_never_publishes_partial_result() {
-    let mut vm = load(sequence(Opcode::MakeArray, 513));
+    let mut vm = load(sequence(Opcode::MakeArray, 254));
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
@@ -452,10 +462,13 @@ fn spread_rest_package() -> BytecodePackage {
             op(Opcode::Return, 4, 0, 0),
         ],
         vec![
-            Descriptor::Sequence(RegWindow {
-                start: Reg(0),
-                len: 2,
-            }),
+            Descriptor::Sequence(
+                RegWindow {
+                    start: Reg(0),
+                    len: 2,
+                },
+                None,
+            ),
             Descriptor::Call(CallDesc {
                 contract: None,
                 target: CallTarget::Function(FunctionId(1)),
@@ -674,7 +687,7 @@ fn optional_null_branch_skips_missing_member_but_nonnull_missing_faults() {
         vec![Const::Null],
         vec![
             op(Opcode::LoadConst, 0, 0, 0),
-            op(Opcode::BranchNull, 0, 3, 2),
+            op(Opcode::BranchNull, 0, 3, 0),
             op(Opcode::MemberGet, 0, 0, 4),
             op(Opcode::Return, 0, 0, 0),
         ],
@@ -862,11 +875,14 @@ fn packed_destination_package(len: u32, opcode: Opcode) -> BytecodePackage {
         vec![Const::Int(9)],
         code,
         vec![
-            Descriptor::Sequence(RegWindow { start: Reg(0), len }),
-            Descriptor::Sequence(RegWindow {
-                start: Reg(0),
-                len: 1,
-            }),
+            Descriptor::Sequence(RegWindow { start: Reg(0), len }, None),
+            Descriptor::Sequence(
+                RegWindow {
+                    start: Reg(0),
+                    len: 1,
+                },
+                None,
+            ),
         ],
         len + 2,
     )
@@ -923,10 +939,13 @@ fn collection_copy(dict: bool) -> BytecodePackage {
         vec![if dict {
             Descriptor::Dict(vec![])
         } else {
-            Descriptor::Sequence(RegWindow {
-                start: Reg(1),
-                len: 0,
-            })
+            Descriptor::Sequence(
+                RegWindow {
+                    start: Reg(1),
+                    len: 0,
+                },
+                None,
+            )
         }],
         2,
     );

@@ -492,16 +492,15 @@ impl CodeWindow {
         Some((page.index as usize * PAGE_WORDS, &page.bytes))
     }
 
-    /// One identity/page check admits the maximum four-word instruction window.
-    /// The final three words of a page use the fallible cross-page path.
+    /// Borrow a head and its possible extension without loading a new page.
     #[inline]
-    pub(crate) fn hot_quad(&self, store: &Arc<CodeStore>, pc: usize) -> Option<&[u8; 16]> {
+    pub(crate) fn hot_pair(&self, store: &Arc<CodeStore>, pc: usize) -> Option<&[u8; 8]> {
         let page = self.page.as_ref()?;
         if page.index as usize != pc / PAGE_WORDS || !Arc::ptr_eq(self.store.as_ref()?, store) {
             return None;
         }
         let start = (pc % PAGE_WORDS) * 4;
-        page.bytes.get(start..start + 16)?.try_into().ok()
+        page.bytes.get(start..start + 8)?.try_into().ok()
     }
 }
 
@@ -534,8 +533,8 @@ impl CodeLayout {
         if code.runtime_words().is_some() {
             return Ok(code.end_pc());
         }
-        code.iter().try_fold(0usize, |n, i| {
-            n.checked_add(1 + CompactCode::shape(&i?)?.3)
+        code.iter().enumerate().try_fold(0usize, |n, (pc, i)| {
+            n.checked_add(super::compact::ordinal_len(pc, &i?)?)
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))
         })
     }
@@ -617,7 +616,7 @@ impl CodeStoreBuilder {
         unverified: bool,
     ) -> Result<&[u32], Error> {
         CompactCode::ordinal_pcs(code, &mut self.pcs)?;
-        for &original in code {
+        for (ordinal, &original) in code.iter().enumerate() {
             let mut i = original;
             let spec = instruction_spec(i.opcode).expect("mapped opcode");
             for (kind, value) in spec.operands.iter().zip(&mut i.operands) {
@@ -625,17 +624,12 @@ impl CodeStoreBuilder {
                     *value = super::compact::encode_pc(&self.pcs, Pc(*value), unverified)?.0;
                 }
             }
-            let (head, wide, packed, tail) = CompactCode::shape_for(&i, spec);
+            let pc = self.pcs[ordinal];
+            let wide = self.pcs[ordinal + 1] - pc == 2;
+            let (head, extra) = super::compact::pack(i, pc, wide);
             self.push(head)?;
-            if wide {
-                self.push(i.operands[0])?;
-            }
-            if packed {
-                self.push(i.operands[1] | i.operands[2] << 16)?;
-            } else {
-                for &operand in &i.operands[1..1 + tail - usize::from(wide)] {
-                    self.push(operand)?;
-                }
+            if let Some(word) = extra {
+                self.push(word)?;
             }
         }
         Ok(&self.pcs)
@@ -678,7 +672,7 @@ impl CodeStoreBuilder {
             let head = u32::from_le_bytes(words[self.next_head - start]);
             self.next_head = self
                 .next_head
-                .checked_add(1 + ((head >> 8) & 3) as usize)
+                .checked_add(super::compact::word_len(head))
                 .ok_or_else(|| encoding("execution word extent"))?;
         }
         let offset = u32::try_from(self.packed.len())
@@ -837,7 +831,7 @@ mod tests {
     #[test]
     fn a_compact_instruction_can_cross_the_compressed_page_boundary() {
         let mut raw = vec![Instruction::new(Opcode::Return, 0, 0, 0); PAGE_WORDS - 1];
-        raw.push(Instruction::new(Opcode::Add, 1, 70000, 80000));
+        raw.push(Instruction::new(Opcode::LoadConst, 1, 70000, 0));
         raw.push(Instruction::new(Opcode::Return, 0, 0, 0));
         let (shared, pcs) = CompactCode::from_ordinal(&raw).unwrap();
         let store = shared.store().unwrap();

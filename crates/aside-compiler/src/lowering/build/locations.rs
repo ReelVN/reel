@@ -31,7 +31,13 @@ impl FunctionBuilder<'_, '_> {
             let key = self.l.b.string(&self.l.package.symbols[name.index()])?;
             let key = self.constant(bc::Const::Utf8(key), node)?;
             if optional {
-                self.op(bc::Opcode::PatternField, key.0, receiver.0, out.0, node)?;
+                self.op(
+                    bc::Opcode::PatternField,
+                    key.operand(),
+                    receiver.operand(),
+                    out.operand(),
+                    node,
+                )?;
                 if self.l.m.types()[ty.0 as usize] != h::Type::Any {
                     let present = self.block()?;
                     let join = self.block()?;
@@ -53,12 +59,24 @@ impl FunctionBuilder<'_, '_> {
                 }
                 Ok(())
             } else {
-                self.op(bc::Opcode::IndexGet, out.0, receiver.0, key.0, node)?;
+                self.op(
+                    bc::Opcode::IndexGet,
+                    out.operand(),
+                    receiver.operand(),
+                    key.operand(),
+                    node,
+                )?;
                 self.release(key)?;
                 self.check_member_value(out, ty, node)
             }
         } else {
-            self.op(bc::Opcode::MemberGet, out.0, receiver.0, name.0, node)
+            self.op(
+                bc::Opcode::MemberGet,
+                out.operand(),
+                receiver.operand(),
+                name.0,
+                node,
+            )
         }
     }
 
@@ -86,7 +104,7 @@ impl FunctionBuilder<'_, '_> {
     ) -> Result<(), Box<Error>> {
         if self.l.m.types()[ty.0 as usize] != h::Type::Any {
             let ty = self.l.ty(ty, 0)?;
-            self.op(bc::Opcode::CheckType, value.0, ty.0, 0, node)?;
+            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, node)?;
         }
         Ok(())
     }
@@ -115,10 +133,16 @@ impl FunctionBuilder<'_, '_> {
             return Ok(None);
         };
         let out = self.temp()?;
-        self.op(bc::Opcode::Move, out.0, value.0, 0, node)?;
+        self.op(bc::Opcode::Move, out.operand(), value.operand(), 0, node)?;
         let check = self.temp()?;
         let binding = self.l.builtin(bc::BuiltinType::PropertyRef)?;
-        self.op(bc::Opcode::Is, check.0, value.0, binding.0, node)?;
+        self.op(
+            bc::Opcode::Is,
+            check.operand(),
+            value.operand(),
+            binding.0,
+            node,
+        )?;
         let read = self.block()?;
         let join = self.block()?;
         self.terminate(
@@ -132,7 +156,13 @@ impl FunctionBuilder<'_, '_> {
         self.release(check)?;
         self.start(read)?;
         let name = self.l.name("value")?;
-        self.op(bc::Opcode::MemberGet, out.0, value.0, name.0, node)?;
+        self.op(
+            bc::Opcode::MemberGet,
+            out.operand(),
+            value.operand(),
+            name.0,
+            node,
+        )?;
         self.terminate(Terminator::Jump(join), node)?;
         self.start(join)?;
         self.release(value)?;
@@ -224,8 +254,8 @@ impl FunctionBuilder<'_, '_> {
         let out = self.temp()?;
         self.op(
             bc::Opcode::PropertyRef,
-            out.0,
-            object.0,
+            out.operand(),
+            object.operand(),
             descriptor_id.0,
             node,
         )?;
@@ -340,7 +370,13 @@ impl FunctionBuilder<'_, '_> {
             PreparedLocation::Index { object, key, node } => {
                 self.l.b.span = self.span(node);
                 let out = self.temp()?;
-                self.op(bc::Opcode::IndexGet, out.0, object.0, key.0, node)?;
+                self.op(
+                    bc::Opcode::IndexGet,
+                    out.operand(),
+                    object.operand(),
+                    key.operand(),
+                    node,
+                )?;
                 Ok(out)
             }
             PreparedLocation::Member {
@@ -350,7 +386,7 @@ impl FunctionBuilder<'_, '_> {
             } => {
                 self.l.b.span = self.span(node);
                 let out = self.temp()?;
-                // B01 binds class methods only; callable values are not rewritten.
+                // B02 binds class methods only; callable values are not rewritten.
                 self.read_member(out, object, symbol, node)?;
                 Ok(out)
             }
@@ -366,9 +402,13 @@ impl FunctionBuilder<'_, '_> {
                 self.l.b.span = self.span(node);
                 self.write(symbol, value, false, node)
             }
-            PreparedLocation::Index { object, key, node } => {
-                self.op(bc::Opcode::IndexSet, object.0, key.0, value.0, node)
-            }
+            PreparedLocation::Index { object, key, node } => self.op(
+                bc::Opcode::IndexSet,
+                object.operand(),
+                key.operand(),
+                value.operand(),
+                node,
+            ),
             PreparedLocation::Member {
                 object,
                 symbol,
@@ -377,7 +417,13 @@ impl FunctionBuilder<'_, '_> {
                 if let Some((ty, _)) = self.record_member_type(node) {
                     self.check_member_value(value, ty, node)?;
                 }
-                self.op(bc::Opcode::MemberSet, object.0, value.0, symbol.0, node)
+                self.op(
+                    bc::Opcode::MemberSet,
+                    object.operand(),
+                    value.operand(),
+                    symbol.0,
+                    node,
+                )
             }
         }
     }
@@ -441,7 +487,13 @@ impl FunctionBuilder<'_, '_> {
                 return Ok(());
             };
             let out = self.temp()?;
-            self.op(opcode, out.0, left.0, right.0, current)?;
+            self.op(
+                opcode,
+                out.operand(),
+                left.operand(),
+                right.operand(),
+                current,
+            )?;
             self.release(left)?;
             self.release(right)?;
             out

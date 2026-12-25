@@ -738,7 +738,8 @@ impl VmRestore<'_> {
                     .identity
                     .ok_or_else(|| SnapshotError::Invalid("frame without task".into()))?;
                 let parent = task.frames.data.last().copied();
-                self.constant_validation = validate_frame(&frame, &self.vm, task, identity, parent)?;
+                self.constant_validation =
+                    validate_frame(&frame, &self.vm, task, identity, parent)?;
                 append(&mut self.task_mut(record.key)?.frames, record.offset, frame)?;
             }
             RecordKind::Unwind => {
@@ -990,14 +991,43 @@ fn validate_frame(
             }
             generators::validate_generator_frame(vm, task, *frame)?;
             match frame.pending {
+                Some(Pending::Sequence {
+                    dest,
+                    window,
+                    index,
+                    tuple,
+                }) => {
+                    let op = if tuple {
+                        Opcode::MakeTuple
+                    } else {
+                        Opcode::MakeArray
+                    };
+                    let valid = frame.instruction.is_some_and(|i| {
+                        i.opcode == op as u16
+                            && i.operands[0] == dest.operand()
+                            && matches!(&code.descriptors[i.operands[1] as usize],
+                                Descriptor::Sequence(source, _) if *source == window)
+                    });
+                    if !valid
+                        || index > window.len
+                        || frame.env.len < 2
+                        || vm
+                            .heap
+                            .sequence_len(task.stack[frame.env.base as usize + 1])
+                            .ok()
+                            != Some(index)
+                    {
+                        return Err(SnapshotError::Invalid(
+                            "sequence construction cursor".into(),
+                        ));
+                    }
+                }
                 Some(Pending::Constant(work)) => {
-                    let instruction = code
-                        .code
-                        .instruction(frame.pc.index())
-                        .map_err(VmError::from)?
+                    let instruction = frame
+                        .instruction
                         .ok_or_else(|| SnapshotError::Invalid("constant instruction".into()))?;
                     if instruction.opcode != Opcode::LoadConst as u16
-                        || work.dest != Reg(instruction.operands[0])
+                        || work.dest != Reg(instruction.operands[0] as u8)
                     {
                         return Err(SnapshotError::Invalid("constant destination".into()));
                     }
@@ -1167,7 +1197,7 @@ fn validate_arguments(
     else {
         return Err(SnapshotError::Invalid("constant default parameter".into()));
     };
-    if work.dest != Reg(parameter) {
+    if work.dest != Reg(parameter as u8) {
         return Err(SnapshotError::Invalid(
             "constant default destination".into(),
         ));

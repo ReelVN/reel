@@ -62,7 +62,6 @@ pub(super) fn write_val(stack: &mut [Value], base: usize, r: u32, v: Value) {
 }
 
 impl Vm {
-
     #[inline(always)]
     fn local_work(&self, op: u8, function: usize, a: u32) -> u64 {
         match op {
@@ -193,31 +192,24 @@ impl Vm {
                 }
             }
 
-            // Fast decode directly from resident CodePage slice (no Instruction allocation, no spec lookup).
-            let (op_u8, a, b, c, next_pc) = if let Some(inst) = cached_inst.take() {
-                (
-                    inst.opcode as u8,
-                    inst.operands[0],
-                    inst.operands[1],
-                    inst.operands[2],
-                    cached_end,
-                )
+            let word = if let Some(inst) = cached_inst.take() {
+                Word::cached(inst, pc, cached_end)
             } else {
                 let global = code_start + pc as usize;
                 if let Some((page_base, bytes)) = self.code_window.page_bytes()
                     && global >= page_base
-                    && (global - page_base + 4) * 4 <= bytes.len()
+                    && let Some(pair) = bytes
+                        .get((global - page_base) * 4..)
+                        .and_then(|s| s.first_chunk::<8>())
                 {
-                    CompactCode::decode_page_at(bytes, global - page_base, pc)
+                    Word::read(pair)
                 } else {
                     flush_fuel!();
-                    let Some((inst, end)) = self.program.package().functions[func_idx]
-                        .code
-                        .fetch_budgeted(
-                            pc as usize,
-                            &mut self.code_window,
-                            &mut |work, alloc| meter.take(0, work, alloc),
-                        )?
+                    let Some(word) = self.program.package().functions[func_idx].code.fetch_word(
+                        pc as usize,
+                        &mut self.code_window,
+                        &mut |work, alloc| meter.take(0, work, alloc),
+                    )?
                     else {
                         sync_frame_pc!(None, 0, None);
                         return Ok(ScalarStep::Budget);
@@ -226,25 +218,17 @@ impl Vm {
                     budget_starved = (meter.budget.instructions - meter.usage.instructions) == 0
                         || (meter.budget.work - meter.usage.work) == 0;
                     if fuel == 0 && !budget_starved {
-                        cached_inst = Some(inst);
-                        cached_end = end as u32;
+                        cached_inst = Some(word.instruction(pc));
+                        cached_end = word.end(pc);
                         continue;
                     }
-                    (
-                        inst.opcode as u8,
-                        inst.operands[0],
-                        inst.operands[1],
-                        inst.operands[2],
-                        end as u32,
-                    )
+                    word
                 }
             };
 
-            let instruction = Instruction {
-                opcode: u16::from(op_u8),
-                flags: 0,
-                operands: [a, b, c],
-            };
+            let op_u8 = word.opcode();
+            let next_pc = word.end(pc);
+            let [a, b, c] = word.registers();
             match op_u8 {
                 _ if budget_starved => {
                     if matches!(
@@ -285,13 +269,20 @@ impl Vm {
                             | OP_CLEAR2
                             | OP_CLEAR3
                     ) {
-                        meter.admits(1, self.local_work(op_u8, func_idx, a), 0);
+                        let instruction = word.instruction(pc);
+                        meter.admits(
+                            1,
+                            self.local_work(op_u8, func_idx, instruction.operands[0]),
+                            0,
+                        );
                         sync_frame_pc!(Some(instruction), next_pc, None);
                         return Ok(ScalarStep::Budget);
                     }
                 }
                 OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ | OP_CLEAR2
                 | OP_CLEAR3 => {
+                    let instruction = word.instruction(pc);
+                    let [a, b, c] = instruction.operands;
                     let work = self.local_work(op_u8, func_idx, a);
                     if work > meter.budget.work - meter.usage.work - executed {
                         flush_fuel!();
@@ -318,7 +309,7 @@ impl Vm {
                                 self.read_global(&frame, b)
                             };
                             value
-                                .and_then(|v| self.write(frame.regs, Reg(a), v))
+                                .and_then(|v| self.write(frame.regs, Reg(a as u8), v))
                                 .map_err(Exit::Fault)
                         }
                         _ => {
@@ -354,7 +345,7 @@ impl Vm {
                     }
                 }
                 OP_LOAD_CONST => {
-                    let val = match self.program.package().constants[b as usize] {
+                    let val = match self.program.package().constants[word.bx() as usize] {
                         Const::Null => Some(Value::NULL),
                         Const::Bool(v) => Some(Value::bool(v)),
                         Const::Int(v) => Value::try_int(v),
@@ -375,16 +366,20 @@ impl Vm {
                     self.active.stack[reg_base + a as usize] = Value::UNINIT;
                     advance!(next_pc);
                 }
-                OP_JUMP => advance!(a),
+                OP_JUMP => advance!(word.jump(pc)),
                 OP_BRANCH_BOOL => {
                     let Some(flag) = read!(a).as_bool() else {
                         fault!(FaultKind::Type)
                     };
-                    advance!(if flag { b } else { c });
+                    advance!(if flag { next_pc } else { word.branch(pc) });
                 }
                 OP_BRANCH_NULL => {
                     let cond = read!(a);
-                    advance!(if cond.tag() == ValueTag::Null { b } else { c });
+                    advance!(if cond.tag() == ValueTag::Null {
+                        word.branch(pc)
+                    } else {
+                        next_pc
+                    });
                 }
                 OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR
                 | OP_BIT_XOR | OP_SHL | OP_SHR | OP_LT | OP_LE | OP_GT | OP_GE | OP_NEG
@@ -400,7 +395,7 @@ impl Vm {
                         {
                             // String concatenation owns a resumable builder.
                             flush_fuel!();
-                            sync_frame_pc!(Some(instruction), next_pc, None);
+                            sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
                             return Ok(ScalarStep::Body(Opcode::Add));
                         } else {
                             binary(&self.heap, op_u8, left, right)
@@ -414,7 +409,7 @@ impl Vm {
                         Ok(Scalar::Wide(n)) => {
                             flush_fuel!();
                             if !meter.take(1, 1, self.heap.object_allocation_bytes(1)) {
-                                sync_frame_pc!(Some(instruction), next_pc, None);
+                                sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
                                 return Ok(ScalarStep::Budget);
                             }
                             meter.clock_steps = 0;
@@ -464,7 +459,7 @@ impl Vm {
                         frame.instruction_end = Pc(next_pc);
                         frame.instruction = None;
                         frame.pending = Some(Pending::Equality {
-                            dest: Reg(a),
+                            dest: Reg(a as u8),
                             negated: op_u8 == OP_NE,
                         });
                         self.publish_script_frame(self.active.frames.data.len() - 1, &frame);
@@ -484,16 +479,17 @@ impl Vm {
                     let matched = number_matches(
                         &self.heap,
                         subject,
-                        &self.program.package().constants[c as usize],
+                        &self.program.package().constants[word.index_c() as usize],
                     );
                     write_val(&mut self.active.stack, reg_base, a, Value::bool(matched));
                     advance!(next_pc);
                 }
                 OP_BIND_READ | OP_CELL_READ => {
                     let storage = if op_u8 == OP_CELL_READ {
-                        BindingStorage::Cell(Reg(b))
+                        BindingStorage::Cell(Reg(b as u8))
                     } else {
-                        self.program.package().functions[func_idx].bindings[b as usize].storage
+                        self.program.package().functions[func_idx].bindings[word.bx() as usize]
+                            .storage
                     };
                     let raw = read!(storage.reg().0);
                     let value = match storage {
@@ -509,6 +505,8 @@ impl Vm {
                 _ => {}
             }
 
+            let instruction = word.instruction(pc);
+            let [a, b, c] = instruction.operands;
             // Remaining operations admit their own instruction and work.
             flush_fuel!();
             if has_deadline && !first_step && !meter.next_short_step() {
@@ -531,7 +529,7 @@ impl Vm {
                 };
                 let capacity = self.active.stack.capacity();
                 let progressed = if op == Opcode::Return {
-                    self.return_step(&mut frame, Reg(a), meter)?
+                    self.return_step(&mut frame, Reg(a as u8), meter)?
                 } else {
                     self.call_step(&mut frame, meter, op)?
                 };

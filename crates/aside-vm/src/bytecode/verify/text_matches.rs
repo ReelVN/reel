@@ -190,7 +190,7 @@ impl TextMatches {
         budget.work(code.len() as u64)?;
         for item in code.indexed_iter() {
             let (pc, instruction) = item?;
-            let [reg, _, next] = instruction.operands;
+            let [reg, next, _] = instruction.operands;
             if let Some((test_pc, [dest, source, ty])) = previous.take()
                 && instruction.opcode == Opcode::BranchBool as u16
                 && reg == dest

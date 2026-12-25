@@ -125,7 +125,7 @@ fn metadata_only_cannot_redirect_main_to_same_named_nested_function() {
     )
     .unwrap_err();
     assert!(
-        error.detail.contains("linked B01 global/function binding"),
+        error.detail.contains("linked B02 global/function binding"),
         "{error}"
     );
 }
@@ -769,7 +769,7 @@ fn embedded_distribution_rejects_paths_duplicates_and_unknown_fields_at_both_bou
 #[test]
 fn valid_container_hashes_do_not_bypass_b01_validation() {
     let mut bytes = artifact("fn main() { 1 }", None).bytes;
-    bytes[rp::HEADER_LEN] ^= 1; // damage inner B01 magic
+    bytes[rp::HEADER_LEN] ^= 1; // damage inner B02 magic
     let index = u64_at(&bytes, 24);
     let digest = hash(section(&bytes, 0));
     bytes[index + 24..index + 56].copy_from_slice(&digest);

@@ -309,10 +309,11 @@ impl RestoreState {
                 }
                 if let BindingInitialization::Parameter(index) = init {
                     let cell = vm.heap.alloc_language_cell(contract).map_err(error)?;
-                    vm.put(frame.regs, storage.reg().0, cell).map_err(error)?;
+                    vm.put(frame.regs, storage.reg().operand(), cell)
+                        .map_err(error)?;
                     vm.put(frame.bound, index, cell).map_err(error)?;
                 } else {
-                    vm.open_binding(frame.regs.base + storage.reg().0, contract)
+                    vm.open_binding(frame.regs.base + storage.reg().operand(), contract)
                         .map_err(error)?;
                 }
                 self.cell += 1;
@@ -351,10 +352,10 @@ impl RestoreState {
                 })?;
                 match storage {
                     BindingStorage::Value(reg) => {
-                        vm.put(frame.regs, reg.0, input).map_err(error)?
+                        vm.put(frame.regs, reg.operand(), input).map_err(error)?
                     }
                     BindingStorage::Cell(reg) => {
-                        let cell = vm.value(frame.regs, reg.0).map_err(error)?;
+                        let cell = vm.value(frame.regs, reg.operand()).map_err(error)?;
                         vm.store_upvalue(cell, input, true).map_err(error)?;
                     }
                 }
@@ -379,7 +380,8 @@ impl RestoreState {
                 let (register, init) = (def.storage.reg(), def.initialization);
                 // Current-code liveness proves the old value cannot be read.
                 // BindWrite still needs this register to be initialized.
-                vm.put(frame.regs, register.0, Value::NULL).map_err(error)?;
+                vm.put(frame.regs, register.operand(), Value::NULL)
+                    .map_err(error)?;
                 if let BindingInitialization::Parameter(index) = init {
                     vm.put(frame.bound, index, Value::NULL).map_err(error)?;
                 }

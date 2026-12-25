@@ -51,17 +51,18 @@ fn register_target(
         }
         let op = spec.opcode;
         if op == bc::Opcode::CheckType
-            && instruction.operands[0] == reg.0
+            && instruction.operands[0] == reg.operand()
             && let Some(function) =
                 host_callable_target(program, TypeId(instruction.operands[1]), host_types, b)?
         {
             return Ok(function);
         }
-        if op == bc::Opcode::Move && instruction.operands[0] == reg.0 {
-            reg = Reg(instruction.operands[1]);
+        if op == bc::Opcode::Move && instruction.operands[0] == reg.operand() {
+            reg = Reg(instruction.operands[1] as u8);
             continue;
         }
-        if op == bc::Opcode::GlobalRead && instruction.operands[0] == reg.0 && allow_global {
+        if op == bc::Opcode::GlobalRead && instruction.operands[0] == reg.operand() && allow_global
+        {
             let bc::Descriptor::Global { module, global } =
                 f.descriptors[instruction.operands[1] as usize]
             else {
@@ -69,7 +70,7 @@ fn register_target(
             };
             return global_target(program, module, global, host_types, b);
         }
-        if op == bc::Opcode::MakeClosure && instruction.operands[0] == reg.0 {
+        if op == bc::Opcode::MakeClosure && instruction.operands[0] == reg.operand() {
             let bc::Descriptor::Closure {
                 function,
                 ref captures,
@@ -81,8 +82,9 @@ fn register_target(
                 return Ok(function);
             }
         }
-        if op == bc::Opcode::MemberGet && instruction.operands[0] == reg.0 {
-            let receiver = receiver_type(f, Reg(instruction.operands[1]), Pc(start as u32), b)?;
+        if op == bc::Opcode::MemberGet && instruction.operands[0] == reg.operand() {
+            let receiver =
+                receiver_type(f, Reg(instruction.operands[1] as u8), Pc(start as u32), b)?;
             let member = SymbolId(instruction.operands[2]);
             if let Some((ty, name, target)) = b.last_method
                 && ty == receiver
@@ -94,7 +96,7 @@ fn register_target(
             b.last_method = Some((receiver, member, target));
             return Ok(target);
         }
-        if op == bc::Opcode::BindRead && instruction.operands[0] == reg.0 {
+        if op == bc::Opcode::BindRead && instruction.operands[0] == reg.operand() {
             let binding = &f.bindings[instruction.operands[1] as usize];
             if !binding.mutable {
                 reg = binding.storage.reg();
@@ -104,7 +106,7 @@ fn register_target(
         if op == bc::Opcode::BindInit
             && f.bindings[instruction.operands[0] as usize].storage.reg() == reg
         {
-            reg = Reg(instruction.operands[1]);
+            reg = Reg(instruction.operands[1] as u8);
             continue;
         }
         let mut written = false;
@@ -144,7 +146,7 @@ fn last_entry(f: &bc::RuntimeFunction, pc: Pc, b: &mut Verification) -> Result<u
         let spec = bc::instruction_spec(instruction.opcode).unwrap();
         let targets = match spec.flow {
             bc::Flow::Jump | bc::Flow::Leave => &instruction.operands[..1],
-            bc::Flow::Branch => &instruction.operands[1..3],
+            bc::Flow::Branch => &instruction.operands[1..2],
             _ => &[],
         };
         for &target in targets {
@@ -230,7 +232,7 @@ pub(super) fn global_target(
             producer = Some(register_target(
                 program,
                 f,
-                Reg(instruction.operands[0]),
+                Reg(instruction.operands[0] as u8),
                 entry..range.start,
                 false,
                 host_types,
@@ -258,7 +260,7 @@ fn receiver_type(
                 .fetch_cached(start, &mut window)
                 .map_err(|e| ResumeError::new(e.to_string()))?;
             let spec = bc::instruction_spec(instruction.opcode).unwrap();
-            if spec.opcode == bc::Opcode::CheckType && instruction.operands[0] == reg.0 {
+            if spec.opcode == bc::Opcode::CheckType && instruction.operands[0] == reg.operand() {
                 return Ok(TypeId(instruction.operands[1]));
             }
             let mut writes = false;
@@ -289,7 +291,7 @@ fn receiver_type(
             match spec.opcode {
                 bc::Opcode::BindRead => return Ok(f.bindings[instruction.operands[1] as usize].ty),
                 bc::Opcode::Move => {
-                    reg = Reg(instruction.operands[1]);
+                    reg = Reg(instruction.operands[1] as u8);
                     pc = Pc(start as u32);
                     continue 'resolve;
                 }

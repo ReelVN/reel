@@ -9,13 +9,11 @@ impl FunctionBuilder<'_, '_> {
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         self.l.b.work(self.l.m.hir().elements(n).len() as u64)?;
+        if self.l.m.hir().node(n).kind != H::Tuple {
+            return self.build_array(n, depth);
+        }
         let count = self.l.m.hir().children(n).count();
         self.l.b.work(count as u64)?;
-        for child in self.l.m.hir().children(n) {
-            if self.l.m.hir().node(child).kind == H::Spread {
-                return self.spread_array(n, depth);
-            }
-        }
         self.l.b.span = self.span(n);
         let window = self.registers.get(
             u32::try_from(count).map_err(|_| {
@@ -33,17 +31,17 @@ impl FunctionBuilder<'_, '_> {
             };
             self.op(
                 bc::Opcode::Move,
-                window.start.0 + offset as u32,
-                value.0,
+                window.start.operand() + offset as u32,
+                value.operand(),
                 0,
                 child,
             )?;
             self.release(value)?;
         }
         self.l.b.span = self.span(n);
-        let descriptor = self.descriptor(bc::Descriptor::Sequence(window))?;
         let out = self.temp()?;
-        self.make_sequence(n, out, descriptor)?;
+        let descriptor = self.descriptor(bc::Descriptor::Sequence(window, None))?;
+        self.op(bc::Opcode::MakeTuple, out.operand(), descriptor.0, 0, n)?;
         self.release_window(window, n)?;
         Ok(Some(out))
     }
@@ -81,7 +79,7 @@ impl FunctionBuilder<'_, '_> {
         }
         self.l.b.work(count as u64)?;
         for (offset, field) in self.l.m.hir().children(n).enumerate() {
-            let key_slot = bc::Reg(window.start.0 + offset as u32 * 2);
+            let key_slot = bc::Reg(window.start.0 + offset as u8 * 2);
             let value_slot = bc::Reg(key_slot.0 + 1);
             if let Form::Spread { value } = self.l.m.hir().node(field).form {
                 let Some(source) = self.value(value, depth)? else {
@@ -91,8 +89,14 @@ impl FunctionBuilder<'_, '_> {
                     return Ok(None);
                 };
                 let empty = self.descriptor(bc::Descriptor::Dict(Vec::new()))?;
-                self.op(bc::Opcode::MakeDict, key_slot.0, empty.0, 0, field)?;
-                self.op(bc::Opcode::DictSpread, key_slot.0, source.0, 0, field)?;
+                self.op(bc::Opcode::MakeDict, key_slot.operand(), empty.0, 0, field)?;
+                self.op(
+                    bc::Opcode::DictSpread,
+                    key_slot.operand(),
+                    source.operand(),
+                    0,
+                    field,
+                )?;
                 self.release(source)?;
                 self.l
                     .b
@@ -119,7 +123,13 @@ impl FunctionBuilder<'_, '_> {
                 self.release_window(window, n)?;
                 return Ok(None);
             };
-            self.op(bc::Opcode::Move, key_slot.0, key.0, 0, field)?;
+            self.op(
+                bc::Opcode::Move,
+                key_slot.operand(),
+                key.operand(),
+                0,
+                field,
+            )?;
             self.release(key)?;
             let Some(value) = self.value(value, depth)? else {
                 self.l.b.release(sources);
@@ -127,7 +137,13 @@ impl FunctionBuilder<'_, '_> {
                 self.release_window(window, n)?;
                 return Ok(None);
             };
-            self.op(bc::Opcode::Move, value_slot.0, value.0, 0, field)?;
+            self.op(
+                bc::Opcode::Move,
+                value_slot.operand(),
+                value.operand(),
+                0,
+                field,
+            )?;
             self.release(value)?;
             if spread {
                 self.l
@@ -146,18 +162,24 @@ impl FunctionBuilder<'_, '_> {
             self.descriptor(bc::Descriptor::Dict(pairs))?
         };
         let out = self.temp()?;
-        self.op(bc::Opcode::MakeDict, out.0, descriptor.0, 0, n)?;
+        self.op(bc::Opcode::MakeDict, out.operand(), descriptor.0, 0, n)?;
         self.release_window(window, n)?;
         Ok(Some(out))
     }
 
-    fn spread_array(&mut self, n: h::NodeId, depth: usize) -> Result<Option<bc::Reg>, Box<Error>> {
+    fn build_array(&mut self, n: h::NodeId, depth: usize) -> Result<Option<bc::Reg>, Box<Error>> {
         let out = self.temp()?;
-        let empty = self.descriptor(bc::Descriptor::Sequence(bc::RegWindow {
-            start: out,
+        let ty = self.l.m.facts()[n.0 as usize].ty;
+        let item = match self.l.m.types()[ty.0 as usize] {
+            h::Type::TypedArray(item) => Some(self.l.ty(item, 0)?),
+            _ => None,
+        };
+        let empty = bc::RegWindow {
+            start: bc::Reg(0),
             len: 0,
-        }))?;
-        self.make_sequence(n, out, empty)?;
+        };
+        let descriptor = self.descriptor(bc::Descriptor::Sequence(empty, item))?;
+        self.op(bc::Opcode::MakeArray, out.operand(), descriptor.0, 0, n)?;
         for child in self.l.m.hir().children(n) {
             let (input, opcode) = match self.l.m.hir().node(child).form {
                 Form::Spread { value } => (value, bc::Opcode::ArraySpread),
@@ -167,26 +189,9 @@ impl FunctionBuilder<'_, '_> {
                 self.release(out)?;
                 return Ok(None);
             };
-            self.op(opcode, out.0, value.0, 0, child)?;
+            self.op(opcode, out.operand(), value.operand(), 0, child)?;
             self.release(value)?;
         }
         Ok(Some(out))
-    }
-
-    fn make_sequence(
-        &mut self,
-        node: h::NodeId,
-        out: bc::Reg,
-        descriptor: bc::DescriptorId,
-    ) -> Result<(), Box<Error>> {
-        let ty = self.l.m.facts()[node.0 as usize].ty;
-        let (opcode, item) = if self.l.m.hir().node(node).kind == H::Tuple {
-            (bc::Opcode::MakeTuple, 0)
-        } else if let h::Type::TypedArray(item) = self.l.m.types()[ty.0 as usize] {
-            (bc::Opcode::MakeTypedArray, self.l.ty(item, 0)?.0)
-        } else {
-            (bc::Opcode::MakeArray, 0)
-        };
-        self.op(opcode, out.0, descriptor.0, item, node)
     }
 }

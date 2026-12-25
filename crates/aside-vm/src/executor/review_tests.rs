@@ -519,7 +519,7 @@ fn rejected_iterator_advance_preserves_the_element_and_location() {
         op(Opcode::IterInit, 2, 1, 0),
         op(Opcode::IterAdvance, 3, 2, 4),
         op(Opcode::IterAdvance, 3, 2, 5),
-        op(Opcode::BranchBool, 3, 6, 7),
+        op(Opcode::BranchBool, 3, 7, 0),
         op(Opcode::Return, 4, 0, 0),
         op(Opcode::Return, 5, 0, 0),
     ];

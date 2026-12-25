@@ -1,12 +1,12 @@
-# Aside bytecode v1
+# Aside bytecode v2
 
 The compiler and VM share this binary format (rebuild artifacts on format changes). Models and codecs live in [model.rs](model.rs) and [codec.rs](codec.rs), operand specs in [spec.rs](spec.rs), and package verification in [verify.rs](verify.rs). Language semantics are in [aside-language.md](../../../../docs/aside-language.md).
 
 ## Envelope and records
 
-All integers are little-endian. Vectors and UTF-8 strings use `u32` lengths; `bool` and `Option` tags use `u8` (`0`/`1`); enums use explicit `u8` tags; records pack without padding; IDs are `u32` newtypes; wire and runtime PCs address `u32` execution words.
+All integers are little-endian. Vectors and UTF-8 strings use `u32` lengths; `bool` and `Option` tags use `u8` (`0`/`1`); enums use explicit `u8` tags; records pack without padding; registers are `u8` and other IDs are `u32`; wire and runtime PCs address `u32` execution words.
 
-- **68-byte header**: `ASIDBC01` (8 bytes), format/language/host ABI versions (`3×u32`), `content_version` (`u64`), total encoded bytes (`u32`), and nine section counts (`9×u32`).
+- **68-byte header**: `ASIDBC02` (8 bytes), format/language/host ABI versions (`3×u32`), `content_version` (`u64`), total encoded bytes (`u32`), and nine section counts (`9×u32`).
 - **Payload prefix**: optional `TextPoolDescriptor` (`u8` presence; when `1`, `u64` byte length + 32-byte BLAKE3 digest).
 - **Sections** (each repeats its `u32` count, matching the header): symbols, types, constants, signatures, natives, modules, functions, capabilities, and sources.
 
@@ -42,9 +42,18 @@ Tuple constants and structural tuple/union/function types reference earlier reco
 
 ## Instructions
 
-Each instruction word packs: bits `0–7` opcode, `8–9` following-word count, `10` packed-B/C flag, and `11–31` first operand (`0x1F_FFFF` selects a full `u32` in the next word). Unused operands are zero. Nonzero `B` uses one word; `B/C` pack into two `u16`s or two full words; PC operands always occupy a full word.
+B02 uses little-endian 32-bit words. The low seven bits select the opcode. Bit 7 marks a following extension. Only `ExtraArg` has low byte `0xff`. It contributes 24 payload bits and has no standalone PC, source span or control-flow edge. At most one follows any head. Unused fields and unused extension bits must be zero.
 
-Verification maps ordinal PCs to word PCs, compresses the shared stream, and validates against a lazy 8 MiB hot-page cache per `VerifiedProgram`. Frames and snapshots store word PCs; a boundary bitmap admits branch, exception, and restoration targets.
+| Form | Bits above the low byte | Use |
+|---|---|---|
+| ABC | A, B, C (8 bits each) | Registers or a final index. Only an index can extend C. |
+| ABx | A (8), Bx (16) | Register and index. BindInit and BindWrite put the register in A. CellNew and EndFinally omit the register. |
+| AsBx | A (8), signed Bx (16) | Conditional jump. The other path falls through. |
+| sAx | signed Ax (24) | Jump or Leave. |
+
+Index extensions supply high bits of a u32. A short jump uses a signed two’s-complement displacement in words from its head. Extended jumps combine the low bits in the head with the high bits of an i32 in ExtraArg. Assembly reserves an extension if doubling the ordinal displacement could exceed the short range, so layout needs no relaxation loop. Each function uses at most 255 registers numbered 0 through 254. A zero-length window may start at the end of the function’s register range.
+
+Editable instructions use ordinal labels. Assembly rebases branches, exception ranges and source runs to word PCs together. The boundary bitmap admits heads and the exclusive end of a range. No target may enter an extension. The current store compresses the stream with an 8 MiB page cache per verified program.
 
 Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b` `BindingId`, `c` `CaptureId`, `q` typed descriptor, `p` `Pc`. Suspend column: `W` external wait, `Y` generator yield, `T` thread suspend.
 
@@ -52,7 +61,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 |---|---|---|---|---|---|
 | 0001 | LoadConst | d,k | next | yes | - |
 | 0002 | Move | d,x | next | no | - |
-| 0003 | Clear | d | next (sets uninitialized bitmap) | no | - |
+| 0003 | Clear | d | next (writes the uninitialized value) | no | - |
 | 0004 | BindInit | b,x | next (one-time initialization) | yes | - |
 | 0005 | BindRead | d,b | next | yes | - |
 | 0006 | BindWrite | b,x | next (runtime mutable check) | yes | - |
@@ -74,8 +83,8 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0027 | TextFinish | d,x | validate and seal UTF-8 builder | yes | - |
 | 0028 | CheckType | x,TypeId | next (Type on mismatch) | yes | - |
 | 0030 | Jump | p | jump | no | - |
-| 0031 | BranchBool | x,p,p | strict bool two-way | yes | - |
-| 0032 | BranchNull | x,p,p | null/non-null two-way | no | - |
+| 0031 | BranchBool | x,p | jump on false, strict bool | yes | - |
+| 0032 | BranchNull | x,p | jump on null | no | - |
 | 0040 | MakeClosure | d,q:Closure(function,capture sources) | next | yes | - |
 | 0041 | Call | d,q:Call(target,window/packed args,names,optional positional contract) | next after return/resume | yes | W |
 | 0042 | Return | x | return through cleanup | yes | - |
@@ -85,8 +94,8 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0046 | ArgsSpread | x,y | next (capture elements now) | yes | - |
 | 0047 | ArgsNamedSpread | x,y | next (capture string-keyed entries now) | yes | - |
 | 0048 | CallNoWait | d,q:Call | next after synchronous return; callees inherit NoWait | yes | - |
-| 0050 | MakeTuple | d,q:Sequence(window) | next | yes | - |
-| 0051 | MakeArray | d,q:Sequence | next | yes | - |
+| 0050 | MakeTuple | d,q:Sequence(window, no element type) | next | yes | - |
+| 0051 | MakeArray | d,q:Sequence(window, optional element type) | next | yes | - |
 | 0052 | MakeDict | d,q:Dict/DictSources(ordered entries) | next | yes | - |
 | 0053 | IndexGet | d,x,y | next | yes | - |
 | 0054 | IndexSet | x,y,z | next | yes | - |
@@ -114,19 +123,18 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 006a | SuperRef | d (captures current method's receiver and lexical base) | next | yes | - |
 | 006b | ChildrenSpread | x,y | next (capture composable children and skip null) | yes | - |
 | 006c | PatternField | k,x,d | next (read own key `k` of dictionary `x`, write presence to `k` and field/null to `d`; `d = k` checks presence) | yes | - |
-| 006d | MakeTypedArray | d,q:Sequence,t (element type) | next | yes | - |
 | 0070 | Throw | x | throw/unwind | yes | - |
 | 0071 | Rethrow | — | throw (catch only) | yes | - |
 | 0072 | Leave | p | unwind cleanup then target | yes | - |
 | 0073 | EndFinally | RegionId | resume saved unwind | yes | - |
-| 0080 | Yield | d,x | yields x; resumes at next instruction with null in d; Generator only | yes | Y |
-| 0081 | Await | d,x | next scheduling step | yes | W |
-| 0082 | Spawn | d,q:Spawn(call,owner Reg) | next (task Future) | yes | - |
-| 0083 | Cancel | x,y | next (cooperative request) | yes | - |
-| 0084 | ThreadNew | d,x | next | yes | - |
-| 0085 | ThreadResume | d,x,y | next (synchronous driver) | yes | - |
-| 0086 | ThreadSuspend | d,x | next on resume | yes | T |
-| 0087 | ThreadClose | x | next | yes | - |
+| 0074 | Yield | d,x | yields x; resumes at next instruction with null in d; Generator only | yes | Y |
+| 0075 | Await | d,x | next scheduling step | yes | W |
+| 0076 | Spawn | d,q:Spawn(call,owner Reg) | next (task Future) | yes | - |
+| 0077 | Cancel | x,y | next (cooperative request) | yes | - |
+| 0078 | ThreadNew | d,x | next | yes | - |
+| 0079 | ThreadResume | d,x,y | next (synchronous driver) | yes | - |
+| 007a | ThreadSuspend | d,x | next on resume | yes | T |
+| 007b | ThreadClose | x | next | yes | - |
 
 ## Control flow and source locations
 

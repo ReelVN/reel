@@ -158,8 +158,8 @@ impl<'a> FunctionBuilder<'_, 'a> {
             };
             self.op(
                 bc::Opcode::Move,
-                window.start.0 + i as u32,
-                value.0,
+                window.start.operand() + i as u32,
+                value.operand(),
                 0,
                 argument.source,
             )?;
@@ -181,7 +181,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
             names,
         }))?;
         let out = self.temp()?;
-        self.op(self.call_opcode(), out.0, descriptor.0, 0, call)?;
+        self.op(self.call_opcode(), out.operand(), descriptor.0, 0, call)?;
         self.release_window(window, call)?;
         Ok(Some(out))
     }
@@ -208,9 +208,15 @@ impl<'a> FunctionBuilder<'_, 'a> {
             self.l.b.work(1)?;
             let key = self.l.b.string(key)?;
             let key = self.constant(bc::Const::Utf8(key), *node)?;
-            let key_slot = bc::Reg(window.start.0 + i as u32 * 2);
+            let key_slot = bc::Reg(window.start.0 + i as u8 * 2);
             let value_slot = bc::Reg(key_slot.0 + 1);
-            self.op(bc::Opcode::Move, key_slot.0, key.0, 0, *node)?;
+            self.op(
+                bc::Opcode::Move,
+                key_slot.operand(),
+                key.operand(),
+                0,
+                *node,
+            )?;
             self.release(key)?;
             let Some(value) = self.value(*node, depth)? else {
                 self.l.b.release(pairs);
@@ -219,21 +225,39 @@ impl<'a> FunctionBuilder<'_, 'a> {
             };
             let value = if text {
                 let out = self.temp()?;
-                self.op(bc::Opcode::TextNew, out.0, 0, 0, *node)?;
-                self.op(bc::Opcode::TextPush, out.0, value.0, 0, *node)?;
+                self.op(bc::Opcode::TextNew, out.operand(), 0, 0, *node)?;
+                self.op(
+                    bc::Opcode::TextPush,
+                    out.operand(),
+                    value.operand(),
+                    0,
+                    *node,
+                )?;
                 self.release(value)?;
-                self.op(bc::Opcode::TextFinish, out.0, out.0, 0, *node)?;
+                self.op(
+                    bc::Opcode::TextFinish,
+                    out.operand(),
+                    out.operand(),
+                    0,
+                    *node,
+                )?;
                 out
             } else {
                 value
             };
-            self.op(bc::Opcode::Move, value_slot.0, value.0, 0, *node)?;
+            self.op(
+                bc::Opcode::Move,
+                value_slot.operand(),
+                value.operand(),
+                0,
+                *node,
+            )?;
             self.release(value)?;
             self.l.b.push(&mut pairs, [key_slot, value_slot])?;
         }
         let descriptor = self.descriptor(bc::Descriptor::Dict(pairs))?;
         let out = self.temp()?;
-        self.op(bc::Opcode::MakeDict, out.0, descriptor.0, 0, source)?;
+        self.op(bc::Opcode::MakeDict, out.operand(), descriptor.0, 0, source)?;
         self.release_window(window, source)?;
         Ok(Some(out))
     }

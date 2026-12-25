@@ -122,15 +122,10 @@ pub(super) fn validate_instruction(
     let pc = range.start;
     let spec = instruction_spec(i.opcode)
         .ok_or_else(|| Error::new(ErrorKind::Opcode, "unknown opcode"))?;
-    check(
-        i.flags & !spec.allowed_flags == 0,
-        ErrorKind::Flags,
-        "undeclared instruction flags",
-    )?;
     // Charge the instruction, operand slots and direct register accesses once.
     let mut work = 1 + spec.operands.len() as u64;
     let mut writes = |reg: Reg| {
-        if *mode == ParameterMode::Share && reg.0 < prefix {
+        if *mode == ParameterMode::Share && reg.operand() < prefix {
             *mode = ParameterMode::Copy;
         }
     };
@@ -143,9 +138,12 @@ pub(super) fn validate_instruction(
                 "unused operand must be zero",
             )?,
             ReadReg | WriteReg | ReadWriteReg => {
-                reg(f, Reg(value))?;
+                let reg =
+                    Reg(u8::try_from(value)
+                        .map_err(|_| Error::new(ErrorKind::Index, "register"))?);
+                super::reg(f, reg)?;
                 if !matches!(kind, ReadReg) {
-                    writes(Reg(value));
+                    writes(reg);
                 }
                 work += 1;
             }
@@ -191,6 +189,14 @@ pub(super) fn validate_instruction(
                     ErrorKind::Index,
                     "descriptor kind mismatch",
                 )?;
+                if spec.opcode == Opcode::MakeTuple
+                    && matches!(descriptor, super::super::Descriptor::Sequence(_, Some(_)))
+                {
+                    return Err(Error::new(
+                        ErrorKind::Index,
+                        "tuple cannot specify an array type",
+                    ));
+                }
                 // Pattern outputs are the only conditional writes in descriptors.
                 if matches!(descriptor, super::super::Descriptor::Pattern(_)) {
                     writes(Reg(0));
@@ -281,7 +287,7 @@ pub(super) fn validate_instruction(
         _ => {}
     }
     match spec.flow {
-        Flow::Next => {
+        Flow::Next | Flow::Branch => {
             check(
                 range.end < f.code.end_pc(),
                 ErrorKind::ControlFlow,
@@ -289,17 +295,16 @@ pub(super) fn validate_instruction(
             )?;
             if region_count != 0 {
                 edge(f, pc, range.end, false, b)?;
+                if spec.flow == Flow::Branch {
+                    edge(f, pc, i.operands[1] as usize, false, b)?;
+                }
             }
         }
         Flow::Jump if region_count != 0 => edge(f, pc, i.operands[0] as usize, false, b)?,
         Flow::Leave => {
             edge(f, pc, i.operands[0] as usize, true, b)?;
         }
-        Flow::Branch if region_count != 0 => {
-            edge(f, pc, i.operands[1] as usize, false, b)?;
-            edge(f, pc, i.operands[2] as usize, false, b)?;
-        }
-        Flow::Jump | Flow::Branch | Flow::Return | Flow::Throw | Flow::EndFinally => {}
+        Flow::Jump | Flow::Return | Flow::Throw | Flow::EndFinally => {}
     }
     Ok(())
 }

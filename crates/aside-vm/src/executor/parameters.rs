@@ -128,7 +128,7 @@ impl Vm {
                                     BindingStorage::Value(reg),
                                 ) = (b.initialization, b.storage)
                                 {
-                                    self.active.stack[(s.regs.base + reg.0) as usize] =
+                                    self.active.stack[(s.regs.base + reg.operand()) as usize] =
                                         Value::UNINIT;
                                 }
                             }
@@ -203,7 +203,7 @@ impl Vm {
                         unreachable!()
                     };
                     if let Err(e) =
-                        self.borrow_stack_window(parent.regs, window.start.0, window.len)
+                        self.borrow_stack_window(parent.regs, window.start.operand(), window.len)
                     {
                         return Ok(Ready(Err(heap_fault(e))));
                     }
@@ -365,7 +365,7 @@ impl Vm {
                         Ok(Some(value)) => self.put(bound, i, value)?,
                         Ok(None) => {
                             c.literal = Some(constants::ConstantWork {
-                                dest: Reg(i),
+                                dest: Reg(i as u8),
                                 id,
                                 index: 0,
                             })
@@ -393,7 +393,7 @@ impl Vm {
                 n.module,
                 self.native_layout_work(),
             ),
-            Frame::Native(n) => (BindingStorage::Value(Reg(i)), n.module, 0),
+            Frame::Native(n) => (BindingStorage::Value(Reg(i as u8)), n.module, 0),
         };
         let bytes = if matches!(storage, BindingStorage::Cell(_)) && !shared {
             crate::cell::CELL_BYTES
@@ -412,7 +412,7 @@ impl Vm {
         match frame {
             Frame::Script(s) => {
                 self.put(bound, i, value)?;
-                self.put(s.regs, storage.reg().0, value)?;
+                self.put(s.regs, storage.reg().operand(), value)?;
             }
             Frame::Native(n) => {
                 if let Some(bindings) = n.bindings {

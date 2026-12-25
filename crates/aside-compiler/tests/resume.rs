@@ -1110,8 +1110,8 @@ fn wide_register_windows_leave_only_live_bindings_and_cells_at_a_point() {
             flow("wide");
             let mut kept = value;
             let read = || kept;
-            let many = [{}];
-            while kept < many.len() {{ kept += 1; }}
+            let many = ({});
+            while kept < many[0] {{ kept += 1; }}
             read();
             point("line"); wait(kept);
             kept
@@ -1127,6 +1127,36 @@ fn wide_register_windows_leave_only_live_bindings_and_cells_at_a_point() {
     assert_eq!(layout.bindings.len(), 1);
     assert_eq!(layout.bindings[0].key.0, "kept");
     assert_eq!(layout.cells, [layout.bindings[0].binding]);
+}
+
+#[test]
+fn point_arguments_allow_branches_while_building_a_local_array() {
+    let source = r#"fn main(v: any) {
+        flow("one"); point("line"); let answer = wait([v ?? 1, if v == null { 2 } else { 3 }]);
+        answer
+    }"#;
+    let compiled = compile(&format!("{HEADER}{source}"), 1).unwrap();
+    let flow = &compiled.resume.table().flows[0];
+    let point = &flow.points[0];
+    let mut p = compiled.program.to_unpacked().unwrap();
+    let array = p.functions[flow.function.index()]
+        .code
+        .iter_mut()
+        .find(|i| i.opcode == bc::Opcode::MakeArray as u16)
+        .unwrap();
+    // Substituting a caller-owned input would make replay mutate live state.
+    *array = bc::Instruction::new(bc::Opcode::Move, array.operands[0], 0, 0);
+    let program = bc::verify(p, bc::Limits::default()).unwrap();
+    let error = analyze_site(
+        &program,
+        flow.function,
+        Some(point.prepare),
+        point.call,
+        &[],
+        ResumeLimits::default(),
+    )
+    .unwrap_err();
+    assert!(error.detail.contains("ArrayPush"), "{error}");
 }
 
 #[test]

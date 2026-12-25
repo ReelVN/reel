@@ -65,7 +65,13 @@ impl FunctionBuilder<'_, '_> {
             global: target.global,
         })?;
         let output = self.temp()?;
-        self.op(bc::Opcode::GlobalRead, output.0, descriptor.0, 0, node)?;
+        self.op(
+            bc::Opcode::GlobalRead,
+            output.operand(),
+            descriptor.0,
+            0,
+            node,
+        )?;
         Ok(output)
     }
     pub(super) fn native_reference(
@@ -79,7 +85,7 @@ impl FunctionBuilder<'_, '_> {
             captures: Vec::new(),
         })?;
         let output = self.temp()?;
-        self.op(bc::Opcode::MakeClosure, output.0, desc.0, 0, node)?;
+        self.op(bc::Opcode::MakeClosure, output.operand(), desc.0, 0, node)?;
         Ok(output)
     }
 }

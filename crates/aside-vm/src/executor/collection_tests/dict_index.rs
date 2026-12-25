@@ -20,7 +20,7 @@ fn literal(count: u32, long: bool) -> BytecodePackage {
         constants.push(Const::Int(i as i64));
         code.push(op(Opcode::LoadConst, register, register, 0));
         code.push(op(Opcode::LoadConst, register + 1, register + 1, 0));
-        fields.push([Reg(register), Reg(register + 1)]);
+        fields.push([Reg(register as u8), Reg((register + 1) as u8)]);
     }
     let result = constants.len() as u32;
     code.push(op(Opcode::MakeDict, result, 0, 0));
@@ -77,17 +77,11 @@ fn indexed_literals_preserve_duplicate_order_and_small_budget_gc_continuations()
 }
 
 #[test]
-fn large_indexed_literals_keep_order_and_duplicate_updates() {
-    let mut vm = load(literal(768, false));
-    execute(&mut vm, 768, 4096, true);
-}
-
-#[test]
 fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
-    let mut indexed = load(literal(192, false));
-    let indexed_work = execute(&mut indexed, 192, 4096, false);
-    let mut larger = load(literal(384, false));
-    let larger_work = execute(&mut larger, 384, 4096, false);
+    let mut indexed = load(literal(63, false));
+    let indexed_work = execute(&mut indexed, 63, 4096, false);
+    let mut larger = load(literal(126, false));
+    let larger_work = execute(&mut larger, 126, 4096, true);
     assert!(
         larger_work * 2 < indexed_work * 5,
         "{indexed_work} -> {larger_work}"

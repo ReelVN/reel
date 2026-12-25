@@ -106,7 +106,7 @@ impl Vm {
         else {
             unreachable!()
         };
-        let value = self.value(s.regs, input.0)?;
+        let value = self.value(s.regs, input.operand())?;
         let info = self.heap.info(value)?;
         let count = (info.len - offset).min(self.text_scratch.data.capacity() as u32);
         if !meter.take(0, u64::from(count) * 2 + 1, 0) {
@@ -154,8 +154,8 @@ impl Vm {
         offset: u32,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let buffer = self.value(s.regs, builder.0)?;
-        let mut input_value = self.value(s.regs, input.0)?;
+        let buffer = self.value(s.regs, builder.operand())?;
+        let mut input_value = self.value(s.regs, input.operand())?;
         let kind = if input_value.tag() == ValueTag::Object {
             Some(self.heap.info(input_value)?.kind)
         } else {

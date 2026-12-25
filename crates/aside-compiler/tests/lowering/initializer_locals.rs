@@ -46,7 +46,7 @@ fn creator(
 }
 
 /// A conservative graph includes ordinary edges, all enclosing exception/
-/// cleanup targets selected by B01, and each cleanup's Leave continuation.
+/// cleanup targets selected by B02, and each cleanup's Leave continuation.
 /// Dominance over this graph proves preparation precedes uses on every edge;
 /// it does not prove the runtime semantics of the instructions.
 pub(super) fn dominators(c: &lowering::Compilation, id: bc::FunctionId) -> Vec<Vec<bool>> {
@@ -58,7 +58,7 @@ pub(super) fn dominators(c: &lowering::Compilation, id: bc::FunctionId) -> Vec<V
         edges[pc].extend(match spec.flow {
             bc::Flow::Next => vec![f.code.next_pc(pc).unwrap().unwrap()],
             bc::Flow::Jump | bc::Flow::Leave => vec![i.operands[0] as usize],
-            bc::Flow::Branch => vec![i.operands[1] as usize, i.operands[2] as usize],
+            bc::Flow::Branch => vec![i.operands[1] as usize, f.code.next_pc(pc).unwrap().unwrap()],
             _ => vec![],
         });
         if spec.may_throw {
@@ -189,7 +189,7 @@ pub(super) fn assert_local_structure(m: &hir::AnalyzedModule, c: &lowering::Comp
             };
             let operand = match b.storage {
                 bc::BindingStorage::Cell(_) => identity.binding.0,
-                bc::BindingStorage::Value(r) => r.0,
+                bc::BindingStorage::Value(r) => r.operand(),
             };
             let resets: Vec<_> = f
                 .code

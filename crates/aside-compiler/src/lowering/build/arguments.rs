@@ -1,4 +1,4 @@
-//! Source-order calls using B01 windows or a private ordered argument builder.
+//! Source-order calls using B02 windows or a private ordered argument builder.
 use super::*;
 
 impl FunctionBuilder<'_, '_> {
@@ -12,7 +12,7 @@ impl FunctionBuilder<'_, '_> {
         if let Some(summary) = summary
             && let Some(ty) = self.resume_hint_type(&summary.ty)?
         {
-            self.op(bc::Opcode::CheckType, value.0, ty.0, 0, source)?;
+            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, source)?;
             return Ok(());
         }
         let ty = self.l.m.facts()[typed.0 as usize].ty;
@@ -31,7 +31,7 @@ impl FunctionBuilder<'_, '_> {
         };
         if nominal {
             let ty = self.l.ty(ty, 0)?;
-            self.op(bc::Opcode::CheckType, value.0, ty.0, 0, source)?;
+            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, source)?;
         }
         Ok(())
     }
@@ -132,7 +132,13 @@ impl FunctionBuilder<'_, '_> {
             if self.l.package.types[return_type.index()]
                 != bc::TypeDef::Builtin(bc::BuiltinType::Any)
             {
-                self.op(bc::Opcode::CheckType, value.0, return_type.0, 0, node)?;
+                self.op(
+                    bc::Opcode::CheckType,
+                    value.operand(),
+                    return_type.0,
+                    0,
+                    node,
+                )?;
             }
         }
         Ok(())
@@ -240,25 +246,25 @@ impl FunctionBuilder<'_, '_> {
             values
                 .iter()
                 .enumerate()
-                .all(|(i, (reg, _))| reg.0 == start.0 + i as u32)
+                .all(|(i, (reg, _))| reg.index() == start.index() + i)
         });
         self.order_named(target, &mut values, &mut names)?;
         let window = if let Some(start) = contiguous {
             // Rotate each permutation cycle through a single temporary. The
             // source register also records which slots have reached their target.
             for i in values.len() - names.len()..values.len() {
-                let first = bc::Reg(start.0 + i as u32);
+                let first = bc::Reg(start.0 + i as u8);
                 if values[i].0 == first {
                     continue;
                 }
                 let saved = self.temp()?;
-                self.op(bc::Opcode::Move, saved.0, first.0, 0, n)?;
+                self.op(bc::Opcode::Move, saved.operand(), first.operand(), 0, n)?;
                 let mut dest = first;
                 loop {
                     let (src, node) = &mut values[(dest.0 - start.0) as usize];
                     let src = std::mem::replace(src, dest);
                     let value = if src == first { saved } else { src };
-                    self.op(bc::Opcode::Move, dest.0, value.0, 0, *node)?;
+                    self.op(bc::Opcode::Move, dest.operand(), value.operand(), 0, *node)?;
                     if src == first {
                         break;
                     }
@@ -272,8 +278,8 @@ impl FunctionBuilder<'_, '_> {
             for (i, &(value, source)) in values.iter().enumerate() {
                 self.op(
                     bc::Opcode::Move,
-                    window.start.0 + i as u32,
-                    value.0,
+                    window.start.operand() + i as u32,
+                    value.operand(),
                     0,
                     source,
                 )?;
@@ -290,7 +296,7 @@ impl FunctionBuilder<'_, '_> {
             names,
         }))?;
         let out = if len == 0 { self.temp()? } else { window.start };
-        self.op(self.call_opcode(), out.0, descriptor.0, 0, n)?;
+        self.op(self.call_opcode(), out.operand(), descriptor.0, 0, n)?;
         self.check_call_result(n, out, contract)?;
         if len > 1 {
             self.release_window(
@@ -352,7 +358,7 @@ impl FunctionBuilder<'_, '_> {
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         self.l.b.span = self.span(n);
         let builder = self.temp()?;
-        self.op(bc::Opcode::ArgsNew, builder.0, 0, 0, n)?;
+        self.op(bc::Opcode::ArgsNew, builder.operand(), 0, 0, n)?;
         self.l
             .b
             .work(self.l.m.hir().elements(arguments).len() as u64)?;
@@ -381,7 +387,7 @@ impl FunctionBuilder<'_, '_> {
             } else {
                 (bc::Opcode::ArgsPush, 0)
             };
-            self.op(opcode, builder.0, value.0, symbol, arg)?;
+            self.op(opcode, builder.operand(), value.operand(), symbol, arg)?;
             self.release(value)?;
         }
         if let Some(children) = children {
@@ -390,7 +396,13 @@ impl FunctionBuilder<'_, '_> {
                 return Ok(None);
             };
             let name = self.l.name("children")?;
-            self.op(bc::Opcode::ArgsNamed, builder.0, value.0, name.0, children)?;
+            self.op(
+                bc::Opcode::ArgsNamed,
+                builder.operand(),
+                value.operand(),
+                name.0,
+                children,
+            )?;
             self.release(value)?;
         }
         self.l.b.span = self.span(n);
@@ -402,7 +414,7 @@ impl FunctionBuilder<'_, '_> {
             names: Vec::new(),
         }))?;
         let out = self.temp()?;
-        self.op(self.call_opcode(), out.0, descriptor.0, 0, n)?;
+        self.op(self.call_opcode(), out.operand(), descriptor.0, 0, n)?;
         self.check_call_result(n, out, contract)?;
         self.release(builder)?;
         Ok(Some(out))

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rebuild compiled Aside programs and ASB packages for B02. The interpreter accepts only the new 32-bit encoding. Each function has a 255-register limit. Array literals append elements in source order and stop on the first failed element check.
+
 - Replaced `Heap::try_write_host_properties` with `Heap::configure_host_properties`. Keep the returned batch rooted across budget yields and resume it with the same writes. `commit_property_batch` takes the batch and the work grant. It uses the values captured during preparation.
 
 - Removed the unused `standard_derived_commit` field from `NativeContract` and `NativeSupport` and the two `compact_derived_*` counters. `derived_starts` and `derived_outputs` count actual work.
@@ -16,7 +18,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Aside values now occupy 8 bytes. Hosts use `Heap::int` and `Heap::as_int` for the full signed 64-bit range and `RootHandle` to exchange object identities.
 
-- Exact VM snapshots now use format 9 for execution state, task stacks, open captures, boxed integers, fixed instance layouts and one weak subscription per observed source. Earlier exact snapshots are rejected. The `REELCHK2` container format is unchanged. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
+- Exact VM snapshots now use format 10 for byte-sized register indices, execution state, task stacks, open captures, boxed integers, fixed instance layouts and one weak subscription per observed source. Earlier exact snapshots are rejected. The `REELCHK2` container format is unchanged. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
 
 - VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
 

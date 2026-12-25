@@ -1,4 +1,4 @@
-//! Source/IR/B01 graph contracts only: no instruction or Value evaluator.
+//! Source/IR/B02 graph contracts only: no instruction or Value evaluator.
 use super::collections_locations::{assert_cleared, assert_live, calls, definition, pcs, text};
 use super::initializer_locals::dominators;
 use super::*;
@@ -19,7 +19,9 @@ fn reachable(f: &bc::RuntimeFunction, start: usize) -> Vec<bool> {
         match bc::instruction_spec(i.opcode).unwrap().flow {
             bc::Flow::Next => todo.push(f.code.next_pc(pc).unwrap().unwrap()),
             bc::Flow::Jump | bc::Flow::Leave => todo.push(i.operands[0] as usize),
-            bc::Flow::Branch => todo.extend([i.operands[1] as usize, i.operands[2] as usize]),
+            bc::Flow::Branch => {
+                todo.extend([i.operands[1] as usize, f.code.next_pc(pc).unwrap().unwrap()])
+            }
             _ => (),
         }
     }
@@ -35,10 +37,7 @@ fn under_guard(
         f,
         f.code.instruction(guard).unwrap().unwrap().operands[1] as usize,
     );
-    let value = reachable(
-        f,
-        f.code.instruction(guard).unwrap().unwrap().operands[2] as usize,
-    );
+    let value = reachable(f, f.code.next_pc(guard).unwrap().unwrap());
     let dom = dominators(c, id(c.program.package(), f));
     for &pc in operations {
         assert!(!null[pc], "null edge reaches {pc}");
@@ -80,7 +79,7 @@ fn null_result(c: &lowering::Compilation, f: &bc::RuntimeFunction, guards: &[usi
                 .unwrap()
                 .visit_registers(f, &i, |r, access| {
                     assert!(
-                        !(r.0 == out
+                        !(r.operand() == out
                             && matches!(access, bc::Access::Write | bc::Access::ReadWrite)),
                         "null exit overwrites result at {pc}"
                     );
@@ -275,12 +274,7 @@ fn null_coalescing_begins_after_chain_join_and_guards_its_own_rhs() {
             f.code.instruction(g[1]).unwrap().unwrap().operands[1] as usize
         )[rhs]
     );
-    assert!(
-        !reachable(
-            f,
-            f.code.instruction(g[1]).unwrap().unwrap().operands[2] as usize
-        )[rhs]
-    );
+    assert!(!reachable(f, f.code.next_pc(g[1]).unwrap().unwrap())[rhs]);
     assert!(
         reachable(
             f,
@@ -352,7 +346,7 @@ fn optional_call_preserves_callee_named_offsets_and_live_windows_across_rebindin
     assert_eq!(call.names[0].offset, 1);
     assert_eq!(p.symbols[call.names[0].name.index()], "中文");
     let get = pcs(f, bc::Opcode::MemberGet)[0];
-    let saved = definition(f, callee.0, cp[2]);
+    let saved = definition(f, callee.operand(), cp[2]);
     assert_eq!(
         f.code.instruction(saved).unwrap().unwrap().opcode,
         bc::Opcode::Move as u16
@@ -362,7 +356,7 @@ fn optional_call_preserves_callee_named_offsets_and_live_windows_across_rebindin
         f.code.instruction(get).unwrap().unwrap().operands[0]
     );
     assert!(saved < cp[0]);
-    assert_live(f, callee.0, saved, cp[2]);
+    assert_live(f, callee.operand(), saved, cp[2]);
     for &pc in &cp {
         let bc::Descriptor::Call(v) =
             &f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
@@ -372,7 +366,7 @@ fn optional_call_preserves_callee_named_offsets_and_live_windows_across_rebindin
         let bc::Arguments::Window(v) = v.arguments else {
             panic!()
         };
-        assert!(!(v.start.0..v.start.0 + v.len).contains(&callee.0));
+        assert!(!(v.start.operand()..v.start.operand() + v.len).contains(&callee.operand()));
     }
 }
 
@@ -804,7 +798,7 @@ fn sequential_chains_clear_temporaries_and_reuse_registers() {
             panic!()
         };
         for offset in 0..w.len {
-            assert_cleared(f, w.start.0 + offset, pc);
+            assert_cleared(f, w.start.operand() + offset, pc);
         }
     }
 }

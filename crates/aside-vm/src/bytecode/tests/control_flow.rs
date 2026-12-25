@@ -5,7 +5,7 @@ use super::*;
 fn every_normal_handler_entry_and_cleanup_bypass_is_rejected() {
     for instruction in [
         Instruction::new(Opcode::Jump, 2, 0, 0),
-        Instruction::new(Opcode::BranchBool, 0, 2, 6),
+        Instruction::new(Opcode::BranchBool, 0, 6, 0),
         Instruction::new(Opcode::Move, 0, 0, 0),
         Instruction::new(Opcode::Jump, 6, 0, 0),
     ] {

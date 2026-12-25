@@ -229,7 +229,7 @@ pub(super) fn instruction_target(
         return super::targets::await_target(
             program,
             f,
-            Reg(instruction.operands[1]),
+            Reg(instruction.operands[1] as u8),
             pc,
             host_types,
             b,

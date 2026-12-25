@@ -931,8 +931,8 @@ fn sequential_catches_reuse_one_activation_and_helpers_observe_only_the_active_c
         i(Opcode::Call, 1, 0, 0),
         i(Opcode::Leave, 7, 0, 0),
         i(Opcode::Add, 2, 2, 4),
-        i(Opcode::Lt, 0, 2, 3),
-        i(Opcode::BranchBool, 0, 3, 10),
+        i(Opcode::Ge, 0, 2, 3),
+        i(Opcode::BranchBool, 0, 3, 0),
         i(Opcode::Return, 2, 0, 0),
     ];
     let Descriptor::Call(call) = &mut f.descriptors[0] else {

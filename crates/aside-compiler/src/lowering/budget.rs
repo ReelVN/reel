@@ -10,7 +10,8 @@ pub(crate) struct Budget {
     pub source: Option<aside_vm::bytecode::SourceId>,
 }
 impl Budget {
-    pub fn new(limits: Limits) -> Self {
+    pub fn new(mut limits: Limits) -> Self {
+        limits.max_registers = limits.max_registers.min(bc::MAX_REGISTERS);
         Self {
             limits,
             stats: Stats::default(),

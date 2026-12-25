@@ -170,18 +170,15 @@ fn initializer_fault_does_not_start_story_entry() {
 
 #[test]
 fn entry_window_capacity_failure_is_a_stable_host_failure() {
-    // A real, legal large array expression creates a large entry register
-    // window while the module initializer stays small. No bytecode simulation.
-    let text = format!(
-        "fn main() {{ let values = [{}]; }}",
-        vec!["null"; 2048].join(",")
-    );
+    let locals = (0..192)
+        .map(|i| format!("let v{i} = {i};"))
+        .collect::<String>();
+    let text = format!("fn main() {{ {locals} }}");
     let story = source::compile_story(&text, "story", 1, "main").unwrap();
     let p = story.program.package();
     let entry_window = p.functions[story.entry.index()].register_count;
     let init_window = p.functions[story.initializer.index()].register_count;
-    assert!(entry_window > 1024);
-    assert!(init_window < entry_window / 2);
+    assert!(init_window < entry_window);
     let entry = story.entry;
     let mut limits = VmLimits {
         max_tasks: 1,

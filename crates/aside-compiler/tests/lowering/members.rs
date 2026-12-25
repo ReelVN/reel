@@ -296,7 +296,7 @@ fn member_callees_precede_arguments_and_do_not_inject_self() {
     assert_eq!(
         call.target,
         bc::CallTarget::Register(bc::Reg(
-            f.code.instruction(gets[0]).unwrap().unwrap().operands[0]
+            f.code.instruction(gets[0]).unwrap().unwrap().operands[0] as u8
         ))
     );
     let bc::Arguments::Window(window) = call.arguments else {
@@ -358,7 +358,7 @@ fn member_callees_precede_arguments_and_do_not_inject_self() {
     assert_eq!(
         call.target,
         bc::CallTarget::Register(bc::Reg(
-            f.code.instruction(get).unwrap().unwrap().operands[0]
+            f.code.instruction(get).unwrap().unwrap().operands[0] as u8
         ))
     );
 }
@@ -599,7 +599,7 @@ fn member_positions_and_symbols_obey_register_work_capacity_and_depth_limits() {
                 assert!(!binding.mutable);
                 assert_eq!(
                     binding.storage,
-                    bc::BindingStorage::Value(bc::Reg(receiver))
+                    bc::BindingStorage::Value(bc::Reg(receiver as u8))
                 );
                 assert!(matches!(
                     binding.initialization,

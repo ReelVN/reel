@@ -404,15 +404,18 @@ impl Wire for RecordFieldType {
     }
 }
 impl Wire for RegWindow {
-    const MIN: usize = 8;
+    const MIN: usize = 5;
     fn put(&self, w: &mut Writer) -> Result<(), Error> {
         self.start.0.put(w)?;
         self.len.put(w)
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let start = u32::get(r)?;
+        let start = u8::get(r)?;
         let len = u32::get(r)?;
-        if start.checked_add(len).is_none_or(|end| end > r.registers) {
+        if u32::from(start)
+            .checked_add(len)
+            .is_none_or(|end| end > r.registers)
+        {
             return Err(r.error(ErrorKind::Window, "register window"));
         }
         Ok(Self {
@@ -512,9 +515,10 @@ impl Wire for Descriptor {
                 2u8.put(w)?;
                 x.put(w)?
             }
-            Self::Sequence(x) => {
+            Self::Sequence(x, ty) => {
                 3u8.put(w)?;
-                x.put(w)?
+                x.put(w)?;
+                ty.put(w)?
             }
             Self::Dict(x) => {
                 4u8.put(w)?;
@@ -569,7 +573,7 @@ impl Wire for Descriptor {
                 captures: Wire::get(r)?,
             }),
             2 => Ok(Self::Call(Wire::get(r)?)),
-            3 => Ok(Self::Sequence(Wire::get(r)?)),
+            3 => Ok(Self::Sequence(Wire::get(r)?, Wire::get(r)?)),
             4 => Ok(Self::Dict(Wire::get(r)?)),
             10 => Ok(Self::DictSources(Wire::get(r)?)),
             5 => Ok(Self::Class(Wire::get(r)?)),

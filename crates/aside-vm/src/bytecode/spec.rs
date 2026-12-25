@@ -76,7 +76,6 @@ pub struct InstructionSpec {
     pub opcode: Opcode,
     pub mnemonic: &'static str,
     pub operands: [OperandKind; 3],
-    pub allowed_flags: u16,
     pub flow: Flow,
     pub may_throw: bool,
     pub suspension: Suspension,
@@ -92,7 +91,7 @@ macro_rules! instructions {
         pub enum Opcode { $($name = $number,)+ }
         pub static INSTRUCTION_SPECS: &[InstructionSpec] = &[$(
             InstructionSpec { opcode: Opcode::$name, mnemonic: stringify!($name),
-                operands: [$a, $b, $c], allowed_flags: 0, flow: Flow::$flow,
+                operands: [$a, $b, $c], flow: Flow::$flow,
                 may_throw: $throws, suspension: Suspension::$suspend, budget_resumable: true,
                 unwind: match Flow::$flow { Flow::Throw=>Unwind::Raise, Flow::Return|Flow::Leave=>Unwind::Exit, Flow::EndFinally=>Unwind::ResumeActive, _=>Unwind::None },
                 semantic_rule: semantic_rule(Opcode::$name) },
@@ -157,8 +156,8 @@ instructions! {
     CheckType = 0x0028 => [ReadReg, Type, Unused], Next, true, None;
     EqNumber = 0x0029 => [WriteReg, ReadReg, Const], Next, true, None;
     Jump = 0x0030 => [Pc, Unused, Unused], Jump, false, None;
-    BranchBool = 0x0031 => [ReadReg, Pc, Pc], Branch, true, None;
-    BranchNull = 0x0032 => [ReadReg, Pc, Pc], Branch, false, None;
+    BranchBool = 0x0031 => [ReadReg, Pc, Unused], Branch, true, None;
+    BranchNull = 0x0032 => [ReadReg, Pc, Unused], Branch, false, None;
     MakeClosure = 0x0040 => [WriteReg, Descriptor(D::Closure), Unused], Next, true, None;
     Call = 0x0041 => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
     Return = 0x0042 => [ReadReg, Unused, Unused], Return, true, None;
@@ -197,19 +196,18 @@ instructions! {
     SuperRef = 0x006a => [WriteReg, Unused, Unused], Next, true, None;
     ChildrenSpread = 0x006b => [ReadReg, ReadReg, Unused], Next, true, None;
     PatternField = 0x006c => [ReadWriteReg, ReadReg, WriteReg], Next, true, None;
-    MakeTypedArray = 0x006d => [WriteReg, Descriptor(D::Sequence), Type], Next, true, None;
     Throw = 0x0070 => [ReadReg, Unused, Unused], Throw, true, None;
     Rethrow = 0x0071 => [Unused, Unused, Unused], Throw, true, None;
     Leave = 0x0072 => [Pc, Unused, Unused], Leave, true, None;
     EndFinally = 0x0073 => [Region, Unused, Unused], EndFinally, true, None;
-    Yield = 0x0080 => [WriteReg, ReadReg, Unused], Next, true, Yield;
-    Await = 0x0081 => [WriteReg, ReadReg, Unused], Next, true, Wait;
-    Spawn = 0x0082 => [WriteReg, Descriptor(D::Spawn), Unused], Next, true, None;
-    Cancel = 0x0083 => [ReadReg, ReadReg, Unused], Next, true, None;
-    ThreadNew = 0x0084 => [WriteReg, ReadReg, Unused], Next, true, None;
-    ThreadResume = 0x0085 => [WriteReg, ReadReg, ReadReg], Next, true, None;
-    ThreadSuspend = 0x0086 => [WriteReg, ReadReg, Unused], Next, true, Thread;
-    ThreadClose = 0x0087 => [ReadReg, Unused, Unused], Next, true, None;
+    Yield = 0x0074 => [WriteReg, ReadReg, Unused], Next, true, Yield;
+    Await = 0x0075 => [WriteReg, ReadReg, Unused], Next, true, Wait;
+    Spawn = 0x0076 => [WriteReg, Descriptor(D::Spawn), Unused], Next, true, None;
+    Cancel = 0x0077 => [ReadReg, ReadReg, Unused], Next, true, None;
+    ThreadNew = 0x0078 => [WriteReg, ReadReg, Unused], Next, true, None;
+    ThreadResume = 0x0079 => [WriteReg, ReadReg, ReadReg], Next, true, None;
+    ThreadSuspend = 0x007a => [WriteReg, ReadReg, Unused], Next, true, Thread;
+    ThreadClose = 0x007b => [ReadReg, Unused, Unused], Next, true, None;
 }
 /// Finds a specification through the frozen opcode domain in constant time.
 /// Unknown values and unused opcode slots return `None`.
@@ -265,9 +263,17 @@ impl InstructionSpec {
                         .ok_or_else(|| Error::new(ErrorKind::Index, "cell binding contract"))?;
                     visitor.emit(binding.storage.reg(), Access::Write)?;
                 }
-                ReadReg => visitor.emit(Reg(operand), Access::Read)?,
-                WriteReg => visitor.emit(Reg(operand), Access::Write)?,
-                ReadWriteReg => visitor.emit(Reg(operand), Access::ReadWrite)?,
+                ReadReg | WriteReg | ReadWriteReg => {
+                    if operand >= MAX_REGISTERS {
+                        return Err(Error::new(ErrorKind::Index, "register"));
+                    }
+                    let access = match kind {
+                        ReadReg => Access::Read,
+                        WriteReg => Access::Write,
+                        _ => Access::ReadWrite,
+                    };
+                    visitor.emit(Reg(operand as u8), access)?;
+                }
                 BindingRead | BindingWrite | BindingInit => {
                     let binding = f
                         .bindings
@@ -308,14 +314,15 @@ where
         Ok(())
     }
     fn window(&mut self, window: RegWindow) -> Result<(), Error> {
+        self.work(window.len as u64)?;
         let end = window
             .start
-            .0
+            .operand()
             .checked_add(window.len)
+            .filter(|&end| end <= MAX_REGISTERS)
             .ok_or_else(|| Error::new(ErrorKind::Window, "register window overflow"))?;
-        self.work(window.len as u64)?;
-        for reg in window.start.0..end {
-            (self.visit)(Reg(reg), Access::Read);
+        for reg in window.start.operand()..end {
+            (self.visit)(Reg(reg as u8), Access::Read);
         }
         Ok(())
     }
@@ -381,7 +388,7 @@ impl super::Descriptor {
         match self {
             Self::Closure { captures, .. } => visitor.captures(f, captures)?,
             Self::Call(call) => call.visit_registers(visitor)?,
-            Self::Sequence(window) => visitor.window(*window)?,
+            Self::Sequence(window, _) => visitor.window(*window)?,
             Self::Dict(pairs) => {
                 visitor.work(pairs.len() as u64)?;
                 for pair in pairs {

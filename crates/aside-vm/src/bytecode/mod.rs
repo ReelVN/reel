@@ -22,6 +22,7 @@ pub use crate::{HostCallableSupport, HostMethodSupport, HostTypeSupport};
 pub(crate) use code_residency::CodeWindow;
 pub use code_residency::{CodeCacheStats, CodeStore};
 pub use codec::{decode, encode};
+pub(crate) use compact::Word;
 pub use compact::{CompactCode, CompactIter, InstructionSequence, ResidentCodeReader};
 use descriptors::DescriptorInterner;
 pub use descriptors::{DescriptorSequence, SharedDescriptors};
@@ -64,7 +65,7 @@ impl Default for Limits {
         Self {
             max_bytes: isize::MAX as usize,
             max_records: u32::MAX,
-            max_registers: u32::MAX,
+            max_registers: MAX_REGISTERS,
             max_allocation_bytes: isize::MAX as usize,
             max_work: u64::MAX,
         }
@@ -109,7 +110,6 @@ pub enum ErrorKind {
     Index,
     Window,
     Opcode,
-    Flags,
     Signature,
     Capture,
     Region,

@@ -1,4 +1,4 @@
-//! Executable host protocol: source -> B01 codec -> shared VM native wait frames.
+//! Executable host protocol: source -> B02 codec -> shared VM native wait frames.
 use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
 use aside_vm::{
     CauseKind, GcBudget, GcPhase, RootKind, RootOwner, SessionEpoch, Value, bytecode as bc,

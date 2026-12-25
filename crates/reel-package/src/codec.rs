@@ -11,7 +11,7 @@ pub const MAGIC: &[u8; 8] = b"REELASB\0";
 pub const VERSION: u16 = 1;
 pub const HEADER_LEN: usize = 72;
 pub const INDEX_ENTRY_LEN: usize = 56;
-const B01: u32 = 1;
+const BYTECODE: u32 = 1;
 const METADATA: u32 = 2;
 const DISTRIBUTION: u32 = 3;
 const EFFECTS: u32 = 4;
@@ -35,7 +35,7 @@ pub fn encode(
     require(
         bytecode.len() <= limits.bytecode.max_bytes,
         ErrorKind::Limit,
-        "B01 byte budget exceeded",
+        "B02 byte budget exceeded",
     )?;
     budget.charge(bytecode.len())?;
     let bytecode_hash = blake3::hash(bytecode);
@@ -66,7 +66,7 @@ pub fn encode(
     let distribution_bytes = distribution.as_deref().unwrap_or_default();
     budget.charge(distribution_bytes.len())?;
     let sections = [
-        (B01, bytecode),
+        (BYTECODE, bytecode),
         (METADATA, json.as_slice()),
         (DISTRIBUTION, distribution_bytes),
         (EFFECTS, effect_bytes.as_slice()),
@@ -104,7 +104,7 @@ pub fn encode(
     }
     let mut offset = HEADER_LEN;
     for (kind, bytes) in sections {
-        let hash = if kind == B01 {
+        let hash = if kind == BYTECODE {
             bytecode_hash
         } else {
             blake3::hash(bytes)
@@ -197,7 +197,7 @@ fn decode_sections<'a>(
         let bytes = read(section)?;
         check_digest(&bytes, &section.digest)?;
         match section.kind {
-            B01 => {
+            BYTECODE => {
                 let decoded = bc::VerifiedProgram::decode(&bytes, limits.bytecode)
                     .map_err(|e| Error::new(ErrorKind::Bytecode, e.to_string()))?;
                 budget.charge(bytes.len())?;
@@ -210,7 +210,7 @@ fn decode_sections<'a>(
             _ => (),
         }
     }
-    let (program, digest) = program.expect("required B01");
+    let (program, digest) = program.expect("required B02");
     let metadata = metadata.expect("required metadata");
     metadata.validate(&program, digest.into(), limits, budget)?;
     effects.validate(&program, limits, budget)?;
@@ -381,7 +381,7 @@ fn parse_index(
         let flags = u32_at(entry, 4);
         require(kinds.insert(kind), Encoding, "duplicate section kind")?;
         require(flags & !REQUIRED == 0, Version, "unknown section flags")?;
-        if matches!(kind, B01 | METADATA | DISTRIBUTION | EFFECTS | RESUME) {
+        if matches!(kind, BYTECODE | METADATA | DISTRIBUTION | EFFECTS | RESUME) {
             require(flags == REQUIRED, Encoding, "core section must be required")?;
         } else {
             require(flags == 0, Version, "unknown required section")?;
@@ -392,11 +392,11 @@ fn parse_index(
             Encoding,
             "section overlaps header/index or is empty",
         )?;
-        if kind == B01 {
+        if kind == BYTECODE {
             require(
                 section.len() <= limits.bytecode.max_bytes,
                 Limit,
-                "B01 byte budget exceeded",
+                "B02 byte budget exceeded",
             )?;
         } else if matches!(kind, METADATA | DISTRIBUTION | EFFECTS | RESUME) {
             require(
@@ -411,7 +411,7 @@ fn parse_index(
             digest: entry[24..56].try_into().unwrap(),
         });
     }
-    require(kinds.contains(&B01), Encoding, "missing B01 section")?;
+    require(kinds.contains(&BYTECODE), Encoding, "missing B02 section")?;
     require(
         kinds.contains(&METADATA),
         Encoding,

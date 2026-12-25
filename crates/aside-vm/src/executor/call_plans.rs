@@ -85,7 +85,7 @@ impl Vm {
         op: Opcode,
     ) -> Result<bool, FaultKind> {
         let [dest, index, _] = s.instruction.expect("fetched call").operands;
-        let dest = Reg(dest);
+        let dest = Reg(dest as u8);
         let descriptor = DescriptorId(index);
         let code = &self.program.package().functions[s.code.function.index()];
         let Descriptor::Call(call) = &code.descriptors[descriptor.index()] else {

@@ -85,8 +85,170 @@ pub(super) fn encode_pc(pcs: &[u32], target: Pc, unverified: bool) -> Result<Pc,
     Err(Error::new(ErrorKind::Index, "encoding PC"))
 }
 
-const FIRST_WIDE: u32 = (1 << 21) - 1;
-const PACKED_BC: u32 = 1 << 10;
+// The same word layout serves assembly, admission and execution. Logical
+// instructions use absolute labels. Only the packed stream uses displacements.
+const EXTENDED: u32 = 0x80;
+const EXTRA_ARG: u32 = 0xff;
+
+#[derive(Clone, Copy)]
+enum Form {
+    Abc,
+    Abx,
+    // These operations name the binding or region before the register.
+    AbxReversed,
+    Asbx,
+    Sax,
+}
+const FORMS: [Form; 128] = {
+    use OperandKind::*;
+    let mut table = [Form::Abc; 128];
+    let mut n = 0;
+    while n < super::INSTRUCTION_SPECS.len() {
+        let spec = &super::INSTRUCTION_SPECS[n];
+        let op = spec.opcode as usize;
+        assert!(op < 127);
+        table[op] = match spec.operands {
+            [Pc, _, _] => Form::Sax,
+            [_, Pc, _] => Form::Asbx,
+            [Binding | BindingInit | BindingWrite | Region, _, _] => Form::AbxReversed,
+            [
+                _,
+                Const | Descriptor(_) | Capture | Type | BindingRead | Symbol,
+                Unused,
+            ] => Form::Abx,
+            _ => Form::Abc,
+        };
+        n += 1;
+    }
+    table
+};
+
+#[inline]
+pub(super) fn word_len(head: u32) -> usize {
+    1 + ((head >> 7) & 1) as usize
+}
+
+// Two words per intervening instruction is the upper bound. This keeps
+// label placement independent of the order in which jumps are resolved.
+pub(super) fn ordinal_len(pc: usize, i: &Instruction) -> Result<usize, Error> {
+    let spec = instruction_spec(i.opcode).ok_or_else(|| Error::new(ErrorKind::Opcode, "opcode"))?;
+    let [a, b, c] = i.operands;
+    let wide = match FORMS[spec.opcode as usize] {
+        Form::Abc => c > 255,
+        Form::Abx => b > 65535,
+        Form::AbxReversed => a > 65535,
+        Form::Asbx => i16::try_from(2 * (i64::from(b) - pc as i64)).is_err(),
+        Form::Sax => !(-0x40_0000..0x40_0000).contains(&(i64::from(a) - pc as i64)),
+    };
+    Ok(1 + usize::from(wide))
+}
+
+pub(super) fn pack(i: Instruction, pc: u32, wide: bool) -> (u32, Option<u32>) {
+    let [a, b, c] = i.operands;
+    let (first, high) = match FORMS[i.opcode as usize] {
+        Form::Abc => (a | b << 8 | c << 16, c >> 8),
+        Form::Abx => (a | b << 8, b >> 16),
+        Form::AbxReversed => (b | a << 8, a >> 16),
+        Form::Asbx => {
+            let offset = b.wrapping_sub(pc);
+            (a | offset << 8, offset >> 16)
+        }
+        Form::Sax => {
+            let offset = a.wrapping_sub(pc);
+            (offset, offset >> 24)
+        }
+    };
+    (
+        u32::from(i.opcode) | first << 8 | if wide { EXTENDED } else { 0 },
+        wide.then_some(EXTRA_ARG | high << 8),
+    )
+}
+
+/// A head and the next physical word. Only the extension flag makes the
+/// second word part of this instruction. Dispatch reads fields on demand.
+#[derive(Clone, Copy)]
+pub(crate) struct Word(u32, u32);
+
+impl Word {
+    #[inline(always)]
+    pub(crate) fn read(pair: &[u8; 8]) -> Self {
+        let raw = u64::from_le_bytes(*pair);
+        Self(raw as u32, (raw >> 32) as u32)
+    }
+
+    pub(crate) fn cached(i: Instruction, pc: u32, end: u32) -> Self {
+        let (head, extra) = pack(i, pc, end - pc == 2);
+        Self(head, extra.unwrap_or(0))
+    }
+
+    #[inline(always)]
+    pub(crate) fn opcode(self) -> u8 {
+        self.0 as u8 & 127
+    }
+
+    #[inline(always)]
+    pub(crate) fn end(self, pc: u32) -> u32 {
+        pc + word_len(self.0) as u32
+    }
+
+    #[inline(always)]
+    pub(crate) fn registers(self) -> [u32; 3] {
+        [(self.0 >> 8) & 255, (self.0 >> 16) & 255, self.0 >> 24]
+    }
+
+    #[inline(always)]
+    fn high(self) -> u32 {
+        if self.0 & EXTENDED == 0 {
+            0
+        } else {
+            self.1 >> 8
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn index_c(self) -> u32 {
+        (self.0 >> 24) | self.high() << 8
+    }
+
+    #[inline(always)]
+    pub(crate) fn bx(self) -> u32 {
+        (self.0 >> 16) | self.high() << 16
+    }
+
+    #[inline(always)]
+    pub(crate) fn branch(self, pc: u32) -> u32 {
+        let offset = if self.0 & EXTENDED == 0 {
+            (self.0 as i32 >> 16) as u32
+        } else {
+            self.bx()
+        };
+        pc.wrapping_add(offset)
+    }
+
+    #[inline(always)]
+    pub(crate) fn jump(self, pc: u32) -> u32 {
+        let offset = if self.0 & EXTENDED == 0 {
+            (self.0 as i32 >> 8) as u32
+        } else {
+            self.0 >> 8 | self.high() << 24
+        };
+        pc.wrapping_add(offset)
+    }
+
+    #[inline]
+    pub(crate) fn instruction(self, pc: u32) -> Instruction {
+        let opcode = self.opcode() as u16;
+        let [a, b, _] = self.registers();
+        let operands = match FORMS[opcode as usize] {
+            Form::Abc => [a, b, self.index_c()],
+            Form::Abx => [a, self.bx(), 0],
+            Form::AbxReversed => [self.bx(), a, 0],
+            Form::Asbx => [a, self.branch(pc), 0],
+            Form::Sax => [self.jump(pc), 0, 0],
+        };
+        Instruction { opcode, operands }
+    }
+}
 
 /// A function range in the program's shared compressed words and boundary bitmap.
 #[derive(Clone, Debug, Default)]
@@ -156,43 +318,15 @@ impl CompactCode {
     pub(crate) fn start(&self) -> u32 {
         self.start
     }
-    pub(crate) fn shape(i: &Instruction) -> Result<(u32, bool, bool, usize), Error> {
-        let spec = instruction_spec(i.opcode)
-            .ok_or_else(|| Error::new(ErrorKind::Opcode, "compact opcode"))?;
-        Ok(Self::shape_for(i, spec))
-    }
-    pub(super) fn shape_for(i: &Instruction, spec: &InstructionSpec) -> (u32, bool, bool, usize) {
-        let [a, b, c] = i.operands;
-        let wide = a >= FIRST_WIDE || spec.operands[0] == OperandKind::Pc;
-        let pc_pair = spec.operands[1..].contains(&OperandKind::Pc);
-        let packed = !pc_pair && c != 0 && b <= u16::MAX.into() && c <= u16::MAX.into();
-        let pair = if pc_pair {
-            2
-        } else if packed {
-            1
-        } else if c != 0 {
-            2
-        } else {
-            usize::from(b != 0)
-        };
-        let tail = usize::from(wide) + pair;
-        let head = u32::from(i.opcode)
-            | (tail as u32) << 8
-            | (if packed { PACKED_BC } else { 0 })
-            | (if wide { FIRST_WIDE } else { a }) << 11;
-        (head, wide, packed, tail)
-    }
-    /// PC operands always take their full width. Rebasing a jump cannot change
-    /// the size of its instruction or the position of a later target.
     pub(super) fn ordinal_pcs(code: &[Instruction], pcs: &mut Vec<u32>) -> Result<(), Error> {
         pcs.clear();
         pcs.try_reserve_exact(code.len() + 1)
             .map_err(|_| Error::new(ErrorKind::Allocation, "PC mapping"))?;
         let mut words = 0u32;
-        for instruction in code {
+        for (ordinal, instruction) in code.iter().enumerate() {
             pcs.push(words);
             words = words
-                .checked_add(1 + Self::shape(instruction)?.3 as u32)
+                .checked_add(ordinal_len(ordinal, instruction)? as u32)
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "word PC"))?;
         }
         pcs.push(words);
@@ -240,75 +374,54 @@ impl CompactCode {
         let mut count = 0;
         while pc < words {
             let head = get(pc)?;
-            let (i, next) = Self::parse_at(pc, head, words, &mut get)?;
-            let spec = instruction_spec(i.opcode)
-                .ok_or_else(|| Error::new(ErrorKind::Opcode, "compact opcode"))?;
-            let (canonical, _, _, tail) = Self::shape_for(&i, spec);
-            if head != canonical || next != pc + 1 + tail {
-                return Err(Error::new(
-                    ErrorKind::Encoding,
-                    "noncanonical compact instruction",
-                ));
+            let spec = instruction_spec((head & 127) as u16)
+                .ok_or_else(|| Error::new(ErrorKind::Opcode, "expected instruction head"))?;
+            let extra = if head & EXTENDED == 0 {
+                0
+            } else {
+                if pc + 1 >= words {
+                    return Err(Error::new(ErrorKind::Truncated, "missing ExtraArg"));
+                }
+                let word = get(pc + 1)?;
+                if word & 255 != EXTRA_ARG {
+                    return Err(Error::new(ErrorKind::Encoding, "expected ExtraArg"));
+                }
+                word
+            };
+            let word = Word(head, extra);
+            let i = word.instruction(pc as u32);
+            let end = word.end(pc as u32);
+            if extra != 0 {
+                let high = extra >> 8;
+                let valid = match FORMS[i.opcode as usize] {
+                    Form::Abc => {
+                        high != 0
+                            && !matches!(
+                                spec.operands[2],
+                                OperandKind::Unused
+                                    | OperandKind::ReadReg
+                                    | OperandKind::WriteReg
+                                    | OperandKind::ReadWriteReg
+                            )
+                    }
+                    Form::Abx | Form::AbxReversed => (1..=65535).contains(&high),
+                    Form::Asbx => high <= 65535 && ordinal_len(pc, &i)? == 2,
+                    Form::Sax => high <= 255 && ordinal_len(pc, &i)? == 2,
+                };
+                if !valid {
+                    return Err(Error::new(ErrorKind::Encoding, "invalid ExtraArg payload"));
+                }
             }
             for (kind, value) in spec.operands.iter().zip(i.operands) {
                 if *kind == OperandKind::Unused && value != 0 {
-                    return Err(Error::new(ErrorKind::Encoding, "unused compact operand"));
+                    return Err(Error::new(ErrorKind::Encoding, "unused operand"));
                 }
             }
             check(pc, &i, spec)?;
-            pc = next;
+            pc = end as usize;
             count += 1;
         }
         Ok(count)
-    }
-    fn parse_at(
-        pc: usize,
-        head: u32,
-        words: usize,
-        get: &mut impl FnMut(usize) -> Result<u32, Error>,
-    ) -> Result<(Instruction, usize), Error> {
-        let tail = ((head >> 8) & 3) as usize;
-        let end = pc
-            .checked_add(1 + tail)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "instruction word extent"))?;
-        if end > words {
-            return Err(Error::new(ErrorKind::Truncated, "compact instruction tail"));
-        }
-        let mut values = [head >> 11, 0, 0];
-        let mut cursor = pc + 1;
-        if values[0] == FIRST_WIDE {
-            if cursor == end {
-                return Err(Error::new(ErrorKind::Encoding, "wide first operand"));
-            }
-            values[0] = get(cursor)?;
-            cursor += 1;
-        }
-        if head & PACKED_BC != 0 {
-            if cursor + 1 != end {
-                return Err(Error::new(ErrorKind::Encoding, "packed operand tail"));
-            }
-            let pair = get(cursor)?;
-            values[1] = pair & 0xffff;
-            values[2] = pair >> 16;
-        } else {
-            if end - cursor > 2 {
-                return Err(Error::new(ErrorKind::Encoding, "compact operand tail"));
-            }
-            if cursor < end {
-                values[1] = get(cursor)?;
-            }
-            if cursor + 1 < end {
-                values[2] = get(cursor + 1)?;
-            }
-        }
-        Ok((
-            Instruction {
-                opcode: (head & 0xff) as u16,
-                flags: 0,
-                operands: values,
-            },
-            end,
-        ))
     }
     /// Fetch at an admitted runtime PC. No boundary-table load is needed here.
     #[inline]
@@ -330,128 +443,35 @@ impl CompactCode {
         window: &mut CodeWindow,
         admit: &mut impl FnMut(u64, u64) -> bool,
     ) -> Result<Option<(Instruction, usize)>, Error> {
+        Ok(self
+            .fetch_word(pc, window, admit)?
+            .map(|word| (word.instruction(pc as u32), word.end(pc as u32) as usize)))
+    }
+    pub(crate) fn fetch_word(
+        &self,
+        pc: usize,
+        window: &mut CodeWindow,
+        admit: &mut impl FnMut(u64, u64) -> bool,
+    ) -> Result<Option<Word>, Error> {
         let store = self.store.as_ref().expect("admitted instruction");
         let global = self.start as usize + pc;
-        if let Some(words) = window.hot_quad(store, global) {
-            return Ok(Some(Self::decode_quad(words, pc)));
-        }
-        macro_rules! read {
-            ($pc:expr) => {
-                match store.word_budgeted(self.start as usize + $pc, window, admit)? {
-                    Some(word) => word,
-                    None => return Ok(None),
-                }
-            };
-        }
-        let head = read!(pc);
-        if let Some(words) = window.hot_quad(store, global) {
-            return Ok(Some(Self::decode_quad(words, pc)));
-        }
-        let mut cursor = pc + 1;
-        let end = cursor + ((head >> 8) & 3) as usize;
-        let mut values = [head >> 11, 0, 0];
-        if values[0] == FIRST_WIDE {
-            values[0] = read!(cursor);
-            cursor += 1;
-        }
-        if head & PACKED_BC != 0 {
-            let pair = read!(cursor);
-            values[1] = pair & 0xffff;
-            values[2] = pair >> 16;
+        let word = if let Some(bytes) = window.hot_pair(store, global) {
+            Word::read(bytes)
         } else {
-            if cursor < end {
-                values[1] = read!(cursor);
-            }
-            if cursor + 1 < end {
-                values[2] = read!(cursor + 1);
-            }
-        }
-        Ok(Some((
-            Instruction {
-                opcode: (head & 0xff) as u16,
-                flags: 0,
-                operands: values,
-            },
-            end,
-        )))
-    }
-    /// Decode one instruction directly from a resident page slice at word `offset_words`,
-    /// returning `(opcode, a, b, c, next_pc)` without constructing an intermediate `Instruction`
-    /// or consulting `instruction_spec`. Caller guarantees `(offset_words + 4) * 4 <= bytes.len()`.
-    #[inline(always)]
-    pub(crate) fn decode_page_at(
-        bytes: &[u8],
-        offset_words: usize,
-        pc: u32,
-    ) -> (u8, u32, u32, u32, u32) {
-        let s = offset_words * 4;
-        let head = u32::from_le_bytes([bytes[s], bytes[s + 1], bytes[s + 2], bytes[s + 3]]);
-        let op = (head & 0xff) as u8;
-        let tail = (head >> 8) & 3;
-        let next_pc = pc + 1 + tail;
-        if tail == 0 {
-            return (op, head >> 11, 0, 0, next_pc);
-        }
-        let w1 = u32::from_le_bytes([bytes[s + 4], bytes[s + 5], bytes[s + 6], bytes[s + 7]]);
-        if tail == 1 {
-            if head & PACKED_BC != 0 {
-                return (op, head >> 11, w1 & 0xffff, w1 >> 16, next_pc);
-            }
-            let a = head >> 11;
-            if a == FIRST_WIDE {
-                return (op, w1, 0, 0, next_pc);
-            }
-            return (op, a, w1, 0, next_pc);
-        }
-        let w2 = u32::from_le_bytes([bytes[s + 8], bytes[s + 9], bytes[s + 10], bytes[s + 11]]);
-        let a_raw = head >> 11;
-        if a_raw == FIRST_WIDE {
-            if head & PACKED_BC != 0 {
-                return (op, w1, w2 & 0xffff, w2 >> 16, next_pc);
-            }
-            let c = if tail == 3 {
-                u32::from_le_bytes([bytes[s + 12], bytes[s + 13], bytes[s + 14], bytes[s + 15]])
+            let Some(head) = store.word_budgeted(global, window, admit)? else {
+                return Ok(None);
+            };
+            let extra = if head & EXTENDED != 0 {
+                let Some(word) = store.word_budgeted(global + 1, window, admit)? else {
+                    return Ok(None);
+                };
+                word
             } else {
                 0
             };
-            return (op, w1, w2, c, next_pc);
-        }
-        (op, a_raw, w1, w2, next_pc)
-    }
-
-    #[inline]
-    fn decode_quad(raw: &[u8; 16], pc: usize) -> (Instruction, usize) {
-        let head = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-        let first = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
-        let second = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
-        let third = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]);
-        let tail = ((head >> 8) & 3) as usize;
-        let wide = head >> 11 == FIRST_WIDE;
-        let (a, pair, last) = if wide {
-            (first, second, third)
-        } else {
-            (head >> 11, first, second)
+            Word(head, extra)
         };
-        let (b, c) = if head & PACKED_BC != 0 {
-            (pair & 0xffff, pair >> 16)
-        } else {
-            (
-                if tail > usize::from(wide) { pair } else { 0 },
-                if tail > usize::from(wide) + 1 {
-                    last
-                } else {
-                    0
-                },
-            )
-        };
-        (
-            Instruction {
-                opcode: (head & 0xff) as u16,
-                flags: 0,
-                operands: [a, b, c],
-            },
-            pc + 1 + tail,
-        )
+        Ok(Some(word))
     }
     #[inline]
     pub fn len(&self) -> usize {
@@ -748,68 +768,44 @@ mod tests {
     use super::*;
     use crate::bytecode::Opcode;
     #[test]
-    fn words_preserve_zero_pairs_wide_values_and_word_pc_boundaries() {
-        let values = [
-            0,
-            1,
-            u16::MAX as u32,
-            1 << 16,
-            FIRST_WIDE - 1,
-            FIRST_WIDE,
-            u32::MAX,
+    fn extensions_are_part_of_the_preceding_instruction() {
+        let code = [
+            Instruction::new(Opcode::Add, 254, 2, 1),
+            Instruction::new(Opcode::LoadConst, 1, 65535, 0),
+            Instruction::new(Opcode::LoadConst, 2, 65536, 0),
+            Instruction::new(Opcode::MemberGet, 3, 0, u32::MAX),
+            Instruction::new(Opcode::BranchBool, 1, 0, 0),
+            Instruction::new(Opcode::Return, 1, 0, 0),
         ];
-        let mut code = Vec::new();
-        for a in values {
-            for b in values {
-                for c in values {
-                    code.push(Instruction::new(Opcode::Add, a, b, c));
-                }
-            }
-        }
-        let (compact, pcs) = CompactCode::from_ordinal(&code).unwrap();
-        assert_eq!(compact.capacity_bytes(), 0);
-        assert_eq!(compact.iter().collect::<Result<Vec<_>, _>>().unwrap(), code);
-        let mut window = CodeWindow::default();
-        for (i, &pc) in pcs[..code.len()].iter().enumerate() {
-            assert_eq!(
-                compact.fetch_cached(pc as usize, &mut window).unwrap().0,
-                code[i]
+        let (packed, pcs) = CompactCode::from_ordinal(&code).unwrap();
+        assert_eq!(pcs, [0, 1, 2, 4, 6, 7, 8]);
+        assert_eq!(packed.iter().collect::<Result<Vec<_>, _>>().unwrap(), code);
+        let words = packed.words().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(words[0].to_le_bytes(), [Opcode::Add as u8, 254, 2, 1]);
+        for tail in [3, 5] {
+            assert_eq!(words[tail] & 255, EXTRA_ARG);
+            assert_eq!(packed.instruction(tail).unwrap(), None);
+            assert!(CompactCode::scan_words(tail, |pc| words[pc]).is_err());
+            assert!(
+                CompactCode::scan_words(words.len(), |pc| if pc == tail { 0 } else { words[pc] })
+                    .is_err()
             );
         }
-        for (i, &pc) in pcs[..code.len()].iter().enumerate().rev() {
-            assert_eq!(compact.instruction(pc as usize).unwrap(), Some(code[i]));
-            assert_eq!(
-                compact.next_pc(pc as usize).unwrap(),
-                Some(pcs[i + 1] as usize)
-            );
-        }
-        for pc in 0..compact.end_pc() {
-            assert_eq!(
-                compact.is_boundary(pc),
-                pcs.binary_search(&(pc as u32)).is_ok()
-            );
-        }
-        assert_eq!(compact.instruction(compact.end_pc()).unwrap(), None);
-        assert_eq!(compact.instruction(usize::MAX).unwrap(), None);
-        let words = compact.words().collect::<Result<Vec<_>, _>>().unwrap();
-        assert_eq!(
-            CompactCode::scan_words(compact.end_pc(), |pc| words[pc]).unwrap(),
-            code.len()
-        );
+        assert!(CompactCode::scan_words(1, |_| EXTRA_ARG).is_err());
+        assert_eq!(packed.previous_pc(6), Some(4));
     }
     #[test]
-    fn pc_targets_have_stable_width_and_no_runtime_index() {
-        assert!(size_of::<CompactCode>() <= 24);
-        let raw = vec![
-            Instruction::new(Opcode::BranchBool, 1, 1, 2),
-            Instruction::new(Opcode::Jump, 2, 0, 0),
-            Instruction::new(Opcode::Return, 0, 0, 0),
-        ];
-        let (code, pcs) = CompactCode::from_ordinal(&raw).unwrap();
-        assert_eq!(pcs, vec![0, 3, 5, 6]);
-        assert_eq!(code.instruction(0).unwrap().unwrap().operands, [1, 3, 5]);
-        assert_eq!(code.instruction(3).unwrap().unwrap().operands, [5, 0, 0]);
-        assert_eq!(code.capacity_bytes(), 0);
-        assert_eq!(code.instruction(1).unwrap(), None);
+    fn far_branch_rebases_over_extended_constants_in_both_directions() {
+        let mut code = vec![Instruction::new(Opcode::LoadConst, 0, 65536, 0); 16386];
+        code[0] = Instruction::new(Opcode::BranchBool, 0, 16385, 0);
+        code[16385] = Instruction::new(Opcode::BranchBool, 0, 0, 0);
+        let (packed, pcs) = CompactCode::from_ordinal(&code).unwrap();
+        assert_eq!(pcs[16385], 32770);
+        assert_eq!(
+            packed.instruction(0).unwrap().unwrap().operands,
+            [0, 32770, 0]
+        );
+        assert_eq!(packed.instruction(32770).unwrap(), Some(code[16385]));
+        assert!(!packed.is_boundary(32771));
     }
 }

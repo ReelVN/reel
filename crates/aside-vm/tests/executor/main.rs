@@ -421,8 +421,8 @@ fn loop_program(iterations: i64) -> BytecodePackage {
         Instruction::new(Opcode::LoadConst, 1, 1, 0),
         Instruction::new(Opcode::LoadConst, 2, 2, 0),
         Instruction::new(Opcode::Add, 0, 0, 1),
-        Instruction::new(Opcode::Lt, 3, 0, 2),
-        Instruction::new(Opcode::BranchBool, 3, 3, 6),
+        Instruction::new(Opcode::Ge, 3, 0, 2),
+        Instruction::new(Opcode::BranchBool, 3, 3, 0),
         Instruction::new(Opcode::Return, 0, 0, 0),
     ];
     p
@@ -621,7 +621,7 @@ fn exact_mixed_numbers_nan_strict_bool_and_checked_overflow() {
     }
     let mut p = binary_program(Opcode::Eq);
     p.functions[0].code = vec![
-        Instruction::new(Opcode::BranchBool, 0, 1, 1),
+        Instruction::new(Opcode::BranchBool, 0, 1, 0),
         Instruction::new(Opcode::Return, 0, 0, 0),
     ];
     let mut v = vm(p);

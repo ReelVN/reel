@@ -1,4 +1,4 @@
-//! Real source graphs, B01 round trips, shared bindings and initialization.
+//! Real source graphs, B02 round trips, shared bindings and initialization.
 use aside_compiler::{AnalysisOptions, lowering, semantic::*};
 use aside_vm::{RootOwner, SessionEpoch, Value, ValueTag, bytecode as bc, executor::*};
 

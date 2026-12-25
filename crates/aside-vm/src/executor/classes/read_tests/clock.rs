@@ -50,7 +50,7 @@ fn expired_vm() -> (Vm, TaskId) {
     let Some(Frame::Script(frame)) = vm.active.frames.data.last() else {
         unreachable!()
     };
-    assert_eq!(frame.pc, Pc(2));
+    assert_eq!(frame.pc, Pc(1));
     assert_eq!(vm.value(frame.regs, 1).unwrap().as_int(), Some(42));
     (vm, task)
 }
@@ -119,7 +119,7 @@ fn a_panicking_clock_sees_the_same_committed_cursor_after_unwind() {
     let Some(Frame::Script(frame)) = vm.active.frames.data.last() else {
         unreachable!()
     };
-    assert_eq!(frame.pc, Pc(2));
+    assert_eq!(frame.pc, Pc(1));
     assert_eq!(vm.value(frame.regs, 1).unwrap().as_int(), Some(42));
     assert_eq!(finish(&mut vm, task), Ok(42));
 }

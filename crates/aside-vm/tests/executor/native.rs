@@ -522,10 +522,10 @@ fn inherited_context_flags_accumulate_and_derived_write_fails_under_nowait_or_in
 
 #[test]
 fn reused_tasks_respect_the_per_task_stack_limit() {
-    for maximum in [1024, 2048] {
+    for maximum in [256, 512] {
         let mut package = fixtures::helper_native();
-        package.functions[0].register_count = 768;
-        package.functions[1].register_count = 512;
+        package.functions[0].register_count = 192;
+        package.functions[1].register_count = 128;
         let mut limits = VmLimits::default();
         limits.max_stack_values = maximum;
         let mut vm = Vm::load(
@@ -558,7 +558,7 @@ fn reused_tasks_respect_the_per_task_stack_limit() {
                     other => panic!("{other:?}"),
                 }
             };
-            if maximum == 1024 {
+            if maximum == 256 {
                 assert_eq!(
                     vm.delivery_fault(result).unwrap().unwrap().kind,
                     FaultKind::Resource
@@ -580,7 +580,7 @@ fn reused_tasks_respect_the_per_task_stack_limit() {
 fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
     use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry};
     let mut package = fixtures::helper_native();
-    package.functions[1].register_count = 256;
+    package.functions[1].register_count = MAX_REGISTERS;
     let limits = VmLimits {
         max_unwinds: 1,
         ..Default::default()
@@ -686,10 +686,11 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
 fn one_slice_can_admit_a_deep_script_call_chain_and_its_native_continuation() {
     let mut package = fixtures::helper_native();
     let template = package.functions[1].clone();
-    for index in 1..=20 {
+    const DEPTH: u32 = 82;
+    for index in 1..=DEPTH {
         let mut helper = template.clone();
-        helper.register_count = 1024;
-        if index < 20 {
+        helper.register_count = MAX_REGISTERS;
+        if index < DEPTH {
             let Descriptor::Call(call) = &mut helper.descriptors[0] else {
                 unreachable!()
             };
@@ -714,7 +715,7 @@ fn one_slice_can_admit_a_deep_script_call_chain_and_its_native_continuation() {
     let RunOutcome::HostCall(ticket) = vm.run_slice(task, budget, || 0).unwrap() else {
         panic!("deep call did not reach the native");
     };
-    assert_eq!(vm.stats().frames, 22);
+    assert_eq!(vm.stats().frames, DEPTH + 2);
     assert_eq!(
         vm.host_arguments(ticket).unwrap()[0].as_int(),
         Some(fixtures::ECHO_ARGUMENT)
@@ -755,10 +756,10 @@ fn native_value_hot_loop_reuses_identity_without_allocation_or_allocate_effect()
         i(Opcode::MakeClosure, 4, 0, 0),
         i(Opcode::MakeClosure, 5, 0, 0),
         i(Opcode::Eq, 3, 4, 5),
-        i(Opcode::BranchBool, 3, 7, 11),
+        i(Opcode::BranchBool, 3, 11, 0),
         i(Opcode::Add, 0, 0, 1),
-        i(Opcode::Lt, 3, 0, 2),
-        i(Opcode::BranchBool, 3, 4, 10),
+        i(Opcode::Ge, 3, 0, 2),
+        i(Opcode::BranchBool, 3, 4, 0),
         i(Opcode::Return, 0, 0, 0),
         i(Opcode::Return, 1, 0, 0),
     ];

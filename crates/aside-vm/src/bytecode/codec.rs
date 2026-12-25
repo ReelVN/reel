@@ -9,7 +9,7 @@ pub(super) use package_reader::decode_with_source_extent;
 use std::mem::size_of;
 use std::sync::Arc;
 
-const MAGIC: &[u8; 8] = b"ASIDBC01";
+const MAGIC: &[u8; 8] = b"ASIDBC02";
 const HEADER_BYTES: usize = 68;
 
 trait Wire: Sized {
@@ -360,8 +360,19 @@ impl Wire for String {
         Ok(out)
     }
 }
+impl Wire for Reg {
+    const MIN: usize = 1;
+    fn put(&self, w: &mut Writer) -> Result<(), Error> {
+        self.0.put(w)
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let reg = Self(u8::get(r)?);
+        r.index(reg.operand(), r.registers)?;
+        Ok(reg)
+    }
+}
 impl Wire for [Reg; 2] {
-    const MIN: usize = 8;
+    const MIN: usize = 2;
     fn put(&self, w: &mut Writer) -> Result<(), Error> {
         self[0].put(w)?;
         self[1].put(w)
@@ -383,7 +394,7 @@ index!(SymbolId => |r:&Reader<'_>| r.counts[0], TypeId => |r:&Reader<'_>| r.coun
     ConstId => |r:&Reader<'_>| r.counts[2], SignatureId => |r:&Reader<'_>| r.counts[3],
     NativeId => |r:&Reader<'_>| r.counts[4], ModuleId => |r:&Reader<'_>| r.counts[5],
     FunctionId => |r:&Reader<'_>| r.counts[6], SourceId => |r:&Reader<'_>| r.counts[8],
-    Reg => |r:&Reader<'_>| r.registers, BindingId => |r:&Reader<'_>| r.bindings,
+    BindingId => |r:&Reader<'_>| r.bindings,
     CaptureId => |r:&Reader<'_>| r.captures, DescriptorId => |r:&Reader<'_>| r.descriptors,
     RegionId => |r:&Reader<'_>| r.regions);
 impl Wire for GlobalId {
@@ -635,7 +646,7 @@ impl Wire for RuntimeFunction {
         [r.captures, r.bindings, r.descriptors, r.code, r.regions] =
             [lens[0], lens[1], lens[2], lens[3], lens[4]];
         r.registers = u32::get(r)?;
-        if r.registers > r.limits.max_registers {
+        if r.registers > r.limits.max_registers.min(MAX_REGISTERS) {
             return Err(r.error(ErrorKind::Limit, "register limit"));
         }
         let out = Self {
@@ -1019,7 +1030,7 @@ pub(super) fn encode_verified(program: &VerifiedProgram, limits: Limits) -> Resu
         .package()
         .functions
         .iter()
-        .any(|f| f.register_count > limits.max_registers)
+        .any(|f| f.register_count > limits.max_registers.min(MAX_REGISTERS))
     {
         return Err(Error::new(ErrorKind::Limit, "register limit"));
     }

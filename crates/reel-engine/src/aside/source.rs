@@ -255,7 +255,7 @@ impl std::fmt::Display for InvalidStoryEntry {
 impl std::error::Error for InvalidStoryEntry {}
 
 impl CompiledStory {
-    /// Validate host entry metadata in addition to B01 verification. Native
+    /// Validate host entry metadata in addition to B02 verification. Native
     /// admission happens when the session loads the program.
     pub fn validate(&self) -> Result<(), InvalidStoryEntry> {
         let p = self.program.package();

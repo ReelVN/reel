@@ -947,9 +947,9 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                         ty: l.contracts[param.symbol.0 as usize],
                         mutable: symbol.mutable,
                         storage: if symbol.storage == h::Storage::SharedCell || symbol.mutable {
-                            bc::BindingStorage::Cell(bc::Reg(i as u32))
+                            bc::BindingStorage::Cell(bc::Reg(i as u8))
                         } else {
-                            bc::BindingStorage::Value(bc::Reg(i as u32))
+                            bc::BindingStorage::Value(bc::Reg(i as u8))
                         },
                         initialization: bc::BindingInitialization::Parameter(i as u32),
                     },
@@ -974,7 +974,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             if symbol.kind == h::SymbolKind::Super {
                 super_binding = Some(id);
             }
-            let reg = bc::Reg(id.0);
+            let reg = bc::Reg(id.0 as u8);
             l.b.push(
                 &mut def.bindings,
                 bc::BindingDef {
@@ -1020,14 +1020,14 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         out.start(entry)?;
         if let Some(binding) = super_binding {
             let value = out.temp()?;
-            out.op(bc::Opcode::SuperRef, value.0, 0, 0, node)?;
+            out.op(bc::Opcode::SuperRef, value.operand(), 0, 0, node)?;
             if matches!(
                 out.def.bindings[binding.index()].storage,
                 bc::BindingStorage::Cell(_)
             ) {
                 out.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?;
             }
-            out.op(bc::Opcode::BindInit, binding.0, value.0, 0, node)?;
+            out.op(bc::Opcode::BindInit, binding.0, value.operand(), 0, node)?;
             out.release(value)?;
         }
         Ok(out)
@@ -1119,7 +1119,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             self.l.b.push(
                 &mut self.ir.blocks[current.0 as usize].operations,
                 Operation {
-                    instruction: bc::Instruction::new(bc::Opcode::Clear, reg.0, 0, 0),
+                    instruction: bc::Instruction::new(bc::Opcode::Clear, reg.operand(), 0, 0),
                     span,
                 },
             )?;
@@ -1131,7 +1131,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         self.l.b.work(window.len as u64)?;
         if self.current.is_some() {
             for offset in 0..window.len {
-                self.op(bc::Opcode::Clear, window.start.0 + offset, 0, 0, n)?;
+                self.op(bc::Opcode::Clear, window.start.operand() + offset, 0, 0, n)?;
             }
         }
         self.registers.release(window, &mut self.l.b)
@@ -1144,7 +1144,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     fn constant(&mut self, constant: bc::Const, n: h::NodeId) -> Result<bc::Reg, Box<Error>> {
         let id = self.constant_id(constant)?;
         let out = self.temp()?;
-        self.op(bc::Opcode::LoadConst, out.0, id.0, 0, n)?;
+        self.op(bc::Opcode::LoadConst, out.operand(), id.0, 0, n)?;
         Ok(out)
     }
     fn constant_id(&mut self, constant: bc::Const) -> Result<bc::ConstId, Box<Error>> {
@@ -1171,24 +1171,24 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     fn read(&mut self, symbol: h::SymbolId, n: h::NodeId) -> Result<bc::Reg, Box<Error>> {
         let out = self.temp()?;
         if let Some(id) = self.local(symbol)? {
-            self.op(bc::Opcode::BindRead, out.0, id.0, 0, n)?;
+            self.op(bc::Opcode::BindRead, out.operand(), id.0, 0, n)?;
         } else if let Some(global) = self.l.globals[symbol.0 as usize] {
             let desc = self.descriptor(bc::Descriptor::Global {
                 module: self.l.module,
                 global,
             })?;
-            self.op(bc::Opcode::GlobalRead, out.0, desc.0, 0, n)?;
+            self.op(bc::Opcode::GlobalRead, out.operand(), desc.0, 0, n)?;
         } else if let Some(capture) = self.capture(symbol)? {
-            self.op(bc::Opcode::CaptureRead, out.0, capture.0, 0, n)?;
+            self.op(bc::Opcode::CaptureRead, out.operand(), capture.0, 0, n)?;
             if self.def.captures[capture.index()] == bc::CaptureKind::Cell {
-                self.op(bc::Opcode::CellRead, out.0, out.0, 0, n)?;
+                self.op(bc::Opcode::CellRead, out.operand(), out.operand(), 0, n)?;
             }
         } else if let Some(target) = self.l.project.and_then(|p| p.symbol(symbol)) {
             let desc = self.descriptor(bc::Descriptor::Global {
                 module: target.module,
                 global: target.global,
             })?;
-            self.op(bc::Opcode::GlobalRead, out.0, desc.0, 0, n)?;
+            self.op(bc::Opcode::GlobalRead, out.operand(), desc.0, 0, n)?;
         } else {
             return Err(self.l.b.error(
                 ErrorKind::MissingLink,
@@ -1212,7 +1212,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                     bc::Opcode::BindWrite
                 },
                 binding.0,
-                value.0,
+                value.operand(),
                 0,
                 n,
             )?;
@@ -1227,7 +1227,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 } else {
                     bc::Opcode::GlobalWrite
                 },
-                value.0,
+                value.operand(),
                 desc.0,
                 0,
                 n,
@@ -1240,8 +1240,8 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 ));
             }
             let cell = self.temp()?;
-            self.op(bc::Opcode::CaptureRead, cell.0, capture.0, 0, n)?;
-            self.op(bc::Opcode::CellWrite, cell.0, value.0, 0, n)?;
+            self.op(bc::Opcode::CaptureRead, cell.operand(), capture.0, 0, n)?;
+            self.op(bc::Opcode::CellWrite, cell.operand(), value.operand(), 0, n)?;
             self.release(cell)?;
         } else {
             return Err(self.l.b.error(
@@ -1280,7 +1280,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             captures,
         })?;
         let out = self.temp()?;
-        self.op(bc::Opcode::MakeClosure, out.0, descriptor.0, 0, n)?;
+        self.op(bc::Opcode::MakeClosure, out.operand(), descriptor.0, 0, n)?;
         Ok(out)
     }
     fn enter_scope(&mut self, n: h::NodeId) -> Result<(), Box<Error>> {
@@ -1299,7 +1299,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                                 self.op(bc::Opcode::CellNew, binding.0, 0, 0, n)?
                             }
                             bc::BindingStorage::Value(reg) => {
-                                self.op(bc::Opcode::Clear, reg.0, 0, 0, n)?
+                                self.op(bc::Opcode::Clear, reg.operand(), 0, 0, n)?
                             }
                         }
                     }

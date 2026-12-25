@@ -206,9 +206,9 @@ impl FunctionBuilder<'_, '_> {
                     } else {
                         bc::Opcode::MakeRange
                     },
-                    out.0,
-                    left.0,
-                    right.0,
+                    out.operand(),
+                    left.operand(),
+                    right.operand(),
                     n,
                 )?;
                 self.release(left)?;
@@ -241,7 +241,7 @@ impl FunctionBuilder<'_, '_> {
                     self.constant(bc::Const::Null, n)?
                 };
                 let result = self.temp()?;
-                self.op(bc::Opcode::Yield, result.0, input.0, 0, n)?;
+                self.op(bc::Opcode::Yield, result.operand(), input.operand(), 0, n)?;
                 self.release(input)?;
                 Ok(Some(result))
             }
@@ -357,8 +357,8 @@ impl FunctionBuilder<'_, '_> {
             if let Some(value) = self.value(value, depth)? {
                 self.op(
                     bc::Opcode::ChildrenSpread,
-                    collector.0,
-                    value.0,
+                    collector.operand(),
+                    value.operand(),
                     0,
                     expression,
                 )?;
@@ -381,8 +381,8 @@ impl FunctionBuilder<'_, '_> {
         {
             self.op(
                 bc::Opcode::ChildrenPush,
-                collector.0,
-                value.0,
+                collector.operand(),
+                value.operand(),
                 0,
                 expression,
             )?;
@@ -467,7 +467,7 @@ impl FunctionBuilder<'_, '_> {
             self.resume_nominal_guard(input, value, n)?;
         }
         let out = self.temp()?;
-        self.op(opcode, out.0, input.0, 0, n)?;
+        self.op(opcode, out.operand(), input.operand(), 0, n)?;
         self.release(input)?;
         Ok(Some(out))
     }
@@ -482,7 +482,7 @@ impl FunctionBuilder<'_, '_> {
         if operator.kind == K::Is {
             let ty = self.l.ty(self.l.m.facts()[right.0 as usize].ty, 0)?;
             let out = self.temp()?;
-            self.op(bc::Opcode::Is, out.0, left.0, ty.0, n)?;
+            self.op(bc::Opcode::Is, out.operand(), left.operand(), ty.0, n)?;
             self.release(left)?;
             return Ok(Some(out));
         }
@@ -500,7 +500,7 @@ impl FunctionBuilder<'_, '_> {
             return Ok(None);
         };
         let out = self.temp()?;
-        self.op(opcode, out.0, left.0, right.0, n)?;
+        self.op(opcode, out.operand(), left.operand(), right.operand(), n)?;
         self.release(left)?;
         self.release(right)?;
         Ok(Some(out))
@@ -598,7 +598,7 @@ impl FunctionBuilder<'_, '_> {
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let out = self.temp()?;
-        self.op(bc::Opcode::Move, out.0, left.0, 0, n)?;
+        self.op(bc::Opcode::Move, out.operand(), left.operand(), 0, n)?;
         let rhs = self.block()?;
         let join = self.block()?;
         let term = match operator {
@@ -626,7 +626,7 @@ impl FunctionBuilder<'_, '_> {
             self.start(join)?;
             return Ok(Some(out));
         };
-        self.op(bc::Opcode::Move, out.0, right.0, 0, n)?;
+        self.op(bc::Opcode::Move, out.operand(), right.operand(), 0, n)?;
         self.terminate(
             if operator == K::QuestionQuestion {
                 Terminator::Jump(join)
@@ -689,7 +689,7 @@ impl FunctionBuilder<'_, '_> {
             if let Some(value) = pattern_input
                 && block == no_block
             {
-                self.op(bc::Opcode::Clear, value.0, 0, 0, n)?;
+                self.op(bc::Opcode::Clear, value.operand(), 0, 0, n)?;
             }
             let value = match branch {
                 Some(branch) => self.expr_use(branch, depth, demand)?,
@@ -701,7 +701,7 @@ impl FunctionBuilder<'_, '_> {
                         Some(value) => value,
                         None => self.constant(bc::Const::Null, n)?,
                     };
-                    self.op(bc::Opcode::Move, out.0, value.0, 0, n)?;
+                    self.op(bc::Opcode::Move, out.operand(), value.operand(), 0, n)?;
                     self.release(value)?;
                 }
                 self.terminate(Terminator::Jump(join), n)?;
@@ -816,7 +816,7 @@ impl FunctionBuilder<'_, '_> {
                 } else {
                     self.op(
                         bc::Opcode::Clear,
-                        self.def.bindings[binding.index()].storage.reg().0,
+                        self.def.bindings[binding.index()].storage.reg().operand(),
                         0,
                         0,
                         catch,
@@ -867,7 +867,7 @@ impl FunctionBuilder<'_, '_> {
             return Ok(Some(self.constant(value, n)?));
         }
         let out = self.temp()?;
-        self.op(bc::Opcode::TextNew, out.0, 0, 0, n)?;
+        self.op(bc::Opcode::TextNew, out.operand(), 0, 0, n)?;
         for part in literal.parts() {
             let value = match part {
                 StringPart::Text(text) => {
@@ -880,10 +880,10 @@ impl FunctionBuilder<'_, '_> {
                 self.release(out)?;
                 return Ok(None);
             };
-            self.op(bc::Opcode::TextPush, out.0, value.0, 0, n)?;
+            self.op(bc::Opcode::TextPush, out.operand(), value.operand(), 0, n)?;
             self.release(value)?;
         }
-        self.op(bc::Opcode::TextFinish, out.0, out.0, 0, n)?;
+        self.op(bc::Opcode::TextFinish, out.operand(), out.operand(), 0, n)?;
         Ok(Some(out))
     }
     fn string_piece(&mut self, text: crate::strings::StringText<'_>) -> Result<String, Box<Error>> {

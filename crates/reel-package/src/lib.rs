@@ -33,7 +33,7 @@ pub struct Limits {
     pub max_json_string_bytes: usize,
     pub max_json_tokens: usize,
     /// Container hashing/scanning and conservative metadata validation work.
-    /// B01 decoding/verification each retain their own independent work budget.
+    /// B02 decoding/verification each retain their own independent work budget.
     pub max_work: u64,
     pub bytecode: bc::Limits,
 }
@@ -95,7 +95,7 @@ pub(crate) fn require(ok: bool, kind: ErrorKind, detail: &str) -> Result<(), Err
     }
 }
 
-/// Constructed only after B01 verification and metadata cross-validation.
+/// Constructed only after B02 verification and metadata cross-validation.
 #[derive(Debug)]
 pub struct CodePackage {
     metadata: Metadata,

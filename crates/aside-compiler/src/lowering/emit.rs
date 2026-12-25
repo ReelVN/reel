@@ -21,6 +21,16 @@ fn source_run(
     }
     Ok(())
 }
+// Only one successor is encoded. Place a jump on the fallthrough edge
+// when layout cannot put that block immediately after the condition.
+fn bridge(term: &Terminator, next: Option<&BlockId>) -> Option<BlockId> {
+    let target = match term {
+        Terminator::BranchBool { yes, .. } => yes,
+        Terminator::BranchNull { value_block, .. } => value_block,
+        _ => return None,
+    };
+    (Some(target) != next).then_some(*target)
+}
 
 pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
     let b = &mut ir.budget;
@@ -35,7 +45,7 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
         b.reserve(&mut boundaries, f.layout.len() + 1)?;
         let mut count = 0u32;
         b.work(f.layout.len() as u64)?;
-        for &block in &f.layout {
+        for (position, &block) in f.layout.iter().enumerate() {
             let entry = pcs
                 .get_mut(block.0 as usize)
                 .filter(|pc| pc.is_none())
@@ -43,11 +53,19 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
             *entry = Some(count);
             boundaries.push(count);
             let block = &f.blocks[block.0 as usize];
-            if block.terminator.is_none() {
+            let Some((term, span)) = &block.terminator else {
                 return Err(b.error(ErrorKind::InvalidIr, "unterminated block"));
+            };
+            let extra = bridge(term, f.layout.get(position + 1)).is_some();
+            if extra {
+                b.span = *span;
+                if b.stats.instructions >= b.limits.max_instructions {
+                    return Err(b.error(ErrorKind::Limit, "instruction limit"));
+                }
+                b.stats.instructions += 1;
             }
             count = count
-                .checked_add(block.operations.len() as u32 + 1)
+                .checked_add(block.operations.len() as u32 + 1 + u32::from(extra))
                 .ok_or_else(|| b.error(ErrorKind::Limit, "PC overflow"))?;
         }
         boundaries.push(count);
@@ -55,7 +73,7 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
         b.reserve(&mut output.code, count as usize)?;
         // Iterate layout by reference, then reclaim operations as each block is consumed.
         let mut blocks = f.blocks;
-        for &id in &f.layout {
+        for (position, &id) in f.layout.iter().enumerate() {
             let block = &mut blocks[id.0 as usize];
             for op in block.operations.drain(..) {
                 b.span = op.span;
@@ -64,6 +82,7 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 output.code.push(op.instruction);
             }
             let (term, span) = block.terminator.take().expect("checked terminator");
+            let fallback = bridge(&term, f.layout.get(position + 1));
             let instruction = match term {
                 Terminator::Jump(id) => {
                     bc::Instruction::new(bc::Opcode::Jump, target(&pcs, id, b)?, 0, 0)
@@ -71,26 +90,24 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 Terminator::Leave(id) => {
                     bc::Instruction::new(bc::Opcode::Leave, target(&pcs, id, b)?, 0, 0)
                 }
-                Terminator::BranchBool { value, yes, no } => bc::Instruction::new(
+                Terminator::BranchBool { value, no, .. } => bc::Instruction::new(
                     bc::Opcode::BranchBool,
-                    value.0,
-                    target(&pcs, yes, b)?,
+                    value.operand(),
                     target(&pcs, no, b)?,
+                    0,
                 ),
-                Terminator::BranchNull {
-                    value,
-                    null,
-                    value_block,
-                } => bc::Instruction::new(
+                Terminator::BranchNull { value, null, .. } => bc::Instruction::new(
                     bc::Opcode::BranchNull,
-                    value.0,
+                    value.operand(),
                     target(&pcs, null, b)?,
-                    target(&pcs, value_block, b)?,
+                    0,
                 ),
                 Terminator::Return(value) => {
-                    bc::Instruction::new(bc::Opcode::Return, value.0, 0, 0)
+                    bc::Instruction::new(bc::Opcode::Return, value.operand(), 0, 0)
                 }
-                Terminator::Throw(value) => bc::Instruction::new(bc::Opcode::Throw, value.0, 0, 0),
+                Terminator::Throw(value) => {
+                    bc::Instruction::new(bc::Opcode::Throw, value.operand(), 0, 0)
+                }
                 Terminator::MatchFail => bc::Instruction::new(bc::Opcode::MatchFail, 0, 0, 0),
                 Terminator::Rethrow => bc::Instruction::new(bc::Opcode::Rethrow, 0, 0, 0),
                 Terminator::EndFinally(region) => {
@@ -101,6 +118,15 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
             b.work(1)?;
             source_run(output, source(ir.source, span), b)?;
             output.code.push(instruction);
+            if let Some(next) = fallback {
+                b.work(1)?;
+                output.code.push(bc::Instruction::new(
+                    bc::Opcode::Jump,
+                    target(&pcs, next, b)?,
+                    0,
+                    0,
+                ));
+            }
             let ops = std::mem::take(&mut block.operations);
             b.release(ops);
         }

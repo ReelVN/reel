@@ -57,7 +57,7 @@ impl Lowerer<'_> {
             let context = if f.declared_context.derived && f.declared_context.init {
                 return Err(self.b.error(
                     ErrorKind::Unsupported,
-                    "B01 Context cannot encode combined Derived+Init declarations",
+                    "B02 Context cannot encode combined Derived+Init declarations",
                 ));
             } else if f.declared_context.derived {
                 bc::Context::Derived

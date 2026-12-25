@@ -28,7 +28,7 @@ impl Vm {
                 return Err(FaultKind::Effect);
             }
         }
-        let value = self.read(frame.regs, Reg(source))?;
+        let value = self.read(frame.regs, Reg(source as u8))?;
         self.check_type(binding.ty, value)?;
         match storage {
             BindingStorage::Cell(reg) => {

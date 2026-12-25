@@ -7,7 +7,7 @@ pub fn disassemble(program: &VerifiedProgram, out: &mut impl Write) -> std::fmt:
     let p = program.package();
     writeln!(
         out,
-        "ASIDBC01 format={} language={} abi={} content={} bytes={} capacity={}",
+        "ASIDBC02 format={} language={} abi={} content={} bytes={} capacity={}",
         p.format_version,
         p.language_version,
         p.host_abi_version,

@@ -38,7 +38,7 @@ impl Vm {
         [done, source, dest]: [u32; 3],
         meter: &mut Meter,
     ) -> Result<(), Exit> {
-        let iterator = self.read(frame.regs, Reg(source))?;
+        let iterator = self.read(frame.regs, Reg(source as u8))?;
         let read = self.heap.read_object(iterator)?;
         if read.kind() == ObjectKind::Generator {
             admit(meter, iterators::ADVANCE_WORK, 0)?;
@@ -46,8 +46,8 @@ impl Vm {
                 frame,
                 iterator,
                 GeneratorAction::Advance {
-                    done: Reg(done),
-                    value: Reg(dest),
+                    done: Reg(done as u8),
+                    value: Reg(dest as u8),
                 },
             )?;
             return Err(Exit::Suspend);
@@ -59,8 +59,8 @@ impl Vm {
             step.cursor_bytes(&self.heap),
         )?;
         let (field, next) = step.cursor_update(&mut self.heap)?;
-        self.write(frame.regs, Reg(done), Value::bool(step.done))?;
-        self.write(frame.regs, Reg(dest), step.value)?;
+        self.write(frame.regs, Reg(done as u8), Value::bool(step.done))?;
+        self.write(frame.regs, Reg(dest as u8), step.value)?;
         self.heap.set_field(iterator, field, next)?;
         Ok(())
     }
@@ -78,7 +78,7 @@ impl Vm {
         }
         let write = matches!(opcode, OP_MEMBER_SET | OP_INDEX_SET);
         let named = matches!(opcode, OP_MEMBER_GET | OP_MEMBER_SET);
-        let receiver = Reg(if write { a } else { b });
+        let receiver = Reg((if write { a } else { b }) as u8);
         let object = self.read(frame.regs, receiver)?;
         if write
             && !(if frame.context.derived {
@@ -94,11 +94,11 @@ impl Vm {
         }
         let read = self.heap.read_object(object)?;
         let kind = read.kind();
-        let data = Reg(if write { if named { b } else { c } } else { a });
+        let data = Reg((if write { if named { b } else { c } } else { a }) as u8);
         let index = if named {
             Value::NULL
         } else {
-            self.read(frame.regs, Reg(if write { b } else { c }))?
+            self.read(frame.regs, Reg((if write { b } else { c }) as u8))?
         };
 
         if matches!(

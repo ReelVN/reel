@@ -72,7 +72,9 @@ impl FunctionBuilder<'_, '_> {
                 bc::BindingStorage::Cell(_) => {
                     self.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?
                 }
-                bc::BindingStorage::Value(reg) => self.op(bc::Opcode::Clear, reg.0, 0, 0, node)?,
+                bc::BindingStorage::Value(reg) => {
+                    self.op(bc::Opcode::Clear, reg.operand(), 0, 0, node)?
+                }
             }
         }
         self.write(symbol, value, true, node)
@@ -99,7 +101,13 @@ impl FunctionBuilder<'_, '_> {
                     .symbol
                     .expect("analyzed binding");
                 let prepared = self.temp()?;
-                self.op(bc::Opcode::Move, prepared.0, value.0, 0, node)?;
+                self.op(
+                    bc::Opcode::Move,
+                    prepared.operand(),
+                    value.operand(),
+                    0,
+                    node,
+                )?;
                 self.l.b.push(bindings, (node, symbol, prepared))?;
             }
             Form::Wildcard => {}
@@ -122,7 +130,13 @@ impl FunctionBuilder<'_, '_> {
                 for (index, child) in self.l.m.hir().children(node).enumerate() {
                     let index = self.constant(bc::Const::Int(index as i64), child)?;
                     let item = self.temp()?;
-                    self.op(bc::Opcode::IndexGet, item.0, value.0, index.0, child)?;
+                    self.op(
+                        bc::Opcode::IndexGet,
+                        item.operand(),
+                        value.operand(),
+                        index.operand(),
+                        child,
+                    )?;
                     self.release(index)?;
                     self.prepare_binding(child, item, depth + 1, bindings)?;
                     self.release(item)?;
@@ -146,7 +160,13 @@ impl FunctionBuilder<'_, '_> {
                     let name = self.l.b.string(self.l.m.hir().text(key.span))?;
                     let index = self.constant(bc::Const::Utf8(name), field)?;
                     let item = self.temp()?;
-                    self.op(bc::Opcode::IndexGet, item.0, value.0, index.0, field)?;
+                    self.op(
+                        bc::Opcode::IndexGet,
+                        item.operand(),
+                        value.operand(),
+                        index.operand(),
+                        field,
+                    )?;
                     self.release(index)?;
                     self.prepare_binding(pattern.unwrap_or(field), item, depth + 1, bindings)?;
                     self.release(item)?;
@@ -205,8 +225,14 @@ impl FunctionBuilder<'_, '_> {
         ty: bc::TypeId,
     ) -> Result<(), Box<Error>> {
         let condition = self.temp()?;
-        self.op(bc::Opcode::Is, condition.0, value.0, ty.0, node)?;
-        self.op(bc::Opcode::PatternRequire, condition.0, 0, 0, node)?;
+        self.op(
+            bc::Opcode::Is,
+            condition.operand(),
+            value.operand(),
+            ty.0,
+            node,
+        )?;
+        self.op(bc::Opcode::PatternRequire, condition.operand(), 0, 0, node)?;
         self.release(condition)
     }
 
@@ -267,9 +293,15 @@ impl FunctionBuilder<'_, '_> {
                 if let Some(collector) = self.collector
                     && self.collects(body)
                 {
-                    self.op(bc::Opcode::ChildrenPush, collector.0, value.0, 0, body)?;
+                    self.op(
+                        bc::Opcode::ChildrenPush,
+                        collector.operand(),
+                        value.operand(),
+                        0,
+                        body,
+                    )?;
                 }
-                self.op(bc::Opcode::Move, out.0, value.0, 0, body)?;
+                self.op(bc::Opcode::Move, out.operand(), value.operand(), 0, body)?;
                 self.release(value)?;
                 self.terminate(Terminator::Jump(join), body)?;
                 falls = true;
@@ -341,7 +373,7 @@ impl FunctionBuilder<'_, '_> {
                 .map(|&(_, slot)| slot)
                 .chain(projection.scratch.iter().copied())
             {
-                self.op(bc::Opcode::Clear, slot.0, 0, 0, pattern)?;
+                self.op(bc::Opcode::Clear, slot.operand(), 0, 0, pattern)?;
             }
             self.terminate(Terminator::Jump(failed), scope_node)?;
             self.start(matched)?;
@@ -404,8 +436,8 @@ impl FunctionBuilder<'_, '_> {
                         .expect("known match binding symbol");
                     self.op(
                         bc::Opcode::Move,
-                        projection.bindings[index].1.0,
-                        value.0,
+                        projection.bindings[index].1.operand(),
+                        value.operand(),
                         0,
                         node,
                     )?;
@@ -427,7 +459,13 @@ impl FunctionBuilder<'_, '_> {
                     && let Some(ty) = self.short_string_pattern(literal)?
                 {
                     let condition = self.temp()?;
-                    self.op(bc::Opcode::Is, condition.0, value.0, ty.0, node)?;
+                    self.op(
+                        bc::Opcode::Is,
+                        condition.operand(),
+                        value.operand(),
+                        ty.0,
+                        node,
+                    )?;
                     return self.pattern_branch(node, condition, failed);
                 }
                 if let Form::Literal { token } = self.l.m.hir().node(literal).form
@@ -436,12 +474,24 @@ impl FunctionBuilder<'_, '_> {
                     let constant = self.number(self.l.m.hir().text(token.span), negative)?;
                     let constant = self.constant_id(constant)?;
                     let condition = self.temp()?;
-                    self.op(bc::Opcode::EqNumber, condition.0, value.0, constant.0, node)?;
+                    self.op(
+                        bc::Opcode::EqNumber,
+                        condition.operand(),
+                        value.operand(),
+                        constant.0,
+                        node,
+                    )?;
                     return self.pattern_branch(node, condition, failed);
                 }
                 let literal = self.value(literal, depth)?.expect("literal value");
                 let condition = self.temp()?;
-                self.op(bc::Opcode::Eq, condition.0, value.0, literal.0, node)?;
+                self.op(
+                    bc::Opcode::Eq,
+                    condition.operand(),
+                    value.operand(),
+                    literal.operand(),
+                    node,
+                )?;
                 self.release(literal)?;
                 self.pattern_branch(node, condition, failed)
             }
@@ -451,14 +501,26 @@ impl FunctionBuilder<'_, '_> {
             } => {
                 let ty = self.l.ty(self.l.m.facts()[annotation.0 as usize].ty, 0)?;
                 let condition = self.temp()?;
-                self.op(bc::Opcode::Is, condition.0, value.0, ty.0, node)?;
+                self.op(
+                    bc::Opcode::Is,
+                    condition.operand(),
+                    value.operand(),
+                    ty.0,
+                    node,
+                )?;
                 self.pattern_branch(node, condition, failed)?;
                 self.value_pattern(pattern, value, failed, depth, use_text_checks, projection)
             }
             Form::EnumCase { payload, .. } => {
                 let shape = self.l.ty(self.l.m.facts()[node.0 as usize].ty, 0)?;
                 let condition = self.temp()?;
-                self.op(bc::Opcode::Is, condition.0, value.0, shape.0, node)?;
+                self.op(
+                    bc::Opcode::Is,
+                    condition.operand(),
+                    value.operand(),
+                    shape.0,
+                    node,
+                )?;
                 self.pattern_branch(node, condition, failed)?;
                 if let Some(payload) = payload {
                     let part = self.match_part(node, value, bc::Const::Int(1), projection)?;
@@ -502,7 +564,13 @@ impl FunctionBuilder<'_, '_> {
                     self.record_pattern_type(node)?
                 };
                 let condition = self.temp()?;
-                self.op(bc::Opcode::Is, condition.0, value.0, shape.0, node)?;
+                self.op(
+                    bc::Opcode::Is,
+                    condition.operand(),
+                    value.operand(),
+                    shape.0,
+                    node,
+                )?;
                 self.pattern_branch(node, condition, failed)?;
                 self.match_fields(node, value, failed, depth, projection, open)
             }
@@ -546,7 +614,13 @@ impl FunctionBuilder<'_, '_> {
                 } else {
                     self.match_slot(projection)?
                 };
-                self.op(bc::Opcode::PatternField, found.0, value.0, part.0, child)?;
+                self.op(
+                    bc::Opcode::PatternField,
+                    found.operand(),
+                    value.operand(),
+                    part.operand(),
+                    child,
+                )?;
                 self.pattern_branch(child, found, failed)?;
                 if ignore {
                     continue;
@@ -571,7 +645,13 @@ impl FunctionBuilder<'_, '_> {
     ) -> Result<bc::Reg, Box<Error>> {
         let part = self.match_slot(projection)?;
         let key = self.constant(key, node)?;
-        self.op(bc::Opcode::IndexGet, part.0, value.0, key.0, node)?;
+        self.op(
+            bc::Opcode::IndexGet,
+            part.operand(),
+            value.operand(),
+            key.operand(),
+            node,
+        )?;
         self.release(key)?;
         Ok(part)
     }

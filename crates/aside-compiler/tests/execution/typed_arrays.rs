@@ -5,7 +5,16 @@ fn typed_arrays_construct_in_context_and_enforce_alias_writes() {
     let source = r#"
         fn checked(xs: array<int> = []) -> array<int> { xs }
         fn add(a: int, b: int) -> int { a + b }
+        fn stop_early(bad: any) {
+            let mut seen = 0;
+            let next = || { seen += 1; seen };
+            try {
+                let unused: array<int> = [next(), bad, next()];
+            } catch e {}
+            if seen != 1 { throw "continued after bad element"; }
+        }
         fn main() -> int {
+            stop_early("wrong");
             let values: array<int> = [3, 1];
             let empty = checked();
             let supplied = checked([2, ...empty]);
@@ -29,14 +38,16 @@ fn typed_arrays_construct_in_context_and_enforce_alias_writes() {
             add(...values) + supplied[0] + nested[0][0] + rejected
         }
     "#;
-    let compiled = compile_source(source);
-    let package = compiled.program.package();
-    let entry = function_id(package, "main");
-    let bytes = bc::encode(package, bc::Limits::default()).unwrap();
-    let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-    let mut vm = load_initialized(program, compiled.entry, true);
-    let main = vm
-        .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
-        .unwrap();
-    assert_eq!(finish(&mut vm, main, true).as_int(), Some(15));
+    assert_source_result(source, 15);
+}
+
+#[test]
+fn nested_elements_do_not_reserve_a_register_per_sibling() {
+    for n in [254, 255] {
+        let items = vec!["[1]"; n].join(",");
+        assert_source_result(
+            &format!("fn main() {{ let xs = [{items}]; xs.len() + xs[0][0] }}"),
+            n as i64 + 1,
+        );
+    }
 }

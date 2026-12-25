@@ -178,7 +178,7 @@ impl Vm {
                 TypeDef::StringLiteral(text) => {
                     // Only equal-length strings can inspect payload bytes.
                     // No collector or script runs between this check and execution.
-                    let subject = self.read(s.regs, Reg(b)).map(|value| {
+                    let subject = self.read(s.regs, Reg(b as u8)).map(|value| {
                         types::string_matches_length(&self.heap, value, text.len())
                             .unwrap_or(false)
                             .then_some(value)
@@ -229,7 +229,7 @@ impl Vm {
                     )
                 }
             }
-            Opcode::MakeTuple | Opcode::MakeArray | Opcode::MakeTypedArray => (1, 0),
+            Opcode::MakeTuple | Opcode::MakeArray => (1, 0),
             Opcode::Throw | Opcode::Rethrow => (
                 f.regions.len() as u64 + self.active.caught.data.len() as u64 + 3,
                 0,
@@ -262,7 +262,7 @@ impl Vm {
                         ObjectKind::Instance | ObjectKind::Super
                     )
                 {
-                    let key = self.value(s.regs, key.0)?;
+                    let key = self.value(s.regs, key.operand())?;
                     let bytes = if key.tag() == ValueTag::Object {
                         self.heap.read_object(key)?.len()
                     } else {
@@ -279,7 +279,7 @@ impl Vm {
             Opcode::ArgsNew => (1, 0),
             Opcode::IterNext => {
                 let next = self
-                    .read(s.regs, Reg(b))
+                    .read(s.regs, Reg(b as u8))
                     .ok()
                     .and_then(|v| self.heap.get_field(v, 1).ok())
                     .and_then(|v| self.heap.as_int(v))

@@ -20,11 +20,20 @@ impl FunctionBuilder<'_, '_> {
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let children = self.temp()?;
-        let descriptor = self.descriptor(bc::Descriptor::Sequence(bc::RegWindow {
-            start: children,
-            len: 0,
-        }))?;
-        self.op(bc::Opcode::MakeArray, children.0, descriptor.0, 0, node)?;
+        let descriptor = self.descriptor(bc::Descriptor::Sequence(
+            bc::RegWindow {
+                start: children,
+                len: 0,
+            },
+            None,
+        ))?;
+        self.op(
+            bc::Opcode::MakeArray,
+            children.operand(),
+            descriptor.0,
+            0,
+            node,
+        )?;
         let previous = self.collector.replace(children);
         let no_wait = std::mem::replace(&mut self.no_wait, true);
         for body in self.l.m.hir().children(node) {
@@ -56,7 +65,13 @@ impl FunctionBuilder<'_, '_> {
             return Ok(());
         };
         let iterator = self.temp()?;
-        self.op(bc::Opcode::IterInit, iterator.0, source.0, 0, node)?;
+        self.op(
+            bc::Opcode::IterInit,
+            iterator.operand(),
+            source.operand(),
+            0,
+            node,
+        )?;
         self.release(source)?;
         let index_registers = match index {
             Some(binding) if self.l.m.hir().node(binding).kind == H::NamePattern => Some((
@@ -85,7 +100,13 @@ impl FunctionBuilder<'_, '_> {
         self.protected_depth += 1;
         let done = self.temp()?;
         let value = self.temp()?;
-        self.op(bc::Opcode::IterAdvance, done.0, iterator.0, value.0, node)?;
+        self.op(
+            bc::Opcode::IterAdvance,
+            done.operand(),
+            iterator.operand(),
+            value.operand(),
+            node,
+        )?;
         self.terminate(
             Terminator::BranchBool {
                 value: done,
@@ -97,7 +118,13 @@ impl FunctionBuilder<'_, '_> {
         self.release(done)?;
         self.start(body_block)?;
         if let Some((binding, index, one)) = index_registers {
-            self.op(bc::Opcode::Add, index.0, index.0, one.0, binding)?;
+            self.op(
+                bc::Opcode::Add,
+                index.operand(),
+                index.operand(),
+                one.operand(),
+                binding,
+            )?;
             self.bind_value(binding, index, depth, true)?;
         }
         self.bind_value(pattern, value, depth, true)?;
@@ -125,7 +152,7 @@ impl FunctionBuilder<'_, '_> {
         let cleanup = self.block()?;
         let begin = self.ir.layout.len() as u32;
         self.start(cleanup)?;
-        self.op(bc::Opcode::IterClose, iterator.0, 0, 0, node)?;
+        self.op(bc::Opcode::IterClose, iterator.operand(), 0, 0, node)?;
         self.terminate(Terminator::EndFinally(region), node)?;
         self.ir.regions[region.index()].finally = Some(begin..self.ir.layout.len() as u32);
         self.start(end)?;

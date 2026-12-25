@@ -348,7 +348,7 @@ impl Vm {
                 let Frame::Script(s) = self.active.frames.data[self.index(frame)?] else {
                     return Err(VmError::Contract("await argument source"));
                 };
-                Ok((Value::int(-1), self.value(s.regs, value.0)?))
+                Ok((Value::int(-1), self.value(s.regs, value.operand())?))
             }
             ArgSource::Caller { frame, descriptor }
             | ArgSource::CheckedCaller {
@@ -364,7 +364,7 @@ impl Vm {
                 };
                 match desc.arguments {
                     Arguments::Window(w) => {
-                        // B01 verifies that names occupy the ordered window
+                        // B02 verifies that names occupy the ordered window
                         // tail; copying each argument needs no name-list scan.
                         let positional = w.len as usize - desc.names.len();
                         let name = (index as usize)
@@ -372,11 +372,11 @@ impl Vm {
                             .map_or(-1, |i| i64::from(desc.names[i].name.0));
                         Ok((
                             Value::int(name),
-                            self.value(s.regs, w.start.0 + index)?,
+                            self.value(s.regs, w.start.operand() + index)?,
                         ))
                     }
                     Arguments::Packed(r) => {
-                        let packed = self.value(s.regs, r.0)?;
+                        let packed = self.value(s.regs, r.operand())?;
                         Ok((
                             self.heap.get_field(packed, index * 2)?,
                             self.heap.get_field(packed, index * 2 + 1)?,

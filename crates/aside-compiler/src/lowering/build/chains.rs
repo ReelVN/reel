@@ -116,7 +116,13 @@ impl FunctionBuilder<'_, '_> {
                 Form::Index { index, .. } => {
                     if let Some(key) = self.value(index, depth)? {
                         let out = self.temp()?;
-                        self.op(bc::Opcode::IndexGet, out.0, value.0, key.0, node)?;
+                        self.op(
+                            bc::Opcode::IndexGet,
+                            out.operand(),
+                            value.operand(),
+                            key.operand(),
+                            node,
+                        )?;
                         self.release(key)?;
                         self.release(value)?;
                         Some(out)
@@ -234,7 +240,13 @@ impl FunctionBuilder<'_, '_> {
                 Form::Index { index, .. } => {
                     if let Some(key) = self.value(index, depth + 1)? {
                         let next = self.temp()?;
-                        self.op(bc::Opcode::IndexGet, next.0, receiver.0, key.0, node)?;
+                        self.op(
+                            bc::Opcode::IndexGet,
+                            next.operand(),
+                            receiver.operand(),
+                            key.operand(),
+                            node,
+                        )?;
                         self.release(key)?;
                         Some(next)
                     } else {
@@ -263,12 +275,18 @@ impl FunctionBuilder<'_, '_> {
                 // The non-null path has terminated; earlier null edges still join.
                 break;
             };
-            self.op(bc::Opcode::Move, receiver.0, next.0, 0, node)?;
+            self.op(
+                bc::Opcode::Move,
+                receiver.operand(),
+                next.operand(),
+                0,
+                node,
+            )?;
             self.release(next)?;
         }
         self.l.b.release(segments);
         if self.current.is_some() {
-            self.op(bc::Opcode::Move, out.0, receiver.0, 0, root)?;
+            self.op(bc::Opcode::Move, out.operand(), receiver.operand(), 0, root)?;
             self.terminate(Terminator::Jump(join), root)?;
         }
         self.start(join)?;

@@ -310,9 +310,9 @@ impl VerifiedProgram {
                 .binary_search(&(native.signature.0, parameter))
                 .is_ok()
             {
-                BindingStorage::Cell(Reg(parameter))
+                BindingStorage::Cell(Reg(parameter as u8))
             } else {
-                BindingStorage::Value(Reg(parameter))
+                BindingStorage::Value(Reg(parameter as u8))
             },
         )
     }
@@ -352,9 +352,9 @@ impl VerifiedProgram {
             .binary_search(&(function.0, parameter))
             .is_ok()
         {
-            BindingStorage::Cell(Reg(parameter))
+            BindingStorage::Cell(Reg(parameter as u8))
         } else {
-            BindingStorage::Value(Reg(parameter))
+            BindingStorage::Value(Reg(parameter as u8))
         }
     }
     /// Binary search uses ceil(log2(len)) + 1 comparisons for a nonempty table.
@@ -949,7 +949,7 @@ fn reg(
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     r: Reg,
 ) -> Result<(), Error> {
-    check(r.0 < f.register_count, ErrorKind::Index, "register")
+    check(r.operand() < f.register_count, ErrorKind::Index, "register")
 }
 fn window(
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
@@ -957,7 +957,7 @@ fn window(
 ) -> Result<(), Error> {
     check(
         w.start
-            .0
+            .operand()
             .checked_add(w.len)
             .is_some_and(|end| end <= f.register_count),
         ErrorKind::Window,
@@ -1306,7 +1306,7 @@ impl ParameterLayouts {
                 symbol(p, f.name)?;
                 let s = get(&p.signatures, f.signature.0, "function signature")?;
                 check(
-                    f.register_count <= b.limits.max_registers
+                    f.register_count <= b.limits.max_registers.min(MAX_REGISTERS)
                         && f.register_count as usize
                             >= s.parameters.len() + usize::from(s.rest.is_some()),
                     ErrorKind::Signature,
@@ -1340,7 +1340,7 @@ impl ParameterLayouts {
                             "parameter binding mutability/type",
                         )?;
                         check(
-                            binding.storage.reg() == Reg(i),
+                            binding.storage.reg() == Reg(i as u8),
                             ErrorKind::Signature,
                             "parameter binding register",
                         )?;

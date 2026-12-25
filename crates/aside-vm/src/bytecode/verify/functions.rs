@@ -36,7 +36,7 @@ pub(super) fn validate_function(
         || s.rest.is_some()
         || f.bindings.iter().any(|binding| {
             matches!(binding.initialization, BindingInitialization::Explicit)
-                && binding.storage.reg().0 < prefix
+                && binding.storage.reg().operand() < prefix
         })
         || parameter_layouts.declarations[range]
             .iter()
@@ -77,12 +77,6 @@ pub(super) fn validate_function(
             }
         }
     }
-    check(
-        f.register_count <= b.limits.max_registers
-            && f.register_count as usize >= s.parameters.len() + usize::from(s.rest.is_some()),
-        ErrorKind::Signature,
-        "parameter register slots",
-    )?;
     check(!f.code.is_empty(), ErrorKind::ControlFlow, "empty function")?;
     for descriptor in f.descriptors.iter() {
         validate_descriptor(p, f, descriptor, b)?;
@@ -278,7 +272,12 @@ pub(super) fn validate_descriptor(
             validate_captures(p, f, *function, captures, b)?
         }
         Descriptor::Call(c) => validate_call(p, f, c, b)?,
-        Descriptor::Sequence(w) => window(f, *w)?,
+        Descriptor::Sequence(w, item) => {
+            window(f, *w)?;
+            if let Some(ty) = item {
+                get(&p.types, ty.0, "array element type")?;
+            }
+        }
         Descriptor::Dict(pairs) => {
             for pair in pairs {
                 b.work(1)?;

@@ -764,7 +764,7 @@ impl Vm {
     }
     #[inline(always)]
     fn read(&self, regs: StackSlice, reg: Reg) -> Result<Value, FaultKind> {
-        regs.slot_read(self, reg.0).map_err(heap_fault)
+        regs.slot_read(self, reg.operand()).map_err(heap_fault)
     }
     #[inline(always)]
     fn read_pair(
@@ -779,7 +779,7 @@ impl Vm {
     }
     #[inline(always)]
     fn write(&mut self, regs: StackSlice, reg: Reg, v: Value) -> Result<(), FaultKind> {
-        regs.slot_write(self, reg.0, v).map_err(heap_fault)
+        regs.slot_write(self, reg.operand(), v).map_err(heap_fault)
     }
     #[inline(always)]
     fn value(&self, r: StackSlice, i: u32) -> Result<Value, VmError> {

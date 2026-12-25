@@ -62,7 +62,7 @@ fn rest_name_cannot_be_supplied_through_a_property_bag_tail() {
 fn windows_descriptors_and_call_signature_conflicts_fail() {
     for w in [
         RegWindow {
-            start: Reg(u32::MAX),
+            start: Reg(u8::MAX),
             len: 2,
         },
         RegWindow {
@@ -80,10 +80,13 @@ fn windows_descriptors_and_call_signature_conflicts_fail() {
     p.functions[0].code[1].operands[1] = 99;
     bad(p, ErrorKind::Index);
     let mut p = fixtures::helper_native();
-    p.functions[0].descriptors[0] = Descriptor::Sequence(RegWindow {
-        start: Reg(0),
-        len: 1,
-    });
+    p.functions[0].descriptors[0] = Descriptor::Sequence(
+        RegWindow {
+            start: Reg(0),
+            len: 1,
+        },
+        None,
+    );
     bad(p, ErrorKind::Index);
     let mut p = fixtures::helper_native();
     if let Descriptor::Call(c) = &mut p.functions[0].descriptors[0] {
@@ -743,8 +746,10 @@ fn shared_default_prefix_layout_comparisons_are_precharged() {
 
 #[test]
 fn parameter_layout_index_is_sparse_under_shared_large_signatures() {
-    let mut p = budget_package(1000, 0);
-    p.functions = (0..20).map(|_| budget_function(0, 1000, 0)).collect();
+    let mut p = budget_package(MAX_REGISTERS, 0);
+    p.functions = (0..80)
+        .map(|_| budget_function(0, MAX_REGISTERS, 0))
+        .collect();
     let bytes = encode(&p, limits()).unwrap();
     let program = VerifiedProgram::decode(&bytes, limits()).unwrap();
     assert_eq!(&program.to_unpacked().unwrap(), &p);
@@ -791,7 +796,7 @@ fn native_defaults_publish_one_canonical_sparse_layout_without_wire_fields() {
                 .find(|binding| {
                     binding.initialization == BindingInitialization::Parameter(parameter as u32)
                 })
-                .map_or(BindingStorage::Value(Reg(parameter as u32)), |b| b.storage);
+                .map_or(BindingStorage::Value(Reg(parameter as u8)), |b| b.storage);
             assert_eq!(
                 program.script_parameter_storage(FunctionId(function as u32), parameter as u32),
                 expected

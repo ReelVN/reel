@@ -270,6 +270,55 @@ fn shared_fixtures_roundtrip_source_and_disassembly() {
     }
 }
 #[test]
+fn extensions_cannot_be_branch_targets_region_edges_or_source_locations() {
+    let mut p = fixtures::exception_regions();
+    p.symbols
+        .extend((p.symbols.len()..=256).map(|i| format!("member{i}")));
+    p.functions[0].code[0] = Instruction::new(Opcode::MemberGet, 0, 1, 256);
+    let bytes = encode(&p, limits()).unwrap();
+    let program = VerifiedProgram::decode(&bytes, limits()).unwrap();
+    let f = &program.package().functions[0];
+    assert_eq!(f.regions[0].protected.end, Pc(3));
+    assert_eq!(
+        program.source_at(FunctionId(0), Pc(2)),
+        Some(p.functions[0].source_map[0].span)
+    );
+    assert_eq!(program.to_unpacked().unwrap(), p);
+
+    let bad_jump = rewrite_execution_words(&bytes, |words| {
+        words[2] = 0xffff_ff00 | Opcode::Jump as u32;
+    });
+    assert!(VerifiedProgram::decode(&bad_jump, limits()).is_err());
+    let mut runtime = decode(&bytes, limits()).unwrap();
+    runtime.functions[0].regions[0].protected.start = Pc(1);
+    assert_eq!(
+        verify(runtime, limits()).unwrap_err().kind,
+        ErrorKind::Region
+    );
+    let mut runtime = decode(&bytes, limits()).unwrap();
+    p.functions[0].source_map[0].pc = Pc(1);
+    runtime.functions[0].source_map =
+        CompactSourceMap::from_entries(&p.functions[0].source_map).unwrap();
+    assert_eq!(
+        verify(runtime, limits()).unwrap_err().kind,
+        ErrorKind::Source
+    );
+}
+
+#[test]
+fn register_width_is_independent_of_host_limits() {
+    let mut p = fixtures::helper_native();
+    let mut limits = limits();
+    limits.max_registers = u32::MAX;
+    p.functions[0].register_count = MAX_REGISTERS;
+    p.functions[0].code.last_mut().unwrap().operands[0] = MAX_REGISTERS - 1;
+    VerifiedProgram::decode(&encode(&p, limits).unwrap(), limits).unwrap();
+    p.functions[0].register_count += 1;
+    assert!(verify(p.clone(), limits).is_err());
+    assert!(VerifiedProgram::decode(&super::codec::encode_unverified(&p), limits).is_err());
+}
+
+#[test]
 fn instruction_wire_is_compact_and_independent_of_execution_layout() {
     let package = fixtures::helper_native();
     let bytes = encode(&package, limits()).unwrap();
@@ -277,7 +326,7 @@ fn instruction_wire_is_compact_and_independent_of_execution_layout() {
     let code = &runtime.functions[0].code;
     assert_eq!(
         code.words().collect::<Result<Vec<_>, _>>().unwrap(),
-        [0x101, 1, 0x841, 0x842]
+        [0x1_0001, 0x141, 0x142]
     );
     let store = code.runtime_store().unwrap();
     assert!(
@@ -285,7 +334,6 @@ fn instruction_wire_is_compact_and_independent_of_execution_layout() {
             .windows(store.packed().len())
             .any(|part| part == store.packed())
     );
-    assert_eq!(std::mem::size_of::<Instruction>(), 16);
     assert_eq!(
         decode(&bytes, limits()).unwrap().to_unpacked().unwrap(),
         package
@@ -343,9 +391,9 @@ fn declared_counts_overflow_and_bad_indices_do_not_allocate_payloads() {
     for register in [true, false] {
         let corrupt = rewrite_execution_words(&bytes, |words| {
             if register {
-                words[0] = 0x101u32 | 2 << 11;
+                words[0] |= 2 << 8;
             } else {
-                words[1] = u32::MAX;
+                words[0] |= 65535 << 16;
             }
         });
         let allocation = allocation_counter::measure(|| {
@@ -422,18 +470,13 @@ fn unknown_version_tags_flags_unused_operands_and_trailing_bytes_fail() {
     let len = b.len() as u32;
     b[28..32].copy_from_slice(&len.to_le_bytes());
     assert_eq!(decode(&b, limits()).unwrap_err().kind, ErrorKind::Encoding);
-    for (op, kind) in [
-        (u16::MAX, ErrorKind::Opcode),
-        (Opcode::LoadConst as u16, ErrorKind::Flags),
-    ] {
-        let mut p = fixtures::helper_native();
-        p.functions[0].code[0].opcode = op;
-        if kind == ErrorKind::Flags {
-            p.functions[0].code[0].flags = 1;
-        }
-        assert_eq!(verify(p.clone(), limits()).unwrap_err().kind, kind);
-        assert_eq!(encode(&p, limits()).unwrap_err().kind, kind);
-    }
+    let mut p = fixtures::helper_native();
+    p.functions[0].code[0].opcode = u16::MAX;
+    assert_eq!(
+        verify(p.clone(), limits()).unwrap_err().kind,
+        ErrorKind::Opcode
+    );
+    assert_eq!(encode(&p, limits()).unwrap_err().kind, ErrorKind::Opcode);
     let mut p = fixtures::helper_native();
     p.functions[0].code[0].operands[2] = 1;
     assert_eq!(
@@ -446,8 +489,11 @@ fn unknown_version_tags_flags_unused_operands_and_trailing_bytes_fail() {
 #[test]
 fn instruction_operands_reject_noncanonical_and_overflowing_encodings() {
     let bytes = encode(&fixtures::helper_native(), limits()).unwrap();
-    for header in [0xffff_f801u32, 0xffff_f901, 0x501, 0x201] {
-        let corrupt = rewrite_execution_words(&bytes, |words| words[0] = header);
+    for tail in [0u32, 0xff, 0x0100_00ff] {
+        let corrupt = rewrite_execution_words(&bytes, |words| {
+            words[0] |= 0x80;
+            words[1] = tail;
+        });
         assert_eq!(
             decode(&corrupt, limits()).unwrap_err().kind,
             ErrorKind::Encoding
@@ -690,10 +736,13 @@ fn gallery(op: Opcode) -> BytecodePackage {
             captures: vec![],
         },
         Descriptor::Call(call.clone()),
-        Descriptor::Sequence(RegWindow {
-            start: Reg(1),
-            len: 2,
-        }),
+        Descriptor::Sequence(
+            RegWindow {
+                start: Reg(1),
+                len: 2,
+            },
+            None,
+        ),
         Descriptor::Dict(vec![[Reg(1), Reg(2)]]),
         Descriptor::Class(ClassDesc {
             nominal: None,
@@ -941,10 +990,13 @@ fn hostile_field_mutations_never_panic_or_publish_invalid_programs() {
 fn small_encoded_packages_cannot_spend_large_declared_window_work() {
     let mut p = gallery(Opcode::MakeArray);
     p.functions[0].register_count = 1_000_000_000;
-    p.functions[0].descriptors[3] = Descriptor::Sequence(RegWindow {
-        start: Reg(0),
-        len: 1_000_000_000,
-    });
+    p.functions[0].descriptors[3] = Descriptor::Sequence(
+        RegWindow {
+            start: Reg(0),
+            len: 1_000_000_000,
+        },
+        None,
+    );
     let bytes = super::codec::encode_unverified(&p);
     assert!(bytes.len() < 2048);
     let small = Limits {
@@ -961,6 +1013,19 @@ fn small_encoded_packages_cannot_spend_large_declared_window_work() {
         began.elapsed() < std::time::Duration::from_secs(2),
         "declared window traversal preceded work rejection"
     );
+    let f = &p.functions[0];
+    let visit = |i: Instruction| {
+        instruction_spec(i.opcode)
+            .unwrap()
+            .visit_registers(f, &i, |_, _| {})
+    };
+    assert_eq!(
+        visit(Instruction::new(Opcode::Move, 256, 0, 0))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Index
+    );
+    assert_eq!(visit(f.code[0]).unwrap_err().kind, ErrorKind::Window);
     let mut spent = 0;
     let mut visited = 0;
     let result = Opcode::MakeArray.spec().visit_registers_budgeted(

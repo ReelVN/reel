@@ -13,7 +13,7 @@ impl Vm {
                 self.heap.alloc_property_ref(property, writable)
             }
             DictAction::NumericPropertyRef { scale, offset, .. } => {
-                let (scale, offset) = self.read_pair(s.regs, scale.0, offset.0)?;
+                let (scale, offset) = self.read_pair(s.regs, scale.operand(), offset.operand())?;
                 self.heap
                     .alloc_numeric_property_ref(property, scale, offset)
             }
@@ -32,7 +32,7 @@ impl Vm {
         c: u32,
         next_pc: Pc,
     ) -> Result<bool, FaultKind> {
-        let r = |n| Reg(n);
+        let r = |n: u32| Reg(n as u8);
         let f = &self.program.package().functions[s.code.function.index()];
         if op == Opcode::MakeClosure {
             let Descriptor::Closure { function, .. } = &f.descriptors[b as usize] else {
@@ -78,7 +78,6 @@ impl Vm {
                 | Opcode::MakeClosure
                 | Opcode::MakeTuple
                 | Opcode::MakeArray
-                | Opcode::MakeTypedArray
                 | Opcode::MakeDict
                 | Opcode::ArgsNew
                 | Opcode::ArgsPush
@@ -205,12 +204,12 @@ impl Vm {
                     .set_field(iterator, 0, Value::NULL)
                     .map_err(heap_fault)?;
             }
-            Opcode::MakeTuple | Opcode::MakeArray | Opcode::MakeTypedArray => {
-                let Descriptor::Sequence(window) = f.descriptors[b as usize] else {
+            Opcode::MakeTuple | Opcode::MakeArray => {
+                let Descriptor::Sequence(window, item) = f.descriptors[b as usize] else {
                     unreachable!()
                 };
-                let builder = if op == Opcode::MakeTypedArray {
-                    self.heap.alloc_typed_array(TypeId(c))
+                let builder = if let Some(ty) = item {
+                    self.heap.alloc_typed_array(ty)
                 } else {
                     self.heap.alloc_array(&[])
                 }
@@ -281,7 +280,7 @@ impl Vm {
                         .map_err(heap_fault)?;
                     self.write(s.regs, reg, cell)?;
                 } else {
-                    self.open_binding(s.regs.base + reg.0, contract)
+                    self.open_binding(s.regs.base + reg.operand(), contract)
                         .map_err(heap_fault)?;
                 }
             }

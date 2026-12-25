@@ -24,13 +24,13 @@ impl Registers {
         b.work(self.free.len() as u64 + 1)?;
         if len == 0 {
             return Ok(RegWindow {
-                start: Reg(self.pinned),
+                start: Reg(self.pinned as u8),
                 len: 0,
             });
         }
         if let Some(i) = self.free.iter().position(|w| w.len >= len) {
             let start = self.free[i].start;
-            self.free[i].start.0 += len;
+            self.free[i].start.0 += len as u8;
             self.free[i].len -= len;
             if self.free[i].len == 0 {
                 self.free.remove(i);
@@ -42,7 +42,7 @@ impl Registers {
             .checked_add(len)
             .filter(|&n| n <= b.limits.max_registers)
             .ok_or_else(|| b.error(ErrorKind::Limit, "temporary register window exceeds limit"))?;
-        let start = Reg(self.high);
+        let start = Reg(self.high as u8);
         self.high = end;
         Ok(RegWindow { start, len })
     }
@@ -56,23 +56,26 @@ impl Registers {
         b.work(self.free.len() as u64 + 1)?;
         let end = window
             .start
-            .0
+            .operand()
             .checked_add(window.len)
-            .filter(|&end| window.start.0 >= self.pinned && end <= self.high)
+            .filter(|&end| window.start.operand() >= self.pinned && end <= self.high)
             .ok_or_else(|| b.error(ErrorKind::InvalidIr, "release of a fixed/outside register"))?;
         let i = self.free.partition_point(|w| w.start < window.start);
-        if i > 0 && self.free[i - 1].start.0 + self.free[i - 1].len > window.start.0
-            || i < self.free.len() && end > self.free[i].start.0
+        if i > 0 && self.free[i - 1].start.operand() + self.free[i - 1].len > window.start.operand()
+            || i < self.free.len() && end > self.free[i].start.operand()
         {
             return Err(b.error(ErrorKind::InvalidIr, "overlapping register release"));
         }
         b.reserve(&mut self.free, 1)?;
         self.free.insert(i, window);
-        if i + 1 < self.free.len() && end == self.free[i + 1].start.0 {
+        if i + 1 < self.free.len() && end == self.free[i + 1].start.operand() {
             let next = self.free.remove(i + 1);
             self.free[i].len += next.len;
         }
-        if i > 0 && self.free[i - 1].start.0 + self.free[i - 1].len == self.free[i].start.0 {
+        if i > 0
+            && self.free[i - 1].start.operand() + self.free[i - 1].len
+                == self.free[i].start.operand()
+        {
             let current = self.free.remove(i);
             self.free[i - 1].len += current.len;
         }

@@ -6,6 +6,7 @@ use crate::bytecode::{Const, ConstId, Descriptor, DictSource, FunctionId, Opcode
 enum Node {
     Constant(ConstId),
     Array(Vec<u32>, Option<TypeId>),
+    Append { array: u32, item: u32 },
     Tuple(Vec<u32>),
     Dict(Vec<[u32; 2]>),
 }
@@ -171,7 +172,7 @@ impl Proof {
                         self.registers.insert(dest, node);
                         return Ok(false);
                     };
-                    let pair = [self.read(a.0)?, self.read(b.0)?];
+                    let pair = [self.read(a.operand())?, self.read(b.operand())?];
                     let Node::Dict(values) = &mut self.plan.nodes[node as usize] else {
                         unreachable!()
                     };
@@ -226,22 +227,29 @@ impl Proof {
                 self.plan.checks.push((self.read(a)?, TypeId(b)));
                 self.plan.bytes += (self.plan.checks.capacity() - old) * size_of::<(u32, TypeId)>();
             }
-            Opcode::MakeArray | Opcode::MakeTypedArray | Opcode::MakeTuple => {
-                let Descriptor::Sequence(window) = f.descriptors[b as usize] else {
+            Opcode::MakeArray | Opcode::MakeTuple => {
+                let Descriptor::Sequence(window, item) = f.descriptors[b as usize] else {
                     unreachable!()
                 };
                 let node = self.node(match op {
-                    Opcode::MakeArray => Node::Array(Vec::new(), None),
-                    Opcode::MakeTypedArray => Node::Array(Vec::new(), Some(TypeId(c))),
+                    Opcode::MakeArray => Node::Array(Vec::new(), item),
                     _ => Node::Tuple(Vec::new()),
                 });
                 self.collect = Some(Collect::Sequence {
                     dest: a,
                     node,
-                    start: window.start.0,
+                    start: window.start.operand(),
                     len: window.len,
                     next: 0,
                 });
+            }
+            Opcode::ArrayPush => {
+                let array = self.read(a)?;
+                let item = self.read(b)?;
+                if item <= array || !matches!(self.plan.nodes[array as usize], Node::Array(..)) {
+                    return Err(SchemaError::Contract("default must build a fresh array"));
+                }
+                self.node(Node::Append { array, item });
             }
             Opcode::MakeDict => {
                 let node = self.node(Node::Dict(Vec::new()));
@@ -444,6 +452,13 @@ impl DefaultBuild {
                 if self.constant(heap, *id, values)?.is_some() {
                     self.node += 1;
                 }
+                continue;
+            }
+            if let Node::Append { array, item } = *node {
+                let target = heap.sequence_get(values, array)?;
+                heap.array_push(target, heap.sequence_get(values, item)?)?;
+                heap.array_push(values, target)?;
+                self.node += 1;
                 continue;
             }
             if heap.sequence_len(values)? as usize == self.node {

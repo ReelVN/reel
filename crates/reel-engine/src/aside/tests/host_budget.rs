@@ -139,10 +139,10 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
         "stage.replace(text(derive(|| f\"{wide(42)}\")));",
     ] {
         // A wide callee needs more work than the slice even on a warm stack.
-        let code = format!(
-            "fn wide(n) {{ let items = [{}]; items[0] }} fn opening() {{ {body} }}",
-            vec!["n"; 256].join(",")
-        );
+        let locals = (0..192)
+            .map(|i| format!("let v{i} = n;"))
+            .collect::<String>();
+        let code = format!("fn wide(n) {{ {locals} v191 }} fn opening() {{ {body} }}");
         for encoded in [false, true] {
             for cancel in [false, true] {
                 let (mut session, mut vm) = models::prepared(&code, encoded);

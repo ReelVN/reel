@@ -61,7 +61,7 @@ pub(super) fn definition(
                 };
                 match desc.base {
                     None => Some(Origin::Class(DescriptorId(d), None)),
-                    Some(reg) => match registers.get(&reg.0) {
+                    Some(reg) => match registers.get(&reg.operand()) {
                         Some(Origin::Global(m, g)) => {
                             Some(Origin::Class(DescriptorId(d), Some((*m, *g))))
                         }

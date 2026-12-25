@@ -174,7 +174,7 @@ impl Vm {
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
         let target = self.value(s.env, 1)?;
-        let source = self.value(s.regs, work.source.0)?;
+        let source = self.value(s.regs, work.source.operand())?;
         let destination = self.heap.info(target)?;
         let changed = destination.content_version != work.destination_version
             || self.heap.info(source)?.content_version != work.version;

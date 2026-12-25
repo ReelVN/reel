@@ -306,7 +306,7 @@ impl Vm {
                             activation,
                         });
                     }
-                    self.put(s.regs, handler.exception.unwrap().0, value)?;
+                    self.put(s.regs, handler.exception.unwrap().operand(), value)?;
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = handler.pc;
@@ -390,7 +390,7 @@ impl Vm {
             let Frame::Script(parent) = &self.active.frames.data[self.index(frame)?] else {
                 return Err(VmError::Contract("return target"));
             };
-            self.put(parent.regs, reg.0, value)?;
+            self.put(parent.regs, reg.operand(), value)?;
             return Ok(true);
         }
         self.commit_continuation(ret, value, cause, error)

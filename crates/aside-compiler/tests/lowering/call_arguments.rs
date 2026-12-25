@@ -1,4 +1,4 @@
-//! Independent source/IR/B01 structure checks. Never choose branches by values.
+//! Independent source/IR/B02 structure checks. Never choose branches by values.
 use super::collections_locations::{assert_cleared, assert_live, calls, pcs, text};
 use super::initializer_locals::dominators;
 use super::*;
@@ -82,7 +82,7 @@ fn reachable(f: &bc::RuntimeFunction, start: usize) -> Vec<bool> {
             }
             bc::Flow::Branch => todo.extend([
                 f.code.instruction(pc).unwrap().unwrap().operands[1] as usize,
-                f.code.instruction(pc).unwrap().unwrap().operands[2] as usize,
+                f.code.next_pc(pc).unwrap().unwrap(),
             ]),
             _ => (),
         }
@@ -114,12 +114,15 @@ fn packed_arguments_capture_in_source_order_and_keep_callee_builder_live() {
     let cp = pcs(f, bc::Opcode::Call);
     let final_pc = *cp.last().unwrap();
     let desc = descriptor(f, final_pc);
-    assert_eq!(desc.arguments, bc::Arguments::Packed(bc::Reg(builder)));
+    assert_eq!(
+        desc.arguments,
+        bc::Arguments::Packed(bc::Reg(builder as u8))
+    );
     assert!(desc.names.is_empty());
     let bc::CallTarget::Register(callee) = desc.target else {
         panic!("dynamic callee")
     };
-    assert_live(f, callee.0, new[0] - 1, final_pc);
+    assert_live(f, callee.operand(), new[0] - 1, final_pc);
     assert_live(f, builder, new[0], final_pc);
     assert_cleared(f, builder, final_pc);
     let append: Vec<_> = f
@@ -268,10 +271,7 @@ fn optional_calls_guard_builder_and_all_argument_operations() {
             f,
             f.code.instruction(guard).unwrap().unwrap().operands[1] as usize,
         );
-        let nonnull = reachable(
-            f,
-            f.code.instruction(guard).unwrap().unwrap().operands[2] as usize,
-        );
+        let nonnull = reachable(f, f.code.next_pc(guard).unwrap().unwrap());
         for pc in pcs(f, bc::Opcode::ArgsNew)
             .into_iter()
             .chain(pcs(f, bc::Opcode::ArgsSpread))
@@ -389,21 +389,19 @@ fn terminal_spread_sources_omit_pending_append_call_and_preserve_cleanup() {
         let dom = dominators(&c, id);
         let cp = pcs(f, bc::Opcode::Call);
         assert!(dom[cp[0]][spread] && dom[cp[1]][spread]);
-        let branch = &f
-            .code
-            .instruction(pcs(f, bc::Opcode::BranchBool)[0])
-            .unwrap()
-            .unwrap();
-        let terminal_then =
-            expression.starts_with("if flag{return") || expression.starts_with("if flag{throw");
-        let terminal = reachable(
+        let pc = pcs(f, bc::Opcode::BranchBool)[0];
+        let then = reachable(f, f.code.next_pc(pc).unwrap().unwrap());
+        let otherwise = reachable(
             f,
-            branch.operands[if terminal_then { 1 } else { 2 }] as usize,
+            f.code.instruction(pc).unwrap().unwrap().operands[1] as usize,
         );
-        let continued = reachable(
-            f,
-            branch.operands[if terminal_then { 2 } else { 1 }] as usize,
-        );
+        let (terminal, continued) = if expression.starts_with("if flag{return")
+            || expression.starts_with("if flag{throw")
+        {
+            (then, otherwise)
+        } else {
+            (otherwise, then)
+        };
         for pc in [spread, cp[0], cp[1]] {
             assert!(!terminal[pc] && continued[pc]);
         }
@@ -418,7 +416,7 @@ fn terminal_spread_sources_omit_pending_append_call_and_preserve_cleanup() {
         let bc::Arguments::Packed(builder) = descriptor(f, cp[1]).arguments else {
             panic!("packed")
         };
-        assert_cleared(f, builder.0, cp[1]);
+        assert_cleared(f, builder.operand(), cp[1]);
     }
 }
 
@@ -437,7 +435,7 @@ fn sequential_builders_clear_and_reuse_registers_without_argument_windows() {
         let bc::Arguments::Packed(builder) = descriptor(f, pc).arguments else {
             panic!("packed")
         };
-        assert_cleared(f, builder.0, pc);
+        assert_cleared(f, builder.operand(), pc);
     }
     let many = compiled(&format!("fn f(g,xs){{g(...xs,{})}}", "1,".repeat(300)));
     let single = compiled("fn f(g,xs){g(...xs,1)}");

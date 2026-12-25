@@ -596,17 +596,17 @@ fn generator_and_array_iteration_report_actual_cost_and_reuse_storage() {
             op(Opcode::LoadConst, 2, 2, 0),
             op(Opcode::Yield, 3, 0, 0),
             op(Opcode::Add, 0, 0, 2),
-            op(Opcode::Lt, 3, 0, 1),
-            op(Opcode::BranchBool, 3, 3, 7),
+            op(Opcode::Ge, 3, 0, 1),
+            op(Opcode::BranchBool, 3, 3, 0),
             op(Opcode::Return, 0, 0, 0),
         ];
         p.functions[2].code = vec![
             op(Opcode::LoadConst, 1, 3, 0),
             op(Opcode::IterAdvance, 2, 0, 3),
-            op(Opcode::BranchBool, 2, 5, 3),
+            op(Opcode::BranchBool, 2, 4, 0),
+            op(Opcode::Return, 1, 0, 0),
             op(Opcode::Add, 1, 1, 3),
             op(Opcode::Jump, 1, 0, 0),
-            op(Opcode::Return, 1, 0, 0),
         ];
         let mut vm = load(p);
         collect(&mut vm);
