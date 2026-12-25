@@ -1,35 +1,23 @@
 //! Paired device readback for rectangular composition and retained transitions.
-use super::{DeviceBackend, Error, Result, color_capture::capture, log, r01_fixture};
-use reel_core::identity::FrameId;
+use super::{
+    DeviceBackend, Result, error,
+    color_capture::{capture, fill, frame},
+    log, r01_fixture,
+};
 use reel_ui::{
     core::PaintImageMask,
-    frame::{FrameInfo, FrameTransition, RenderFrame, RetainBuild, RetainedScene},
+    frame::{FrameTransition, RenderFrame, RetainBuild, RetainedScene},
     imaging::{
         Composite,
-        record::{Clip, Draw, Geometry, Group, Scene},
+        record::{Clip, Geometry, Group, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Color, Mix},
+    peniko::Mix,
     stage::{MaskOp, MaskProgram},
 };
 
 // Both dimensions leave a partial hardware tile and padded texture storage.
 const SIZE: [u32; 2] = [137, 93];
-
-fn error(value: impl std::fmt::Debug) -> Error {
-    format!("{value:?}").into()
-}
-
-fn fill(scene: &mut Scene, bounds: Rect, rgba: [u8; 4]) {
-    scene.draw(Draw::Fill {
-        transform: Affine::IDENTITY,
-        fill_rule: Default::default(),
-        brush: Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]).into(),
-        brush_transform: None,
-        shape: Geometry::Rect(bounds),
-        composite: Default::default(),
-    });
-}
 
 fn scene(clip: usize, alpha: f32, screen: bool, alternate: bool) -> Scene {
     let mut scene = Scene::new();
@@ -91,27 +79,7 @@ fn scene(clip: usize, alpha: f32, screen: bool, alternate: bool) -> Scene {
     scene
 }
 
-fn frame(scene: Scene, id: u64, transitions: Vec<FrameTransition>) -> Result<RenderFrame> {
-    let mut widget = r01_fixture::RecordWidget::new(scene);
-    widget.clip = false;
-    let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let pool = r01_fixture::pool();
-    bridge
-        .record(FrameId(id))
-        .map_err(error)?
-        .compile(
-            r01_fixture::empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: SIZE.map(f64::from),
-                physical_size: SIZE,
-            },
-            &transitions,
-        )
-        .map_err(error)
-}
-
 fn retain(frame: &RenderFrame) -> Result<RetainedScene> {
-    let pool = r01_fixture::pool();
     let mut build = RetainBuild::new(frame, None).map_err(error)?;
     while !build
         .step(r01_fixture::step_budget())
@@ -143,7 +111,7 @@ fn cropped_groups(renderer: &mut DeviceBackend, reference: bool) -> Result {
             fill(&mut scene, a, [255; 4]);
             fill(&mut scene, b, [255; 4]);
             scene.pop_group();
-            let pixels = capture(renderer, frame(scene, 10_000 + case, vec![])?, SIZE)?;
+            let pixels = capture(renderer, frame(SIZE, scene, 10_000 + case, &[])?, SIZE)?;
             let path = directory.join(format!("crop-{case}.rgba"));
             if reference {
                 std::fs::write(path, &pixels)?;
@@ -240,15 +208,15 @@ pub(super) fn run(renderer: &mut DeviceBackend, reference: bool) -> Result {
     for clip in 0..5 {
         for alpha in [0.1, 0.5, 1.] {
             for screen in [false, true] {
-                compare(frame(scene(clip, alpha, screen, false), id, vec![])?)?;
+                compare(frame(SIZE, scene(clip, alpha, screen, false), id, &[])?)?;
                 id += 1;
             }
         }
     }
-    let previous = retain(&frame(scene(2, 0.7, false, false), id, vec![])?)?;
+    let previous = retain(&frame(SIZE, scene(2, 0.7, false, false), id, &[])?)?;
     id += 1;
     let mask = PaintImageMask {
-        program: MaskProgram::new(vec![MaskOp::Constant(0.25_f32.to_bits())], vec![])
+        program: MaskProgram::new(vec![MaskOp::Constant(0.25_f32.to_bits())], &[])
             .map_err(error)?,
         images: std::sync::Arc::from([]),
         bounds: Rect::new(0., 0., 137., 93.),
@@ -257,9 +225,10 @@ pub(super) fn run(renderer: &mut DeviceBackend, reference: bool) -> Result {
     for masked in [false, true] {
         for progress in [0., 0.1, 0.5, 0.9, 1.] {
             compare(frame(
+                SIZE,
                 scene(4, 0.7, false, true),
                 id,
-                vec![FrameTransition {
+                &[FrameTransition {
                     root: None,
                     previous: previous.clone(),
                     progress,

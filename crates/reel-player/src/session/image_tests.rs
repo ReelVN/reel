@@ -292,7 +292,7 @@ fn image_pipeline(
     let ids = image_ids(&bridge, root);
     assert_eq!(ids.len(), 6);
     assert_eq!(driver.image_resources().len(), 1);
-    let resident = driver.images.pool.clone();
+    let resident = driver.images.assets.output_pool();
     assert_eq!(resident.usage().bytes, 160 * 90 * 4);
     let pixel_ids = image_pixel_ids(&first);
     assert_eq!(pixel_ids.len(), 6);

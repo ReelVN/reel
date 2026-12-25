@@ -6,18 +6,19 @@ Repository checks write logs under `target/reel-artifacts/`. Commands that take 
 
 | Command (`cargo run --locked -p reel-dev -- ...`) | Purpose |
 | --- | --- |
-| `check` | Run the Aside compiler test suite |
-| `deps` | Verify shared UI types and platform dependency boundaries |
-| `audio-regression [--release]` | Run audio-library regression checks |
-| `audio-probe` | Check callback allocations, frees, latency and off-thread reclamation |
 | `debug PROJECT OUTPUT` | Run project source and record a manually reproduced capture |
-| `perf --help` | Build, measure, and verify games via the distribution player |
-| `frame-cost SCOPE INPUT OUTPUT [LIMITS_JSON]` | Compute per-segment submission intervals and phase percentiles from a profiling log |
-| `render-cost SCOPE INPUT OUTPUT` | Analyze fixed-frame repetitions, pass/target events, and trace integrity |
+| `perf --help` | Build, measure and report captures through the distribution player |
 | `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | Report static bytecode sizes and optional exported archive index usage |
 | `save-inspect --saves DIRECTORY [--slot ID]` | Inspect committed logical saves as JSON without starting a story |
 
-For `frame-cost` and `render-cost`, set `SCOPE` to `host`, `vita` or `emulator`. Submission intervals measure the time between submissions. GPU service time and display cadence require separate measurements.
+Run the underlying checks directly with Cargo.
+
+```sh
+cargo test --locked --offline -p aside-compiler
+cargo test --locked --offline -p reel-audio --lib
+cargo test --locked --offline -p reel-media --test audio_callback
+cargo run --locked --offline --profile ci -p reel-dev --example source_size -- 7762bd58 198410de HEAD worktree
+```
 
 Run compiler allocation and frame storage measurements from the repository root. The compiler example lowers 1,000 functions. The UI test measures simultaneous frames and reuse of command storage.
 
@@ -34,13 +35,9 @@ Pass `--saves DIRECTORY` to read committed story slots and print JSON. Each deco
 
 ### `package-size`
 
-Loads an ASB and writes JSON reporting file size, bytecode capacities, constant slot bytes, and per-module instruction bytes to a separate output path.
+Loads the ASB startup directory and reports file size, resident bytecode capacities and counts. Paged function bodies stay on disk.
 
 Pass `--resources DATA_ROOT` when the ASB sits directly inside an exported data directory. The `resource_indexes` section reports entry counts and actual index capacities for each opened volume on the host. It excludes file handles, decoder scratch buffers and device allocations.
-
-### `frame-cost`
-
-Reads the latest complete version-1 frame report, separating leading partial intervals and multi-submit loops and summarizing nested phase percentiles. Pass the **path** to a JSON file as `LIMITS_JSON` to check phase budgets in microseconds, for example `{"session_us":6000,"vm_slice_us":3000}`. Desktop captures also append `desktop_wake` and `desktop_completion` rows to `frames.tsv`, summarized under `desktop_pacing`.
 
 ## Performance capture
 
@@ -52,36 +49,7 @@ cargo run --locked -p reel-dev -- perf run target/reel-artifacts/host-run
 ```
 
 - Exit workloads via `game.exit()` or close the window normally.
-- `summary.json` records wall time, submission counts (including idle time), and interval percentiles across playback segments.
-
-## Verify a release
-
-Evaluate a prepared and run capture against a release policy JSON (each policy scene requires a distinct title):
-
-```sh
-cargo run --locked -p reel-dev -- perf run path/to/run --policy path/to/release-policy.json
-cargo run --locked -p reel-dev -- perf verify path/to/run --policy path/to/release-policy.json
-```
-
-```json
-{
-  "version": 1,
-  "target": "vita",
-  "environment": "vita",
-  "scenes": [
-    {
-      "label": "History scroll",
-      "min_intervals": 120,
-      "max_p95_submit_us": 16667,
-      "max_submit_us": 33334
-    }
-  ]
-}
-```
-
-- `environment` is `host`, `vita`, or `emulator`, matching `perf prepare`.
-- Scene timing evaluates complete submission intervals after the first presentation in each scene; optional `max_vm_bytes` and `max_gpu_bytes` check observed memory usage.
-- Missing scenes/intervals or failed exports produce `verification.json` with the failed stage and exit nonzero.
+- `reports/summary.json` records the startup and total rows, per-segment activity and percentiles of complete submission intervals retained in `frames.tsv`. GPU execution and display timing require separate measurements.
 
 ### Vita & Vita3K runs
 
@@ -96,7 +64,7 @@ cargo run --locked -p reel-dev -- perf run target/reel-artifacts/vita-run --runt
 - `--vdb PATH`: select `vdb`.
 - `perf collect RUN --address DEVICE_IP`: recover reports after an interrupted transfer.
 - `perf report RUN`: re-run local analysis.
-- For **Vita3K**, prepare with `--target vita --environment emulator` and run with `--emulator PATH_TO_VITA3K --storage CONFIGURED_STORAGE_ROOT --runtime RUNTIME` while Vita3K is closed (storage root contains `ux0`; `--emulator-config` overrides the base `config.yml`; `perf collect RUN --storage ROOT` recovers interrupted runs).
+- For **Vita3K**, prepare with `--target vita --environment emulator` and run with `--emulator PATH_TO_VITA3K --storage CONFIGURED_STORAGE_ROOT --runtime RUNTIME` while Vita3K is closed. Select the storage root containing `ux0` in Vita3K first. `perf run` copies the existing `config.yml` beside the executable or the file selected by `--emulator-config` without rewriting its storage path. `perf collect RUN --storage ROOT` recovers interrupted runs.
 
 ### Fixed-frame replay (Vita/GXM)
 
@@ -121,7 +89,7 @@ Build the hardware checks separately from the host tools with the same VitaSDK a
 cargo +nightly vita build eboot --locked --release -p reel-dev --bin reel-device-checks --features device-checks
 ```
 
-Select a case in `ux0:/data/reel-device-checks/case.txt`, for example `--case effect_region`. Use these checks alongside `fixtures/media_contract`. Fixed Vita runtime assets live in `crates/reel-player/runtime/vita/` and `crates/reel-dev/runtime/vita/device-checks/`.
+Select a case in `ux0:/data/reel-device-checks/case.txt`, for example `--case blend_color`. Use these checks alongside `fixtures/media_contract`. Fixed Vita runtime assets live in `crates/reel-player/runtime/vita/` and `crates/reel-dev/runtime/vita/device-checks/`.
 
 Portable crate checks:
 - `cargo test --locked -p <crate>` (including [project scenarios](../reel-cli/tests/project_scenarios.rs))

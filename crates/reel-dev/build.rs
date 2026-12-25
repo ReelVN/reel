@@ -2,10 +2,6 @@
 #[path = "src/device_checks/masks.rs"]
 mod masks;
 
-#[cfg(feature = "device-checks")]
-#[path = "src/device_checks/present_color/effect_fixture.rs"]
-mod effect_fixture;
-
 fn main() {
     #[cfg(feature = "device-checks")]
     prepare_device_checks();
@@ -43,51 +39,6 @@ fn prepare_device_checks() {
         }
     }
     prepare_static_mask();
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("vita") {
-        prepare_present_color();
-    }
-}
-
-#[cfg(feature = "device-checks")]
-fn prepare_present_color() {
-    use reel_render::effect::gxp_compiler::{Compiler, Stage};
-    let compiler = Compiler::new().expect("offline Sony shader compiler");
-    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let fragment_path = "../reel-render/src/gxm/shaders/present.cg";
-    let vertex_path = "src/device_checks/present_color_vertex.cg";
-    let rgba_path = "src/device_checks/present_color_rgba.cg";
-    let region_path = "src/device_checks/present_color/region.cg";
-    for path in [fragment_path, vertex_path, rgba_path, region_path] {
-        println!("cargo:rerun-if-changed={path}");
-    }
-    let fragment = std::fs::read_to_string(fragment_path).unwrap();
-    let vertex = std::fs::read_to_string(vertex_path).unwrap();
-    for (name, stage, source) in [
-        ("present-color-vertex", Stage::Vertex, vertex),
-        ("present-color-pbe", Stage::Fragment, fragment.clone()),
-        (
-            "present-color-rgba",
-            Stage::Fragment,
-            std::fs::read_to_string(rgba_path).unwrap(),
-        ),
-        (
-            "present-color-region",
-            Stage::Fragment,
-            std::fs::read_to_string(region_path).unwrap(),
-        ),
-        (
-            "present-color-reference",
-            Stage::Fragment,
-            format!("#define REEL_SHADER_SRGB\n{fragment}"),
-        ),
-    ] {
-        std::fs::write(
-            output.join(format!("{name}.gxp")),
-            compiler.compile(stage, &source).unwrap(),
-        )
-        .unwrap();
-    }
-    effect_fixture::prepare(&compiler, &output);
 }
 
 #[cfg(feature = "device-checks")]

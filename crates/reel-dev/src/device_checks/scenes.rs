@@ -1,4 +1,4 @@
-use super::{Error, Result, SIZE, r01_fixture};
+use super::{error, Result, SIZE, r01_fixture};
 #[path = "masks.rs"]
 mod masks;
 #[path = "scenes/regional_instances.rs"]
@@ -31,9 +31,6 @@ pub struct Assets {
     text: Option<text::TextScene>,
     static_mask: Option<(ResourceHandle, Arc<EffectProgram>)>,
     regional_instances: Option<regional_instances::RegionalInstances>,
-}
-fn error(error: impl std::fmt::Debug) -> Error {
-    format!("{error:?}").into()
 }
 impl Assets {
     pub fn new() -> Result<Self> {

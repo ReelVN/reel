@@ -1,5 +1,5 @@
 //! Exercise the actual image paint shaders against an independent color oracle.
-use super::{DeviceBackend, Error, Result, color_capture::capture, log};
+use super::{DeviceBackend, error, Result, color_capture::capture, log};
 use reel_core::{
     budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion, SurfaceEpoch},
@@ -18,9 +18,6 @@ use reel_ui::{
 use std::sync::Arc;
 
 const SIZE: [u32; 2] = [16, 8];
-fn error(value: impl std::fmt::Debug) -> Error {
-    format!("{value:?}").into()
-}
 fn frame(
     lease: ResourceLease,
     pool: &BudgetPool,

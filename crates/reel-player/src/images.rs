@@ -4,8 +4,6 @@ pub(crate) mod tests;
 use crate::assets::{AssetKind, Assets, LoadId};
 use crate::stage_widget::{ImageRequests, ResourceIndex};
 use reel_core::result::{RejectCode, RejectReason};
-#[cfg(test)]
-use reel_core::budget::BudgetPool;
 use reel_ui::resources::{EffectShaderFormat, ResourceLease};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,10 +17,6 @@ struct Pending {
 
 pub(crate) struct Images {
     pub(crate) assets: Assets,
-    #[cfg(test)]
-    pub(crate) pool: BudgetPool,
-    #[cfg(test)]
-    pub(crate) work: BudgetPool,
     pub(crate) loaded: BTreeMap<String, ResourceLease>,
     wanted: BTreeMap<String, Option<String>>,
     /// Current stage selection owns its viewport and the shared resource index.
@@ -43,10 +37,6 @@ pub(crate) struct Images {
 impl Images {
     pub fn new(assets: Assets) -> Self {
         Self {
-            #[cfg(test)]
-            pool: assets.output_pool(),
-            #[cfg(test)]
-            work: assets.temporary_pool(),
             assets,
             loaded: BTreeMap::new(),
             wanted: BTreeMap::new(),

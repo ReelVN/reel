@@ -15,8 +15,6 @@ mod debug;
 mod emulator;
 mod prepare;
 mod run;
-mod summary;
-mod verify;
 
 pub use debug::{DebugOptions, debug};
 
@@ -47,12 +45,6 @@ enum Action {
     Collect(Device),
     /// Analyze files already collected in a run directory.
     Report { directory: PathBuf },
-    /// Check a target export, completed playback and declared scene budgets.
-    Verify {
-        directory: PathBuf,
-        #[arg(long)]
-        policy: PathBuf,
-    },
 }
 
 #[derive(Args)]
@@ -85,9 +77,6 @@ struct Prepare {
 #[derive(Args)]
 struct Run {
     directory: PathBuf,
-    /// Verify the completed run against a release policy and write verification.json.
-    #[arg(long)]
-    policy: Option<PathBuf>,
     /// Vita vdb address; omit for a desktop game.
     #[arg(long)]
     address: Option<String>,
@@ -102,7 +91,7 @@ struct Run {
     /// Vita3K storage directory containing ux0.
     #[arg(long, requires = "emulator")]
     storage: Option<PathBuf>,
-    /// Base Vita3K configuration; defaults to config.yml beside its executable.
+    /// Vita3K configuration for --storage. Defaults to config.yml beside the executable.
     #[arg(long, requires = "emulator")]
     emulator_config: Option<PathBuf>,
     #[arg(long, default_value_t = 240)]
@@ -148,7 +137,6 @@ pub fn execute(options: Options) -> Result<()> {
         Action::Run(options) => run::execute(options),
         Action::Collect(options) => collect::device(&options),
         Action::Report { directory } => collect::report(&directory),
-        Action::Verify { directory, policy } => verify::execute(&directory, &policy),
     }
 }
 
@@ -206,7 +194,8 @@ impl Vdb<'_> {
         Ok(result.stdout)
     }
     fn push(&self, source: &Path, destination: &Path) -> Result<()> {
-        self.call(&["push".as_ref(), source.as_os_str(), destination.as_os_str()])?;
+        let action = if source.is_dir() { "push-dir" } else { "push" };
+        self.call(&[action.as_ref(), source.as_os_str(), destination.as_os_str()])?;
         Ok(())
     }
     fn status(&self, path: &Path) -> Result<Option<serde_json::Value>> {

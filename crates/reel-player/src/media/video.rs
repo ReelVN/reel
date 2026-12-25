@@ -349,17 +349,6 @@ impl MovieSource<'_> {
 }
 
 impl MediaPlayer {
-    #[cfg(test)]
-    pub(super) fn decoder_generations(&self) -> usize {
-        self.movies.retiring.len()
-            + self
-                .movies
-                .entries
-                .values()
-                .filter(|movie| !matches!(movie.decoder, Decoder::Idle))
-                .count()
-    }
-
     pub(super) fn admit_movie(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
         if self.closed {
             return Err("media session closed".into());

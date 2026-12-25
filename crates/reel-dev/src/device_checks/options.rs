@@ -1,4 +1,4 @@
-//! Explicit hardware-check selection shared by device startup and host tests.
+//! Select a native device rendering check.
 use clap::{Parser, ValueEnum};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -25,8 +25,6 @@ pub(super) enum Check {
     BlendColor,
     CompositeColor,
     CompositeReference,
-    PresentColor,
-    EffectRegion,
 }
 
 #[cfg(target_os = "vita")]
@@ -45,36 +43,4 @@ pub(super) struct Options {
     /// Run a bounded hardware contract check; all excludes stored-reference cases.
     #[arg(long, value_enum, default_value = "all")]
     pub(super) case: Check,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hardware_cases_have_a_bounded_selection() {
-        assert_eq!(
-            Options::try_parse_from(["checks"]).unwrap().case,
-            Check::All
-        );
-        assert_eq!(
-            Options::try_parse_from(["checks", "--case", "effect_region"])
-                .unwrap()
-                .case,
-            Check::EffectRegion
-        );
-        for case in [
-            "authored",
-            "frozen",
-            "diagnostic",
-            "ablation",
-            "matrix",
-            "media",
-        ] {
-            assert!(Options::try_parse_from(["checks", "--case", case]).is_err());
-        }
-        for option in ["--frames", "effect-timing=serial", "frame-index=3"] {
-            assert!(Options::try_parse_from(["checks", option]).is_err());
-        }
-    }
 }

@@ -154,9 +154,10 @@ pub(super) fn build_binary(package: &str, binary: &str) -> Command {
 }
 
 pub(super) fn artifact(messages: &[u8], name: &str) -> Result<PathBuf> {
-    crate::cargo_artifacts(&String::from_utf8_lossy(messages))
-        .filter_map(std::result::Result::ok)
-        .filter(|v| v["target"]["name"] == name)
+    String::from_utf8_lossy(messages)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == name)
         .filter_map(|v| v["executable"].as_str().map(PathBuf::from))
         .next_back()
         .with_context(|| format!("Cargo did not produce {name}"))
@@ -220,19 +221,4 @@ pub(super) fn runtime(output: &Path, cargo_args: &[String]) -> Result<()> {
     // Keep build metadata local; deployment sends only the runtime's assets.
     println!("Vita performance runtime: {}", output.display());
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cargo_artifact_uses_reported_executable_with_custom_target_directory() {
-        let messages = br#"{"reason":"compiler-artifact","target":{"name":"reel"},"executable":"/custom/cache/reel"}
-{"reason":"compiler-artifact","target":{"name":"reel-game"},"executable":"/custom/cache/reel-game"}"#;
-        assert_eq!(
-            artifact(messages, "reel").unwrap(),
-            PathBuf::from("/custom/cache/reel")
-        );
-        assert!(artifact(messages, "reel-vita").is_err());
-    }
 }

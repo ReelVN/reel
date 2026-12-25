@@ -7,14 +7,9 @@ pub(super) fn execute(options: Run) -> Result<()> {
         !directory.join("reports/status.json").exists(),
         "this run already has a result; prepare a new run directory"
     );
-    if let Some(policy) = &options.policy {
-        return verify::evaluate(&directory, policy, |manifest| {
-            play(&options, &directory, manifest)
-        });
-    }
     let manifest = Manifest::read(&directory)?;
     play(&options, &directory, &manifest)?;
-    collect::analyze(&directory, &manifest).map(|_| ())
+    collect::analyze(&directory, &manifest)
 }
 
 fn play(options: &Run, directory: &Path, manifest: &Manifest) -> Result<()> {
@@ -73,15 +68,8 @@ fn device(options: &Run, directory: &Path, manifest: &Manifest) -> Result<()> {
         vdb.push(&runtime.join("eboot.bin"), Path::new(&eboot))?;
         for name in ["sce_sys", "licenses", "module"] {
             let path = runtime.join(name);
-            let remote = format!("{app}/{name}");
-            if path.is_dir() {
-                vdb.call(&[
-                    "push-dir".as_ref(),
-                    path.as_os_str(),
-                    Path::new(&remote).as_os_str(),
-                ])?;
-            } else if path.is_file() {
-                vdb.push(&path, Path::new(&remote))?;
+            if path.exists() {
+                vdb.push(&path, &Path::new(&app).join(name))?;
             }
         }
     }
@@ -91,11 +79,7 @@ fn device(options: &Run, directory: &Path, manifest: &Manifest) -> Result<()> {
         .parent()
         .context("game directory")?;
     println!("Deploying {}", game.display());
-    vdb.call(&[
-        "push-dir".as_ref(),
-        directory.join("game").as_os_str(),
-        game.as_os_str(),
-    ])?;
+    vdb.push(&directory.join("game"), game)?;
     vdb.push(
         &directory.join("request.json"),
         Path::new("ux0:/data/reel/performance.json"),

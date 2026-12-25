@@ -112,15 +112,15 @@ fn video_seeks_keep_one_decoder_and_accepted_picture_lease() {
         .command(id, MediaCommand::Seek(Duration::from_millis(625)))
         .unwrap();
     assert_eq!(
-        player.decoder_generations(),
+        player.movies.occupied(),
         1,
-        "scrubbing retains one retiring decoder and only the latest target"
+        "seeking must reuse the existing movie slot"
     );
     assert_eq!(player.position(id), Some(Duration::from_millis(625)));
     until(|| {
         player.maintain(Duration::from_millis(2));
         assert!(
-            player.decoder_generations() <= 1,
+            player.movies.occupied() <= 1,
             "seek generations cannot overlap"
         );
         output.render();
@@ -198,7 +198,7 @@ fn video_loop_keeps_segment_origin_and_cancellation_reaps_streams() {
                 player.maintain(Duration::ZERO);
             }
         }
-        assert!(player.decoder_generations() <= player.options.max_items as usize);
+        assert!(player.movies.occupied() <= player.options.max_items as usize);
     }
     player.close();
     until(|| player.poll_cleanup().unwrap());

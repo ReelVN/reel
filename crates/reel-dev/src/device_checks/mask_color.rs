@@ -1,5 +1,5 @@
 //! Device reference images for sampled mask composition, including padded targets.
-use super::{DeviceBackend, Error, Result, color_capture::capture, log, r01_fixture};
+use super::{DeviceBackend, error, Result, color_capture::capture, log, r01_fixture};
 use reel_core::{
     budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
@@ -16,10 +16,6 @@ use reel_ui::{
 use std::sync::Arc;
 
 const KINDS: [&str; 7] = ["threshold", "chain_a", "chain_g", "aa", "ag", "ga", "gg"];
-
-fn error(value: impl std::fmt::Debug) -> Error {
-    format!("{value:?}").into()
-}
 
 fn program(kind: usize) -> Result<Arc<MaskProgram>> {
     if kind == 0 {

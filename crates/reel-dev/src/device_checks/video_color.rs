@@ -1,5 +1,5 @@
 //! Device readback oracle for planar and direct NV12 color conversion.
-use super::{DeviceBackend, Error, Result, color_capture, log, r01_fixture};
+use super::{DeviceBackend, error, Result, color_capture, log, r01_fixture};
 use reel_core::{
     budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
@@ -32,10 +32,6 @@ const SAMPLES: [[u8; 3]; 16] = [
     [220, 140, 100],
 ];
 const SIZE: [u32; 2] = [64, 16];
-
-fn error(value: impl std::fmt::Debug) -> Error {
-    format!("{value:?}").into()
-}
 
 #[derive(Debug)]
 struct Planes(Vec<OwnedBytes>);

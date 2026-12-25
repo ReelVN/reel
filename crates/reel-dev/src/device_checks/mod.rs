@@ -7,7 +7,6 @@ mod composite_color;
 mod fixture;
 mod image_color;
 mod mask_color;
-mod present_color;
 #[path = "../../../reel-ui/tests/support/r01_fixture.rs"]
 #[allow(dead_code)]
 mod r01_fixture;
@@ -28,6 +27,10 @@ use vita_native::graphics as native;
 type Error = Box<dyn std::error::Error>;
 type Result<T = ()> = std::result::Result<T, Error>;
 const SIZE: [u32; 2] = [960, 544];
+
+fn error(value: impl std::fmt::Debug) -> Error {
+    format!("{value:?}").into()
+}
 
 fn log(message: impl std::fmt::Display) {
     eprintln!("[reel-device-checks] {message}");
@@ -132,14 +135,10 @@ fn run() -> Result {
     match options.case {
         Check::All => {
             check("fence", || native_case(true))?;
-            check("present_color", present_color::run)?;
-            check("effect_region", present_color::effect_regions)?;
             renderer_checks(Check::All)?;
         }
         Check::ClearSwap => check("clear_swap", || native_case(false))?,
         Check::Fence => check("fence", || native_case(true))?,
-        Check::PresentColor => check("present_color", present_color::run)?,
-        Check::EffectRegion => check("effect_region", present_color::effect_regions)?,
         case => check(&case.name(), || renderer_checks(case))?,
     }
     log("ALL SELECTED CHECKS PASS");

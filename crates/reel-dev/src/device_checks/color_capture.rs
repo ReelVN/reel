@@ -5,8 +5,50 @@ use reel_render::{
     RenderBackend,
     capture::{CaptureBackend, CaptureEncoding},
 };
-use reel_ui::frame::RenderFrame;
+use super::error;
+use reel_core::identity::FrameId;
+use reel_ui::{
+    frame::{FrameInfo, FrameTransition, RenderFrame},
+    imaging::record::{Scene, Geometry, Draw},
+    kurbo::{Affine, Rect},
+    peniko::Color,
+};
 use std::time::{Duration, Instant};
+
+pub(super) fn fill(scene: &mut Scene, bounds: Rect, rgba: [u8; 4]) {
+    scene.draw(Draw::Fill {
+        transform: Affine::IDENTITY,
+        fill_rule: Default::default(),
+        brush: Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]).into(),
+        brush_transform: None,
+        shape: Geometry::Rect(bounds),
+        composite: Default::default(),
+    });
+}
+
+pub(super) fn frame(
+    size: [u32; 2],
+    scene: Scene,
+    id: u64,
+    transitions: &[FrameTransition],
+) -> Result<RenderFrame> {
+    let mut widget = r01_fixture::RecordWidget::new(scene);
+    widget.clip = false;
+    let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
+    let pool = r01_fixture::pool();
+    bridge
+        .record(FrameId(id))
+        .map_err(error)?
+        .compile(
+            r01_fixture::empty_snapshot(&pool),
+            FrameInfo {
+                logical_size: size.map(f64::from),
+                physical_size: size,
+            },
+            transitions,
+        )
+        .map_err(error)
+}
 
 pub(super) fn capture(
     renderer: &mut DeviceBackend,

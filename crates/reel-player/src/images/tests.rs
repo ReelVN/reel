@@ -1,4 +1,5 @@
 use super::*;
+use reel_core::budget::BudgetPool;
 use crate::assets::AssetOptions;
 use crate::stage_widget::StageView;
 use reel_ui::stage::{ImageSource, NodeId, NodeKind, NodeProps, Stage};
@@ -89,7 +90,7 @@ fn offscreen_images_wait_for_visibility_and_reuse_recent_pixels_on_return() {
     assert!(images.poll().unwrap());
     assert_eq!(images.loaded[source].handle(), handle);
     images.close();
-    assert_eq!(images.pool.usage().bytes, 0);
+    assert_eq!(images.assets.output_pool().usage().bytes, 0);
 }
 
 fn loader() -> (Images, Receiver<()>) {
@@ -170,8 +171,8 @@ fn worker_errors_keep_constructor_location_and_cancelled_completions_cannot_resu
             error.contains("main:17:9") && error.contains(source) && error.contains(expected),
             "{error}"
         );
-        assert_eq!(images.pool.usage().bytes, 0);
-        assert_eq!(images.work.usage().bytes, 0);
+        assert_eq!(images.assets.output_pool().usage().bytes, 0);
+        assert_eq!(images.assets.temporary_pool().usage().bytes, 0);
     }
     let (mut images, wake) = loader();
     images.request(wanted(&["assets/panels.png"]));
@@ -180,21 +181,23 @@ fn worker_errors_keep_constructor_location_and_cancelled_completions_cannot_resu
     // polling. This tests an actual late result, rather than only early IO cancellation.
     loop {
         wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        if images.pool.usage().bytes == 160 * 90 * 4 && images.work.usage().bytes == 0 {
+        if images.assets.output_pool().usage().bytes == 160 * 90 * 4
+            && images.assets.temporary_pool().usage().bytes == 0
+        {
             break;
         }
         assert!(!images.poll().unwrap());
     }
-    assert_eq!(images.pool.usage().bytes, 160 * 90 * 4);
-    assert_eq!(images.work.usage().bytes, 0);
+    assert_eq!(images.assets.output_pool().usage().bytes, 160 * 90 * 4);
+    assert_eq!(images.assets.temporary_pool().usage().bytes, 0);
     images.request(BTreeMap::new());
     assert!(images.poll().unwrap());
     assert!(images.loaded.is_empty());
-    assert_eq!(images.pool.usage().bytes, 0);
+    assert_eq!(images.assets.output_pool().usage().bytes, 0);
     images.request(wanted(&["assets/sun.jpg"]));
     assert!(!images.poll().unwrap());
-    let resident = images.pool.clone();
-    let working = images.work.clone();
+    let resident = images.assets.output_pool();
+    let working = images.assets.temporary_pool();
     images.close();
     // Exit notification follows receiver destruction and dropping any late result.
     loop {
@@ -324,13 +327,13 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
             assert!(images.loaded.contains_key("39.png"));
         }
         assert_eq!(
-            images.pool.usage().bytes,
+            images.assets.output_pool().usage().bytes,
             images.loaded.len() as u64 * 160 * 90 * 4
         );
         images.close();
         images.assets.maintain();
         assert_eq!(host.borrow().read_usage().requests, 0);
-        assert_eq!(images.pool.usage().bytes, 0);
-        assert_eq!(images.work.usage().bytes, 0);
+        assert_eq!(images.assets.output_pool().usage().bytes, 0);
+        assert_eq!(images.assets.temporary_pool().usage().bytes, 0);
     }
 }

@@ -2,7 +2,7 @@
 #[cfg(target_os = "vita")]
 #[path = "mod.rs"]
 mod device_checks;
-#[cfg(any(target_os = "vita", test))]
+#[cfg(target_os = "vita")]
 mod options;
 
 // Keep the production process allocator and native startup archive linked.

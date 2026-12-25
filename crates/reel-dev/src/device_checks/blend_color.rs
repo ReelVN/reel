@@ -1,14 +1,17 @@
 //! Compare group blending with and without an enclosing clip on device.
-use super::{DeviceBackend, Error, Result, color_capture::capture, log, r01_fixture};
-use reel_core::identity::FrameId;
+use super::{
+    DeviceBackend, Result,
+    color_capture::{capture, fill, frame as build},
+    log,
+};
 use reel_ui::{
-    frame::{FrameInfo, RenderFrame},
+    frame::RenderFrame,
     imaging::{
         Composite,
-        record::{Clip, Draw, Geometry, Group, Scene},
+        record::{Clip, Geometry, Group, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{BlendMode, Color, Compose, Mix},
+    peniko::{BlendMode, Compose, Mix},
 };
 
 const SIZE: [u32; 2] = [128, 128];
@@ -30,21 +33,6 @@ const COLORS: [[u8; 4]; 16] = [
     [32, 128, 224, 240],
     [254, 1, 127, 16],
 ];
-
-fn error(value: impl std::fmt::Debug) -> Error {
-    format!("{value:?}").into()
-}
-
-fn fill(scene: &mut Scene, bounds: Rect, rgba: [u8; 4]) {
-    scene.draw(Draw::Fill {
-        transform: Affine::IDENTITY,
-        fill_rule: Default::default(),
-        brush: Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]).into(),
-        brush_transform: None,
-        shape: Geometry::Rect(bounds),
-        composite: Default::default(),
-    });
-}
 
 fn frame(blend: BlendMode, alpha: f32, clipped: bool, id: u64) -> Result<RenderFrame> {
     let mut scene = Scene::new();
@@ -96,26 +84,7 @@ fn frame(blend: BlendMode, alpha: f32, clipped: bool, id: u64) -> Result<RenderF
         Rect::new(1., 61., 127., 65.),
         [180, 70, 210, 93],
     );
-    build(scene, id)
-}
-
-fn build(scene: Scene, id: u64) -> Result<RenderFrame> {
-    let mut widget = r01_fixture::RecordWidget::new(scene);
-    widget.clip = false;
-    let mut bridge = r01_fixture::widget_bridge(widget, Affine::IDENTITY);
-    let pool = r01_fixture::pool();
-    bridge
-        .record(FrameId(id))
-        .map_err(error)?
-        .compile(
-            r01_fixture::empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: SIZE.map(f64::from),
-                physical_size: SIZE,
-            },
-            &[],
-        )
-        .map_err(error)
+    build(SIZE, scene, id, &[])
 }
 
 fn overlapping_frame(separate_scopes: bool, id: u64) -> Result<RenderFrame> {
@@ -160,7 +129,7 @@ fn overlapping_frame(separate_scopes: bool, id: u64) -> Result<RenderFrame> {
             scene.pop_clip();
         }
     }
-    build(scene, id)
+    build(SIZE, scene, id, &[])
 }
 
 fn overlapping_groups(renderer: &mut DeviceBackend) -> Result {
