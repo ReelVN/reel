@@ -144,13 +144,12 @@ impl Context<'_> {
             native::TargetFormat::Rgba8
         };
         let layout = self.target_storage.layout(storage_size, format)?;
-        let bytes = layout.texture_bytes;
         #[cfg(feature = "profiling")]
         let request = crate::profiling::TraceData {
             label: "scratch-request",
             status: crate::profiling::TraceStatus::Pending,
             storage: storage_size,
-            bytes,
+            bytes: layout.texture_bytes,
             count: 1,
             stride_bytes: layout.row_stride_bytes,
             target_format: if coverage { 2 } else { 1 },

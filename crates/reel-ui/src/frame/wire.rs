@@ -16,9 +16,15 @@ pub(super) fn load_clip<'de, C: From<Clip>, D: Deserializer<'de>>(
 }
 
 // Files carry payloads in command order. Payload indices never cross the wire.
+impl Serialize for Commands<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
 impl Serialize for Buffer {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.view().iter())
+        self.view().serialize(serializer)
     }
 }
 
