@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rust hosts use a function-local `Vec<Descriptor>` for editable and verified bytecode. The `SharedDescriptors` and `DescriptorSequence` types have been removed.
 - Players read dialogue from `game.rtp` on demand through a 128 KiB page cache. Re-export packages with the raw text pool.
 - Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables. Rebuild bytecode and re-export game packages for B02 revision 3.
 

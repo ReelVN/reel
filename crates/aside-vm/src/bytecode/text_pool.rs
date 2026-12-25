@@ -83,11 +83,7 @@ impl TextPool {
 
 /// Move executable strings to a raw pool. Native defaults are part of the host ABI.
 pub fn externalize_text(
-    package: &mut BytecodePackage<
-        impl super::InstructionSequence,
-        impl super::SourceMapSequence,
-        impl super::DescriptorSequence,
-    >,
+    package: &mut BytecodePackage<impl super::InstructionSequence, impl super::SourceMapSequence>,
 ) -> Result<Vec<u8>, Error> {
     if package.text_pool.is_some()
         || package

@@ -5,7 +5,6 @@
 mod codec;
 mod compact;
 mod compression;
-mod descriptors;
 mod encoded;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
@@ -20,8 +19,6 @@ mod verify;
 pub use crate::{HostCallableSupport, HostMethodSupport, HostTypeSupport};
 pub use codec::{decode, encode};
 pub use compact::{CompactCode, CompactIter, InstructionSequence};
-use descriptors::DescriptorInterner;
-pub use descriptors::{DescriptorSequence, SharedDescriptors};
 pub use encoded::EncodedProgram;
 pub use model::*;
 pub use source_map::{CompactSourceMap, SourceMapIter, SourceMapSequence};
@@ -42,8 +39,8 @@ pub(crate) enum ParameterMode {
 }
 
 /// Verified metadata and compact instructions share the editable package model.
-pub type RuntimePackage = BytecodePackage<CompactCode, CompactSourceMap, SharedDescriptors>;
-pub type RuntimeFunction = FunctionDef<CompactCode, CompactSourceMap, SharedDescriptors>;
+pub type RuntimePackage = BytecodePackage<CompactCode, CompactSourceMap>;
+pub type RuntimeFunction = FunctionDef<CompactCode, CompactSourceMap>;
 
 /// All limits apply to the whole package, including nested descriptor records.
 /// Work is bounded independently for decoding, verification and runtime admission;

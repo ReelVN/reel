@@ -2,9 +2,9 @@
 use super::*;
 
 pub(super) fn validate_function(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     fi: usize,
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     uses: &mut InstructionUses,
     b: &mut Budget,
 ) -> Result<ParameterMode, Error> {
@@ -132,8 +132,8 @@ pub(super) fn validate_function(
     Ok(mode)
 }
 pub(super) fn validate_source_map(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     native: bool,
 ) -> Result<(), Error> {
     let mut prev = None;
@@ -161,8 +161,8 @@ pub(super) fn validate_source_map(
     Ok(())
 }
 pub(super) fn validate_call(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     c: &CallDesc,
     b: &mut Budget,
 ) -> Result<(), Error> {
@@ -266,8 +266,8 @@ pub(super) fn validate_call(
     Ok(())
 }
 pub(super) fn validate_descriptor(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     d: &Descriptor,
     b: &mut Budget,
 ) -> Result<(), Error> {
@@ -431,8 +431,8 @@ pub(super) fn validate_descriptor(
     Ok(())
 }
 pub(super) fn validate_captures(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     function: FunctionId,
     captures: &[CaptureSource],
     b: &mut Budget,
@@ -471,8 +471,8 @@ pub(super) fn validate_captures(
     Ok(())
 }
 pub(super) fn validate_pattern(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     pattern: &PatternDesc,
     b: &mut Budget,
 ) -> Result<(), Error> {

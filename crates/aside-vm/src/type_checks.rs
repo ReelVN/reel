@@ -138,7 +138,6 @@ impl TypeChecks {
         p: &BytecodePackage<
             impl crate::bytecode::InstructionSequence,
             impl crate::bytecode::SourceMapSequence,
-            impl crate::bytecode::DescriptorSequence,
         >,
         heap: &Heap,
         key: Value,
@@ -185,7 +184,6 @@ impl TypeChecks {
         p: &BytecodePackage<
             impl crate::bytecode::InstructionSequence,
             impl crate::bytecode::SourceMapSequence,
-            impl crate::bytecode::DescriptorSequence,
         >,
         heap: &Heap,
         ty: TypeId,
@@ -202,7 +200,6 @@ impl TypeChecks {
         p: &BytecodePackage<
             impl crate::bytecode::InstructionSequence,
             impl crate::bytecode::SourceMapSequence,
-            impl crate::bytecode::DescriptorSequence,
         >,
         heap: &Heap,
         ty: TypeId,

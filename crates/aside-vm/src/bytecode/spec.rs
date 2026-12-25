@@ -267,7 +267,7 @@ impl InstructionSpec {
     /// budgeted form, which charges known lengths before traversing a window.
     pub fn visit_registers(
         &self,
-        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
         i: &Instruction,
         visit: impl FnMut(Reg, Access),
     ) -> Result<(), Error> {
@@ -275,7 +275,7 @@ impl InstructionSpec {
     }
     pub fn visit_registers_budgeted(
         &self,
-        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
         i: &Instruction,
         charge: impl FnMut(u64) -> Result<(), Error>,
         visit: impl FnMut(Reg, Access),
@@ -370,7 +370,7 @@ where
     }
     fn captures(
         &mut self,
-        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
         captures: &[CaptureSource],
     ) -> Result<(), Error> {
         self.work(captures.len() as u64)?;
@@ -407,7 +407,7 @@ impl super::Descriptor {
     /// Account for indirect operands, including variable-length register windows.
     pub(super) fn charge_registers(
         &self,
-        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
         charge: impl FnMut(u64) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.visit_registers(
@@ -421,7 +421,7 @@ impl super::Descriptor {
 
     fn visit_registers(
         &self,
-        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
         visitor: &mut RegisterVisitor<
             impl FnMut(u64) -> Result<(), Error>,
             impl FnMut(Reg, Access),

@@ -38,13 +38,13 @@ impl VerifiedProgram {
 }
 
 pub(crate) fn validate(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
 ) -> Result<PackageStats, Error> {
     validate_program(p, limits, None).map(|(stats, _)| stats)
 }
 pub(super) fn validate_program(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
     source_extent: Option<usize>,
 ) -> Result<(PackageStats, DerivedLayouts), Error> {

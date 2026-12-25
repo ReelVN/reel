@@ -14,8 +14,6 @@ fn get_package(r: &mut Reader<'_>) -> Result<(RuntimePackage, usize), Error> {
         capabilities: r.expected(r.counts[7])?,
         ..RuntimePackage::default()
     };
-    r.allocation -= r.descriptor_interner.scratch_bytes();
-    r.descriptor_interner = DescriptorInterner::default();
     let sources_start = r.pos;
     package.sources = r.expected(r.counts[8])?;
     Ok((package, r.pos - sources_start))

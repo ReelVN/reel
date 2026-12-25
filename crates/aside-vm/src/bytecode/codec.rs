@@ -19,7 +19,6 @@ struct Writer {
     len: usize,
     max: usize,
     capacity: usize,
-    shared_descriptor: bool,
     retained: usize,
     #[cfg(test)]
     unverified_fixture: bool,
@@ -48,7 +47,6 @@ impl Writer {
         }
     }
     fn capacity(&mut self, records: usize, bytes: usize) -> Result<(), Error> {
-        let bytes = if self.shared_descriptor { 0 } else { bytes };
         self.capacity = self
             .capacity
             .checked_add(bytes)
@@ -104,7 +102,6 @@ struct Reader<'a> {
     code: u32,
     regions: u32,
     global_bound: u32,
-    descriptor_interner: DescriptorInterner,
 }
 impl<'a> Reader<'a> {
     fn new(input: &'a [u8], limits: Limits) -> Self {
@@ -124,7 +121,6 @@ impl<'a> Reader<'a> {
             code: 0,
             regions: 0,
             global_bound: 0,
-            descriptor_interner: DescriptorInterner::default(),
         }
     }
 
@@ -448,7 +444,7 @@ fn get_source_map(r: &mut Reader<'_>, expected: u32) -> Result<CompactSourceMap,
     CompactSourceMap::from_encoded(r.take(len)?, count)
 }
 fn put_function(
-    code: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    code: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     w: &mut Writer,
 ) -> Result<(), Error> {
     for len in [
@@ -469,7 +465,7 @@ fn put_function(
     code.context.put(w)?;
     code.captures.put(w)?;
     code.bindings.put(w)?;
-    put_descriptors(&code.descriptors, w)?;
+    code.descriptors.put(w)?;
     if let Some(words) = code.code.runtime_words() {
         w.capacity(words.len(), code.code.capacity_bytes())?;
         (words.len() as u32).put(w)?;
@@ -515,57 +511,8 @@ fn put_function(
     Ok(())
 }
 
-fn put_descriptors(values: &impl DescriptorSequence, w: &mut Writer) -> Result<(), Error> {
-    w.capacity(values.len(), values.capacity_bytes())?;
-    (values.len() as u32).put(w)?;
-    w.shared_descriptor = values.shared();
-    for value in values.iter() {
-        value.put(w)?;
-    }
-    w.shared_descriptor = false;
-    Ok(())
-}
-
-fn get_descriptors(r: &mut Reader<'_>, expected: u32) -> Result<SharedDescriptors, Error> {
-    let count = u32::get(r)?;
-    if count != expected {
-        return Err(r.error(ErrorKind::Encoding, "descriptor count mismatch"));
-    }
-    let slots = (count as usize)
-        .checked_mul(size_of::<Arc<Descriptor>>())
-        .ok_or_else(|| r.error(ErrorKind::Limit, "descriptor slot capacity"))?;
-    r.charge(count, slots)?;
-    let mut out = SharedDescriptors::default();
-    if count as usize > r.input.len() - r.pos {
-        return Err(r.error(
-            ErrorKind::Truncated,
-            "descriptor count exceeds remaining input",
-        ));
-    }
-    out.entries
-        .try_reserve_exact(count as usize)
-        .map_err(|_| r.error(ErrorKind::Allocation, "descriptor slots"))?;
-    for _ in 0..count {
-        let before = r.allocation;
-        let value = Descriptor::get(r)?;
-        if let Some(shared) = r.descriptor_interner.get(&value) {
-            r.allocation = before;
-            out.entries.push(shared);
-        } else {
-            r.charge(0, size_of::<Descriptor>() + 2 * size_of::<usize>())?;
-            let scratch_before = r.descriptor_interner.scratch_bytes();
-            let scratch_peak = r.descriptor_interner.insertion_scratch();
-            r.charge(0, scratch_peak)?;
-            let shared = r.descriptor_interner.insert(value)?;
-            let scratch_after = r.descriptor_interner.scratch_bytes();
-            r.allocation -= scratch_peak + scratch_before - scratch_after;
-            out.entries.push(shared);
-        }
-    }
-    Ok(out)
-}
 fn put_pc_metadata(
-    code: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    code: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     w: &mut Writer,
     map: impl Fn(Pc) -> Result<Pc, Error>,
 ) -> Result<(), Error> {
@@ -639,7 +586,7 @@ impl Wire for RuntimeFunction {
             context: Wire::get(r)?,
             captures: r.expected(lens[0])?,
             bindings: r.expected(lens[1])?,
-            descriptors: get_descriptors(r, lens[2])?,
+            descriptors: r.expected(lens[2])?,
             code: get_code(r)?,
             regions: r.expected(lens[4])?,
             source_map: get_source_map(r, lens[5])?,
@@ -703,47 +650,9 @@ fn check_instruction_indices(
     }
     Ok(())
 }
-pub(super) fn shared_descriptor_capacity(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
-    mut scratch: impl FnMut(usize) -> Result<(), Error>,
-) -> Result<usize, Error> {
-    let mut seen = std::collections::HashSet::new();
-    let mut retained = 0usize;
-    for function in &package.functions {
-        if !function.descriptors.shared() {
-            continue;
-        }
-        for descriptor in function.descriptors.iter() {
-            let identity = std::ptr::from_ref(descriptor) as usize;
-            if seen.contains(&identity) {
-                continue;
-            }
-            if seen.len() == seen.capacity() {
-                let old_buckets = if seen.capacity() == 0 {
-                    0
-                } else {
-                    (seen.capacity() + 1).next_power_of_two()
-                };
-                let new_buckets = (old_buckets * 2).max(4);
-                scratch((old_buckets + new_buckets) * (size_of::<usize>() + 1) + 32)?;
-                seen.try_reserve(1)
-                    .map_err(|_| Error::new(ErrorKind::Allocation, "descriptor ownership index"))?;
-            }
-            seen.insert(identity);
-            retained = retained
-                .checked_add(super::descriptors::descriptor_bytes(descriptor))
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "shared descriptor capacity"))?;
-        }
-    }
-    Ok(retained)
-}
 
-fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequence>(
-    code: &BytecodePackage<C, S, D>,
+fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence>(
+    code: &BytecodePackage<C, S>,
     w: &mut Writer,
 ) -> Result<(), Error> {
     code.text_pool.put(w)?;
@@ -754,12 +663,8 @@ fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence, D: Descripto
     code.natives.put(w)?;
     code.modules.put(w)?;
     w.capacity(
-        0,
-        shared_descriptor_capacity(code, |bytes| w.scratch(bytes))?,
-    )?;
-    w.capacity(
         code.functions.len(),
-        code.functions.capacity() * size_of::<FunctionDef<C, S, D>>(),
+        code.functions.capacity() * size_of::<FunctionDef<C, S>>(),
     )?;
     u32::try_from(code.functions.len())
         .map_err(|_| Error::new(ErrorKind::Limit, "function count"))?
@@ -784,8 +689,8 @@ fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence, D: Descripto
     Ok(())
 }
 
-fn put_package<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequence>(
-    code: &BytecodePackage<C, S, D>,
+fn put_package<C: InstructionSequence, S: SourceMapSequence>(
+    code: &BytecodePackage<C, S>,
     w: &mut Writer,
 ) -> Result<(), Error> {
     put_package_prefix(code, w)?;
@@ -799,7 +704,7 @@ fn put_package<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequen
 }
 
 fn counts(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
 ) -> Result<[u32; 9], Error> {
     let lens = [
         p.symbols.len(),
@@ -820,11 +725,7 @@ fn counts(
 }
 /// Encodes validated fields; does not serialize Rust layout or runtime values.
 pub fn encode(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
 ) -> Result<Vec<u8>, Error> {
     let stats = super::verify::validate(package, limits)?;
@@ -855,11 +756,7 @@ pub(super) fn encode_verified(program: &VerifiedProgram, limits: Limits) -> Resu
     encode_fields(package, limits, stats.owned_capacity_bytes, measured)
 }
 fn encode_fields(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
     owned: usize,
     measured: Option<(usize, u64)>,
@@ -874,11 +771,7 @@ fn encode_fields(
     )
 }
 fn encode_fields_impl(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
     owned: usize,
     measured: Option<(usize, u64)>,
@@ -898,7 +791,6 @@ fn encode_fields_impl(
             len: HEADER_BYTES,
             max: limits.max_bytes,
             capacity: 0,
-            shared_descriptor: false,
             retained: owned,
             #[cfg(test)]
             unverified_fixture,
@@ -924,7 +816,6 @@ fn encode_fields_impl(
         len: 0,
         max: limits.max_bytes,
         capacity: 0,
-        shared_descriptor: false,
         retained: owned,
         #[cfg(test)]
         unverified_fixture,
@@ -944,22 +835,14 @@ fn encode_fields_impl(
     Ok(w.bytes.expect("output writer"))
 }
 pub(crate) fn measure(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
 ) -> Result<(usize, usize, u64), Error> {
     measure_with_source_extent(package, limits, None)
 }
 
 pub(super) fn measure_with_source_extent(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
     source_extent: Option<usize>,
 ) -> Result<(usize, usize, u64), Error> {
@@ -968,7 +851,6 @@ pub(super) fn measure_with_source_extent(
         len: HEADER_BYTES,
         max: limits.max_bytes,
         capacity: size_of::<BytecodePackage>(),
-        shared_descriptor: false,
         retained: 0,
         #[cfg(test)]
         unverified_fixture: false,
@@ -985,11 +867,7 @@ pub(super) fn measure_with_source_extent(
 }
 #[cfg(test)]
 pub(super) fn encode_unverified(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
 ) -> Vec<u8> {
     encode_fields_impl(package, Limits::default(), 0, None, true)
         .expect("bounded malformed test fixture")

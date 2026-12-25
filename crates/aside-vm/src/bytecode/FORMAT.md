@@ -56,7 +56,7 @@ Index extensions supply high bits of a u32. A short jump uses a signed two’s-c
 
 Integer immediates use two’s-complement field bits without extensions. A range window holds the next integer, the upper bound, an inclusive flag and the current body value. The final inclusive i64 maximum exhausts the cursor without adding one. General iterator expressions keep their normal close protocol.
 
-Field sites cache positions and method resolution. Named arguments use the same binding rules as packed arguments. A call site must check the identity of a dynamically resolved callable before reusing a target. Caches do not keep guest objects alive.
+Each function owns a flat descriptor vector. The compiler reuses matching positional call descriptors within that function. Field sites cache positions and method resolution. Named arguments use the same binding rules as packed arguments. A call site must check the identity of a dynamically resolved callable before reusing a target. Caches do not keep guest objects alive.
 
 Editable instructions use ordinal labels. Assembly rebases branches, exception ranges and source runs to word PCs together. A word tagged `ExtraArg` cannot start an instruction. Range ends may equal the function’s word count.
 

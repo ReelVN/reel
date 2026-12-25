@@ -38,11 +38,7 @@ impl VerifiedProgram {
     }
 }
 fn candidate<'a>(
-    p: &'a BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
+    p: &'a BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     d: &'a Descriptor,
 ) -> Option<(&'a CallDesc, RegWindow, &'a Signature)> {
     let Descriptor::Call(call) = d else {
@@ -70,7 +66,7 @@ fn candidate<'a>(
     Some((call, window, sig))
 }
 pub(super) fn build(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     b: &mut Budget,
 ) -> Result<NativeCallPlans, Error> {
     let mut sites = 0usize;

@@ -2,7 +2,6 @@ use super::*;
 use std::collections::{BinaryHeap, hash_map::RandomState};
 use std::fmt::Write;
 use std::hash::BuildHasher;
-mod descriptors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackageStats {
@@ -171,9 +170,6 @@ impl VerifiedProgram {
         retained = retained
             .checked_add(p.functions.len() * size_of::<FunctionDef>())
             .ok_or_else(overflow)?;
-        retained = retained
-            .checked_sub(super::codec::shared_descriptor_capacity(p, |_| Ok(()))?)
-            .ok_or_else(overflow)?;
         let mut scratch = 0;
         let mut work = self
             .0
@@ -182,22 +178,6 @@ impl VerifiedProgram {
             .checked_add(self.0.stats.encoded_bytes as u64)
             .ok_or_else(overflow)?;
         for f in &p.functions {
-            retained = retained
-                .checked_sub(f.descriptors.capacity_bytes())
-                .and_then(|n| n.checked_add(f.descriptors.len() * size_of::<Descriptor>()))
-                .and_then(|n| {
-                    n.checked_add(
-                        f.descriptors
-                            .iter()
-                            .map(|d| {
-                                super::descriptors::descriptor_bytes(d)
-                                    - size_of::<Descriptor>()
-                                    - 2 * size_of::<usize>()
-                            })
-                            .sum::<usize>(),
-                    )
-                })
-                .ok_or_else(overflow)?;
             retained = retained
                 .checked_sub(f.code.capacity_bytes())
                 .and_then(|n| n.checked_add(f.code.len().checked_mul(size_of::<Instruction>())?))
@@ -344,10 +324,7 @@ impl VerifiedProgram {
         function: FunctionId,
         pc: Pc,
         skip: Option<RegionId>,
-    ) -> Result<
-        &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-        Error,
-    > {
+    ) -> Result<&FunctionDef<impl InstructionSequence, impl SourceMapSequence>, Error> {
         let f = get(&self.0.package.functions, function.0, "exception function")?;
         check(
             pc.index() < f.code.end_pc() && f.code.is_boundary(pc.index()),
@@ -548,7 +525,6 @@ fn compact_package(
     budget.work = stats.validation_work;
     let mut functions = budget.vec::<RuntimeFunction>(p.functions.len())?;
     let mut retained = stats.owned_capacity_bytes;
-    let mut descriptors = DescriptorInterner::default();
     let mut instruction_bytes = 0usize;
     let mut use_cursor = 0;
     for (fi, mut f) in p.functions.into_iter().enumerate() {
@@ -575,10 +551,7 @@ fn compact_package(
             .checked_mul(20)
             .and_then(|n| n.checked_add(4 + CompactCode::HEADER_BYTES))
             .ok_or_else(|| Error::new(ErrorKind::Limit, "function word capacity"))?;
-        budget.admit_capacity(
-            retained,
-            build_bound + descriptors.scratch_bytes() + source_bound,
-        )?;
+        budget.admit_capacity(retained, build_bound + source_bound)?;
         let (code, pcs) = CompactCode::from_ordinal(&f.code)?;
         super::compact::map_metadata_pcs(&mut f.regions, &mut f.source_map, |pc| {
             pcs.get(pc.index())
@@ -609,19 +582,12 @@ fn compact_package(
             captures: f.captures,
             register_count: f.register_count,
             bindings: f.bindings,
-            descriptors: descriptors::compact_descriptors(
-                f.descriptors,
-                &mut descriptors,
-                &mut budget,
-                &mut retained,
-                0,
-            )?,
+            descriptors: f.descriptors,
             code,
             regions: f.regions,
             source_map,
         });
     }
-    drop(descriptors);
     let package = BytecodePackage {
         format_version: p.format_version,
         language_version: p.language_version,
@@ -745,7 +711,7 @@ fn contains_text(items: &[String], text: &str, b: &mut Budget) -> Result<bool, E
     Ok(false)
 }
 fn contains_symbol_text(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     items: &[SymbolId],
     text: &str,
     b: &mut Budget,
@@ -771,26 +737,26 @@ fn get<'a, T>(table: &'a [T], id: u32, label: &str) -> Result<&'a T, Error> {
         .ok_or_else(|| Error::new(ErrorKind::Index, label))
 }
 fn symbol(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     id: SymbolId,
 ) -> Result<&str, Error> {
     Ok(get(&p.symbols, id.0, "symbol")?.as_str())
 }
 fn ty(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     id: TypeId,
 ) -> Result<(), Error> {
     get(&p.types, id.0, "type")?;
     Ok(())
 }
 fn reg(
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     r: Reg,
 ) -> Result<(), Error> {
     check(r.operand() < f.register_count, ErrorKind::Index, "register")
 }
 fn window(
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     w: RegWindow,
 ) -> Result<(), Error> {
     check(
@@ -856,7 +822,7 @@ fn sorted_keys<K: Ord>(
 }
 
 fn validate_symbols(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     b: &mut Budget,
 ) -> Result<(), Error> {
     let hashes = RandomState::new();
@@ -864,7 +830,7 @@ fn validate_symbols(
 }
 
 fn validate_symbols_with_hash(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     b: &mut Budget,
     hash: impl Fn(&str) -> u64,
 ) -> Result<(), Error> {
@@ -925,7 +891,7 @@ fn validate_symbols_with_hash(
     Ok(())
 }
 fn version(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
 ) -> Result<(), Error> {
     check(
         (p.format_version, p.language_version, p.host_abi_version)
@@ -942,7 +908,7 @@ use program::validate_program;
 /// Resolve binding aliases iteratively before execution. No runtime object is
 /// copied for an import, and malformed alias cycles cannot hang module loading.
 fn module_bindings(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     b: &mut Budget,
 ) -> Result<ModuleBindings, Error> {
     let mut offsets = b.vec::<u32>(p.modules.len() + 1)?;
@@ -1035,7 +1001,7 @@ use functions::validate_function;
 mod control_flow;
 use control_flow::{exception_target, ranges, unwind_target, validate_instruction, validate_regions};
 fn located(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     fi: usize,
     pc: usize,
     mut e: Error,

@@ -91,10 +91,7 @@ fn pcs(f: &bc::RuntimeFunction, opcode: bc::Opcode) -> Vec<usize> {
         .collect()
 }
 
-fn function<'a, C, S, D>(
-    p: &'a bc::BytecodePackage<C, S, D>,
-    name: &str,
-) -> &'a bc::FunctionDef<C, S, D> {
+fn function<'a, C, S>(p: &'a bc::BytecodePackage<C, S>, name: &str) -> &'a bc::FunctionDef<C, S> {
     p.functions
         .iter()
         .find(|f| p.symbols[f.name.index()] == name)
