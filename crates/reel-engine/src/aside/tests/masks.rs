@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 #[test]
-fn composed_mask_source_asb_and_parameter_identity() {
+fn composed_mask_retains_parameter_identity() {
     let code = r#"fn opening() {
         let a = mask.alpha("first.png", x: mask.param("x"), repeat: "x");
         let b = mask.alpha("second.png", y: 1, scale_y: -1);

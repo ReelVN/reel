@@ -2,8 +2,11 @@ use super::*;
 use reel_ui::stage::{ControlValue, NodeChange, NodeKind};
 
 pub(super) fn prepared(code: &str) -> Session {
+    start(source::compile_story(code, "model", 1, "opening").unwrap())
+}
+
+pub(super) fn start(story: source::CompiledStory) -> Session {
     let session = session();
-    let story = source::compile_story(code, "model", 1, "opening").unwrap();
     let initializer = story.initializer;
     let entry = story.entry;
     let mut vm = Session::load_story(session, story, VmLimits::default()).unwrap();
@@ -73,7 +76,7 @@ pub(super) fn drive_devices(
 }
 
 #[test]
-fn model_graphs_bind_controls_and_views_from_source_and_asb() {
+fn model_graphs_bind_controls_and_views() {
     let code = r#"let initialized = model({score: 2});
     fn opening() {
         if initialized.score != 2 { throw "module model initialization"; }

@@ -378,7 +378,7 @@ fn skip_finishes_effects_only_in_the_selected_reading() {
 }
 
 #[test]
-fn camera_source_asb_binding_animation_takeover_and_retirement() {
+fn camera_binding_animation_takeover_and_retirement() {
     let code = r#"fn opening() {
         let data = model({focus: 200});
         let view = camera(camera_x: bind(data.focus), camera_y: 100,

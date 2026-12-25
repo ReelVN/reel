@@ -35,7 +35,7 @@ fn persistent_read_keeps_the_first_response_while_rebuilding_the_value() {
 }
 
 #[test]
-fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values_source_asb() {
+fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values() {
     let code = r#"
         class Base {
             let revision: int = 1;

@@ -1,42 +1,16 @@
 use super::*;
-use StoryFormat::{Source, StrippedAsb};
 
-#[derive(Clone, Copy, Debug)]
-enum StoryFormat {
-    Source,
-    StrippedAsb,
-}
-
-fn encoded_story(story: &source::CompiledStory, format: StoryFormat) -> Option<Vec<u8>> {
-    if matches!(format, Source) {
-        return None;
-    }
+fn stripped(code: &str) -> Session {
+    let mut story = source::compile_story(code, "identity", 7, "opening").unwrap();
     let mut package = story.program.package().clone();
     for function in &mut package.functions {
         function.source_map = bc::CompactSourceMap::default();
     }
     package.sources.clear();
-    Some(bc::encode(&package, bc::Limits::default()).unwrap())
-}
-
-fn prepared(code: &str, format: StoryFormat) -> Session {
-    let mut story = source::compile_story(code, "identity", 7, "opening").unwrap();
-    if let Some(bytes) = encoded_story(&story, format) {
-        let package = bc::decode(&bytes, bc::Limits::default()).unwrap();
-        story.program = bc::verify(package, bc::Limits::default()).unwrap();
-    }
-    start_story(story)
-}
-
-fn start_story(story: source::CompiledStory) -> Session {
-    let session = session();
-    let initializer = story.initializer;
-    let entry = story.entry;
-    let mut vm = Session::load_story(session, story, VmLimits::default()).unwrap();
-    vm.start(initializer).unwrap();
-    models::drive(&mut vm, false);
-    vm.start(entry).unwrap();
-    vm
+    let limits = bc::Limits::default();
+    let bytes = bc::encode(&package, limits).unwrap();
+    story.program = bc::verify(bc::decode(&bytes, limits).unwrap(), limits).unwrap();
+    models::start(story)
 }
 
 #[test]
@@ -45,7 +19,7 @@ fn stripped_asb_creates_nodes_without_allocating_source_labels() {
         stage.replace(column() { text("one"); text("two"); });
         narrator("ready");
     }"#;
-    let mut vm = prepared(code, StrippedAsb);
+    let mut vm = stripped(code);
     models::drive(&mut vm, false);
     assert_eq!(vm.stage().nodes().count(), 3);
     assert!(
@@ -61,8 +35,8 @@ fn exact_identity_budget_is_admitted_before_any_publication_or_frame_scan() {
     let code = r#"fn wrapper(depth) {
         if depth==0 {narrator("deep");} else {wrapper(depth-1);}
     } fn opening() {wrapper(16);}"#;
-    for format in [Source, StrippedAsb] {
-        let mut vm = prepared(code, format);
+    for prepare in [models::prepared, stripped] {
+        let mut vm = prepare(code);
         let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("narrator")
         };

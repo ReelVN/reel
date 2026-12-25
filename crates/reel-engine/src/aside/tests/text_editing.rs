@@ -23,7 +23,7 @@ fn input_options(vm: &Session, node: NodeId) -> &TextInputOptions {
 }
 
 #[test]
-fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
+fn editing_policy_uses_shared_schema_bindings() {
     let code = r##"fn opening() {
         let data = model({body: "", locked: false, hint: "A hint", hidden: false});
         let status = text("status");

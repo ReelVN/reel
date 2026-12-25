@@ -59,7 +59,7 @@ fn dispatch_entry(vm: &mut Session, expected: &str) {
 }
 
 #[test]
-fn speech_chain_keeps_receiver_playback_and_each_advancement_checkpoint_source_asb() {
+fn speech_chain_keeps_receiver_playback_and_each_advancement_checkpoint() {
     let code = r#"use reel::types::Speech;
         fn opening() {
             let marker=text("playing");stage.replace(marker);
@@ -114,7 +114,7 @@ fn speech_chain_keeps_receiver_playback_and_each_advancement_checkpoint_source_a
 }
 
 #[test]
-fn speech_entry_continuations_yield_before_reveal_or_advance_is_armed_source_asb() {
+fn speech_entry_continuations_yield_before_reveal_or_advance_is_armed() {
     let code = r#"fn opening() {
         let line=narrator(rich("A[pause=0.5]"),wait:false,reveal_skippable:false);
         if line.revealed().append("B")!=line {throw "saved receiver";}

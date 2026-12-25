@@ -25,7 +25,7 @@ fn has_text(vm: &Session, text: &str) -> bool {
 }
 
 #[test]
-fn reading_nested_page_restores_original_models_open_speech_and_shared_delay_source_asb() {
+fn reading_nested_page_restores_original_models_open_speech_and_shared_delay() {
     let code = r#"use reel::types::{Reading,Scope};
     fn opening() {
         let parent:Reading=game.reading().set_auto(true,delay:3,condition:false).pause(true);

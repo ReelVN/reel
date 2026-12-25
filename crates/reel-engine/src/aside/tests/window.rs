@@ -3,7 +3,7 @@ use reel_core::window::{WindowCapabilities, WindowInfo};
 use std::sync::Arc;
 
 #[test]
-fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb() {
+fn pointer_requests_have_owned_results_and_one_pending_slot() {
     let code = r#"fn opening() {
         let panel = stack(width: 320, height: 200);
         let root = stack(children: [panel]);
@@ -63,7 +63,7 @@ fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb(
 }
 
 #[test]
-fn focus_requests_wait_for_acceptance_and_preserve_owned_results_source_asb() {
+fn focus_requests_wait_for_acceptance_and_preserve_owned_results() {
     use crate::aside::window::{WindowCommand, WindowReply};
     let code = r#"use reel::types::{FocusOperation, WindowOperation};
     fn opening() {

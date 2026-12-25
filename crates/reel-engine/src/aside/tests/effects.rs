@@ -63,7 +63,7 @@ fn opening() {
 }
 
 #[test]
-fn texture_parameters_and_scalar_masks_update_in_source_and_asb() {
+fn texture_parameters_and_scalar_masks_update() {
     let code = r##"
 use reel::types::{Fragment, Texture};
 fn channel(pixel: Fragment, ink: Texture, gain: float, paper: Texture, amount: float = 0.5) -> float {
