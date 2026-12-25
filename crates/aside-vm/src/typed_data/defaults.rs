@@ -5,6 +5,7 @@ use crate::bytecode::{Const, ConstId, Descriptor, DictSource, FunctionId, Opcode
 #[derive(Clone)]
 enum Node {
     Constant(ConstId),
+    Literal(FunctionId, u32),
     Integer(i16),
     Array(Vec<u32>, Option<TypeId>),
     Append { array: u32, item: u32 },
@@ -232,6 +233,10 @@ impl Proof {
                 self.plan.checks.push((self.read(a)?, TypeId(b)));
                 self.plan.bytes += (self.plan.checks.capacity() - old) * size_of::<(u32, TypeId)>();
             }
+            Opcode::MakeConstArray | Opcode::MakeConstTable => {
+                let value = self.node(Node::Literal(self.function, b));
+                self.registers.insert(a, value);
+            }
             Opcode::MakeArray | Opcode::MakeTuple => {
                 let Descriptor::Sequence(window, item) = f.descriptors[b as usize] else {
                     unreachable!()
@@ -350,6 +355,26 @@ impl DefaultBuild {
         self.constant.push(frame);
         Ok(())
     }
+    fn load(
+        heap: &mut Heap,
+        code: &std::rc::Rc<crate::fault::CodeLease>,
+        id: ConstId,
+    ) -> Result<Value, SchemaError> {
+        Ok(match &code.package().constants[id.index()] {
+            Const::Null => Value::NULL,
+            Const::Bool(v) => Value::bool(*v),
+            Const::Int(v) => heap.int(*v)?,
+            Const::FloatBits(v) => Value::float(f64::from_bits(*v)),
+            Const::Utf8(_) | Const::Text { .. } => {
+                heap.alloc_constant_bytes(crate::ObjectKind::String, code.clone(), id)?
+            }
+            Const::Bytes(_) => {
+                heap.alloc_constant_bytes(crate::ObjectKind::Bytes, code.clone(), id)?
+            }
+            Const::Tuple(_) => heap.alloc_array(&[])?,
+        })
+    }
+
     fn constant(
         &mut self,
         heap: &mut Heap,
@@ -362,19 +387,7 @@ impl DefaultBuild {
             .ok_or(SchemaError::Contract("State defaults require current code"))?
             .clone();
         if self.constant.is_empty() {
-            let value = match &code.package().constants[id.index()] {
-                Const::Null => Value::NULL,
-                Const::Bool(v) => Value::bool(*v),
-                Const::Int(v) => heap.int(*v)?,
-                Const::FloatBits(v) => Value::float(f64::from_bits(*v)),
-                Const::Utf8(_) | Const::Text { .. } => {
-                    heap.alloc_constant_bytes(crate::ObjectKind::String, code.clone(), id)?
-                }
-                Const::Bytes(_) => {
-                    heap.alloc_constant_bytes(crate::ObjectKind::Bytes, code.clone(), id)?
-                }
-                Const::Tuple(_) => heap.alloc_array(&[])?,
-            };
+            let value = Self::load(heap, &code, id)?;
             heap.array_push(values, value)?;
             if !matches!(code.package().constants[id.index()], Const::Tuple(_)) {
                 return Ok(Some(value));
@@ -401,25 +414,11 @@ impl DefaultBuild {
         let id = children[frame.next];
         frame.next += 1;
         let parent = frame.value;
-        let value = match &code.package().constants[id.index()] {
-            Const::Null => Value::NULL,
-            Const::Bool(v) => Value::bool(*v),
-            Const::Int(v) => heap.int(*v)?,
-            Const::FloatBits(v) => Value::float(f64::from_bits(*v)),
-            Const::Utf8(_) | Const::Text { .. } => {
-                heap.alloc_constant_bytes(crate::ObjectKind::String, code.clone(), id)?
-            }
-            Const::Bytes(_) => {
-                heap.alloc_constant_bytes(crate::ObjectKind::Bytes, code.clone(), id)?
-            }
-            Const::Tuple(_) => {
-                let value = heap.alloc_array(&[])?;
-                heap.array_push(parent, value)?;
-                self.push_constant(heap, ConstantFrame { id, value, next: 0 })?;
-                return Ok(None);
-            }
-        };
+        let value = Self::load(heap, &code, id)?;
         heap.array_push(parent, value)?;
+        if matches!(code.package().constants[id.index()], Const::Tuple(_)) {
+            self.push_constant(heap, ConstantFrame { id, value, next: 0 })?;
+        }
         Ok(None)
     }
     /// Each unit creates a scalar/container or connects one edge. Type checks use
@@ -453,6 +452,50 @@ impl DefaultBuild {
                 return Ok(true);
             }
             let node = &plan.nodes[self.node];
+            if let Node::Literal(function, descriptor) = *node {
+                let code = heap
+                    .code
+                    .as_ref()
+                    .ok_or(SchemaError::Contract("State default requires code"))?
+                    .clone();
+                let Descriptor::Literal {
+                    keys,
+                    values: constants,
+                    item,
+                } = &code.package().functions[function.index()].descriptors[descriptor as usize]
+                else {
+                    unreachable!()
+                };
+                if heap.sequence_len(values)? as usize == self.node {
+                    let container = if !keys.is_empty() {
+                        heap.alloc_dict()?
+                    } else if let Some(ty) = item {
+                        heap.alloc_typed_array(*ty)?
+                    } else {
+                        heap.alloc_array(&[])?
+                    };
+                    heap.array_push(values, container)?;
+                    continue;
+                }
+                let container = heap.sequence_get(values, self.node as u32)?;
+                if let Some(&id) = constants.get(self.edge) {
+                    let value = Self::load(heap, &code, id)?;
+                    if let Some(key) = keys.get(self.edge) {
+                        let key = heap.alloc_string(&code.package().symbols[key.index()])?;
+                        heap.dict_store(container, self.edge as u32, key, value)?;
+                    } else {
+                        heap.array_push(container, value)?;
+                    }
+                    self.edge += 1;
+                } else {
+                    if self.observable {
+                        heap.observe_restored_data(container)?;
+                    }
+                    self.node += 1;
+                    self.edge = 0;
+                }
+                continue;
+            }
             if let Node::Integer(n) = *node {
                 heap.array_push(values, Value::int(i64::from(n)))?;
                 self.node += 1;

@@ -46,10 +46,9 @@ impl Vm {
         let mut heap = Heap::new(epoch, limits.heap)?;
         let usage = heap.budget_usage();
         let mut native_parameters = ChargedVec::new(&usage, p.natives.len())?;
-        program.bind_runtime(&support, SUPPORTED_OPCODES, |id, registered| {
+        program.bind_runtime(&support, SUPPORTED_OPCODES, |_, registered| {
             native_parameters.data.push(NativeParameters {
                 read_only_leaf: registered.read_only_leaf,
-                needs_cells: program.native_parameters_need_cells(id)?,
                 has_defaults: registered
                     .signature
                     .parameters

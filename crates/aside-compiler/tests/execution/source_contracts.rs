@@ -878,6 +878,54 @@ fn retained_methods_reuse_the_receiver_and_binding() {
 }
 
 #[test]
+fn large_constant_containers_are_fresh_on_every_execution() {
+    let values = (0..768)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let fields = (0..768)
+        .map(|i| format!("f{i}:({i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_source_result(
+        &format!(
+            r#"
+        fn make() {{ ([{values}], {{ {fields} }}) }}
+        fn main() {{
+            let (a, d) = make(); a[767] = 0; d.f767 = 0;
+            let (b, e) = make();
+            if b[767] == 767 && e.f767 == 767 && a[767] == 0 && d.f767 == 0 {{ 42 }} else {{ 0 }}
+        }}
+    "#
+        ),
+        42,
+    );
+}
+
+#[test]
+fn defaults_and_optional_calls_keep_side_effects_in_source_order() {
+    assert_source_result(
+        r#"
+        fn main() {
+            let mut calls = 0;
+            fn tick() { calls+=1; calls }
+            fn defaulted(a=tick(), b=tick()) { (a,b) }
+            fn read(a) { a?.b?[tick()]?(tick()).value ?? 0 }
+            if read(null) != 0 || read({b:null}) != 0 || calls != 0 { throw "guard"; }
+            let (first, second) = defaulted(null);
+            if first != null || second != 1 { throw "provided null"; }
+            let (x,y) = defaulted();
+            if x != 2 || y != 3 { throw "order"; }
+            let fields = {x:1, y:0, x:42};
+            if fields.x != 42 { throw "overwrite"; }
+            read({b:[null,null,null,null,|value| { {value:value+37} }]})
+        }
+    "#,
+        42,
+    );
+}
+
+#[test]
 fn range_iteration_sums_all_values() {
     assert_source_result(
         "fn main() { let mut total=0; for i in 0..1024 { total+=i; } total }",

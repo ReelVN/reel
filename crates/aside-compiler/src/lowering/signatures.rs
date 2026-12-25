@@ -11,7 +11,7 @@ fn parameter_key(parameter: &bc::Parameter) -> (bc::SymbolId, bc::TypeId, bool, 
         parameter.mutable,
         parameter.default.map(|default| match default {
             bc::ParameterDefault::Constant(id) => (0, id.0),
-            bc::ParameterDefault::Function(id) => (1, id.0),
+            bc::ParameterDefault::Inline => (1, 0),
         }),
     )
 }
@@ -71,7 +71,7 @@ pub(super) fn intern(package: &mut bc::BytecodePackage, b: &mut Budget) -> Resul
             }
             b.work(package.signatures[index].parameters.len() as u64)?;
             // Hashes only select candidates. Full equality includes names,
-            // default function identities, rest binding and every host constraint.
+            // default markers, rest binding and every host constraint.
             if package.signatures[index] == package.signatures[candidate] {
                 remap[index] = bc::SignatureId(candidate as u32);
                 duplicates += 1;
@@ -148,7 +148,7 @@ mod tests {
             |s| s.parameters[0].mutable = true,
             |s| s.parameters[0].default = None,
             |s| s.parameters[0].default = Some(bc::ParameterDefault::Constant(bc::ConstId(2))),
-            |s| s.parameters[0].default = Some(bc::ParameterDefault::Function(bc::FunctionId(1))),
+            |s| s.parameters[0].default = Some(bc::ParameterDefault::Inline),
             |s| s.rest = None,
             |s| s.rest.as_mut().unwrap().name = bc::SymbolId(2),
             |s| s.rest.as_mut().unwrap().ty = bc::TypeId(2),

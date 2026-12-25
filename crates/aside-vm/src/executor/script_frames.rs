@@ -11,10 +11,7 @@ struct ScriptLayout {
 
 impl ScriptLayout {
     fn values(&self) -> u64 {
-        u64::from(self.registers)
-            + u64::from(self.environment)
-            + self.arguments
-            + u64::from(self.parameters)
+        u64::from(self.registers) + u64::from(self.environment) + self.arguments
     }
 }
 
@@ -147,19 +144,8 @@ impl Vm {
             return self.push_native_bound(native, source, count, site, receiver);
         }
         let layout = self.script_layout(function, count);
-        let shared_parameters = matches!(source, ArgSource::Prefix { .. });
         let module = ModuleInstanceId(f.module.0);
-        let parameter_module = if let ArgSource::Prefix { frame } = source {
-            match self.active.frames.data[self.index(frame)?] {
-                Frame::Script(parent) => parent.parameter_module,
-                Frame::Native(parent) => parent.module,
-            }
-        } else {
-            module
-        };
-        let receiver = if shared_parameters {
-            None
-        } else if let Some(receiver) = receiver {
+        let receiver = if let Some(receiver) = receiver {
             receiver
         } else {
             closure
@@ -216,7 +202,7 @@ impl Vm {
         let scratch = if window.is_some() {
             0
         } else {
-            layout.arguments + u64::from(layout.parameters)
+            layout.arguments
         };
         let needed = u64::from(layout.registers) + u64::from(layout.environment) + scratch
             - if overlap { u64::from(count) } else { 0 };
@@ -224,8 +210,7 @@ impl Vm {
         if end > u64::from(self.limits.max_stack_values) {
             return Err(HeapError::WindowCapacity.into());
         }
-        if !shared_parameters
-            && let Some(closure) = closure
+        if let Some(closure) = closure
             && self.init_symbol == Some(f.name)
         {
             self.enter_initializer(closure, function)?;
@@ -241,17 +226,13 @@ impl Vm {
             cursor += len;
             slice
         };
-        let (args, bound) = if window.is_some() {
-            (StackSlice::EMPTY, StackSlice::EMPTY)
-        } else {
-            (reserve(layout.arguments as u32), reserve(layout.parameters))
-        };
         let (regs, env) = if overlap {
             (reserve(layout.registers), reserve(layout.environment))
         } else {
             let env = reserve(layout.environment);
             (reserve(layout.registers), env)
         };
+        let args = reserve(scratch as u32);
         self.active.stack.resize(end as usize, Value::UNINIT);
         let mut frame = ScriptFrame {
             id,
@@ -269,11 +250,8 @@ impl Vm {
             regs,
             env,
             args,
-            bound,
             argument_count: count,
             closure: closure.is_some(),
-            shared_parameters,
-            parameter_module,
             effects,
             context,
             ret,
@@ -314,7 +292,7 @@ impl Vm {
                 }
             }
         } else if let Some(receiver) = receiver {
-            self.put(bound, 0, receiver)?;
+            self.put(regs, 0, receiver)?;
         }
         self.active.frames.data.push(Frame::Script(frame));
         Ok(())

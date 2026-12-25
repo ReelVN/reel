@@ -156,9 +156,12 @@ impl Vm {
                         Pending::Arguments(_)
                             | Pending::GeneratorCapture { created: true, .. }
                             | Pending::Exit { origin: None, .. }
+                            | Pending::GeneratorRestore {
+                                resume: GeneratorResume::First,
+                                ..
+                            }
                     )
-                ) || (s.pc == Pc(0)
-                    && matches!(s.pending, Some(Pending::GeneratorRestore { .. })));
+                );
                 self.active.clear_comparison();
                 let explicit = match s.pending {
                     Some(Pending::Exit {
@@ -291,7 +294,6 @@ impl Vm {
                     };
                     match ret {
                         ReturnTo::Register { frame, call, .. }
-                        | ReturnTo::Default { frame, call, .. }
                         | ReturnTo::ReactiveRead { frame, call }
                             if frame == s.id =>
                         {

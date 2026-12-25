@@ -25,7 +25,7 @@ mod collection_tests;
 mod collections;
 mod constants;
 mod generators;
-use generators::GeneratorAction;
+use generators::{GeneratorAction, GeneratorResume};
 #[cfg(test)]
 mod generator_tests;
 mod iterators;
@@ -37,7 +37,6 @@ mod native_leaf_tests;
 mod native_roots;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct NativeParameters {
-    pub(super) needs_cells: bool,
     pub(super) has_defaults: bool,
     pub(super) read_only_leaf: Option<ReadOnlyLeaf>,
 }
@@ -98,17 +97,8 @@ enum ReturnTo {
         reg: Reg,
         call: Pc,
     },
-    Default {
-        frame: FrameId,
-        parameter: u32,
-        call: Pc,
-    },
     Native {
         frame: FrameId,
-    },
-    NativeDefault {
-        frame: FrameId,
-        parameter: u32,
     },
     ReactiveRead {
         frame: FrameId,
@@ -120,12 +110,11 @@ impl ReturnTo {
         match self {
             Self::Delivery => None,
             Self::Register { frame, call, .. }
-            | Self::Default { frame, call, .. }
             | Self::Class { frame, call }
             | Self::BuiltinCallback { frame, call }
             | Self::ReactiveRead { frame, call } => Some((frame, Some(call))),
             Self::Generator { frame, call, .. } => Some((frame, Some(call))),
-            Self::Native { frame } | Self::NativeDefault { frame, .. } => Some((frame, None)),
+            Self::Native { frame } => Some((frame, None)),
         }
     }
 }
@@ -151,9 +140,6 @@ enum ArgSource {
     Native {
         frame: FrameId,
     },
-    Prefix {
-        frame: FrameId,
-    },
 }
 #[derive(Clone, Copy)]
 // Only unfinished language operations keep data here. Uninterrupted instructions
@@ -172,12 +158,17 @@ enum Pending {
     GeneratorRestore {
         part: u32,
         index: u32,
-        closing: bool,
+        resume: GeneratorResume,
     },
     Search(builtins::SearchWork),
     Sort(builtins::SortWork),
     Class(classes::ClassStep),
     Constant(constants::ConstantWork),
+    Literal {
+        dest: Reg,
+        descriptor: DescriptorId,
+        index: u32,
+    },
     Spread(collections::SpreadCapture),
     DictSpread(collections::DictSpread),
     KeyPath {
@@ -314,13 +305,8 @@ struct ScriptFrame {
     regs: StackSlice,
     env: StackSlice,
     args: StackSlice,
-    bound: StackSlice,
     argument_count: u32,
     closure: bool,
-    shared_parameters: bool,
-    // Shared prefix Cells belong to the binder that prepared them, while this
-    // frame's code, captures, locals and diagnostics retain its lexical module.
-    parameter_module: ModuleInstanceId,
     effects: Effects,
     context: ContextFlags,
     ret: ReturnTo,
@@ -348,7 +334,6 @@ struct NativeFrame {
     signature: SignatureId,
     args: StackSlice,
     bound: StackSlice,
-    bindings: Option<StackSlice>,
     module: ModuleInstanceId,
     has_defaults: bool,
     roots: StackSlice,
@@ -685,49 +670,15 @@ impl Vm {
         }
     }
     fn binding_location(&self, s: ScriptFrame) -> Location {
-        let mut current = s;
-        let mut index = self.index(s.id).unwrap_or(0);
-        loop {
-            match current.ret {
-                ReturnTo::Default { frame, .. } => {
-                    if index > 0
-                        && let Frame::Script(parent) = self.active.frames.data[index - 1]
-                        && parent.id == frame
-                    {
-                        current = parent;
-                        index -= 1;
-                    } else {
-                        return self.loc(current.code, current.pc);
-                    }
-                }
-                ReturnTo::Register { frame, call, .. }
-                | ReturnTo::Class { frame, call }
-                | ReturnTo::BuiltinCallback { frame, call }
-                | ReturnTo::ReactiveRead { frame, call } => {
-                    return match index.checked_sub(1).map(|i| self.active.frames.data[i]) {
-                        Some(Frame::Script(parent)) if parent.id == frame => {
-                            self.loc(parent.code, call)
-                        }
-                        _ => self.loc(current.code, current.pc),
-                    };
-                }
-                ReturnTo::Generator { frame, call, .. } => {
-                    return match index.checked_sub(1).map(|i| self.active.frames.data[i]) {
-                        Some(Frame::Script(parent)) if parent.id == frame => {
-                            self.loc(parent.code, call)
-                        }
-                        _ => self.loc(current.code, current.pc),
-                    };
-                }
-                ReturnTo::Native { frame } | ReturnTo::NativeDefault { frame, .. } => {
-                    return match index.checked_sub(1).map(|i| self.active.frames.data[i]) {
-                        Some(Frame::Native(n)) if n.id == frame => n.location,
-                        _ => self.loc(current.code, current.pc),
-                    };
-                }
-                ReturnTo::Delivery => return self.loc(current.code, current.pc),
+        if let Some((frame, pc)) = s.ret.caller()
+            && let Ok(index) = self.index(frame)
+        {
+            match self.active.frames.data[index] {
+                Frame::Script(parent) => return self.loc(parent.code, pc.unwrap_or(parent.pc)),
+                Frame::Native(n) => return n.location,
             }
         }
+        self.loc(s.code, s.pc)
     }
     fn contract(&self, module: ModuleId, ty: TypeId, mutable: bool) -> CellContract {
         let kind = match self.program.package().types[ty.index()] {
@@ -896,7 +847,7 @@ impl Vm {
             // A fresh generator has not entered any protected range yet.
             if matches!(self.active.cancellation, Cancellation::Cooperative)
                 && !matches!(self.active.frames.data.last(),Some(Frame::Script(s))
-                    if s.pc != Pc(0) && matches!(s.pending, Some(Pending::GeneratorRestore {..})))
+                        if matches!(s.pending, Some(Pending::GeneratorRestore {resume: GeneratorResume::Next | GeneratorResume::Close, ..})))
             {
                 if !m.take(
                     0,

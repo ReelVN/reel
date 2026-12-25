@@ -86,8 +86,8 @@ fn empty_unary_nested_collections_and_group_have_distinct_constructors() {
     }
     assert!(pcs(function(p, "group"), bc::Opcode::MakeTuple).is_empty());
     let f = function(p, "arrays");
-    assert_eq!(pcs(f, bc::Opcode::MakeArray).len(), 3);
-    assert_eq!(pcs(f, bc::Opcode::ArrayPush).len(), 4);
+    assert_eq!(pcs(f, bc::Opcode::MakeArray).len(), 2);
+    assert_eq!(pcs(f, bc::Opcode::ArrayPush).len(), 2);
     let f = function(p, "objects");
     assert_eq!(
         pcs(f, bc::Opcode::MakeDict)
@@ -115,29 +115,12 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     let make = makes[0];
     let pairs = dict(f, make);
     assert_eq!(pairs.len(), 3);
-    let mut definitions = Vec::new();
     for pair in pairs {
         for reg in pair {
-            let def = definition(f, reg.operand(), make);
-            assert_eq!(
-                f.code.instruction(def).unwrap().unwrap().opcode,
-                bc::Opcode::Move as u16
-            );
-            definitions.push(def);
-            assert_live(f, reg.operand(), def, make);
             assert_cleared(f, reg.operand(), make);
         }
     }
-    assert!(definitions.windows(2).all(|w| w[0] < w[1]));
-    let load = definition(
-        f,
-        f.code
-            .instruction(definitions[0])
-            .unwrap()
-            .unwrap()
-            .operands[1],
-        definitions[0],
-    );
+    let load = definition(f, pairs[0][0].operand(), make);
     assert_eq!(
         f.code.instruction(load).unwrap().unwrap().opcode,
         bc::Opcode::LoadConst as u16
@@ -157,32 +140,6 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
             .into_iter()
             .all(|pc| pc < pcs(f, bc::Opcode::MakeDict)[0])
     );
-    let c = compiled("fn f(){({x:1,x:2})}");
-    let p = c.program.package();
-    let f = function(p, "f");
-    let make = pcs(f, bc::Opcode::MakeDict)[0];
-    let pairs = dict(f, make);
-    assert_eq!(pairs.len(), 2);
-    for pair in pairs {
-        let save = definition(f, pair[0].operand(), make);
-        let load = if f.code.instruction(save).unwrap().unwrap().opcode == bc::Opcode::Move as u16 {
-            definition(
-                f,
-                f.code.instruction(save).unwrap().unwrap().operands[1],
-                save,
-            )
-        } else {
-            save
-        };
-        assert_eq!(
-            f.code.instruction(load).unwrap().unwrap().opcode,
-            bc::Opcode::LoadConst as u16
-        );
-        assert_eq!(
-            p.constants[f.code.instruction(load).unwrap().unwrap().operands[1] as usize],
-            bc::Const::Utf8("x".into())
-        );
-    }
 }
 
 #[test]
@@ -419,29 +376,14 @@ fn defaults_closures_and_initializer_collection_captures_roundtrip() {
         "let root=[];if true{let a=[root];let c=||a[0];fn f(x={pair:(a,c)},y=[x]){y[0]}f();}",
     );
     let p = c.program.package();
-    let defaults: Vec<_> = p
-        .signatures
-        .iter()
-        .flat_map(|s| s.parameters.iter())
-        .filter(|p| p.default.is_some())
-        .map(function_default)
-        .collect();
-    assert_eq!(defaults.len(), 2);
-    assert_eq!(
-        pcs(&p.functions[defaults[0].index()], bc::Opcode::MakeTuple).len(),
-        1
-    );
-    assert_eq!(
-        pcs(&p.functions[defaults[0].index()], bc::Opcode::MakeDict).len(),
-        1
-    );
-    assert_eq!(
-        pcs(&p.functions[defaults[1].index()], bc::Opcode::MakeArray).len(),
-        1
-    );
-    for id in defaults {
-        assert_eq!(p.functions[id.index()].context, bc::Context::NoWait);
-        assert!(!p.functions[id.index()].captures.is_empty());
+    let f = function(p, "f");
+    assert_eq!(pcs(f, bc::Opcode::BranchProvided).len(), 2);
+    for opcode in [
+        bc::Opcode::MakeTuple,
+        bc::Opcode::MakeDict,
+        bc::Opcode::MakeArray,
+    ] {
+        assert_eq!(pcs(f, opcode).len(), 1);
     }
     assert_eq!(pcs(function(p, "$closure"), bc::Opcode::IndexGet).len(), 1);
 }
@@ -609,7 +551,7 @@ fn collection_spreads_roundtrip_in_calls_and_optional_chains() {
 
 #[test]
 fn collection_and_location_quotas_refuse_at_the_failing_source() {
-    for source in ["fn f(){(1,2,3,4,5,6,7,8)}", "fn f(){({a:1,b:2,c:3,d:4})}"] {
+    for source in ["fn f(){(1,2,3,4,5,6,7,8)}", "fn f(x){({a:x,b:2,c:3,d:4})}"] {
         let m = analyzed(source);
         let e = lowering::lower(
             &m,

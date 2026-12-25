@@ -59,12 +59,13 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         target: super::super::project::GlobalTarget,
         node: h::NodeId,
+        demand: Demand,
     ) -> Result<bc::Reg, Box<Error>> {
         let descriptor = self.descriptor(bc::Descriptor::Global {
             module: target.module,
             global: target.global,
         })?;
-        let output = self.temp()?;
+        let output = self.destination(demand)?;
         self.op(
             bc::Opcode::GlobalRead,
             output.operand(),
@@ -78,13 +79,14 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         native: bc::NativeId,
         node: h::NodeId,
+        demand: Demand,
     ) -> Result<bc::Reg, Box<Error>> {
         let function = self.l.native_value(native)?;
         let desc = self.descriptor(bc::Descriptor::Closure {
             function,
             captures: Vec::new(),
         })?;
-        let output = self.temp()?;
+        let output = self.destination(demand)?;
         self.op(bc::Opcode::MakeClosure, output.operand(), desc.0, 0, node)?;
         Ok(output)
     }

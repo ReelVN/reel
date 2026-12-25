@@ -29,6 +29,7 @@ const OP_GLOBAL_READ: u8 = Opcode::GlobalRead as u8;
 const OP_JUMP: u8 = Opcode::Jump as u8;
 const OP_BRANCH_BOOL: u8 = Opcode::BranchBool as u8;
 const OP_BRANCH_NULL: u8 = Opcode::BranchNull as u8;
+const OP_BRANCH_PROVIDED: u8 = Opcode::BranchProvided as u8;
 const OP_FOR_RANGE_INIT: u8 = Opcode::ForRangeInit as u8;
 const OP_FOR_RANGE_STEP: u8 = Opcode::ForRangeStep as u8;
 const OP_ADD: u8 = Opcode::Add as u8;
@@ -283,6 +284,7 @@ impl Vm {
                             | OP_CLEAR
                             | OP_BRANCH_BOOL
                             | OP_BRANCH_NULL
+                            | OP_BRANCH_PROVIDED
                             | OP_FOR_RANGE_INIT
                             | OP_FOR_RANGE_STEP
                             | OP_JUMP
@@ -410,6 +412,13 @@ impl Vm {
                         fault!(FaultKind::Type)
                     };
                     advance!(if flag { next_pc } else { word.branch(pc) });
+                }
+                OP_BRANCH_PROVIDED => {
+                    advance!(if self.active.stack[reg_base + a as usize].is_uninit() {
+                        next_pc
+                    } else {
+                        word.branch(pc)
+                    });
                 }
                 OP_BRANCH_NULL => {
                     let cond = read!(a);

@@ -33,6 +33,7 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         root: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let mut segments = Vec::new();
         let mut base = root;
@@ -43,10 +44,10 @@ impl FunctionBuilder<'_, '_> {
                 break Some(self.constant(constant, base)?);
             }
             if let Some(native) = self.l.native(base)? {
-                break Some(self.native_reference(native, base)?);
+                break Some(self.native_reference(native, base, Demand::Value)?);
             }
             if let Some(global) = self.l.global(base)? {
-                break Some(self.global_reference(global, base)?);
+                break Some(self.global_reference(global, base, Demand::Value)?);
             }
             let receiver = match self.l.m.hir().node(base).form {
                 Form::Binary { left, .. } if self.l.m.hir().node(base).kind == H::Binary => left,
@@ -82,7 +83,9 @@ impl FunctionBuilder<'_, '_> {
                         .map(bc::CallTarget::Native)
                         .or_else(|| self.module_function(callee).map(bc::CallTarget::Function));
                     if let Some(target) = target {
-                        break self.call_with_target(base, arguments, children, target, depth)?;
+                        let dest = if base == root { demand } else { Demand::Value };
+                        break self
+                            .call_with_target(base, arguments, children, target, depth, dest)?;
                     }
                     callee
                 }
@@ -96,11 +99,12 @@ impl FunctionBuilder<'_, '_> {
             return Ok(None);
         };
         for &node in segments.iter().rev() {
+            let dest = if node == root { demand } else { Demand::Value };
             self.l.b.span = self.span(node);
             let next = match self.l.m.hir().node(node).form {
                 Form::Binary {
                     operator, right, ..
-                } => self.binary_value(node, value, operator, right, depth)?,
+                } => self.binary_value(node, value, operator, right, depth, dest)?,
                 Form::Member { object, key, .. } => {
                     if self.l.resume_calls[root.0 as usize] {
                         self.resume_nominal_guard(value, object, node)?;
@@ -108,14 +112,14 @@ impl FunctionBuilder<'_, '_> {
                     let name = self
                         .l
                         .name(self.l.m.hir().name(key.name.expect("member name")))?;
-                    let out = self.temp()?;
+                    let out = self.destination(dest)?;
                     self.read_member(out, value, name, node)?;
                     self.release(value)?;
                     Some(out)
                 }
                 Form::Index { index, .. } => {
                     if let Some(key) = self.value(index, depth)? {
-                        let out = self.temp()?;
+                        let out = self.destination(dest)?;
                         self.op(
                             bc::Opcode::IndexGet,
                             out.operand(),
@@ -142,6 +146,7 @@ impl FunctionBuilder<'_, '_> {
                         children,
                         bc::CallTarget::Register(value),
                         depth,
+                        dest,
                     )?;
                     self.release(value)?;
                     out
@@ -162,6 +167,7 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         root: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let mut segments = Vec::new();
         let mut base = root;
@@ -192,13 +198,15 @@ impl FunctionBuilder<'_, '_> {
             self.l.b.push(&mut segments, base)?;
             base = receiver;
         }
-        let Some(receiver) = self.value(base, depth)? else {
+        // Each short circuit leaves the null receiver in the result slot.
+        let receiver = self.destination(demand)?;
+        if !self.value_into(base, depth, receiver)? {
+            if !matches!(demand, Demand::Into(_)) {
+                self.release(receiver)?;
+            }
             self.l.b.release(segments);
             return Ok(None);
-        };
-        // A later guard may see null after earlier successful, non-null segments.
-        // Keep the null exit's result separate from the evolving receiver.
-        let out = self.constant(bc::Const::Null, root)?;
+        }
         let join = self.block()?;
         self.l.b.work(segments.len() as u64)?;
         for &node in segments.iter().rev() {
@@ -233,22 +241,20 @@ impl FunctionBuilder<'_, '_> {
                         self.l.b.error(ErrorKind::InvalidIr, "member name identity")
                     })?;
                     let symbol = self.l.name(self.l.m.hir().name(name))?;
-                    let next = self.temp()?;
-                    self.read_member(next, receiver, symbol, node)?;
-                    Some(next)
+                    self.read_member(receiver, receiver, symbol, node)?;
+                    Some(receiver)
                 }
                 Form::Index { index, .. } => {
                     if let Some(key) = self.value(index, depth + 1)? {
-                        let next = self.temp()?;
                         self.op(
                             bc::Opcode::IndexGet,
-                            next.operand(),
+                            receiver.operand(),
                             receiver.operand(),
                             key.operand(),
                             node,
                         )?;
                         self.release(key)?;
-                        Some(next)
+                        Some(receiver)
                     } else {
                         None
                     }
@@ -263,6 +269,7 @@ impl FunctionBuilder<'_, '_> {
                     children,
                     bc::CallTarget::Register(receiver),
                     depth + 1,
+                    Demand::Into(receiver),
                 )?,
                 _ => {
                     return Err(self.l.b.error(
@@ -271,26 +278,15 @@ impl FunctionBuilder<'_, '_> {
                     ));
                 }
             };
-            let Some(next) = next else {
-                // The non-null path has terminated; earlier null edges still join.
+            if next.is_none() {
                 break;
-            };
-            self.op(
-                bc::Opcode::Move,
-                receiver.operand(),
-                next.operand(),
-                0,
-                node,
-            )?;
-            self.release(next)?;
+            }
         }
         self.l.b.release(segments);
         if self.current.is_some() {
-            self.op(bc::Opcode::Move, out.operand(), receiver.operand(), 0, root)?;
             self.terminate(Terminator::Jump(join), root)?;
         }
         self.start(join)?;
-        self.release(receiver)?;
-        Ok(Some(out))
+        Ok(Some(receiver))
     }
 }

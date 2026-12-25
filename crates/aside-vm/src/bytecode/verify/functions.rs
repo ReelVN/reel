@@ -5,7 +5,6 @@ pub(super) fn validate_function(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     fi: usize,
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    parameter_layouts: &ParameterLayouts,
     uses: &mut InstructionUses,
     b: &mut Budget,
 ) -> Result<(usize, ParameterMode), Error> {
@@ -28,55 +27,64 @@ pub(super) fn validate_function(
         )?;
         return validate_source_map(p, f, true).map(|()| (0, ParameterMode::Bind));
     }
-    b.work(s.parameters.len() as u64)?;
-    let prefix = s.parameters.len() as u32;
-    let range = parameter_layouts.offsets[fi]..parameter_layouts.offsets[fi + 1];
-    b.work(f.bindings.len() as u64)?;
-    let mut mode = if !matches!(f.kind, FunctionKind::Plain | FunctionKind::Async)
-        || s.rest.is_some()
-        || f.bindings.iter().any(|binding| {
-            matches!(binding.initialization, BindingInitialization::Explicit)
-                && binding.storage.reg().operand() < prefix
-        })
-        || parameter_layouts.declarations[range]
+    let fixed = s.parameters.len();
+    let count = fixed + usize::from(s.rest.is_some());
+    check(
+        f.register_count <= b.limits.max_registers.min(MAX_REGISTERS)
+            && f.register_count as usize >= count,
+        ErrorKind::Signature,
+        "parameter register slots",
+    )?;
+    b.work((count + f.bindings.len()) as u64)?;
+    check(
+        !s.parameters
             .iter()
-            .any(|item| item.2)
-    {
+            .any(|p| matches!(p.default, Some(ParameterDefault::Constant(_)))),
+        ErrorKind::Signature,
+        "script defaults must be inline",
+    )?;
+    let mut bind = f.kind == FunctionKind::Generator
+        || s.rest.is_some()
+        || s.parameters
+            .iter()
+            .any(|param| !matches!(p.types[param.ty.index()], TypeDef::Builtin(_)));
+    for (slot, binding) in f.bindings.iter().enumerate() {
+        symbol(p, binding.name)?;
+        ty(p, binding.ty)?;
+        reg(f, binding.storage.reg())?;
+        match binding.initialization {
+            BindingInitialization::Parameter(i) => {
+                let param = s
+                    .parameters
+                    .get(i as usize)
+                    .or_else(|| s.rest.as_ref().filter(|_| i as usize == fixed))
+                    .ok_or_else(|| Error::new(ErrorKind::Signature, "parameter binding index"))?;
+                check(
+                    slot == i as usize
+                        && binding.storage.reg().operand() == i
+                        && binding.name == param.name
+                        && binding.ty == param.ty
+                        && binding.mutable == param.mutable,
+                    ErrorKind::Signature,
+                    "parameter binding must match its slot and declaration",
+                )?;
+                bind |= matches!(binding.storage, BindingStorage::Cell(_));
+            }
+            BindingInitialization::Explicit => check(
+                binding.storage.reg().operand() as usize >= count,
+                ErrorKind::Signature,
+                "local overlaps a parameter",
+            )?,
+        }
+    }
+    let prefix = fixed as u32;
+    let mut mode = if bind {
         ParameterMode::Bind
     } else if f.regions.is_empty() {
         ParameterMode::Share
     } else {
         ParameterMode::Copy
     };
-    for (i, param) in s.parameters.iter().enumerate() {
-        if !matches!(p.types[param.ty.index()], TypeDef::Builtin(_)) {
-            mode = ParameterMode::Bind;
-        }
-        if let Some(ParameterDefault::Function(default_id)) = param.default {
-            let default = &p.functions[default_id.index()];
-            b.work(default.captures.len() as u64)?;
-            check(
-                default.captures == f.captures && default.module == f.module,
-                ErrorKind::Capture,
-                "default shares the callee lexical capture layout/module",
-            )?;
-            b.work(i as u64)?;
-            for (index, prefix) in s.parameters[..i].iter().enumerate() {
-                let owner_cell = parameter_layouts.cell(fi, index as u32, b)?;
-                let default_cell = parameter_layouts.cell(default_id.index(), index as u32, b)?;
-                check(
-                    owner_cell == default_cell,
-                    ErrorKind::Signature,
-                    "default prefix parameter storage layout",
-                )?;
-                check(
-                    !prefix.mutable || owner_cell,
-                    ErrorKind::Signature,
-                    "mutable default prefix requires a shared parameter cell",
-                )?;
-            }
-        }
-    }
     check(!f.code.is_empty(), ErrorKind::ControlFlow, "empty function")?;
     for descriptor in f.descriptors.iter() {
         validate_descriptor(p, f, descriptor, b)?;
@@ -84,11 +92,15 @@ pub(super) fn validate_function(
     validate_source_map(p, f, false)?;
     validate_regions(f, b)?;
     let mut literal_checks = 0;
+    let mut generator_ready = 0;
     for item in f.code.ranged_iter() {
         let (range, i) = item?;
         let pc = range.start;
         validate_instruction(p, f, range, &i, b, &mut mode, prefix)
             .map_err(|e| located(p, fi, pc, e))?;
+        if i.opcode == Opcode::GeneratorReady as u16 {
+            generator_ready += 1;
+        }
         if f.regions.is_empty() && text_matches::is_case(&p.types, i) {
             literal_checks += 1;
         }
@@ -117,6 +129,11 @@ pub(super) fn validate_function(
             });
         }
     }
+    check(
+        generator_ready == usize::from(f.kind == FunctionKind::Generator),
+        ErrorKind::ControlFlow,
+        "generator entry must suspend once before the body",
+    )?;
     Ok((literal_checks, mode))
 }
 pub(super) fn validate_source_map(
@@ -276,6 +293,31 @@ pub(super) fn validate_descriptor(
             window(f, *w)?;
             if let Some(ty) = item {
                 get(&p.types, ty.0, "array element type")?;
+            }
+        }
+        Descriptor::Literal { keys, values, item } => {
+            if !keys.is_empty() {
+                check(
+                    keys.len() == values.len() && item.is_none(),
+                    ErrorKind::Encoding,
+                    "table template lengths or type",
+                )?;
+                for &key in keys {
+                    symbol(p, key)?;
+                }
+                unique_slice(keys, |key| key.0, b, "duplicate literal field")?;
+            }
+            if let Some(id) = item {
+                ty(p, *id)?;
+            }
+            b.work(values.len() as u64)?;
+            for id in values {
+                let value = get(&p.constants, id.0, "literal constant")?;
+                check(
+                    !matches!(value, Const::Tuple(_)),
+                    ErrorKind::Encoding,
+                    "collection template expects scalar entries",
+                )?;
             }
         }
         Descriptor::Dict(pairs) => {

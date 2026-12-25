@@ -127,6 +127,9 @@ impl Vm {
         }
         s.instruction = None;
         let result = self.read(s.regs, reg).and_then(|value| {
+            if f.kind == FunctionKind::Generator && !s.generator {
+                return Err(FaultKind::InvalidState);
+            }
             self.check_type(ty, value)?;
             Ok(value)
         });

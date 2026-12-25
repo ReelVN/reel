@@ -77,6 +77,8 @@ impl Vm {
                 | Opcode::CellNew
                 | Opcode::MakeClosure
                 | Opcode::MakeTuple
+                | Opcode::MakeConstTable
+                | Opcode::MakeConstArray
                 | Opcode::MakeArray
                 | Opcode::MakeDict
                 | Opcode::ArgsNew
@@ -204,6 +206,24 @@ impl Vm {
                     .set_field(iterator, 0, Value::NULL)
                     .map_err(heap_fault)?;
             }
+            Opcode::MakeConstArray | Opcode::MakeConstTable => {
+                let Descriptor::Literal { item, .. } = f.descriptors[b as usize] else {
+                    unreachable!()
+                };
+                let builder = match (op, item) {
+                    (Opcode::MakeConstTable, _) => self.heap.alloc_dict(),
+                    (_, Some(ty)) => self.heap.alloc_typed_array(ty),
+                    _ => self.heap.alloc_array(&[]),
+                }
+                .map_err(heap_fault)?;
+                self.put(s.env, 1, builder).map_err(vm_fault)?;
+                s.pending = Some(Pending::Literal {
+                    dest: r(a),
+                    descriptor: DescriptorId(b),
+                    index: 0,
+                });
+                return Ok(false);
+            }
             Opcode::MakeTuple | Opcode::MakeArray => {
                 let Descriptor::Sequence(window, item) = f.descriptors[b as usize] else {
                     unreachable!()
@@ -273,7 +293,7 @@ impl Vm {
                 let binding = &f.bindings[a as usize];
                 let reg = binding.storage.reg();
                 let contract = self.contract(ModuleId(s.module.0), binding.ty, binding.mutable);
-                if s.generator {
+                if f.kind == FunctionKind::Generator {
                     let cell = self
                         .heap
                         .alloc_language_cell(contract)
@@ -437,6 +457,14 @@ impl Vm {
             Opcode::Await => {
                 self.start_await(s, r(a), r(b))?;
                 return Ok(true);
+            }
+            Opcode::GeneratorReady => {
+                if s.generator {
+                    return Err(FaultKind::InvalidState);
+                }
+                s.pc = next_pc;
+                self.create_generator(s).map_err(vm_fault)?;
+                return Ok(false);
             }
             Opcode::Yield => {
                 self.generator_yield(s, r(a), r(b))?;

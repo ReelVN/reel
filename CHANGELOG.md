@@ -20,6 +20,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Removed the exact VM snapshot API and `aside_std::register_snapshots`. `Value` and `RootHandle` no longer implement serde traits. Host validators now use `HostPropertyValidator::new(callback)`. The `REELCHK2` container format is unchanged. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
 
+- Script defaults run at function entry. `ParameterDefault::Inline` replaces function IDs in B02. Native registrations use constant defaults. Recompile bytecode packages.
 - VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
 
 - Fixed a story getting stuck when it awaited the last particle emission to finish, including after the window resumed.

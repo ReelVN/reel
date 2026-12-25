@@ -14,20 +14,11 @@ fn descriptor(f: &bc::RuntimeFunction, pc: usize) -> &bc::CallDesc {
 }
 
 #[test]
-fn named_permutation_fits_one_argument_window_and_a_temporary() {
-    let module = analyzed("fn f(a,b,c,d){a} fn main(){f(d:4,c:3,b:2,a:1)}");
-    lowering::lower(
-        &module,
-        &Linkage::default(),
-        Options {
-            limits: lowering::Limits {
-                max_registers: 6,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
+fn named_permutation_fits_the_argument_window() {
+    let c = compiled("fn f(a,b,c,d){a} fn main(){f(d:4,c:3,b:2,a:1)}");
+    let caller = function(c.program.package(), "main");
+    assert_eq!(caller.register_count, 4);
+    assert!(pcs(caller, bc::Opcode::Move).is_empty());
 }
 
 #[test]
@@ -56,7 +47,7 @@ fn shared_operand_metadata_keeps_calls_sources_and_fresh_container_constructions
         .collect();
     assert_eq!(ids[0], ids[1]);
     assert_ne!(ids[0], ids[2]);
-    for opcode in [bc::Opcode::MakeArray, bc::Opcode::MakeDict] {
+    for opcode in [bc::Opcode::MakeConstArray, bc::Opcode::MakeConstTable] {
         let construction = pcs(run, opcode);
         assert_eq!(construction.len(), 2);
         assert_ne!(
@@ -184,7 +175,7 @@ fn source_mutation_follows_capture_and_no_spread_keeps_window() {
 }
 
 #[test]
-fn rest_cells_default_prefixes_and_definition_captures_are_exact() {
+fn defaults_and_rest_closures_capture_the_declared_parameters() {
     let c = compiled(
         "fn outer(){let mut x=[];fn take(mut a:int=0,b=||{a+=1;x},...mut r:array){let c=||r;(b,c)}take(...x)}fn readonly(...r:array){||r}",
     );
@@ -217,33 +208,7 @@ fn rest_cells_default_prefixes_and_definition_captures_are_exact() {
                 .position(|b| std::ptr::eq(b, binding))
                 .unwrap()
     }));
-    for (index, param) in sig.parameters.iter().enumerate() {
-        let Some(bc::ParameterDefault::Function(default)) = param.default else {
-            assert!(matches!(
-                param.default,
-                Some(bc::ParameterDefault::Constant(_))
-            ));
-            continue;
-        };
-        let d = &p.functions[default.index()];
-        let ds = &p.signatures[d.signature.index()];
-        assert_eq!(ds.parameters.len(), index);
-        assert!(ds.rest.is_none());
-        assert_eq!(d.captures, take.captures);
-        for prefix in &d.bindings {
-            if let bc::BindingInitialization::Parameter(i) = prefix.initialization {
-                let owner = take
-                    .bindings
-                    .iter()
-                    .find(|b| b.initialization == bc::BindingInitialization::Parameter(i))
-                    .unwrap();
-                assert_eq!(
-                    (prefix.name, prefix.ty, prefix.mutable, prefix.storage),
-                    (owner.name, owner.ty, owner.mutable, owner.storage)
-                );
-            }
-        }
-    }
+    assert_eq!(pcs(take, bc::Opcode::BranchProvided).len(), 2);
     let rest_id = bc::BindingId(
         take.bindings
             .iter()
@@ -629,7 +594,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
     package
         .types
         .push(bc::TypeDef::Builtin(bc::BuiltinType::Array));
-    package.signatures[1].rest = Some(bc::Parameter {
+    package.signatures[0].rest = Some(bc::Parameter {
         name: rest_name,
         ty: rest_type,
         mutable: false,
@@ -652,8 +617,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
     let p = c.program.package();
     assert_eq!(p.natives, seed.package().natives);
     assert_eq!(p.capabilities, seed.package().capabilities);
-    assert_eq!(p.functions[0], seed.package().functions[0]);
-    assert_eq!(p.signatures[1], seed.package().signatures[1]);
+    assert_eq!(p.signatures[0], seed.package().signatures[0]);
     assert_eq!(p.content_version, seed.package().content_version);
     assert_eq!(
         lowering::compile(
@@ -726,7 +690,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         assert!(!byte_range(e.span).is_empty());
     }
     let mut package = seed.to_unpacked().unwrap();
-    package.signatures[1].rest = None;
+    package.signatures[0].rest = None;
     let missing_rest = bc::verify(package, bc::Limits::default()).unwrap();
     assert_eq!(
         lowering::compile(
@@ -803,7 +767,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         .unwrap();
         let p = c.program.package();
         assert_eq!(p.natives, seed.package().natives);
-        assert_eq!(p.signatures[1], seed.package().signatures[1]);
+        assert_eq!(p.signatures[0], seed.package().signatures[0]);
         let f = function(p, "f");
         assert!(pcs(f, bc::Opcode::GetFieldIC).is_empty());
         let pc = call_sites(f)[0];

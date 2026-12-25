@@ -62,12 +62,8 @@ struct VerifiedData {
     constant_slots: program::ConstantSlots,
     canonical_encoded_size: bool,
     limits: Limits,
-    /// Sorted (signature, parameter) pairs; only Cell parameters are retained.
-    native_parameter_cells: Vec<(u32, u32)>,
     /// First bytecode function for each linked native declaration.
     native_functions: Vec<Option<FunctionId>>,
-    /// Sorted (function, parameter) pairs; Value slots need no retained record.
-    script_parameter_cells: Vec<(u32, u32)>,
     parameter_modes: Vec<ParameterMode>,
     module_bindings: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
@@ -102,9 +98,7 @@ struct InstructionUses {
 }
 struct DerivedLayouts {
     constant_slots: program::ConstantSlots,
-    native_parameters: Vec<(u32, u32)>,
     native_functions: Vec<Option<FunctionId>>,
-    script_parameters: Vec<(u32, u32)>,
     parameter_modes: Vec<ParameterMode>,
     modules: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
@@ -167,10 +161,6 @@ impl VerifiedProgram {
             .get(native.index())
             .copied()
             .flatten()
-    }
-    #[cfg(test)]
-    pub(crate) fn native_function_capacity_bytes(&self) -> usize {
-        self.0.native_functions.capacity() * size_of::<Option<FunctionId>>()
     }
     /// Every statically named member, including operands in unreachable code.
     /// VM loading interns these names without decoding execution pages again.
@@ -287,81 +277,11 @@ impl VerifiedProgram {
         }
         stats
     }
-    /// Validated canonical native storage, derived once from all default prefixes.
-    /// Rest and parameters outside every default prefix are ordinary Value slots.
-    /// These are binder slots, never a reference-call ABI for author arguments.
-    pub fn native_parameter_storage(
-        &self,
-        native: NativeId,
-        parameter: u32,
-    ) -> Result<BindingStorage, Error> {
-        let native = get(&self.0.package.natives, native.0, "native parameter layout")?;
-        let signature = &self.0.package.signatures[native.signature.index()];
-        check(
-            (parameter as usize)
-                < signature.parameters.len() + usize::from(signature.rest.is_some()),
-            ErrorKind::Index,
-            "native parameter layout index",
-        )?;
-        Ok(
-            if self
-                .0
-                .native_parameter_cells
-                .binary_search(&(native.signature.0, parameter))
-                .is_ok()
-            {
-                BindingStorage::Cell(Reg(parameter as u8))
-            } else {
-                BindingStorage::Value(Reg(parameter as u8))
-            },
-        )
-    }
-    /// False selects the ordinary native binder's no-Cell path. Borrowing these
-    /// immutable tables allocates nothing; execution accounts its own query work.
-    pub fn native_parameters_need_cells(&self, native: NativeId) -> Result<bool, Error> {
-        let native = get(&self.0.package.natives, native.0, "native parameter layout")?;
-        Ok(self
-            .0
-            .native_parameter_cells
-            .binary_search_by_key(&native.signature.0, |&(signature, _)| signature)
-            .is_ok())
-    }
-    /// Bound for a lookup in the retained sparse native parameter layout.
-    pub(crate) fn native_parameter_lookup_work(&self) -> u64 {
-        4 + self
-            .0
-            .native_parameter_cells
-            .len()
-            .checked_ilog2()
-            .unwrap_or(0) as u64
-    }
     #[inline]
     pub(crate) fn parameter_mode(&self, function: FunctionId) -> ParameterMode {
         self.0.parameter_modes[function.index()]
     }
 
-    /// The verifier fixes every parameter register and retains only Cell slots.
-    pub(crate) fn script_parameter_storage(
-        &self,
-        function: FunctionId,
-        parameter: u32,
-    ) -> BindingStorage {
-        if self
-            .0
-            .script_parameter_cells
-            .binary_search(&(function.0, parameter))
-            .is_ok()
-        {
-            BindingStorage::Cell(Reg(parameter as u8))
-        } else {
-            BindingStorage::Value(Reg(parameter as u8))
-        }
-    }
-    /// Binary search uses ceil(log2(len)) + 1 comparisons for a nonempty table.
-    pub(crate) fn script_parameter_lookup_work(&self) -> u64 {
-        let length = self.0.script_parameter_cells.len();
-        u64::from(usize::BITS - length.saturating_sub(1).leading_zeros()) + 1
-    }
     pub fn source_at(&self, function: FunctionId, pc: Pc) -> Option<SourceSpan> {
         let f = self.0.package.functions.get(function.index())?;
         if !(pc.index() < f.code.end_pc() && f.code.is_boundary(pc.index())
@@ -655,9 +575,7 @@ fn publish(
             constant_slots: layouts.constant_slots,
             canonical_encoded_size,
             limits,
-            native_parameter_cells: layouts.native_parameters,
             native_functions: layouts.native_functions,
-            script_parameter_cells: layouts.script_parameters,
             parameter_modes: layouts.parameter_modes,
             module_bindings: layouts.modules,
             opcode_uses: layouts.opcode_uses,
@@ -1188,246 +1106,6 @@ fn module_bindings(
         offsets,
         values: resolved,
     })
-}
-
-/// Derive once per native signature, retaining only canonical Cell slots.
-fn native_parameter_cells(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    layouts: &ParameterLayouts,
-    b: &mut Budget,
-) -> Result<Vec<(u32, u32)>, Error> {
-    if p.natives.is_empty() {
-        return Ok(Vec::new());
-    }
-    // Native declarations may share signatures. Normalize once, avoiding a
-    // native_count * default_count * prefix_count derivation or retained map.
-    let mut signatures = sorted_keys(p.natives.iter().map(|n| n.signature.0), 1, b)?;
-    b.work(signatures.len() as u64)?;
-    signatures.dedup();
-    let last_prefix = |signature: u32, b: &mut Budget| -> Result<_, Error> {
-        let parameters = &p.signatures[signature as usize].parameters;
-        b.work(parameters.len() as u64)?;
-        Ok(parameters
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, parameter)| match parameter.default {
-                Some(ParameterDefault::Function(id)) => Some((i, id)),
-                _ => None,
-            }))
-    };
-    let mut count = 0usize;
-    b.work(signatures.len() as u64)?;
-    for &signature in &signatures {
-        if let Some((end, source)) = last_prefix(signature, b)? {
-            b.work(end as u64)?;
-            for (i, parameter) in p.signatures[signature as usize].parameters[..end]
-                .iter()
-                .enumerate()
-            {
-                let cell = layouts.cell(source.index(), i as u32, b)?;
-                check(
-                    !parameter.mutable || cell,
-                    ErrorKind::Signature,
-                    "mutable native default prefix requires a parameter cell",
-                )
-                .map_err(|mut e| {
-                    e.function = Some(source);
-                    e
-                })?;
-                count += usize::from(cell);
-            }
-        }
-    }
-    let mut cells = b.vec(count)?;
-    b.work(signatures.len() as u64)?;
-    for &signature in &signatures {
-        let Some((end, source)) = last_prefix(signature, b)? else {
-            continue;
-        };
-        let parameters = &p.signatures[signature as usize].parameters;
-        b.work(parameters.len() as u64)?;
-        for (i, parameter) in parameters.iter().enumerate() {
-            if let Some(ParameterDefault::Function(default)) = parameter.default {
-                b.work(i as u64)?;
-                for index in 0..i {
-                    let expected = layouts.cell(source.index(), index as u32, b)?;
-                    let actual = layouts.cell(default.index(), index as u32, b)?;
-                    check(
-                        actual == expected,
-                        ErrorKind::Signature,
-                        "contradictory native default prefix storage",
-                    )
-                    .map_err(|mut e| {
-                        e.function = Some(default);
-                        e
-                    })?;
-                }
-            }
-        }
-        // All relevant thunks now match. The last/longest prefix is equivalent
-        // to taking each readonly slot from its first relevant thunk, and lets
-        // us retain only Cells rather than a dense Value/Cell prefix table.
-        b.work(end as u64)?;
-        for index in 0..end {
-            if layouts.cell(source.index(), index as u32, b)? {
-                cells.push((signature, index as u32));
-            }
-        }
-    }
-    b.release(signatures);
-    Ok(cells)
-}
-
-/// Sparse declarations only: missing Parameter records retain ordinary Value
-/// slots. Shared signatures never allocate function_count * parameter_count maps.
-struct ParameterLayouts {
-    offsets: Vec<usize>,
-    declarations: Vec<(u32, u32, bool)>,
-}
-impl ParameterLayouts {
-    fn build(
-        p: &BytecodePackage<
-            impl InstructionSequence,
-            impl SourceMapSequence,
-            impl DescriptorSequence,
-        >,
-        b: &mut Budget,
-    ) -> Result<Self, Error> {
-        b.work(p.functions.len() as u64)?;
-        let mut count = 0usize;
-        let mut bindings = 0u64;
-        for (fi, f) in p.functions.iter().enumerate() {
-            if matches!(f.kind, FunctionKind::Native(_)) {
-                continue;
-            }
-            let result = (|| {
-                get(&p.modules, f.module.0, "function module")?;
-                symbol(p, f.name)?;
-                let s = get(&p.signatures, f.signature.0, "function signature")?;
-                check(
-                    f.register_count <= b.limits.max_registers.min(MAX_REGISTERS)
-                        && f.register_count as usize
-                            >= s.parameters.len() + usize::from(s.rest.is_some()),
-                    ErrorKind::Signature,
-                    "parameter register slots",
-                )?;
-                b.work(f.bindings.len() as u64)?;
-                bindings += f.bindings.len() as u64;
-                for binding in &f.bindings {
-                    symbol(p, binding.name)?;
-                    ty(p, binding.ty)?;
-                    reg(f, binding.storage.reg())?;
-                    if let BindingInitialization::Parameter(i) = binding.initialization {
-                        let param = if (i as usize) < s.parameters.len() {
-                            &s.parameters[i as usize]
-                        } else {
-                            s.rest
-                                .as_ref()
-                                .filter(|_| i as usize == s.parameters.len())
-                                .ok_or_else(|| {
-                                    Error::new(ErrorKind::Signature, "parameter binding index")
-                                })?
-                        };
-                        check(
-                            binding.name == param.name,
-                            ErrorKind::Signature,
-                            "parameter binding name",
-                        )?;
-                        check(
-                            binding.mutable == param.mutable && binding.ty == param.ty,
-                            ErrorKind::Signature,
-                            "parameter binding mutability/type",
-                        )?;
-                        check(
-                            binding.storage.reg() == Reg(i as u8),
-                            ErrorKind::Signature,
-                            "parameter binding register",
-                        )?;
-                        count += 1;
-                    }
-                }
-                Ok(())
-            })();
-            result.map_err(|mut e: Error| {
-                e.function = Some(FunctionId(fi as u32));
-                e
-            })?;
-        }
-        let mut declarations = b.vec(count)?;
-        b.work(bindings + p.functions.len() as u64)?;
-        for (fi, f) in p.functions.iter().enumerate() {
-            for binding in &f.bindings {
-                if let BindingInitialization::Parameter(i) = binding.initialization {
-                    declarations.push((
-                        fi as u32,
-                        i,
-                        matches!(binding.storage, BindingStorage::Cell(_)),
-                    ));
-                }
-            }
-        }
-        // Rust 1.96's Floyd rebuild has <=2*n comparisons; subsequent in-place
-        // heapsort has <=2 comparisons per level. Tuple comparisons cost <=3.
-        b.work(6 * declarations.len() as u64)?;
-        let heap = BinaryHeap::from(declarations);
-        let height = heap.len().checked_ilog2().unwrap_or(0) as u64;
-        b.work(heap.len() as u64 * (2 * height + 1) * 3)?;
-        let declarations = heap.into_sorted_vec();
-        b.work(declarations.len() as u64)?;
-        for pair in declarations.windows(2) {
-            check(
-                (pair[0].0, pair[0].1) != (pair[1].0, pair[1].1),
-                ErrorKind::Signature,
-                "duplicate parameter binding",
-            )
-            .map_err(|mut e| {
-                e.function = Some(FunctionId(pair[0].0));
-                e
-            })?;
-        }
-        let mut offsets = b.vec(p.functions.len() + 1)?;
-        b.work(declarations.len() as u64)?;
-        let mut next = 0;
-        for fi in 0..p.functions.len() {
-            offsets.push(next);
-            while next < declarations.len() && declarations[next].0 as usize == fi {
-                next += 1;
-            }
-        }
-        offsets.push(next);
-        Ok(Self {
-            offsets,
-            declarations,
-        })
-    }
-    fn cell(&self, function: usize, parameter: u32, b: &mut Budget) -> Result<bool, Error> {
-        let declarations = &self.declarations[self.offsets[function]..self.offsets[function + 1]];
-        // std's binary search halves with rounding up, then compares the final
-        // element: ceil(log2(len)) + 1 comparisons, not floor(log2(len)) + 1.
-        let levels = usize::BITS - declarations.len().saturating_sub(1).leading_zeros();
-        b.work(levels as u64 + 1)?;
-        Ok(declarations
-            .binary_search_by_key(&parameter, |d| d.1)
-            .ok()
-            .is_some_and(|i| declarations[i].2))
-    }
-    fn release(self, b: &mut Budget) {
-        b.release(self.declarations);
-        b.release(self.offsets);
-    }
-    fn script_cells(&self, b: &mut Budget) -> Result<Vec<(u32, u32)>, Error> {
-        b.work(self.declarations.len() as u64 * 2)?;
-        let count = self.declarations.iter().filter(|d| d.2).count();
-        let mut cells = b.vec(count)?;
-        cells.extend(
-            self.declarations
-                .iter()
-                .filter(|d| d.2)
-                .map(|&(function, parameter, _)| (function, parameter)),
-        );
-        Ok(cells)
-    }
 }
 
 mod functions;

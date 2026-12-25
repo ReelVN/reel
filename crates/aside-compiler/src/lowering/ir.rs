@@ -25,6 +25,11 @@ pub enum Terminator {
         yes: BlockId,
         no: BlockId,
     },
+    BranchProvided {
+        value: bc::Reg,
+        yes: BlockId,
+        no: BlockId,
+    },
     BranchNull {
         value: bc::Reg,
         null: BlockId,
@@ -53,10 +58,6 @@ pub struct Region {
 pub enum Origin {
     Module,
     Function(hir::FunctionId),
-    Default {
-        function: hir::FunctionId,
-        parameter: u32,
-    },
 }
 #[derive(Debug)]
 pub struct Function {

@@ -31,13 +31,17 @@ impl FunctionBuilder<'_, '_> {
         demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let value = self.expression(n, depth, demand)?;
-        if demand == Demand::Discard {
-            if let Some(value) = value {
+        match (demand, value) {
+            (Demand::Discard, Some(value)) => {
                 self.release(value)?;
+                Ok(None)
             }
-            Ok(None)
-        } else {
-            Ok(value)
+            (Demand::Into(dest), Some(value)) if dest != value => {
+                self.op(bc::Opcode::Move, dest.operand(), value.operand(), 0, n)?;
+                self.release(value)?;
+                Ok(Some(dest))
+            }
+            _ => Ok(value),
         }
     }
     pub(super) fn discard(&mut self, n: h::NodeId, depth: usize) -> Result<(), Box<Error>> {
@@ -97,17 +101,17 @@ impl FunctionBuilder<'_, '_> {
         if matches!(kind, H::Name | H::Member)
             && let Some(value) = self.l.external_constant(n)?
         {
-            return self.constant(value, n).map(Some);
+            return self.constant_to(value, n, demand).map(Some);
         }
         if matches!(kind, H::Name | H::Member)
             && let Some(native) = self.l.native(n)?
         {
-            return self.native_reference(native, n).map(Some);
+            return self.native_reference(native, n, demand).map(Some);
         }
         if matches!(kind, H::Name | H::Member)
             && let Some(global) = self.l.global(n)?
         {
-            return self.global_reference(global, n).map(Some);
+            return self.global_reference(global, n, demand).map(Some);
         }
         match (kind, form) {
             (H::Enum | H::TypeAlias, _) => Ok(None),
@@ -116,7 +120,7 @@ impl FunctionBuilder<'_, '_> {
                 Form::Member { chain: true, .. }
                 | Form::Index { chain: true, .. }
                 | Form::Call { chain: true, .. },
-            ) => self.optional_chain(n, depth - 1),
+            ) => self.optional_chain(n, depth - 1, demand),
             (H::Module | H::Block, _) => self.block_value(n, kind, form, depth, demand),
             (
                 H::ExpressionStatement,
@@ -148,7 +152,7 @@ impl FunctionBuilder<'_, '_> {
                         .b
                         .error(ErrorKind::MissingLink, "name lacks analyzed binding")
                 })?;
-                Ok(Some(self.read(symbol, n)?))
+                Ok(Some(self.read(symbol, n, demand)?))
             }
             (H::Closure, _) => {
                 let function = self.l.m.facts()[n.0 as usize].function.ok_or_else(|| {
@@ -156,15 +160,15 @@ impl FunctionBuilder<'_, '_> {
                         .b
                         .error(ErrorKind::InvalidIr, "closure lacks analyzed identity")
                 })?;
-                Ok(Some(self.closure(function, n)?))
+                Ok(Some(self.closure(function, n, demand)?))
             }
-            (H::Literal, Form::Literal { token }) => self.literal_value(n, token),
-            (H::String, _) => self.string_value(n, depth),
-            (H::Tuple | H::Array, Form::Sequence) => self.sequence(n, depth),
-            (H::Object, Form::Sequence) => self.dict(n, depth),
-            (H::Index | H::Member, _) => self.flat_chain(n, depth),
+            (H::Literal, Form::Literal { token }) => self.literal_value(n, token, demand),
+            (H::String, _) => self.string_value(n, depth, demand),
+            (H::Tuple | H::Array, Form::Sequence) => self.sequence(n, depth, demand),
+            (H::Object, Form::Sequence) => self.dict(n, depth, demand),
+            (H::Index | H::Member, _) => self.flat_chain(n, depth, demand),
             (H::Prefix, Form::Unary { operator, value }) => {
-                self.prefix_value(n, operator, value, depth)
+                self.prefix_value(n, operator, value, depth, demand)
             }
             (
                 H::Binary,
@@ -183,7 +187,7 @@ impl FunctionBuilder<'_, '_> {
                 }
                 Ok(None)
             }
-            (H::Binary, _) => self.flat_chain(n, depth),
+            (H::Binary, _) => self.flat_chain(n, depth, demand),
             (
                 H::Range,
                 Form::Binary {
@@ -199,7 +203,7 @@ impl FunctionBuilder<'_, '_> {
                     self.release(left)?;
                     return Ok(None);
                 };
-                let out = self.temp()?;
+                let out = self.destination(demand)?;
                 self.op(
                     if operator.kind == K::RangeInclusive {
                         bc::Opcode::MakeRangeInclusive
@@ -228,8 +232,8 @@ impl FunctionBuilder<'_, '_> {
                     otherwise,
                 },
             ) => self.condition(n, (pattern, condition), body, otherwise, depth, demand),
-            (H::Match, Form::Match { value }) => self.match_value(n, value, depth),
-            (H::Call, Form::Call { chain: false, .. }) => self.flat_chain(n, depth),
+            (H::Match, Form::Match { value }) => self.match_value(n, value, depth, demand),
+            (H::Call, Form::Call { chain: false, .. }) => self.flat_chain(n, depth, demand),
             (H::Return, Form::Transfer { value, .. }) => self.return_value(n, value, depth),
             (H::Yield, Form::Transfer { value, .. }) => {
                 let input = if let Some(value) = value {
@@ -240,7 +244,7 @@ impl FunctionBuilder<'_, '_> {
                 } else {
                     self.constant(bc::Const::Null, n)?
                 };
-                let result = self.temp()?;
+                let result = self.destination(demand)?;
                 self.op(bc::Opcode::Yield, result.operand(), input.operand(), 0, n)?;
                 self.release(input)?;
                 Ok(Some(result))
@@ -337,9 +341,12 @@ impl FunctionBuilder<'_, '_> {
                 self.release(value)?;
             }
         }
-        if demand == Demand::Value && self.current.is_some() && result.is_none() && kind == H::Block
+        if demand != Demand::Discard
+            && self.current.is_some()
+            && result.is_none()
+            && kind == H::Block
         {
-            result = Some(self.constant(bc::Const::Null, n)?);
+            result = Some(self.constant_to(bc::Const::Null, n, demand)?);
         }
         Ok(result)
     }
@@ -370,10 +377,12 @@ impl FunctionBuilder<'_, '_> {
         let value = self.expr_use(
             expression,
             depth,
-            if collects || (!terminated && demand == Demand::Value) {
+            if collects {
                 Demand::Value
-            } else {
+            } else if terminated {
                 Demand::Discard
+            } else {
+                demand
             },
         )?;
         if let (Some(collector), Some(value)) = (self.collector, value)
@@ -417,6 +426,7 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         n: h::NodeId,
         token: h::HirToken,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let constant = match token.kind {
             K::Null => bc::Const::Null,
@@ -430,7 +440,7 @@ impl FunctionBuilder<'_, '_> {
                     .error(ErrorKind::Unsupported, "unsupported scalar literal"));
             }
         };
-        Ok(Some(self.constant(constant, n)?))
+        Ok(Some(self.constant_to(constant, n, demand)?))
     }
     fn prefix_value(
         &mut self,
@@ -438,6 +448,7 @@ impl FunctionBuilder<'_, '_> {
         operator: h::HirToken,
         value: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         // Treat the negative int64 minimum as a single source constant.
         if operator.kind == K::Minus
@@ -445,7 +456,7 @@ impl FunctionBuilder<'_, '_> {
             && token.kind == K::Number
         {
             let constant = self.number(self.l.m.hir().text(token.span), true)?;
-            return Ok(Some(self.constant(constant, n)?));
+            return Ok(Some(self.constant_to(constant, n, demand)?));
         }
         let opcode = match operator.kind {
             K::Minus => bc::Opcode::Neg,
@@ -466,7 +477,7 @@ impl FunctionBuilder<'_, '_> {
         if opcode == bc::Opcode::Await && self.l.resume_calls[n.0 as usize] {
             self.resume_nominal_guard(input, value, n)?;
         }
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         self.op(opcode, out.operand(), input.operand(), 0, n)?;
         self.release(input)?;
         Ok(Some(out))
@@ -478,16 +489,17 @@ impl FunctionBuilder<'_, '_> {
         operator: h::HirToken,
         right: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         if operator.kind == K::Is {
             let ty = self.l.ty(self.l.m.facts()[right.0 as usize].ty, 0)?;
-            let out = self.temp()?;
+            let out = self.destination(demand)?;
             self.op(bc::Opcode::Is, out.operand(), left.operand(), ty.0, n)?;
             self.release(left)?;
             return Ok(Some(out));
         }
         if matches!(operator.kind, K::AndAnd | K::OrOr | K::QuestionQuestion) {
-            return self.short_circuit(n, left, operator.kind, right, depth);
+            return self.short_circuit(n, left, operator.kind, right, depth, demand);
         }
         let opcode = binary(operator.kind).ok_or_else(|| {
             self.l.b.error(
@@ -499,7 +511,7 @@ impl FunctionBuilder<'_, '_> {
             self.release(left)?;
             return Ok(None);
         };
-        self.binary_op(opcode, left, right, n).map(Some)
+        self.binary_op(opcode, left, right, n, demand).map(Some)
     }
 
     pub(super) fn binary_op(
@@ -508,6 +520,7 @@ impl FunctionBuilder<'_, '_> {
         left: bc::Reg,
         right: bc::Reg,
         n: h::NodeId,
+        demand: Demand,
     ) -> Result<bc::Reg, Box<Error>> {
         let span = self.span(n);
         if matches!(opcode, bc::Opcode::Add | bc::Opcode::Lt)
@@ -522,13 +535,21 @@ impl FunctionBuilder<'_, '_> {
             } else {
                 bc::Opcode::LtIntImm
             };
+            let out = if let Demand::Into(dest) = demand {
+                dest
+            } else {
+                right
+            };
             last.instruction =
-                bc::Instruction::new(op, right.operand(), left.operand(), imm as u8 as u32);
+                bc::Instruction::new(op, out.operand(), left.operand(), imm as u8 as u32);
             last.span = span;
             self.release(left)?;
-            return Ok(right);
+            if out != right {
+                self.registers.drop_temp(right, &mut self.l.b)?;
+            }
+            return Ok(out);
         }
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         self.op(opcode, out.operand(), left.operand(), right.operand(), n)?;
         self.release(left)?;
         self.release(right)?;
@@ -540,12 +561,6 @@ impl FunctionBuilder<'_, '_> {
         value: Option<h::NodeId>,
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        if matches!(self.ir.origin, Origin::Default { .. }) {
-            return Err(self.l.b.error(
-                ErrorKind::InvalidIr,
-                "explicit return crossed the analyzed parameter-default boundary",
-            ));
-        }
         let value = match value {
             Some(value) => {
                 let Some(value) = self.value(value, depth)? else {
@@ -625,9 +640,14 @@ impl FunctionBuilder<'_, '_> {
         operator: K,
         right: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        let out = self.temp()?;
-        self.op(bc::Opcode::Move, out.operand(), left.operand(), 0, n)?;
+        let out = if let Demand::Into(dest) = demand {
+            self.op(bc::Opcode::Move, dest.operand(), left.operand(), 0, n)?;
+            dest
+        } else {
+            left
+        };
         let rhs = self.block()?;
         let join = self.block()?;
         let term = match operator {
@@ -648,27 +668,26 @@ impl FunctionBuilder<'_, '_> {
             },
         };
         self.terminate(term, n)?;
-        self.release(left)?;
+        if out != left {
+            self.release(left)?;
+        }
         self.start(rhs)?;
-        let Some(right) = self.value(right, depth)? else {
-            // The short-circuit edge still reaches join with the saved left value.
+        if !self.value_into(right, depth, out)? {
             self.start(join)?;
             return Ok(Some(out));
-        };
-        self.op(bc::Opcode::Move, out.operand(), right.operand(), 0, n)?;
+        }
         self.terminate(
             if operator == K::QuestionQuestion {
                 Terminator::Jump(join)
             } else {
                 Terminator::BranchBool {
-                    value: right,
+                    value: out,
                     yes: join,
                     no: join,
                 }
             },
             n,
         )?;
-        self.release(right)?;
         self.start(join)?;
         Ok(Some(out))
     }
@@ -686,7 +705,9 @@ impl FunctionBuilder<'_, '_> {
         {
             return match if selected { Some(yes) } else { no } {
                 Some(branch) => self.expr_use(branch, depth, demand),
-                None if demand == Demand::Value => self.constant(bc::Const::Null, n).map(Some),
+                None if demand != Demand::Discard => {
+                    self.constant_to(bc::Const::Null, n, demand).map(Some)
+                }
                 None => Ok(None),
             };
         }
@@ -707,10 +728,10 @@ impl FunctionBuilder<'_, '_> {
             }
             None
         };
-        let out = if demand == Demand::Value {
-            Some(self.temp()?)
-        } else {
+        let out = if demand == Demand::Discard {
             None
+        } else {
+            Some(self.destination(demand)?)
         };
         let mut falls = false;
         for (block, branch) in [(yes_block, Some(yes)), (no_block, no)] {
@@ -720,19 +741,12 @@ impl FunctionBuilder<'_, '_> {
             {
                 self.op(bc::Opcode::Clear, value.operand(), 0, 0, n)?;
             }
-            let value = match branch {
-                Some(branch) => self.expr_use(branch, depth, demand)?,
-                None => None,
-            };
+            if let Some(branch) = branch {
+                self.expr_use(branch, depth, out.map_or(Demand::Discard, Demand::Into))?;
+            } else if let Some(out) = out {
+                self.constant_to(bc::Const::Null, n, Demand::Into(out))?;
+            }
             if self.current.is_some() {
-                if let Some(out) = out {
-                    let value = match value {
-                        Some(value) => value,
-                        None => self.constant(bc::Const::Null, n)?,
-                    };
-                    self.op(bc::Opcode::Move, out.operand(), value.operand(), 0, n)?;
-                    self.release(value)?;
-                }
                 self.terminate(Terminator::Jump(join), n)?;
                 falls = true;
             }
@@ -741,7 +755,7 @@ impl FunctionBuilder<'_, '_> {
             self.start(join)?;
             Ok(out)
         } else {
-            if let Some(out) = out {
+            if let (Demand::Value, Some(out)) = (demand, out) {
                 self.release(out)?;
             }
             Ok(None)
@@ -887,15 +901,20 @@ impl FunctionBuilder<'_, '_> {
     pub(super) fn number(&mut self, text: &str, negative: bool) -> Result<bc::Const, Box<Error>> {
         self.l.number(text, negative)
     }
-    fn string_value(&mut self, n: h::NodeId, depth: usize) -> Result<Option<bc::Reg>, Box<Error>> {
+    fn string_value(
+        &mut self,
+        n: h::NodeId,
+        depth: usize,
+        demand: Demand,
+    ) -> Result<Option<bc::Reg>, Box<Error>> {
         use crate::strings::{StringLiteral, StringPart};
         let literal = StringLiteral::new(self.l.m.hir(), n).expect("analyzed string");
         let interpolated = self.l.m.hir().children(n).next().is_some();
         if !interpolated {
             let value = self.l.literal_constant(n)?.expect("static string");
-            return Ok(Some(self.constant(value, n)?));
+            return Ok(Some(self.constant_to(value, n, demand)?));
         }
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         self.op(bc::Opcode::TextNew, out.operand(), 0, 0, n)?;
         for part in literal.parts() {
             let value = match part {
@@ -906,7 +925,9 @@ impl FunctionBuilder<'_, '_> {
                 StringPart::Expression { node, .. } => self.value(node, depth)?,
             };
             let Some(value) = value else {
-                self.release(out)?;
+                if !matches!(demand, Demand::Into(_)) {
+                    self.release(out)?;
+                }
                 return Ok(None);
             };
             self.op(bc::Opcode::TextPush, out.operand(), value.operand(), 0, n)?;

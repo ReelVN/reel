@@ -158,11 +158,6 @@ mod tests {
                 reg: Reg(0),
                 call: Pc(7),
             },
-            ReturnTo::Default {
-                frame: parent.id,
-                parameter: 0,
-                call: Pc(7),
-            },
             ReturnTo::Class {
                 frame: parent.id,
                 call: Pc(7),
@@ -208,31 +203,22 @@ mod tests {
             reg: Reg(0),
             call: Pc(3),
         };
-        for ret in [
-            ReturnTo::Native { frame: bridge.id },
-            ReturnTo::NativeDefault {
-                frame: bridge.id,
-                parameter: 0,
-            },
-        ] {
-            callback.ret = ret;
-            let frames = [
-                original[0],
-                Frame::Native(bridge),
-                Frame::Script(callback),
-                original[2],
-            ];
-            let sites: Vec<_> = HostCallSites {
-                frames: &frames,
-                next: 0,
-            }
-            .collect();
-            assert_eq!(sites.len(), 2);
-            assert_eq!(sites[0].pc, Pc(3));
-            assert_eq!(sites[1].pc, Pc(0));
-        }
-        bridge.ret = ReturnTo::Delivery;
         callback.ret = ReturnTo::Native { frame: bridge.id };
+        let frames = [
+            original[0],
+            Frame::Native(bridge),
+            Frame::Script(callback),
+            original[2],
+        ];
+        let sites: Vec<_> = HostCallSites {
+            frames: &frames,
+            next: 0,
+        }
+        .collect();
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0].pc, Pc(3));
+        assert_eq!(sites[1].pc, Pc(0));
+        bridge.ret = ReturnTo::Delivery;
         let frames = [Frame::Native(bridge), Frame::Script(callback), original[2]];
         let sites: Vec<_> = HostCallSites {
             frames: &frames,

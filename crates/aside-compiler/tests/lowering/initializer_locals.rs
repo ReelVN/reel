@@ -28,18 +28,6 @@ fn creator(
         .functions
         .iter()
         .position(|f| f.output == Some(output))
-        .or_else(|| {
-            c.metadata.functions.iter().position(|f| {
-                let Some(function) = f.output else {
-                    return false;
-                };
-                let body = &c.program.package().functions[function.index()];
-                c.program.package().signatures[body.signature.index()]
-                    .parameters
-                    .iter()
-                    .any(|p| p.default == Some(bc::ParameterDefault::Function(output)))
-            })
-        })
         .inspect(|&id| {
             assert!(id < m.functions().len());
         })
@@ -497,41 +485,12 @@ fn definition_environment_is_forwarded_through_defaults_and_nested_closures() {
             .any(|cap| cap.symbol == x && cap.used_in_default)
     );
     let outer = function(p, "outer");
-    for param in &p.signatures[outer.signature.index()].parameters {
-        let Some(bc::ParameterDefault::Function(default)) = param.default else {
-            assert!(matches!(
-                param.default,
-                Some(bc::ParameterDefault::Constant(_))
-            ));
-            continue;
-        };
-        let thunk = &p.functions[default.index()];
-        assert_eq!(thunk.captures, outer.captures);
-        assert!(
-            !c.metadata
-                .bindings
-                .iter()
-                .any(|b| b.function == default && b.source == x)
-        );
-        assert!(
-            !thunk
-                .code
-                .iter()
-                .map(Result::unwrap)
-                .any(|i| i.opcode == bc::Opcode::CellNew as u16)
-        );
-    }
+    assert_eq!(pcs(outer, bc::Opcode::BranchProvided).len(), 4);
     assert!(matches!(
         outer.bindings[2].storage,
         bc::BindingStorage::Cell(bc::Reg(2))
     ));
-    assert!(
-        !outer
-            .code
-            .iter()
-            .map(Result::unwrap)
-            .any(|i| i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == 2)
-    );
+    assert_eq!(pcs(outer, bc::Opcode::CellNew).len(), 1);
 }
 
 #[test]

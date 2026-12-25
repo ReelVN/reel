@@ -10,8 +10,9 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         node: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        let children = self.temp()?;
+        let children = self.destination(demand)?;
         let descriptor = self.descriptor(bc::Descriptor::Sequence(
             bc::RegWindow {
                 start: children,
@@ -39,7 +40,9 @@ impl FunctionBuilder<'_, '_> {
         if self.current.is_some() {
             Ok(Some(children))
         } else {
-            self.release(children)?;
+            if !matches!(demand, Demand::Into(_)) {
+                self.release(children)?;
+            }
             Ok(None)
         }
     }

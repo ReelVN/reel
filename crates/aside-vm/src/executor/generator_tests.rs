@@ -40,7 +40,8 @@ fn package(body: Vec<Instruction>, regions: Vec<ExceptionRegion>) -> BytecodePac
     generator.name = SymbolId(2);
     generator.kind = FunctionKind::Generator;
     generator.context = Context::NoWait;
-    generator.code = body;
+    generator.code = vec![op(Opcode::GeneratorReady, 0, 0, 0)];
+    generator.code.extend(body);
     generator.descriptors.clear();
     generator.regions = regions;
     let mut next = main.clone();
@@ -150,7 +151,7 @@ fn lazy_null_items_final_result_once_and_repeated_close_share_one_heap() {
 #[test]
 fn escaped_fault_keeps_its_origin_and_closes_the_generator() {
     let mut p = simple();
-    p.functions[1].code[2] = op(Opcode::Throw, 0, 0, 0);
+    p.functions[1].code[3] = op(Opcode::Throw, 0, 0, 0);
     let mut vm = load(p);
     let generator = call(&mut vm, 0, &[]);
     let root = vm
@@ -168,7 +169,7 @@ fn escaped_fault_keeps_its_origin_and_closes_the_generator() {
     assert_eq!(info.location.code.function, FunctionId(1));
     assert_eq!(
         info.location.pc,
-        test_pc(&vm, info.location.code.function.0, 2)
+        test_pc(&vm, info.location.code.function.0, 3)
     );
     vm.discard_delivery(delivery).unwrap();
     let (done, value) = pair(&mut vm, generator);
@@ -257,6 +258,7 @@ fn reentry_and_dynamic_helper_await_fail_at_the_actual_instruction() {
                 len: 1,
             });
             p.functions[1].code = vec![
+                op(Opcode::GeneratorReady, 0, 0, 0),
                 op(Opcode::LoadConst, 2, 3, 0),
                 op(Opcode::IndexGet, 1, 0, 2),
                 op(Opcode::IterNext, 3, 1, 0),
@@ -281,7 +283,11 @@ fn reentry_and_dynamic_helper_await_fail_at_the_actual_instruction() {
                 }),
                 names: vec![],
             })];
-            p.functions[1].code = vec![op(Opcode::Call, 0, 0, 0), op(Opcode::Return, 0, 0, 0)];
+            p.functions[1].code = vec![
+                op(Opcode::GeneratorReady, 0, 0, 0),
+                op(Opcode::Call, 0, 0, 0),
+                op(Opcode::Return, 0, 0, 0),
+            ];
         }
         let mut vm = load(p);
         let self_box = vm.heap.alloc_array(&[Value::NULL]).unwrap();
@@ -319,7 +325,7 @@ fn reentry_and_dynamic_helper_await_fail_at_the_actual_instruction() {
             test_pc(
                 &vm,
                 info.location.code.function.0,
-                if reentry { 2 } else { 1 }
+                if reentry { 3 } else { 1 }
             )
         );
         vm.discard_delivery(delivery).unwrap();
@@ -339,13 +345,13 @@ fn yield_in_catch() -> Vm {
         ],
         vec![ExceptionRegion {
             protected: PcRange {
-                start: Pc(0),
-                end: Pc(2),
+                start: Pc(1),
+                end: Pc(3),
             },
             catch: Some(CatchRegion {
                 range: PcRange {
-                    start: Pc(2),
-                    end: Pc(4),
+                    start: Pc(3),
+                    end: Pc(5),
                 },
                 exception: Reg(0),
             }),
@@ -405,7 +411,7 @@ fn catch_rethrow_survives_yield_and_gc_with_original_fault_identity() {
     assert_eq!(info.location.code.function, FunctionId(1));
     assert_eq!(
         info.location.pc,
-        test_pc(&vm, info.location.code.function.0, 1)
+        test_pc(&vm, info.location.code.function.0, 2)
     );
     assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(41));
     vm.heap.release_root(root).unwrap();
@@ -418,7 +424,7 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
             op(Opcode::LoadConst, 1, 2, 0),
             op(Opcode::LoadConst, 2, 3, 0),
             op(Opcode::Yield, 3, 1, 0),
-            op(Opcode::Jump, 3, 0, 0),
+            op(Opcode::Jump, 4, 0, 0),
             op(Opcode::LoadConst, 1, 2, 0),
             op(Opcode::LoadConst, 2, 3, 0),
             op(Opcode::IndexSet, 0, 2, 1),
@@ -427,13 +433,13 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
         ],
         vec![ExceptionRegion {
             protected: PcRange {
-                start: Pc(0),
-                end: Pc(4),
+                start: Pc(1),
+                end: Pc(5),
             },
             catch: None,
             finally: Some(PcRange {
-                start: Pc(4),
-                end: Pc(8),
+                start: Pc(5),
+                end: Pc(9),
             }),
         }],
     );
@@ -481,7 +487,7 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
     super::review_tests::reach(
         &mut vm,
         task,
-        |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && s.pc == test_pc(vm, s.code.function.0, 3) && s.pending.is_none()),
+        |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && s.pc == test_pc(vm, s.code.function.0, 4) && s.pending.is_none()),
     );
     vm.cancel_task(task).unwrap();
     for _ in 0..2000 {
@@ -537,13 +543,14 @@ fn generator_and_array_iteration_report_actual_cost_and_reuse_storage() {
         p.constants.push(Const::Int(0));
         p.constants.push(Const::Int(COUNT));
         p.functions[1].code = vec![
+            op(Opcode::GeneratorReady, 0, 0, 0),
             op(Opcode::LoadConst, 0, 3, 0),
             op(Opcode::LoadConst, 1, 4, 0),
             op(Opcode::LoadConst, 2, 2, 0),
             op(Opcode::Yield, 3, 0, 0),
             op(Opcode::Add, 0, 0, 2),
             op(Opcode::Ge, 3, 0, 1),
-            op(Opcode::BranchBool, 3, 3, 0),
+            op(Opcode::BranchBool, 3, 4, 0),
             op(Opcode::Return, 0, 0, 0),
         ];
         p.functions[2].code = vec![

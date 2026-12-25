@@ -167,6 +167,8 @@ instructions! {
     BranchNull = 0x0032 => [ReadReg, Pc, Unused], Branch, false, None;
     ForRangeInit = 0x0033 => [ReadWriteReg, ReadReg, Imm8], Next, true, None;
     ForRangeStep = 0x0034 => [ReadWriteReg, Pc, Unused], Branch, true, None;
+    BranchProvided = 0x0035 => [ReadReg, Pc, Unused], Branch, false, None;
+    GeneratorReady = 0x0036 => [Unused, Unused, Unused], Next, true, None;
     MakeClosure = 0x0040 => [WriteReg, Descriptor(D::Closure), Unused], Next, true, None;
     Call = 0x0041 => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
     Return = 0x0042 => [ReadReg, Unused, Unused], Return, true, None;
@@ -208,6 +210,8 @@ instructions! {
     SuperRef = 0x006a => [WriteReg, Unused, Unused], Next, true, None;
     ChildrenSpread = 0x006b => [ReadReg, ReadReg, Unused], Next, true, None;
     PatternField = 0x006c => [ReadWriteReg, ReadReg, WriteReg], Next, true, None;
+    MakeConstTable = 0x006d => [WriteReg, Descriptor(D::ConstTable), Unused], Next, true, None;
+    MakeConstArray = 0x006e => [WriteReg, Descriptor(D::ConstArray), Unused], Next, true, None;
     Throw = 0x0070 => [ReadReg, Unused, Unused], Throw, true, None;
     Rethrow = 0x0071 => [Unused, Unused, Unused], Throw, true, None;
     Leave = 0x0072 => [Pc, Unused, Unused], Leave, true, None;
@@ -424,6 +428,7 @@ impl super::Descriptor {
             Self::Closure { captures, .. } => visitor.captures(f, captures)?,
             Self::Call(call) => call.visit_registers(visitor)?,
             Self::Sequence(window, _) => visitor.window(*window)?,
+            Self::Literal { .. } => {}
             Self::Dict(pairs) => {
                 visitor.work(pairs.len() as u64)?;
                 for pair in pairs {

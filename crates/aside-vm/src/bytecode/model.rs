@@ -194,12 +194,13 @@ pub struct Parameter {
     pub mutable: bool,
     pub default: Option<ParameterDefault>,
 }
-/// An omitted argument either reads an immutable pool value or evaluates a
-/// function against the callee's preceding parameters and lexical captures.
+/// How the callee fills a missing argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterDefault {
+    /// Load an immutable value from the constant pool.
     Constant(ConstId),
-    Function(FunctionId),
+    /// Execute the parameter's initializer in the script function's entry block.
+    Inline,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
@@ -287,9 +288,7 @@ impl BindingStorage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingInitialization {
     Explicit,
-    /// The binder establishes Value(Reg(i)) or one Cell(Reg(i)) per invocation.
-    /// Only the internal default-prefix path reuses the caller's parameter cell;
-    /// ordinary calls, including calls to a default FunctionDef, bind fresh values.
+    /// Slot i holds the supplied value or the inline initializer result.
     Parameter(u32),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,9 +297,8 @@ pub struct BindingDef {
     pub ty: TypeId,
     pub mutable: bool,
     pub storage: BindingStorage,
-    /// Explicit bindings start uninitialized; BindInit publishes exactly once.
-    /// Parameter bindings are initialized sequentially before later defaults and
-    /// body execution. Owner/default prefixes must share name/type/mutable/storage.
+    /// An explicit binding starts uninitialized. The binder or the function's
+    /// entry code initializes a parameter in its declaration slot.
     pub initialization: BindingInitialization,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -455,6 +453,12 @@ pub enum Descriptor {
     Sequence(RegWindow, Option<TypeId>),
     Dict(Vec<[Reg; 2]>),
     DictSources(Vec<DictSource>),
+    /// A fresh collection built from scalar constants. Tables have one symbol per value.
+    Literal {
+        keys: Vec<SymbolId>,
+        values: Vec<ConstId>,
+        item: Option<TypeId>,
+    },
     Class(ClassDesc),
     Super {
         base: Reg,
@@ -483,6 +487,8 @@ pub enum DescriptorKind {
     Call,
     Sequence,
     Dict,
+    ConstTable,
+    ConstArray,
     Class,
     Super,
     Property,
@@ -497,6 +503,8 @@ impl Descriptor {
             Self::Call(_) => DescriptorKind::Call,
             Self::Sequence(..) => DescriptorKind::Sequence,
             Self::Dict(_) | Self::DictSources(_) => DescriptorKind::Dict,
+            Self::Literal { keys, .. } if keys.is_empty() => DescriptorKind::ConstArray,
+            Self::Literal { .. } => DescriptorKind::ConstTable,
             Self::Class(_) => DescriptorKind::Class,
             Self::Super { .. } => DescriptorKind::Super,
             Self::Property { .. } | Self::NumericProperty { .. } => DescriptorKind::Property,

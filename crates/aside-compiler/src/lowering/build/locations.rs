@@ -365,7 +365,7 @@ impl FunctionBuilder<'_, '_> {
         match location {
             PreparedLocation::Name { symbol, node } => {
                 self.l.b.span = self.span(node);
-                self.read(symbol, node)
+                self.read(symbol, node, Demand::Value)
             }
             PreparedLocation::Index { object, key, node } => {
                 self.l.b.span = self.span(node);
@@ -486,7 +486,7 @@ impl FunctionBuilder<'_, '_> {
                 self.release_locations(targets)?;
                 return Ok(());
             };
-            self.binary_op(opcode, left, right, current)?
+            self.binary_op(opcode, left, right, current, Demand::Value)?
         } else {
             let Some(value) = self.value(rhs, depth)? else {
                 self.release_locations(targets)?;

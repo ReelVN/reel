@@ -307,11 +307,10 @@ impl RestoreState {
                 if !meter.take(0, 5 + vm.upvalue_work(&frame), crate::cell::CELL_BYTES) {
                     return Ok(ResumeProgress::BudgetYield(meter.usage));
                 }
-                if let BindingInitialization::Parameter(index) = init {
+                if matches!(init, BindingInitialization::Parameter(_)) {
                     let cell = vm.heap.alloc_language_cell(contract).map_err(error)?;
                     vm.put(frame.regs, storage.reg().operand(), cell)
                         .map_err(error)?;
-                    vm.put(frame.bound, index, cell).map_err(error)?;
                 } else {
                     vm.open_binding(frame.regs.base + storage.reg().operand(), contract)
                         .map_err(error)?;
@@ -324,7 +323,6 @@ impl RestoreState {
                     [binding.binding.index()];
                 let ty = def.ty;
                 let storage = def.storage;
-                let init = def.initialization;
                 let saved = &values[self.frame].bindings;
                 let lookup = (saved.len() as u64).saturating_mul(binding.key.0.len() as u64 + 1);
                 let work = lookup
@@ -359,11 +357,6 @@ impl RestoreState {
                         vm.store_upvalue(cell, input, true).map_err(error)?;
                     }
                 }
-                if let BindingInitialization::Parameter(index) = init
-                    && matches!(storage, BindingStorage::Value(_))
-                {
-                    vm.put(frame.bound, index, input).map_err(error)?;
-                }
                 self.binding += 1;
                 continue;
             }
@@ -377,14 +370,11 @@ impl RestoreState {
                 }
                 let def =
                     &vm.program.package().functions[flow.function.index()].bindings[id.index()];
-                let (register, init) = (def.storage.reg(), def.initialization);
+                let register = def.storage.reg();
                 // Current-code liveness proves the old value cannot be read.
                 // BindWrite still needs this register to be initialized.
                 vm.put(frame.regs, register.operand(), Value::NULL)
                     .map_err(error)?;
-                if let BindingInitialization::Parameter(index) = init {
-                    vm.put(frame.bound, index, Value::NULL).map_err(error)?;
-                }
                 self.binding += 1;
                 continue;
             }

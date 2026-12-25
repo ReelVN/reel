@@ -17,10 +17,6 @@ impl VerifiedProgram {
     pub(crate) fn native_call_lookup_work(&self) -> u64 {
         1 + self.0.native_calls.sites.len().checked_ilog2().unwrap_or(0) as u64
     }
-    #[cfg(test)]
-    pub(crate) fn native_call_capacity_bytes(&self) -> usize {
-        self.0.native_calls.capacity_bytes()
-    }
     pub(crate) fn native_call_plan(
         &self,
         function: FunctionId,
@@ -48,7 +44,6 @@ fn candidate<'a>(
         impl DescriptorSequence,
     >,
     d: &'a Descriptor,
-    cells: &[(u32, u32)],
 ) -> Option<(&'a CallDesc, RegWindow, &'a Signature)> {
     let Descriptor::Call(call) = d else {
         return None;
@@ -69,25 +64,21 @@ fn candidate<'a>(
     };
     let signature = p.natives[native.index()].signature;
     let sig = &p.signatures[signature.index()];
-    if sig.rest.is_some()
-        || sig.property_bag_tail.is_some()
-        || cells.binary_search_by_key(&signature.0, |x| x.0).is_ok()
-    {
+    if sig.rest.is_some() || sig.property_bag_tail.is_some() {
         return None;
     }
     Some((call, window, sig))
 }
 pub(super) fn build(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-    cells: &[(u32, u32)],
     b: &mut Budget,
 ) -> Result<NativeCallPlans, Error> {
     let mut sites = 0usize;
     let mut slots = 0usize;
     for f in &p.functions {
         for d in f.descriptors.iter() {
-            b.work(2 + cells.len().checked_ilog2().unwrap_or(0) as u64)?;
-            if let Some((_, w, _)) = candidate(p, d, cells) {
+            b.work(2)?;
+            if let Some((_, w, _)) = candidate(p, d) {
                 sites += 1;
                 slots = slots
                     .checked_add(w.len as usize)
@@ -102,8 +93,8 @@ pub(super) fn build(
     };
     for (fi, f) in p.functions.iter().enumerate() {
         for (di, d) in f.descriptors.iter().enumerate() {
-            b.work(2 + cells.len().checked_ilog2().unwrap_or(0) as u64)?;
-            let Some((call, w, sig)) = candidate(p, d, cells) else {
+            b.work(2)?;
+            let Some((call, w, sig)) = candidate(p, d) else {
                 continue;
             };
             b.work(w.len as u64 + call.names.len() as u64 * sig.parameters.len() as u64)?;

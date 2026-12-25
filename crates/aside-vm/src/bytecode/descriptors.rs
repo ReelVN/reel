@@ -155,6 +155,7 @@ pub(super) fn descriptor_bytes(value: &Descriptor) -> usize {
         Descriptor::Call(call) | Descriptor::Spawn { call, .. } => bytes(&call.names),
         Descriptor::Dict(items) => bytes(items),
         Descriptor::DictSources(items) => bytes(items),
+        Descriptor::Literal { keys, values, .. } => bytes(keys) + bytes(values),
         Descriptor::Class(class) => {
             bytes(&class.fields)
                 + bytes(&class.methods)

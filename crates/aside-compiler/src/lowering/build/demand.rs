@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Demand {
     Value,
+    Into(bc::Reg),
     Discard,
 }
 
@@ -37,6 +38,26 @@ struct LogicalRight {
 }
 
 impl FunctionBuilder<'_, '_> {
+    pub(super) fn destination(&mut self, demand: Demand) -> Result<bc::Reg, Box<Error>> {
+        if let Demand::Into(reg) = demand {
+            Ok(reg)
+        } else {
+            self.temp()
+        }
+    }
+
+    pub(super) fn value_into(
+        &mut self,
+        n: h::NodeId,
+        depth: usize,
+        dest: bc::Reg,
+    ) -> Result<bool, Box<Error>> {
+        let collector = self.collector.take();
+        let result = self.expr_use(n, depth, Demand::Into(dest))?;
+        self.collector = collector;
+        Ok(result.is_some())
+    }
+
     pub(super) fn branch_to(
         &mut self,
         node: h::NodeId,

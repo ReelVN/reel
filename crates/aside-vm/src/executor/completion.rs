@@ -422,7 +422,6 @@ impl Vm {
                 };
             }
             ReturnTo::Register { frame, call, .. }
-            | ReturnTo::Default { frame, call, .. }
             | ReturnTo::Class { frame, call }
             | ReturnTo::BuiltinCallback { frame, call }
             | ReturnTo::ReactiveRead { frame, call } => {
@@ -443,7 +442,7 @@ impl Vm {
                         self.clear(parent.env, 2)?;
                     }
                     parent.pending = Some(Pending::Exit {
-                        origin: (!matches!(ret, ReturnTo::Default { .. })).then_some(call),
+                        origin: Some(call),
                         reason: ExitReason::Throw(info),
                         skip: None,
                     });
@@ -453,9 +452,6 @@ impl Vm {
                         ReturnTo::Class { .. } => self.put(parent.env, 2, value)?,
                         ReturnTo::BuiltinCallback { .. } => self.put(parent.env, 3, value)?,
                         ReturnTo::ReactiveRead { .. } => {}
-                        ReturnTo::Default { parameter, .. } => {
-                            self.put(parent.bound, parameter, value)?;
-                        }
                         _ => unreachable!(),
                     }
                 }
@@ -480,25 +476,6 @@ impl Vm {
                 });
                 self.active.frames.data[i] = Frame::Native(n);
             }
-            ReturnTo::NativeDefault { frame, parameter } => {
-                let i = self.index(frame)?;
-                let Frame::Native(mut n) = self.active.frames.data[i] else {
-                    return Err(VmError::Contract("native default target"));
-                };
-                if let Some(seed) = error {
-                    self.put(n.roots, 0, value)?;
-                    self.put(
-                        n.roots,
-                        self.native_pending_slot(),
-                        cause.unwrap_or(Value::NULL),
-                    )?;
-                    n.pending_fault = Some(seed);
-                    n.action = NativeAction::Return;
-                } else {
-                    self.put(n.bound, parameter, value)?;
-                }
-                self.active.frames.data[i] = Frame::Native(n);
-            }
         }
         Ok(true)
     }
@@ -511,16 +488,10 @@ impl Vm {
         match n.action {
             NativeAction::Arguments(_) => unreachable!(),
             NativeAction::Invoke(input) => {
-                let leaf = (input == NativeInput::Entry && n.bindings.is_none())
+                let leaf = (input == NativeInput::Entry)
                     .then(|| self.native_parameters.data[n.native.index()].read_only_leaf)
                     .flatten();
                 let mut work = leaf.map_or(1, |leaf| u64::from(leaf.work));
-                if n.bindings.is_some() {
-                    work += u64::from(n.bound.len)
-                        * (self.native_layout_work()
-                            + 4
-                            + self.type_checks.argument_extra(n.signature));
-                }
                 if n.pending_fault.is_some() {
                     work += u64::from(n.fault_count) + 1;
                 }
@@ -537,28 +508,6 @@ impl Vm {
                     n.callback_fault = Some(id);
                     n.pending_fault = None;
                     self.clear_native_pending(n.roots)?;
-                }
-                if let Some(bindings) = n.bindings {
-                    for i in 0..n.bound.len {
-                        let sig = &self.program.package().signatures[n.signature.index()];
-                        let ty = sig
-                            .parameters
-                            .get(i as usize)
-                            .or(sig.rest.as_ref())
-                            .unwrap()
-                            .ty;
-                        let binding = self.value(bindings, i)?;
-                        let value = match self.program.native_parameter_storage(n.native, i)? {
-                            BindingStorage::Cell(_) => self.heap.cell_read(binding)?,
-                            BindingStorage::Value(_) => binding,
-                        };
-                        if let Err(kind) = self.check_type(ty, value) {
-                            self.native_fault(&mut n, kind)?;
-                            self.active.frames.data[top] = Frame::Native(n);
-                            return Ok(true);
-                        }
-                        self.put(n.bound, i, value)?;
-                    }
                 }
                 if let Some(leaf) = leaf
                     && let Some(value) =

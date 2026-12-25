@@ -1032,61 +1032,6 @@ fn continue_at(stage: u64, faults: FaultRetention<'_>) -> Continuation<'_> {
     }
 }
 
-fn native_default_registry(closures: bool) -> RuntimeSupport {
-    // Independent fixture adapter declaration; never copied from the package.
-    RuntimeSupport {
-        host_types: Vec::new(),
-        opcodes: vec![],
-        capabilities: vec!["host.parameter_defaults".into()],
-        natives: vec![NativeSupport {
-            read_only_leaf: None,
-            symbol: "host::parameter_defaults".into(),
-            abi_version: 1,
-            signature: Signature {
-                parameters: vec![
-                    Parameter {
-                        name: SymbolId(4),
-                        ty: TypeId(1),
-                        mutable: true,
-                        default: None,
-                    },
-                    Parameter {
-                        name: SymbolId(14),
-                        ty: TypeId(if closures { 0 } else { 1 }),
-                        mutable: false,
-                        default: Some(ParameterDefault::Function(FunctionId(1))),
-                    },
-                    Parameter {
-                        name: SymbolId(15),
-                        ty: TypeId(if closures { 0 } else { 1 }),
-                        mutable: true,
-                        default: Some(ParameterDefault::Function(FunctionId(2))),
-                    },
-                ],
-                rest: Some(Parameter {
-                    name: SymbolId(18),
-                    ty: TypeId(0),
-                    mutable: true,
-                    default: None,
-                }),
-                return_type: TypeId(0),
-                effects: Effects::ALL,
-                property_bag_tail: None,
-            },
-            required_capabilities: vec!["host.parameter_defaults".into()],
-        }],
-    }
-}
-
-fn native_default_vm(p: BytecodePackage, closures: bool) -> Vm {
-    Vm::load(
-        verify(p, Limits::default()).unwrap(),
-        native_default_registry(closures),
-        VmLimits::default(),
-        SessionEpoch(4),
-    )
-    .unwrap()
-}
 fn add_native_callable(p: &mut BytecodePackage) -> FunctionId {
     let id = FunctionId(p.functions.len() as u32);
     p.functions.push(FunctionDef {
@@ -1105,59 +1050,6 @@ fn add_native_callable(p: &mut BytecodePackage) -> FunctionId {
     });
     id
 }
-fn through_native_value(mut p: BytecodePackage) -> BytecodePackage {
-    let id = add_native_callable(&mut p);
-    for f in &mut p.functions {
-        for d in &mut f.descriptors {
-            if let Descriptor::Call(c) = d
-                && c.target == CallTarget::Native(NativeId(0))
-            {
-                c.target = CallTarget::Function(id);
-            }
-        }
-    }
-    p
-}
-
-fn native_closure_defaults() -> BytecodePackage {
-    let mut p = fixtures::native_parameter_defaults();
-    p.signatures[1].parameters[1].ty = TypeId(0);
-    p.signatures[1].parameters[2].ty = TypeId(0);
-    p.signatures[2].return_type = TypeId(0);
-    p.signatures[2].effects = Effects(Effects::WRITE | Effects::ALLOCATE);
-    p.signatures[3].parameters[1].ty = TypeId(0);
-    p.signatures[3].return_type = TypeId(0);
-    p.signatures[4].return_type = TypeId(0);
-    p.functions[2].bindings[1].ty = TypeId(0);
-    let i = Instruction::new;
-    p.functions[1].code[4] = i(Opcode::MakeClosure, 3, 0, 0);
-    p.functions[1].code.push(i(Opcode::Return, 3, 0, 0));
-    p.functions[1].descriptors = vec![Descriptor::Closure {
-        function: FunctionId(4),
-        captures: vec![CaptureSource::Binding(BindingId(0))],
-    }];
-    let mut writer = p.functions[3].clone();
-    writer.register_count = 3;
-    writer.signature = SignatureId(5);
-    writer.code = vec![
-        i(Opcode::CaptureRead, 0, 0, 0),
-        i(Opcode::CellRead, 1, 0, 0),
-        i(Opcode::LoadConst, 2, 2, 0),
-        i(Opcode::Add, 1, 1, 2),
-        i(Opcode::CellWrite, 0, 1, 0),
-        i(Opcode::Return, 1, 0, 0),
-    ];
-    p.signatures.push(Signature {
-        parameters: vec![],
-        rest: None,
-        return_type: TypeId(1),
-        effects: Effects(Effects::WRITE),
-        property_bag_tail: None,
-    });
-    p.functions.push(writer);
-    p
-}
-
 mod faults;
 mod native;
 mod scheduling;

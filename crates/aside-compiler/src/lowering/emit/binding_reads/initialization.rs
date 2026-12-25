@@ -31,7 +31,9 @@ fn build_cfg(
         match block.terminator.as_ref().map(|(term, _)| term) {
             Some(Terminator::Jump(target)) => edge(*target)?,
             Some(
-                Terminator::BranchBool { yes, no, .. } | Terminator::ForRangeStep { yes, no, .. },
+                Terminator::BranchBool { yes, no, .. }
+                | Terminator::ForRangeStep { yes, no, .. }
+                | Terminator::BranchProvided { yes, no, .. },
             ) => {
                 edge(*yes)?;
                 edge(*no)?;
@@ -257,7 +259,8 @@ fn scalar_entries(
                 Some(Terminator::Jump(target)) => intersect(*target)?,
                 Some(
                     Terminator::BranchBool { yes, no, .. }
-                    | Terminator::ForRangeStep { yes, no, .. },
+                    | Terminator::ForRangeStep { yes, no, .. }
+                    | Terminator::BranchProvided { yes, no, .. },
                 ) => {
                     intersect(*yes)?;
                     intersect(*no)?;

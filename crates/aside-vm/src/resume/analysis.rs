@@ -263,7 +263,10 @@ pub(crate) fn prepare_flow<'a>(
             },
         )
         .map_err(|e| ResumeError::new(e.to_string()))?;
-        if spec.opcode == bc::Opcode::MakeArray {
+        if matches!(
+            spec.opcode,
+            bc::Opcode::MakeArray | bc::Opcode::MakeConstArray
+        ) {
             known[a] = Known::Array(op.pc);
         } else if destination < registers && !matches!(target, Known::Array(_)) {
             known[destination] = target;
@@ -771,6 +774,8 @@ fn readonly(
             | bc::Opcode::TextFinish
             | bc::Opcode::MakeTuple
             | bc::Opcode::MakeArray
+            | bc::Opcode::MakeConstArray
+            | bc::Opcode::MakeConstTable
             | bc::Opcode::MakeDict
             | bc::Opcode::Jump
             | bc::Opcode::BranchBool

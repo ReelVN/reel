@@ -112,7 +112,6 @@ pub(super) fn lower<'a>(
         m.source_path(),
         "$module",
         "$closure",
-        "$default",
         "children",
     ] {
         b.push(&mut names, (name, None))?;
@@ -189,7 +188,6 @@ pub(super) fn lower_prepared<'a>(
         globals: Vec::new(),
         outputs: Vec::new(),
         active: Vec::new(),
-        defaults: Vec::new(),
         owned: Vec::new(),
         functions: Vec::new(),
         binding_identities: Vec::new(),
@@ -370,17 +368,6 @@ pub(super) fn lower_prepared<'a>(
             continue;
         };
         lower.build_function(output, Origin::Function(h::FunctionId(i as u32)))?;
-        for p in 0..m.functions()[i].parameters.len() {
-            if let Some(default) = lower.defaults[i][p] {
-                lower.build_function(
-                    default,
-                    Origin::Default {
-                        function: h::FunctionId(i as u32),
-                        parameter: p as u32,
-                    },
-                )?;
-            }
-        }
     }
     let mut declarations = Vec::new();
     lower.b.work(m.functions().len() as u64)?;
@@ -429,10 +416,6 @@ pub(super) fn lower_prepared<'a>(
         }
     }
     lower.b.release(lower.globals);
-    for values in lower.defaults.drain(..) {
-        lower.b.release(values);
-    }
-    lower.b.release(lower.defaults);
     for values in lower.owned.drain(..) {
         lower.b.release(values);
     }
@@ -607,7 +590,6 @@ struct Lowerer<'a> {
     globals: Vec<Option<bc::GlobalId>>,
     outputs: Vec<Option<bc::FunctionId>>,
     active: Vec<u8>,
-    defaults: Vec<Vec<Option<bc::FunctionId>>>,
     owned: Vec<Vec<h::SymbolId>>,
     functions: Vec<Function>,
     binding_identities: Vec<super::BindingIdentity>,
@@ -833,12 +815,6 @@ impl Lowerer<'_> {
         let node = match origin {
             Origin::Module => h::NodeId(0),
             Origin::Function(id) => self.m.functions()[id.0 as usize].body,
-            Origin::Default {
-                function,
-                parameter,
-            } => self.m.functions()[function.0 as usize].parameters[parameter as usize]
-                .default
-                .expect("default entry"),
         };
         self.b.span = self.m.hir().node(node).span;
         let placeholder = bc::FunctionDef {
@@ -905,10 +881,6 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         let (owner, prefix) = match origin {
             Origin::Module => (None, 0),
             Origin::Function(id) => (Some(id), l.m.functions()[id.0 as usize].parameters.len()),
-            Origin::Default {
-                function,
-                parameter,
-            } => (Some(function), parameter as usize),
         };
         let owned = owner.map_or(l.m.functions().len(), |id| id.0 as usize);
         let span = l.m.hir().node(node).span;
@@ -917,7 +889,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         l.b.work(l.owned[owned].len() as u64)?;
         for &sym in &l.owned[owned] {
             let symbol = &l.m.symbols()[sym.0 as usize];
-            if body_binding(symbol, &origin, span) {
+            if body_binding(symbol) {
                 l.b.span = symbol.declaration;
                 fixed += 1;
                 if fixed > l.b.limits.max_registers as usize {
@@ -936,7 +908,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         if let Some(owner) = owner {
             let f = &l.m.functions()[owner.0 as usize];
             l.b.work(prefix as u64 + f.captures.len() as u64)?;
-            for (i, param) in f.parameters.iter().take(prefix).enumerate() {
+            for (i, param) in f.parameters.iter().enumerate() {
                 let symbol = &l.m.symbols()[param.symbol.0 as usize];
                 let name = l.name(l.m.hir().name(symbol.name))?;
                 let id = bc::BindingId(def.bindings.len() as u32);
@@ -946,7 +918,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                         name,
                         ty: l.contracts[param.symbol.0 as usize],
                         mutable: symbol.mutable,
-                        storage: if symbol.storage == h::Storage::SharedCell || symbol.mutable {
+                        storage: if symbol.storage == h::Storage::SharedCell {
                             bc::BindingStorage::Cell(bc::Reg(i as u8))
                         } else {
                             bc::BindingStorage::Value(bc::Reg(i as u8))
@@ -965,7 +937,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         for owned_index in 0..l.owned[owned].len() {
             let sym = l.owned[owned][owned_index];
             let symbol = &l.m.symbols()[sym.0 as usize];
-            if !body_binding(symbol, &origin, span) {
+            if !body_binding(symbol) {
                 continue;
             }
             l.b.span = symbol.declaration;
@@ -1030,8 +1002,43 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             out.op(bc::Opcode::BindInit, binding.0, value.operand(), 0, node)?;
             out.release(value)?;
         }
+        if let Some(owner) = owner {
+            out.no_wait = true;
+            for i in 0..prefix {
+                if let Some(default) = out.l.m.functions()[owner.0 as usize].parameters[i].default {
+                    out.parameter_default(i, default)?;
+                }
+            }
+            out.no_wait = false;
+        }
+        if out.def.kind == bc::FunctionKind::Generator {
+            out.op(bc::Opcode::GeneratorReady, 0, 0, 0, node)?;
+        }
         Ok(out)
     }
+    fn parameter_default(&mut self, slot: usize, node: h::NodeId) -> Result<(), Box<Error>> {
+        let missing = self.block()?;
+        let ready = self.block()?;
+        self.terminate(
+            Terminator::BranchProvided {
+                value: bc::Reg(slot as u8),
+                yes: ready,
+                no: missing,
+            },
+            node,
+        )?;
+        self.start(missing)?;
+        if let Some(value) = self.value(node, 0)? {
+            if matches!(self.def.bindings[slot].storage, bc::BindingStorage::Cell(_)) {
+                self.op(bc::Opcode::CellNew, slot as u32, 0, 0, node)?;
+            }
+            self.op(bc::Opcode::BindInit, slot as u32, value.operand(), 0, node)?;
+            self.release(value)?;
+            self.terminate(Terminator::Jump(ready), node)?;
+        }
+        self.start(ready)
+    }
+
     fn span(&self, n: h::NodeId) -> TextRange {
         self.l.m.hir().node(n).span
     }
@@ -1142,7 +1149,15 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         Ok(id)
     }
     fn constant(&mut self, constant: bc::Const, n: h::NodeId) -> Result<bc::Reg, Box<Error>> {
-        let out = self.temp()?;
+        self.constant_to(constant, n, Demand::Value)
+    }
+    fn constant_to(
+        &mut self,
+        constant: bc::Const,
+        n: h::NodeId,
+        demand: Demand,
+    ) -> Result<bc::Reg, Box<Error>> {
+        let out = self.destination(demand)?;
         if let bc::Const::Int(value) = constant
             && let Ok(imm) = i16::try_from(value)
         {
@@ -1180,8 +1195,13 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             .ok()
             .map(|i| self.captures[i].1))
     }
-    fn read(&mut self, symbol: h::SymbolId, n: h::NodeId) -> Result<bc::Reg, Box<Error>> {
-        let out = self.temp()?;
+    fn read(
+        &mut self,
+        symbol: h::SymbolId,
+        n: h::NodeId,
+        demand: Demand,
+    ) -> Result<bc::Reg, Box<Error>> {
+        let out = self.destination(demand)?;
         if let Some(id) = self.local(symbol)? {
             self.op(bc::Opcode::BindRead, out.operand(), id.0, 0, n)?;
         } else if let Some(global) = self.l.globals[symbol.0 as usize] {
@@ -1285,13 +1305,18 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         }
         Ok(captures)
     }
-    fn closure(&mut self, function: h::FunctionId, n: h::NodeId) -> Result<bc::Reg, Box<Error>> {
+    fn closure(
+        &mut self,
+        function: h::FunctionId,
+        n: h::NodeId,
+        demand: Demand,
+    ) -> Result<bc::Reg, Box<Error>> {
         let captures = self.capture_sources(function)?;
         let descriptor = self.descriptor(bc::Descriptor::Closure {
             function: self.l.outputs[function.0 as usize].expect("selected closure"),
             captures,
         })?;
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         self.op(bc::Opcode::MakeClosure, out.operand(), descriptor.0, 0, n)?;
         Ok(out)
     }
@@ -1344,7 +1369,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 {
                     continue;
                 }
-                let value = self.closure(function, child)?;
+                let value = self.closure(function, child, Demand::Value)?;
                 self.write(symbol, value, true, child)?;
                 self.release(value)?;
             }
@@ -1380,13 +1405,12 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     }
 }
 
-fn body_binding(symbol: &h::Symbol, origin: &Origin, span: TextRange) -> bool {
-    (symbol.kind == h::SymbolKind::Super
+fn body_binding(symbol: &h::Symbol) -> bool {
+    symbol.kind == h::SymbolKind::Super
         || !matches!(
             symbol.initialization,
             h::Initialization::Parameter | h::Initialization::External
-        ))
-        && (!matches!(origin, Origin::Default { .. }) || span.contains_range(symbol.declaration))
+        )
 }
 
 fn binary(operator: K) -> Option<bc::Opcode> {
@@ -1412,4 +1436,4 @@ fn binary(operator: K) -> Option<bc::Opcode> {
 }
 
 mod admission;
-use admission::{hint_matches, preflight, source_constant_matches, source_signature_matches};
+use admission::{hint_matches, preflight, source_signature_matches};

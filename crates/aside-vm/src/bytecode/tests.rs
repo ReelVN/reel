@@ -56,23 +56,6 @@ fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u
     corrupt
 }
 
-fn parameter_layout_bytes(program: &VerifiedProgram) -> usize {
-    let instructions = program
-        .package()
-        .functions
-        .iter()
-        .map(|f| f.code.len())
-        .sum::<usize>();
-    let opcode_capacity =
-        instructions.min(INSTRUCTION_SPECS.len()) * size_of::<(u16, FunctionId, Pc)>();
-    program.stats().derived_capacity_bytes
-        - opcode_capacity
-        - program.package().functions.len() * size_of::<ParameterMode>()
-        - program.native_function_capacity_bytes()
-        - program.native_call_capacity_bytes()
-        - program.text_match_capacity_bytes()
-}
-
 type Fixture = (&'static str, fn() -> BytecodePackage, &'static [u8]);
 
 #[test]
@@ -95,16 +78,6 @@ fn decoded_identity_matches_the_canonical_encoding_without_allocating() {
 }
 
 const FIXTURES: &[Fixture] = &[
-    (
-        "native-parameter-defaults",
-        fixtures::native_parameter_defaults,
-        include_bytes!("testdata/native-parameter-defaults.ab"),
-    ),
-    (
-        "parameter-cell-default",
-        fixtures::parameter_cell_default,
-        include_bytes!("testdata/parameter-cell-default.ab"),
-    ),
     (
         "initialized-null-cell",
         fixtures::initialized_null_cell,
@@ -144,11 +117,6 @@ const FIXTURES: &[Fixture] = &[
         "exception-regions",
         fixtures::exception_regions,
         include_bytes!("testdata/exception-regions.ab"),
-    ),
-    (
-        "captured-default",
-        fixtures::captured_default,
-        include_bytes!("testdata/captured-default.ab"),
     ),
     (
         "duplicate-arguments",
@@ -826,7 +794,19 @@ fn gallery(op: Opcode) -> BytecodePackage {
             owner: Reg(3),
         },
     ];
+    if matches!(op, Opcode::MakeConstTable | Opcode::MakeConstArray) {
+        f.descriptors.push(Descriptor::Literal {
+            keys: if op == Opcode::MakeConstTable {
+                vec![SymbolId(4)]
+            } else {
+                vec![]
+            },
+            values: vec![ConstId(1)],
+            item: None,
+        });
+    }
     let operands = op.spec().operands.map(|kind| match kind {
+        OperandKind::ReadReg if op == Opcode::BranchProvided => 0,
         OperandKind::ReadReg => 1,
         OperandKind::ReadWriteReg if matches!(op, Opcode::ForRangeStep | Opcode::ForRangeInit) => 0,
         OperandKind::ReadWriteReg => 1,
@@ -843,8 +823,23 @@ fn gallery(op: Opcode) -> BytecodePackage {
         Instruction::new(op, operands[0], operands[1], operands[2]),
         Instruction::new(Opcode::Return, 0, 0, 0),
     ];
-    if op == Opcode::Yield {
+    if op == Opcode::BranchProvided {
+        f.bindings[0].initialization = BindingInitialization::Parameter(0);
+        p.signatures[f.signature.index()]
+            .parameters
+            .push(Parameter {
+                name: SymbolId(9),
+                ty: TypeId(1),
+                mutable: true,
+                default: Some(ParameterDefault::Inline),
+            });
+    }
+    if matches!(op, Opcode::Yield | Opcode::GeneratorReady) {
         f.kind = FunctionKind::Generator;
+        if op == Opcode::Yield {
+            f.code
+                .insert(0, Instruction::new(Opcode::GeneratorReady, 0, 0, 0));
+        }
     }
     p
 }
@@ -1169,21 +1164,6 @@ fn budget_function(signature: u32, registers: u32, captures: usize) -> FunctionD
         source_map: vec![],
     }
 }
-fn assert_shared_scan_limit(p: BytecodePackage, max_work: u64) {
-    let bytes = super::codec::encode_unverified(&p);
-    let small = Limits {
-        max_work,
-        ..limits()
-    };
-    // The low limit must reach semantic verification, not fail byte decoding.
-    decode(&bytes, small).unwrap();
-    assert_eq!(verify(p, small).unwrap_err().kind, ErrorKind::Limit);
-    assert_eq!(
-        VerifiedProgram::decode(&bytes, small).unwrap_err().kind,
-        ErrorKind::Limit
-    );
-}
-
 #[test]
 fn runtime_admission_uses_the_saved_work_limit_for_registry_scans() {
     let program = verify(
@@ -1288,7 +1268,7 @@ fn cleanups_nested_in_catch() -> BytecodePackage {
 
 #[test]
 fn verified_native_cache_capacity_matches_actual_retained_allocation() {
-    let bytes = encode(&fixtures::native_parameter_defaults(), limits()).unwrap();
+    let bytes = encode(&fixtures::helper_native(), limits()).unwrap();
     let mut loaded = None;
     let allocation = allocation_counter::measure(|| {
         loaded = Some(VerifiedProgram::decode(&bytes, limits()).unwrap());
@@ -1300,7 +1280,6 @@ fn verified_native_cache_capacity_matches_actual_retained_allocation() {
         stats.owned_capacity_bytes - std::mem::size_of::<BytecodePackage>()
             + program.shared_header_bytes()
     );
-    assert_eq!(parameter_layout_bytes(&program), 5 * 8 + 2 * 4);
     assert!(
         allocation.bytes_max as usize
             <= stats.owned_capacity_bytes - std::mem::size_of::<BytecodePackage>()

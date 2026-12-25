@@ -279,7 +279,7 @@ fn static_declarations_roundtrip_metadata_and_register_current_classes_without_n
     .index()];
     assert!(matches!(
         signature.parameters[0].default,
-        Some(bc::ParameterDefault::Function(_))
+        Some(bc::ParameterDefault::Inline)
     ));
     assert_eq!(registry.class_for_instance(vm.heap(), first).unwrap(), 0);
     let count = compiled

@@ -233,6 +233,73 @@ impl Vm {
         Ok(None)
     }
 
+    /// Only the unpublished builder needs a root between entries.
+    pub(super) fn literal_step(
+        &mut self,
+        s: &mut ScriptFrame,
+        dest: Reg,
+        descriptor: DescriptorId,
+        index: u32,
+        meter: &mut Meter,
+    ) -> Result<bool, VmError> {
+        let package = self.program.package();
+        let Descriptor::Literal { keys, values, .. } =
+            &package.functions[s.code.function.index()].descriptors[descriptor.index()]
+        else {
+            unreachable!()
+        };
+        let builder = self.value(s.env, 1)?;
+        let Some(&id) = values.get(index as usize) else {
+            if !meter.take(0, 1, 0) {
+                return Ok(false);
+            }
+            self.put(s.regs, dest.operand(), builder)?;
+            self.clear(s.env, 1)?;
+            s.pc = s.instruction_end;
+            s.pending = None;
+            return Ok(true);
+        };
+        let load = self.plan_constant(id);
+        let key = keys.get(index as usize).copied();
+        let (work, growth) = if let Some(key) = key {
+            let len = package.symbols[key.index()].len() as u64;
+            (
+                len + 3,
+                self.heap.append_growth(builder, 2)? + self.heap.object_allocation_bytes(1) + len,
+            )
+        } else {
+            (
+                2 + self.heap.array_item_work(builder)?,
+                self.heap.append_growth(builder, 1)?,
+            )
+        };
+        if !meter.take(0, work, growth + load.allocation_bytes(&self.heap)) {
+            return Ok(false);
+        }
+        let result = self.materialize_constant(load).and_then(|value| {
+            let value = value.expect("verified scalar");
+            if let Some(key) = key {
+                let key = self
+                    .heap
+                    .alloc_string(&self.program.package().symbols[key.index()])?;
+                self.heap.dict_store(builder, index, key, value)
+            } else {
+                self.heap.array_push(builder, value)
+            }
+        });
+        match result {
+            Ok(()) => {
+                s.pending = Some(Pending::Literal {
+                    dest,
+                    descriptor,
+                    index: index + 1,
+                })
+            }
+            Err(error) => self.collection_fault(s, heap_fault(error))?,
+        }
+        Ok(true)
+    }
+
     pub(super) fn execute_constant(
         &mut self,
         script: &mut ScriptFrame,

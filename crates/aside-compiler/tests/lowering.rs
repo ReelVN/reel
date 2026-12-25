@@ -315,16 +315,12 @@ fn scalar_string_arithmetic_and_defaults_roundtrip() {
     assert_eq!(f.bindings[0].storage.reg(), bc::Reg(0));
     assert_eq!(f.bindings[1].storage.reg(), bc::Reg(1));
     let signature = &p.signatures[f.signature.index()];
-    let Some(bc::ParameterDefault::Constant(id)) = signature.parameters[1].default else {
-        panic!("literal default must use the constant pool")
-    };
-    assert_eq!(p.constants[id.index()], bc::Const::Int(1));
-    assert_eq!(signature.parameters[1].ty, f.bindings[1].ty);
-    assert!(
-        p.functions
-            .iter()
-            .all(|f| p.symbols[f.name.index()] != "$default")
+    assert_eq!(
+        signature.parameters[1].default,
+        Some(bc::ParameterDefault::Inline)
     );
+    assert_eq!(signature.parameters[1].ty, f.bindings[1].ty);
+    assert_eq!(pcs(f, bc::Opcode::BranchProvided).len(), 1);
 }
 
 #[test]
@@ -770,15 +766,18 @@ fn default_block_tails_nested_returns_loops_and_throw_still_compile() {
         "throwing",
     ] {
         let f = function(p, name);
-        let default = function_default(&p.signatures[f.signature.index()].parameters[0]);
-        let thunk = &p.functions[default.index()];
-        assert_eq!(thunk.context, bc::Context::NoWait);
-        assert!(thunk.code.iter().map(Result::unwrap).any(|i| i.opcode
-            == if name == "throwing" {
-                bc::Opcode::Throw
-            } else {
-                bc::Opcode::Return
-            } as u16));
+        assert_eq!(pcs(f, bc::Opcode::BranchProvided).len(), 1);
+        assert!(
+            !pcs(
+                f,
+                if name == "throwing" {
+                    bc::Opcode::Throw
+                } else {
+                    bc::Opcode::BindInit
+                }
+            )
+            .is_empty()
+        );
     }
     assert!(
         function(p, "nested")
@@ -916,7 +915,7 @@ fn inferred_function_types_do_not_become_structural_author_contracts() {
 }
 
 #[test]
-fn parameter_cell_defaults_use_body_prefix_and_definition_captures() {
+fn default_closures_capture_the_function_parameters_and_lexical_environment() {
     let module = analyzed(
         "fn outer() { let mut captured=1; fn f(mut x=2, y=if true { x+=captured; || { x+=1; x } } else { ||x }) { y(); x } f }",
     );
@@ -925,10 +924,7 @@ fn parameter_cell_defaults_use_body_prefix_and_definition_captures() {
     let f = function(p, "f");
     assert_eq!(f.bindings[0].storage, bc::BindingStorage::Cell(bc::Reg(0)));
     let s = &p.signatures[f.signature.index()];
-    let default = &p.functions[function_default(&s.parameters[1]).index()];
-    assert_eq!(default.bindings[0], f.bindings[0]);
-    assert_eq!(default.captures, f.captures);
-    assert_eq!(default.module, f.module);
+    assert_eq!(s.parameters[1].default, Some(bc::ParameterDefault::Inline));
     let body_identity = ir
         .metadata()
         .bindings
@@ -943,34 +939,16 @@ fn parameter_cell_defaults_use_body_prefix_and_definition_captures() {
                 && i.binding == bc::BindingId(0)
         })
         .unwrap();
-    let default_identity = ir
-        .metadata()
-        .bindings
-        .iter()
-        .find(|i| i.function == function_default(&s.parameters[1]) && i.binding == bc::BindingId(0))
-        .unwrap();
-    assert_eq!(body_identity.source, default_identity.source);
     assert_eq!(
         ir.metadata()
             .symbol_reference(body_identity.source)
             .unwrap(),
         module.symbol_reference(body_identity.source).unwrap()
     );
-    assert!(ir.functions().iter().any(|f| matches!(
-        f.origin,
-        lowering::ir::Origin::Default { parameter: 1, .. }
-    ) && f.output == function_default(&s.parameters[1])));
     let result = ir.emit(&[]).unwrap();
-    let encoded = bc::encode(result.program.package(), bc::Limits::default()).unwrap();
-    let decoded = bc::decode(&encoded, bc::Limits::default()).unwrap();
-    bc::verify(decoded, bc::Limits::default()).unwrap();
     let f = function(result.program.package(), "f");
-    assert!(
-        !f.code
-            .iter()
-            .map(Result::unwrap)
-            .any(|i| i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == 0)
-    );
+    assert_eq!(pcs(f, bc::Opcode::CellNew).len(), 1);
+    assert_eq!(pcs(f, bc::Opcode::BranchProvided).len(), 2);
 }
 
 fn external_symbol(module: &hir::AnalyzedModule) -> hir::SymbolId {
@@ -999,41 +977,33 @@ fn external_member(module: &hir::AnalyzedModule) -> hir::NodeId {
         .expect("qualified host member")
 }
 
+use collections_locations::pcs;
+
 fn native_seed() -> bc::VerifiedProgram {
-    let p = bc::BytecodePackage {
+    let p: bc::BytecodePackage = bc::BytecodePackage {
         symbols: vec![
             "registered.native".into(),
             "a".into(),
             "io.test".into(),
             "native_module".into(),
-            "native-default".into(),
         ],
         types: vec![bc::TypeDef::Builtin(bc::BuiltinType::Int)],
         constants: vec![bc::Const::Int(17)],
-        signatures: vec![
-            bc::Signature {
-                parameters: vec![],
-                rest: None,
-                return_type: bc::TypeId(0),
-                effects: bc::Effects(0),
-                property_bag_tail: None,
-            },
-            bc::Signature {
-                parameters: vec![bc::Parameter {
-                    name: bc::SymbolId(1),
-                    ty: bc::TypeId(0),
-                    mutable: false,
-                    default: Some(bc::ParameterDefault::Function(bc::FunctionId(0))),
-                }],
-                rest: None,
-                return_type: bc::TypeId(0),
-                effects: bc::Effects(bc::Effects::HOST),
-                property_bag_tail: None,
-            },
-        ],
+        signatures: vec![bc::Signature {
+            parameters: vec![bc::Parameter {
+                name: bc::SymbolId(1),
+                ty: bc::TypeId(0),
+                mutable: false,
+                default: Some(bc::ParameterDefault::Constant(bc::ConstId(0))),
+            }],
+            rest: None,
+            return_type: bc::TypeId(0),
+            effects: bc::Effects(bc::Effects::HOST),
+            property_bag_tail: None,
+        }],
         natives: vec![bc::NativeDef {
             symbol: bc::SymbolId(0),
-            signature: bc::SignatureId(1),
+            signature: bc::SignatureId(0),
             abi_version: 1,
             capabilities: vec![bc::SymbolId(2)],
         }],
@@ -1044,23 +1014,6 @@ fn native_seed() -> bc::VerifiedProgram {
             exports: vec![],
             globals: vec![],
             initializer: None,
-        }],
-        functions: vec![bc::FunctionDef {
-            module: bc::ModuleId(0),
-            name: bc::SymbolId(4),
-            kind: bc::FunctionKind::Plain,
-            signature: bc::SignatureId(0),
-            context: bc::Context::NoWait,
-            captures: vec![],
-            register_count: 1,
-            bindings: vec![],
-            descriptors: vec![],
-            code: vec![
-                bc::Instruction::new(bc::Opcode::LoadConst, 0, 0, 0),
-                bc::Instruction::new(bc::Opcode::Return, 0, 0, 0),
-            ],
-            regions: vec![],
-            source_map: vec![],
         }],
         ..Default::default()
     };
@@ -1120,10 +1073,9 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     let p = result.program.package();
     assert_eq!(p.natives[0], seed.package().natives[0]);
     assert_eq!(p.natives[0].abi_version, 1);
-    assert_eq!(p.functions[0], seed.package().functions[0]);
     assert_eq!(
-        p.signatures[1].parameters[0].default,
-        Some(bc::ParameterDefault::Function(bc::FunctionId(0)))
+        p.signatures[0].parameters[0].default,
+        Some(bc::ParameterDefault::Constant(bc::ConstId(0)))
     );
     let f = function(p, "f");
     let calls: Vec<_> = f
@@ -1236,7 +1188,7 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     .unwrap_err();
     assert_eq!(wrong.kind, lowering::ErrorKind::LinkContract);
     let mut missing_default = seed.to_unpacked().unwrap();
-    missing_default.signatures[1].parameters[0].default = None;
+    missing_default.signatures[0].parameters[0].default = None;
     let missing_default = bc::verify(missing_default, bc::Limits::default()).unwrap();
     let mismatch = lowering::compile(
         &module,
@@ -1502,139 +1454,12 @@ fn mutable_prefix_write_without_a_closure_and_readonly_captured_prefix_roundtrip
         "fn mutate(mut x=1,y=if true {x+=1;x} else {0}) { x } fn readonly(x=1,y=||x) { y() }",
     );
     let f = function(result.program.package(), "mutate");
-    assert_eq!(f.bindings[0].storage, bc::BindingStorage::Cell(bc::Reg(0)));
+    assert_eq!(f.bindings[0].storage, bc::BindingStorage::Value(bc::Reg(0)));
     let f = function(result.program.package(), "readonly");
-    let p = &result.program.package().signatures[f.signature.index()].parameters;
-    let default = &result.program.package().functions[function_default(&p[1]).index()];
-    assert_eq!(default.bindings[0].storage, f.bindings[0].storage);
     assert!(matches!(
         f.bindings[0].storage,
         bc::BindingStorage::Value(bc::Reg(0))
     ));
-}
-
-#[test]
-fn native_default_prefix_cells_and_fast_value_slots_come_from_shared_verifier() {
-    use aside_compiler::semantic::{
-        CallEffect, ExternalParameter, ExternalSignature, ExternalSymbol, SymbolReference, TypeHint,
-    };
-    let reference = SymbolReference {
-        module: "registry::host".into(),
-        version: "v1".into(),
-        export: Some("parameter_defaults".into()),
-    };
-    let parameter = |name: &str, mutable, default, rest| ExternalParameter {
-        name: name.into(),
-        ty: if rest { TypeHint::Any } else { TypeHint::Int },
-        mutable,
-        default,
-        rest,
-    };
-    let host = ExternalSymbol::function(
-        "host",
-        ExternalSignature {
-            result_parameter: None,
-            result_cases: Vec::new(),
-            parameters: vec![
-                parameter("x", true, false, false),
-                parameter("y", false, true, false),
-                parameter("z", true, true, false),
-                parameter("rest", true, false, true),
-            ],
-            result: TypeHint::Any,
-            effect: CallEffect::MayWait,
-            init_safe: Some(true),
-            derived_safe: Some(false),
-        },
-    )
-    .with_reference(reference.clone());
-    let analysis = analyze_module(
-        "fn f(){host(41)}",
-        &AnalysisOptions {
-            hosts: [host].into(),
-            ..Default::default()
-        },
-        &mut NoModules,
-    )
-    .unwrap()
-    .into_module()
-    .unwrap();
-    let symbol = external_symbol(&analysis);
-    let seed = bc::verify(
-        bc::fixtures::native_parameter_defaults(),
-        bc::Limits::default(),
-    )
-    .unwrap();
-    let links = [lowering::NativeLink {
-        source_signature: None,
-        target: hir::ExternalTarget::Symbol(symbol),
-        native: bc::NativeId(0),
-        reference: &reference,
-    }];
-    let result = lowering::compile(
-        &analysis,
-        &Linkage {
-            package: Some(&seed),
-            natives: &links,
-            expansions: &[],
-        },
-        &[],
-        Options::default(),
-    )
-    .unwrap();
-    assert!(
-        result
-            .program
-            .native_parameters_need_cells(bc::NativeId(0))
-            .unwrap()
-    );
-    for i in 0..4 {
-        assert_eq!(
-            result
-                .program
-                .native_parameter_storage(bc::NativeId(0), i)
-                .unwrap(),
-            seed.native_parameter_storage(bc::NativeId(0), i).unwrap()
-        );
-    }
-    assert_eq!(
-        result
-            .program
-            .native_parameter_storage(bc::NativeId(0), 0)
-            .unwrap(),
-        bc::BindingStorage::Cell(bc::Reg(0))
-    );
-    assert_eq!(
-        result
-            .program
-            .native_parameter_storage(bc::NativeId(0), 1)
-            .unwrap(),
-        bc::BindingStorage::Cell(bc::Reg(1))
-    );
-    assert_eq!(
-        result
-            .program
-            .native_parameter_storage(bc::NativeId(0), 2)
-            .unwrap(),
-        bc::BindingStorage::Value(bc::Reg(2))
-    );
-    assert_eq!(
-        result
-            .program
-            .native_parameter_storage(bc::NativeId(0), 3)
-            .unwrap(),
-        bc::BindingStorage::Value(bc::Reg(3))
-    );
-    assert!(result.program.stats().derived_capacity_bytes > 0);
-    assert_eq!(result.metadata.natives[0].reference.as_ref(), &reference);
-    let bytes = bc::encode(result.program.package(), bc::Limits::default()).unwrap();
-    let decoded = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-    assert_eq!(
-        decoded
-            .native_parameter_storage(bc::NativeId(0), 0)
-            .unwrap(),
-        bc::BindingStorage::Cell(bc::Reg(0))
-    );
 }
 
 #[test]
@@ -1882,11 +1707,4 @@ fn assert_temporary_initialization(f: &bc::RuntimeFunction) {
         })
         .unwrap();
     }
-}
-
-fn function_default(parameter: &bc::Parameter) -> bc::FunctionId {
-    let Some(bc::ParameterDefault::Function(function)) = parameter.default else {
-        panic!("expected dependent default function")
-    };
-    function
 }

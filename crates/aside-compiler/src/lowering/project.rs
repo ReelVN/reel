@@ -453,7 +453,6 @@ fn names(
     for name in [
         "$module",
         "$closure",
-        "$default",
         "children",
         "aside::project",
         "$initialize",

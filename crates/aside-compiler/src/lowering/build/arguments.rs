@@ -177,6 +177,7 @@ impl FunctionBuilder<'_, '_> {
         children: Option<h::NodeId>,
         target: bc::CallTarget,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         if self.l.resume_calls[n.0 as usize]
             && let bc::CallTarget::Register(value) = target
@@ -185,7 +186,7 @@ impl FunctionBuilder<'_, '_> {
             self.resume_nominal_guard(value, callee, n)?;
         }
         if let Some(expansion) = self.expansion(n)? {
-            return self.expanded_call(n, expansion, target, depth);
+            return self.expanded_call(n, expansion, target, depth, demand);
         }
         let (count, named_tail) = if let Some(arguments) = arguments {
             let hir = self.l.m.hir();
@@ -196,7 +197,7 @@ impl FunctionBuilder<'_, '_> {
                     .error(ErrorKind::InvalidIr, "invalid analyzed argument list"));
             };
             let h::ArgumentLayout::Direct { count, named_tail } = layout else {
-                return self.packed_call(n, arguments, children, target, depth);
+                return self.packed_call(n, arguments, children, target, depth, demand);
             };
             self.l.b.work(hir.elements(arguments).len() as u64)?;
             if let Some(object) = named_tail {
@@ -213,6 +214,7 @@ impl FunctionBuilder<'_, '_> {
                 .b
                 .error(ErrorKind::Limit, "call window length overflow")
         })?;
+        let window = self.registers.get(len, &mut self.l.b)?;
         let mut values = Vec::new();
         self.l.b.reserve(&mut values, count)?;
         let mut names = Vec::new();
@@ -233,15 +235,7 @@ impl FunctionBuilder<'_, '_> {
                     } => (Some(name), value),
                     _ => unreachable!("admitted call argument"),
                 };
-                let Some(value) = self.value(value, depth)? else {
-                    self.l.b.release(names);
-                    for &(arg, _) in &values {
-                        self.release(arg)?;
-                    }
-                    self.l.b.release(values);
-                    return Ok(None);
-                };
-                values.push((value, arg));
+                values.push((value, offset as u8));
                 if let Some(name) = name {
                     let name = self.l.name(hir.name(name.name.expect("argument name")))?;
                     self.l.b.push(
@@ -255,67 +249,59 @@ impl FunctionBuilder<'_, '_> {
             }
         }
         if let Some(children) = children {
-            let Some(value) = self.children_value(children, depth)? else {
-                self.l.b.release(names);
-                for &(arg, _) in &values {
-                    self.release(arg)?;
-                }
-                self.l.b.release(values);
-                return Ok(None);
-            };
             let offset = count as u32 - 1;
-            values.push((value, children));
+            values.push((children, offset as u8));
             let name = self.l.name("children")?;
             self.l.b.push(&mut names, bc::NamedArg { name, offset })?;
         }
-        let contiguous = values.first().map(|v| v.0).filter(|start| {
-            values
-                .iter()
-                .enumerate()
-                .all(|(i, (reg, _))| reg.index() == start.index() + i)
-        });
-        self.order_named(target, &mut values, &mut names)?;
-        let window = if let Some(start) = contiguous {
-            // Rotate each permutation cycle through a single temporary. The
-            // source register also records which slots have reached their target.
-            for i in values.len() - names.len()..values.len() {
-                let first = bc::Reg(start.0 + i as u8);
-                if values[i].0 == first {
-                    continue;
-                }
-                let saved = self.temp()?;
-                self.op(bc::Opcode::Move, saved.operand(), first.operand(), 0, n)?;
-                let mut dest = first;
-                loop {
-                    let (src, node) = &mut values[(dest.0 - start.0) as usize];
-                    let src = std::mem::replace(src, dest);
-                    let value = if src == first { saved } else { src };
-                    self.op(bc::Opcode::Move, dest.operand(), value.operand(), 0, *node)?;
-                    if src == first {
-                        break;
+        // The source sequence stays fixed. Only the destination of each expression changes.
+        if !names.is_empty()
+            && let bc::CallTarget::Function(id) = target
+        {
+            let function = &self.l.package.functions[id.index()];
+            let signature = &self.l.package.signatures[function.signature.index()];
+            let prefix = count - names.len();
+            if signature.property_bag_tail.is_none() {
+                self.l
+                    .b
+                    .work((names.len() * signature.parameters.len()) as u64)?;
+                let mut next = 0;
+                for param in signature.parameters.iter().skip(prefix) {
+                    if let Some(delta) = names[next..].iter().position(|arg| arg.name == param.name)
+                    {
+                        names.swap(next, next + delta);
+                        next += 1;
                     }
-                    dest = src;
                 }
-                self.release(saved)?;
+                for (i, arg) in names.iter_mut().enumerate() {
+                    let offset = prefix + i;
+                    values[arg.offset as usize].1 = offset as u8;
+                    arg.offset = offset as u32;
+                }
             }
-            bc::RegWindow { start, len }
-        } else {
-            let window = self.registers.get(len, &mut self.l.b)?;
-            for (i, &(value, source)) in values.iter().enumerate() {
-                self.op(
-                    bc::Opcode::Move,
-                    window.start.operand() + i as u32,
-                    value.operand(),
-                    0,
-                    source,
-                )?;
-                self.release(value)?;
+        }
+        for &(node, slot) in &values {
+            let dest = bc::Reg(window.start.0 + slot);
+            let falls = if Some(node) == children {
+                self.children_value(node, depth, Demand::Into(dest))?
+                    .is_some()
+            } else {
+                self.value_into(node, depth, dest)?
+            };
+            if !falls {
+                self.l.b.release(names);
+                self.l.b.release(values);
+                self.release_window(window, n)?;
+                return Ok(None);
             }
-            window
-        };
+        }
         self.l.b.release(values);
         let contract = self.call_contract(n)?;
-        let out = if len == 0 { self.temp()? } else { window.start };
+        let out = match demand {
+            Demand::Into(dest) => dest,
+            _ if len != 0 => window.start,
+            _ => self.temp()?,
+        };
         self.emit_call(
             n,
             out,
@@ -327,7 +313,9 @@ impl FunctionBuilder<'_, '_> {
             },
         )?;
         self.check_call_result(n, out, contract)?;
-        if len > 1 {
+        if matches!(demand, Demand::Into(_)) {
+            self.release_window(window, n)?;
+        } else if len > 1 {
             self.release_window(
                 bc::RegWindow {
                     start: bc::Reg(out.0 + 1),
@@ -339,44 +327,6 @@ impl FunctionBuilder<'_, '_> {
         Ok(Some(out))
     }
 
-    // Move only values that have already been evaluated, in source order.
-    fn order_named(
-        &mut self,
-        target: bc::CallTarget,
-        values: &mut [(bc::Reg, h::NodeId)],
-        names: &mut [bc::NamedArg],
-    ) -> Result<(), Box<Error>> {
-        if names.len() < 2 {
-            return Ok(());
-        }
-        let signature = match target {
-            // Hosts can inspect supplied argument order. Their signature layout
-            // is stored separately by the native call verifier.
-            bc::CallTarget::Native(_) => return Ok(()),
-            bc::CallTarget::Function(id) => self.l.package.functions[id.index()].signature,
-            bc::CallTarget::Register(_) => return Ok(()),
-        };
-        let signature = &self.l.package.signatures[signature.index()];
-        let prefix = values.len() - names.len();
-        let Some(tail) = signature.parameters.get(prefix..values.len()) else {
-            return Ok(());
-        };
-        if signature.property_bag_tail.is_some() {
-            return Ok(());
-        }
-        for (i, parameter) in tail.iter().enumerate() {
-            self.l.b.work((names.len() - i) as u64)?;
-            if let Some(delta) = names[i..].iter().position(|arg| arg.name == parameter.name) {
-                let j = i + delta;
-                values.swap(prefix + i, prefix + j);
-                names.swap(i, j);
-                names[i].offset = (prefix + i) as u32;
-                names[j].offset = (prefix + j) as u32;
-            }
-        }
-        Ok(())
-    }
-
     fn packed_call(
         &mut self,
         n: h::NodeId,
@@ -384,6 +334,7 @@ impl FunctionBuilder<'_, '_> {
         children: Option<h::NodeId>,
         target: bc::CallTarget,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         self.l.b.span = self.span(n);
         let builder = self.temp()?;
@@ -420,7 +371,7 @@ impl FunctionBuilder<'_, '_> {
             self.release(value)?;
         }
         if let Some(children) = children {
-            let Some(value) = self.children_value(children, depth)? else {
+            let Some(value) = self.children_value(children, depth, Demand::Value)? else {
                 self.release(builder)?;
                 return Ok(None);
             };
@@ -436,7 +387,7 @@ impl FunctionBuilder<'_, '_> {
         }
         self.l.b.span = self.span(n);
         let contract = self.call_contract(n)?;
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         self.emit_call(
             n,
             out,

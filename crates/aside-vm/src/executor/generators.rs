@@ -34,6 +34,13 @@ pub(super) enum GeneratorAction {
     Close(Option<Reg>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratorResume {
+    First,
+    Next,
+    Close,
+}
+
 impl Vm {
     fn generator_slot(&self, s: &ScriptFrame) -> u32 {
         4 + self.program.package().functions[s.code.function.index()]
@@ -434,8 +441,8 @@ impl Vm {
             *s = current;
             return Ok(true);
         }
-        let mut lengths = [0u32; 4];
-        for (part, length) in lengths.iter_mut().enumerate().take(2) {
+        let mut lengths = [0u32; 2];
+        for (part, length) in lengths.iter_mut().enumerate() {
             *length = self
                 .heap
                 .info(self.heap.get_field(generator, WINDOWS + part as u32)?)?
@@ -472,8 +479,6 @@ impl Vm {
         let setup: Result<ScriptFrame, VmError> = (|| {
             let regs = self.alloc_stack_slice(lengths[0])?;
             let env = self.alloc_stack_slice(lengths[1])?;
-            let args = self.alloc_stack_slice(lengths[2])?;
-            let bound = self.alloc_stack_slice(lengths[3])?;
             let id = FrameId(self.serial()?);
             let mut frame = ScriptFrame {
                 id,
@@ -490,14 +495,9 @@ impl Vm {
                 stack_base,
                 regs,
                 env,
-                args,
-                bound,
+                args: StackSlice::EMPTY,
                 argument_count: 0,
                 closure: self.generator_integer(generator, CLOSURE)? != 0,
-                shared_parameters: false,
-                parameter_module: ModuleInstanceId(
-                    self.program.package().functions[function.index()].module.0,
-                ),
                 effects: Effects(self.generator_integer(generator, EFFECTS)? as u32 & s.effects.0),
                 context: ContextFlags {
                     no_wait: true,
@@ -508,7 +508,13 @@ impl Vm {
                 pending: Some(Pending::GeneratorRestore {
                     part: 0,
                     index: 0,
-                    closing: matches!(action, GeneratorAction::Close(_)),
+                    resume: if state == NEW {
+                        GeneratorResume::First
+                    } else if matches!(action, GeneratorAction::Close(_)) {
+                        GeneratorResume::Close
+                    } else {
+                        GeneratorResume::Next
+                    },
                 }),
                 dict_work: None,
                 generator: true,
@@ -548,7 +554,7 @@ impl Vm {
         s: &mut ScriptFrame,
         part: u32,
         index: u32,
-        closing: bool,
+        resume: GeneratorResume,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
         let generator = self.generator_value(s)?;
@@ -575,13 +581,13 @@ impl Vm {
                 s.pending = Some(Pending::GeneratorRestore {
                     part,
                     index: index + 1,
-                    closing,
+                    resume,
                 });
             } else {
                 s.pending = Some(Pending::GeneratorRestore {
                     part: part + 1,
                     index: 0,
-                    closing,
+                    resume,
                 });
             }
             return Ok(true);
@@ -633,7 +639,7 @@ impl Vm {
                 .previous_pc(s.pc.index())
                 .expect("suspended yield") as u32);
             None
-        } else if closing {
+        } else if resume == GeneratorResume::Close {
             self.put(s.env, 1, Value::NULL)?;
             self.clear(s.env, 2)?;
             Some(Pending::Exit {

@@ -121,43 +121,8 @@ fn literal_sharing_uses_pool_values_independently_of_prefix_and_preserves_native
     );
     let mut forged = seed.to_unpacked().unwrap();
     let signature = forged.natives[0].signature.index();
-    let prefix = forged.signatures[signature].parameters[..1].to_vec();
-    let helper_signature = bc::SignatureId(forged.signatures.len() as u32);
-    forged.signatures.push(bc::Signature {
-        parameters: prefix,
-        rest: None,
-        return_type: forged.signatures[signature].return_type,
-        effects: bc::Effects(bc::Effects::ALLOCATE),
-        property_bag_tail: None,
-    });
-    let bc::ParameterDefault::Constant(id) = shared else {
-        unreachable!()
-    };
-    let function = bc::FunctionId(forged.functions.len() as u32);
-    forged.functions.push(bc::FunctionDef {
-        module: bc::ModuleId(0),
-        name: forged.natives[0].symbol,
-        kind: bc::FunctionKind::Plain,
-        signature: helper_signature,
-        context: bc::Context::NoWait,
-        captures: vec![],
-        register_count: 2,
-        bindings: vec![],
-        descriptors: vec![],
-        regions: vec![],
-        source_map: vec![],
-        code: vec![
-            bc::Instruction::new(bc::Opcode::LoadConst, 1, id.0, 0),
-            bc::Instruction::new(bc::Opcode::Return, 1, 0, 0),
-        ],
-    });
-    forged.signatures[signature].parameters[1].default =
-        Some(bc::ParameterDefault::Function(function));
-    let forged = bc::verify(forged, Default::default()).unwrap();
-    assert!(
-        aside_host::runtime_support(&forged, &contracts, &[], &[]).is_err(),
-        "an executable default cannot replace a registered literal"
-    );
+    forged.signatures[signature].parameters[1].default = Some(bc::ParameterDefault::Inline);
+    assert!(bc::verify(forged, Default::default()).is_err());
 }
 
 #[native(symbol = "sample::first")]

@@ -211,7 +211,7 @@ pub(super) fn validate_program(
             }
         }
     }
-    for (si, s) in p.signatures.iter().enumerate() {
+    for s in &p.signatures {
         check(
             s.parameters.len() + usize::from(s.rest.is_some()) <= MAX_REGISTERS as usize,
             ErrorKind::Signature,
@@ -240,45 +240,11 @@ pub(super) fn validate_program(
             }
         }
         unique_slice(&s.parameters, |v| v.name.0, &mut b, "duplicate parameter")?;
-        for (i, param) in s.parameters.iter().enumerate() {
+        for param in &s.parameters {
             symbol(p, param.name)?;
             ty(p, param.ty)?;
             if let Some(ParameterDefault::Constant(id)) = param.default {
                 get(&p.constants, id.0, "parameter default constant")?;
-            }
-            if let Some(ParameterDefault::Function(default)) = param.default {
-                let f = get(&p.functions, default.0, "default expression function")?;
-                let ds = get(&p.signatures, f.signature.0, "default signature")?;
-                check(
-                    f.kind == FunctionKind::Plain && f.context == Context::NoWait,
-                    ErrorKind::Signature,
-                    "default must be Plain/NoWait",
-                )?;
-                check(
-                    ds.parameters.len() == i
-                        && ds.rest.is_none()
-                        && ds.property_bag_tail.is_none()
-                        && ds.return_type == param.ty
-                        && ds.effects.0 & Effects::WAIT == 0,
-                    ErrorKind::Signature,
-                    "default inputs/return/effects",
-                )?;
-                for (prev, input) in s.parameters[..i].iter().zip(&ds.parameters) {
-                    b.work(1)?;
-                    check(
-                        prev.name == input.name
-                            && prev.ty == input.ty
-                            && prev.mutable == input.mutable
-                            && input.default.is_none(),
-                        ErrorKind::Signature,
-                        "default may only receive preceding parameters",
-                    )?;
-                }
-                check(
-                    f.signature.index() != si,
-                    ErrorKind::Signature,
-                    "recursive default signature",
-                )?;
             }
         }
         if let Some(rest) = &s.rest {
@@ -312,15 +278,13 @@ pub(super) fn validate_program(
         )?;
         let parameters = &p.signatures[n.signature.index()].parameters;
         b.work(parameters.len() as u64)?;
-        for param in parameters {
-            if let Some(ParameterDefault::Function(default)) = param.default {
-                check(
-                    p.functions[default.index()].captures.is_empty(),
-                    ErrorKind::Signature,
-                    "native default has no script closure environment",
-                )?;
-            }
-        }
+        check(
+            !parameters
+                .iter()
+                .any(|p| matches!(p.default, Some(ParameterDefault::Inline))),
+            ErrorKind::Signature,
+            "native defaults must be constants",
+        )?;
         unique_slice(
             &n.capabilities,
             |c| c.0,
@@ -404,7 +368,6 @@ pub(super) fn validate_program(
     for file in &p.sources {
         symbol(p, file.path)?;
     }
-    let parameter_layouts = ParameterLayouts::build(p, &mut b)?;
     let mut instruction_bytes = p
         .functions
         .first()
@@ -435,12 +398,10 @@ pub(super) fn validate_program(
     for (fi, f) in p.functions.iter().enumerate() {
         let function = FunctionId(fi as u32);
         let (literal_checks, mode) =
-            validate_function(p, fi, f, &parameter_layouts, &mut uses, &mut b).map_err(
-                |mut e| {
-                    e.function = Some(function);
-                    e
-                },
-            )?;
+            validate_function(p, fi, f, &mut uses, &mut b).map_err(|mut e| {
+                e.function = Some(function);
+                e
+            })?;
         if let FunctionKind::Native(native) = f.kind {
             native_functions[native.index()].get_or_insert(function);
         }
@@ -472,17 +433,12 @@ pub(super) fn validate_program(
         }
     }
     b.release(member_bits);
-    let native_parameter_cells = native_parameter_cells(p, &parameter_layouts, &mut b)?;
-    let script_parameter_cells = parameter_layouts.script_cells(&mut b)?;
     let module_bindings = module_bindings(p, &mut b)?;
-    parameter_layouts.release(&mut b);
-    let native_calls = native_calls::build(p, &native_parameter_cells, &mut b)?;
+    let native_calls = native_calls::build(p, &mut b)?;
     let derived_capacity_bytes = slots.blocks.capacity() * size_of::<TupleBlock>()
         + native_calls.capacity_bytes()
-        + native_parameter_cells.capacity() * std::mem::size_of::<(u32, u32)>()
         + native_functions.capacity() * std::mem::size_of::<Option<FunctionId>>()
         + parameter_modes.capacity() * size_of::<ParameterMode>()
-        + script_parameter_cells.capacity() * std::mem::size_of::<(u32, u32)>()
         + module_bindings.offsets.capacity() * std::mem::size_of::<u32>()
         + module_bindings.values.capacity() * std::mem::size_of::<GlobalBinding>()
         + opcode_uses.capacity() * size_of::<OpcodeUse>()
@@ -506,9 +462,7 @@ pub(super) fn validate_program(
         },
         DerivedLayouts {
             constant_slots: slots,
-            native_parameters: native_parameter_cells,
             native_functions,
-            script_parameters: script_parameter_cells,
             parameter_modes,
             modules: module_bindings,
             opcode_uses,

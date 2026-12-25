@@ -110,6 +110,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
         expansion: &CallExpansion,
         target: bc::CallTarget,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let count = u32::try_from(expansion.arguments.len()).map_err(|_| {
             self.l
@@ -121,8 +122,9 @@ impl<'a> FunctionBuilder<'_, 'a> {
         for (i, argument) in expansion.arguments.iter().enumerate() {
             self.l.b.work(1)?;
             self.l.b.span = self.span(argument.source);
-            let value = match &argument.value {
-                ExpandedValue::Expression(node) => self.value(*node, depth)?,
+            let dest = bc::Reg(window.start.0 + i as u8);
+            let falls = match &argument.value {
+                ExpandedValue::Expression(node) => self.value_into(*node, depth, dest)?,
                 ExpandedValue::Constant(value) => {
                     let value = match value {
                         bc::Const::Utf8(text) => bc::Const::Utf8(self.l.b.string(text)?),
@@ -142,28 +144,21 @@ impl<'a> FunctionBuilder<'_, 'a> {
                         }
                         other => other.clone(),
                     };
-                    Some(self.constant(value, argument.source)?)
+                    self.constant_to(value, argument.source, Demand::Into(dest))?;
+                    true
                 }
                 ExpandedValue::Record(entries) => {
-                    self.expanded_record(argument.source, entries, false, depth)?
+                    self.expanded_record(argument.source, entries, false, depth, dest)?
                 }
                 ExpandedValue::TextRecord(entries) => {
-                    self.expanded_record(argument.source, entries, true, depth)?
+                    self.expanded_record(argument.source, entries, true, depth, dest)?
                 }
             };
-            let Some(value) = value else {
+            if !falls {
                 self.l.b.release(names);
                 self.release_window(window, call)?;
                 return Ok(None);
             };
-            self.op(
-                bc::Opcode::Move,
-                window.start.operand() + i as u32,
-                value.operand(),
-                0,
-                argument.source,
-            )?;
-            self.release(value)?;
             let name = self.l.name(&argument.name)?;
             self.l.b.push(
                 &mut names,
@@ -174,7 +169,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
             )?;
         }
         self.l.b.span = self.span(call);
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         self.emit_call(
             call,
             out,
@@ -195,7 +190,8 @@ impl<'a> FunctionBuilder<'_, 'a> {
         entries: &[(String, h::NodeId)],
         text: bool,
         depth: usize,
-    ) -> Result<Option<bc::Reg>, Box<Error>> {
+        dest: bc::Reg,
+    ) -> Result<bool, Box<Error>> {
         let count = entries
             .len()
             .checked_mul(2)
@@ -210,58 +206,50 @@ impl<'a> FunctionBuilder<'_, 'a> {
         for (i, (key, node)) in entries.iter().enumerate() {
             self.l.b.work(1)?;
             let key = self.l.b.string(key)?;
-            let key = self.constant(bc::Const::Utf8(key), *node)?;
             let key_slot = bc::Reg(window.start.0 + i as u8 * 2);
             let value_slot = bc::Reg(key_slot.0 + 1);
-            self.op(
-                bc::Opcode::Move,
-                key_slot.operand(),
-                key.operand(),
-                0,
-                *node,
-            )?;
-            self.release(key)?;
-            let Some(value) = self.value(*node, depth)? else {
+            self.constant_to(bc::Const::Utf8(key), *node, Demand::Into(key_slot))?;
+            let written = if text {
+                if let Some(value) = self.value(*node, depth)? {
+                    self.op(bc::Opcode::TextNew, value_slot.operand(), 0, 0, *node)?;
+                    self.op(
+                        bc::Opcode::TextPush,
+                        value_slot.operand(),
+                        value.operand(),
+                        0,
+                        *node,
+                    )?;
+                    self.release(value)?;
+                    self.op(
+                        bc::Opcode::TextFinish,
+                        value_slot.operand(),
+                        value_slot.operand(),
+                        0,
+                        *node,
+                    )?;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                self.value_into(*node, depth, value_slot)?
+            };
+            if !written {
                 self.l.b.release(pairs);
                 self.release_window(window, source)?;
-                return Ok(None);
-            };
-            let value = if text {
-                let out = self.temp()?;
-                self.op(bc::Opcode::TextNew, out.operand(), 0, 0, *node)?;
-                self.op(
-                    bc::Opcode::TextPush,
-                    out.operand(),
-                    value.operand(),
-                    0,
-                    *node,
-                )?;
-                self.release(value)?;
-                self.op(
-                    bc::Opcode::TextFinish,
-                    out.operand(),
-                    out.operand(),
-                    0,
-                    *node,
-                )?;
-                out
-            } else {
-                value
-            };
-            self.op(
-                bc::Opcode::Move,
-                value_slot.operand(),
-                value.operand(),
-                0,
-                *node,
-            )?;
-            self.release(value)?;
+                return Ok(false);
+            }
             self.l.b.push(&mut pairs, [key_slot, value_slot])?;
         }
         let descriptor = self.descriptor(bc::Descriptor::Dict(pairs))?;
-        let out = self.temp()?;
-        self.op(bc::Opcode::MakeDict, out.operand(), descriptor.0, 0, source)?;
+        self.op(
+            bc::Opcode::MakeDict,
+            dest.operand(),
+            descriptor.0,
+            0,
+            source,
+        )?;
         self.release_window(window, source)?;
-        Ok(Some(out))
+        Ok(true)
     }
 }

@@ -4,22 +4,18 @@ use super::*;
 struct NativeLayout {
     arguments: u64,
     parameters: u32,
-    needs_cells: bool,
 }
 
 impl NativeLayout {
-    fn new(signature: &Signature, needs_cells: bool, count: u32) -> Self {
+    fn new(signature: &Signature, count: u32) -> Self {
         Self {
             arguments: u64::from(count) * 2,
             parameters: signature.parameters.len() as u32 + u32::from(signature.rest.is_some()),
-            needs_cells,
         }
     }
 
     fn values(&self) -> u64 {
-        self.arguments
-            + u64::from(self.parameters) * (1 + u64::from(self.needs_cells))
-            + u64::from(NativeFrame::MIN_ROOTS)
+        self.arguments + u64::from(self.parameters) + u64::from(NativeFrame::MIN_ROOTS)
     }
 }
 
@@ -394,20 +390,12 @@ impl Vm {
                 ))
             }
             ArgSource::BuiltinCallback { frame } => self.builtin_callback_argument(frame, index),
-            ArgSource::Prefix { frame, .. } => {
-                let value = match self.active.frames.data[self.index(frame)?] {
-                    Frame::Script(s) => self.value(s.bound, index)?,
-                    Frame::Native(n) => self.value(n.bindings.unwrap_or(n.bound), index)?,
-                };
-                Ok((Value::int(-1), value))
-            }
         }
     }
     pub(super) fn native_push_cost(&self, native: NativeId, count: u32) -> (u64, u64) {
         let package = self.program.package();
         let signature = package.natives[native.index()].signature;
-        let needs_cells = self.native_parameters.data[native.index()].needs_cells;
-        let layout = NativeLayout::new(&package.signatures[signature.index()], needs_cells, count);
+        let layout = NativeLayout::new(&package.signatures[signature.index()], count);
         (
             layout.values() + u64::from(self.limits.max_native_faults) + 3,
             0,
@@ -458,11 +446,7 @@ impl Vm {
             return Err(VmError::Limit);
         }
         let sig = &self.program.package().signatures[signature.index()];
-        let NativeParameters {
-            has_defaults,
-            needs_cells,
-            ..
-        } = self.native_parameters.data[native.index()];
+        let has_defaults = self.native_parameters.data[native.index()].has_defaults;
         let argument_plan = if receiver.is_none() {
             if let ArgSource::Caller { frame, descriptor } = source {
                 let Frame::Script(caller) = self.active.frames.data[self.index(frame)?] else {
@@ -474,8 +458,7 @@ impl Vm {
             } else {
                 None
             }
-        } else if !needs_cells
-            && sig.rest.is_none()
+        } else if sig.rest.is_none()
             && sig.parameters.len() == count as usize + 1
             && self.positional_native_source(self.active.frames.data.last(), source, count)
         {
@@ -484,11 +467,7 @@ impl Vm {
             None
         };
         // A planned binding reads its admitted caller directly.
-        let layout = NativeLayout::new(
-            sig,
-            needs_cells,
-            if argument_plan.is_some() { 0 } else { count },
-        );
+        let layout = NativeLayout::new(sig, if argument_plan.is_some() { 0 } else { count });
         if receiver.is_some() && layout.parameters == 0 {
             return Err(HeapError::OutOfBounds.into());
         }
@@ -506,7 +485,6 @@ impl Vm {
         };
         let args = take(layout.arguments as u32);
         let bound = take(layout.parameters);
-        let bindings = layout.needs_cells.then(|| take(layout.parameters));
         // An ancestor can retain a callback fault while the child is still
         // live. Its fixed prefix must never relocate the child's registers.
         let faults = take(self.limits.max_native_faults);
@@ -524,7 +502,6 @@ impl Vm {
             signature,
             args,
             bound,
-            bindings,
             module: site.module,
             has_defaults,
             roots,

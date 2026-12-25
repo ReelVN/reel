@@ -376,11 +376,7 @@ fn external_text_pool_preserves_backing_and_accounts_retained_capacity() {
     );
 }
 
-fn default_package(
-    constants: Vec<Const>,
-    selected: usize,
-    native: bool,
-) -> (BytecodePackage, RuntimeSupport) {
+fn default_package(constants: Vec<Const>, selected: usize) -> (BytecodePackage, RuntimeSupport) {
     let mut package = package(constants, selected);
     let signature = &mut package.signatures[0];
     signature.parameters = vec![Parameter {
@@ -390,35 +386,24 @@ fn default_package(
         default: Some(ParameterDefault::Constant(ConstId(selected as u32))),
     }];
     let function = &mut package.functions[0];
-    function.code = vec![Instruction::new(Opcode::Return, 0, 0, 0)];
-    function.bindings = vec![BindingDef {
-        name: SymbolId(4),
-        ty: TypeId(0),
-        mutable: false,
-        storage: BindingStorage::Value(Reg(0)),
-        initialization: BindingInitialization::Parameter(0),
-    }];
     let mut registered = support();
-    if native {
-        function.kind = FunctionKind::Native(NativeId(0));
-        function.name = SymbolId(3);
-        function.register_count = 0;
-        function.bindings.clear();
-        function.code.clear();
-        package.natives = vec![NativeDef {
-            symbol: SymbolId(3),
-            signature: SignatureId(0),
-            abi_version: 1,
-            capabilities: vec![],
-        }];
-        registered.natives = vec![NativeSupport {
-            read_only_leaf: None,
-            symbol: "host::echo".into(),
-            abi_version: 1,
-            signature: package.signatures[0].clone(),
-            required_capabilities: vec![],
-        }];
-    }
+    function.kind = FunctionKind::Native(NativeId(0));
+    function.name = SymbolId(3);
+    function.register_count = 0;
+    function.code.clear();
+    package.natives = vec![NativeDef {
+        symbol: SymbolId(3),
+        signature: SignatureId(0),
+        abi_version: 1,
+        capabilities: vec![],
+    }];
+    registered.natives = vec![NativeSupport {
+        read_only_leaf: None,
+        symbol: "host::echo".into(),
+        abi_version: 1,
+        signature: package.signatures[0].clone(),
+        required_capabilities: vec![],
+    }];
     (package, registered)
 }
 
@@ -472,35 +457,128 @@ fn assert_default_tuple_dag(vm: &Vm, value: Value, shared: bool) {
     assert!(vm.heap.stats().live_objects < 128);
 }
 
-fn default_cursor(vm: &Vm) -> Option<(CallArguments, StackSlice, [u32; 2])> {
-    match vm.active.frames.data.last()? {
-        Frame::Script(s) => {
-            if let Some(Pending::Arguments(c)) = s.pending {
-                Some((c, s.env, [1, 2]))
-            } else {
-                None
+#[test]
+fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
+    for encoded in [false, true] {
+        let mut constants = vec![Const::Utf8("共用immutable😀".into())];
+        for id in 0..60 {
+            constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)]));
+        }
+        let (mut package, support) = default_package(constants, 60);
+        let pool = externalize_text(&mut package).unwrap();
+        let program = if encoded {
+            VerifiedProgram::decode(
+                &encode(&package, Limits::default()).unwrap(),
+                Limits::default(),
+            )
+            .unwrap()
+        } else {
+            verify(package, Limits::default()).unwrap()
+        }
+        .bind_text_pool(pool)
+        .unwrap();
+        let mut live = Vm::load(
+            program.clone(),
+            support.clone(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
+        let task = live
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        let delivery = finish_default(&mut live, task);
+        assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap(), true);
+        live.discard_delivery(delivery).unwrap();
+        collect(&mut live);
+        // A direct entry does not need a rooted first-class function value.
+        assert_eq!(live.heap.stats().live_objects, 0);
+        let mut vm = Vm::load(
+            program.clone(),
+            support.clone(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
+        let task = vm
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        let paused = |vm: &Vm| {
+            matches!(vm.active.frames.data.last(), Some(Frame::Native(n))
+            if matches!(n.action, NativeAction::Arguments(CallArguments {
+                literal: Some(ConstantWork { id: ConstId(20), index: 1, .. }), ..
+            })))
+        };
+        for _ in 0..2000 {
+            if paused(&vm) {
+                break;
+            }
+            assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
+        }
+        assert!(paused(&vm));
+        vm.cancel_task(task).unwrap();
+        loop {
+            match vm.run_slice(task, SliceBudget::default(), || 0) {
+                Err(VmError::Idle) => break,
+                Ok(RunOutcome::BudgetYield(_)) => {}
+                other => panic!("{other:?}"),
             }
         }
-        Frame::Native(n) => {
-            if let NativeAction::Arguments(c) = n.action {
-                Some((c, n.roots, [0, 1]))
-            } else {
-                None
-            }
-        }
+        collect(&mut vm);
+        assert_eq!(vm.heap.stats().live_objects, 0);
     }
 }
 
 #[test]
-fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
-    for native in [false, true] {
+fn constant_default_type_failures_report_the_native_call() {
+    for aggregate in [false, true] {
         for encoded in [false, true] {
-            let mut constants = vec![Const::Utf8("共用immutable😀".into())];
-            for id in 0..60 {
-                constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)]));
-            }
-            let (mut package, support) = default_package(constants, 60, native);
-            let pool = externalize_text(&mut package).unwrap();
+            let constants = if aggregate {
+                vec![Const::Int(7), Const::Tuple(vec![ConstId(0)])]
+            } else {
+                vec![Const::Utf8("wrong type".into())]
+            };
+            let selected = constants.len() - 1;
+            let (mut package, mut support) = default_package(constants, selected);
+            package.signatures[0].parameters[0].ty = TypeId(1);
+            support.natives[0].signature = package.signatures[0].clone();
+            let signature = SignatureId(package.signatures.len() as u32);
+            package.signatures.push(Signature {
+                parameters: vec![],
+                rest: None,
+                return_type: TypeId(0),
+                effects: Effects::ALL,
+                property_bag_tail: None,
+            });
+            let source = SourceSpan {
+                file: SourceId(0),
+                start: 12,
+                end: 22,
+            };
+            let mut caller = package.functions[0].clone();
+            caller.name = SymbolId(1);
+            caller.kind = FunctionKind::Plain;
+            caller.signature = signature;
+            caller.register_count = 1;
+            caller.bindings.clear();
+            caller.source_map = vec![SourceMapEntry {
+                pc: Pc(0),
+                span: source,
+            }];
+            caller.descriptors = vec![Descriptor::Call(CallDesc {
+                contract: None,
+                target: CallTarget::Function(FunctionId(0)),
+                arguments: Arguments::Window(RegWindow {
+                    start: Reg(0),
+                    len: 0,
+                }),
+                names: vec![],
+            })];
+            caller.code = vec![
+                Instruction::new(Opcode::Call, 0, 0, 0),
+                Instruction::new(Opcode::Return, 0, 0, 0),
+            ];
+            package.functions.push(caller);
             let program = if encoded {
                 VerifiedProgram::decode(
                     &encode(&package, Limits::default()).unwrap(),
@@ -509,67 +587,25 @@ fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
                 .unwrap()
             } else {
                 verify(package, Limits::default()).unwrap()
-            }
-            .bind_text_pool(pool)
-            .unwrap();
-            let mut live = Vm::load(
-                program.clone(),
-                support.clone(),
-                VmLimits::default(),
-                SessionEpoch(1),
-            )
-            .unwrap();
-            let task = live
-                .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                .unwrap();
-            let delivery = finish_default(&mut live, task);
-            assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap(), true);
-            live.discard_delivery(delivery).unwrap();
-            collect(&mut live);
-            // A direct entry does not need a rooted first-class function value.
-            assert_eq!(live.heap.stats().live_objects, 0);
-            let mut vm = Vm::load(
-                program.clone(),
-                support.clone(),
-                VmLimits::default(),
-                SessionEpoch(1),
-            )
-            .unwrap();
-            let task = vm
-                .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-                .unwrap();
-            let paused = |vm: &Vm| {
-                matches!(
-                    default_cursor(vm),
-                    Some((
-                        CallArguments {
-                            literal: Some(ConstantWork {
-                                id: ConstId(20),
-                                index: 1,
-                                ..
-                            }),
-                            ..
-                        },
-                        _,
-                        _
-                    ))
-                )
             };
-            for _ in 0..2000 {
-                if paused(&vm) {
-                    break;
+            let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+            let task = vm
+                .start(FunctionId(1), &[], RootOwner(1), Context::Ordinary)
+                .unwrap();
+            let delivery = loop {
+                match tick(&mut vm, task) {
+                    RunOutcome::BudgetYield(_) => {}
+                    RunOutcome::Fault(delivery) => break delivery,
+                    other => panic!("wrong default type was accepted: {other:?}"),
                 }
-                assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
-            }
-            assert!(paused(&vm));
-            vm.cancel_task(task).unwrap();
-            loop {
-                match vm.run_slice(task, SliceBudget::default(), || 0) {
-                    Err(VmError::Idle) => break,
-                    Ok(RunOutcome::BudgetYield(_)) => {}
-                    other => panic!("{other:?}"),
-                }
-            }
+            };
+            let fault = vm.delivery_fault(delivery).unwrap().unwrap();
+            assert_eq!(fault.kind, FaultKind::Type);
+            assert_eq!(fault.location.code.function, FunctionId(1));
+            assert_eq!(fault.location.pc, Pc(0));
+            assert_eq!(fault.location.source, Some(source));
+            assert_eq!(vm.native_entries, 0);
+            vm.discard_delivery(delivery).unwrap();
             collect(&mut vm);
             assert_eq!(vm.heap.stats().live_objects, 0);
         }
@@ -577,98 +613,8 @@ fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
 }
 
 #[test]
-fn constant_default_type_failures_report_the_original_script_or_native_call() {
-    for native in [false, true] {
-        for aggregate in [false, true] {
-            for encoded in [false, true] {
-                let constants = if aggregate {
-                    vec![Const::Int(7), Const::Tuple(vec![ConstId(0)])]
-                } else {
-                    vec![Const::Utf8("wrong type".into())]
-                };
-                let selected = constants.len() - 1;
-                let (mut package, mut support) = default_package(constants, selected, native);
-                package.signatures[0].parameters[0].ty = TypeId(1);
-                if native {
-                    support.natives[0].signature = package.signatures[0].clone();
-                } else {
-                    package.functions[0].bindings[0].ty = TypeId(1);
-                }
-                let signature = SignatureId(package.signatures.len() as u32);
-                package.signatures.push(Signature {
-                    parameters: vec![],
-                    rest: None,
-                    return_type: TypeId(0),
-                    effects: Effects::ALL,
-                    property_bag_tail: None,
-                });
-                let source = SourceSpan {
-                    file: SourceId(0),
-                    start: 12,
-                    end: 22,
-                };
-                let mut caller = package.functions[0].clone();
-                caller.name = SymbolId(1);
-                caller.kind = FunctionKind::Plain;
-                caller.signature = signature;
-                caller.register_count = 1;
-                caller.bindings.clear();
-                caller.source_map = vec![SourceMapEntry {
-                    pc: Pc(0),
-                    span: source,
-                }];
-                caller.descriptors = vec![Descriptor::Call(CallDesc {
-                    contract: None,
-                    target: CallTarget::Function(FunctionId(0)),
-                    arguments: Arguments::Window(RegWindow {
-                        start: Reg(0),
-                        len: 0,
-                    }),
-                    names: vec![],
-                })];
-                caller.code = vec![
-                    Instruction::new(Opcode::Call, 0, 0, 0),
-                    Instruction::new(Opcode::Return, 0, 0, 0),
-                ];
-                package.functions.push(caller);
-                let program = if encoded {
-                    VerifiedProgram::decode(
-                        &encode(&package, Limits::default()).unwrap(),
-                        Limits::default(),
-                    )
-                    .unwrap()
-                } else {
-                    verify(package, Limits::default()).unwrap()
-                };
-                let mut vm =
-                    Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
-                let task = vm
-                    .start(FunctionId(1), &[], RootOwner(1), Context::Ordinary)
-                    .unwrap();
-                let delivery = loop {
-                    match tick(&mut vm, task) {
-                        RunOutcome::BudgetYield(_) => {}
-                        RunOutcome::Fault(delivery) => break delivery,
-                        other => panic!("wrong default type was accepted: {other:?}"),
-                    }
-                };
-                let fault = vm.delivery_fault(delivery).unwrap().unwrap();
-                assert_eq!(fault.kind, FaultKind::Type);
-                assert_eq!(fault.location.code.function, FunctionId(1));
-                assert_eq!(fault.location.pc, Pc(0));
-                assert_eq!(fault.location.source, Some(source));
-                assert_eq!(vm.native_entries, 0);
-                vm.discard_delivery(delivery).unwrap();
-                collect(&mut vm);
-                assert_eq!(vm.heap.stats().live_objects, 0);
-            }
-        }
-    }
-}
-
-#[test]
 fn default_cold_string_prepays_object_storage_and_reuses_the_live_pool_value() {
-    let (package, support) = default_package(vec![Const::Utf8("long😀".repeat(4096))], 0, false);
+    let (package, support) = default_package(vec![Const::Utf8("long😀".repeat(4096))], 0);
     let program = verify(package, Limits::default()).unwrap();
     let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
     let task = vm

@@ -24,9 +24,9 @@ Record layouts follow `model.rs`:
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
 | `CaptureKind` | `0 Value`, `1 Cell` |
-| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty` |
+| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty`, `12 Literal(keys,values,item)` |
 | `BindingInitialization` | `0 Explicit`, `1 Parameter(u32)` |
-| `ParameterDefault` | `0 Constant(u32 ConstId)`, `1 Function(u32 FunctionId)` (inside `Option`) |
+| `ParameterDefault` | `0 Constant(u32 ConstId)`, `1 Inline` (inside `Option`) |
 | `DictSources` entry | `0 Pair([Reg; 2])`, `1 Spread(Reg)` |
 
 Tuple constants and structural tuple/union/function types reference earlier records (finite DAGs). Named types carry recursive nominal identity.
@@ -34,9 +34,9 @@ Tuple constants and structural tuple/union/function types reference earlier reco
 ## Parameters and native contracts
 
 - A `Signature` holds ordinary parameters, optional `rest`, result type, effects, and optional `PropertyBagTail`.
-- Each `Parameter` has name, type, mutability, and optional `Constant` or `Function` default. Function defaults (`Plain`/`NoWait`) receive preceding parameters and definition captures (empty for natives) and validate results at the call site.
-- Parameter registers form a prefix (`0..n`). Parameters read by later defaults or mutable captures allocate shared `Cell`s; `VerifiedProgram` retains sparse derived `Cell` metadata for allocation-free layout queries.
-- `CellNew` addresses an `Explicit` `BindingId`. `BindInit` initializes once; `BindWrite`/`CellWrite` validate initialization, type, and mutability. Uninitialized, initialized `null`, and GC-released states are distinct.
+- Script defaults use `Inline`. Each missing parameter starts uninitialized. The entry code evaluates its expression in declaration order under `NoWait` and stores the result with `BindInit`. Native defaults use `Constant`.
+- Parameter registers form a prefix (`0..n`). A declared parameter binding uses its parameter index for the binding and register. Explicit locals start after the prefix. A captured parameter and its defaults share the same lexical binding.
+- `CellNew` addresses an explicit binding or an omitted inline parameter. `BindInit` initializes once. Writes check initialization, type and mutability.
 - `NativeDef` declares canonical symbol, signature, ABI, and capabilities; `Native` `FunctionDef`s reuse that signature with `Ordinary` context.
 - `rest` packs surplus positional values into a fresh array; packed name entries hold `-1`, a static `SymbolId`, or a GC-traced immutable string. `ArgsSpread` captures sequences positionally and `ArgsNamedSpread` captures string-keyed own dictionary slots.
 
@@ -95,6 +95,8 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0032 | BranchNull | x,p | jump on null | no | - |
 | 0033 | ForRangeInit | base,end,inclusive | check the lower bound in base and set up a four-register window | yes | - |
 | 0034 | ForRangeStep | base,p | write the current element or jump when exhausted | yes | - |
+| 0035 | BranchProvided | x,p | jump for a supplied parameter, including null | no | - |
+| 0036 | GeneratorReady | — | return the generator and suspend before its body | yes | - |
 | 0040 | MakeClosure | d,q:Closure(function,capture sources) | next | yes | - |
 | 0041 | Call | d,q:Call(target,window/packed args,names,optional positional contract) | next after return/resume | yes | W |
 | 0042 | Return | x | return through cleanup | yes | - |
@@ -136,6 +138,8 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 006a | SuperRef | d (captures current method's receiver and lexical base) | next | yes | - |
 | 006b | ChildrenSpread | x,y | next (capture composable children and skip null) | yes | - |
 | 006c | PatternField | k,x,d | next (read own key `k` of dictionary `x`, write presence to `k` and field/null to `d`; `d = k` checks presence) | yes | - |
+| 006d | MakeConstTable | d,q:Literal | fresh dict from ordered unique symbols and scalar pool values | yes | - |
+| 006e | MakeConstArray | d,q:Literal | fresh array from scalar pool values with an optional element type | yes | - |
 | 0070 | Throw | x | throw/unwind | yes | - |
 | 0071 | Rethrow | — | throw (catch only) | yes | - |
 | 0072 | Leave | p | unwind cleanup then target | yes | - |
@@ -156,6 +160,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 - **Unwind cursor**: Consumes each entered `RegionId` and steps strictly up the original PC's ancestors; `EndFinally` requires its matching active record.
 - **Await**: Dispatches Host objects through a unary native adapter, sharing the scheduling and generation-checked cancellation protocol with pending waits.
 
+- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores one unique symbol per value. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
 ## Literals and collection capture
 
 - **Text pools**: Release builds externalize UTF-8 constants via `Text{offset, len}`. `VerifiedProgram::bind_text_pool` verifies the descriptor digest, UTF-8, and character boundaries, sharing one immutable `Arc<Vec<u8>>` across sessions under each VM's allocation ledger.

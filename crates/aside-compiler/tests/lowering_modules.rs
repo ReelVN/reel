@@ -218,7 +218,7 @@ fn completed_signatures_share_across_modules_without_merging_functions_or_defaul
         ),
         (
             "main",
-            "use shared::{identity,first}; fn same(value:int)->int{value+1} fn renamed(other:int)->int{other} fn second(value:int=2)->int{value} fn rest(...values){values.len()} fn main(){identity(value:36)+same(value:0)+renamed(other:1)+first()+second()+rest(0)}",
+            "use shared::{identity,first}; fn same(value:int)->int{value+1} fn renamed(other:int)->int{other} fn second(value:int=2)->int{value} fn rest(...values){values.len()} fn main(){identity(value:27)+same(value:0)+renamed(other:1)+first()*10+second()+rest(0)}",
         ),
     ]);
     let p = compilation.program.package();
@@ -234,7 +234,7 @@ fn completed_signatures_share_across_modules_without_merging_functions_or_defaul
     assert_ne!(identity, same);
     assert_eq!(identity_fn.signature, same_fn.signature);
     assert_ne!(identity_fn.signature, function("renamed").1.signature);
-    assert_ne!(
+    assert_eq!(
         function("first").1.signature,
         function("second").1.signature
     );

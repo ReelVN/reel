@@ -20,6 +20,7 @@
 
 - 移除精确 VM 快照接口和 `aside_std::register_snapshots`。`Value` 和 `RootHandle` 不再实现 serde 接口。宿主校验器改用 `HostPropertyValidator::new(callback)`。剧情存档 `REELCHK2` 容器格式不变。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
 
+- 脚本默认值在函数入口求值。B02 使用 `ParameterDefault::Inline` 替代默认值函数编号。原生注册使用常量默认值。请重新编译字节码包。
 - VM 切片按缓冲区实际扩容和类实例布局计费。堆会统计捕获变量的存储单元和故障对象占用的空间。超过配置的栈上限时报告 `WindowCapacity`。显式 GC 字节上限对首个待释放载荷也生效，宿主可用 `Heap::gc_budget()` 处理较大的分配。
 
 - 修复等待最后一批粒子播放完毕时剧情卡住的问题，包括窗口暂停后恢复的情况。

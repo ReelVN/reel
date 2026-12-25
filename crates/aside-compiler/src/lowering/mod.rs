@@ -123,7 +123,7 @@ pub enum ExpandedValue {
     TextRecord(Vec<(String, hir::NodeId)>),
 }
 /// The embedder supplies a trusted package with real native signatures,
-/// capabilities, ABI and default function implementations. B02 verification
+/// capabilities, ABI and constant defaults. B02 verification
 /// establishes format validity; trusting a host registration remains the
 /// embedder's responsibility. Borrowed input storage is outside lowering's ledger.
 #[derive(Debug, Default)]
@@ -195,7 +195,7 @@ pub struct Metadata {
 #[derive(Debug, Clone, Copy)]
 pub struct FunctionMetadata {
     /// Indexed by the source HIR FunctionId. None means its enclosing branch
-    /// was eliminated at compilation; default thunks are recorded separately.
+    /// was eliminated at compilation.
     pub output: Option<bc::FunctionId>,
     pub declared_context: hir::DeclaredContext,
     pub known_wait: bool,

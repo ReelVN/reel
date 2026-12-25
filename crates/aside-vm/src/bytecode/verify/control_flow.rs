@@ -266,14 +266,28 @@ pub(super) fn validate_instruction(
             .iter()
             .any(|r| r.finally.is_some_and(|range| range.contains(Pc(pc as u32)))))
     };
+    let inline = |slot: u32| {
+        p.signatures[f.signature.index()]
+            .parameters
+            .get(slot as usize)
+            .is_some_and(|param| param.default == Some(ParameterDefault::Inline))
+    };
     match spec.opcode {
+        Opcode::BranchProvided => check(
+            inline(i.operands[0]),
+            ErrorKind::Signature,
+            "presence test requires a default parameter",
+        )?,
         Opcode::CellNew => {
             let binding = &f.bindings[i.operands[0] as usize];
             check(
                 matches!(binding.storage, BindingStorage::Cell(_))
-                    && binding.initialization == BindingInitialization::Explicit,
+                    && match binding.initialization {
+                        BindingInitialization::Explicit => true,
+                        BindingInitialization::Parameter(slot) => inline(slot),
+                    },
                 ErrorKind::Capture,
-                "CellNew requires an explicit cell binding contract",
+                "CellNew requires an explicit or defaulted cell binding",
             )?;
         }
         Opcode::Await => check(

@@ -66,7 +66,24 @@ record!(Parameter {
     mutable,
     default
 });
-tuple_enum!(ParameterDefault{0=>Constant(id),1=>Function(id)});
+impl Wire for ParameterDefault {
+    fn put(&self, w: &mut Writer) -> Result<(), Error> {
+        match self {
+            Self::Constant(id) => {
+                0u8.put(w)?;
+                id.put(w)
+            }
+            Self::Inline => 1u8.put(w),
+        }
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
+        match u8::get(r)? {
+            0 => Ok(Self::Constant(Wire::get(r)?)),
+            1 => Ok(Self::Inline),
+            _ => Err(r.error(ErrorKind::Encoding, "unknown parameter default")),
+        }
+    }
+}
 record!(Signature {
     parameters,
     rest,
@@ -528,6 +545,12 @@ impl Wire for Descriptor {
                 10u8.put(w)?;
                 x.put(w)?
             }
+            Self::Literal { keys, values, item } => {
+                12u8.put(w)?;
+                keys.put(w)?;
+                values.put(w)?;
+                item.put(w)?
+            }
             Self::Class(x) => {
                 5u8.put(w)?;
                 x.put(w)?
@@ -576,6 +599,11 @@ impl Wire for Descriptor {
             3 => Ok(Self::Sequence(Wire::get(r)?, Wire::get(r)?)),
             4 => Ok(Self::Dict(Wire::get(r)?)),
             10 => Ok(Self::DictSources(Wire::get(r)?)),
+            12 => Ok(Self::Literal {
+                keys: Wire::get(r)?,
+                values: Wire::get(r)?,
+                item: Wire::get(r)?,
+            }),
             5 => Ok(Self::Class(Wire::get(r)?)),
             6 => Ok(Self::Super {
                 base: Wire::get(r)?,

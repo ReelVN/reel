@@ -50,7 +50,7 @@ fn registered_literal_defaults_measure_the_real_seed() {
 }
 
 #[test]
-fn project_constant_interning_remaps_script_and_registered_defaults_together() {
+fn project_interning_keeps_script_initializers_and_registered_constants_distinct() {
     use aside_compiler::semantic::SourceModule;
     use aside_vm::bytecode as bc;
     let modules=[
@@ -76,21 +76,11 @@ fn project_constant_interning_remaps_script_and_registered_defaults_together() {
                 .find(|f| p.symbols[f.name.index()] == name)
                 .unwrap();
             let parameters = &p.signatures[function.signature.index()].parameters;
-            for (parameter, expected) in parameters
-                .iter()
-                .zip([bc::Const::Int(12), bc::Const::Utf8("repeated".into())])
-            {
-                let Some(bc::ParameterDefault::Constant(id)) = parameter.default else {
-                    panic!("literal default must reference the pool")
-                };
-                assert_eq!(p.constants[id.index()], expected);
-            }
-            if name == "values" {
-                assert!(matches!(
-                    parameters[2].default,
-                    Some(bc::ParameterDefault::Function(_))
-                ));
-            }
+            assert!(
+                parameters
+                    .iter()
+                    .all(|p| p.default == Some(bc::ParameterDefault::Inline))
+            );
         }
         for native in &p.natives {
             let contract = source::contracts()

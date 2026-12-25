@@ -26,9 +26,14 @@ impl Vm {
             Pending::GeneratorRestore {
                 part,
                 index,
-                closing,
-            } => self.generator_restore_step(s, part, index, closing, m)?,
+                resume,
+            } => self.generator_restore_step(s, part, index, resume, m)?,
             Pending::Class(step) => self.class_step(s, step, m)?,
+            Pending::Literal {
+                dest,
+                descriptor,
+                index,
+            } => self.literal_step(s, dest, descriptor, index, m)?,
             Pending::Constant(mut work) => {
                 match self.constant_step(s.env, [1, 2], &mut work, m)? {
                     constants::ConstantStep::Blocked => return Ok(false),
@@ -165,10 +170,7 @@ impl Vm {
                 (1, load.allocation_bytes(&self.heap))
             }
             Opcode::CellWrite => {
-                let contract = self
-                    .heap
-                    .cell_info(self.value(s.regs, _a)?)?
-                    .contract;
+                let contract = self.heap.cell_info(self.value(s.regs, _a)?)?.contract;
                 (
                     1 + contract.type_id.map_or(0, |ty| self.type_checks.extra(ty)),
                     0,
@@ -208,6 +210,7 @@ impl Vm {
                     cost.1,
                 )
             }
+            Opcode::GeneratorReady => generators::creation_cost(),
             Opcode::CellNew => (
                 1 + self.upvalue_work(s)
                     + u64::from(self.active.open.len().checked_ilog2().unwrap_or(0)),
@@ -228,6 +231,9 @@ impl Vm {
                         Values::allocation_bytes(captures.len() as u64 + 1),
                     )
                 }
+            }
+            Opcode::MakeConstArray | Opcode::MakeConstTable => {
+                (1, self.heap.object_allocation_bytes(1))
             }
             Opcode::MakeTuple | Opcode::MakeArray => (1, 0),
             Opcode::Throw | Opcode::Rethrow => (

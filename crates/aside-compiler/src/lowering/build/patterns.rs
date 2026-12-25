@@ -241,6 +241,7 @@ impl FunctionBuilder<'_, '_> {
         node: h::NodeId,
         source: h::NodeId,
         depth: usize,
+        demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         let subject_type = self.l.m.facts()[source.0 as usize].ty;
         let typed_text = matches!(
@@ -250,7 +251,7 @@ impl FunctionBuilder<'_, '_> {
         let Some(source) = self.value(source, depth)? else {
             return Ok(None);
         };
-        let out = self.temp()?;
+        let out = self.destination(demand)?;
         let join = self.block()?;
         let mut falls = false;
         self.l.b.work(self.l.m.hir().elements(node).len() as u64)?;
@@ -284,11 +285,11 @@ impl FunctionBuilder<'_, '_> {
                     continue;
                 }
             }
-            let value = self.expr(body, depth)?;
+            let value = self.expr_use(body, depth, Demand::Into(out))?;
             if self.current.is_some() {
                 let value = match value {
                     Some(value) => value,
-                    None => self.constant(bc::Const::Null, body)?,
+                    None => self.constant_to(bc::Const::Null, body, Demand::Into(out))?,
                 };
                 if let Some(collector) = self.collector
                     && self.collects(body)
@@ -301,8 +302,6 @@ impl FunctionBuilder<'_, '_> {
                         body,
                     )?;
                 }
-                self.op(bc::Opcode::Move, out.operand(), value.operand(), 0, body)?;
-                self.release(value)?;
                 self.terminate(Terminator::Jump(join), body)?;
                 falls = true;
             }
@@ -315,7 +314,9 @@ impl FunctionBuilder<'_, '_> {
             Ok(Some(out))
         } else {
             self.release(source)?;
-            self.release(out)?;
+            if !matches!(demand, Demand::Into(_)) {
+                self.release(out)?;
+            }
             Ok(None)
         }
     }

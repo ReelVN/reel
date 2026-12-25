@@ -1,4 +1,4 @@
-//! One argument cursor for script calls, native calls and default expressions.
+//! Script parameters bind into the register prefix. Natives retain a host argument window.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -7,6 +7,8 @@ pub(super) struct CallArguments {
     pub copied: u32,
     pub binding: ArgumentBinding,
     pub parameter: u32,
+    // Supplied arguments are checked when bound. Receivers and pool defaults bypass that step.
+    check_value: bool,
     pub literal: Option<constants::ConstantWork>,
 }
 
@@ -17,6 +19,7 @@ impl CallArguments {
             copied: 0,
             binding: ArgumentBinding::new(prefix),
             parameter: 0,
+            check_value: prefix != 0,
             literal: None,
         }
     }
@@ -41,43 +44,6 @@ impl Vm {
         }
     }
     // Call only after the current stage's layout query work has been admitted.
-    fn native_storage(&self, native: NativeId, parameter: u32) -> Result<BindingStorage, VmError> {
-        Ok(self.program.native_parameter_storage(native, parameter)?)
-    }
-    pub(super) fn parameter_value(
-        &mut self,
-        contract: CellContract,
-        input: Value,
-        storage: BindingStorage,
-        shared: bool,
-    ) -> Result<Value, FaultKind> {
-        if matches!(storage, BindingStorage::Value(_)) {
-            self.check_cell_type(contract, input)?;
-            return Ok(input);
-        }
-        if shared {
-            let info = self.heap.cell_info(input).map_err(heap_fault)?;
-            if !info.initialized {
-                return Err(FaultKind::Uninitialized);
-            }
-            if info.contract != contract {
-                return Err(FaultKind::Type);
-            }
-            let value = self.heap.cell_read(input).map_err(heap_fault)?;
-            self.check_cell_type(contract, value)?;
-            return Ok(input);
-        }
-        self.check_cell_type(contract, input)?;
-        let cell = self
-            .heap
-            .alloc_language_cell(contract)
-            .map_err(heap_fault)?;
-        self.heap.cell_initialize(cell, input).map_err(heap_fault)?;
-        Ok(cell)
-    }
-    pub(super) fn native_layout_work(&self) -> u64 {
-        self.program.native_parameter_lookup_work()
-    }
     pub(super) fn program_lookup_work(&self) -> u64 {
         // Source-location and fault lookups can inspect other package indexes.
         2 + self
@@ -97,48 +63,20 @@ impl Vm {
         let mut frame = self.active.frames.data[top];
         let result = loop {
             let step = self.bind_call(&frame, &mut cursor, meter)?;
-            if !matches!(step, ArgumentStep::More)
-                || self.active.frames.data.len() != top + 1
-                || !meter.next_short_step()
-            {
+            if !matches!(step, ArgumentStep::More) || !meter.next_short_step() {
                 break step;
             }
         };
-        let mut progressed = !matches!(result, ArgumentStep::Blocked);
+        let progressed = !matches!(result, ArgumentStep::Blocked);
         match &mut frame {
             Frame::Script(s) => {
                 s.pending = Some(Pending::Arguments(cursor));
                 match result {
                     ArgumentStep::Ready(Err(kind)) => self.preparation_fault(s, kind)?,
                     ArgumentStep::Ready(Ok(())) => {
-                        let f = &self.program.package().functions[s.code.function.index()];
-                        let generator = f.kind == FunctionKind::Generator;
-                        let bindings = f.bindings.len();
-                        // Explicit locals may reuse a parameter register.
-                        // Clear these when the full prefix is installed.
-                        let (work, bytes) = if generator {
-                            generators::creation_cost()
-                        } else {
-                            (0, 0)
-                        };
-                        if meter.take(0, bindings as u64 + 1 + work, bytes) {
-                            for b in &f.bindings {
-                                if let (
-                                    BindingInitialization::Explicit,
-                                    BindingStorage::Value(reg),
-                                ) = (b.initialization, b.storage)
-                                {
-                                    self.active.stack[(s.regs.base + reg.operand()) as usize] =
-                                        Value::UNINIT;
-                                }
-                            }
-                            s.pending = None;
-                            if generator {
-                                self.create_generator(s)?;
-                            }
-                        } else {
-                            progressed = false;
-                        }
+                        self.active.stack.truncate(s.args.base as usize);
+                        s.args = StackSlice::EMPTY;
+                        s.pending = None;
                     }
                     _ => {}
                 }
@@ -160,18 +98,23 @@ impl Vm {
         m: &mut Meter,
     ) -> Result<ArgumentStep<()>, VmError> {
         use ArgumentStep::*;
-        let (signature, count, args, bound, shared) = match frame {
+        let (signature, count, args) = match frame {
             Frame::Script(s) => (
                 self.program.package().functions[s.code.function.index()].signature,
                 s.argument_count,
                 s.args,
-                s.bound,
-                s.shared_parameters,
             ),
-            Frame::Native(n) => (n.signature, n.argument_count, n.args, n.bound, false),
+            Frame::Native(n) => (n.signature, n.argument_count, n.args),
         };
         let sig = &self.program.package().signatures[signature.index()];
         let fixed = sig.parameters.len() as u32;
+        let bound = match frame {
+            Frame::Script(s) => StackSlice {
+                base: s.regs.base,
+                len: fixed + u32::from(sig.rest.is_some()),
+            },
+            Frame::Native(n) => n.bound,
+        };
         // A verified native call has a source-order slot table and no packed arguments.
         // Admit all source reads before the first type check, including uninitialized reads.
         if let Frame::Native(n) = frame
@@ -248,15 +191,6 @@ impl Vm {
                 return Ok(More);
             }
             if c.binding.index < count {
-                if shared {
-                    if !m.take(0, 1, 0) {
-                        return Ok(Blocked);
-                    }
-                    let i = c.binding.index;
-                    self.put(bound, i, self.value(args, i * 2 + 1)?)?;
-                    c.binding.advance(Value::int(-1));
-                    return Ok(More);
-                }
                 return Ok(
                     match self.bind_argument_step(
                         signature,
@@ -274,7 +208,7 @@ impl Vm {
         }
         if let Frame::Native(n) = frame
             && !n.has_defaults
-            && n.bindings.is_none()
+            && !c.check_value
             && sig.rest.is_none()
         {
             if !m.take(0, u64::from(fixed) + 1, 0) {
@@ -295,74 +229,43 @@ impl Vm {
             .get(i as usize)
             .or(sig.rest.as_ref())
             .unwrap();
-        let (roots, slots) = match frame {
-            Frame::Script(s) => (s.env, [1, 2]),
-            Frame::Native(n) => (n.roots, [0, 1]),
-        };
-        if let Some(work) = &mut c.literal {
-            match self.constant_step(roots, slots, work, m)? {
-                constants::ConstantStep::Blocked => return Ok(Blocked),
-                constants::ConstantStep::Pending => return Ok(More),
-                constants::ConstantStep::Fault(kind) => return Ok(Ready(Err(kind))),
-                constants::ConstantStep::Ready(value) => {
-                    self.put(bound, i, value)?;
-                    self.finish_constant(roots, slots)?;
-                    c.literal = None;
-                    return Ok(More);
-                }
-            }
-        }
         if !self.is_initialized(bound, i) {
             match p.default {
-                Some(ParameterDefault::Function(function)) => {
-                    let (work, bytes) = self.script_push_cost(function, i);
-                    if !m.take(0, work + 1, bytes) {
+                Some(ParameterDefault::Inline) => {
+                    if !m.take(0, 1, 0) {
                         return Ok(Blocked);
                     }
-                    let (closure, context, effects, ret) = match frame {
-                        Frame::Script(s) => (
-                            if s.closure {
-                                Some(self.value(s.env, 0)?)
-                            } else {
-                                None
-                            },
-                            s.context,
-                            s.effects,
-                            ReturnTo::Default {
-                                frame: s.id,
-                                parameter: i,
-                                call: s.pc,
-                            },
-                        ),
-                        Frame::Native(n) => (
-                            None,
-                            n.context,
-                            n.effects,
-                            ReturnTo::NativeDefault {
-                                frame: n.id,
-                                parameter: i,
-                            },
-                        ),
-                    };
-                    if let Err(error) = self.push_script(
-                        function,
-                        closure,
-                        ArgSource::Prefix { frame: frame.id() },
-                        i,
-                        inherit(context, Context::NoWait),
-                        effects,
-                        ret,
-                    ) {
-                        return Ok(Ready(Err(language_fault(error)?)));
-                    }
+                    c.parameter += 1;
                 }
                 Some(ParameterDefault::Constant(id)) => {
+                    let Frame::Native(n) = frame else {
+                        unreachable!()
+                    };
+                    let roots = n.roots;
+                    let slots = [0, 1];
+                    if let Some(work) = &mut c.literal {
+                        match self.constant_step(roots, slots, work, m)? {
+                            constants::ConstantStep::Blocked => return Ok(Blocked),
+                            constants::ConstantStep::Pending => return Ok(More),
+                            constants::ConstantStep::Fault(kind) => return Ok(Ready(Err(kind))),
+                            constants::ConstantStep::Ready(value) => {
+                                self.put(bound, i, value)?;
+                                self.finish_constant(roots, slots)?;
+                                c.literal = None;
+                                c.check_value = true;
+                                return Ok(More);
+                            }
+                        }
+                    }
                     let load = self.plan_constant(id);
                     if !m.take(0, 2, load.allocation_bytes(&self.heap)) {
                         return Ok(Blocked);
                     }
                     match self.start_constant(load, roots, slots) {
-                        Ok(Some(value)) => self.put(bound, i, value)?,
+                        Ok(Some(value)) => {
+                            self.put(bound, i, value)?;
+                            c.check_value = true;
+                        }
                         Ok(None) => {
                             c.literal = Some(constants::ConstantWork {
                                 dest: Reg(i as u8),
@@ -382,46 +285,44 @@ impl Vm {
             }
             return Ok(More);
         }
-        let (storage, module, extra) = match frame {
-            Frame::Script(s) => (
-                self.program.script_parameter_storage(s.code.function, i),
-                s.parameter_module,
-                self.program.script_parameter_lookup_work(),
-            ),
-            Frame::Native(n) if n.bindings.is_some() => (
-                self.native_storage(n.native, i)?,
-                n.module,
-                self.native_layout_work(),
-            ),
-            Frame::Native(n) => (BindingStorage::Value(Reg(i as u8)), n.module, 0),
+        let cell = if let Frame::Script(s) = frame
+            && self.program.package().functions[s.code.function.index()]
+                .bindings
+                .get(i as usize)
+                .is_some_and(|b| {
+                    matches!(b.initialization, BindingInitialization::Parameter(_))
+                        && matches!(b.storage, BindingStorage::Cell(_))
+                }) {
+            Some(self.contract(ModuleId(s.module.0), p.ty, p.mutable))
+        } else {
+            None
         };
-        let bytes = if matches!(storage, BindingStorage::Cell(_)) && !shared {
+        let bytes = if cell.is_some() {
             crate::cell::CELL_BYTES
         } else {
             0
         };
-        if !m.take(0, 4 + extra + self.type_checks.extra(p.ty), bytes) {
+        let check = c.check_value || i == fixed;
+        let work = if check {
+            3 + self.type_checks.extra(p.ty)
+        } else {
+            1
+        };
+        if !m.take(0, work, bytes) {
             return Ok(Blocked);
         }
-        let contract = self.contract(ModuleId(module.0), p.ty, p.mutable);
         let input = self.value(bound, i)?;
-        let value = match self.parameter_value(contract, input, storage, shared) {
-            Ok(value) => value,
-            Err(kind) => return Ok(Ready(Err(kind))),
-        };
-        match frame {
-            Frame::Script(s) => {
-                self.put(bound, i, value)?;
-                self.put(s.regs, storage.reg().operand(), value)?;
-            }
-            Frame::Native(n) => {
-                if let Some(bindings) = n.bindings {
-                    self.put(bindings, i, value)?;
-                    if matches!(storage, BindingStorage::Cell(_)) {
-                        self.clear(bound, i)?;
-                    }
-                }
-            }
+        if check && let Err(kind) = self.check_type(p.ty, input) {
+            return Ok(Ready(Err(kind)));
+        }
+        c.check_value = false;
+        if let Some(contract) = cell {
+            let handle = match self.heap.alloc_language_cell(contract) {
+                Ok(cell) => cell,
+                Err(e) => return Ok(Ready(Err(heap_fault(e)))),
+            };
+            self.heap.cell_initialize(handle, input)?;
+            self.put(bound, i, handle)?;
         }
         c.parameter += 1;
         Ok(More)
