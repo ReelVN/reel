@@ -805,6 +805,7 @@ impl FunctionBuilder<'_, '_> {
         let body_block = self.block()?;
         let end = self.block()?;
         self.terminate(Terminator::Jump(head), n)?;
+        let first = self.ir.layout.len();
         self.start(head)?;
         self.l.b.push(
             &mut self.loops,
@@ -828,10 +829,19 @@ impl FunctionBuilder<'_, '_> {
         } else {
             self.terminate(Terminator::Jump(body_block), n)?;
         }
+        // A single-block test can be the loop latch. Initial entry still
+        // jumps to the test, while the body falls straight into it.
+        let tail = self.ir.layout.len() == first + 1 && condition.is_some();
+        if tail {
+            self.ir.layout.pop();
+        }
         self.start(body_block)?;
         self.discard(body, depth)?;
         if self.current.is_some() {
             self.terminate(Terminator::Jump(head), n)?;
+        }
+        if tail {
+            self.l.b.push(&mut self.ir.layout, head)?;
         }
         let target = self.loops.pop().expect("installed loop target");
         if condition.is_some() || target.has_break {

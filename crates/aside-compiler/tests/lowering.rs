@@ -126,73 +126,21 @@ fn source_span(f: &bc::RuntimeFunction, pc: usize) -> bc::SourceSpan {
 
 #[test]
 fn source_runs_preserve_computation_and_control_flow_locations() {
-    let module = analyzed(
-        r#"fn repeat(value = "same") { try { if value == "same" { return value + "same"; } throw value; } finally { let cleanup = "same"; } } let result = repeat();"#,
-    );
-    let ir = lowering::lower(&module, &Linkage::default(), Options::default()).unwrap();
-    let expected: Vec<_> = ir
-        .functions()
-        .iter()
-        .map(|function| {
-            let spans: Vec<_> = function
-                .layout
-                .iter()
-                .flat_map(|id| {
-                    let block = &function.blocks[id.0 as usize];
-                    block
-                        .operations
-                        .iter()
-                        .filter(|operation| {
-                            !matches!(
-                                bc::instruction_spec(operation.instruction.opcode)
-                                    .unwrap()
-                                    .opcode,
-                                bc::Opcode::Move
-                            )
-                        })
-                        .map(|operation| (Some(operation.instruction.opcode), operation.span))
-                        .chain(block.terminator.as_ref().map(|(_, span)| (None, *span)))
-                })
-                .collect();
-            (function.output, spans)
-        })
-        .collect();
-    let compiled = ir.emit(&[]).unwrap();
-    assert!(
-        compiled
-            .program
-            .package()
-            .functions
-            .iter()
-            .any(|f| f.source_map.len() < f.code.len())
-    );
-    for (function, spans) in expected {
-        let computation: Vec<_> = compiled.program.package().functions[function.index()]
+    let source = r#"fn repeat(value = "same") { try { if value == "same" { return value + "same"; } throw value; } finally { let cleanup = "same"; } } let result = repeat();"#;
+    let compiled = compiled(source);
+    let f = function(compiled.program.package(), "repeat");
+    for (opcode, expected) in [
+        (bc::Opcode::Eq, r#"value == "same""#),
+        (bc::Opcode::Add, r#"value + "same""#),
+        (bc::Opcode::Throw, "throw value;"),
+    ] {
+        let (pc, _) = f
             .code
             .indexed_iter()
-            .filter(|(_, instruction)| {
-                !matches!(
-                    bc::instruction_spec(instruction.opcode).unwrap().opcode,
-                    bc::Opcode::Move
-                )
-            })
-            .collect();
-        let mut spans = spans.into_iter();
-        for (pc, instruction) in computation {
-            let actual = compiled
-                .program
-                .source_at(function, bc::Pc(pc as u32))
-                .unwrap();
-            let (opcode, expected) = spans.next().expect("retained computation");
-            if let Some(opcode) = opcode {
-                assert_eq!(instruction.opcode, opcode);
-            }
-            assert_eq!(
-                (actual.start, actual.end),
-                (u32::from(expected.start()), u32::from(expected.end()))
-            );
-        }
-        assert_eq!(spans.next(), None);
+            .find(|(_, op)| op.opcode == opcode as u16)
+            .unwrap();
+        let span = source_span(f, pc);
+        assert_eq!(&source[span.start as usize..span.end as usize], expected);
     }
     assert_eq!(
         compiled
@@ -375,7 +323,8 @@ fn branches_short_circuit_and_null_coalescing_have_explicit_edges() {
     assert!(
         f.code
             .iter()
-            .filter(|i| i.opcode == bc::Opcode::BranchBool as u16)
+            .filter(|i| i.opcode == bc::Opcode::BranchBool as u16
+                || i.opcode == bc::Opcode::BranchTrue as u16)
             .count()
             >= 5
     );

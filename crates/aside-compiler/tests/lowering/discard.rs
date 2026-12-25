@@ -37,7 +37,10 @@ fn branch_and_discard_uses_keep_operand_checks_without_copying_a_bool_result() {
     let program = compiled.program.package();
     for (name, branches) in [("scan", 3), ("discard", 2)] {
         let function = function(program, name);
-        assert_eq!(opcodes(function, bc::Opcode::BranchBool), branches);
+        assert_eq!(
+            opcodes(function, bc::Opcode::BranchBool) + opcodes(function, bc::Opcode::BranchTrue),
+            branches
+        );
         assert_eq!(opcodes(function, bc::Opcode::Move), 0);
         assert_eq!(null_loads(program, function), 0);
     }
@@ -52,7 +55,9 @@ fn branch_and_discard_uses_keep_operand_checks_without_copying_a_bool_result() {
             .unwrap() as u32,
     );
     for (pc, instruction) in discard.code.indexed_iter() {
-        if instruction.opcode == bc::Opcode::BranchBool as u16 {
+        if instruction.opcode == bc::Opcode::BranchBool as u16
+            || instruction.opcode == bc::Opcode::BranchTrue as u16
+        {
             let location = compiled.program.source_at(id, bc::Pc(pc as u32)).unwrap();
             assert_eq!(
                 &source[location.start as usize..location.end as usize],

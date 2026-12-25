@@ -96,9 +96,10 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0031 | BranchBool | x,p | jump on false, strict bool | yes | - |
 | 0032 | BranchNull | x,p | jump on null | yes | - |
 | 0033 | ForRangeInit | base,end,inclusive | check the lower bound in base and set up a four-register window | yes | - |
-| 0034 | ForRangeStep | base,p | write the current element or jump when exhausted | yes | - |
+| 0034 | ForRangeStep | base,p | write the current element and jump to the body, fall through when exhausted | yes | - |
 | 0035 | BranchProvided | x,p | jump for a supplied parameter, including null | no | - |
 | 0036 | GeneratorReady | — | return the generator and suspend before its body | yes | - |
+| 0037 | BranchTrue | x,p | jump on true, strict bool | yes | - |
 | 0040 | MakeClosure | d,q:Closure(function,capture sources) | next | yes | - |
 | 0041 | Call | d,q:Call(target,window/packed args,names,optional positional contract) | next after return/resume | yes | W |
 | 0042 | Return | x | return through cleanup | yes | - |

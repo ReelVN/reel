@@ -114,18 +114,10 @@ impl FunctionBuilder<'_, '_> {
         self.terminate(Terminator::Jump(head), node)?;
         let begin = self.ir.layout.len() as u32;
         let protected_depth = self.protected_depth;
-        self.start(head)?;
         let (value, cleanup) = if range.is_some() {
-            self.terminate(
-                Terminator::ForRangeStep {
-                    base,
-                    yes: body_block,
-                    no: end,
-                },
-                node,
-            )?;
             (bc::Reg(base.0 + 3), None)
         } else {
+            self.start(head)?;
             let region = bc::RegionId(self.ir.regions.len() as u32);
             self.l.b.push(
                 &mut self.ir.regions,
@@ -200,6 +192,16 @@ impl FunctionBuilder<'_, '_> {
             self.op(bc::Opcode::IterClose, base.operand(), 0, 0, node)?;
             self.terminate(Terminator::EndFinally(region), node)?;
             self.ir.regions[region.index()].finally = Some(begin..self.ir.layout.len() as u32);
+        } else {
+            self.start(head)?;
+            self.terminate(
+                Terminator::ForRangeStep {
+                    base,
+                    yes: body_block,
+                    no: end,
+                },
+                node,
+            )?;
         }
         self.start(end)?;
         if let Some((_, index)) = index_registers {

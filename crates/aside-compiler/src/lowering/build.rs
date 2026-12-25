@@ -1106,7 +1106,10 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
     }
     fn terminate(&mut self, term: Terminator, n: h::NodeId) -> Result<(), Box<Error>> {
         self.l.b.span = self.span(n);
-        self.instruction()?;
+        // Layout determines which jumps actually need an instruction.
+        if !matches!(term, Terminator::Jump(_)) {
+            self.instruction()?;
+        }
         self.l.b.record()?;
         let current = self
             .current
@@ -1194,8 +1197,24 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         }
         self.value(n, depth)
     }
-    fn plain_operand(&mut self, n: h::NodeId) -> Result<bool, Box<Error>> {
-        Ok(self.l.m.hir().node(n).kind == H::Literal || self.local_operand(n)?.is_some())
+    // Look through a straight arithmetic chain. A block, call, or other
+    // expression can change the left operand before it is consumed.
+    fn plain_operand(&mut self, mut n: h::NodeId) -> Result<bool, Box<Error>> {
+        let hir = self.l.m.hir();
+        loop {
+            let node = hir.node(n);
+            self.l.b.work(1)?;
+            match (node.kind, node.form) {
+                (H::Group, Form::Single { child }) => n = child,
+                (H::Binary, Form::Binary { left, right, .. })
+                    if hir.node(right).kind == H::Literal =>
+                {
+                    n = left
+                }
+                (H::Literal, _) => return Ok(true),
+                _ => return Ok(self.local_operand(n)?.is_some()),
+            }
+        }
     }
     fn read(
         &mut self,

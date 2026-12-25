@@ -28,6 +28,7 @@ const OP_CAPTURE_READ: u8 = Opcode::CaptureRead as u8;
 const OP_GLOBAL_READ: u8 = Opcode::GlobalRead as u8;
 const OP_JUMP: u8 = Opcode::Jump as u8;
 const OP_BRANCH_BOOL: u8 = Opcode::BranchBool as u8;
+const OP_BRANCH_TRUE: u8 = Opcode::BranchTrue as u8;
 const OP_BRANCH_NULL: u8 = Opcode::BranchNull as u8;
 const OP_BRANCH_PROVIDED: u8 = Opcode::BranchProvided as u8;
 const OP_FOR_RANGE_INIT: u8 = Opcode::ForRangeInit as u8;
@@ -249,6 +250,7 @@ impl Vm {
                             | OP_MOVE
                             | OP_LOAD_UNINIT
                             | OP_BRANCH_BOOL
+                            | OP_BRANCH_TRUE
                             | OP_BRANCH_NULL
                             | OP_BRANCH_PROVIDED
                             | OP_FOR_RANGE_INIT
@@ -361,11 +363,15 @@ impl Vm {
                     advance!(next_pc);
                 }
                 OP_JUMP => advance!(word.jump(pc)),
-                OP_BRANCH_BOOL => {
+                OP_BRANCH_BOOL | OP_BRANCH_TRUE => {
                     let Some(flag) = read!(a).as_bool() else {
                         fault!(FaultKind::Type)
                     };
-                    advance!(if flag { next_pc } else { word.branch(pc) });
+                    advance!(if flag == (op_u8 == OP_BRANCH_TRUE) {
+                        word.branch(pc)
+                    } else {
+                        next_pc
+                    });
                 }
                 OP_BRANCH_PROVIDED => {
                     advance!(if self.active.stack[reg_base + a as usize].is_uninit() {
@@ -399,7 +405,7 @@ impl Vm {
                     let base = reg_base + a as usize;
                     if cursor.tag() == ValueTag::Null {
                         self.active.stack[base + 3] = Value::NULL;
-                        advance!(word.branch(pc));
+                        advance!(next_pc);
                     }
                     let (Some(n), Some(end), Some(inclusive)) = (
                         self.heap.as_int(cursor),
@@ -410,7 +416,7 @@ impl Vm {
                     };
                     if n > end || (n == end && !inclusive) {
                         self.active.stack[base + 3] = Value::NULL;
-                        advance!(word.branch(pc));
+                        advance!(next_pc);
                     }
                     let next = if n == end {
                         Value::NULL
@@ -420,12 +426,12 @@ impl Vm {
                         let next = wide_int!(n + 1);
                         self.active.stack[base] = next;
                         self.active.stack[base + 3] = cursor;
-                        pc = next_pc;
+                        pc = word.branch(pc);
                         continue;
                     };
                     self.active.stack[base] = next;
                     self.active.stack[base + 3] = cursor;
-                    advance!(next_pc);
+                    advance!(word.branch(pc));
                 }
                 OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_REM | OP_BIT_AND | OP_BIT_OR
                 | OP_BIT_XOR | OP_SHL | OP_SHR | OP_LT | OP_LE | OP_GT | OP_GE | OP_NEG

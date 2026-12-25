@@ -778,6 +778,7 @@ fn readonly(
             | bc::Opcode::MakeDict
             | bc::Opcode::Jump
             | bc::Opcode::BranchBool
+            | bc::Opcode::BranchTrue
             | bc::Opcode::BranchNull
     ) {
         Ok(())

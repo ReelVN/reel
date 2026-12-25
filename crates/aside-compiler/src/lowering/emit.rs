@@ -24,8 +24,9 @@ fn source_run(
 // when layout cannot put that block immediately after the condition.
 fn bridge(term: &Terminator, next: Option<&BlockId>) -> Option<BlockId> {
     let target = match term {
-        Terminator::BranchBool { yes, .. } | Terminator::ForRangeStep { yes, .. } => yes,
-        Terminator::BranchProvided { no, .. } => no,
+        Terminator::BranchBool { no, .. } if Some(no) == next => return None,
+        Terminator::BranchBool { yes, .. } => yes,
+        Terminator::BranchProvided { no, .. } | Terminator::ForRangeStep { no, .. } => no,
         Terminator::BranchNull { value_block, .. } => value_block,
         _ => return None,
     };
@@ -34,7 +35,7 @@ fn bridge(term: &Terminator, next: Option<&BlockId>) -> Option<BlockId> {
 
 pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
     let b = &mut ir.budget;
-    for f in ir.functions.drain(..) {
+    for mut f in ir.functions.drain(..) {
         b.span = f.span;
         let mut pcs = b.filled(f.blocks.len(), None)?;
         let mut boundaries = Vec::new();
@@ -48,12 +49,22 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 .ok_or_else(|| b.error(ErrorKind::InvalidIr, "invalid/duplicate block layout"))?;
             *entry = Some(count);
             boundaries.push(count);
-            let block = &f.blocks[block.0 as usize];
+            let block = &mut f.blocks[block.0 as usize];
             let Some((term, span)) = &block.terminator else {
                 return Err(b.error(ErrorKind::InvalidIr, "unterminated block"));
             };
-            let extra = bridge(term, f.layout.get(position + 1)).is_some();
-            if extra {
+            let next = f.layout.get(position + 1);
+            // A nonempty block already owns a PC and an exception boundary.
+            // Its straight-line successor needs no explicit jump.
+            if matches!(term, Terminator::Jump(id) if Some(id) == next)
+                && !block.operations.is_empty()
+            {
+                count += block.operations.len() as u32;
+                block.terminator = None;
+                continue;
+            }
+            let extra = bridge(term, next).is_some();
+            if extra || matches!(term, Terminator::Jump(_)) {
                 b.span = *span;
                 if b.stats.instructions >= b.limits.max_instructions {
                     return Err(b.error(ErrorKind::Limit, "instruction limit"));
@@ -77,8 +88,12 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 source_run(output, source(ir.source, op.span), b)?;
                 output.code.push(op.instruction);
             }
-            let (term, span) = block.terminator.take().expect("checked terminator");
-            let fallback = bridge(&term, f.layout.get(position + 1));
+            b.release(std::mem::take(&mut block.operations));
+            let Some((term, span)) = block.terminator.take() else {
+                continue;
+            };
+            let next = f.layout.get(position + 1);
+            let fallback = bridge(&term, next);
             let instruction = match term {
                 Terminator::Jump(id) => {
                     bc::Instruction::new(bc::Opcode::Jump, target(&pcs, id, b)?, 0, 0)
@@ -86,16 +101,24 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 Terminator::Leave(id) => {
                     bc::Instruction::new(bc::Opcode::Leave, target(&pcs, id, b)?, 0, 0)
                 }
+                Terminator::BranchBool { value, yes, no } if Some(&no) == next => {
+                    bc::Instruction::new(
+                        bc::Opcode::BranchTrue,
+                        value.operand(),
+                        target(&pcs, yes, b)?,
+                        0,
+                    )
+                }
                 Terminator::BranchBool { value, no, .. } => bc::Instruction::new(
                     bc::Opcode::BranchBool,
                     value.operand(),
                     target(&pcs, no, b)?,
                     0,
                 ),
-                Terminator::ForRangeStep { base, no, .. } => bc::Instruction::new(
+                Terminator::ForRangeStep { base, yes, .. } => bc::Instruction::new(
                     bc::Opcode::ForRangeStep,
                     base.operand(),
-                    target(&pcs, no, b)?,
+                    target(&pcs, yes, b)?,
                     0,
                 ),
                 Terminator::BranchProvided { value, yes, .. } => bc::Instruction::new(
@@ -135,8 +158,6 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                     0,
                 ));
             }
-            let ops = std::mem::take(&mut block.operations);
-            b.release(ops);
         }
         let regions_capacity = f.regions.capacity() * size_of::<Region>();
         for region in f.regions {
