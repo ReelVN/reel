@@ -425,6 +425,17 @@ impl AudioActivityService {
             .find(|entry| entry.id == id && entry.terminal.is_none())
             .map_or(0., |entry| entry.playback.level())
     }
+    /// Check that a held voice and every submitted segment have PCM at their
+    /// requested positions. A failed decoder aborts handoff before startup.
+    pub fn prepared(&self, id: MediaId) -> Result<bool, String> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.id == id && entry.terminal.is_none())
+            .ok_or("audio ended before handoff")?
+            .playback
+            .prepared()
+    }
     pub fn snapshot(&self, id: MediaId) -> Option<AudioActivitySnapshot<'_>> {
         let e = self.entries.iter().flatten().find(|e| e.id == id)?;
         let (cursor, terminal) = if let Some(settled) = e.terminal {

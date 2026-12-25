@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 剧情跳转等目标音频位置及后续队列准备好后再切换音乐。Rust 宿主可用 `AudioActivityService::prepared` 查询待播放音轨。流式读取途中暂停或调速，下一条符合条件的音轨会被唤醒。
+- 帧末绘制组的裁剪范围不再影响整帧淡化。渲染目标预算紧张时，WGPU 选择截图画质会把对齐后的读回缓冲计入用量。
 - 编译器和 `package-size` 现在把共享程序头计入常驻内存，VM 加载时只计一次。
 - 编译器和 UI 测量改用 Cargo 直接运行，删除 `reel-dev compiler-probe` 和 `reel-dev measure` 包装命令。具体命令见[仓库工具](crates/reel-dev/README.md)。
 - 性能采集保留帧提交间隔、实测阶段耗时和内存采样。删除 `--vm-timing`、Rust 性能开关、请求字段 `vm_timing` 和过时的解释器报表。旧采集请求需用 `reel-dev` 重新生成。

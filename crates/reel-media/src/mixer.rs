@@ -815,6 +815,22 @@ impl PlaybackBounds {
     fn time(&self, frame: usize) -> Duration {
         Duration::from_secs_f64(frame as f64 / f64::from(self.sample_rate))
     }
+    fn error(&self) -> Option<String> {
+        let source = self.source.as_ref()?;
+        if let Some(error) = source.error() {
+            return Some(error);
+        }
+        let length = source.len();
+        if length != usize::MAX
+            && (self.explicit_end && self.frames > length
+                || self.loop_region.is_some_and(|(from, to)| {
+                    from >= length || !self.source_loop_end && to > length
+                }))
+        {
+            return Some("audio interval exceeds the actual source end".into());
+        }
+        None
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StopRequest {
@@ -858,21 +874,23 @@ impl Playback {
     /// A worker error or interval invalidated when an unknown source reaches EOF.
     pub fn error(&self) -> Option<String> {
         let current = self.queue_cursor().0;
-        let bounds = &self.bounds.iter().find(|(item, _)| *item == current)?.1;
-        let source = bounds.source.as_ref()?;
-        if let Some(error) = source.error() {
-            return Some(error);
+        self.bounds
+            .iter()
+            .find(|(item, _)| *item == current)?
+            .1
+            .error()
+    }
+    pub(crate) fn prepared(&self) -> Result<bool, String> {
+        let mut ready = true;
+        for (_, bounds) in &self.bounds {
+            if let Some(control) = bounds.control.as_ref().and_then(std::sync::Weak::upgrade) {
+                ready &= control.prepared();
+            }
+            if let Some(error) = bounds.error() {
+                return Err(error);
+            }
         }
-        let length = source.len();
-        if length != usize::MAX
-            && (bounds.explicit_end && bounds.frames > length
-                || bounds.loop_region.is_some_and(|(from, to)| {
-                    from >= length || !bounds.source_loop_end && to > length
-                }))
-        {
-            return Some("audio interval exceeds the actual source end".into());
-        }
-        None
+        Ok(ready)
     }
     /// Synchronize streaming decoders and return their segment and source position.
     pub fn queue_cursor(&self) -> (u64, f64) {

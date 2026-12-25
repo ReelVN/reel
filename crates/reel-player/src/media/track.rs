@@ -231,15 +231,16 @@ impl Entry {
             .map_or(self.current.item, |segment| segment.clip.item)
     }
 
-    pub(super) fn prepared(&self) -> Result<bool, String> {
+    pub(super) fn prepared(&self, output: &SessionOutput) -> Result<bool, String> {
         match &self.phase {
             Phase::Done(MediaResult::Failed(error)) => Err(error.clone()),
             Phase::Done(_) => Err("audio was stopped before presentation".into()),
-            Phase::Preparing(Preparation::Ready(_)) | Phase::Attached(_) => Ok(self
-                .queue
-                .iter()
-                .all(|s| matches!(s.pending, None | Some(Preparation::Ready(_))))),
-            _ => Ok(false),
+            Phase::Attached(id) => Ok(output
+                .service()
+                .ok_or("audio output unavailable")?
+                .prepared(*id)?
+                && self.queue.iter().all(|s| s.pending.is_none())),
+            Phase::Preparing(_) => Ok(false),
         }
     }
     pub(super) fn same_music(&self, target: &Self) -> bool {
@@ -477,11 +478,8 @@ impl Entry {
         if let Phase::Preparing(pending) = &mut self.phase {
             loader.submit(id, &mut self.current, pending)?;
         }
-        let attached = if self.paused {
-            None
-        } else {
-            self.attach(output)?
-        };
+        // A held voice can accept a seek and its queue without starting the device.
+        let attached = self.attach(output)?;
         let mut accepting = self.voice();
         let mut submitted = self.current.item;
         for segment in &mut self.queue {

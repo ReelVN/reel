@@ -1,14 +1,14 @@
 use super::*;
-use std::sync::atomic::AtomicUsize;
+use std::sync::Mutex;
 use std::time::Instant;
 
 #[derive(Debug)]
 struct Factory {
-    calls: Arc<AtomicUsize>,
+    calls: Arc<Mutex<usize>>,
     fail: bool,
 }
 struct Decoder {
-    calls: Arc<AtomicUsize>,
+    calls: Arc<Mutex<usize>>,
     frame: usize,
     packet: [Frame; 128],
     fail: bool,
@@ -42,7 +42,7 @@ impl AudioDecoder for Decoder {
         Ok(frame)
     }
     fn decode(&mut self, _: &AtomicBool) -> Result<bool, String> {
-        self.calls.fetch_add(1, Ordering::AcqRel);
+        *self.calls.lock().unwrap() += 1;
         if self.fail {
             return Err("first PCM decode failed".into());
         }
@@ -64,7 +64,7 @@ fn pool() -> BudgetPool {
 }
 fn prepare(
     pool: &BudgetPool,
-    calls: Arc<AtomicUsize>,
+    calls: Arc<Mutex<usize>>,
     fail: bool,
     cancelled: &AtomicBool,
 ) -> Result<DecodedSound, String> {
@@ -92,9 +92,9 @@ fn wait(mut predicate: impl FnMut() -> bool) {
 #[test]
 fn first_block_precedes_preparation_and_held_seek_wakes_without_pcm() {
     let pool = pool();
-    let calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(0));
     let mut sound = prepare(&pool, calls.clone(), false, &AtomicBool::new(false)).unwrap();
-    assert!(calls.load(Ordering::Acquire) > 0);
+    assert!(*calls.lock().unwrap() > 0);
     assert_eq!(sound.data.frames.frame(0), Some(Frame::ZERO));
     let control = sound.control.as_ref().unwrap().upgrade().unwrap();
     sound.seek(Duration::from_secs_f64(4096. / 48000.));
@@ -108,21 +108,21 @@ fn first_block_precedes_preparation_and_held_seek_wakes_without_pcm() {
 #[test]
 fn first_decode_failure_and_pre_cancel_return_without_admission() {
     let pool = pool();
-    let calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(0));
     assert_eq!(
         prepare(&pool, calls.clone(), true, &AtomicBool::new(false)).unwrap_err(),
         "first PCM decode failed"
     );
     wait(|| pool.usage().bytes == 0);
-    let before = calls.load(Ordering::Acquire);
+    let before = *calls.lock().unwrap();
     assert!(prepare(&pool, calls.clone(), false, &AtomicBool::new(true)).is_err());
-    assert_eq!(calls.load(Ordering::Acquire), before);
+    assert_eq!(*calls.lock().unwrap(), before);
 }
 #[test]
 fn pause_preserves_playback_and_future_segments_progress_without_control_poll() {
     let pool = pool();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let sound = prepare(&pool, calls, false, &AtomicBool::new(false)).unwrap();
+    let calls = Arc::new(Mutex::new(0));
+    let sound = prepare(&pool, calls.clone(), false, &AtomicBool::new(false)).unwrap();
     let format = AudioFormat::new(
         48_000,
         crate::SampleFormat::F32,
@@ -147,6 +147,11 @@ fn pause_preserves_playback_and_future_segments_progress_without_control_poll() 
     .unwrap();
     let mut fill = mixer.take_fill().unwrap();
     let mut playback = mixer.play_in_mode(AudioGroup::Music, sound, true).unwrap();
+    let stalled = calls.lock().unwrap();
+    playback.seek(Duration::from_secs_f64(4096. / 48000.));
+    assert!(!playback.prepared().unwrap());
+    drop(stalled);
+    wait(|| playback.prepared().unwrap());
     mixer.start(&playback);
     playback.pause();
     fill(&mut [0.; 128]);
@@ -160,7 +165,7 @@ fn pause_preserves_playback_and_future_segments_progress_without_control_poll() 
     playback.suspend_decode(false);
     let next = prepare(
         &pool,
-        Arc::new(AtomicUsize::new(0)),
+        Arc::new(Mutex::new(0)),
         false,
         &AtomicBool::new(false),
     )

@@ -1,4 +1,4 @@
-use super::track::{Preparation, Startup};
+use super::track::Startup;
 use super::*;
 use crate::{assets::AssetOptions};
 use reel_core::budget::OwnedBytes;
@@ -263,6 +263,12 @@ fn long_audio_streams_seeks_and_retires_with_bounded_pcm() {
     music.source = source.clone();
     music.group = AudioGroup::Music;
     let id = first.play_audio(music, false).unwrap();
+    assert!(!first.audio_prepared(id).unwrap());
+    until(|| {
+        first.maintain(Duration::ZERO);
+        first.audio_prepared(id).unwrap()
+    });
+    assert!(!first.started(id).unwrap());
     first.commit_audio(id);
     let mut peak = 0f32;
     until(|| {

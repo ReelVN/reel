@@ -416,7 +416,7 @@ impl MediaBackend for MediaPlayer {
         self.entries
             .get(&id)
             .ok_or("audio preparation was cancelled")?
-            .prepared()
+            .prepared(&self.audio)
     }
     fn same_music(&self, playing: MediaId, held: MediaId) -> bool {
         matches!((self.entries.get(&playing),self.entries.get(&held)),(Some(a),Some(b)) if a.same_music(b))

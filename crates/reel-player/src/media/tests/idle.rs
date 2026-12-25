@@ -25,11 +25,9 @@ fn silent_session_and_paused_preparation_keep_native_output_unstarted() {
     player.commit_audio(id);
     until(|| {
         player.maintain(Duration::ZERO);
-        matches!(
-            player.entries[&id].phase,
-            Phase::Preparing(Preparation::Ready(_))
-        )
+        player.audio_prepared(id).unwrap()
     });
+    assert!(!player.started(id).unwrap());
     player.suspend();
     player.resume();
     assert_eq!(state(&output), AudioState::Stopped);

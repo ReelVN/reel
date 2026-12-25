@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Story jumps now wait for the requested audio position and queued segments before switching music. Rust hosts can check a held voice with `AudioActivityService::prepared`. Pausing or changing speed during a stream read wakes the next eligible decoder.
+- A clipped group at the end of a frame no longer crops the whole crossfade. WGPU includes the aligned readback buffer when selecting screenshot quality under a tight target budget.
 - The compiler and `package-size` now include the shared program header in retained memory. VM admission charges it once.
 - Run the compiler and UI measurements directly through Cargo. The `reel-dev compiler-probe` and `reel-dev measure` wrappers have been removed. [Repository tools](crates/reel-dev/README.md) lists the commands.
 - Performance captures retain frame intervals, measured phase times and memory samples. The `--vm-timing` flag, Rust profiling switch, request field `vm_timing` and obsolete interpreter reports have been removed. Regenerate capture requests with `reel-dev`.
