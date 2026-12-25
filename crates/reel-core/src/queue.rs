@@ -61,19 +61,17 @@ impl<R, E> Queue<R, E> {
         deadline: Option<ReadDeadline>,
         prepare: impl FnOnce(T) -> R,
     ) -> Result<(), Rejected<T>> {
-        let ordinary = || {
-            self.jobs
-                .iter()
-                .filter(|j| j.priority != Priority::Realtime)
-                .count()
-        };
+        let ordinary = |p| p != Priority::Realtime;
+        let queued = self.jobs.iter().filter(|job| ordinary(job.priority));
         let reason = if self.limits.max_requests == 0 {
             RejectReason::new(RejectCode::Unsupported, "queue is disabled")
         } else if bytes > self.limits.max_bytes {
             RejectReason::invalid("request exceeds queue byte limit")
         } else if self.jobs.len() == self.limits.max_requests as usize
             || bytes > self.limits.max_bytes - self.bytes
-            || priority != Priority::Realtime && ordinary() >= self.ordinary
+            || ordinary(priority)
+                && self.jobs.len() >= self.ordinary
+                && queued.count() >= self.ordinary
         {
             RejectReason::new(RejectCode::Busy, "request queue full")
         } else {
