@@ -7,40 +7,28 @@ impl Cache {
     pub fn upload_instances(
         &self,
         gpu: &Gpu,
-        budgets: &Budgets,
-        local: &Budgets,
         batch: &Batch,
-        policy: &UploadPolicy,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> Result<(Storage, BudgetTicket), GpuError> {
+    ) -> Result<Storage, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryUpload);
         let requested = Capacity {
             vertices: (size_of::<Template>() + size_of_val(batch.instances.as_slice())) as u64,
             indices: size_of_val(&INDICES) as u64,
             index_format: crate::common::indices::Format::U16,
         };
-        let mut pool = self.pool.lock().unwrap();
-        if policy.reuse
-            && let Some(storage) = pool.take_eligible(requested, |b| b.instances.is_some(), |_| 0)
-            && let Ok(ticket) = local.transient.reserve(storage.ticket.bytes())
+        if let Some(storage) =
+            self.pool
+                .lock()
+                .unwrap()
+                .take_eligible(requested, |b| b.instances.is_some(), |_| 0)
         {
             storage.storage.upload_instances(encoder, batch)?;
-            policy.optional.set(true);
-            return Ok((storage, ticket));
+            return Ok(storage);
         }
         let stage_bytes = requested.vertices.next_multiple_of(wgpu::MAP_ALIGNMENT);
-        let metadata = (size_of::<Allocation<Buffers>>() + size_of::<wgpu::Buffer>()) as u64;
-        let limit = gpu.limits.transient_bytes;
-        let immutable_bytes = requested.bytes() + metadata;
-        let reusable_bytes = immutable_bytes + stage_bytes + Staging::STATE_BYTES;
-        let reusable = policy.reuse && reusable_bytes <= local.transient.available_bytes();
-        let bytes = if reusable {
-            reusable_bytes
-        } else {
-            immutable_bytes
-        };
-        let (ticket, local_ticket) = reserve_storage(&mut pool, budgets, local, bytes, limit)?;
-        drop(pool);
+        if stage_bytes > gpu.device.limits().max_buffer_size {
+            return Err(GpuError::InvalidSize);
+        }
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
         let create = |label, contents, usage| {
             gpu.device
@@ -50,12 +38,7 @@ impl Cache {
                     usage,
                 })
         };
-        let usage = wgpu::BufferUsages::VERTEX
-            | if reusable {
-                wgpu::BufferUsages::COPY_DST
-            } else {
-                wgpu::BufferUsages::empty()
-            };
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
         let vertices = create(
             "reel quad template",
             bytemuck::bytes_of(&batch.template),
@@ -71,26 +54,19 @@ impl Cache {
             bytemuck::cast_slice(&INDICES),
             wgpu::BufferUsages::INDEX,
         );
-        let staging = reusable.then(|| Staging::new(gpu, stage_bytes, "reel instance upload"));
+        let staging = Staging::new(gpu, stage_bytes, "reel instance upload");
         gpu.check()?;
         reel_core::profile::geometry_upload(requested.bytes());
-        if reusable {
-            policy.optional.set(true);
-        }
-        Ok((
-            Box::new(Allocation {
-                capacity: requested,
-                ticket,
-                storage: Buffers {
-                    vertices,
-                    indices,
-                    instances: Some(instances),
-                    staging,
-                    layout: None,
-                },
-            }),
-            local_ticket,
-        ))
+        Ok(Box::new(Allocation {
+            capacity: requested,
+            storage: Buffers {
+                vertices,
+                indices,
+                instances: Some(instances),
+                staging,
+                layout: None,
+            },
+        }))
     }
 }
 impl Buffers {
@@ -99,10 +75,7 @@ impl Buffers {
         encoder: &mut wgpu::CommandEncoder,
         batch: &Batch,
     ) -> Result<(), GpuError> {
-        let staging = self
-            .staging
-            .as_ref()
-            .expect("only reusable instance buffers enter pool");
+        let staging = &self.staging;
         let template_bytes = size_of::<Template>() as u64;
         let instance_bytes = size_of_val(batch.instances.as_slice()) as u64;
         {

@@ -48,7 +48,7 @@ impl Context<'_> {
         }) {
             self.expand_instances()?;
         }
-        let geometry = Batch::new(&input, self.mesh_allocation())?;
+        let geometry = Batch::new(&input)?;
         if geometry.instances.is_empty() {
             return Ok(true);
         }
@@ -96,7 +96,7 @@ impl Context<'_> {
                 && pending.size == self.state.size
             {
                 if pending.geometry.can_merge(&geometry) {
-                    pending.geometry.merge(geometry)?;
+                    pending.geometry.merge(geometry);
                     pending.state.scissor = pending.geometry.scissor(pending.clip, pending.size);
                     self.instance_batch = Some(pending);
                     return Ok(true);
@@ -163,18 +163,9 @@ impl Context<'_> {
             pending.state.opaque,
         )?;
         let (group, offset) = pending.state.brush(&mut self.uniforms, &self.pipelines)?;
-        let (storage, local) = self.geometry_cache.upload_instances(
-            self.gpu,
-            self.budgets,
-            &self.budget_scope,
-            &pending.geometry,
-            self.geometry_policy,
-            &mut self.encoder,
-        )?;
-        self.tickets.push(super::super::renderer::Reservation {
-            _shared: None,
-            _local: local,
-        });
+        let storage =
+            self.geometry_cache
+                .upload_instances(self.gpu, &pending.geometry, &mut self.encoder)?;
         self.geometry.push(storage);
         let storage = &self.geometry.last().unwrap().storage;
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

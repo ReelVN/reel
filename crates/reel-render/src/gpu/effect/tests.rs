@@ -370,7 +370,6 @@ fn coverage_plan_retains_source_and_preserves_mask_grid() {
             &Default::default(),
             crate::common::target_plan::MaskExecution::Inline,
             &Default::default(),
-            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(pixels, if variant { 41472 } else { 60672 });

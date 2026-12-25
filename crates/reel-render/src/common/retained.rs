@@ -1,12 +1,7 @@
 //! Retained GPU inputs and the exact command frontier of one preparation phase.
 #[cfg(test)]
 mod tests;
-use super::{
-    GpuError,
-    renderer::{Budgets, Reservation, reserve},
-    scopes::push_stack,
-};
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use super::GpuError;
 use reel_ui::bridge::CandidateKey;
 use reel_ui::frame::{
     FrameDraw, FrameDrawing, FrameOp, LocalId, RecordingSource, RenderFrame, RetainedScene,
@@ -27,7 +22,6 @@ pub(crate) struct Key {
     bytes: Vec<u8>,
     recordings: Vec<(RecordingSource, LocalId)>,
     anchor: usize,
-    _reservation: Reservation,
 }
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
@@ -166,9 +160,6 @@ impl Key {
         transition: &SceneTransition,
         parent: Option<Arc<Key>>,
         domain: ([u32; 2], [f64; 2]),
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
     ) -> Result<Arc<Self>, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::RetainedPlan);
         let count = drawing
@@ -177,30 +168,6 @@ impl Key {
             .position(|candidate| std::ptr::eq(candidate, transition))
             .expect("retained dependency belongs to this drawing");
         let prefix = drawing.commands().slice(..transition.commands.start);
-        let paths = prefix
-            .iter()
-            .filter_map(|command| drawing.recording(command.origin))
-            .map(|(source, _)| std::mem::size_of_val(source.mask_path()))
-            .sum::<usize>();
-        let temporary = reserve(
-            &budgets.transient,
-            &local.transient,
-            (count
-                * size_of::<(
-                    usize,
-                    f32,
-                    Option<&reel_ui::frame::FrameImageMask>,
-                    [f64; 6],
-                    [f64; 6],
-                    [f64; 6],
-                    Range<usize>,
-                )>()
-                + prefix.len()
-                    * (size_of::<PaintDependency<'_>>() + size_of::<(RecordingSource, LocalId)>())
-                + paths) as u64,
-            limit,
-            "retained dependencies",
-        )?;
         let mut recordings = Vec::with_capacity(prefix.len());
         let dependencies = prefix
             .iter()
@@ -254,27 +221,7 @@ impl Key {
             drawing.masks(),
             &prior,
         );
-        let size = postcard::experimental::serialized_size(&descriptor)
-            .map_err(|_| GpuError::InvalidSize)?;
-        let reservation = reserve(
-            &budgets.transient,
-            &local.transient,
-            (size
-                + size_of::<Self>()
-                + count * size_of::<RetainedScene>()
-                + recordings.capacity() * size_of::<(RecordingSource, LocalId)>()
-                + recordings
-                    .iter()
-                    .map(|(source, _)| std::mem::size_of_val(source.mask_path()))
-                    .sum::<usize>()) as u64,
-            limit,
-            "retained dependencies",
-        )?;
-        let mut bytes = vec![0; size];
-        postcard::to_slice(&descriptor, &mut bytes).map_err(|_| GpuError::InvalidSize)?;
-        drop(dependencies);
-        drop(prior);
-        drop(temporary);
+        let bytes = postcard::to_allocvec(&descriptor).map_err(|_| GpuError::InvalidSize)?;
         Ok(Arc::new(Self {
             parent,
             previous: transition.previous.clone(),
@@ -285,7 +232,6 @@ impl Key {
             bytes,
             recordings,
             anchor: transition as *const _ as usize,
-            _reservation: reservation,
         }))
     }
 }
@@ -308,14 +254,12 @@ struct Slot<T, Q> {
 }
 struct Slots<T, Q> {
     entries: Vec<Slot<T, Q>>,
-    storage: Option<BudgetTicket>,
     next: usize,
 }
 impl<T, Q> Default for Slots<T, Q> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            storage: None,
             next: 1,
         }
     }
@@ -387,8 +331,6 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
         key: Arc<Key>,
         quality: Q,
         candidate: CandidateKey,
-        pool: &BudgetPool,
-        limit: u64,
     ) -> Result<usize, GpuError> {
         let mut slots = self.0.lock().unwrap();
         if let Some(index) = slots
@@ -408,39 +350,6 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
                 return Ok(slot.token);
             }
             slots.entries.remove(index);
-        }
-        if slots.entries.len() == slots.entries.capacity() {
-            let old = slots.entries.capacity() * size_of::<Slot<T, Q>>();
-            let capacity = slots.entries.capacity().max(1) * 2;
-            let bytes = capacity * size_of::<Slot<T, Q>>();
-            if slots.storage.is_none() {
-                slots.storage = Some(pool.reserve(0).map_err(|_| GpuError::Pressure {
-                    domain: "retained cache",
-                    category: Some(pool.category()),
-                    requested: bytes as u64,
-                    available: limit.saturating_sub(pool.usage().bytes),
-                })?);
-            }
-            slots
-                .storage
-                .as_mut()
-                .unwrap()
-                .resize((old + bytes) as u64)
-                .map_err(|_| GpuError::Pressure {
-                    domain: "retained cache",
-                    category: Some(pool.category()),
-                    requested: bytes as u64,
-                    available: limit.saturating_sub(pool.usage().bytes),
-                })?;
-            let additional = capacity - slots.entries.len();
-            slots.entries.reserve_exact(additional);
-            let bytes = (slots.entries.capacity() * size_of::<Slot<T, Q>>()) as u64;
-            slots
-                .storage
-                .as_mut()
-                .unwrap()
-                .resize(bytes)
-                .expect("releasing temporary metadata overlap");
         }
         let token = slots.next;
         slots.next = token.checked_add(1).ok_or(GpuError::IdentityExhausted)?;
@@ -498,7 +407,6 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
     pub(crate) fn clear(&self) {
         let mut slots = self.0.lock().unwrap();
         slots.entries = Vec::new();
-        slots.storage = None;
     }
 }
 pub(crate) struct Entry {
@@ -530,30 +438,14 @@ struct Cursor<'a> {
 impl Plan {
     /// Select only the prefix and old-side task on a miss. The immutable candidate
     /// resumes after that task's fence, with its completed output as an input.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one candidate dependency graph and its bounded cache admission"
-    )]
     pub(crate) fn collect<'a>(
         frames: impl Iterator<Item = &'a RenderFrame> + Clone,
         size: [u32; 2],
         capture: bool,
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
         mut lookup: impl FnMut(&Arc<Key>) -> Option<Input>,
-        mut allocate: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Self, GpuError> {
-        let sources =
-            super::source_plan::Plan::collect(frames.clone(), capture, budgets, local, limit)?;
-        let occlusion = super::occlusion_plan::Plan::collect(
-            frames.clone(),
-            size,
-            capture,
-            budgets,
-            local,
-            limit,
-        )?;
+        let sources = super::source_plan::Plan::collect(frames.clone(), capture)?;
+        let occlusion = super::occlusion_plan::Plan::collect(frames.clone(), size, capture);
         if capture
             || frames
                 .clone()
@@ -578,11 +470,7 @@ impl Plan {
                 0,
                 None,
                 (size, frame.info().logical_size),
-                budgets,
-                local,
-                limit,
                 &mut lookup,
-                &mut allocate,
             )? {
                 break;
             }
@@ -591,10 +479,6 @@ impl Plan {
         Ok(plan)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one retained dependency traversal and its admission"
-    )]
     fn walk(
         &mut self,
         drawing: &FrameDrawing,
@@ -602,28 +486,20 @@ impl Plan {
         context: usize,
         seed: Option<Arc<Key>>,
         domain: ([u32; 2], [f64; 2]),
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
         lookup: &mut impl FnMut(&Arc<Key>) -> Option<Input>,
-        allocate: &mut impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<bool, GpuError> {
         let mut stack = Vec::new();
-        push_stack(
-            &mut stack,
-            Cursor {
-                drawing,
-                next: range.start,
-                transition: drawing
-                    .transitions()
-                    .partition_point(|t| t.commands.start < range.start),
-                range,
-                context,
-                seed,
-                finish: None,
-            },
-            &mut *allocate,
-        )?;
+        stack.push(Cursor {
+            drawing,
+            next: range.start,
+            transition: drawing
+                .transitions()
+                .partition_point(|t| t.commands.start < range.start),
+            range,
+            context,
+            seed,
+            finish: None,
+        });
         while let Some(cursor) = stack.last_mut() {
             let drawing = cursor.drawing;
             let Some(transition) = drawing
@@ -631,7 +507,7 @@ impl Plan {
                 .get(cursor.transition)
                 .filter(|transition| transition.commands.end <= cursor.range.end)
             else {
-                self.span(drawing, cursor.next..cursor.range.end, allocate)?;
+                self.span(drawing, cursor.next..cursor.range.end);
                 if let Some(index) = stack.pop().unwrap().finish {
                     self.warm = Some(index);
                     return Ok(true);
@@ -639,66 +515,40 @@ impl Plan {
                 continue;
             };
             cursor.transition += 1;
-            self.span(drawing, cursor.next..transition.commands.start, allocate)?;
+            self.span(drawing, cursor.next..transition.commands.start);
             cursor.next = transition.commands.end;
-            let key = Key::new(
-                drawing,
-                transition,
-                cursor.seed.clone(),
-                domain,
-                budgets,
-                local,
-                limit,
-            )?;
+            let key = Key::new(drawing, transition, cursor.seed.clone(), domain)?;
             let input = lookup(&key);
             reel_core::profile::retained_cache(input.is_some(), key.bytes.len() as u64);
             let key = input.as_ref().map_or(key, |input| input.key.clone());
             let index = self.entries.len();
-            push_stack(
-                &mut self.entries,
-                Entry {
-                    parent: cursor.context,
-                    transition: transition as *const _ as usize,
-                    key: key.clone(),
-                    input,
-                },
-                &mut *allocate,
-            )?;
+            self.entries.push(Entry {
+                parent: cursor.context,
+                transition: transition as *const _ as usize,
+                key: key.clone(),
+                input,
+            });
             if self.entries[index].input.is_none() {
                 let old = transition.previous.drawing();
-                push_stack(
-                    &mut stack,
-                    Cursor {
-                        drawing: old,
-                        range: 0..old.commands().len(),
-                        next: 0,
-                        transition: 0,
-                        context: index + 1,
-                        seed: Some(key),
-                        finish: Some(index),
-                    },
-                    &mut *allocate,
-                )?;
+                stack.push(Cursor {
+                    drawing: old,
+                    range: 0..old.commands().len(),
+                    next: 0,
+                    transition: 0,
+                    context: index + 1,
+                    seed: Some(key),
+                    finish: Some(index),
+                });
                 continue;
             }
-            self.span(drawing, transition.commands.clone(), allocate)?;
+            self.span(drawing, transition.commands.clone());
         }
         Ok(false)
     }
-    fn span(
-        &mut self,
-        drawing: &FrameDrawing,
-        range: Range<usize>,
-        allocate: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    fn span(&mut self, drawing: &FrameDrawing, range: Range<usize>) {
         if !range.is_empty() {
-            push_stack(
-                &mut self.spans,
-                (drawing as *const _ as usize, range),
-                allocate,
-            )?;
+            self.spans.push((drawing as *const _ as usize, range));
         }
-        Ok(())
     }
     pub(crate) fn entry(
         &self,

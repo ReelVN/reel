@@ -134,11 +134,10 @@ impl Context<'_> {
             self.mask_paired(&target, definition, uv, &plan, &values, None)?;
             return Ok(target);
         }
-        if let Some(split) = self.mask_cache.get(
-            &definition.program,
-            definition.parameters,
-            &self.budgets.resources,
-        ) {
+        if let Some(split) = self
+            .mask_cache
+            .get(&definition.program, definition.parameters)
+        {
             self.mask_split(&target, definition, uv, split)?;
             return Ok(target);
         }
@@ -308,7 +307,7 @@ impl Context<'_> {
         uv: Affine,
         split: crate::common::mask::split::Prepared,
     ) -> Result<(), GpuError> {
-        let plan = &split.plan.plan;
+        let plan = &split.plan;
         let count = plan.fetch_count();
         let shader = if count == 1 {
             &self.programs.mask_split_1

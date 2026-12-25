@@ -72,7 +72,6 @@ fn draw_and_clip_strokes_accept_small_miters_without_panic_or_leak() {
                 assert!(!renderer.has_pending());
                 assert_eq!(repeated.targets, cached.targets);
                 assert_eq!(repeated.resources, cached.resources);
-                assert!(repeated.transient <= cached.transient);
             }
         }
     }
@@ -174,7 +173,7 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
     assert!(coverage(&drawn) < 0.95 * coverage(&solid));
 
     let overflowing = frame(stroke_scene(
-        Geometry::Path(curve.clone()),
+        Geometry::Path(curve),
         Stroke::new(8.).with_dashes(-1., [f64::MAX, f64::MAX]),
         false,
     ));
@@ -190,51 +189,13 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
         })
         .unwrap();
     let targets_before = renderer.usage().targets;
-    let mut settled_transient = None;
     for _ in 0..3 {
         assert!(
             matches!(renderer.prepare(&overflowing), Err(GpuError::Unsupported {at: actual, ..}) if actual == at)
         );
         let usage = renderer.usage();
         assert_eq!(usage.targets, targets_before);
-        assert_eq!(
-            *settled_transient.get_or_insert(usage.transient),
-            usage.transient
-        );
         assert!(!renderer.has_pending());
-    }
-
-    // Actual emitted mesh capacity remains governed by the existing quota.
-    let limits = GpuLimits {
-        transient_bytes: 16384,
-        ..Default::default()
-    };
-    let small = renderer_with_limits(limits);
-    let frame = frame(stroke_scene(
-        Geometry::Path(curve),
-        Stroke::new(8.).with_dashes(0., [1., 1.]),
-        false,
-    ));
-    let mut settled_transient = None;
-    for _ in 0..3 {
-        let error = small.prepare(&frame).err().expect("mesh exceeds the quota");
-        assert!(
-            matches!(
-                error,
-                GpuError::Budget {
-                    domain: "mesh scratch",
-                    ..
-                }
-            ),
-            "{error:?}"
-        );
-        let usage = small.usage();
-        assert_eq!(usage.targets, 0);
-        assert_eq!(
-            *settled_transient.get_or_insert(usage.transient),
-            usage.transient
-        );
-        assert!(!small.has_pending());
     }
 }
 
@@ -247,8 +208,7 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
     };
     let mut renderer = renderer_with_limits(limits);
     let mut scene = Scene::new();
-    // One author path exceeds the old 1 MiB tessellation ceiling while the
-    // existing pressure checks still distinguish shared from permanent demand.
+    // Large tessellations share the same target lifetime rules as ordinary draws.
     let mut path = BezPath::new();
     for y in 0..64 {
         for x in 0..128 {
@@ -275,7 +235,6 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
     for _ in 0..limits.max_inflight {
         match renderer.prepare(&simple) {
             Ok(prepared) => {
-                assert!(renderer.usage().transient > 1 << 20);
                 held.push(prepared);
             }
             Err(GpuError::Pressure {

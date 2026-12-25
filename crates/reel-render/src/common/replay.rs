@@ -294,21 +294,14 @@ impl<'a, T> Stream<'a, T> {
     }
 
     /// A cache hit may have advanced the command cursor past the original push.
-    pub(crate) fn push_group(
-        &mut self,
-        mut scope: Scope<'a, T>,
-        push: usize,
-        at: RecordLocation,
-        reserve: impl FnOnce(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    pub(crate) fn push_group(&mut self, mut scope: Scope<'a, T>, push: usize, at: RecordLocation) {
         scope.source_input = self
             .cursor
             .offset()
             .map(|offset| (offset + push, self.transform, scope.scissor));
         let feedback = scope.has_feedback();
-        self.scopes.push(scopes::Kind::Group, at, scope, reserve)?;
+        self.scopes.push(scopes::Kind::Group, at, scope);
         self.feedback_depth += usize::from(feedback);
-        Ok(())
     }
 
     pub(crate) fn pop_scope(

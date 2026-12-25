@@ -205,11 +205,6 @@ impl GroupEffects for Context<'_> {
         let replacement = (retain && bytes != 0)
             .then(|| self.effect_replacement(&output))
             .flatten();
-        let reserve = self.budgets.transient_reservations(
-            &self.budget_scope,
-            self.limits.transient_bytes,
-            &mut self.tickets,
-        );
         if !retain || bytes != 0 && replacement.is_none() {
             let tail = early_reusable
                 && output.effect_cache_allowed
@@ -226,19 +221,14 @@ impl GroupEffects for Context<'_> {
                 pending,
                 tail.then_some((output.slot, &output)),
                 &mut self.target_writes,
-                reserve,
             );
             return Ok(output);
         }
         let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient) else {
             return Ok(output);
         };
-        if !self
-            .frame_effects
-            .retain(candidate, early_reusable, &pinned, bytes, reserve)
-        {
-            return Ok(output);
-        }
+        self.frame_effects
+            .retain(candidate, early_reusable, &pinned, bytes);
         if let Some(replacement) = replacement {
             self.adopt_effect_replacement(replacement);
         }
@@ -346,23 +336,13 @@ impl GroupEffects for Context<'_> {
             compiled
         };
         self.initialize_target(&output, overwrite)?;
-        let mut held = std::mem::take(&mut self.effects);
-        let retained = crate::common::scopes::push_stack(&mut held, compiled.clone(), |bytes| {
-            self.transient(bytes)
-        });
-        self.effects = held;
-        retained?;
+        self.effects.push(compiled.clone());
         let image_capacity = effect.images.len()
             + usize::from(descriptor.source_sampler)
             + usize::from(coverage.is_some());
         let metadata_capacity = effect.images.len() * 2;
         let value_capacity =
             effect.values.len() + 3 + effect.images.len() + usize::from(coverage.is_some());
-        self.transient(
-            (image_capacity * size_of::<&native::Texture>()
-                + metadata_capacity * size_of::<[f32; 4]>()
-                + value_capacity * size_of::<native::UniformValue<'_>>()) as u64,
-        )?;
         let mut images = Vec::with_capacity(image_capacity);
         if descriptor.source_sampler {
             images.push(&source.pixels.expect("sampled effect source").view);
@@ -421,41 +401,12 @@ impl GroupEffects for Context<'_> {
         let mesh = if padded {
             let geometry =
                 effect_plan::implicit_mesh::geometry(&context).ok_or(GpuError::InvalidSize)?;
-            let mut mesh = crate::common::mesh::Mesh::new(self.mesh_allocation());
+            let mut mesh = crate::common::mesh::Mesh::new();
             mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())?;
             index_count = geometry.indices().len() as u32;
             let batch = crate::common::draw_batch::Batch::new(mesh, ())?;
-            let (storage, local, metadata) = super::geometry::upload_batch(
-                self.geometry_cache,
-                self.gpu,
-                self.budgets,
-                &self.budget_scope,
-                self.limits,
-                &batch,
-            )?;
-            self.tickets.push(crate::common::renderer::Reservation {
-                _shared: None,
-                _local: local,
-            });
-            if let Some(local) = metadata {
-                self.tickets.push(crate::common::renderer::Reservation {
-                    _shared: None,
-                    _local: local,
-                });
-            }
-            let mut held = std::mem::take(&mut self.buffers);
-            let result = crate::common::scopes::push_stack(&mut held, storage, |bytes| {
-                self.tickets.push(crate::common::renderer::reserve(
-                    &self.budgets.transient,
-                    &self.budget_scope.transient,
-                    bytes,
-                    self.limits.transient_bytes,
-                    "effect mesh metadata",
-                )?);
-                Ok(())
-            });
-            self.buffers = held;
-            result?;
+            let storage = super::geometry::upload_batch(self.geometry_cache, self.gpu, &batch)?;
+            self.buffers.push(storage);
             Some(&self.buffers.last().unwrap().storage)
         } else {
             None

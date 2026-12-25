@@ -54,12 +54,7 @@ impl<'a> StreamSource<'a> {
         }
     }
 
-    pub(crate) fn groups(
-        &self,
-        cached: Option<Proof>,
-        capture: bool,
-        reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Proof, GpuError> {
+    pub(crate) fn groups(&self, cached: Option<Proof>, capture: bool) -> Proof {
         let cursor = &self.cursor;
         Proof::for_stream(
             cached,
@@ -68,7 +63,6 @@ impl<'a> StreamSource<'a> {
             cursor.offset(),
             cursor.transitions_enabled(),
             capture,
-            reserve,
         )
     }
 }

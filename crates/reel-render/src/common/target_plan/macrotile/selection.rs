@@ -19,25 +19,23 @@ fn recount_selected<'a>(
     excluded: &mut Vec<Range<usize>>,
     storage: &impl Fn([u32; 2]) -> [u32; 2],
     scratch: &mut Scratch,
-    reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-) -> Result<(), GpuError> {
+) {
     excluded.clear();
     for candidate in candidates {
         for span in [
             candidate.events.clone(),
             candidate.release..candidate.release + 1,
         ] {
-            crate::common::scopes::push_stack(excluded, span, &mut *reserve)?;
+            excluded.push(span);
         }
     }
     // Deferred releases follow all window producers, rather than their own
     // producer span. Sorting preserves unrelated owners between those events.
     excluded.sort_unstable_by_key(|span| span.start);
-    recount(events, excluded.iter().cloned(), storage, scratch, reserve)
+    recount(events, excluded.iter().cloned(), storage, scratch)
 }
 
 impl Selection {
-    #[expect(clippy::too_many_arguments, reason = "frozen physical planning inputs")]
     pub(super) fn choose(
         events: &[Event],
         mut candidates: Vec<Candidate>,
@@ -46,7 +44,6 @@ impl Selection {
         fixed: u64,
         limit: u64,
         max_dimension: u32,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Option<Self>, GpuError> {
         if candidates.is_empty() {
             return Ok(None);
@@ -58,7 +55,7 @@ impl Selection {
         let mut chosen = None;
         let mut scratch = Scratch::default();
         let mut excluded = Vec::new();
-        recount(events, std::iter::empty(), &storage, &mut scratch, reserve)?;
+        recount(events, std::iter::empty(), &storage, &mut scratch);
         for mut candidate in candidates {
             recount_selected(
                 events,
@@ -66,8 +63,7 @@ impl Selection {
                 &mut excluded,
                 &storage,
                 &mut scratch,
-                reserve,
-            )?;
+            );
             let base = scratch
                 .cost(pixel_cost)?
                 .checked_add(atlas_bytes)
@@ -146,7 +142,7 @@ impl Selection {
             candidate.first_cell = first;
             candidate.owner_cells = cells;
             candidate.grid = layout;
-            crate::common::scopes::push_stack(&mut entries, candidate, &mut *reserve)?;
+            entries.push(candidate);
             chosen = Some(bytes);
         }
         let Some(bytes) = chosen else { return Ok(None) };
@@ -156,14 +152,12 @@ impl Selection {
             &mut excluded,
             &storage,
             &mut scratch,
-            reserve,
-        )?;
+        );
         let mut requirements = Requirements::collect(
             scratch
                 .buckets
                 .iter()
                 .map(|bucket| (bucket.size, bucket.peak)),
-            reserve,
         )?;
         requirements.0.retain(|entry| entry.count != 0);
         Ok(Some(Self {

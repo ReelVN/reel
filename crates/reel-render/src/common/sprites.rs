@@ -82,9 +82,7 @@ impl Mesh {
 mod tests {
     use super::*;
     use crate::common::{
-        GpuLimits,
-        mesh::{Allocation, RectClip},
-        renderer::Budgets,
+        mesh::{RectClip},
     };
     use reel_ui::{
         core::Widget,
@@ -93,10 +91,6 @@ mod tests {
 
     #[test]
     fn sprite_mesh_preserves_original_quad_order_sampling_alpha_and_clipping() {
-        let limits = GpuLimits::default();
-        let global = Budgets::new(limits);
-        let local = Budgets::new(limits);
-        let allocation = || Allocation::new(&global, &local, limits.transient_bytes, 1 << 20);
         let batch = crate::test_support::sprite_batch();
         let outer = Affine::new([-1., 0., 0., 1., 150., 7.]);
         let size = [200, 200];
@@ -112,11 +106,11 @@ mod tests {
             mask_depth: 0,
             owner: reel_ui::widgets::Label::new("").prepare().id(),
         };
-        let mut actual = Mesh::new(allocation());
+        let mut actual = Mesh::new();
         actual
             .sprites(&batch, outer, layout, uv, None, size, false, at)
             .unwrap();
-        let mut reference = Mesh::new(allocation());
+        let mut reference = Mesh::new();
         for (s, (sprite_size, rotation)) in
             batch.instances[..2].iter().zip([(24., 0.4), (32., -0.7)])
         {
@@ -166,8 +160,8 @@ mod tests {
             size,
         )
         .unwrap();
-        let clipped_actual = actual.clipped(clip, allocation()).unwrap().unwrap();
-        let clipped_reference = reference.clipped(clip, allocation()).unwrap().unwrap();
+        let clipped_actual = actual.clipped(clip).unwrap().unwrap();
+        let clipped_reference = reference.clipped(clip).unwrap().unwrap();
         drop((actual, reference));
         let (actual, reference) = (clipped_actual, clipped_reference);
         assert_eq!(actual.indices, reference.indices);
@@ -178,6 +172,5 @@ mod tests {
             }
         }
         drop((actual, reference));
-        assert_eq!(global.transient.usage().bytes, 0);
     }
 }

@@ -97,14 +97,10 @@ impl<'a> View<'a> {
     /// GXM copies CPU storage into mapped native memory. A single segment keeps
     /// its original vertices; merged segments allocate only the final layout.
     #[cfg(any(feature = "gxm", test))]
-    pub fn pack<R>(
-        &self,
-        reserve: impl FnOnce(u64) -> Result<R, crate::common::GpuError>,
-    ) -> Result<Packed<'a, R>, crate::common::GpuError> {
+    pub fn pack(&self) -> Packed<'a> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPack);
         let capacity = self.capacity();
         let single = self.segments.len() == 1;
-        let reservation = reserve(capacity.indices + if single { 0 } else { capacity.vertices })?;
         let vertices = if single {
             std::borrow::Cow::Borrowed(self.segments[0].mesh.vertices.as_slice())
         } else {
@@ -122,19 +118,17 @@ impl<'a> View<'a> {
             }),
             Format::U32 => self.pack_indices(&mut indices, u32::to_le),
         }
-        Ok(Packed {
+        Packed {
             vertices,
             indices,
             format: self.format,
-            _reservation: reservation,
-        })
+        }
     }
 }
 
 #[cfg(any(feature = "gxm", test))]
-pub(crate) struct Packed<'a, R> {
+pub(crate) struct Packed<'a> {
     pub vertices: std::borrow::Cow<'a, [Vertex]>,
     pub indices: Vec<u32>,
     pub format: Format,
-    _reservation: R,
 }

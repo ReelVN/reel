@@ -21,15 +21,7 @@ impl Context<'_> {
             self.budget_scope
                 .borrow_target(bytes, self.gpu.limits.target_bytes)?,
         );
-        self.frame_effects.retain_hit(
-            hit.clone(),
-            bytes,
-            self.budgets.transient_reservations(
-                &self.budget_scope,
-                self.gpu.limits.transient_bytes,
-                &mut self.tickets,
-            ),
-        )?;
+        self.frame_effects.retain_hit(hit.clone(), bytes);
         Ok(Some(hit))
     }
 

@@ -90,18 +90,13 @@ impl Context<'_> {
             });
             let mut target = allocation.target.clone();
             target.slot = self.target_allocations.len();
-            let mut allocations = std::mem::take(&mut self.target_allocations);
-            let pushed = push_stack(&mut allocations, allocation, |bytes| self.transient(bytes));
-            self.target_allocations = allocations;
-            pushed?;
+            self.target_allocations.push(allocation);
             target
         };
         target.size = size;
         target.source_crop = None;
         target.clear_effect_content();
-        let mut writes = std::mem::take(&mut self.target_writes);
-        writes.begin(target.slot, |bytes| self.transient(bytes))?;
-        self.target_writes = writes;
+        self.target_writes.begin(target.slot);
         Ok(target)
     }
     pub(in crate::gpu) fn ensure_sampled(&mut self, source: &wgpu::TextureView) {
@@ -129,11 +124,6 @@ impl Context<'_> {
             return Ok(());
         }
         target.clear_effect_content();
-        if self.available_targets.len() == self.available_targets.capacity() {
-            let additional = self.available_targets.capacity().max(1);
-            self.transient((additional * size_of::<Target>()) as u64)?;
-            self.available_targets.reserve_exact(additional);
-        }
         self.available_targets.push(target);
         Ok(())
     }

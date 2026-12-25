@@ -58,7 +58,7 @@ impl Context<'_> {
         let image = self.image_resource(handle, commands.at(0).origin.at)?;
         let source = image.source.as_ref().and_then(|source| source.upgrade());
         let coverage = source.as_ref().and_then(|source| source.image_coverage());
-        let mut batch = mesh::Mesh::new(self.mesh_allocation());
+        let mut batch = mesh::Mesh::new();
         let mut count = 0;
         for command in commands.iter() {
             let Some(quad) = quad(command) else {

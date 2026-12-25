@@ -1,5 +1,5 @@
 //! CPU-only image and mask demand for the commands that a preparation replays.
-use super::{GpuError, scopes::push_stack};
+use super::{GpuError};
 use reel_core::budget::BudgetCategory;
 use reel_ui::{
     frame::{FrameDraw, FrameImageMask, FrameOp, RecordLocation, RenderFrame},
@@ -38,7 +38,6 @@ pub(crate) fn collect<'a>(
     max_dimension: u32,
     capture: bool,
     selection: &super::retained::Plan,
-    mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<Plan<'a>, GpuError> {
     let mut plan = Plan {
         images: Vec::new(),
@@ -59,23 +58,18 @@ pub(crate) fn collect<'a>(
             },
             |c| c.origin.at,
         );
-        push_stack(&mut drawings, (frame.drawing(), at), &mut reserve)?;
+        drawings.push((frame.drawing(), at));
     }
     while let Some((frame, fallback_at)) = drawings.pop() {
         if !visited_drawings.insert(frame as *const _) {
             continue;
         }
         let resources = frame.resources();
-        reserve(
-            (resources.leases().len()
-                * (size_of::<Required<'_>>() + 6 * size_of::<ResourceHandle>())
-                + (frame.masks().len() + frame.transitions().len() + 1) * 96) as u64,
-        )?;
         let mut visited = HashSet::new();
         let mut used = Vec::new();
         let mut used_handles = HashSet::new();
         let mut streams = Vec::new();
-        push_stack(&mut streams, (frame.commands(), Some(0)), &mut reserve)?;
+        streams.push((frame.commands(), Some(0)));
         for transition in frame.transitions() {
             if !selection.transition_needed(transition) || capture && !transition.capture_included {
                 continue;
@@ -85,27 +79,19 @@ pub(crate) fn collect<'a>(
                 .get(transition.commands.start)
                 .map_or(fallback_at, |c| c.origin.at);
             if selection.old_needed(transition) {
-                push_stack(
-                    &mut drawings,
-                    (transition.previous.drawing(), at),
-                    &mut reserve,
-                )?;
+                drawings.push((transition.previous.drawing(), at));
             }
             if let Some(mask) = &transition.mask {
                 // Progress zero still requires both images before the target is accepted.
-                push_stack(
-                    &mut plan.masks,
-                    Mask {
-                        definition: mask,
-                        #[cfg(feature = "wgpu")]
-                        group_blend: None,
-                        at,
-                    },
-                    &mut reserve,
-                )?;
+                plan.masks.push(Mask {
+                    definition: mask,
+                    #[cfg(feature = "wgpu")]
+                    group_blend: None,
+                    at,
+                });
                 for &handle in &mask.images {
                     if used_handles.insert(handle) {
-                        push_stack(&mut used, (handle, at), &mut reserve)?;
+                        used.push((handle, at));
                     }
                 }
             }
@@ -153,7 +139,7 @@ pub(crate) fn collect<'a>(
                         for effect in group.effect.iter().chain(group.mask_effect.iter()) {
                             for &handle in &effect.images {
                                 if used_handles.insert(handle) {
-                                    push_stack(&mut used, (handle, at), &mut reserve)?;
+                                    used.push((handle, at));
                                 }
                             }
                         }
@@ -165,19 +151,15 @@ pub(crate) fn collect<'a>(
                                     at,
                                     record: "missing mask",
                                 })?;
-                            push_stack(&mut streams, (definition.commands(), None), &mut reserve)?;
+                            streams.push((definition.commands(), None));
                         }
                         if let Some(mask) = &group.image_mask {
-                            push_stack(
-                                &mut plan.masks,
-                                Mask {
-                                    definition: mask,
-                                    #[cfg(feature = "wgpu")]
-                                    group_blend: Some(group.composite.blend),
-                                    at,
-                                },
-                                &mut reserve,
-                            )?;
+                            plan.masks.push(Mask {
+                                definition: mask,
+                                #[cfg(feature = "wgpu")]
+                                group_blend: Some(group.composite.blend),
+                                at,
+                            });
                             &mask.images
                         } else {
                             &[]
@@ -187,7 +169,7 @@ pub(crate) fn collect<'a>(
                 };
                 for &handle in handles {
                     if used_handles.insert(handle) {
-                        push_stack(&mut used, (handle, at), &mut reserve)?;
+                        used.push((handle, at));
                     }
                 }
             }
@@ -202,7 +184,7 @@ pub(crate) fn collect<'a>(
             })?;
             let backing = source.image_backing();
             if backing.handle() != source.handle() {
-                push_stack(&mut plan.aliases, Alias { source, backing }, &mut reserve)?;
+                plan.aliases.push(Alias { source, backing });
             }
             if !seen_backings.insert(backing.handle()) {
                 continue;
@@ -232,15 +214,11 @@ pub(crate) fn collect<'a>(
             if size.contains(&0) || size.iter().any(|&n| n > max_dimension) {
                 return Err(GpuError::InvalidSize);
             }
-            push_stack(
-                &mut plan.images,
-                Required {
-                    source,
-                    at,
-                    texture,
-                },
-                &mut reserve,
-            )?;
+            plan.images.push(Required {
+                source,
+                at,
+                texture,
+            });
         }
     }
     Ok(plan)

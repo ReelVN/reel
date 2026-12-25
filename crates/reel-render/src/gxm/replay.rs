@@ -1,12 +1,11 @@
 use super::*;
 use super::{programs::Values, resources::Target};
 use crate::common::{
-    renderer::{Budgets, Reservation, reserve},
+    renderer::{Budgets, Reservation},
     replay::{
         self, ChildOutput, DeferredPaint, GroupEffects, GroupPaint, Replay, schedule::ParentReplay,
     },
     scissor::Scissor,
-    scopes::push_stack,
 };
 use reel_ui::{
     frame::{FrameDrawing, FrameOp, RecordLocation, SceneTransition},
@@ -168,16 +167,6 @@ impl Context<'_> {
             1,
             self.gpu.capabilities().max_texture_size,
         )
-    }
-    pub fn transient(&mut self, bytes: u64) -> Result<(), GpuError> {
-        self.tickets.push(reserve(
-            &self.budgets.transient,
-            &self.budget_scope.transient,
-            bytes,
-            self.limits.transient_bytes,
-            "transient",
-        )?);
-        Ok(())
     }
     pub fn composite_supported(
         &self,

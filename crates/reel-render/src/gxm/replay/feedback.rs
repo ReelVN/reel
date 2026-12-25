@@ -15,12 +15,7 @@ impl Context<'_> {
             &mut self.state.provenance,
         )?;
         if let Some((completed, source_grid)) = &request.completed {
-            let mut inputs = std::mem::take(&mut self.feedback_inputs);
-            let result = push_stack(&mut inputs, completed.clone(), |bytes| {
-                self.transient(bytes)
-            });
-            self.feedback_inputs = inputs;
-            result?;
+            self.feedback_inputs.push(completed.clone());
             let output = self.target()?;
             let scissor = self.state.scissor;
             self.state.scissor = Scissor::full(self.state.size);
@@ -40,18 +35,12 @@ impl Context<'_> {
         // Retain all sampled/produced owners before encoding their draws. If a
         // later command fails, the work owner keeps them through the drain.
         if let Some(baseline) = &baseline {
-            let mut inputs = std::mem::take(&mut self.feedback_inputs);
-            let result = push_stack(&mut inputs, baseline.clone(), |bytes| self.transient(bytes));
-            self.feedback_inputs = inputs;
-            result?;
+            self.feedback_inputs.push(baseline.clone());
         }
         if pass.mode == crate::common::feedback::Mode::Live && self.warm.is_none() {
             let pinned = output.pin_feedback(&self.budgets.transient)?;
             let pending = request.finish(pinned, source_excluded);
-            let mut entries = std::mem::take(&mut self.feedback_pending);
-            let result = push_stack(&mut entries, pending, |bytes| self.transient(bytes));
-            self.feedback_pending = entries;
-            result?;
+            self.feedback_pending.push(pending);
         }
         // Copying first preserves a cached color-effect source. Both passes
         // affect premultiplied RGBA; transparent history decays as well.

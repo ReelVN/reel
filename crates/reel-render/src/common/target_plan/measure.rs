@@ -24,57 +24,42 @@ impl Measured {
     pub(in crate::common) fn output_crops(self) -> Vec<super::super::effect_output::Entry> {
         self.scratch.output_crops
     }
-    pub(crate) fn coverage_requirements(
-        &self,
-        reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Requirements, GpuError> {
+    pub(crate) fn coverage_requirements(&self) -> Result<Requirements, GpuError> {
         Requirements::collect(
             self.scratch
                 .coverage
                 .iter()
                 .map(|bucket| (bucket.size, bucket.peak)),
-            reserve,
         )
     }
-    pub(crate) fn requirements(
-        &self,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Requirements, GpuError> {
+    pub(crate) fn requirements(&self) -> Result<Requirements, GpuError> {
         Requirements::collect(
             self.scratch
                 .buckets
                 .iter()
                 .map(|bucket| (bucket.size, bucket.peak)),
-            &mut reserve,
-        )?
-        .with_exact(&self.scratch.exact, reserve)
+        )
+        .map(|r| r.with_exact(&self.scratch.exact))
     }
 }
 
 impl Input<'_> {
     /// Recount the same liveness events against the already selected ordinary
     /// storage map. A raw crop is an exact class; all other classes stay mapped.
-    pub(crate) fn physical_measure(
-        &self,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Measured, GpuError> {
-        let mut scratch = self.walk(true, false, None, &mut reserve)?;
+    pub(crate) fn physical_measure(&self) -> Result<Measured, GpuError> {
+        let mut scratch = self.walk(true, false, None)?;
         let events = scratch.events.take().expect("recorded physical lifetimes");
         recount(
             &events,
             std::iter::empty(),
             |size| self.schedule.storage_size(size),
             &mut scratch,
-            &mut reserve,
-        )?;
+        );
         scratch.buckets.retain(|bucket| bucket.peak != 0);
         self.finish_measurement(scratch)
     }
-    pub(crate) fn measure(
-        &self,
-        reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Measured, GpuError> {
-        let scratch = self.walk(false, false, None, reserve)?;
+    pub(crate) fn measure(&self) -> Result<Measured, GpuError> {
+        let scratch = self.walk(false, false, None)?;
         self.finish_measurement(scratch)
     }
 
@@ -101,17 +86,9 @@ impl Input<'_> {
     }
 
     /// Derive a physical storage map from the executor's exact target lifetimes.
-    /// Temporary planning tickets end here; mapping tickets remain charged through encoding.
-    pub(crate) fn storage<R>(
-        &self,
-        mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<(super::super::target_storage::Plan, u64, Vec<R>), GpuError> {
-        let mut temporary = Vec::new();
-        let scratch = self.walk(true, false, None, |bytes| {
-            temporary.push(reserve(bytes)?);
-            Ok(())
-        })?;
-        let (plan, retained) = super::super::target_storage::Plan::from_lifetimes_exact(
+    pub(crate) fn storage(&self) -> Result<(super::super::target_storage::Plan, u64), GpuError> {
+        let scratch = self.walk(true, false, None)?;
+        let plan = super::super::target_storage::Plan::from_lifetimes_exact(
             scratch
                 .events
                 .as_deref()
@@ -119,9 +96,8 @@ impl Input<'_> {
             self.size,
             &scratch.exact,
             self.cost,
-            reserve,
         )?;
         let bytes = self.total_bytes(plan.bytes(), scratch.coverage_cost(self.coverage_cost)?)?;
-        Ok((plan, bytes, retained))
+        Ok((plan, bytes))
     }
 }

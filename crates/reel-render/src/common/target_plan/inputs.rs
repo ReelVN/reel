@@ -78,16 +78,11 @@ impl Collector<'_> {
 }
 
 impl Scratch {
-    pub(super) fn release_input(
-        &mut self,
-        scope: &Scope<'_>,
-        size: [u32; 2],
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    pub(super) fn release_input(&mut self, scope: &Scope<'_>, size: [u32; 2]) {
         if let Some(index) = scope.input_candidate {
             self.effect_inputs[index].release = self.events.as_ref().unwrap().len();
         }
-        self.release(size, reserve)
+        self.release(size)
     }
 }
 
@@ -96,7 +91,6 @@ impl Input<'_> {
         &self,
         record: bool,
         select_macrotiles: bool,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Scratch, GpuError> {
         let inputs = self.schedule.effect_inputs();
         let mut scratch = Scratch::default();
@@ -105,28 +99,19 @@ impl Input<'_> {
             std::iter::empty(),
             |size| self.schedule.storage_size(size),
             &mut scratch,
-            reserve,
-        )?;
+        );
         for (size, count) in self.schedule.coverage_requirements().iter() {
-            super::super::scopes::push_stack(
-                &mut scratch.coverage,
-                Bucket {
-                    size,
-                    live: 0,
-                    peak: count,
-                },
-                &mut *reserve,
-            )?;
+            scratch.coverage.push(Bucket {
+                size,
+                live: 0,
+                peak: count,
+            });
         }
         if record {
-            reserve(
-                (inputs.events.len() * size_of::<super::super::target_storage::Event>()) as u64,
-            )?;
             scratch.events = Some(inputs.events.clone());
         }
         #[cfg(feature = "gxm")]
         if select_macrotiles {
-            reserve((inputs.macrotiles.len() * size_of::<macrotile::Candidate>()) as u64)?;
             scratch.macrotiles = inputs.macrotiles.clone();
         }
         let _ = select_macrotiles;
@@ -140,7 +125,6 @@ impl Input<'_> {
         limit: u64,
         pool: &BudgetPool,
         lookup: &mut dyn FnMut(chain::SourceProof<'_>) -> Option<selected::Hit>,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<selected::Plan, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::OffscreenPlan);
         if self.capture {
@@ -154,7 +138,7 @@ impl Input<'_> {
             lookup,
             scans: 0,
         };
-        let mut scratch = self.walk(true, true, Some(&mut collector), &mut reserve)?;
+        let mut scratch = self.walk(true, true, Some(&mut collector))?;
         let mut stats = selected::Stats {
             scans: collector.scans,
             candidates: scratch.effect_inputs.len() as u64,
@@ -182,35 +166,24 @@ impl Input<'_> {
             std::iter::empty(),
             |s| self.schedule.storage_size(s),
             &mut scratch,
-            &mut reserve,
-        )?;
+        );
         let count = candidates.len();
-        reserve(
-            (count * (size_of::<usize>() * 4 + size_of::<std::ops::Range<usize>>() * 2)) as u64,
-        )?;
         let mut skipped = Vec::with_capacity(count * 2);
         #[cfg(feature = "profiling")]
         let recount_started = std::time::Instant::now();
-        let chosen = selected::choose(
-            &candidates,
-            limit,
-            &mut stats,
-            |chosen| {
-                selected::exclusions(&candidates, chosen, &mut skipped);
-                recount(
-                    &events,
-                    skipped.iter().cloned(),
-                    |s| self.schedule.storage_size(s),
-                    &mut scratch,
-                    &mut reserve,
-                )?;
-                scratch
-                    .cost(self.cost)?
-                    .checked_add(fixed)
-                    .ok_or(GpuError::InvalidSize)
-            },
-            |_| Ok(()),
-        )?;
+        let chosen = selected::choose(&candidates, limit, &mut stats, |chosen| {
+            selected::exclusions(&candidates, chosen, &mut skipped);
+            recount(
+                &events,
+                skipped.iter().cloned(),
+                |s| self.schedule.storage_size(s),
+                &mut scratch,
+            );
+            scratch
+                .cost(self.cost)?
+                .checked_add(fixed)
+                .ok_or(GpuError::InvalidSize)
+        })?;
         #[cfg(feature = "profiling")]
         {
             stats.recount_ns = recount_started
@@ -232,17 +205,9 @@ impl Input<'_> {
         };
         for &index in &chosen {
             let candidate = &candidates[index];
-            super::super::scopes::push_stack(
-                &mut plan.entries,
-                candidate.entry.clone(),
-                &mut reserve,
-            )?;
+            plan.entries.push(candidate.entry.clone());
             if !plan.owners.contains(&candidate.owner.owner) {
-                super::super::scopes::push_stack(
-                    &mut plan.owners,
-                    candidate.owner.owner,
-                    &mut reserve,
-                )?;
+                plan.owners.push(candidate.owner.owner);
                 plan.pinned_bytes += candidate.owner.bytes;
             }
         }
@@ -252,9 +217,8 @@ impl Input<'_> {
                 .buckets
                 .iter()
                 .map(|bucket| (bucket.size, bucket.peak)),
-            &mut reserve,
         )?
-        .with_exact(&scratch.exact, &mut reserve)?;
+        .with_exact(&scratch.exact);
         plan.bytes = scratch
             .cost(self.cost)?
             .checked_add(fixed)
@@ -264,7 +228,6 @@ impl Input<'_> {
         // The accepted exclusions are already sorted. Build the retained event
         // stream once, and shift unaffected macrotile spans onto that stream.
         selected::exclusions(&candidates, &chosen, &mut skipped);
-        reserve((events.len() * size_of::<super::super::target_storage::Event>()) as u64)?;
         plan.events = Vec::with_capacity(events.len());
         let mut exclusions = skipped.iter().peekable();
         for (index, event) in events.iter().enumerate() {
@@ -300,7 +263,7 @@ impl Input<'_> {
             candidate.events = candidate.events.start - shift(candidate.events.start)
                 ..candidate.events.end - shift(candidate.events.end);
             candidate.release -= shift(candidate.release);
-            super::super::scopes::push_stack(&mut plan.macrotiles, candidate, &mut reserve)?;
+            plan.macrotiles.push(candidate);
         }
         Ok(plan.diagnosed())
     }

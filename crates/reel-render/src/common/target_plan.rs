@@ -29,25 +29,16 @@ impl Requirements {
         &self.1
     }
 
-    pub(crate) fn with_exact(
-        mut self,
-        exact: &[[u32; 2]],
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Self, GpuError> {
+    pub(crate) fn with_exact(mut self, exact: &[[u32; 2]]) -> Self {
         for &size in exact {
             if !self.1.contains(&size) {
-                super::scopes::push_stack(&mut self.1, size, &mut reserve)?;
+                self.1.push(size);
             }
         }
-        Ok(self)
+        self
     }
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)> + '_ {
         self.0.iter().map(|entry| (entry.size, entry.count))
-    }
-    #[cfg(test)]
-    pub(crate) fn capacity_bytes(&self) -> u64 {
-        (self.0.capacity() * size_of::<Requirement>() + self.1.capacity() * size_of::<[u32; 2]>())
-            as u64
     }
     pub(crate) fn count(&self, size: [u32; 2]) -> u64 {
         self.0
@@ -78,36 +69,28 @@ impl Requirements {
 
     pub(crate) fn collect(
         buckets: impl ExactSizeIterator<Item = ([u32; 2], u64)>,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Self, GpuError> {
-        let mut result = Vec::new();
-        if buckets.len() != 0 {
-            let bytes = buckets
-                .len()
-                .checked_mul(size_of::<Requirement>())
-                .ok_or(GpuError::InvalidSize)?;
-            reserve(bytes as u64)?;
-            result.reserve_exact(buckets.len());
-            result.extend(buckets.map(|(size, count)| Requirement { size, count }));
-            result.sort_unstable_by_key(|bucket| bucket.size);
-            let mut count = 0;
-            for index in 0..result.len() {
-                let bucket = result[index];
-                if bucket.count == 0 {
-                    continue;
-                }
-                if count != 0 && result[count - 1].size == bucket.size {
-                    result[count - 1].count = result[count - 1]
-                        .count
-                        .checked_add(bucket.count)
-                        .ok_or(GpuError::InvalidSize)?;
-                } else {
-                    result[count] = bucket;
-                    count += 1;
-                }
+        let mut result: Vec<_> = buckets
+            .map(|(size, count)| Requirement { size, count })
+            .collect();
+        result.sort_unstable_by_key(|bucket| bucket.size);
+        let mut count = 0;
+        for index in 0..result.len() {
+            let bucket = result[index];
+            if bucket.count == 0 {
+                continue;
             }
-            result.truncate(count);
+            if count != 0 && result[count - 1].size == bucket.size {
+                result[count - 1].count = result[count - 1]
+                    .count
+                    .checked_add(bucket.count)
+                    .ok_or(GpuError::InvalidSize)?;
+            } else {
+                result[count] = bucket;
+                count += 1;
+            }
         }
+        result.truncate(count);
         Ok(Self(result, Vec::new()))
     }
 }
@@ -173,51 +156,30 @@ struct Bucket {
     peak: u64,
 }
 impl Scratch {
-    fn acquire(
-        &mut self,
-        size: [u32; 2],
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    fn acquire(&mut self, size: [u32; 2]) {
         if let Some(events) = &mut self.events {
-            super::scopes::push_stack(
-                events,
-                super::target_storage::Event {
-                    size,
-                    acquired: true,
-                },
-                &mut *reserve,
-            )?;
+            events.push(super::target_storage::Event {
+                size,
+                acquired: true,
+            });
         }
         if let Some(bucket) = self.buckets.iter_mut().find(|bucket| bucket.size == size) {
             bucket.live += 1;
             bucket.peak = bucket.peak.max(bucket.live);
         } else {
-            super::scopes::push_stack(
-                &mut self.buckets,
-                Bucket {
-                    size,
-                    live: 1,
-                    peak: 1,
-                },
-                reserve,
-            )?;
+            self.buckets.push(Bucket {
+                size,
+                live: 1,
+                peak: 1,
+            });
         }
-        Ok(())
     }
-    fn release(
-        &mut self,
-        size: [u32; 2],
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    fn release(&mut self, size: [u32; 2]) {
         if let Some(events) = &mut self.events {
-            super::scopes::push_stack(
-                events,
-                super::target_storage::Event {
-                    size,
-                    acquired: false,
-                },
-                reserve,
-            )?;
+            events.push(super::target_storage::Event {
+                size,
+                acquired: false,
+            });
         }
         let bucket = self
             .buckets
@@ -225,14 +187,8 @@ impl Scratch {
             .find(|bucket| bucket.size == size)
             .expect("allocated target size");
         bucket.live = bucket.live.checked_sub(1).expect("live target");
-        Ok(())
     }
-    fn coverage(
-        &mut self,
-        size: [u32; 2],
-        acquired: bool,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    fn coverage(&mut self, size: [u32; 2], acquired: bool) {
         if let Some(bucket) = self.coverage.iter_mut().find(|bucket| bucket.size == size) {
             if acquired {
                 bucket.live += 1;
@@ -242,17 +198,12 @@ impl Scratch {
             }
         } else {
             assert!(acquired, "coverage target was acquired");
-            super::scopes::push_stack(
-                &mut self.coverage,
-                Bucket {
-                    size,
-                    live: 1,
-                    peak: 1,
-                },
-                reserve,
-            )?;
+            self.coverage.push(Bucket {
+                size,
+                live: 1,
+                peak: 1,
+            });
         }
-        Ok(())
     }
     fn coverage_cost(
         &self,
@@ -266,34 +217,26 @@ impl Scratch {
                 .ok_or(GpuError::InvalidSize)
         })
     }
-    fn composite(
-        &mut self,
-        size: [u32; 2],
-        needed: bool,
-        mask_surface: bool,
-        single_mask: bool,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    fn composite(&mut self, size: [u32; 2], needed: bool, mask_surface: bool, single_mask: bool) {
         self.sampled_backdrop |= needed;
         if mask_surface {
             if single_mask {
-                self.coverage(size, true, reserve)?;
+                self.coverage(size, true);
             } else {
-                self.acquire(size, reserve)?;
+                self.acquire(size);
             }
         }
         if needed {
-            self.acquire(size, reserve)?;
-            self.release(size, reserve)?;
+            self.acquire(size);
+            self.release(size);
         }
         if mask_surface {
             if single_mask {
-                self.coverage(size, false, reserve)?;
+                self.coverage(size, false);
             } else {
-                self.release(size, reserve)?;
+                self.release(size);
             }
         }
-        Ok(())
     }
     fn cost(&self, cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>) -> Result<u64, GpuError> {
         self.buckets.iter().try_fold(0u64, |total, bucket| {
@@ -381,11 +324,7 @@ impl DeferredSource {
     }
 }
 impl Scratch {
-    fn release_deferred(
-        &mut self,
-        sources: &mut Vec<DeferredSource>,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    fn release_deferred(&mut self, sources: &mut Vec<DeferredSource>) {
         for source in sources.drain(..) {
             if let Some(index) = source.input_candidate {
                 self.effect_inputs[index].release = self.events.as_ref().unwrap().len();
@@ -393,11 +332,10 @@ impl Scratch {
             #[cfg(feature = "gxm")]
             if let Some(mut candidate) = source.macrotile {
                 candidate.release = self.events.as_ref().unwrap().len();
-                super::scopes::push_stack(&mut self.macrotiles, candidate, &mut *reserve)?;
+                self.macrotiles.push(candidate);
             }
-            self.release(source.size, reserve)?;
+            self.release(source.size);
         }
-        Ok(())
     }
 }
 fn stream<'a>(
@@ -406,12 +344,11 @@ fn stream<'a>(
     capture: bool,
     schedule: &offscreen::Plan,
     scratch: &mut Scratch,
-    reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-) -> Result<Stream<'a>, GpuError> {
+) -> Stream<'a> {
     let cached = schedule.groups(source.cursor.commands, source.cursor.transitions_enabled());
-    let groups = source.groups(cached, capture, &mut *reserve)?;
-    scratch.acquire(size, reserve)?;
-    Ok(Stream {
+    let groups = source.groups(cached, capture);
+    scratch.acquire(size);
+    Stream {
         source_crop: None,
         scheduled: false,
         deferred: Vec::new(),
@@ -424,7 +361,7 @@ fn stream<'a>(
         scissor: source.scissor,
         #[cfg(feature = "gxm")]
         macrotile: None,
-    })
+    }
 }
 #[cfg(test)]
 #[expect(
@@ -442,7 +379,6 @@ pub(crate) fn target_pixels(
     schedule: &offscreen::Plan,
     masks: MaskExecution,
     selection: &super::retained::Plan,
-    reserve: impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<u64, GpuError> {
     Input {
         frame,
@@ -458,7 +394,7 @@ pub(crate) fn target_pixels(
         cost: &|size| Ok(u64::from(size[0]) * u64::from(size[1]) * 4),
         coverage_cost: None,
     }
-    .measure(reserve)
+    .measure()
     .map(|measured| measured.bytes / 4)
 }
 
@@ -487,10 +423,9 @@ impl Input<'_> {
         record: bool,
         select_macrotiles: bool,
         mut effect_inputs: Option<&mut inputs::Collector<'_>>,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Scratch, GpuError> {
         if !self.schedule.effect_inputs().is_empty() {
-            return self.effect_input_scratch(record, select_macrotiles, &mut reserve);
+            return self.effect_input_scratch(record, select_macrotiles);
         }
         let _ = select_macrotiles;
         let Self {
@@ -522,11 +457,9 @@ impl Input<'_> {
                 capture,
                 schedule,
                 &mut scratch,
-                &mut reserve,
-            )?;
+            );
             first.scheduled = index == 0;
-            let mut stack = Vec::new();
-            super::scopes::push_stack(&mut stack, first, &mut reserve)?;
+            let mut stack = vec![first];
             loop {
                 let current = stack.last_mut().unwrap();
                 let command = match current.cursor.step(capture) {
@@ -541,15 +474,9 @@ impl Input<'_> {
                             |_| current.size,
                         );
                         current.pending = Some(Pending::Transition(pass.resume));
-                        let child = stream(
-                            pass.source,
-                            current.size,
-                            capture,
-                            schedule,
-                            &mut scratch,
-                            &mut reserve,
-                        )?;
-                        super::scopes::push_stack(&mut stack, child, &mut reserve)?;
+                        let child =
+                            stream(pass.source, current.size, capture, schedule, &mut scratch);
+                        stack.push(child);
                         continue;
                     }
                     Step::End => {
@@ -573,9 +500,8 @@ impl Input<'_> {
                                     capture,
                                     schedule,
                                     &mut scratch,
-                                    &mut reserve,
-                                )?;
-                                super::scopes::push_stack(&mut stack, child, &mut reserve)?;
+                                );
+                                stack.push(child);
                             }
                             Pending::Transition(Transition::Incoming {
                                 definition,
@@ -590,12 +516,11 @@ impl Input<'_> {
                                     false,
                                     mask_surface,
                                     coverage_cost.is_some(),
-                                    &mut reserve,
-                                )?;
+                                );
                                 if let Previous::Rendered(source) = previous {
-                                    scratch.release(source, &mut reserve)?;
+                                    scratch.release(source);
                                 }
-                                scratch.release(finished.size, &mut reserve)?;
+                                scratch.release(finished.size);
                             }
                             Pending::Mask(MaskCost {
                                 source,
@@ -607,10 +532,9 @@ impl Input<'_> {
                                     backdrop,
                                     mask_surface,
                                     coverage_cost.is_some(),
-                                    &mut reserve,
-                                )?;
-                                scratch.release(source, &mut reserve)?;
-                                scratch.release(finished.size, &mut reserve)?;
+                                );
+                                scratch.release(source);
+                                scratch.release(finished.size);
                             }
                         }
                         continue;
@@ -631,31 +555,27 @@ impl Input<'_> {
                         current.scissor = plan.scissor;
                         let isolated = plan.isolated;
                         if isolated {
-                            scratch.acquire(current.size, &mut reserve)?;
+                            scratch.acquire(current.size);
                         }
-                        super::scopes::push_stack(
-                            &mut current.scopes,
-                            Scope {
-                                push: None,
-                                macro_source: false,
-                                defer: false,
-                                shared_source: false,
-                                end_batch: false,
-                                isolated,
-                                forward_source: false,
-                                clip: isolated,
-                                group: None,
-                                clip_child,
-                                retained_source: None,
-                                restore: None,
-                                source_effect_transform: None,
-                                parent_scissor,
-                                source_view: false,
-                                source_owner: None,
-                                input_candidate: None,
-                            },
-                            &mut reserve,
-                        )?;
+                        current.scopes.push(Scope {
+                            push: None,
+                            macro_source: false,
+                            defer: false,
+                            shared_source: false,
+                            end_batch: false,
+                            isolated,
+                            forward_source: false,
+                            clip: isolated,
+                            group: None,
+                            clip_child,
+                            retained_source: None,
+                            restore: None,
+                            source_effect_transform: None,
+                            parent_scissor,
+                            source_view: false,
+                            source_owner: None,
+                            input_candidate: None,
+                        });
                     }
                     FrameOp::PushGroup(group) => {
                         let raster = GroupRaster {
@@ -676,7 +596,7 @@ impl Input<'_> {
                                 continue;
                             }
                             GroupStep::SourceFree(end) => {
-                                self.source_free(current, group, &mut scratch, &mut reserve, at)?;
+                                self.source_free(current, group, &mut scratch, at)?;
                                 current.cursor.next = end;
                                 continue;
                             }
@@ -687,8 +607,7 @@ impl Input<'_> {
                             GroupStep::Reuse { end, last, .. } => {
                                 current.cursor.next = end;
                                 if last {
-                                    scratch
-                                        .release_deferred(&mut current.deferred, &mut reserve)?;
+                                    scratch.release_deferred(&mut current.deferred);
                                 }
                                 continue;
                             }
@@ -763,11 +682,7 @@ impl Input<'_> {
                                     [crop.physical.map_or(crop.logical, |_| crop.size), crop.size]
                                 {
                                     if !scratch.exact.contains(&size) {
-                                        super::scopes::push_stack(
-                                            &mut scratch.exact,
-                                            size,
-                                            &mut reserve,
-                                        )?;
+                                        scratch.exact.push(size);
                                     }
                                 }
                             }
@@ -870,11 +785,7 @@ impl Input<'_> {
                             )
                         {
                             let index = scratch.effect_inputs.len();
-                            super::scopes::push_stack(
-                                &mut scratch.effect_inputs,
-                                candidate,
-                                &mut reserve,
-                            )?;
+                            scratch.effect_inputs.push(candidate);
                             current
                                 .scopes
                                 .last_mut()
@@ -886,37 +797,30 @@ impl Input<'_> {
                             && !defer_source
                             && batch.is_none_or(|entry| !entry.shared || entry.first)
                         {
-                            scratch.acquire(
-                                crop_source.map_or(current.size, |crop| crop.size),
-                                &mut reserve,
-                            )?;
+                            scratch.acquire(crop_source.map_or(current.size, |crop| crop.size));
                         }
-                        super::scopes::push_stack(
-                            &mut current.scopes,
-                            Scope {
-                                push: current
-                                    .cursor
-                                    .offset()
-                                    .map(|offset| offset + current.cursor.next - 1),
-                                macro_source,
-                                defer: batch.is_some(),
-                                shared_source: batch.is_some_and(|entry| entry.shared),
-                                end_batch: batch.is_some_and(|entry| entry.last),
-                                isolated,
-                                clip: group.clip.is_some(),
-                                group: Some(group),
-                                source_effect_transform,
-                                clip_child: None,
-                                retained_source: crop_source.map(|crop| crop.size),
-                                restore,
-                                parent_scissor,
-                                source_view: view.is_some(),
-                                forward_source,
-                                source_owner,
-                                input_candidate: None,
-                            },
-                            &mut reserve,
-                        )?;
+                        current.scopes.push(Scope {
+                            push: current
+                                .cursor
+                                .offset()
+                                .map(|offset| offset + current.cursor.next - 1),
+                            macro_source,
+                            defer: batch.is_some(),
+                            shared_source: batch.is_some_and(|entry| entry.shared),
+                            end_batch: batch.is_some_and(|entry| entry.last),
+                            isolated,
+                            clip: group.clip.is_some(),
+                            group: Some(group),
+                            source_effect_transform,
+                            clip_child: None,
+                            retained_source: crop_source.map(|crop| crop.size),
+                            restore,
+                            parent_scissor,
+                            source_view: view.is_some(),
+                            forward_source,
+                            source_owner,
+                            input_candidate: None,
+                        });
                     }
                     FrameOp::PopClip | FrameOp::PopGroup => {
                         let scope = current.scopes.pop().expect("validated scope");
@@ -940,20 +844,18 @@ impl Input<'_> {
                             current.transform = transform;
                             current.size = size;
                             let output = self
-                                .output_crop(current, &scope, &mut scratch, &mut reserve)?
+                                .output_crop(current, &scope, &mut scratch)?
                                 .map_or(size, |crop| crop.size);
                             let reduced = scratch.begin_resolution(
                                 size,
                                 scope.group.and_then(|g| g.effect.as_ref()),
-                                &mut reserve,
-                            )?;
-                            scratch.acquire(output, &mut reserve)?;
-                            scratch.end_resolution(reduced, &mut reserve)?;
+                            );
+                            scratch.acquire(output);
+                            scratch.end_resolution(reduced);
                             scratch.release_input(
                                 &scope,
                                 scope.retained_source.unwrap_or(source_size),
-                                &mut reserve,
-                            )?;
+                            );
                             current
                                 .scopes
                                 .last_mut()
@@ -969,17 +871,14 @@ impl Input<'_> {
                             // Each effect replaces the complete local source. The
                             // scalar mask writes its covered source in one pass.
                             if group.effect.is_some() {
-                                let reduced = scratch.begin_resolution(
-                                    current.size,
-                                    group.effect.as_ref(),
-                                    &mut reserve,
-                                )?;
-                                scratch.acquire(source, &mut reserve)?;
-                                scratch.end_resolution(reduced, &mut reserve)?;
-                                scratch.release_input(&scope, source, &mut reserve)?;
+                                let reduced =
+                                    scratch.begin_resolution(current.size, group.effect.as_ref());
+                                scratch.acquire(source);
+                                scratch.end_resolution(reduced);
+                                scratch.release_input(&scope, source);
                             }
-                            scratch.acquire(source, &mut reserve)?;
-                            scratch.release(source, &mut reserve)?;
+                            scratch.acquire(source);
+                            scratch.release(source);
                         }
                         let backdrop = scope
                             .group
@@ -990,20 +889,13 @@ impl Input<'_> {
                             if scope.source_view {
                                 if scope.defer {
                                     if !scope.shared_source || current.deferred.is_empty() {
-                                        super::scopes::push_stack(
-                                            &mut current.deferred,
-                                            DeferredSource::ordinary(source),
-                                            &mut reserve,
-                                        )?;
+                                        current.deferred.push(DeferredSource::ordinary(source));
                                     }
                                     if scope.end_batch {
                                         // All window sources precede parent replay.
                                         // Interleaved ordinary draws allocate no targets;
                                         // these same deferred lifetimes cover that phase.
-                                        scratch.release_deferred(
-                                            &mut current.deferred,
-                                            &mut reserve,
-                                        )?;
+                                        scratch.release_deferred(&mut current.deferred);
                                     }
                                 } else {
                                     scratch.local_backdrop |= backdrop;
@@ -1012,9 +904,8 @@ impl Input<'_> {
                                         backdrop,
                                         false,
                                         coverage_cost.is_some(),
-                                        &mut reserve,
-                                    )?;
-                                    scratch.release(source, &mut reserve)?;
+                                    );
+                                    scratch.release(source);
                                 }
                                 continue;
                             }
@@ -1024,7 +915,7 @@ impl Input<'_> {
                                     current.cursor.has_retained_transitions(),
                                 )
                             }) {
-                                scratch.release_input(&scope, source, &mut reserve)?;
+                                scratch.release_input(&scope, source);
                                 continue;
                             }
                             let route = current.cursor.effect_route(
@@ -1036,7 +927,7 @@ impl Input<'_> {
                                 capture,
                             );
                             if route == EffectRoute::ParentClip {
-                                scratch.release(parent_size, &mut reserve)?;
+                                scratch.release(parent_size);
                                 current
                                     .scopes
                                     .last_mut()
@@ -1050,60 +941,48 @@ impl Input<'_> {
                                     .group
                                     .filter(|g| g.mask_effect.is_none() || g.feedback.is_some())
                                     .and_then(|g| g.effect.as_ref()),
-                                &mut reserve,
-                            )?;
+                            );
                             if route == EffectRoute::Composite {
-                                scratch.end_resolution(reduced, &mut reserve)?;
+                                scratch.end_resolution(reduced);
                                 #[cfg(feature = "gxm")]
                                 let macrotile = macrotile.map(|open| {
                                     open.finish(scratch.events.as_ref().map_or(0, Vec::len))
                                 });
                                 if scope.defer {
-                                    super::scopes::push_stack(
-                                        &mut current.deferred,
-                                        DeferredSource {
-                                            size: source,
-                                            input_candidate: scope.input_candidate,
-                                            #[cfg(feature = "gxm")]
-                                            macrotile,
-                                        },
-                                        &mut reserve,
-                                    )?;
+                                    current.deferred.push(DeferredSource {
+                                        size: source,
+                                        input_candidate: scope.input_candidate,
+                                        #[cfg(feature = "gxm")]
+                                        macrotile,
+                                    });
                                     if scope.end_batch {
-                                        scratch.release_deferred(
-                                            &mut current.deferred,
-                                            &mut reserve,
-                                        )?;
+                                        scratch.release_deferred(&mut current.deferred);
                                     }
                                 } else {
-                                    scratch.release_input(&scope, source, &mut reserve)?;
+                                    scratch.release_input(&scope, source);
                                     #[cfg(feature = "gxm")]
                                     if let Some(candidate) = macrotile {
-                                        super::scopes::push_stack(
-                                            &mut scratch.macrotiles,
-                                            candidate,
-                                            &mut reserve,
-                                        )?;
+                                        scratch.macrotiles.push(candidate);
                                     }
                                 }
                                 continue;
                             }
                             if route != EffectRoute::Coverage {
-                                scratch.acquire(parent_size, &mut reserve)?;
-                                scratch.release_input(&scope, source, &mut reserve)?;
+                                scratch.acquire(parent_size);
+                                scratch.release_input(&scope, source);
                                 source = parent_size;
                             }
-                            scratch.end_resolution(reduced, &mut reserve)?;
+                            scratch.end_resolution(reduced);
                         }
-                        scratch.retain_feedback(scope.group, current.size, &mut reserve)?;
+                        scratch.retain_feedback(scope.group, current.size);
                         let mask = scope.group.and_then(|group| group.mask);
                         if scope.clip {
                             let single = coverage_cost.is_some()
                                 && single_clip(scope.group, scope.retained_source.is_some());
                             if single {
-                                scratch.coverage(current.size, true, &mut reserve)?;
+                                scratch.coverage(current.size, true);
                             } else {
-                                scratch.acquire(current.size, &mut reserve)?;
+                                scratch.acquire(current.size);
                             }
                             if mask.is_none() {
                                 scratch.composite(
@@ -1111,23 +990,22 @@ impl Input<'_> {
                                     backdrop,
                                     masks.surface(scope.group, false),
                                     coverage_cost.is_some(),
-                                    &mut reserve,
-                                )?;
+                                );
                                 if single {
-                                    scratch.coverage(current.size, false, &mut reserve)?;
+                                    scratch.coverage(current.size, false);
                                 } else {
-                                    scratch.release(current.size, &mut reserve)?;
+                                    scratch.release(current.size);
                                 }
-                                scratch.release(source, &mut reserve)?;
+                                scratch.release(source);
                                 continue;
                             }
-                            scratch.acquire(current.size, &mut reserve)?;
+                            scratch.acquire(current.size);
                             if single {
-                                scratch.coverage(current.size, false, &mut reserve)?;
+                                scratch.coverage(current.size, false);
                             } else {
-                                scratch.release(current.size, &mut reserve)?;
+                                scratch.release(current.size);
                             }
-                            scratch.release(source, &mut reserve)?;
+                            scratch.release(source);
                             source = current.size;
                         }
                         if let Some(mask) = mask {
@@ -1142,23 +1020,13 @@ impl Input<'_> {
                                 backdrop,
                                 mask_surface: masks.surface(scope.group, false),
                             }));
-                            let child = stream(
-                                child_source,
-                                current.size,
-                                capture,
-                                schedule,
-                                &mut scratch,
-                                &mut reserve,
-                            )?;
-                            super::scopes::push_stack(&mut stack, child, &mut reserve)?;
+                            let child =
+                                stream(child_source, current.size, capture, schedule, &mut scratch);
+                            stack.push(child);
                         } else if scope.defer {
-                            super::scopes::push_stack(
-                                &mut current.deferred,
-                                DeferredSource::ordinary(source),
-                                &mut reserve,
-                            )?;
+                            current.deferred.push(DeferredSource::ordinary(source));
                             if scope.end_batch {
-                                scratch.release_deferred(&mut current.deferred, &mut reserve)?;
+                                scratch.release_deferred(&mut current.deferred);
                             }
                         } else {
                             scratch.composite(
@@ -1166,9 +1034,8 @@ impl Input<'_> {
                                 backdrop,
                                 masks.surface(scope.group, true),
                                 coverage_cost.is_some(),
-                                &mut reserve,
-                            )?;
-                            scratch.release(source, &mut reserve)?;
+                            );
+                            scratch.release(source);
                         }
                     }
                     _ => {}
@@ -1176,9 +1043,9 @@ impl Input<'_> {
             }
         }
         if second.is_some() {
-            scratch.acquire(size, &mut reserve)?;
-            scratch.release(size, &mut reserve)?;
-            scratch.release(size, &mut reserve)?;
+            scratch.acquire(size);
+            scratch.release(size);
+            scratch.release(size);
         }
         Ok(scratch)
     }
@@ -1190,8 +1057,7 @@ fn recount(
     selected: impl Iterator<Item = std::ops::Range<usize>>,
     storage: impl Fn([u32; 2]) -> [u32; 2],
     scratch: &mut Scratch,
-    reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-) -> Result<(), GpuError> {
+) {
     let mut selected = selected.peekable();
     for bucket in &mut scratch.buckets {
         bucket.live = 0;
@@ -1206,12 +1072,11 @@ fn recount(
         }
         let size = storage(event.size);
         if event.acquired {
-            scratch.acquire(size, reserve)?;
+            scratch.acquire(size);
         } else {
-            scratch.release(size, reserve)?;
+            scratch.release(size);
         }
     }
-    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -1219,19 +1084,19 @@ mod tests {
     #[test]
     fn disjoint_color_and_coverage_lifetimes_keep_distinct_physical_peaks() {
         let mut scratch = Scratch::default();
-        let mut reserve = |_| Ok(());
+
         let size = [64, 32];
         for _ in 0..2 {
-            scratch.acquire(size, &mut reserve).unwrap();
+            scratch.acquire(size);
         }
         for _ in 0..2 {
-            scratch.release(size, &mut reserve).unwrap();
+            scratch.release(size);
         }
         for _ in 0..3 {
-            scratch.coverage(size, true, &mut reserve).unwrap();
+            scratch.coverage(size, true);
         }
         for _ in 0..3 {
-            scratch.coverage(size, false, &mut reserve).unwrap();
+            scratch.coverage(size, false);
         }
         let color = scratch
             .cost(&|s| Ok(u64::from(s[0]) * u64::from(s[1]) * 4))
@@ -1244,12 +1109,10 @@ mod tests {
     #[test]
     fn sampled_scalar_mask_keeps_a_distinct_coverage_peak() {
         let mut scratch = Scratch::default();
-        let mut reserve = |_| Ok(());
+
         let size = [63, 31];
-        scratch.acquire(size, &mut reserve).unwrap();
-        scratch
-            .composite(size, true, true, true, &mut reserve)
-            .unwrap();
+        scratch.acquire(size);
+        scratch.composite(size, true, true, true);
         let color = scratch
             .cost(&|s| Ok(u64::from(s[0]) * u64::from(s[1]) * 4))
             .unwrap();
@@ -1264,23 +1127,23 @@ mod tests {
     #[test]
     fn different_source_sizes_keep_independent_storage_high_water() {
         let mut scratch = Scratch::default();
-        let mut reserve = |_| Ok(());
-        scratch.acquire([160, 120], &mut reserve).unwrap();
-        scratch.acquire([240, 80], &mut reserve).unwrap();
-        scratch.acquire([160, 120], &mut reserve).unwrap();
-        scratch.release([240, 80], &mut reserve).unwrap();
-        scratch.release([160, 120], &mut reserve).unwrap();
-        scratch.acquire([64, 64], &mut reserve).unwrap();
-        scratch.acquire([160, 120], &mut reserve).unwrap();
+
+        scratch.acquire([160, 120]);
+        scratch.acquire([240, 80]);
+        scratch.acquire([160, 120]);
+        scratch.release([240, 80]);
+        scratch.release([160, 120]);
+        scratch.acquire([64, 64]);
+        scratch.acquire([160, 120]);
         assert_eq!(
             scratch
                 .cost(&|size| Ok(u64::from(size[0]) * u64::from(size[1])))
                 .unwrap(),
             2 * 160 * 120 + 240 * 80 + 64 * 64
         );
-        scratch.release([64, 64], &mut reserve).unwrap();
-        scratch.release([160, 120], &mut reserve).unwrap();
-        scratch.acquire([240, 80], &mut reserve).unwrap();
+        scratch.release([64, 64]);
+        scratch.release([160, 120]);
+        scratch.acquire([240, 80]);
         assert_eq!(
             scratch
                 .cost(&|size| Ok(u64::from(size[0]) * u64::from(size[1])))

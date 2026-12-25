@@ -9,7 +9,6 @@ impl Input<'_> {
         current: &Stream<'_>,
         scope: &Scope<'_>,
         scratch: &mut Scratch,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Option<Crop>, GpuError> {
         let Some(push) = scope.push else {
             return Ok(None);
@@ -51,17 +50,15 @@ impl Input<'_> {
             )
             .filter(|crop| self.schedule.storage_size(crop.size) == crop.size);
             if let Some(crop) = crop {
-                super::super::scopes::push_stack(
-                    &mut scratch.output_crops,
-                    effect_output::Entry { push, crop },
-                    &mut *reserve,
-                )?;
+                scratch
+                    .output_crops
+                    .push(effect_output::Entry { push, crop });
             }
         }
         if let Some(crop) = crop {
             scratch.cropped = true;
             if !scratch.exact.contains(&crop.size) {
-                super::super::scopes::push_stack(&mut scratch.exact, crop.size, reserve)?;
+                scratch.exact.push(crop.size);
             }
         }
         Ok(crop)
@@ -69,21 +66,15 @@ impl Input<'_> {
 }
 
 impl Scratch {
-    pub(super) fn retain_feedback(
-        &mut self,
-        group: Option<&FrameGroup>,
-        size: [u32; 2],
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    pub(super) fn retain_feedback(&mut self, group: Option<&FrameGroup>, size: [u32; 2]) {
         if let Some(group) = group.filter(|g| g.feedback.is_some()) {
             // Submitted feedback output outlives this scratch scope. Keep one
             // parent-grid target through the complete preparation/in-flight use.
-            self.acquire(size, reserve)?;
+            self.acquire(size);
             if group.mask_effect.is_some() {
-                self.acquire(size, reserve)?;
-                self.release(size, reserve)?;
+                self.acquire(size);
+                self.release(size);
             }
         }
-        Ok(())
     }
 }

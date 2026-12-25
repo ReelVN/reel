@@ -79,13 +79,6 @@ mod tests {
         for quality in qualities[..2].iter().copied() {
             cache.configure(size, quality);
             let allocation = get(quality).unwrap();
-            cache.reserve_metadata(
-                size,
-                quality,
-                std::slice::from_ref(&allocation),
-                &budgets.transient,
-                limits.transient_bytes,
-            );
             cache.publish(size, quality, std::slice::from_ref(&allocation));
             flights.push(allocation);
         }
@@ -138,21 +131,9 @@ mod tests {
         let reader = retained.clone();
         let scratch = get([16, 16]);
         let submitted = [output.clone(), scratch.clone()];
-        cache.reserve_metadata(
-            [64, 64],
-            quality,
-            &submitted,
-            &budgets.transient,
-            gpu.limits.transient_bytes,
-        );
         cache.publish([64, 64], quality, &submitted);
         drop(retained);
-        let available = || {
-            cache
-                .capacities([64, 64], quality, |_| Ok(()))
-                .unwrap()
-                .count([32, 32])
-        };
+        let available = || cache.capacities([64, 64], quality).unwrap().count([32, 32]);
         assert_eq!(available(), 0);
         let next_output = get([32, 32]);
         let reused = get([16, 16]);
@@ -172,7 +153,6 @@ mod tests {
         cache.clear();
         drop((output, scratch, submitted, reused));
         assert_eq!(budgets.targets.usage().bytes, 0);
-        assert_eq!(budgets.transient.usage().bytes, 0);
     }
 
     #[test]
@@ -207,13 +187,6 @@ mod tests {
                 &requirements,
             )
             .unwrap();
-        cache.reserve_metadata(
-            [64, 64],
-            quality,
-            std::slice::from_ref(&first),
-            &budgets.transient,
-            limits.transient_bytes,
-        );
         cache.publish([64, 64], quality, std::slice::from_ref(&first));
         let token = crate::common::effect_result::Token(1, 1);
         let mut content = first.target.clone().with_effect_content(token);
@@ -300,7 +273,6 @@ mod tests {
         cache.clear();
         drop((first, second, again));
         assert_eq!(budgets.targets.usage().bytes, 0);
-        assert_eq!(budgets.transient.usage().bytes, 0);
     }
 }
 struct Tier {
@@ -371,7 +343,6 @@ impl TargetCache {
         quality: Quality,
         count: usize,
         targets: &BudgetPool,
-        metadata: &BudgetPool,
     ) -> Result<(), GpuError> {
         self.configure(size, quality);
         let cost = super::targets::target_bytes(size, quality)?;
@@ -385,13 +356,6 @@ impl TargetCache {
             {
                 owners.push(owner.clone());
                 continue;
-            }
-            if tier
-                .slots
-                .reserve(1, metadata, gpu.limits.transient_bytes)
-                .is_err()
-            {
-                break;
             }
             drop(cache);
             if cost > targets.available_bytes() {
@@ -416,7 +380,6 @@ impl TargetCache {
         &self,
         size: [u32; 2],
         quality: Quality,
-        reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<crate::common::target_plan::Requirements, GpuError> {
         let cache = self.entries.lock().unwrap();
         let Some(tier) = cache
@@ -426,7 +389,7 @@ impl TargetCache {
         else {
             return Ok(Default::default());
         };
-        tier.slots.capacities(|owner| !owner.is_pinned(), reserve)
+        tier.slots.capacities(|owner| !owner.is_pinned())
     }
     pub(super) fn configure(&self, size: [u32; 2], quality: Quality) {
         let mut cache = self.entries.lock().unwrap();
@@ -521,36 +484,6 @@ impl TargetCache {
                 _resident: resident,
             }
         }))
-    }
-
-    pub(super) fn reserve_metadata(
-        &self,
-        size: [u32; 2],
-        quality: Quality,
-        slots: &[Arc<Allocation>],
-        metadata: &BudgetPool,
-        limit: u64,
-    ) {
-        let mut cache = self.entries.lock().unwrap();
-        if let Some(tier) = cache
-            .as_mut()
-            .filter(|entries| entries.size == size)
-            .and_then(|entries| entries.tier_mut(quality))
-        {
-            let additional = slots
-                .iter()
-                .filter(|allocation| allocation.target.texture.format() == quality.format)
-                .filter(|allocation| {
-                    !tier
-                        .slots
-                        .contains(allocation.target.storage_size(), |cached| {
-                            Arc::ptr_eq(cached, allocation)
-                        })
-                })
-                .count();
-            // Metadata pressure leaves this submission's native owners intact.
-            let _ = tier.slots.reserve(additional, metadata, limit);
-        }
     }
 
     pub(super) fn publish(&self, size: [u32; 2], quality: Quality, slots: &[Arc<Allocation>]) {

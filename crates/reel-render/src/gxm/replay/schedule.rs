@@ -63,10 +63,6 @@ impl ParentReplay for Context<'_> {
         &self.selection
     }
 
-    fn transient(&mut self, bytes: u64) -> Result<(), GpuError> {
-        Context::transient(self, bytes)
-    }
-
     fn initialize_sources(&mut self, pending: &[DeferredComposite<'_>]) -> Result<(), GpuError> {
         // Initialize empty sources before the parent phase starts writing.
         for item in pending {

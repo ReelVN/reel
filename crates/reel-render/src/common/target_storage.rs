@@ -1,5 +1,5 @@
 //! Physical storage shared by scratch extents with compatible lifetimes.
-use super::{GpuError, scopes::push_stack};
+use super::{GpuError};
 mod capacities;
 pub(crate) use capacities::Padding;
 
@@ -58,51 +58,37 @@ impl Plan {
     /// combined lifetime peak occupies fewer bytes. Root output stays exact.
     /// Requests keep their logical size and therefore their rasterization grid.
     #[cfg(test)]
-    pub(crate) fn from_lifetimes<R>(
+    pub(crate) fn from_lifetimes(
         events: &[Event],
         root: [u32; 2],
         cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
-        reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<(Self, Vec<R>), GpuError> {
-        Self::from_lifetimes_exact(events, root, &[], cost, reserve)
+    ) -> Result<Self, GpuError> {
+        Self::from_lifetimes_exact(events, root, &[], cost)
     }
 
     /// Exact classes preserve a selected source's normalized sampling phase.
     /// They participate in the same liveness traversal, without class folding.
-    pub(crate) fn from_lifetimes_exact<R>(
+    pub(crate) fn from_lifetimes_exact(
         events: &[Event],
         root: [u32; 2],
         exact: &[[u32; 2]],
         cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
-        mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<(Self, Vec<R>), GpuError> {
-        let mut temporary = Vec::new();
-        let mut planning = |bytes| {
-            temporary.push(reserve(bytes)?);
-            Ok(())
-        };
+    ) -> Result<Self, GpuError> {
         let mut classes = Vec::<Class>::new();
         for event in events {
             if !classes.iter().any(|class| class.size == event.size) {
-                push_stack(
-                    &mut classes,
-                    Class {
-                        size: event.size,
-                        peak: 0,
-                        cost: cost(event.size)?,
-                        group: 0,
-                        span: 0..0,
-                    },
-                    &mut planning,
-                )?;
+                classes.push(Class {
+                    size: event.size,
+                    peak: 0,
+                    cost: cost(event.size)?,
+                    group: 0,
+                    span: 0..0,
+                });
             }
         }
         classes.sort_unstable_by_key(|class| class.size);
         let mut timeline = Vec::new();
-        let mut live = Vec::new();
-        for _ in &classes {
-            push_stack(&mut live, 0u64, &mut planning)?;
-        }
+        let mut live = vec![0u64; classes.len()];
         for (position, event) in events.iter().enumerate() {
             let index = classes
                 .binary_search_by_key(&event.size, |class| class.size)
@@ -111,7 +97,7 @@ impl Plan {
                 classes[index].span.start = position;
             }
             classes[index].span.end = position + 1;
-            push_stack(&mut timeline, (index, event.acquired), &mut planning)?;
+            timeline.push((index, event.acquired));
             if event.acquired {
                 live[index] += 1;
                 classes[index].peak = classes[index].peak.max(live[index]);
@@ -126,7 +112,7 @@ impl Plan {
         }
         let mut order = Vec::new();
         for index in 0..classes.len() {
-            push_stack(&mut order, index, &mut planning)?;
+            order.push(index);
         }
         order.sort_unstable_by_key(|&index| {
             (std::cmp::Reverse(classes[index].cost), classes[index].size)
@@ -223,36 +209,23 @@ impl Plan {
                 groups[group_id].span.end = groups[group_id].span.end.max(span.end);
                 classes[index].group = group_id + 1;
             } else {
-                push_stack(
-                    &mut groups,
-                    Group {
-                        size,
-                        peak,
-                        cost: class.cost,
-                        protected: size == root || exact.contains(&size),
-                        live: 0,
-                        combined_peak: 0,
-                        span,
-                        overlaps: false,
-                    },
-                    &mut planning,
-                )?;
+                groups.push(Group {
+                    size,
+                    peak,
+                    cost: class.cost,
+                    protected: size == root || exact.contains(&size),
+                    live: 0,
+                    combined_peak: 0,
+                    span,
+                    overlaps: false,
+                });
                 classes[index].group = groups.len();
             }
         }
         let mut plan = Self::default();
-        let mut retained = Vec::new();
-        plan.requirements = super::target_plan::Requirements::collect(
-            groups.iter().map(|group| (group.size, group.peak)),
-            |bytes| {
-                retained.push(reserve(bytes)?);
-                Ok(())
-            },
-        )?
-        .with_exact(exact, |bytes| {
-            retained.push(reserve(bytes)?);
-            Ok(())
-        })?;
+        plan.requirements =
+            super::target_plan::Requirements::collect(groups.iter().map(|g| (g.size, g.peak)))?
+                .with_exact(exact);
         for group in &groups {
             plan.bytes = plan
                 .bytes
@@ -267,20 +240,13 @@ impl Plan {
         for class in &classes {
             let storage = groups[class.group - 1].size;
             if class.size != storage {
-                push_stack(
-                    &mut plan.mappings,
-                    Mapping {
-                        logical: class.size,
-                        storage,
-                    },
-                    |bytes| {
-                        retained.push(reserve(bytes)?);
-                        Ok(())
-                    },
-                )?;
+                plan.mappings.push(Mapping {
+                    logical: class.size,
+                    storage,
+                });
             }
         }
-        Ok((plan, retained))
+        Ok(plan)
     }
 }
 
@@ -311,9 +277,7 @@ mod tests {
                     event(size, false),
                 ]);
             }
-            let (plan, _) =
-                Plan::from_lifetimes(&events, root, &|size| Ok(area(size) * 4), |_| Ok(()))
-                    .unwrap();
+            let plan = Plan::from_lifetimes(&events, root, &|size| Ok(area(size) * 4)).unwrap();
             assert_eq!(
                 plan.bytes(),
                 (area(root) + 2 * area([511 + count, 400])) * 4
@@ -326,11 +290,10 @@ mod tests {
         let root = [960, 544];
         let a = [600, 400];
         let b = [500, 400];
-        let (open, _) = Plan::from_lifetimes(
+        let open = Plan::from_lifetimes(
             &[event(a, true), event(b, true), event(b, false)],
             root,
             &|size| Ok(area(size)),
-            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(
@@ -339,7 +302,7 @@ mod tests {
             "an unreleased source overlaps the later chain"
         );
         assert_eq!(open.bytes(), area(a) + area(b));
-        let (interleaved, _) = Plan::from_lifetimes(
+        let interleaved = Plan::from_lifetimes(
             &[
                 event(a, true),
                 event(a, false),
@@ -350,7 +313,6 @@ mod tests {
             ],
             root,
             &|size| Ok(area(size)),
-            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(
@@ -378,8 +340,7 @@ mod tests {
             event(b, false),
             event(b, false),
         ];
-        let (plan, _) =
-            Plan::from_lifetimes(&events, root, &|size| Ok(area(size)), |_| Ok(())).unwrap();
+        let plan = Plan::from_lifetimes(&events, root, &|size| Ok(area(size))).unwrap();
         assert_eq!(plan.storage_size(root), root);
         assert_eq!(plan.storage_size(a), [2522, 1922]);
         assert_eq!(plan.storage_size(b), [2522, 1922]);
@@ -391,12 +352,9 @@ mod tests {
     fn simultaneous_sources_keep_separate_storage_when_padding_would_cost_more() {
         let a = [600, 200];
         let b = [200, 600];
-        let (plan, _) = Plan::from_lifetimes(
-            &[event(a, true), event(b, true)],
-            [960, 544],
-            &|size| Ok(area(size)),
-            |_| Ok(()),
-        )
+        let plan = Plan::from_lifetimes(&[event(a, true), event(b, true)], [960, 544], &|size| {
+            Ok(area(size))
+        })
         .unwrap();
         assert_eq!(plan.storage_size(a), a);
         assert_eq!(plan.storage_size(b), b);
@@ -410,10 +368,9 @@ mod tests {
         let events = [event(a, true), event(a, false), event(b, true)];
         let stride =
             |size: [u32; 2]| Ok(u64::from(size[0]).div_ceil(8) * 8 * u64::from(size[1]) * 4);
-        let (area_plan, _) =
-            Plan::from_lifetimes(&events, [64; 2], &|size| Ok(area(size)), |_| Ok(())).unwrap();
+        let area_plan = Plan::from_lifetimes(&events, [64; 2], &|size| Ok(area(size))).unwrap();
         assert_eq!(area_plan.storage_size(a), [9, 2]);
-        let (plan, _) = Plan::from_lifetimes(&events, [64; 2], &stride, |_| Ok(())).unwrap();
+        let plan = Plan::from_lifetimes(&events, [64; 2], &stride).unwrap();
         assert_eq!(plan.storage_size(a), a);
         assert_eq!(plan.storage_size(b), b);
         assert_eq!(plan.bytes(), 128);
@@ -421,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn overlap_uses_the_combined_live_peak_and_accounts_metadata() {
+    fn overlap_uses_the_combined_live_peak() {
         let a = [400, 400];
         let b = [380, 380];
         let events = [
@@ -434,33 +391,10 @@ mod tests {
             event(b, false),
             event(b, false),
         ];
-        let pool = crate::test_support::r01_fixture::pool();
-        let (plan, tickets) =
-            Plan::from_lifetimes(&events, [960, 544], &|size| Ok(area(size)), |bytes| {
-                pool.reserve(bytes).map_err(|_| GpuError::InvalidSize)
-            })
-            .unwrap();
+        let plan = Plan::from_lifetimes(&events, [960, 544], &|size| Ok(area(size))).unwrap();
         assert_eq!(plan.storage_size(b), a);
         assert_eq!(plan.bytes(), 2 * area(a));
         assert_eq!(plan.requirements().count(a), 2);
         assert_eq!(plan.requirements().count(b), 0);
-        assert_eq!(
-            pool.usage().bytes,
-            (plan.mappings.capacity() * size_of::<Mapping>()) as u64
-                + plan.requirements.capacity_bytes(),
-            "only storage mappings and physical requirements remain reserved"
-        );
-        drop(plan);
-        drop(tickets);
-        assert_eq!(pool.usage().bytes, 0);
-        assert!(
-            Plan::from_lifetimes(
-                &events,
-                [960, 544],
-                &|size| Ok(area(size)),
-                |_| Err::<(), _>(GpuError::InvalidSize)
-            )
-            .is_err()
-        );
     }
 }

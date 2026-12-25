@@ -29,7 +29,7 @@ pub(super) fn collect<'a>(
     selection: &crate::common::retained::Plan,
     mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<Plan<'a>, GpuError> {
-    let plan = image_plan::collect(frames, max_dimension, capture, selection, &mut reserve)?;
+    let plan = image_plan::collect(frames, max_dimension, capture, selection)?;
     reserve((plan.images.len() * size_of::<Required<'_>>()) as u64)?;
     let images = plan
         .images

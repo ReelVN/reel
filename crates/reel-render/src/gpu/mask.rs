@@ -45,7 +45,7 @@ struct Entry {
 pub(super) struct Compiled {
     layout: wgpu::BindGroupLayout,
     render: wgpu::RenderPipeline,
-    split_plan: Option<Arc<crate::common::mask::split::AccountedPlan>>,
+    split_plan: Option<Arc<crate::common::mask::split::SplitPlan>>,
 }
 pub(super) struct Prepared {
     pub(super) pipeline: Arc<Compiled>,
@@ -132,17 +132,16 @@ impl Cache {
         let split = if let Some(plan) = existing_plan {
             // A cache eviction must not change the selected pipeline between
             // frame admission and replay. The compiled pipeline owns its plan.
-            state.split.get(program, parameters, budget).or_else(|| {
-                plan.plan
-                    .evaluate(program, parameters)
+            state.split.get(program, parameters).or_else(|| {
+                plan.evaluate(program, parameters)
                     .map(|values| crate::common::mask::split::Prepared { plan, values })
             })
         } else if !has_general && crate::common::mask::plan(program).is_none() {
-            state.split.get(program, parameters, budget)
+            state.split.get(program, parameters)
         } else {
             None
         };
-        let split_plan = split.as_ref().map(|split| &split.plan.plan);
+        let split_plan = split.as_ref().map(|split| split.plan.as_ref());
         if let Some(entry) = state.entries.iter_mut().find(|entry| {
             entry.hash == hash
                 && entry.pass == pass

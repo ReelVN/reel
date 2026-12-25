@@ -1,11 +1,8 @@
 //! Bounded, backend-independent removal of completely overwritten draws.
 use super::{
-    GpuError,
-    renderer::{Budgets, Reservation, reserve},
     scissor::Scissor,
-    scopes::{GroupPlan, ordinary_draw, push_stack},
+    scopes::{GroupPlan, ordinary_draw},
 };
-use reel_core::budget::BudgetCategory;
 use reel_core::texture::TextureFormat;
 use reel_ui::{
     frame::{FrameDraw, FrameDrawing, FrameGroup, FrameOp, RenderFrame},
@@ -27,40 +24,22 @@ const EMPTY: Scissor = Scissor {
 struct Row {
     drawing: usize,
     hidden: Vec<usize>,
-    _storage: Reservation,
 }
 #[derive(Default)]
 pub(crate) struct Plan {
     rows: Vec<Row>,
-    _storage: Option<Reservation>,
 }
 impl Plan {
     pub(crate) fn collect<'a>(
         frames: impl Iterator<Item = &'a RenderFrame> + Clone,
         size: [u32; 2],
         capture: bool,
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
-    ) -> Result<Self, GpuError> {
+    ) -> Self {
         if capture {
-            return Ok(Self::default());
+            return Self::default();
         }
-        // Only metadata admission is optional. No rendering error is swallowed.
-        match Self::try_collect(frames, size, budgets, local, limit) {
-            Err(GpuError::Budget { .. } | GpuError::Pressure { .. }) => Ok(Self::default()),
-            result => result,
-        }
-    }
-    fn try_collect<'a>(
-        frames: impl Iterator<Item = &'a RenderFrame> + Clone,
-        size: [u32; 2],
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
-    ) -> Result<Self, GpuError> {
         let Some(first) = frames.clone().next() else {
-            return Ok(Self::default());
+            return Self::default();
         };
         // Replay uses the candidate's first-frame transform for both crossfade
         // streams. Demand selection must prove coverage in that same grid.
@@ -68,15 +47,7 @@ impl Plan {
             f64::from(size[0]) / first.info().logical_size[0],
             f64::from(size[1]) / first.info().logical_size[1],
         );
-        let capacity = frames.clone().count();
-        let storage = reserve(
-            &budgets.transient,
-            &local.transient,
-            (capacity * size_of::<Row>()) as u64,
-            limit,
-            "occlusion plan",
-        )?;
-        let mut rows = Vec::with_capacity(capacity);
+        let mut rows = Vec::new();
         for frame in frames {
             let drawing = frame.drawing();
             if !drawing.transitions().is_empty()
@@ -87,17 +58,11 @@ impl Plan {
             {
                 continue;
             }
-            if let Some(row) = plan_drawing(frame, outer, size, budgets, local, limit)? {
+            if let Some(row) = plan_drawing(frame, outer, size) {
                 rows.push(row);
             }
         }
-        if rows.is_empty() {
-            return Ok(Self::default());
-        }
-        Ok(Self {
-            rows,
-            _storage: Some(storage),
-        })
+        Self { rows }
     }
     pub(crate) fn selected(&self, drawing: &FrameDrawing, command: usize) -> bool {
         self.rows
@@ -120,58 +85,13 @@ impl Plan {
 
 // One growable ticket owns all temporary vectors and GroupPlan stack capacity.
 // GroupPlan's reserve callback reports each allocation increment.
-fn grow(
-    storage: &mut Reservation,
-    bytes: &mut u64,
-    additional: u64,
-    limit: u64,
-) -> Result<(), GpuError> {
-    *bytes = bytes.checked_add(additional).ok_or(GpuError::InvalidSize)?;
-    storage
-        ._local
-        .resize(*bytes)
-        .map_err(|_| GpuError::Budget {
-            domain: "occlusion scratch",
-            category: Some(BudgetCategory::Temporary),
-            requested: *bytes,
-            available: limit,
-        })?;
-    storage
-        ._shared
-        .as_mut()
-        .unwrap()
-        .resize(*bytes)
-        .map_err(|_| GpuError::Pressure {
-            domain: "occlusion scratch",
-            category: Some(BudgetCategory::Temporary),
-            requested: *bytes,
-            available: limit,
-        })
-}
-fn plan_drawing(
-    frame: &RenderFrame,
-    outer: Affine,
-    size: [u32; 2],
-    budgets: &Budgets,
-    local: &Budgets,
-    limit: u64,
-) -> Result<Option<Row>, GpuError> {
+fn plan_drawing(frame: &RenderFrame, outer: Affine, size: [u32; 2]) -> Option<Row> {
     let drawing = frame.drawing();
     let commands = drawing.commands();
     if commands.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let mut bytes = (commands.len() * size_of::<Option<(usize, Scissor)>>()) as u64;
-    let mut scratch = reserve(
-        &budgets.transient,
-        &local.transient,
-        bytes,
-        limit,
-        "occlusion scratch",
-    )?;
-    let mut reserve_scratch = |additional| grow(&mut scratch, &mut bytes, additional, limit);
     let leases = drawing.resources().leases();
-    reserve_scratch((leases.len() * size_of::<OpaqueImage>()) as u64)?;
     let mut opaque_images = Vec::with_capacity(leases.len());
     for lease in leases {
         if lease
@@ -195,15 +115,7 @@ fn plan_drawing(
         }
     }
     opaque_images.sort_unstable_by_key(|&(handle, _)| handle);
-    let groups = GroupPlan::new(
-        commands,
-        Some(0),
-        std::iter::empty(),
-        std::iter::empty(),
-        &mut reserve_scratch,
-    )?;
-    reserve_scratch(commands.len().div_ceil(8) as u64)?;
-    let mut hidden = vec![0u8; commands.len().div_ceil(8)];
+    let groups = GroupPlan::new(commands, Some(0), std::iter::empty(), std::iter::empty());
     let mut events = Vec::with_capacity(commands.len());
     let mut clips = Vec::new();
     let mut isolated = Vec::new();
@@ -216,7 +128,7 @@ fn plan_drawing(
             FrameOp::Draw(draw) if ordinary_draw(draw) => events.push(Some((at, scissor))),
             FrameOp::PushClip(clip) => {
                 if let Some(rect) = Scissor::from_clip(clip, outer, size, 4) {
-                    push_stack(&mut clips, scissor, &mut reserve_scratch)?;
+                    clips.push(scissor);
                     scissor = scissor.intersect(rect);
                 } else {
                     events.push(None);
@@ -243,13 +155,13 @@ fn plan_drawing(
                     // grid (or keeps the full parent grid). Analyze its body
                     // independently; no coverage crosses either composite.
                     events.push(None);
-                    push_stack(&mut isolated, true, &mut reserve_scratch)?;
+                    isolated.push(true);
                 } else {
                     events.push(None);
                     next = scope_end(commands, at).unwrap_or(commands.len());
                 }
             }
-            FrameOp::PushGroup(_) => push_stack(&mut isolated, false, &mut reserve_scratch)?,
+            FrameOp::PushGroup(_) => isolated.push(false),
             FrameOp::PopGroup => {
                 if isolated.pop().unwrap_or(false) {
                     events.push(None);
@@ -260,7 +172,7 @@ fn plan_drawing(
         }
     }
     let mut coverage = Coverage::default();
-    let mut any = false;
+    let mut hidden = Vec::new();
     for event in events.into_iter().rev() {
         let Some((index, clip)) = event else {
             coverage.len = 0;
@@ -275,8 +187,7 @@ fn plan_drawing(
             .unwrap_or(clip)
             .intersect(clip);
         if coverage.covers(bounds) {
-            hidden[index / 8] |= 1 << (index % 8);
-            any = true;
+            hidden.push(index);
         } else if let Some((rect, true)) = rect
             && opaque(draw, &opaque_images)
             && let Some(rect) = pixels(rect, size, true, true)
@@ -284,28 +195,14 @@ fn plan_drawing(
             coverage.insert(rect.intersect(clip));
         }
     }
-    if !any {
-        return Ok(None);
+    if hidden.is_empty() {
+        return None;
     }
-    let count: usize = hidden.iter().map(|bits| bits.count_ones() as usize).sum();
-    let storage = reserve(
-        &budgets.transient,
-        &local.transient,
-        (count * size_of::<usize>()) as u64,
-        limit,
-        "occlusion selection",
-    )?;
-    let mut selected = Vec::with_capacity(count);
-    for index in 0..commands.len() {
-        if hidden[index / 8] & (1 << (index % 8)) != 0 {
-            selected.push(index);
-        }
-    }
-    Ok(Some(Row {
+    hidden.reverse();
+    Some(Row {
         drawing: drawing as *const _ as usize,
-        hidden: selected,
-        _storage: storage,
-    }))
+        hidden,
+    })
 }
 fn parent_pixel_grid(group: &FrameGroup) -> bool {
     // These sources use SourceView::group's integer crop or the unchanged

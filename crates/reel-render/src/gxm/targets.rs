@@ -41,7 +41,6 @@ impl Context<'_> {
             .iter()
             .len()
             + self.offscreen.coverage_requirements().iter().len();
-        self.transient((count * size_of::<(u64, [u32; 2], u64, bool)>()) as u64)?;
         let color = self
             .planned_targets
             .as_ref()
@@ -133,9 +132,7 @@ impl Context<'_> {
             target.trace_begin_use();
         }
         self.targets[target.slot] = target.clone();
-        let mut writes = std::mem::take(&mut self.target_writes);
-        writes.begin(target.slot, |bytes| self.transient(bytes))?;
-        self.target_writes = writes;
+        self.target_writes.begin(target.slot);
         Ok(target)
     }
     fn acquire_target(
@@ -289,22 +286,13 @@ impl Context<'_> {
                 if self.preparing_targets {
                     stage = true;
                 } else {
-                    cache.insert(
-                        &target,
-                        &self.budgets.transient,
-                        self.limits.transient_bytes,
-                    );
+                    cache.insert(&target);
                 }
             }
             target
         };
         if stage {
-            let mut staged = std::mem::take(&mut self.staged_targets);
-            let held = crate::common::scopes::push_stack(&mut staged, target.clone(), |bytes| {
-                self.transient(bytes)
-            });
-            self.staged_targets = staged;
-            held?;
+            self.staged_targets.push(target.clone());
         }
         self.tickets.push(Reservation {
             _shared: None,

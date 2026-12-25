@@ -2,17 +2,6 @@
 use super::*;
 
 impl Context<'_> {
-    fn hold_feedback(&mut self, target: Target) -> Result<(), GpuError> {
-        self.frame_effects.hold(
-            target,
-            self.budgets.transient_reservations(
-                &self.budget_scope,
-                self.gpu.limits.transient_bytes,
-                &mut self.tickets,
-            ),
-        )
-    }
-
     pub(super) fn apply_feedback(
         &mut self,
         pass: replay::FeedbackPass<'_>,
@@ -38,7 +27,7 @@ impl Context<'_> {
                 1.,
                 pass.at,
             )?;
-            self.hold_feedback(completed.clone())?;
+            self.frame_effects.hold(completed.clone());
             self.recycle_target(source)?;
             self.state.scissor = scissor;
             return Ok(output);
@@ -72,20 +61,14 @@ impl Context<'_> {
                 0.,
                 CompositeOperation::SourceOver,
             )?;
-            self.hold_feedback(previous.clone())?;
+            self.frame_effects.hold(previous.clone());
         }
         if pass.mode == crate::common::feedback::Mode::Live {
             self.ensure_sampled(&source.view);
             let output = source.pin_feedback(&self.budgets.transient)?;
-            self.hold_feedback(output.clone())?;
-            let mut pending = std::mem::take(&mut self.feedback_pending);
-            let result = push_stack(
-                &mut pending,
-                request.finish(output, source_excluded),
-                |bytes| self.transient(bytes),
-            );
-            self.feedback_pending = pending;
-            result?;
+            self.frame_effects.hold(output.clone());
+            self.feedback_pending
+                .push(request.finish(output, source_excluded));
         }
         self.state.scissor = scissor;
         Ok(source)

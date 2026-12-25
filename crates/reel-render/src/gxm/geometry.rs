@@ -1,7 +1,5 @@
-use super::{Budgets, GpuError, native, resources};
+use super::{GpuError, native};
 use crate::common::geometry::{Allocation, Capacity, Pool};
-use reel_core::budget::BudgetCategory;
-use reel_core::budget::BudgetTicket;
 
 pub(super) struct Buffers {
     pub vertices: native::VertexBuffer,
@@ -9,7 +7,7 @@ pub(super) struct Buffers {
     pub instances: Option<Box<native::VertexBuffer>>,
     pub layout: Option<crate::common::draw_batch::Layout>,
 }
-pub(super) type Storage = Box<Allocation<Buffers, super::ownership::NativeTicket>>;
+pub(super) type Storage = Box<Allocation<Buffers>>;
 #[path = "geometry_instances.rs"]
 mod instances;
 pub(super) use instances::{instance_attributes, upload as upload_instances, vertex_attributes};
@@ -26,9 +24,6 @@ impl Buffers {
         gpu: &super::ownership::Device,
         capacity: Capacity,
         batch: &crate::common::draw_batch::Batch<T>,
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
     ) -> Result<bool, GpuError> {
         let Some(layout) = self
             .layout
@@ -39,15 +34,7 @@ impl Buffers {
         };
         let narrow = capacity.index_format == crate::common::indices::Format::U16;
         for range in batch.upload_ranges(Some(layout)) {
-            let packed = batch.view(range.clone()).pack(|bytes| {
-                crate::common::renderer::reserve(
-                    &budgets.transient,
-                    &local.transient,
-                    bytes,
-                    limit,
-                    "geometry packing",
-                )
-            })?;
+            let packed = batch.view(range.clone()).pack();
             gpu.update_vertex_range(
                 &mut self.vertices,
                 range.vertices.start,
@@ -73,9 +60,7 @@ impl Buffers {
 }
 #[derive(Default)]
 pub(super) struct Cache {
-    pool: Pool<Buffers, super::ownership::NativeTicket>,
-    pub cpu_disabled: bool,
-    pub optional_used: bool,
+    pool: Pool<Buffers>,
     pub shapes: crate::common::recording_cache::Shapes,
     pub glyphs: GlyphGeometry,
 }
@@ -83,9 +68,8 @@ impl Cache {
     pub fn take_batch<T>(
         &mut self,
         batch: &crate::common::draw_batch::Batch<T>,
-        local: &Budgets,
-    ) -> Option<(Storage, BudgetTicket)> {
-        let storage = self.pool.take_eligible(
+    ) -> Option<Storage> {
+        self.pool.take_eligible(
             batch.capacity(),
             |storage| storage.instances.is_none(),
             |storage| {
@@ -94,20 +78,7 @@ impl Cache {
                     .as_ref()
                     .map_or(0, |layout| layout.score(batch))
             },
-        )?;
-        let bytes = storage.ticket.bytes()
-            + storage
-                .storage
-                .layout
-                .as_ref()
-                .map_or(0, |layout| layout.bytes());
-        let ticket = local.transient.reserve(bytes).ok()?;
-        self.optional_used = true;
-        Some((storage, ticket))
-    }
-    pub fn take(&mut self, capacity: Capacity) -> Option<Storage> {
-        self.pool
-            .take_eligible(capacity, |storage| storage.instances.is_none(), |_| 0)
+        )
     }
     pub fn put(&mut self, storage: Storage) {
         self.pool.put(storage);
@@ -133,51 +104,15 @@ impl Cache {
 pub(super) fn upload_batch<T>(
     cache: &mut Cache,
     gpu: &super::ownership::Device,
-    budgets: &Budgets,
-    local: &Budgets,
-    limits: crate::common::GpuLimits,
     batch: &crate::common::draw_batch::Batch<T>,
-) -> Result<(Storage, BudgetTicket, Option<BudgetTicket>), GpuError> {
+) -> Result<Storage, GpuError> {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryUpload);
-    let mut reused = cache.take_batch(batch, local);
-    let partial = if let Some((storage, _)) = &mut reused {
-        storage.storage.upload_segments(
-            gpu,
-            storage.capacity,
-            batch,
-            budgets,
-            local,
-            limits.transient_bytes,
-        )?
-    } else {
-        false
-    };
-    let (mut storage, local_ticket) = if partial {
-        reused.take().unwrap()
-    } else {
-        let packed = batch.full_view().pack(|bytes| {
-            crate::common::renderer::reserve(
-                &budgets.transient,
-                &local.transient,
-                bytes,
-                limits.transient_bytes,
-                "geometry packing",
-            )
-        })?;
-        let (mut storage, ticket, created) = if let Some((storage, ticket)) = reused.take() {
-            (storage, ticket, false)
-        } else {
-            acquire(
-                cache,
-                gpu,
-                budgets,
-                local,
-                limits,
-                batch.capacity(),
-                &packed,
-            )?
-        };
-        if !created {
+    let mut storage = if let Some(mut storage) = cache.take_batch(batch) {
+        if !storage
+            .storage
+            .upload_segments(gpu, storage.capacity, batch)?
+        {
+            let packed = batch.full_view().pack();
             gpu.update_vertices(
                 &mut storage.storage.vertices,
                 bytemuck::cast_slice(&packed.vertices),
@@ -198,73 +133,19 @@ pub(super) fn upload_batch<T>(
                 std::mem::size_of_val(packed.indices.as_slice()) as u64
             );
         }
-        (storage, ticket)
-    };
-    let metadata = if cache.cpu_disabled {
-        None
+        storage
     } else {
-        crate::common::draw_batch::Layout::record(
-            &mut storage.storage.layout,
-            batch,
-            budgets,
-            local,
-        )
+        let packed = batch.full_view().pack();
+        create(gpu, batch.capacity(), &packed)?
     };
-    cache.optional_used |= metadata.is_some();
-    Ok((storage, local_ticket, metadata))
+    crate::common::draw_batch::Layout::record(&mut storage.storage.layout, batch);
+    Ok(storage)
 }
-
-pub(super) fn acquire(
-    cache: &mut Cache,
+fn create(
     gpu: &super::ownership::Device,
-    budgets: &Budgets,
-    local: &Budgets,
-    limits: crate::common::GpuLimits,
     requested: Capacity,
-    packed: &crate::common::draw_batch::Packed<'_, crate::common::renderer::Reservation>,
-) -> Result<(Storage, BudgetTicket, bool), GpuError> {
-    if let Some(storage) = cache.take(requested) {
-        // A large cached slot must not reject a frame which fits exact storage.
-        if let Ok(ticket) = local.transient.reserve(
-            storage.ticket.bytes()
-                + storage
-                    .storage
-                    .layout
-                    .as_ref()
-                    .map_or(0, |layout| layout.bytes()),
-        ) {
-            cache.optional_used = true;
-            return Ok((storage, ticket, false));
-        }
-    }
-    let bytes = requested.bytes()
-        + size_of::<Allocation<Buffers, super::ownership::NativeTicket>>() as u64
-        + std::mem::size_of_val(&super::programs::attributes()) as u64;
-    let local = local
-        .transient
-        .reserve(bytes)
-        .map_err(|_| GpuError::Budget {
-            domain: "geometry",
-            category: Some(BudgetCategory::Temporary),
-            requested: bytes,
-            available: limits
-                .transient_bytes
-                .saturating_sub(local.transient.usage().bytes),
-        })?;
-    if bytes
-        > limits
-            .transient_bytes
-            .saturating_sub(budgets.transient.usage().bytes)
-    {
-        cache.clear();
-    }
-    let ticket = resources::reserve(
-        &budgets.transient,
-        bytes,
-        limits.transient_bytes,
-        "geometry",
-    )?;
-    let ticket = gpu.ticket(ticket);
+    packed: &crate::common::draw_batch::Packed<'_>,
+) -> Result<Storage, GpuError> {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
     let vertices = gpu.vertex_buffer(
         bytemuck::cast_slice(&packed.vertices),
@@ -279,18 +160,13 @@ pub(super) fn acquire(
         crate::common::indices::Format::U32 => gpu.index_buffer(&packed.indices)?,
     };
     reel_core::profile::geometry_upload(requested.indices);
-    Ok((
-        Box::new(Allocation {
-            capacity: requested,
-            storage: Buffers {
-                vertices,
-                indices,
-                instances: None,
-                layout: None,
-            },
-            ticket,
-        }),
-        local,
-        true,
-    ))
+    Ok(Box::new(Allocation {
+        capacity: requested,
+        storage: Buffers {
+            vertices,
+            indices,
+            instances: None,
+            layout: None,
+        },
+    }))
 }

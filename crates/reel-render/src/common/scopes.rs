@@ -27,19 +27,17 @@ impl GroupPlan {
         offset: Option<usize>,
         transitions: impl Iterator<Item = Range<usize>>,
         capture_exclusions: impl Iterator<Item = Range<usize>>,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Self, GpuError> {
+    ) -> Self {
         if !commands
             .iter()
             .any(|c| matches!(c.op, FrameOp::PushGroup(_)))
         {
-            return Ok(Self {
+            return Self {
                 inline: Vec::new(),
                 source_child: Vec::new(),
-            });
+            };
         }
         let bytes = commands.len().div_ceil(8);
-        reserve(bytes as u64 * 2)?;
         let mut inline = vec![0; bytes];
         let mut source_child = vec![0; bytes];
         let mut stack: Vec<PlannedGroup> = Vec::new();
@@ -61,25 +59,21 @@ impl GroupPlan {
                     if let Some(parent) = stack.last_mut() {
                         parent.other_content |= parent.child.replace(index).is_some();
                     }
-                    push_stack(
-                        &mut stack,
-                        PlannedGroup {
-                            start: index,
-                            output_source_over: group.composite.blend == Default::default(),
-                            retained_boundary: boundary || group.feedback.is_some(),
-                            child: None,
-                            other_content: false,
-                            source_over: !boundary
-                                && source_over(
-                                    group,
-                                    matches!(
-                                        commands.get(index + 1).map(|c| c.op),
-                                        Some(FrameOp::PopGroup)
-                                    ),
+                    stack.push(PlannedGroup {
+                        start: index,
+                        output_source_over: group.composite.blend == Default::default(),
+                        retained_boundary: boundary || group.feedback.is_some(),
+                        child: None,
+                        other_content: false,
+                        source_over: !boundary
+                            && source_over(
+                                group,
+                                matches!(
+                                    commands.get(index + 1).map(|c| c.op),
+                                    Some(FrameOp::PopGroup)
                                 ),
-                        },
-                        &mut reserve,
-                    )?;
+                            ),
+                    });
                 }
                 FrameOp::PopGroup => {
                     let Some(group) = stack.pop() else {
@@ -117,10 +111,10 @@ impl GroupPlan {
                 }
             }
         }
-        Ok(Self {
+        Self {
             inline,
             source_child,
-        })
+        }
     }
 
     pub(crate) fn can_inline(&self, push: usize) -> bool {
@@ -387,23 +381,6 @@ pub(crate) struct Scopes<T> {
     nested: Vec<Entry<T>>,
 }
 
-pub(crate) fn push_stack<T>(
-    stack: &mut Vec<T>,
-    entry: T,
-    reserve: impl FnOnce(u64) -> Result<(), GpuError>,
-) -> Result<(), GpuError> {
-    if stack.len() == stack.capacity() {
-        let additional = stack.capacity().max(1);
-        let bytes = additional
-            .checked_mul(size_of::<T>())
-            .ok_or(GpuError::InvalidSize)?;
-        reserve(bytes as u64)?;
-        stack.reserve_exact(additional);
-    }
-    stack.push(entry);
-    Ok(())
-}
-
 impl<T> Scopes<T> {
     pub(crate) fn new(root: T) -> Self {
         Self {
@@ -411,14 +388,8 @@ impl<T> Scopes<T> {
             nested: Vec::new(),
         }
     }
-    pub(crate) fn push(
-        &mut self,
-        kind: Kind,
-        at: RecordLocation,
-        value: T,
-        reserve: impl FnOnce(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
-        push_stack(&mut self.nested, Entry { at, value, kind }, reserve)
+    pub(crate) fn push(&mut self, kind: Kind, at: RecordLocation, value: T) {
+        self.nested.push(Entry { at, value, kind });
     }
     pub(crate) fn pop(&mut self, kind: Kind, at: RecordLocation) -> Result<Entry<T>, GpuError> {
         match self.nested.last() {

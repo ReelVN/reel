@@ -561,16 +561,9 @@ mod tests {
     use reel_ui::core::Widget;
     #[test]
     fn projected_scratch_keeps_source_coverage_and_clamped_texel_centers() {
-        let budgets = super::super::renderer::Budgets::new(Default::default());
-        let local = super::super::renderer::Budgets::new(Default::default());
         for logical in [[240, 80], [200, 100]] {
             for storage in [logical, [240, 100]] {
-                let mut mesh = super::super::mesh::Mesh::new(super::super::mesh::Allocation::new(
-                    &budgets,
-                    &local,
-                    1 << 20,
-                    1 << 20,
-                ));
+                let mut mesh = super::super::mesh::Mesh::new();
                 projected_source(&mut mesh, logical, storage).unwrap();
                 assert_eq!(mesh.vertices.len(), if storage == logical { 4 } else { 16 });
                 let mut area = 0.;

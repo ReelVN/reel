@@ -217,14 +217,10 @@ mod tests {
     #[test]
     fn indexed_cells_reduce_upload_bytes_and_preserve_triangle_attributes() {
         use crate::common::{
-            GpuLimits,
             draw_batch::Batch,
-            mesh::{Allocation, Mesh},
-            renderer::Budgets,
+            mesh::{Mesh},
         };
-        let limits = GpuLimits::default();
-        let global = Budgets::new(limits);
-        let local = Budgets::new(limits);
+
         for (mapping, expected_vertices, expected_indices) in [
             (Affine::IDENTITY, 16, 54),
             (
@@ -237,12 +233,7 @@ mod tests {
             let geometry = geometry(&context).unwrap();
             assert_eq!(geometry.vertices().len(), expected_vertices);
             assert_eq!(geometry.indices().len(), expected_indices);
-            let mut mesh = Mesh::new(Allocation::new(
-                &global,
-                &local,
-                limits.transient_bytes,
-                1 << 20,
-            ));
+            let mut mesh = Mesh::new();
             mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())
                 .unwrap();
             let triangles = geometry.triangles();
@@ -265,8 +256,6 @@ mod tests {
             );
             assert!(after < before);
             drop(batch);
-            assert_eq!(global.transient.usage().bytes, 0);
-            assert_eq!(local.transient.usage().bytes, 0);
         }
     }
 

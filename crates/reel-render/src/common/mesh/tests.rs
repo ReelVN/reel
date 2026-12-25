@@ -8,10 +8,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
         peniko::{ImageBrush, ImageSampler},
         resources::ResourceHandle,
     };
-    let limits = super::super::GpuLimits::default();
-    let shared = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let allocation = || Allocation::new(&shared, &local, limits.transient_bytes, 1 << 20);
+
     let at = RecordLocation {
         fragment: 0,
         command: 0,
@@ -68,7 +65,6 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     let texture_uv =
         Affine::translate((origin[0], origin[1])) * Affine::scale_non_uniform(1. / 128., 1. / 64.);
     let mesh = Mesh::warped_image(
-        allocation(),
         &draw,
         Affine::scale(2.),
         [260, 144],
@@ -99,31 +95,15 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     draw.transform = Affine::translate((0., -30.));
     draw.warp.rows = 6;
     draw.warp.offsets = admit(vec![[0.; 2]; 21]);
-    let project = |draw: &FrameMesh, allocation: Allocation| {
-        Mesh::warped_image(
-            allocation,
-            draw,
-            Affine::IDENTITY,
-            [100, 20],
-            texture_uv,
-            sampling,
-            at,
-        )
+    let project = |draw: &FrameMesh| {
+        Mesh::warped_image(draw, Affine::IDENTITY, [100, 20], texture_uv, sampling, at)
     };
-    // The storage limit fits the retained five lines but not the original seven.
-    let clipped_bytes = (15 * size_of::<Vertex>() + 48 * size_of::<u32>()) as u64;
-    let constrained = Budgets::new(super::super::GpuLimits {
-        transient_bytes: clipped_bytes,
-        ..limits
-    });
-    let tight = Allocation::new(&shared, &constrained, clipped_bytes, 1 << 20);
-    let mesh = project(&draw, tight).unwrap();
-    assert_eq!(constrained.transient.usage().bytes, clipped_bytes);
+    let mesh = project(&draw).unwrap();
     assert_eq!(mesh.vertices.len(), 15);
     assert_eq!(mesh.indices.len(), 48);
     assert_eq!(mesh.vertices[6].uv, [12. / 128., 32. / 64.]);
     assert_eq!(mesh.vertices[6].position[1], 0.);
-    let clipped = |draw: &FrameMesh| project(draw, allocation()).unwrap();
+    let clipped = |draw: &FrameMesh| project(draw).unwrap();
     let mut reflected = draw.clone();
     reflected.transform = Affine::new([1., 0., 0., -1., 0., 50.]);
     let flipped = clipped(&reflected);
@@ -134,7 +114,6 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     }
     drop(flipped);
     drop(mesh);
-    assert_eq!(constrained.transient.usage().bytes, 0);
     // Shear moves only the right end of the second line into the one-pixel
     // guard. Both vertices of the first band must survive in that column.
     let mut sheared = draw.clone();
@@ -145,32 +124,23 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     draw.warp.offsets = admit(folded);
     assert_eq!(clipped(&draw).vertices.len(), 18);
     draw.transform = Affine::translate((0., 50.));
-    let hidden = project(&draw, Allocation::new(&shared, &local, 0, 0)).unwrap();
+    let hidden = project(&draw).unwrap();
     assert!(hidden.indices.is_empty());
     assert_eq!(hidden.vertices.capacity(), 0);
     // A discarded row may still have an invalid source transform.
     draw.brush_transform = Affine::scale_non_uniform(1., f64::from(f32::MAX) * 64. / 58.);
-    assert!(matches!(
-        project(&draw, allocation()),
-        Err(GpuError::Unsupported { .. })
-    ));
-    assert_eq!(shared.transient.usage().bytes, 0);
-    assert_eq!(local.transient.usage().bytes, 0);
+    assert!(matches!(project(&draw), Err(GpuError::Unsupported { .. })));
 }
 
 #[test]
 fn bounded_color_proof_follows_images_cache_clip_and_mixed_batches() {
-    let limits = super::super::GpuLimits::default();
-    let shared = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let allocation = || Allocation::new(&shared, &local, limits.transient_bytes, 1 << 20);
     let at = RecordLocation {
         fragment: 0,
         command: 0,
         mask_depth: 0,
         owner: reel_ui::widgets::Label::new("").prepare().id(),
     };
-    let mut mesh = Mesh::new(allocation());
+    let mut mesh = Mesh::new();
     let bounded = |mesh: &Mesh| {
         mesh.bounded_color.paint(
             Some(DirectPaint::Rgba),
@@ -191,7 +161,6 @@ fn bounded_color_proof_follows_images_cache_clip_and_mixed_batches() {
         )
         .unwrap();
         assert_eq!(bounded(&mesh), color[0] <= 1.);
-        assert_eq!(bounded(&mesh.cache_copy()), bounded(&mesh));
     }
     transform(
         &mut mesh,
@@ -204,16 +173,13 @@ fn bounded_color_proof_follows_images_cache_clip_and_mixed_batches() {
     .unwrap();
     assert!(bounded(&mesh));
     let clipped = mesh
-        .clipped(
-            RectClip {
-                bounds: [-0.95, -0.95, -0.85, -0.85],
-            },
-            allocation(),
-        )
+        .clipped(RectClip {
+            bounds: [-0.95, -0.95, -0.85, -0.85],
+        })
         .unwrap()
         .unwrap();
     assert!(bounded(&clipped));
-    let mut other = Mesh::new(allocation());
+    let mut other = Mesh::new();
     other
         .indexed_triangles(
             &[Vertex {
@@ -230,15 +196,8 @@ fn bounded_color_proof_follows_images_cache_clip_and_mixed_batches() {
 #[test]
 fn direct_paint_keeps_windows_repetition_styles_and_block_alpha_distinct() {
     use reel_core::texture::{TextureFormat, TextureLayout};
-    let limits = super::super::GpuLimits::default();
-    let shared = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let mut mesh = Mesh::new(Allocation::new(
-        &shared,
-        &local,
-        limits.transient_bytes,
-        1 << 20,
-    ));
+
+    let mut mesh = Mesh::new();
     mesh.quad(Rect::new(0., 0., 4., 4.), Rect::new(-1., -1., 2., 2.))
         .unwrap();
     let solid = mesh.direct_paint(PaintSource::Solid, [false; 2], None, None);
@@ -401,11 +360,7 @@ fn atlas_whole_view_fast_path_keeps_crop_and_padded_sampling_boundaries() {
 use reel_ui::core::Widget;
 #[test]
 fn rectangle_clip_preserves_triangle_area_and_affine_attributes() {
-    let limits = super::super::GpuLimits::default();
-    let budgets = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let allocation = || Allocation::new(&budgets, &local, limits.transient_bytes, 1 << 20);
-    let mut mesh = Mesh::new(allocation());
+    let mut mesh = Mesh::new();
     mesh.quad(Rect::new(-2., -2., 2., 2.), Rect::new(0., 0., 1., 1.))
         .unwrap();
     for vertex in &mut mesh.vertices {
@@ -415,7 +370,7 @@ fn rectangle_clip_preserves_triangle_area_and_affine_attributes() {
     let clip = RectClip {
         bounds: [-0.5, -0.25, 1., 0.75],
     };
-    let output = mesh.clipped(clip, allocation()).unwrap().unwrap();
+    let output = mesh.clipped(clip).unwrap().unwrap();
     let mut area = 0.;
     for triangle in output.indices.as_chunks::<3>().0 {
         let p: [[f32; 2]; 3] =
@@ -436,7 +391,7 @@ fn rectangle_clip_preserves_triangle_area_and_affine_attributes() {
         assert_eq!(vertex.color[2..], [0.25, 0.5]);
         assert_eq!(vertex.source_window, [0.1, 0.2, -0.5, 0.75]);
     }
-    assert!(output.clipped(clip, allocation()).unwrap().is_none());
+    assert!(output.clipped(clip).unwrap().is_none());
     // Both original triangles cross their shared diagonal. Its intersection
     // must carry identical attributes in both clipped output polygons.
     for point in [[-0.25, -0.25], [0.75, 0.75]] {
@@ -449,35 +404,27 @@ fn rectangle_clip_preserves_triangle_area_and_affine_attributes() {
         assert_eq!(bytemuck::bytes_of(shared[0]), bytemuck::bytes_of(shared[1]));
     }
     assert!(
-        mesh.clipped(
-            RectClip {
-                bounds: [3., 3., 4., 4.]
-            },
-            allocation()
-        )
-        .unwrap()
-        .unwrap()
-        .indices
-        .is_empty()
+        mesh.clipped(RectClip {
+            bounds: [3., 3., 4., 4.]
+        },)
+            .unwrap()
+            .unwrap()
+            .indices
+            .is_empty()
     );
     assert_eq!(mesh.vertices.len(), 4);
     drop(output);
     drop(mesh);
-    assert_eq!(budgets.transient.usage().bytes, 0);
 }
 #[test]
 fn rectangle_clip_boundary_vertices_do_not_duplicate_intersections() {
-    let limits = super::super::GpuLimits::default();
-    let budgets = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let allocation = || Allocation::new(&budgets, &local, limits.transient_bytes, 1 << 20);
-    let mut mesh = Mesh::new(allocation());
+    let mut mesh = Mesh::new();
     let clip = RectClip {
         bounds: [-1., -1., 1., 1.],
     };
     mesh.quad(Rect::new(-2., -2., 1., 1.), Rect::new(0., 0., 1., 1.))
         .unwrap();
-    let clipped = mesh.clipped(clip, allocation()).unwrap().unwrap();
+    let clipped = mesh.clipped(clip).unwrap().unwrap();
     assert_eq!(clipped.vertices.len(), 6);
     assert_eq!(clipped.indices.len(), 6);
     for triangle in clipped.indices.as_chunks::<3>().0 {
@@ -486,12 +433,12 @@ fn rectangle_clip_boundary_vertices_do_not_duplicate_intersections() {
         assert_ne!(positions[1], positions[2]);
         assert_ne!(positions[0], positions[2]);
     }
-    let mut large = Mesh::new(allocation());
+    let mut large = Mesh::new();
     let extent = f64::from(f32::MAX);
     large
         .quad(Rect::new(-extent, -extent, extent, extent), Rect::ZERO)
         .unwrap();
-    let clipped = large.clipped(clip, allocation()).unwrap().unwrap();
+    let clipped = large.clipped(clip).unwrap().unwrap();
     assert!(clipped.vertices.iter().all(|vertex| {
         vertex
             .position
@@ -502,15 +449,7 @@ fn rectangle_clip_boundary_vertices_do_not_duplicate_intersections() {
 }
 #[test]
 fn image_quads_preserve_order_crop_transforms_and_alpha() {
-    let limits = super::super::GpuLimits::default();
-    let budgets = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let mut mesh = Mesh::new(Allocation::new(
-        &budgets,
-        &local,
-        limits.transient_bytes,
-        1 << 20,
-    ));
+    let mut mesh = Mesh::new();
     let at = RecordLocation {
         fragment: 0,
         command: 0,
@@ -566,8 +505,6 @@ fn image_quads_preserve_order_crop_transforms_and_alpha() {
     assert!(mesh.vertices[..4].iter().all(|v| v.color == [0.25; 4]));
     assert!(mesh.vertices[4..].iter().all(|v| v.color == [0.75; 4]));
     drop(mesh);
-    assert_eq!(budgets.transient.usage().bytes, 0);
-    assert_eq!(local.transient.usage().bytes, 0);
 }
 
 #[test]

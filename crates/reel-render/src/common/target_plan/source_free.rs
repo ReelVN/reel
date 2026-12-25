@@ -7,7 +7,6 @@ impl Input<'_> {
         current: &Stream<'_>,
         group: &FrameGroup,
         scratch: &mut Scratch,
-        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
         at: reel_ui::frame::RecordLocation,
     ) -> Result<(), GpuError> {
         let (_, output) = current.source_parent(group).source_free(
@@ -16,11 +15,12 @@ impl Input<'_> {
             self.samples,
             at,
         )?;
-        let reduced = scratch.begin_resolution(current.size, group.effect.as_ref(), reserve)?;
+        let reduced = scratch.begin_resolution(current.size, group.effect.as_ref());
         if output != SourceFreeOutput::Direct {
-            scratch.acquire(current.size, reserve)?;
-            scratch.release(current.size, reserve)?;
+            scratch.acquire(current.size);
+            scratch.release(current.size);
         }
-        scratch.end_resolution(reduced, reserve)
+        scratch.end_resolution(reduced);
+        Ok(())
     }
 }

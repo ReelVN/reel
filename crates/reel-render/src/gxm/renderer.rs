@@ -293,21 +293,10 @@ impl Backend {
             self.images.release_idle();
             self.check_native()?;
         }
-        self.geometry.cpu_disabled = false;
-        self.geometry.optional_used = false;
         let result = self.prepare_cached(frame, size, capture, None);
-        let fallback = self.geometry.optional_used
-            && matches!(
-                result,
-                Err(GpuError::Budget {
-                    domain: "transient" | "mesh scratch" | "geometry" | "index packing",
-                    ..
-                })
-            );
-        if (fallback
-            || result
-                .as_ref()
-                .is_err_and(|error| error.is_memory_pressure()))
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is_memory_pressure())
             && !self.drain_failed
         {
             let cause = result.err().unwrap();
@@ -315,7 +304,6 @@ impl Backend {
             let metadata_pressure = cause.budget_category() == Some(BudgetCategory::Temporary);
             if metadata_pressure {
                 self.effect_results.clear();
-                self.targets.groups.disable();
             } else {
                 self.effect_results.release_outputs();
             }
@@ -328,17 +316,15 @@ impl Backend {
             self.check_native()?;
             // Rebuild image demand once before replay. A shared-pressure retry
             // must release real capacity; flights keep all active owners alive.
-            self.geometry.cpu_disabled = true;
             let result = self.prepare_cached(
                 frame,
                 size,
                 capture,
                 Some(CacheRetry {
                     cause,
-                    released: fallback || self._group.usage().bytes < resident,
+                    released: self._group.usage().bytes < resident,
                 }),
             );
-            self.geometry.cpu_disabled = false;
             if metadata_pressure {
                 self.targets.groups.clear();
             }
@@ -383,37 +369,18 @@ impl Backend {
         self.effects.prune();
         self.check_native()?;
         let local = Budgets::new(limits);
-        let mut plan_tickets = Vec::new();
         let selection = std::sync::Arc::new(crate::common::retained::Plan::collect(
             std::iter::once(frame),
             size,
             capture,
-            &self.budgets,
-            &local,
-            limits.transient_bytes,
             |key| self.retained.lookup(key, 0, &frame.key()),
-            |bytes| {
-                plan_tickets.push(crate::common::renderer::reserve(
-                    &self.budgets.transient,
-                    &local.transient,
-                    bytes,
-                    limits.transient_bytes,
-                    "retained plan",
-                )?);
-                Ok(())
-            },
         )?);
         self.retained.retain(&selection, capture);
         let warm = selection
             .warm
             .map(|index| {
-                self.retained.start(
-                    selection.entries[index].key.clone(),
-                    0,
-                    frame.key(),
-                    &self.budgets.transient,
-                    limits.transient_bytes,
-                )
+                self.retained
+                    .start(selection.entries[index].key.clone(), 0, frame.key())
             })
             .transpose()?;
         let plan = {
@@ -423,16 +390,6 @@ impl Backend {
                 self.context.capabilities().max_texture_size,
                 capture,
                 &selection,
-                |bytes| {
-                    plan_tickets.push(crate::common::renderer::reserve(
-                        &self.budgets.transient,
-                        &local.transient,
-                        bytes,
-                        limits.transient_bytes,
-                        "image plan",
-                    )?);
-                    Ok(())
-                },
             )?
         };
         if let Some(retry) = retry
@@ -545,7 +502,6 @@ impl Backend {
             Ok(ready)
         });
         drop(plan);
-        drop(plan_tickets);
         let ready = match upload {
             Ok(ready) => ready,
             Err(error) => {

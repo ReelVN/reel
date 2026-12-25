@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    common::{glyph_plan, image_plan, retained},
+    common::{glyph_plan, image_plan, retained, GpuError},
     test_support::r01_fixture as f,
 };
 use reel_core::{
@@ -48,18 +48,7 @@ fn frame_with_logical(scene: Scene, logical_size: [f64; 2]) -> RenderFrame {
         .unwrap()
 }
 fn selection(frame: &RenderFrame) -> retained::Plan {
-    let budgets = Budgets::new(Default::default());
-    retained::Plan::collect(
-        std::iter::once(frame),
-        [400, 300],
-        false,
-        &budgets,
-        &budgets,
-        32 << 20,
-        |_| None,
-        |_| Ok(()),
-    )
-    .unwrap()
+    retained::Plan::collect(std::iter::once(frame), [400, 300], false, |_| None).unwrap()
 }
 fn draws(frame: &RenderFrame, plan: &retained::Plan) -> Vec<bool> {
     frame
@@ -120,18 +109,8 @@ fn crossfade_streams_use_replays_first_frame_grid() {
         );
     }
     let second = frame_with_logical(scene, [800., 600.]);
-    let budgets = Budgets::new(Default::default());
-    let plan = retained::Plan::collect(
-        [&first, &second].into_iter(),
-        [400, 300],
-        false,
-        &budgets,
-        &budgets,
-        32 << 20,
-        |_| None,
-        |_| Ok(()),
-    )
-    .unwrap();
+    let plan = retained::Plan::collect([&first, &second].into_iter(), [400, 300], false, |_| None)
+        .unwrap();
     assert_eq!(draws(&second, &plan), [false, true]);
     // At the second frame's own half-density grid the fractional edge pixels
     // have only partial coverage; that is not the grid used by crossfade replay.
@@ -432,7 +411,7 @@ fn recorded_rgba_widgets_remove_upload_demand_and_eager_batches_stop_before_hidd
         assert_eq!(draws(&frame, &selected), [false, true], "clipped={clipped}");
         let complete = retained::Plan::default();
         let required = |plan| {
-            image_plan::collect(std::iter::once(&frame), 4096, false, plan, |_| Ok(()))
+            image_plan::collect(std::iter::once(&frame), 4096, false, plan)
                 .unwrap()
                 .images
                 .len()
@@ -460,12 +439,10 @@ fn recorded_rgba_widgets_remove_upload_demand_and_eager_batches_stop_before_hidd
     let selected = selection(&isolated);
     assert_eq!(draws(&isolated, &selected), [false, true]);
     assert_eq!(
-        image_plan::collect(std::iter::once(&isolated), 4096, false, &selected, |_| Ok(
-            ()
-        ))
-        .unwrap()
-        .images
-        .len(),
+        image_plan::collect(std::iter::once(&isolated), 4096, false, &selected)
+            .unwrap()
+            .images
+            .len(),
         1
     );
 }
@@ -499,7 +476,7 @@ fn plain_crop_of_an_opaque_image_can_occlude() {
 }
 
 #[test]
-fn flat_overdraw_fits_a_small_transient_budget() {
+fn fully_overlapping_draws_keep_only_the_front_layer() {
     let mut scene = Scene::new();
     for _ in 0..512 {
         fill(
@@ -510,21 +487,7 @@ fn flat_overdraw_fits_a_small_transient_budget() {
         );
     }
     let frame = frame(scene);
-    let limits = super::super::GpuLimits {
-        transient_bytes: 22 * 1024,
-        ..Default::default()
-    };
-    let shared = Budgets::new(limits);
-    let local = Budgets::new(limits);
-    let plan = Plan::collect(
-        std::iter::once(&frame),
-        [400, 300],
-        false,
-        &shared,
-        &local,
-        limits.transient_bytes,
-    )
-    .unwrap();
+    let plan = Plan::collect(std::iter::once(&frame), [400, 300], false);
     let mut draws = frame
         .commands()
         .iter()
@@ -537,44 +500,18 @@ fn flat_overdraw_fits_a_small_transient_budget() {
 }
 
 #[test]
-fn capture_and_zero_metadata_budget_preserve_all_draws_without_charges() {
+fn capture_preserves_all_draws() {
     let frame = image_frame(255, false);
-    let limits = super::super::GpuLimits {
-        transient_bytes: 0,
-        ..Default::default()
-    };
-    let budgets = Budgets::new(limits);
-    let plan = Plan::collect(
-        std::iter::once(&frame),
-        [400, 300],
-        false,
-        &budgets,
-        &budgets,
-        0,
-    )
-    .unwrap();
-    assert!(plan.rows.is_empty());
-    assert_eq!(budgets.transient.usage().bytes, 0);
-    let budgets = Budgets::new(Default::default());
-    let plan = Plan::collect(
-        std::iter::once(&frame),
-        [400, 300],
-        true,
-        &budgets,
-        &budgets,
-        32 << 20,
-    )
-    .unwrap();
-    assert!(plan.rows.is_empty());
-    assert_eq!(budgets.transient.usage().bytes, 0);
+    assert!(
+        Plan::collect(std::iter::once(&frame), [400, 300], true)
+            .rows
+            .is_empty()
+    );
 }
 
 #[derive(Default)]
 struct Glyphs(usize);
 impl glyph_plan::Prepare for Glyphs {
-    fn reserve(&mut self, _: u64) -> Result<(), GpuError> {
-        Ok(())
-    }
     fn finish(&mut self) -> Result<(), GpuError> {
         Ok(())
     }

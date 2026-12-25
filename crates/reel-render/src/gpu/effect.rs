@@ -297,29 +297,19 @@ impl GroupEffects for Context<'_> {
             return Ok(output);
         };
         let output = output.with_effect_content(candidate.token);
-        let reserve = self.budgets.transient_reservations(
-            &self.budget_scope,
-            self.gpu.limits.transient_bytes,
-            &mut self.tickets,
-        );
         if !candidate.retain || !self.frame_effects.can_retain(bytes) {
             self.frame_effects.observe(
                 candidate.observe(),
                 early_reusable.then_some((output.slot, &output)),
                 &mut self.target_writes,
-                reserve,
             );
             return Ok(output);
         }
         let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient) else {
             return Ok(output);
         };
-        if !self
-            .frame_effects
-            .retain(candidate, early_reusable, &pinned, bytes, reserve)
-        {
-            return Ok(output);
-        }
+        self.frame_effects
+            .retain(candidate, early_reusable, &pinned, bytes);
         Ok(pinned)
     }
 
@@ -464,44 +454,19 @@ impl GroupEffects for Context<'_> {
                     entries: &entries,
                 })
         };
-        let mut held = std::mem::take(&mut self.effects);
-        let retained = crate::common::scopes::push_stack(&mut held, compiled.clone(), |bytes| {
-            self.transient(bytes)
-        });
-        self.effects = held;
-        retained?;
+        self.effects.push(compiled.clone());
         let mut index_count = 0;
         let mesh = if padded {
             let geometry =
                 effect_plan::implicit_mesh::geometry(&context).ok_or(GpuError::InvalidSize)?;
-            let mut mesh = crate::common::mesh::Mesh::new(self.mesh_allocation());
+            let mut mesh = crate::common::mesh::Mesh::new();
             mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())?;
             index_count = geometry.indices().len() as u32;
             let batch = crate::common::draw_batch::Batch::new(mesh, ())?;
-            let (storage, local, metadata) = self.geometry_cache.upload_batch(
-                self.gpu,
-                self.budgets,
-                &self.budget_scope,
-                &batch,
-                self.geometry_policy,
-                &mut self.encoder,
-            )?;
-            self.tickets.push(super::renderer::Reservation {
-                _shared: None,
-                _local: local,
-            });
-            if let Some(local) = metadata {
-                self.tickets.push(super::renderer::Reservation {
-                    _shared: None,
-                    _local: local,
-                });
-            }
-            let mut held = std::mem::take(&mut self.geometry);
-            let result = crate::common::scopes::push_stack(&mut held, storage, |bytes| {
-                self.transient(bytes)
-            });
-            self.geometry = held;
-            result?;
+            let storage = self
+                .geometry_cache
+                .upload_batch(self.gpu, &batch, &mut self.encoder)?;
+            self.geometry.push(storage);
             Some(&self.geometry.last().unwrap().storage)
         } else {
             None

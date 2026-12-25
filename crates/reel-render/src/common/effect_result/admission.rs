@@ -2,8 +2,6 @@
 //! can survive submission even when its reusable pixels leave the cache.
 use super::{Candidate, Pending};
 use crate::common::{
-    GpuError,
-    scopes::push_stack,
     target_writes::{Stamp, TargetWrites},
 };
 
@@ -76,78 +74,51 @@ impl<T: Clone> FrameEffects<T> {
 
     /// Preserve an already charged physical pin through completion, including
     /// mandatory feedback whose pixels have no reusable effect identity.
-    pub(crate) fn hold(
-        &mut self,
-        target: T,
-        reserve: impl FnOnce(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
-        push_stack(&mut self.pins, target, reserve)
+    pub(crate) fn hold(&mut self, target: T) {
+        self.pins.push(target);
     }
 
-    pub(crate) fn retain_hit(
-        &mut self,
-        target: T,
-        bytes: u64,
-        reserve: impl FnOnce(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
-        self.hold(target, reserve)?;
+    pub(crate) fn retain_hit(&mut self, target: T, bytes: u64) {
+        self.hold(target);
         self.charge(bytes);
-        Ok(())
     }
-
-    /// Store the dependency identity even when its pixels must remain available
-    /// for scratch. Only an exclusive reusable source can be watched as a tail.
+    /// Track reuse candidates without extending the original target's lifetime.
     pub(crate) fn observe(
         &mut self,
         observation: Pending<T>,
         tail: Option<(usize, &T)>,
         writes: &mut TargetWrites,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) {
         let pending = self.pending.len();
         let eligible = observation.eligible && self.enabled();
-        if push_stack(&mut self.pending, observation, &mut reserve).is_err() || !eligible {
+        self.pending.push(observation);
+        if !eligible {
             return;
         }
-        if let Some((slot, output)) = tail
-            && let Ok(stamp) = writes.watch(slot, &mut reserve)
-        {
-            let _ = push_stack(
-                &mut self.tails,
-                Tail {
-                    pending,
-                    output: output.clone(),
-                    stamp,
-                },
-                reserve,
-            );
+        if let Some((slot, output)) = tail {
+            self.tails.push(Tail {
+                pending,
+                output: output.clone(),
+                stamp: writes.watch(slot),
+            });
         }
     }
 
-    /// A new pin only consumes scratch headroom once both the frame and the
-    /// pending cache publication own it. A refusal rolls back the frame pin.
     pub(crate) fn retain(
         &mut self,
         candidate: Candidate,
         replaces_source: bool,
         pinned: &T,
         bytes: u64,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> bool {
-        if self.hold(pinned.clone(), &mut reserve).is_err() {
-            return false;
-        }
+    ) {
+        self.hold(pinned.clone());
         let pending = if replaces_source {
             candidate.finish_replacing_source(pinned.clone())
         } else {
             candidate.finish(pinned.clone())
         };
-        if push_stack(&mut self.pending, pending, reserve).is_err() {
-            self.pins.pop();
-            return false;
-        }
+        self.pending.push(pending);
         self.charge(bytes);
-        true
     }
 
     /// All streams have finished. Pin only the final content of a watched
@@ -156,7 +127,6 @@ impl<T: Clone> FrameEffects<T> {
         &mut self,
         writes: &TargetWrites,
         mut pin: impl FnMut(&T, super::Token) -> Option<T>,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) {
         for tail in std::mem::take(&mut self.tails) {
             if !writes.is_current(tail.stamp) {
@@ -166,9 +136,8 @@ impl<T: Clone> FrameEffects<T> {
             let Some(pinned) = pin(&tail.output, pending.token) else {
                 continue;
             };
-            if push_stack(&mut self.pins, pinned.clone(), &mut reserve).is_ok() {
-                pending.materialize(pinned, true);
-            }
+            self.pins.push(pinned.clone());
+            pending.materialize(pinned, true);
         }
     }
 
@@ -192,7 +161,7 @@ mod tests {
         let mut spare = FrameEffects::new(true);
         spare.plan(3 * 4096, 4 * 4096);
         assert!(spare.can_retain(4096));
-        spare.retain_hit((), 4096, |_| Ok(())).unwrap();
+        spare.retain_hit((), 4096);
         assert!(!spare.can_retain(4096));
         let mut retry = FrameEffects::<()>::new(false);
         retry.plan(3 * 4096, 4 * 4096);
@@ -203,10 +172,10 @@ mod tests {
     fn selected_scratch_precedes_optional_result_lifetimes() {
         let mut admission = FrameEffects::new(true);
         admission.plan(4096, 8192);
-        admission.retain_hit((), 1024, |_| Ok(())).unwrap();
+        admission.retain_hit((), 1024);
         assert!(!admission.can_retain(4096));
         assert!(admission.can_retain(3072));
-        admission.retain_hit((), 3072, |_| Ok(())).unwrap();
+        admission.retain_hit((), 3072);
         assert!(!admission.can_retain(1));
     }
 }

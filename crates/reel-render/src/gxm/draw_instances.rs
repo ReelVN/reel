@@ -239,7 +239,7 @@ impl Context<'_> {
         }) {
             self.expand_instances()?;
         }
-        let geometry = Batch::new(&input, self.mesh_allocation())?;
+        let geometry = Batch::new(&input)?;
         if geometry.instances.is_empty() {
             return Ok(true);
         }
@@ -292,7 +292,7 @@ impl Context<'_> {
                 && pending.size == self.state.size
             {
                 if pending.geometry.can_merge(&geometry) {
-                    pending.geometry.merge(geometry)?;
+                    pending.geometry.merge(geometry);
                     pending.state.scissor = pending.geometry.scissor(pending.clip, pending.size);
                     self.instance_batch = Some(pending);
                     return Ok(true);
@@ -355,18 +355,11 @@ impl Context<'_> {
     fn submit_instances(&mut self, pending: InstanceBatch) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DrawPrepare);
         self.ensure_target(&pending.target)?;
-        let (storage, local) = super::super::geometry::upload_instances(
+        let storage = super::super::geometry::upload_instances(
             self.geometry_cache,
             self.gpu,
-            self.budgets,
-            &self.budget_scope,
-            self.limits,
             &pending.geometry,
         )?;
-        self.tickets.push(crate::common::renderer::Reservation {
-            _shared: None,
-            _local: local,
-        });
         self.buffers.push(storage);
         let storage = &self.buffers.last().unwrap().storage;
         let state = &pending.state;

@@ -56,14 +56,12 @@ impl<'a, R> Upload<'a, R> {
 mod tests {
     use super::*;
     use crate::common::{
-        mesh::{Allocation, Vertex},
-        renderer::Budgets,
+        mesh::{Vertex},
     };
 
     #[test]
     fn width_boundary_alignment_and_index_order_are_preserved() {
-        let budgets = Budgets::new(crate::common::GpuLimits::default());
-        let mut mesh = Mesh::new(Allocation::new(&budgets, &budgets, u64::MAX, u64::MAX));
+        let mut mesh = Mesh::new();
         mesh.vertices.resize(
             65536,
             Vertex {

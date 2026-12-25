@@ -46,7 +46,7 @@ impl Plan {
         clippy::too_many_arguments,
         reason = "scratch capacity and backend accounting"
     )]
-    pub(crate) fn padded_capacities<R>(
+    pub(crate) fn padded_capacities(
         &self,
         root: [u32; 2],
         max_dimension: u32,
@@ -54,9 +54,8 @@ impl Plan {
         cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
         resident: &Requirements,
         padding: Padding,
-        mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<Option<(Self, Vec<R>)>, GpuError> {
-        let Some((padding, _temporary)) = Self::capacities(
+    ) -> Result<Option<Self>, GpuError> {
+        let Some(padding) = Self::capacities(
             &self.requirements,
             root,
             max_dimension,
@@ -64,25 +63,16 @@ impl Plan {
             cost,
             resident,
             padding,
-            &mut reserve,
         )?
         else {
             return Ok(None);
         };
-        let mut tickets = Vec::new();
         let mut mappings = Vec::new();
         for mapping in &self.mappings {
-            push_stack(
-                &mut mappings,
-                Mapping {
-                    logical: mapping.logical,
-                    storage: padding.storage_size(mapping.storage),
-                },
-                |bytes| {
-                    tickets.push(reserve(bytes)?);
-                    Ok(())
-                },
-            )?;
+            mappings.push(Mapping {
+                logical: mapping.logical,
+                storage: padding.storage_size(mapping.storage),
+            });
         }
         for mapping in &padding.mappings {
             if self
@@ -90,38 +80,17 @@ impl Plan {
                 .binary_search_by_key(&mapping.logical, |entry| entry.logical)
                 .is_err()
             {
-                push_stack(
-                    &mut mappings,
-                    Mapping {
-                        logical: mapping.logical,
-                        storage: mapping.storage,
-                    },
-                    |bytes| {
-                        tickets.push(reserve(bytes)?);
-                        Ok(())
-                    },
-                )?;
+                mappings.push(Mapping {
+                    logical: mapping.logical,
+                    storage: mapping.storage,
+                });
             }
         }
         mappings.sort_unstable_by_key(|mapping| mapping.logical);
-        // Padding's mapping capacity is temporary; retain only the composed map
-        // and physical requirements. Its tickets end with this planning call.
-        let requirements = Requirements::collect(padding.requirements.iter(), |bytes| {
-            tickets.push(reserve(bytes)?);
-            Ok(())
-        })?
-        .with_exact(padding.requirements.exact(), |bytes| {
-            tickets.push(reserve(bytes)?);
-            Ok(())
-        })?;
-        Ok(Some((
-            Self {
-                mappings,
-                bytes: padding.bytes,
-                requirements,
-            },
-            tickets,
-        )))
+        Ok(Some(Self {
+            mappings,
+            ..padding
+        }))
     }
 
     /// Keep output exact. Limit padding by the backend's byte cost and by the
@@ -130,7 +99,7 @@ impl Plan {
         clippy::too_many_arguments,
         reason = "scratch capacity and backend accounting"
     )]
-    pub(crate) fn capacities<R>(
+    pub(crate) fn capacities(
         required: &Requirements,
         root: [u32; 2],
         max_dimension: u32,
@@ -138,8 +107,7 @@ impl Plan {
         cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
         resident: &Requirements,
         padding: Padding,
-        mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<Option<(Self, Vec<R>)>, GpuError> {
+    ) -> Result<Option<Self>, GpuError> {
         let mut baseline = 0u64;
         for (size, count) in required.iter() {
             baseline = baseline
@@ -158,7 +126,6 @@ impl Plan {
             bytes: baseline,
             ..Default::default()
         };
-        let mut tickets = Vec::new();
         for (size, count) in required
             .iter()
             .filter(|(size, _)| *size != root && !required.exact().contains(size))
@@ -170,31 +137,17 @@ impl Plan {
             };
             spare -= total_extra;
             plan.bytes += total_extra;
-            push_stack(
-                &mut plan.mappings,
-                Mapping {
-                    logical: size,
-                    storage,
-                },
-                |bytes| {
-                    tickets.push(reserve(bytes)?);
-                    Ok(())
-                },
-            )?;
+            plan.mappings.push(Mapping {
+                logical: size,
+                storage,
+            });
         }
         plan.requirements = Requirements::collect(
             required
                 .iter()
                 .map(|(size, count)| (plan.storage_size(size), count)),
-            |bytes| {
-                tickets.push(reserve(bytes)?);
-                Ok(())
-            },
         )?
-        .with_exact(required.exact(), |bytes| {
-            tickets.push(reserve(bytes)?);
-            Ok(())
-        })?;
+        .with_exact(required.exact());
         resident_capacities(
             &mut plan,
             required,
@@ -204,15 +157,11 @@ impl Plan {
             byte_limit,
             cost,
             padding,
-            |bytes| {
-                tickets.push(reserve(bytes)?);
-                Ok(())
-            },
         )?;
         if plan.mappings.is_empty() {
             return Ok(None);
         }
-        Ok(Some((plan, tickets)))
+        Ok(Some(plan))
     }
 }
 
@@ -229,7 +178,6 @@ fn resident_capacities(
     byte_limit: u64,
     cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
     padding: Padding,
-    mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<(), GpuError> {
     for (logical, count) in required
         .iter()
@@ -300,14 +248,10 @@ fn resident_capacities(
             }
             Ok(index) => plan.mappings[index].storage = capacity,
             Err(_) => {
-                push_stack(
-                    &mut plan.mappings,
-                    Mapping {
-                        logical,
-                        storage: capacity,
-                    },
-                    &mut reserve,
-                )?;
+                plan.mappings.push(Mapping {
+                    logical,
+                    storage: capacity,
+                });
                 plan.mappings.sort_unstable_by_key(|entry| entry.logical);
             }
         }
@@ -384,7 +328,7 @@ mod tests {
     use super::*;
 
     fn required(values: &[([u32; 2], u64)]) -> Requirements {
-        Requirements::collect(values.iter().copied(), |_| Ok(())).unwrap()
+        Requirements::collect(values.iter().copied()).unwrap()
     }
     fn cost(size: [u32; 2]) -> Result<u64, GpuError> {
         Ok(area(size) * 4)
@@ -412,15 +356,14 @@ mod tests {
                 &cost,
                 &resident,
                 Padding::desktop_multisample(),
-                |_| Ok(()),
             )
             .unwrap();
             assert_eq!(
                 plan.as_ref()
-                    .is_some_and(|(plan, _)| plan.storage_size(logical) == root),
+                    .is_some_and(|plan| plan.storage_size(logical) == root),
                 borrowed
             );
-            if let Some((plan, _)) = plan {
+            if let Some(plan) = plan {
                 assert_eq!(plan.storage_size(root), root);
                 assert!(plan.bytes() <= budget);
             }
@@ -436,7 +379,7 @@ mod tests {
         let inputs = required(&[(root, 1), (a, 1), (b, 1)]);
         for count in [1, 2] {
             let resident = required(&[(capacity, count)]);
-            let (plan, _) = Plan::capacities(
+            let plan = Plan::capacities(
                 &inputs,
                 root,
                 4096,
@@ -444,7 +387,6 @@ mod tests {
                 &cost,
                 &resident,
                 Padding::for_samples(1),
-                |_| Ok(()),
             )
             .unwrap()
             .unwrap();
@@ -458,10 +400,8 @@ mod tests {
             assert_eq!(plan.bytes, physical);
         }
         let resident = required(&[(capacity, 2)]);
-        let exact = required(&[(root, 1), (a, 1), (b, 1)])
-            .with_exact(&[a], |_| Ok(()))
-            .unwrap();
-        let (plan, _) = Plan::capacities(
+        let exact = required(&[(root, 1), (a, 1), (b, 1)]).with_exact(&[a]);
+        let plan = Plan::capacities(
             &exact,
             root,
             4096,
@@ -469,14 +409,13 @@ mod tests {
             &cost,
             &resident,
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
         assert_eq!(plan.storage_size(a), a);
         assert_eq!(plan.storage_size(root), root);
         assert_eq!(plan.storage_size(b), capacity);
-        let (baseline, _) = Plan::capacities(
+        let baseline = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -484,11 +423,10 @@ mod tests {
             &cost,
             &Requirements::default(),
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
-        let (tight, _) = Plan::capacities(
+        let tight = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -496,7 +434,6 @@ mod tests {
             &cost,
             &resident,
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
@@ -514,7 +451,7 @@ mod tests {
         let inputs = required(&[(root, 1), (a, 3)]);
         let resident = required(&[(root, 1), (resident_size, 2)]);
         let limit = cost(root).unwrap() + 3 * cost(resident_size).unwrap();
-        let (plan, _) = Plan::capacities(
+        let plan = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -522,7 +459,6 @@ mod tests {
             &cost,
             &resident,
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
@@ -538,7 +474,7 @@ mod tests {
             "two existing owners satisfy the enlarged simultaneous-use class"
         );
         let competing = required(&[(padded, 2), (resident_size, 2)]);
-        let (preferred, _) = Plan::capacities(
+        let preferred = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -546,7 +482,6 @@ mod tests {
             &cost,
             &competing,
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
@@ -555,7 +490,7 @@ mod tests {
         let inputs = required(&[(root, 1), (a, 2), (b, 2)]);
         let resident = required(&[(root, 1), (resident_size, 3)]);
         let limit = cost(root).unwrap() + 4 * cost(resident_size).unwrap();
-        let (shared, _) = Plan::capacities(
+        let shared = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -563,7 +498,6 @@ mod tests {
             &cost,
             &resident,
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
@@ -573,7 +507,7 @@ mod tests {
         assert_eq!(shared.bytes, limit);
         assert!(cost(resident_size).unwrap() - cost(a).unwrap() <= cost(a).unwrap() / 8);
         let tight = cost(root).unwrap() + 4 * cost(padded).unwrap();
-        let (fallback, _) = Plan::capacities(
+        let fallback = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -581,7 +515,6 @@ mod tests {
             &cost,
             &resident,
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
@@ -624,7 +557,7 @@ mod tests {
                 acquired: true,
             },
         ];
-        let (exact, _) = Plan::from_lifetimes(&events, root, &cost, |_| Ok(())).unwrap();
+        let exact = Plan::from_lifetimes(&events, root, &cost).unwrap();
         assert_eq!(exact.requirements().count(a), 2);
         assert!(
             exact
@@ -634,15 +567,13 @@ mod tests {
                     exact.bytes(),
                     &cost,
                     &Requirements::default(),
-                    Padding::for_samples(1),
-                    |_| Ok(())
+                    Padding::for_samples(1)
                 )
                 .unwrap()
                 .is_none()
         );
-        let pool = crate::test_support::r01_fixture::pool();
         let limit = cost(root).unwrap() + 2 * cost([512, 384]).unwrap();
-        let (padded, tickets) = exact
+        let padded = exact
             .padded_capacities(
                 root,
                 4096,
@@ -650,7 +581,6 @@ mod tests {
                 &cost,
                 &Requirements::default(),
                 Padding::for_samples(1),
-                |bytes| pool.reserve(bytes).map_err(|_| GpuError::InvalidSize),
             )
             .unwrap()
             .unwrap();
@@ -659,32 +589,6 @@ mod tests {
         assert_eq!(padded.storage_size(b), [512, 384]);
         assert_eq!(padded.requirements().count([512, 384]), 2);
         assert_eq!(padded.bytes(), limit);
-        assert_eq!(
-            pool.usage().bytes,
-            (padded.mappings.capacity() * size_of::<Mapping>()) as u64
-                + padded.requirements.capacity_bytes()
-        );
-        drop(padded);
-        drop(tickets);
-        assert_eq!(pool.usage().bytes, 0);
-        assert!(
-            exact
-                .padded_capacities(
-                    root,
-                    4096,
-                    limit,
-                    &cost,
-                    &Requirements::default(),
-                    Padding::for_samples(1),
-                    |_| Err::<(), _>(GpuError::InvalidSize)
-                )
-                .is_err()
-        );
-        assert_eq!(
-            exact.storage_size(b),
-            a,
-            "optional metadata failure keeps the exact shared plan"
-        );
     }
 
     #[test]
@@ -694,7 +598,7 @@ mod tests {
         for width in 481..=512 {
             let logical = [width, 384];
             let inputs = required(&[(root, 1), (logical, 2)]);
-            let (plan, _) = Plan::capacities(
+            let plan = Plan::capacities(
                 &inputs,
                 root,
                 4096,
@@ -702,11 +606,10 @@ mod tests {
                 &cost,
                 &Requirements::default(),
                 Padding::for_samples(1),
-                |_| Ok(()),
             )
             .unwrap()
             .unwrap_or_else(|| {
-                let (plan, tickets) = Plan::from_lifetimes(
+                let plan = Plan::from_lifetimes(
                     &[
                         Event {
                             size: logical,
@@ -719,10 +622,9 @@ mod tests {
                     ],
                     root,
                     &cost,
-                    |_| Ok(()),
                 )
                 .unwrap();
-                (plan, tickets)
+                plan
             });
             sizes.insert(plan.storage_size(logical));
             assert_eq!(plan.storage_size(root), root);
@@ -740,7 +642,7 @@ mod tests {
                 .map(|width| {
                     let logical = [width, 608];
                     let required = required(&[(root, 1), (logical, 1)]);
-                    let (plan, _) = Plan::capacities(
+                    let plan = Plan::capacities(
                         &required,
                         root,
                         4096,
@@ -748,7 +650,6 @@ mod tests {
                         &cost,
                         &Requirements::default(),
                         Padding::for_samples(samples),
-                        |_| Ok(()),
                     )
                     .unwrap()
                     .unwrap_or_default();
@@ -769,7 +670,7 @@ mod tests {
         let root = [1280, 720];
         for logical in [[931, 684], [971, 703], [1011, 718]] {
             let required = required(&[(root, 1), (logical, 4)]);
-            let (plan, _) = Plan::capacities(
+            let plan = Plan::capacities(
                 &required,
                 root,
                 4096,
@@ -777,7 +678,6 @@ mod tests {
                 &cost,
                 &Requirements::default(),
                 Padding::desktop_multisample(),
-                |_| Ok(()),
             )
             .unwrap()
             .unwrap();
@@ -801,13 +701,12 @@ mod tests {
                 exact,
                 &cost,
                 &Requirements::default(),
-                Padding::for_samples(1),
-                |_| Ok(())
+                Padding::for_samples(1)
             )
             .unwrap()
             .is_none()
         );
-        let (limited, _) = Plan::capacities(
+        let limited = Plan::capacities(
             &inputs,
             root,
             500,
@@ -815,7 +714,6 @@ mod tests {
             &cost,
             &Requirements::default(),
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();
@@ -835,8 +733,7 @@ mod tests {
                 u64::MAX,
                 &cost,
                 &Requirements::default(),
-                Padding::for_samples(1),
-                |_| Ok(())
+                Padding::for_samples(1)
             )
             .unwrap()
             .is_none()
@@ -844,7 +741,7 @@ mod tests {
         let padded =
             |size: [u32; 2]| Ok(u64::from(size[0].div_ceil(32) * 32) * u64::from(size[1]) * 4);
         let budget = padded(root).unwrap() + 2 * padded(size).unwrap();
-        let (plan, _) = Plan::capacities(
+        let plan = Plan::capacities(
             &inputs,
             root,
             4096,
@@ -852,7 +749,6 @@ mod tests {
             &padded,
             &Requirements::default(),
             Padding::for_samples(1),
-            |_| Ok(()),
         )
         .unwrap()
         .unwrap();

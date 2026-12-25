@@ -5,9 +5,8 @@ mod targets;
 use super::{
     Gpu, GpuError, Quality,
     pipeline::{CompositeOperation, Pipelines},
-    renderer::{Budgets, Reservation, reserve},
+    renderer::{Budgets, Reservation},
     resources,
-    scopes::push_stack,
     targets::{Scissor, Target, target_bytes},
 };
 use crate::common::replay::{
@@ -65,7 +64,6 @@ pub(super) struct Context<'a> {
     pub(super) target_writes: crate::common::target_writes::TargetWrites,
     pub(super) instance_batch: Option<super::draw::InstanceBatch>,
     pub(super) paint_batch: Option<super::draw::PaintBatch>,
-    pub(super) geometry_policy: &'a super::geometry::UploadPolicy,
     pub(super) geometry_cache: &'a super::geometry::Cache,
     pub(super) geometry: Vec<super::geometry::Storage>,
 }
@@ -126,16 +124,6 @@ impl Context<'_> {
                 backdrop_origin: [0; 2],
             },
         )?;
-        Ok(())
-    }
-    pub(super) fn transient(&mut self, bytes: u64) -> Result<(), GpuError> {
-        self.tickets.push(reserve(
-            &self.budgets.transient,
-            &self.budget_scope.transient,
-            bytes,
-            self.gpu.limits.transient_bytes,
-            "transient",
-        )?);
         Ok(())
     }
 }

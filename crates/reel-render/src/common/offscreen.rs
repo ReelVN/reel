@@ -4,7 +4,7 @@
 use super::{
     GpuError, glyph_plan,
     scissor::Scissor,
-    scopes::{GroupPlan, inline_group_fill, ordinary_draw, push_stack},
+    scopes::{GroupPlan, inline_group_fill, ordinary_draw},
     source_view::SourceView,
 };
 use reel_ui::{
@@ -146,7 +146,7 @@ impl Plan {
         clippy::too_many_arguments,
         reason = "one physical frame and its target admission policy"
     )]
-    pub(crate) fn choose_with_groups<R, T: Default>(
+    pub(crate) fn choose_with_groups<T: Default>(
         frame: &RenderFrame,
         second: Option<&RenderFrame>,
         size: [u32; 2],
@@ -162,8 +162,7 @@ impl Plan {
         groups: Option<std::sync::Arc<super::scopes::Cached>>,
         resident: Option<ResidentTargets<'_>>,
         mut collect: impl FnMut(&super::target_plan::Input<'_>, u64, u64) -> Result<(u64, T), GpuError>,
-        mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<(Self, u64, Vec<R>, T), GpuError> {
+    ) -> Result<(Self, u64, T), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::OffscreenPlan);
         let padding = if samples > 1 && resident.is_some_and(|targets| targets.borrow_viewport) {
             super::target_storage::Padding::desktop_multisample()
@@ -175,7 +174,7 @@ impl Plan {
             f64::from(size[1]) / frame.info().logical_size[1],
         );
         let mut width = 8;
-        let (mut plan, mut retained) = if second.is_none() {
+        let mut plan = if second.is_none() {
             Self::build(
                 frame.drawing(),
                 transform,
@@ -187,17 +186,15 @@ impl Plan {
                 capture,
                 &selection.sources,
                 groups.as_ref(),
-                &mut reserve,
             )?
         } else {
-            (Self::default(), Vec::new())
+            Self::default()
         };
         let mut shared = true;
         let mut crop_disabled = false;
         loop {
             if plan.is_empty() {
                 plan = Self::default();
-                retained.clear();
             }
             plan.coverage_enabled = coverage_cost.is_some();
             plan.crop_disabled = crop_disabled;
@@ -209,7 +206,6 @@ impl Plan {
                 )
             });
             plan.pack(max_dimension, shared);
-            let mut traversal = Vec::new();
             let input = super::target_plan::Input {
                 frame,
                 second,
@@ -224,10 +220,7 @@ impl Plan {
                 cost,
                 coverage_cost,
             };
-            let measured = input.measure(|bytes| {
-                traversal.push(reserve(bytes)?);
-                Ok(())
-            })?;
+            let measured = input.measure()?;
             let has_effects = measured.has_effects;
             let sampled_backdrop = measured.sampled_backdrop;
             let empty_resident = super::target_plan::Requirements::default();
@@ -239,11 +232,7 @@ impl Plan {
                 }
             });
             let coverage_bytes = measured.coverage_bytes;
-            let mut coverage_tickets = Vec::new();
-            let coverage_requirements = measured.coverage_requirements(|bytes| {
-                coverage_tickets.push(reserve(bytes)?);
-                Ok(())
-            })?;
+            let coverage_requirements = measured.coverage_requirements()?;
             let mut bytes = measured.bytes;
             if has_effects && bytes > byte_limit {
                 // A submitted immutable prefix can fit even when reproducing
@@ -253,18 +242,13 @@ impl Plan {
                 if selected_bytes <= byte_limit {
                     plan.sampled_backdrop = sampled_backdrop;
                     plan.coverage_requirements = coverage_requirements;
-                    plan.requirements = measured.requirements(|bytes| {
-                        retained.push(reserve(bytes)?);
-                        Ok(())
-                    })?;
-                    retained.extend(coverage_tickets);
-                    return Ok((plan, selected_bytes, retained, inputs));
+                    plan.requirements = measured.requirements()?;
+                    return Ok((plan, selected_bytes, inputs));
                 }
                 drop(inputs);
             }
             let can_adjust_backdrop = bytes <= byte_limit && measured.local_backdrop;
             let multiple_sizes = measured.has_multiple_scratch_sizes(size);
-            let mut storage_tickets = Vec::new();
             let measured = if bytes > byte_limit && multiple_sizes {
                 if measured.cropped && !crop_disabled {
                     // Storage folding changes the exact dyadic texture extent.
@@ -273,11 +257,9 @@ impl Plan {
                     continue;
                 }
                 drop(measured);
-                traversal.clear();
-                let (storage, shared_bytes, tickets) = input.storage(&mut reserve)?;
+                let (storage, shared_bytes) = input.storage()?;
                 bytes = shared_bytes;
                 plan.storage = storage;
-                storage_tickets = tickets;
                 None
             } else {
                 Some(measured)
@@ -286,10 +268,7 @@ impl Plan {
                 plan.sampled_backdrop = sampled_backdrop;
                 plan.coverage_requirements = coverage_requirements;
                 if plan.storage.bytes() == 0 {
-                    plan.requirements = measured.as_ref().unwrap().requirements(|bytes| {
-                        storage_tickets.push(reserve(bytes)?);
-                        Ok(())
-                    })?;
+                    plan.requirements = measured.as_ref().unwrap().requirements()?;
                 }
                 // Capacity reuse is optional for both exact and lifetime-shared
                 // classes. Metadata pressure leaves the admitted plan intact.
@@ -305,7 +284,6 @@ impl Plan {
                         cost,
                         resident,
                         padding,
-                        &mut reserve,
                     )
                 } else {
                     plan.storage.padded_capacities(
@@ -315,13 +293,11 @@ impl Plan {
                         cost,
                         resident,
                         padding,
-                        &mut reserve,
                     )
                 };
-                if let Ok(Some((storage, tickets))) = padded {
+                if let Some(storage) = padded? {
                     bytes = storage.bytes() + selection.persistent_bytes() + coverage_bytes;
                     plan.requirements = Default::default();
-                    storage_tickets = tickets;
                     plan.storage = storage;
                 }
                 // A cropped backdrop duplicates its source's size class. Compare
@@ -342,35 +318,31 @@ impl Plan {
                         cost,
                         coverage_cost,
                     };
-                    if let Ok((mut storage, _, mut tickets)) = input.storage(&mut reserve) {
-                        if let Ok(Some((padded, padded_tickets))) = storage.padded_capacities(
-                            size,
-                            max_dimension,
-                            capacity_limit,
-                            cost,
-                            resident,
-                            padding,
-                            &mut reserve,
-                        ) {
-                            storage = padded;
-                            tickets = padded_tickets;
-                        }
-                        let shared_bytes =
-                            storage.bytes() + selection.persistent_bytes() + coverage_bytes;
-                        // Below pressure, eliminate existing allocations rather
-                        // than introducing a new class or higher multiplicity.
-                        // Otherwise animated overlap can alternate two pools and
-                        // increase creation despite a smaller individual plan.
-                        let reuses_pool = storage
-                            .requirements()
-                            .iter()
-                            .all(|(size, count)| count <= plan.requirements().count(size));
-                        if shared_bytes < bytes && reuses_pool {
-                            bytes = shared_bytes;
-                            plan.requirements = Default::default();
-                            plan.storage = storage;
-                            storage_tickets = tickets;
-                        }
+                    let (mut storage, _) = input.storage()?;
+                    if let Some(padded) = storage.padded_capacities(
+                        size,
+                        max_dimension,
+                        capacity_limit,
+                        cost,
+                        resident,
+                        padding,
+                    )? {
+                        storage = padded;
+                    }
+                    let shared_bytes =
+                        storage.bytes() + selection.persistent_bytes() + coverage_bytes;
+                    // Below pressure, eliminate existing allocations rather
+                    // than introducing a new class or higher multiplicity.
+                    // Otherwise animated overlap can alternate two pools and
+                    // increase creation despite a smaller individual plan.
+                    let reuses_pool = storage
+                        .requirements()
+                        .iter()
+                        .all(|(size, count)| count <= plan.requirements().count(size));
+                    if shared_bytes < bytes && reuses_pool {
+                        bytes = shared_bytes;
+                        plan.requirements = Default::default();
+                        plan.storage = storage;
                     }
                 }
                 // With one finite scratch class, source and backdrop overlap.
@@ -391,7 +363,6 @@ impl Plan {
                 if stable_capacity {
                     plan.stable_backdrop = true;
                     let candidate = (|| -> Result<_, GpuError> {
-                        let mut temporary = Vec::new();
                         let measured = super::target_plan::Input {
                             frame,
                             second,
@@ -406,18 +377,11 @@ impl Plan {
                             cost,
                             coverage_cost,
                         }
-                        .measure(|bytes| {
-                            temporary.push(reserve(bytes)?);
-                            Ok(())
-                        })?;
+                        .measure()?;
                         if measured.bytes > byte_limit {
                             return Ok(None);
                         }
-                        let mut tickets = Vec::new();
-                        let requirements = measured.requirements(|bytes| {
-                            tickets.push(reserve(bytes)?);
-                            Ok(())
-                        })?;
+                        let requirements = measured.requirements()?;
                         let padded = super::target_storage::Plan::capacities(
                             &requirements,
                             size,
@@ -426,32 +390,23 @@ impl Plan {
                             cost,
                             resident,
                             padding,
-                            &mut reserve,
                         );
-                        if let Ok(Some((storage, padded_tickets))) = padded {
+                        if let Some(storage) = padded? {
                             let bytes =
                                 storage.bytes() + selection.persistent_bytes() + coverage_bytes;
-                            Ok(Some((storage, Default::default(), bytes, padded_tickets)))
+                            Ok(Some((storage, Default::default(), bytes)))
                         } else {
-                            Ok(Some((
-                                Default::default(),
-                                requirements,
-                                measured.bytes,
-                                tickets,
-                            )))
+                            Ok(Some((Default::default(), requirements, measured.bytes)))
                         }
                     })();
-                    if let Ok(Some((storage, requirements, selected_bytes, tickets))) = candidate {
+                    if let Some((storage, requirements, selected_bytes)) = candidate? {
                         plan.storage = storage;
                         plan.requirements = requirements;
                         bytes = selected_bytes;
-                        storage_tickets = tickets;
                     } else {
                         plan.stable_backdrop = false;
                     }
                 }
-                retained.extend(storage_tickets);
-                retained.extend(coverage_tickets);
                 // The admitted plan already holds the proof used for measurement.
                 drop(groups);
                 // Freeze ordinary capacities first: their rounded denominators
@@ -459,10 +414,8 @@ impl Plan {
                 // replace proved raw writes with exact physical backing slices.
                 if has_effects && !capture && samples == 1 && second.is_none() && !crop_disabled {
                     drop(measured);
-                    traversal.clear();
                     plan.physical_crops = true;
                     plan.output_crops.begin();
-                    let mut temporary = Vec::new();
                     let candidate = super::target_plan::Input {
                         frame,
                         second,
@@ -477,35 +430,21 @@ impl Plan {
                         cost,
                         coverage_cost,
                     }
-                    .physical_measure(|bytes| {
-                        temporary.push(reserve(bytes)?);
-                        Ok(())
-                    });
-                    let mut selected = Vec::new();
+                    .physical_measure();
                     let candidate = candidate.and_then(|m| {
                         if !m.cropped || m.bytes > bytes || m.bytes > byte_limit {
                             return Ok(None);
                         }
-                        let requirements = m.requirements(|bytes| {
-                            selected.push(reserve(bytes)?);
-                            Ok(())
-                        })?;
+                        let requirements = m.requirements()?;
                         let bytes = m.bytes;
                         let mut crops = m.output_crops();
-                        if !crops.is_empty() {
-                            selected.push(reserve(
-                                (crops.capacity() * size_of::<super::effect_output::Entry>())
-                                    as u64,
-                            )?);
-                        }
                         crops.sort_unstable_by_key(|entry| entry.push);
                         Ok(Some((requirements, bytes, crops)))
                     });
-                    if let Ok(Some((requirements, selected_bytes, crops))) = candidate {
+                    if let Some((requirements, selected_bytes, crops)) = candidate? {
                         plan.requirements = requirements;
                         bytes = selected_bytes;
                         plan.output_crops.entries = crops;
-                        retained.extend(selected);
                     } else {
                         plan.physical_crops = false;
                         plan.output_crops.entries.clear();
@@ -515,7 +454,6 @@ impl Plan {
                 if !capture && plan.reuse_sources(frame.drawing(), selection) {
                     // Keep the frozen raster/storage map. Only production
                     // lifetimes disappear; every original parent read remains.
-                    let mut temporary = Vec::new();
                     let measured = super::target_plan::Input {
                         frame,
                         second,
@@ -530,14 +468,8 @@ impl Plan {
                         cost,
                         coverage_cost,
                     }
-                    .physical_measure(|bytes| {
-                        temporary.push(reserve(bytes)?);
-                        Ok(())
-                    })?;
-                    plan.requirements = measured.requirements(|bytes| {
-                        retained.push(reserve(bytes)?);
-                        Ok(())
-                    })?;
+                    .physical_measure()?;
+                    plan.requirements = measured.requirements()?;
                     bytes = measured.bytes;
                     plan.reused_sources = true;
                 }
@@ -562,7 +494,7 @@ impl Plan {
                 } else {
                     (bytes, T::default())
                 };
-                return Ok((plan, bytes, retained, inputs));
+                return Ok((plan, bytes, inputs));
             }
             plan.storage = super::target_storage::Plan::default();
             if shared && plan.entries.iter().any(|entry| entry.shared) {
@@ -635,7 +567,7 @@ impl Plan {
         clippy::too_many_arguments,
         reason = "one physical drawing and its retained scope dependencies"
     )]
-    fn build<R>(
+    fn build(
         drawing: &FrameDrawing,
         transform: Affine,
         size: [u32; 2],
@@ -646,17 +578,14 @@ impl Plan {
         capture: bool,
         sources: &super::source_plan::Plan,
         proof: Option<&std::sync::Arc<super::scopes::Cached>>,
-        mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
-    ) -> Result<(Self, Vec<R>), GpuError> {
+    ) -> Result<Self, GpuError> {
         if super::feedback::contains(drawing.commands())
             || width < 2
             || !drawing.transitions().is_empty()
             || capture && !drawing.capture_exclusions().is_empty()
         {
-            return Ok((Self::default(), Vec::new()));
+            return Ok(Self::default());
         }
-        let mut retained = Vec::new();
-        let mut traversal = Vec::new();
         let commands = drawing.commands();
         let groups = if let Some(proof) = proof {
             super::scopes::Proof::Shared(proof.clone())
@@ -666,11 +595,7 @@ impl Plan {
                 Some(0),
                 std::iter::empty(),
                 std::iter::empty(),
-                |bytes| {
-                    traversal.push(reserve(bytes)?);
-                    Ok(())
-                },
-            )?)
+            ))
         };
         let mut entries = Vec::new();
         let mut scissors = Vec::new();
@@ -710,10 +635,7 @@ impl Plan {
                     if parent_draw {
                         finish_run(&mut entries, &mut run_start, &mut parent_draw);
                     }
-                    push_stack(&mut scissors, (scissor, false), |bytes| {
-                        traversal.push(reserve(bytes)?);
-                        Ok(())
-                    })?;
+                    scissors.push((scissor, false));
                     scissor = Scissor::group_bounds(group, transform, size, false)
                         .map_or(scissor, |bounds| scissor.intersect(bounds));
                     next += 1;
@@ -795,24 +717,17 @@ impl Plan {
                         view.map_or(size, |view| view.storage_size)
                     };
                     if independent && !folded && (view.is_some() || terminal) {
-                        push_stack(
-                            &mut entries,
-                            Entry {
-                                push: next,
-                                end: end + 1,
-                                first: false,
-                                last: false,
-                                shared: false,
-                                canonical_push: None,
-                                parent_scissor: scissor,
-                                source_size,
-                                view,
-                            },
-                            |bytes| {
-                                retained.push(reserve(bytes)?);
-                                Ok(())
-                            },
-                        )?;
+                        entries.push(Entry {
+                            push: next,
+                            end: end + 1,
+                            first: false,
+                            last: false,
+                            shared: false,
+                            canonical_push: None,
+                            parent_scissor: scissor,
+                            source_size,
+                            view,
+                        });
                         if entries.len() - run_start == width {
                             finish_run(&mut entries, &mut run_start, &mut parent_draw);
                         }
@@ -830,10 +745,7 @@ impl Plan {
                             && group.image_mask.is_none()
                             && group.filters.is_empty()
                         {
-                            push_stack(&mut scissors, (scissor, true), |bytes| {
-                                traversal.push(reserve(bytes)?);
-                                Ok(())
-                            })?;
+                            scissors.push((scissor, true));
                             scissor = Scissor::group_bounds(group, transform, size, false)
                                 .map_or(scissor, |bounds| scissor.intersect(bounds));
                             next += 1;
@@ -845,10 +757,7 @@ impl Plan {
                 FrameOp::PushClip(clip) => {
                     finish_run(&mut entries, &mut run_start, &mut parent_draw);
                     if let Some(bounds) = Scissor::from_clip(clip, transform, size, samples) {
-                        push_stack(&mut scissors, (scissor, true), |bytes| {
-                            traversal.push(reserve(bytes)?);
-                            Ok(())
-                        })?;
+                        scissors.push((scissor, true));
                         scissor = scissor.intersect(bounds);
                         next += 1;
                         continue;
@@ -886,13 +795,10 @@ impl Plan {
             }
         }
         finish_run(&mut entries, &mut run_start, &mut parent_draw);
-        Ok((
-            Self {
-                entries,
-                ..Self::default()
-            },
-            retained,
-        ))
+        Ok(Self {
+            entries,
+            ..Self::default()
+        })
     }
 }
 

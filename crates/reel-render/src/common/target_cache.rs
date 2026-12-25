@@ -1,6 +1,5 @@
 //! Cache ownership and submission recency, independent of native target handles.
 use super::{GpuError, target_plan::Requirements};
-use reel_core::budget::{BudgetPool, BudgetTicket};
 
 /// Idle threshold for optional effect metadata and uniform storage.
 pub(crate) const MAX_IDLE_SUBMISSIONS: u8 = 32;
@@ -14,14 +13,10 @@ struct Slot<T> {
 
 pub(crate) struct Cache<T> {
     slots: Vec<Slot<T>>,
-    storage: Option<BudgetTicket>,
 }
 impl<T> Default for Cache<T> {
     fn default() -> Self {
-        Self {
-            slots: Vec::new(),
-            storage: None,
-        }
+        Self { slots: Vec::new() }
     }
 }
 impl<T> Cache<T> {
@@ -29,13 +24,11 @@ impl<T> Cache<T> {
     pub(crate) fn capacities(
         &self,
         mut eligible: impl FnMut(&T) -> bool,
-        reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Requirements, GpuError> {
         Requirements::collect(
             self.slots
                 .iter()
                 .map(|slot| (slot.size, u64::from(eligible(&slot.value)))),
-            reserve,
         )
     }
     /// Visit cached owners without changing their recency or ownership.
@@ -94,58 +87,7 @@ impl<T> Cache<T> {
         Ok(Some(value))
     }
 
-    /// Admit overlapping old/new metadata capacity before growing the vector.
-    /// Successful submission keeps the actual capacity warm through idle frames.
-    pub(crate) fn reserve(
-        &mut self,
-        additional: usize,
-        pool: &BudgetPool,
-        limit: u64,
-    ) -> Result<(), GpuError> {
-        let required = self
-            .slots
-            .len()
-            .checked_add(additional)
-            .ok_or(GpuError::InvalidSize)?;
-        if required <= self.slots.capacity() {
-            return Ok(());
-        }
-        let capacity = required.max(self.slots.capacity().saturating_mul(2));
-        let bytes = |count: usize| {
-            count
-                .checked_mul(size_of::<Slot<T>>())
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .ok_or(GpuError::InvalidSize)
-        };
-        let peak = bytes(self.slots.capacity())?
-            .checked_add(bytes(capacity)?)
-            .ok_or(GpuError::InvalidSize)?;
-        let denied = || GpuError::Pressure {
-            domain: "target cache metadata",
-            category: Some(pool.category()),
-            requested: peak,
-            available: limit.saturating_sub(pool.usage().bytes),
-        };
-        if let Some(storage) = &mut self.storage {
-            storage.resize(peak).map_err(|_| denied())?;
-        } else {
-            self.storage = Some(pool.reserve(peak).map_err(|_| denied())?);
-        }
-        self.slots.reserve_exact(capacity - self.slots.len());
-        self.storage
-            .as_mut()
-            .unwrap()
-            .resize(bytes(self.slots.capacity())?)
-            .expect("metadata capacity was admitted before allocation");
-        Ok(())
-    }
-
-    /// Cache an owner within admitted metadata capacity. A full optional cache
-    /// leaves that owner with its preparation or flight rather than growing.
-    pub(crate) fn insert(&mut self, size: [u32; 2], value: T) -> bool {
-        if self.slots.len() == self.slots.capacity() {
-            return false;
-        }
+    pub(crate) fn insert(&mut self, size: [u32; 2], value: T) {
         let index = self.slots.partition_point(|slot| slot.size <= size);
         self.slots.insert(
             index,
@@ -156,7 +98,6 @@ impl<T> Cache<T> {
                 uses: 0,
             },
         );
-        true
     }
 
     /// Only accepted submissions advance recency and reuse frequency.

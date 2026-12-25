@@ -1,6 +1,5 @@
 //! Frame-local initialization of pooled target uses. Allocation and first write
 //! are separate events; sampling an unwritten source materializes transparent pixels.
-use super::{GpuError, scopes::push_stack};
 mod stamps;
 pub(crate) use stamps::Stamp;
 
@@ -81,28 +80,19 @@ pub(crate) struct TargetWrites {
 }
 
 impl TargetWrites {
-    pub(crate) fn begin(
-        &mut self,
-        slot: usize,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<(), GpuError> {
+    pub(crate) fn begin(&mut self, slot: usize) {
         // Preallocated targets can reach their first use in any slot order.
         while slot / 64 >= self.pending.len() {
-            push_stack(&mut self.pending, 0, &mut reserve)?;
+            self.pending.push(0);
         }
         self.pending[slot / 64] |= 1 << (slot % 64);
         self.stamps.begin(slot);
-        Ok(())
     }
 
     /// Observe the current lease after producing an ordinary, exclusively read
     /// effect result. Later writes must acquire another lease through `begin`.
-    pub(crate) fn watch(
-        &mut self,
-        slot: usize,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Stamp, GpuError> {
-        self.stamps.watch(slot, &mut reserve)
+    pub(crate) fn watch(&mut self, slot: usize) -> Stamp {
+        self.stamps.watch(slot)
     }
 
     /// Whether this preparation has acquired another writable lease of the owner.
@@ -139,13 +129,11 @@ mod tests {
     #[test]
     fn first_quad_proof_rejects_overlapping_and_quantization_ambiguous_triangles() {
         use super::super::{
-            mesh::{Allocation, Mesh},
-            renderer::Budgets,
+            mesh::{Mesh},
         };
         use reel_ui::kurbo::Rect;
-        let shared = Budgets::new(Default::default());
-        let local = Budgets::new(Default::default());
-        let mut mesh = Mesh::new(Allocation::new(&shared, &local, 1 << 20, 1 << 20));
+
+        let mut mesh = Mesh::new();
         mesh.quad(Rect::new(-0.8, -0.8, 0.8, 0.8), Rect::ZERO)
             .unwrap();
         let original: Vec<_> = mesh.vertices.iter().map(|v| v.position).collect();
@@ -186,12 +174,12 @@ mod tests {
     #[test]
     fn preallocated_slots_can_begin_out_of_order_without_initializing_the_gaps() {
         let mut writes = TargetWrites::default();
-        writes.begin(129, |_| Ok(())).unwrap();
+        writes.begin(129);
         assert!(writes.take(129));
         assert!(!writes.take(128));
         assert!(!writes.take(64));
-        writes.begin(0, |_| Ok(())).unwrap();
-        writes.begin(64, |_| Ok(())).unwrap();
+        writes.begin(0);
+        writes.begin(64);
         assert!(writes.take(64));
         assert!(writes.take(0));
         assert!(!writes.take(129));
@@ -224,12 +212,12 @@ mod tests {
         use super::super::scissor::Scissor;
         let size = [65, 11];
         let mut writes = TargetWrites::default();
-        writes.begin(0, |_| Ok(())).unwrap();
+        writes.begin(0);
         let complete = FullOverwrite::composite(size, size, Scissor::full(size), true);
         assert!(!writes.write(0, complete));
         assert!(!writes.pending(0));
         assert!(!writes.write(0, None), "preserve the preceding full output");
-        writes.begin(0, |_| Ok(())).unwrap();
+        writes.begin(0);
         let partial = FullOverwrite::composite(size, [128, 16], Scissor::full(size), true);
         assert!(
             writes.write(0, partial),
@@ -242,17 +230,10 @@ mod tests {
     fn pooled_uses_initialize_once_and_preparations_keep_separate_state() {
         let mut first = TargetWrites::default();
         let mut second = TargetWrites::default();
-        let mut reserved = 0;
         for slot in 0..130 {
-            first
-                .begin(slot, |bytes| {
-                    reserved += bytes;
-                    Ok(())
-                })
-                .unwrap();
-            second.begin(slot, |_| Ok(())).unwrap();
+            first.begin(slot);
+            second.begin(slot);
         }
-        assert!(reserved <= 64);
         for slot in (0..130).rev() {
             assert!(first.pending(slot));
             assert!(first.pending(slot));
@@ -260,9 +241,7 @@ mod tests {
             assert!(!first.pending(slot));
             assert!(!first.take(slot));
             assert!(second.take(slot));
-            first
-                .begin(slot, |_| panic!("same-frame reuse retains the bitset"))
-                .unwrap();
+            first.begin(slot);
             assert!(!second.take(slot));
             assert!(first.take(slot));
         }

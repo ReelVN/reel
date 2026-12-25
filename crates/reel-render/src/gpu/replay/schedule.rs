@@ -89,10 +89,6 @@ impl ParentReplay for Context<'_> {
         &self.selection
     }
 
-    fn transient(&mut self, bytes: u64) -> Result<(), GpuError> {
-        Context::transient(self, bytes)
-    }
-
     fn initialize_sources(&mut self, pending: &[DeferredComposite<'_>]) -> Result<(), GpuError> {
         self.flush_draws()?;
         for item in pending {

@@ -1,7 +1,7 @@
 //! Ordered immutable geometry segments retain the existing adjacent batching.
 use super::{
     GpuError,
-    mesh::{Allocation, Mesh, RectClip},
+    mesh::{Mesh, RectClip},
     recording_cache::Reference,
 };
 #[cfg(test)]
@@ -35,7 +35,6 @@ pub(crate) struct Batch<T> {
     vertices: usize,
     indices: usize,
     bytes: usize,
-    allocation: Allocation,
 }
 // This temporary upload view stays on the stack; boxing adds an allocation to
 // every cold batch and does not reduce any retained collection.
@@ -58,16 +57,13 @@ impl Deref for Materialized<'_> {
 impl<T> Batch<T> {
     pub fn new(mesh: impl Into<Reference>, state: T) -> Result<Self, GpuError> {
         let mesh = mesh.into();
-        let allocation = mesh.scratch_allocation();
         let mut batch = Self {
             entries: Vec::new(),
             segments: Vec::new(),
             vertices: 0,
             indices: 0,
             bytes: 0,
-            allocation,
         };
-        batch.allocation.grow(&mut batch.entries, 1)?;
         let range = batch.append(mesh)?;
         batch.entries.push(Entry { range, state });
         Ok(batch)
@@ -89,7 +85,6 @@ impl<T> Batch<T> {
             .checked_add(mesh.vertices.len())
             .filter(|&n| n <= u32::MAX as usize)
             .ok_or(GpuError::InvalidSize)?;
-        self.allocation.grow(&mut self.segments, 1)?;
         let key = SegmentKey {
             identity: mesh.identity,
             clip: mesh.clip_identity,
@@ -108,9 +103,7 @@ impl<T> Batch<T> {
         T: PartialEq,
     {
         let merge = self.entries.last().is_some_and(|last| last.state == state);
-        if !merge {
-            self.allocation.grow(&mut self.entries, 1)?;
-        }
+        if !merge {}
         let range = self.append(mesh.into())?;
         if merge {
             self.entries.last_mut().unwrap().range.end = range.end;
@@ -128,7 +121,7 @@ impl<T> Batch<T> {
         if range.len() == 1 {
             return Ok(Materialized::Borrowed(&self.segments[range.start].mesh));
         }
-        let mut mesh = Mesh::new(self.allocation.fresh());
+        let mut mesh = Mesh::new();
         for segment in &self.segments[range] {
             mesh.append(&segment.mesh)?;
         }
@@ -141,6 +134,7 @@ impl<T> Batch<T> {
             self.capacity().index_format,
         )
     }
+    #[cfg(any(feature = "gxm", test))]
     pub fn full_view(&self) -> View<'_> {
         View::new(&self.segments, 0, self.capacity().index_format)
     }
@@ -166,7 +160,6 @@ impl<T> Batch<T> {
 /// identities refer to immutable CPU meshes, so no source or atlas owner escapes.
 pub(crate) struct Layout {
     keys: Vec<SegmentKey>,
-    ticket: reel_core::budget::BudgetTicket,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UploadRange {
@@ -214,7 +207,7 @@ impl<T> Batch<T> {
 
 impl Layout {
     pub fn bytes(&self) -> u64 {
-        self.ticket.bytes()
+        (self.keys.capacity() * size_of::<SegmentKey>()) as u64
     }
     pub fn compatible<T>(&self, batch: &Batch<T>) -> bool {
         self.keys.len() == batch.segments.len()
@@ -237,45 +230,21 @@ impl Layout {
             .map(|(_, s)| s.mesh.bytes())
             .sum()
     }
-    pub fn record<T>(
-        layout: &mut Option<Self>,
-        batch: &Batch<T>,
-        budgets: &super::renderer::Budgets,
-        local: &super::renderer::Budgets,
-    ) -> Option<reel_core::budget::BudgetTicket> {
-        if let Some(layout) = layout
-            && layout.compatible(batch)
-        {
-            for (key, segment) in layout.keys.iter_mut().zip(&batch.segments) {
-                *key = segment.key;
-            }
-            return None;
-        }
-        *layout = None;
-        let bytes = (batch.segments.len() * size_of::<SegmentKey>()) as u64;
-        let local = local.transient.reserve(bytes).ok()?;
-        let ticket = budgets.transient.reserve(bytes).ok()?;
-        *layout = Some(Self {
-            keys: batch.segments.iter().map(|segment| segment.key).collect(),
-            ticket,
-        });
-        Some(local)
+    pub fn record<T>(layout: &mut Option<Self>, batch: &Batch<T>) {
+        let keys = &mut layout.get_or_insert_with(|| Self { keys: Vec::new() }).keys;
+        keys.clear();
+        keys.extend(batch.segments.iter().map(|segment| segment.key));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{GpuLimits, mesh::Allocation, renderer::Budgets};
     use reel_ui::kurbo::Rect;
 
     #[test]
     fn ranges_preserve_primitive_order_attributes_and_state() {
-        let limits = GpuLimits::default();
-        let shared = Budgets::new(limits);
-        let local = Budgets::new(limits);
-        let allocation = || Allocation::new(&shared, &local, limits.transient_bytes, 1 << 26);
-        let mut first = Mesh::new(allocation());
+        let mut first = Mesh::new();
         first
             .quad(Rect::new(1., 2., 3., 4.), Rect::new(0.2, 0.3, 0.6, 0.8))
             .unwrap();
@@ -283,7 +252,7 @@ mod tests {
             vertex.color = [0.1, 0.2, 0.3, 0.4];
             vertex.source_window = [0.2, 0.1, -0.3, 0.7];
         }
-        let mut second = Mesh::new(allocation());
+        let mut second = Mesh::new();
         second
             .quad(Rect::new(-4., -3., 2., 1.), Rect::ZERO)
             .unwrap();
@@ -318,23 +287,12 @@ mod tests {
                 );
             }
         }
-        drop(batch);
-        assert_eq!(shared.transient.usage().bytes, 0);
-        assert_eq!(local.transient.usage().bytes, 0);
     }
 
     #[test]
     fn adjacent_equal_states_merge_without_reordering_across_a_change() {
-        let limits = GpuLimits::default();
-        let shared = Budgets::new(limits);
-        let local = Budgets::new(limits);
         let mesh = || {
-            let mut mesh = Mesh::new(Allocation::new(
-                &shared,
-                &local,
-                limits.transient_bytes,
-                1 << 26,
-            ));
+            let mut mesh = Mesh::new();
             mesh.quad(Rect::new(0., 0., 8., 8.), Rect::ZERO).unwrap();
             mesh
         };
@@ -355,11 +313,7 @@ mod tests {
 
     #[test]
     fn large_mesh_keeps_u32_indices_and_is_a_flush_boundary() {
-        let limits = GpuLimits::default();
-        let shared = Budgets::new(limits);
-        let local = Budgets::new(limits);
-        let allocation = || Allocation::new(&shared, &local, limits.transient_bytes, 1 << 26);
-        let mut mesh = Mesh::new(allocation());
+        let mut mesh = Mesh::new();
         for _ in 0..16_385 {
             mesh.quad(Rect::new(0., 0., 1., 1.), Rect::ZERO).unwrap();
         }
@@ -371,7 +325,7 @@ mod tests {
             vertex_storage
         );
         assert_eq!(batch.materialize().unwrap().indices.as_ptr(), index_storage);
-        assert!(batch.full(&Mesh::new(allocation())));
+        assert!(batch.full(&Mesh::new()));
         assert!(
             batch
                 .materialize()
@@ -387,18 +341,10 @@ mod tests {
 
     #[test]
     fn changed_ranges_coalesce_without_changing_adjacent_draw_batches() {
-        let limits = GpuLimits::default();
-        let shared = Budgets::new(limits);
-        let local = Budgets::new(limits);
         let make = |ids: [u64; 5]| {
             let mut batch = None;
             for id in ids {
-                let mut mesh = Mesh::new(Allocation::new(
-                    &shared,
-                    &local,
-                    limits.transient_bytes,
-                    1 << 26,
-                ));
+                let mut mesh = Mesh::new();
                 mesh.quad(Rect::new(0., 0., 1., 1.), Rect::ZERO).unwrap();
                 mesh.indices.truncate(3);
                 mesh.identity = Some(id);
@@ -412,7 +358,7 @@ mod tests {
         };
         let initial = make([1, 2, 3, 4, 5]);
         let mut layout = None;
-        let _local = Layout::record(&mut layout, &initial, &shared, &local).unwrap();
+        Layout::record(&mut layout, &initial);
         let layout = layout.unwrap();
         assert_eq!(initial.upload_ranges(Some(&layout)).count(), 0);
         let changed = make([1, 6, 7, 4, 8]);
@@ -438,8 +384,7 @@ mod tests {
         assert_eq!(middle.indices, [0, 1, 2, 4, 5, 6]);
         let packed = changed
             .view(changed.upload_ranges(Some(&layout)).next().unwrap())
-            .pack(|_| Ok(()))
-            .unwrap();
+            .pack();
         assert_eq!(
             bytemuck::cast_slice::<u32, u16>(&packed.indices),
             [4, 5, 6, 8, 9, 10]
@@ -457,21 +402,13 @@ mod tests {
     }
 
     #[test]
-    fn packed_upload_preserves_vertices_indices_alignment_and_reservation() {
+    fn packed_upload_preserves_vertices_indices_and_alignment() {
         use crate::common::{
             indices::{Format, Upload},
             mesh::Vertex,
         };
-        let limits = GpuLimits::default();
-        let shared = Budgets::new(limits);
-        let local = Budgets::new(limits);
         for count in [1, 2, 65_536, 65_537] {
-            let mut mesh = Mesh::new(Allocation::new(
-                &shared,
-                &local,
-                limits.transient_bytes,
-                1 << 26,
-            ));
+            let mut mesh = Mesh::new();
             mesh.vertices.resize(
                 count,
                 Vertex {
@@ -485,28 +422,14 @@ mod tests {
             let mut batch = Batch::new(mesh, ()).unwrap();
             for merged in [false, true] {
                 if merged {
-                    let mut mesh = Mesh::new(Allocation::new(
-                        &shared,
-                        &local,
-                        limits.transient_bytes,
-                        1 << 26,
-                    ));
+                    let mut mesh = Mesh::new();
                     mesh.quad(Rect::new(3., 4., 5., 6.), Rect::ZERO).unwrap();
                     batch.push(mesh, ()).unwrap();
                 }
                 let old = batch.materialize().unwrap();
                 let indices = Upload::new(&old, |_| Ok(())).unwrap();
                 let view = batch.full_view();
-                let bytes = view.capacity();
-                let packed = view
-                    .pack(|requested| {
-                        assert_eq!(
-                            requested,
-                            bytes.indices + if merged { bytes.vertices } else { 0 }
-                        );
-                        Ok(())
-                    })
-                    .unwrap();
+                let packed = view.pack();
                 assert_eq!(
                     bytemuck::cast_slice::<_, u8>(&packed.vertices),
                     bytemuck::cast_slice::<_, u8>(&old.vertices)
@@ -529,7 +452,6 @@ mod tests {
                         Format::U16
                     }
                 );
-                assert!(view.pack::<()>(|_| Err(GpuError::InvalidSize)).is_err());
             }
         }
     }

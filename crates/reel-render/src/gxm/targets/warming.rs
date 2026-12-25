@@ -116,11 +116,7 @@ impl Context<'_> {
             cache_new,
         } = replacement;
         if cache_new {
-            self.target_cache.insert(
-                &target,
-                &self.budgets.transient,
-                self.limits.transient_bytes,
-            );
+            self.target_cache.insert(&target);
         }
         target.slot = self.targets.len();
         self.tickets.push(ticket);

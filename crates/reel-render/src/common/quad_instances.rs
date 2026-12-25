@@ -1,7 +1,7 @@
 //! Ordered exact-position quads: shared sampling attributes and 48-byte instances.
 use super::{
     GpuError,
-    mesh::{self, Allocation, ImageSampling, Mesh, Vertex},
+    mesh::{self, ImageSampling, Mesh, Vertex},
     precision::BoundedColor,
 };
 use reel_core::{image_coverage::ImageCoverage, texture::TextureLayout};
@@ -163,16 +163,14 @@ pub(crate) struct Batch {
     pub instances: Vec<Instance>,
     pub bounded_color: BoundedColor,
     pub opaque: bool,
-    allocation: Allocation,
 }
 impl Batch {
-    pub fn new(input: &Input<'_>, allocation: Allocation) -> Result<Self, GpuError> {
+    pub fn new(input: &Input<'_>) -> Result<Self, GpuError> {
         let mut batch = Self {
             template: input.template,
             instances: Vec::new(),
             bounded_color: BoundedColor::UNKNOWN,
             opaque: true,
-            allocation,
         };
         batch.append(input)?;
         Ok(batch)
@@ -214,7 +212,6 @@ impl Batch {
                 self.bounded_color.intersect(bounded)
             };
             self.opaque &= color[3] == 1.;
-            self.allocation.grow(&mut self.instances, 1)?;
             self.instances.push(Instance {
                 positions: [
                     [
@@ -295,13 +292,11 @@ impl Batch {
     pub fn can_merge(&self, other: &Self) -> bool {
         self.expanded_bytes().saturating_add(other.expanded_bytes()) <= super::draw_batch::MAX_BYTES
     }
-    pub fn merge(&mut self, other: Self) -> Result<(), GpuError> {
+    pub fn merge(&mut self, other: Self) {
         assert!(
             self.template.same(&other.template),
             "instance run shares one sampling template"
         );
-        self.allocation
-            .grow(&mut self.instances, other.instances.len())?;
         if self.instances.is_empty() {
             self.bounded_color = other.bounded_color;
         } else {
@@ -309,41 +304,16 @@ impl Batch {
         }
         self.opaque &= other.opaque;
         self.instances.extend_from_slice(&other.instances);
-        Ok(())
     }
-    /// Reuse the charged 48-byte records when a neighbouring ordinary draw can
-    /// merge with this run. Safe same-layout casting avoids retaining a second
-    /// copy of the instance allocation during the expanded fallback.
-    pub fn into_mesh(mut self) -> Result<Mesh, GpuError> {
+    /// Expand instance storage in place for adjacent ordinary draws.
+    pub fn into_mesh(self) -> Result<Mesh, GpuError> {
         let count = self.instances.len();
-        if count < MIN_INSTANCES {
-            // A one-quad frame needs only the original 216-byte CPU payload.
-            // Keep the at-most-two records on the stack while releasing their
-            // temporary ticket, so fallback preserves that admission boundary.
-            let mut records = [bytemuck::Zeroable::zeroed(); MIN_INSTANCES];
-            records[..count].copy_from_slice(&self.instances);
-            let template = self.template;
-            let allocation = self.allocation.fresh();
-            drop(self);
-            let mut mesh = Mesh::new(allocation);
-            for instance in &records[..count] {
-                let vertices: [Vertex; 4] = std::array::from_fn(|corner| Vertex {
-                    position: instance.position(corner),
-                    uv: template.vertices[corner].uv,
-                    color: instance.color,
-                    source_window: template.vertices[corner].window,
-                });
-                mesh.indexed_triangles(&vertices, INDICES.map(u32::from).into_iter())?;
-            }
-            return Ok(mesh);
-        }
         let vertices_len = count
             .checked_mul(4)
             .filter(|&n| n <= u32::MAX as usize)
             .ok_or(GpuError::InvalidSize)?;
         let indices_len = count.checked_mul(6).ok_or(GpuError::InvalidSize)?;
         let mut vertices: Vec<Vertex> = bytemuck::allocation::cast_vec(self.instances);
-        self.allocation.grow(&mut vertices, vertices_len - count)?;
         vertices.resize(vertices_len, bytemuck::Zeroable::zeroed());
         for index in (0..count).rev() {
             let instance: Instance = bytemuck::cast(vertices[index]);
@@ -356,16 +326,10 @@ impl Batch {
                 };
             }
         }
-        let mut indices = Vec::new();
-        self.allocation.grow(&mut indices, indices_len)?;
+        let mut indices = Vec::with_capacity(indices_len);
         for index in 0..count {
             indices.extend(INDICES.map(|vertex| index as u32 * 4 + u32::from(vertex)));
         }
-        Ok(Mesh::from_geometry(
-            vertices,
-            indices,
-            self.bounded_color,
-            self.allocation,
-        ))
+        Ok(Mesh::from_geometry(vertices, indices, self.bounded_color))
     }
 }

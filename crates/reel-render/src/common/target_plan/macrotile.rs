@@ -161,15 +161,9 @@ pub(crate) fn prepare_or_ordinary<S, T>(
 impl Input<'_> {
     /// Reuse the exact ordinary traversal, replacing only complete proved spans.
     /// Each atlas remains live through submission and is charged in full once.
-    pub(crate) fn macrotile_selection(
-        &self,
-        limit: u64,
-        mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Option<Selection>, GpuError> {
+    pub(crate) fn macrotile_selection(&self, limit: u64) -> Result<Option<Selection>, GpuError> {
         let inputs = self.schedule.effect_inputs();
         if !inputs.is_empty() {
-            let count = inputs.macrotiles.len();
-            reserve((count * size_of::<Candidate>()) as u64)?;
             return Selection::choose(
                 &inputs.events,
                 inputs.macrotiles.clone(),
@@ -178,7 +172,6 @@ impl Input<'_> {
                 inputs.fixed_bytes,
                 limit,
                 self.max_dimension,
-                &mut reserve,
             );
         }
         if self.capture
@@ -189,7 +182,7 @@ impl Input<'_> {
         {
             return Ok(None);
         }
-        let scratch = self.walk(true, true, None, &mut reserve)?;
+        let scratch = self.walk(true, true, None)?;
         let fixed = scratch
             .coverage_cost(self.coverage_cost)?
             .checked_add(self.selection.persistent_bytes())
@@ -211,7 +204,6 @@ impl Input<'_> {
             fixed,
             limit,
             self.max_dimension,
-            &mut reserve,
         )
     }
 }

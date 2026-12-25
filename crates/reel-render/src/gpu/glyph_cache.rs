@@ -95,16 +95,6 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
             self.cache,
         )
     }
-    fn reserve(&mut self, bytes: u64) -> Result<(), GpuError> {
-        self.tickets.push(reserve(
-            &self.budgets.transient,
-            &self.local.transient,
-            bytes,
-            self.gpu.limits.transient_bytes,
-            "glyph preparation",
-        )?);
-        Ok(())
-    }
 
     fn run(
         &mut self,

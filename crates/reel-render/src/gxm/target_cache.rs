@@ -1,21 +1,15 @@
 //! Native target owners using the common physical-demand and recency policy.
 use super::resources::Target;
 use crate::common::{target_cache, target_plan::Requirements};
-use reel_core::budget::{BudgetPool, BudgetTicket};
 use smallvec::SmallVec;
-use std::rc::Rc;
 
 #[derive(Clone)]
 pub(super) struct Macrotile {
     pub cells: SmallVec<[Target; 4]>,
-    _metadata: Option<Rc<BudgetTicket>>,
 }
 impl Macrotile {
     pub(super) fn new(cells: SmallVec<[Target; 4]>) -> Self {
-        Self {
-            cells,
-            _metadata: None,
-        }
+        Self { cells }
     }
     fn cache_only(&self) -> bool {
         self.cells[0].cache_only_owners(self.cells.len())
@@ -37,16 +31,12 @@ impl Cache {
         &self,
         storage: super::native::TargetStorage,
         used: &[Target],
-        reserve: impl FnMut(u64) -> Result<(), crate::common::GpuError>,
     ) -> Result<Requirements, crate::common::GpuError> {
-        self.owners.capacities(
-            |target| {
-                target.view.target_storage() == Some(storage)
-                    && !target.is_effect_pinned()
-                    && !used.iter().any(|held| held.same_allocation(target))
-            },
-            reserve,
-        )
+        self.owners.capacities(|target| {
+            target.view.target_storage() == Some(storage)
+                && !target.is_effect_pinned()
+                && !used.iter().any(|held| held.same_allocation(target))
+        })
     }
     pub fn output_size(&self) -> Option<[u32; 2]> {
         self.size
@@ -135,24 +125,15 @@ impl Cache {
             |target| target.reshaped(gpu, size),
         )
     }
-    pub fn insert(&mut self, target: &Target, metadata: &BudgetPool, limit: u64) {
-        // Optional cache bookkeeping must not reject a resident target. Its work
-        // owner remains valid when no extra cache slot fits the shared budget.
-        let _ = self.owners.reserve(1, metadata, limit);
-        let stored = self.owners.insert(target.view.size(), target.clone());
+    pub fn insert(&mut self, target: &Target) {
+        self.owners.insert(target.view.size(), target.clone());
         #[cfg(feature = "profiling")]
         {
             let mut data = target.trace_data();
             data.label = "ordinary-insert";
-            data.status = if stored {
-                crate::profiling::TraceStatus::Ok
-            } else {
-                crate::profiling::TraceStatus::Skipped
-            };
+            data.status = crate::profiling::TraceStatus::Ok;
             crate::profiling::record_trace(crate::profiling::TraceKind::TargetCache, data);
         }
-        #[cfg(not(feature = "profiling"))]
-        let _ = stored;
     }
     pub fn macrotile(
         &self,
@@ -203,40 +184,16 @@ impl Cache {
         }
         result
     }
-    pub fn insert_macrotile(&mut self, set: &Macrotile, metadata: &BudgetPool, limit: u64) {
-        let _ = self.macrotiles.reserve(1, metadata, limit);
-        let storage = if set.cells.spilled() {
-            let bytes = (set.cells.capacity() * size_of::<Target>()) as u64;
-            let Ok(ticket) = metadata.reserve(bytes) else {
-                #[cfg(feature = "profiling")]
-                trace_rejected(
-                    &set.cells[0],
-                    "macro-metadata-denied",
-                    set.cells.len() as u64,
-                );
-                return;
-            };
-            Some(Rc::new(ticket))
-        } else {
-            None
-        };
-        let mut retained = set.clone();
-        retained._metadata = storage;
-        let stored = self.macrotiles.insert(set.size(), retained);
+    pub fn insert_macrotile(&mut self, set: &Macrotile) {
+        self.macrotiles.insert(set.size(), set.clone());
         #[cfg(feature = "profiling")]
         {
             let mut data = set.cells[0].trace_data();
             data.label = "macro-insert";
             data.count = set.cells.len() as u64;
-            data.status = if stored {
-                crate::profiling::TraceStatus::Ok
-            } else {
-                crate::profiling::TraceStatus::Skipped
-            };
+            data.status = crate::profiling::TraceStatus::Ok;
             crate::profiling::record_trace(crate::profiling::TraceKind::TargetCache, data);
         }
-        #[cfg(not(feature = "profiling"))]
-        let _ = stored;
     }
     pub fn reclaim(&mut self, required: &Requirements, recent: bool) -> bool {
         self.owners.reclaim_eligible_observed(

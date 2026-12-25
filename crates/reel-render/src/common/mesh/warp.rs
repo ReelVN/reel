@@ -1,6 +1,6 @@
 //! A deformed image is one indexed draw. Adjacent cells share their edge
 //! vertices, including the original source UVs, on both graphics backends.
-use super::{Allocation, GpuError, ImageSampling, Mesh, Vertex, project_position, project_uv};
+use super::{GpuError, ImageSampling, Mesh, Vertex, project_position, project_uv};
 use crate::common::precision::BoundedColor;
 use reel_ui::{
     frame::{FrameMesh, RecordLocation},
@@ -10,7 +10,6 @@ use reel_ui::{
 
 impl Mesh {
     pub(crate) fn warped_image(
-        allocation: Allocation,
         draw: &FrameMesh,
         outer: Affine,
         size: [u32; 2],
@@ -29,7 +28,7 @@ impl Mesh {
                 record: "mesh image sampling",
             });
         }
-        let mut mesh = Self::new(allocation);
+        let mut mesh = Self::new();
         let warp = &draw.warp;
         debug_assert!(warp.is_valid());
         let columns = usize::from(warp.columns);
@@ -67,12 +66,11 @@ impl Mesh {
         let bottom = outside_bands(draw.vertices().rev().map(project), stride, limit)?;
         let rows = usize::from(warp.rows) - top - bottom;
         let count = (rows + 1) * stride;
-        mesh.allocation.grow(&mut mesh.vertices, count)?;
+        mesh.vertices.reserve(count);
         for point in draw.vertices().skip(top * stride).take(count) {
             mesh.vertices.push(project(point)?);
         }
-        mesh.allocation
-            .grow(&mut mesh.indices, columns * rows * 6)?;
+        mesh.indices.reserve(columns * rows * 6);
 
         // Preserve the ordinary image quad's top-left to bottom-right diagonal.
         for row in 0..rows {

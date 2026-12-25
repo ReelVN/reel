@@ -118,81 +118,53 @@ pub(in crate::gxm) fn prepare(
         // reduce admission without adding phantom targets to preallocation.
         let scratch_capacity = target_capacity.saturating_sub(history_bytes);
         context.limits.target_bytes = scratch_capacity;
-        let groups = context
-            .target_cache
-            .groups
-            .get(frame.drawing(), capture, &budgets.transient);
+        let groups = context.target_cache.groups.get(frame.drawing(), capture);
         let color_cost = |size| super::targets::cost(gpu, size, false);
         let coverage_cost = |size| super::targets::cost(gpu, size, true);
-        let mut resident_tickets = Vec::new();
-        let mut resident_reserve = |bytes| {
-            resident_tickets.push(reserve(
-                &budgets.transient,
-                &context.budget_scope.transient,
-                bytes,
-                limits.transient_bytes,
-                "target capacities",
-            )?);
-            Ok(())
-        };
-        let direct = context.target_cache.capacities(
-            context.target_storage,
-            &context.targets,
-            &mut resident_reserve,
-        )?;
+        let direct = context
+            .target_cache
+            .capacities(context.target_storage, &context.targets)?;
         let sampled = (context.target_storage != native::TargetStorage::Linear)
             .then(|| {
-                context.target_cache.capacities(
-                    native::TargetStorage::Linear,
-                    &context.targets,
-                    &mut resident_reserve,
-                )
+                context
+                    .target_cache
+                    .capacities(native::TargetStorage::Linear, &context.targets)
             })
             .transpose()?;
-        let (schedule, bytes, retained, inputs) =
-            crate::common::offscreen::Plan::choose_with_groups(
-                frame,
-                None,
-                size,
-                capture,
-                1,
-                gpu.capabilities().max_texture_size,
-                &context.glyph_plan,
-                scratch_capacity,
-                &color_cost,
-                Some(&coverage_cost),
-                crate::common::target_plan::MaskExecution::Sampled,
-                &selection,
-                groups,
-                Some(crate::common::offscreen::ResidentTargets {
-                    direct: &direct,
-                    sampled: sampled.as_ref().unwrap_or(&direct),
-                    borrow_viewport: false,
-                }),
-                |input, bytes, limit| {
-                    crate::common::effect_inputs::Resolved::collect(
-                        input,
-                        bytes,
-                        limit,
-                        context
-                            .frame_effects
-                            .enabled()
-                            .then_some((context.effect_results, EFFECT_QUALITY)),
-                        (budgets, &context.budget_scope, limits.transient_bytes),
-                        Target::same_allocation,
-                        |target| Some(target.view.allocated_bytes() as u64),
-                    )
-                },
-                |bytes| {
-                    reserve(
-                        &budgets.transient,
-                        &context.budget_scope.transient,
-                        bytes,
-                        limits.transient_bytes,
-                        "transient",
-                    )
-                },
-            )?;
+        let (schedule, bytes, inputs) = crate::common::offscreen::Plan::choose_with_groups(
+            frame,
+            None,
+            size,
+            capture,
+            1,
+            gpu.capabilities().max_texture_size,
+            &context.glyph_plan,
+            scratch_capacity,
+            &color_cost,
+            Some(&coverage_cost),
+            crate::common::target_plan::MaskExecution::Sampled,
+            &selection,
+            groups,
+            Some(crate::common::offscreen::ResidentTargets {
+                direct: &direct,
+                sampled: sampled.as_ref().unwrap_or(&direct),
+                borrow_viewport: false,
+            }),
+            |input, bytes, limit| {
+                crate::common::effect_inputs::Resolved::collect(
+                    input,
+                    bytes,
+                    limit,
+                    context
+                        .frame_effects
+                        .enabled()
+                        .then_some((context.effect_results, EFFECT_QUALITY)),
+                    &budgets.transient,
+                    Target::same_allocation,
+                    |target| Some(target.view.allocated_bytes() as u64),
+                )
+            },
+        )?;
         if bytes > scratch_capacity {
             return Err(GpuError::Budget {
                 domain: "offscreen targets",
@@ -221,23 +193,17 @@ pub(in crate::gxm) fn prepare(
         stream_started = true;
         let result = context.stream(frame.drawing(), transform);
         if result.is_ok() {
-            context.frame_effects.seal(
-                &context.target_writes,
-                |target, token| target.pin_effect(token, &budgets.transient),
-                budgets.transient_reservations(
-                    &context.budget_scope,
-                    limits.transient_bytes,
-                    &mut context.tickets,
-                ),
-            );
+            context
+                .frame_effects
+                .seal(&context.target_writes, |target, token| {
+                    target.pin_effect(token, &budgets.transient)
+                });
         }
         drop(std::mem::take(&mut context.offscreen));
-        drop(retained);
         result
     });
     drop(std::mem::take(&mut context.effect_replacements));
     // Keep the compatible high-water pool across effect endpoints. Residency
-    // pressure and output-size changes retire it at the admission boundary.
     // A failed preparation can leave unflushed atlas entries. Work still pins
     // their allocations through the outstanding uploads.
     if output.is_err() {

@@ -1,8 +1,5 @@
 //! Plan group source rasters and skip producers that have no pixel reader.
-use super::{
-    GpuError, effect_plan,
-    renderer::{Budgets, Reservation, reserve},
-};
+use super::{GpuError, effect_plan};
 use reel_ui::{
     frame::{FrameDrawing, FrameGroup, FrameOp, RecordLocation, RenderFrame},
     kurbo::Affine,
@@ -21,38 +18,16 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Plan {
     entries: Vec<Entry>,
-    _storage: Option<Reservation>,
 }
 impl Plan {
     pub(crate) fn collect<'a>(
-        frames: impl Iterator<Item = &'a RenderFrame> + Clone,
+        frames: impl Iterator<Item = &'a RenderFrame>,
         capture: bool,
-        budgets: &Budgets,
-        local: &Budgets,
-        limit: u64,
     ) -> Result<Self, GpuError> {
         let mut plan = Self::default();
         if capture {
             return Ok(plan);
         }
-        let mut capacity = 0;
-        for frame in frames.clone() {
-            for entry in Candidates::new(frame.drawing()) {
-                entry?;
-                capacity += 1;
-            }
-        }
-        if capacity == 0 {
-            return Ok(plan);
-        }
-        plan._storage = Some(reserve(
-            &budgets.transient,
-            &local.transient,
-            (capacity * size_of::<Entry>()) as u64,
-            limit,
-            "source plan",
-        )?);
-        plan.entries = Vec::with_capacity(capacity);
         for frame in frames {
             for entry in Candidates::new(frame.drawing()) {
                 plan.entries.push(entry?);

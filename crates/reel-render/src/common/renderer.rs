@@ -40,26 +40,6 @@ impl Budgets {
             _local: local,
         })
     }
-
-    /// Allow a recording to reserve metadata alongside the device work it
-    /// describes without borrowing the whole command encoder.
-    pub(crate) fn transient_reservations<'a>(
-        &'a self,
-        local: &'a Self,
-        limit: u64,
-        tickets: &'a mut Vec<Reservation>,
-    ) -> impl FnMut(u64) -> Result<(), GpuError> + 'a {
-        move |bytes| {
-            tickets.push(reserve(
-                &self.transient,
-                &local.transient,
-                bytes,
-                limit,
-                "transient",
-            )?);
-            Ok(())
-        }
-    }
 }
 pub(crate) fn reserve(
     pool: &BudgetPool,

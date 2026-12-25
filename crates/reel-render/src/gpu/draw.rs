@@ -114,7 +114,7 @@ impl Context<'_> {
         }
         self.flush_draws()?;
         self.ensure_sampled(&source.view);
-        let mut mesh = mesh::Mesh::new(self.mesh_allocation());
+        let mut mesh = mesh::Mesh::new();
         crate::common::effect_plan::projected_source(
             &mut mesh,
             source.size,
@@ -137,14 +137,6 @@ impl Context<'_> {
         self.flush_draws()
     }
 
-    pub(super) fn mesh_allocation(&self) -> mesh::Allocation {
-        mesh::Allocation::new(
-            self.budgets,
-            &self.budget_scope,
-            self.gpu.limits.transient_bytes,
-            self.gpu.device.limits().max_buffer_size,
-        )
-    }
     pub(super) fn clip(
         &mut self,
         target: &Target,
@@ -158,7 +150,7 @@ impl Context<'_> {
             .lock()
             .unwrap()
             .tessellators
-            .clip(clip, outer, self.state.size, at, self.mesh_allocation())?;
+            .clip(clip, outer, self.state.size, at)?;
         self.paint_solid(target, mesh)
     }
     fn paint_solid(
@@ -234,7 +226,7 @@ impl Context<'_> {
             return Ok(());
         }
         self.expand_instances()?;
-        let mut mesh = mesh::Mesh::new(self.mesh_allocation());
+        let mut mesh = mesh::Mesh::new();
         mesh.sprites(
             batch,
             outer,
@@ -268,9 +260,6 @@ impl Context<'_> {
         let at = origin.at;
         if !matches!(draw, FrameDraw::Sprites(_)) {
             self.expand_instances()?;
-        }
-        if !self.capture && self.geometry_policy.reuse && frame.recording(origin).is_some() {
-            self.geometry_policy.optional.set(true);
         }
         let (transform, shape, fill, stroke, brush, brush_transform, composite) = match draw {
             FrameDraw::Fill {
@@ -313,7 +302,6 @@ impl Context<'_> {
                 let image = self.image_resource(brush.image.resource, at)?;
                 let sampling = image.sampling(brush.image.source_rect, [false; 2]);
                 let mesh = mesh::Mesh::warped_image(
-                    self.mesh_allocation(),
                     draw,
                     outer,
                     self.state.size,
@@ -351,7 +339,7 @@ impl Context<'_> {
                     .premultiply()
                     .components
                     .map(|v| v * composite.alpha);
-                let allocation = self.mesh_allocation();
+
                 let mesh = self.geometry_cache.shapes.lock().unwrap().shape(
                     frame,
                     origin,
@@ -363,12 +351,7 @@ impl Context<'_> {
                         color,
                         sampling: Default::default(),
                     },
-                    allocation,
-                    crate::common::recording_cache::Scope {
-                        budgets: self.budgets,
-                        limit: self.gpu.limits.transient_bytes,
-                        enabled: !self.capture && self.geometry_policy.reuse,
-                    },
+                    !self.capture,
                 )?;
                 return self.paint_solid(target, mesh);
             }
@@ -415,7 +398,7 @@ impl Context<'_> {
                 else {
                     return Ok(());
                 };
-                let allocation = self.mesh_allocation();
+
                 let mesh = self.geometry_cache.shapes.lock().unwrap().shape(
                     frame,
                     origin,
@@ -427,12 +410,7 @@ impl Context<'_> {
                         color: [composite.alpha; 4],
                         sampling: Default::default(),
                     },
-                    allocation,
-                    crate::common::recording_cache::Scope {
-                        budgets: self.budgets,
-                        limit: self.gpu.limits.transient_bytes,
-                        enabled: !self.capture && self.geometry_policy.reuse,
-                    },
+                    !self.capture,
                 )?;
                 let white = self.white()?;
                 return self.paint_mesh(
@@ -449,7 +427,7 @@ impl Context<'_> {
         } else {
             Default::default()
         };
-        let allocation = self.mesh_allocation();
+
         let mesh = self.geometry_cache.shapes.lock().unwrap().shape(
             frame,
             origin,
@@ -461,12 +439,7 @@ impl Context<'_> {
                 color,
                 sampling,
             },
-            allocation,
-            crate::common::recording_cache::Scope {
-                budgets: self.budgets,
-                limit: self.gpu.limits.transient_bytes,
-                enabled: !self.capture && self.geometry_policy.reuse,
-            },
+            !self.capture,
         )?;
         self.paint_resource(target, mesh, &image, repeat, appearance, quality)
     }
@@ -493,9 +466,6 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
         let at = origin.at;
-        if !self.capture && self.geometry_policy.reuse && frame.recording(origin).is_some() {
-            self.geometry_policy.optional.set(true);
-        }
         self.composite_supported(run.composite, at)?;
         let (color, paint) = match &run.brush {
             Brush::Solid(color) => (
@@ -525,7 +495,7 @@ impl Context<'_> {
             }
         };
         let mut page: Option<Arc<super::glyph_cache::Page>> = None;
-        let mut batch = mesh::Mesh::new(self.mesh_allocation());
+        let mut batch = mesh::Mesh::new();
         let density = super::glyph::raster_density(outer * run.transform);
         let key = super::glyph_cache::RunKey::new(run, density);
         let mut glyphs = self.glyphs.entries.get(&key);
@@ -549,7 +519,7 @@ impl Context<'_> {
             })
         {
             for (mesh, page) in &cached.value().segments {
-                let mesh = mesh.borrow(self.mesh_allocation())?;
+                let mesh = mesh.clone();
                 self.paint_mesh(
                     target,
                     mesh,
@@ -561,18 +531,14 @@ impl Context<'_> {
             return Ok(());
         }
         let mut captured = if !self.capture
-            && self.geometry_policy.reuse
-            && self.geometry_cache.glyphs.lock().unwrap().observe(
-                frame,
-                origin,
-                &dependency,
-                self.budgets,
-                self.gpu.limits.transient_bytes,
-            ) {
-            crate::common::recording_cache::Glyphs::new(
-                self.budgets,
-                self.gpu.limits.transient_bytes,
-            )
+            && self
+                .geometry_cache
+                .glyphs
+                .lock()
+                .unwrap()
+                .observe(frame, origin, &dependency)
+        {
+            Some(crate::common::recording_cache::Glyphs::new())
         } else {
             None
         };
@@ -584,13 +550,7 @@ impl Context<'_> {
                     record: "glyph missing from preparation",
                 },
             )?;
-            crate::common::recording_cache::Glyphs::lease(
-                &mut captured,
-                position.id,
-                glyph,
-                self.budgets,
-                self.gpu.limits.transient_bytes,
-            );
+            crate::common::recording_cache::Glyphs::lease(&mut captured, position.id, glyph);
             let super::glyph_cache::Glyph::Image {
                 page: glyph_page,
                 origin,
@@ -616,21 +576,19 @@ impl Context<'_> {
                     color,
                     at,
                 )?;
-                crate::common::recording_cache::Glyphs::capture(
+                let segment = crate::common::recording_cache::Glyphs::capture(
                     &mut captured,
-                    &mut batch,
+                    batch,
                     &previous,
-                    self.budgets,
-                    self.gpu.limits.transient_bytes,
                 );
                 self.paint_mesh(
                     target,
-                    batch,
+                    segment,
                     SampledImage::coverage(&previous),
                     [false; 2],
                     paint,
                 )?;
-                batch = mesh::Mesh::new(self.mesh_allocation());
+                batch = mesh::Mesh::new();
                 glyphs = self.glyphs.entries.get(&key);
             }
             let bounds = crate::common::glyph_plan::bitmap_bounds(
@@ -667,30 +625,22 @@ impl Context<'_> {
                 color,
                 at,
             )?;
-            crate::common::recording_cache::Glyphs::capture(
-                &mut captured,
-                &mut batch,
-                &page,
-                self.budgets,
-                self.gpu.limits.transient_bytes,
-            );
+            let segment =
+                crate::common::recording_cache::Glyphs::capture(&mut captured, batch, &page);
             self.paint_mesh(
                 target,
-                batch,
+                segment,
                 SampledImage::coverage(&page),
                 [false; 2],
                 paint,
             )?;
         }
         if let Some(captured) = captured {
-            self.geometry_cache.glyphs.lock().unwrap().insert(
-                frame,
-                origin,
-                dependency,
-                captured,
-                self.budgets,
-                self.gpu.limits.transient_bytes,
-            );
+            self.geometry_cache
+                .glyphs
+                .lock()
+                .unwrap()
+                .insert(frame, origin, dependency, captured);
         }
         Ok(())
     }
@@ -750,7 +700,7 @@ impl Context<'_> {
         let clipped = self
             .state
             .mesh_clip
-            .map(|clip| mesh.clipped(clip, self.mesh_allocation()))
+            .map(|clip| mesh.clipped(clip))
             .transpose()?
             .flatten();
         let mesh = clipped
@@ -1080,27 +1030,9 @@ impl Context<'_> {
             crate::common::indices::Format::U16 => wgpu::IndexFormat::Uint16,
             crate::common::indices::Format::U32 => wgpu::IndexFormat::Uint32,
         };
-        let (storage, local, metadata) = self.geometry_cache.upload_batch(
-            self.gpu,
-            self.budgets,
-            &self.budget_scope,
-            &batch.geometry,
-            self.geometry_policy,
-            &mut self.encoder,
-        )?;
-        self.tickets.push(super::renderer::Reservation {
-            _shared: None,
-            _local: local,
-        });
-        if let Some(local) = metadata {
-            self.tickets.push(super::renderer::Reservation {
-                _shared: None,
-                _local: local,
-            });
-        }
-        if storage.storage.has_staging() {
-            self.geometry_policy.optional.set(true);
-        }
+        let storage =
+            self.geometry_cache
+                .upload_batch(self.gpu, &batch.geometry, &mut self.encoder)?;
         self.geometry.push(storage);
         let storage = &self.geometry.last().expect("retained geometry").storage;
         let vertices = &storage.vertices;

@@ -24,7 +24,7 @@ impl Replay<Target> for Context<'_> {
         let cached = self
             .offscreen
             .groups(source.cursor.commands, source.cursor.transitions_enabled());
-        let groups = source.groups(cached, self.capture, |bytes| self.transient(bytes))?;
+        let groups = source.groups(cached, self.capture);
         Ok(Stream::new(
             source,
             groups,
@@ -55,10 +55,7 @@ impl Replay<Target> for Context<'_> {
             },
         );
         if let Some(previous) = pin {
-            let mut inputs = std::mem::take(&mut self.retained_inputs);
-            let result = push_stack(&mut inputs, previous, |bytes| self.transient(bytes));
-            self.retained_inputs = inputs;
-            result?;
+            self.retained_inputs.push(previous);
         }
         parent.transition_stream(pass, self)
     }

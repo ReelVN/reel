@@ -185,7 +185,7 @@ impl Renderer {
         Ok(())
     }
     /// Prepare viewport-sized transition scratch at the highest supported tier
-    /// and one allocation at lower tiers, within target and metadata quotas.
+    /// and one allocation at lower tiers, within the render target budget.
     pub(super) fn prepare_viewport(&self, size: [u32; 2]) -> Result<(), GpuError> {
         if size.contains(&0) {
             return Ok(());
@@ -197,14 +197,8 @@ impl Renderer {
             } else {
                 1
             };
-            self.targets.warm(
-                &self.gpu,
-                size,
-                quality,
-                count,
-                &self.budgets.targets,
-                &self.budgets.transient,
-            )?;
+            self.targets
+                .warm(&self.gpu, size, quality, count, &self.budgets.targets)?;
         }
         let viewport_upload =
             super::resources::row_bytes(size[0]).saturating_mul(u64::from(size[1]));
@@ -477,20 +471,8 @@ impl Renderer {
         if !capture && self.retained.inputs.pending(&frame.key()) {
             return Err(GpuError::Preparing);
         }
-        let policy = super::geometry::UploadPolicy::new(!capture);
-        let result = self.prepare_cached(frame, second, size, capture, &policy, None);
-        let fallback = policy.optional.get()
-            && matches!(
-                result,
-                Err(GpuError::Budget {
-                    domain: "transient" | "mesh scratch" | "geometry",
-                    ..
-                } | GpuError::Pressure {
-                    domain: "transient" | "mesh scratch" | "geometry",
-                    ..
-                })
-            );
-        if fallback || matches!(result, Err(GpuError::Pressure { .. })) {
+        let result = self.prepare_cached(frame, second, size, capture, None);
+        if matches!(result, Err(GpuError::Pressure { .. })) {
             let cause = result.err().unwrap();
             #[cfg(feature = "profiling")]
             {
@@ -507,11 +489,8 @@ impl Renderer {
                 self.effect_results.clear();
             }
             self.uniforms.clear();
-            let metadata_pressure =
-                fallback || pressure_pool(&cause) == Some(BudgetCategory::Temporary);
+            let metadata_pressure = pressure_pool(&cause) == Some(BudgetCategory::Temporary);
             if metadata_pressure {
-                self.targets.groups.lock().unwrap().disable();
-                self.coverage_targets.groups.lock().unwrap().disable();
                 self.geometry.clear();
                 self.targets.release_idle();
                 self.coverage_targets.release_idle();
@@ -540,13 +519,10 @@ impl Renderer {
                 second,
                 size,
                 capture,
-                &super::geometry::UploadPolicy::new(!capture && !fallback),
                 Some(CacheRetry {
-                    released: fallback
-                        || resident.is_some_and(|before| {
-                            pressured_usage(&cause, self.usage())
-                                .is_some_and(|after| after < before)
-                        }),
+                    released: resident.is_some_and(|before| {
+                        pressured_usage(&cause, self.usage()).is_some_and(|after| after < before)
+                    }),
                     cause,
                 }),
             );
@@ -564,7 +540,6 @@ impl Renderer {
         second: Option<(&RenderFrame, f32)>,
         size: [u32; 2],
         capture: bool,
-        geometry_policy: &super::geometry::UploadPolicy,
         mut retry: Option<CacheRetry>,
     ) -> Result<Prepared, GpuError> {
         // Capture owns a separate scratch namespace. A thumbnail must not
@@ -599,22 +574,9 @@ impl Renderer {
                 std::iter::once(frame).chain(second.map(|(frame, _)| frame)),
                 size,
                 capture,
-                &self.budgets,
-                &budget_scope,
-                self.gpu.limits.transient_bytes,
                 |key| {
                     cached_quality
                         .and_then(|quality| self.retained.inputs.lookup(key, quality, &frame.key()))
-                },
-                |bytes| {
-                    tickets.push(reserve(
-                        &self.budgets.transient,
-                        &budget_scope.transient,
-                        bytes,
-                        self.gpu.limits.transient_bytes,
-                        "retained plan",
-                    )?);
-                    Ok(())
                 },
             )?);
             self.retained.inputs.retain(&selection, capture);
@@ -731,13 +693,12 @@ impl Renderer {
                     images: &self.images,
                 },
             )?;
-            let groups = target_cache.groups.lock().unwrap().get(
-                frame.drawing(),
-                capture,
-                &self.budgets.transient,
-            );
+            let groups = target_cache
+                .groups
+                .lock()
+                .unwrap()
+                .get(frame.drawing(), capture);
             let mut offscreen = crate::common::offscreen::Plan::default();
-            let mut offscreen_tickets = Vec::new();
             let mut required_target_bytes = 0;
             let mut selected_effect_inputs = None;
             let feedback_bytes = self.feedback.resident_bytes_unique(
@@ -765,23 +726,12 @@ impl Renderer {
             let mut target_plan = |quality: Quality| {
                 selected_effect_inputs = None;
                 offscreen = Default::default();
-                offscreen_tickets.clear();
                 let coverage_quality = self.gpu.coverage_quality(quality);
                 let coverage_cost = |extent| {
                     super::targets::target_bytes(extent, coverage_quality.expect("coverage format"))
                 };
-                let mut resident_tickets = Vec::new();
-                let resident = target_cache.capacities(size, quality, |bytes| {
-                    resident_tickets.push(reserve(
-                        &self.budgets.transient,
-                        &budget_scope.transient,
-                        bytes,
-                        self.gpu.limits.transient_bytes,
-                        "target capacities",
-                    )?);
-                    Ok(())
-                })?;
-                let (schedule, targets, retained, inputs) =
+                let resident = target_cache.capacities(size, quality)?;
+                let (schedule, targets, inputs) =
                     crate::common::offscreen::Plan::choose_with_groups(
                         frame,
                         second.map(|(frame, _)| frame),
@@ -811,28 +761,14 @@ impl Renderer {
                                     .raster_key()
                                     .filter(|_| effect_results_enabled)
                                     .map(|key| (&self.effect_results, key)),
-                                (
-                                    &self.budgets,
-                                    &budget_scope,
-                                    self.gpu.limits.transient_bytes,
-                                ),
+                                &self.budgets.transient,
                                 super::targets::Target::same_allocation,
                                 |target| (input.cost)(target.storage_size()).ok(),
-                            )
-                        },
-                        |bytes| {
-                            reserve(
-                                &self.budgets.transient,
-                                &budget_scope.transient,
-                                bytes,
-                                self.gpu.limits.transient_bytes,
-                                "transient",
                             )
                         },
                     )?;
                 offscreen = schedule;
                 required_target_bytes = targets;
-                offscreen_tickets = retained;
                 selected_effect_inputs = Some(inputs);
                 targets
                     .checked_add(feedback_bytes)
@@ -943,8 +879,6 @@ impl Renderer {
                         selection.entries[index].key.clone(),
                         quality,
                         frame.key(),
-                        &self.budgets.transient,
-                        self.gpu.limits.transient_bytes,
                     )
                 })
                 .transpose()?;
@@ -993,7 +927,6 @@ impl Renderer {
                 target_writes: Default::default(),
                 paint_batch: None,
                 instance_batch: None,
-                geometry_policy,
                 geometry_cache,
                 geometry: Vec::new(),
             };
@@ -1036,18 +969,11 @@ impl Renderer {
                 }
                 frames.push(second.clone());
             }
-            ctx.frame_effects.seal(
-                &ctx.target_writes,
-                |target, token| target.pin_effect(token, &ctx.budgets.transient),
-                ctx.budgets.transient_reservations(
-                    &ctx.budget_scope,
-                    self.gpu.limits.transient_bytes,
-                    &mut ctx.tickets,
-                ),
-            );
+            ctx.frame_effects.seal(&ctx.target_writes, |target, token| {
+                target.pin_effect(token, &ctx.budgets.transient)
+            });
             let (effect_pending, effect_pins) = ctx.frame_effects.into_work();
             drop(ctx.offscreen);
-            drop(offscreen_tickets);
             self.gpu.check()?;
             let retained = if let Some(excluded) = ctx.state.warmed {
                 self.retained
@@ -1117,22 +1043,8 @@ impl Renderer {
             };
             if let Some(token) = retained {
                 let flight = self.submit_flight(prepared, false);
-                target_cache.reserve_metadata(
-                    size,
-                    quality,
-                    &flight.targets,
-                    &self.budgets.transient,
-                    self.gpu.limits.transient_bytes,
-                );
                 target_cache.publish(size, quality, &flight.targets);
                 if let Some(coverage) = self.gpu.coverage_quality(quality) {
-                    coverage_target_cache.reserve_metadata(
-                        size,
-                        coverage,
-                        &flight.targets,
-                        &self.budgets.transient,
-                        self.gpu.limits.transient_bytes,
-                    );
                     coverage_target_cache.publish(size, coverage, &flight.targets);
                 }
                 self.retained
@@ -1216,24 +1128,6 @@ impl Renderer {
         }
         let id = self.next;
         self.next = id.checked_add(1).ok_or(GpuError::IdentityExhausted)?;
-        if prepared.cache_targets {
-            self.targets.reserve_metadata(
-                prepared.size,
-                prepared.quality,
-                &prepared.targets,
-                &self.budgets.transient,
-                self.gpu.limits.transient_bytes,
-            );
-            if let Some(coverage_quality) = self.gpu.coverage_quality(prepared.quality) {
-                self.coverage_targets.reserve_metadata(
-                    prepared.size,
-                    coverage_quality,
-                    &prepared.targets,
-                    &self.budgets.transient,
-                    self.gpu.limits.transient_bytes,
-                );
-            }
-        }
         let (cache_targets, size, quality) =
             (prepared.cache_targets, prepared.size, prepared.quality);
         let surface = prepared.frames[0].surface_epoch();

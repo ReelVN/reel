@@ -1,6 +1,5 @@
-//! One budget-owned structural proof, reused while numeric frame values change.
+//! Reuse one structural proof while numeric frame values change.
 use super::*;
-use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::frame::FrameDrawing;
 use std::sync::Arc;
 
@@ -16,12 +15,11 @@ impl Proof {
         offset: Option<usize>,
         transitions_enabled: bool,
         capture: bool,
-        reserve: impl FnMut(u64) -> Result<(), GpuError>,
-    ) -> Result<Self, GpuError> {
+    ) -> Self {
         if let Some(proof) = cached {
-            return Ok(proof);
+            return proof;
         }
-        GroupPlan::new(
+        Self::Owned(GroupPlan::new(
             commands,
             offset,
             drawing
@@ -34,9 +32,7 @@ impl Proof {
                 .iter()
                 .filter(|_| capture)
                 .cloned(),
-            reserve,
-        )
-        .map(Self::Owned)
+        ))
     }
 }
 
@@ -52,7 +48,6 @@ impl std::ops::Deref for Proof {
 pub(crate) struct Cached {
     key: Vec<u8>,
     plan: GroupPlan,
-    _storage: BudgetTicket,
 }
 /// Retain one structural proof. The key contains every predicate consumed by
 /// GroupPlan, including retained/capture boundaries; numeric coordinates and
@@ -60,18 +55,9 @@ pub(crate) struct Cached {
 #[derive(Default)]
 pub(crate) struct Cache {
     entry: Option<Arc<Cached>>,
-    disabled: bool,
 }
 impl Cache {
-    pub(crate) fn get(
-        &mut self,
-        drawing: &FrameDrawing,
-        capture: bool,
-        budget: &BudgetPool,
-    ) -> Option<Arc<Cached>> {
-        if self.disabled {
-            return None;
-        }
+    pub(crate) fn get(&mut self, drawing: &FrameDrawing, capture: bool) -> Option<Arc<Cached>> {
         let commands = drawing.commands();
         if !commands
             .iter()
@@ -86,13 +72,6 @@ impl Cache {
         {
             return Some(entry.clone());
         }
-        self.entry = None;
-        // Optional caching never changes frame admission. All allocations are
-        // charged before construction; temporary traversal storage ends here.
-        let mut temporary = Vec::new();
-        let mut storage = budget
-            .reserve((commands.len() + size_of::<Cached>() + 2 * size_of::<usize>()) as u64)
-            .ok()?;
         let key: Vec<_> = keys(drawing, capture).collect();
         let plan = GroupPlan::new(
             commands,
@@ -103,39 +82,13 @@ impl Cache {
                 .iter()
                 .filter(|_| capture)
                 .cloned(),
-            |bytes| {
-                temporary.push(budget.reserve(bytes).map_err(|_| GpuError::InvalidSize)?);
-                Ok(())
-            },
-        )
-        .ok()?;
-        // Transfer the proof's actual vector capacities from construction tickets.
-        // Reserve the overlap before dropping those tickets.
-        storage
-            .resize(
-                (key.capacity()
-                    + plan.inline.capacity()
-                    + plan.source_child.capacity()
-                    + size_of::<Cached>()
-                    + 2 * size_of::<usize>()) as u64,
-            )
-            .ok()?;
-        let result = Arc::new(Cached {
-            key,
-            plan,
-            _storage: storage,
-        });
+        );
+        let result = Arc::new(Cached { key, plan });
         self.entry = Some(result.clone());
         Some(result)
     }
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
-    }
-    /// A transient-pressure retry must not immediately recreate the proof that
-    /// caused pressure. Cache reset enables it again.
-    pub(crate) fn disable(&mut self) {
-        self.entry = None;
-        self.disabled = true;
     }
 }
 fn keys(drawing: &FrameDrawing, capture: bool) -> impl Iterator<Item = u8> + '_ {

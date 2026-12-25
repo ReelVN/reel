@@ -1,6 +1,6 @@
 //! Replay a deferred parent in command order once its sources are initialized.
 use super::{DeferredComposite, DeferredPaint, Scissor, Scope, Stream};
-use crate::common::{GpuError, offscreen, retained, scopes::push_stack};
+use crate::common::{GpuError, offscreen, retained};
 use reel_ui::frame::FrameDrawing;
 
 impl<'a, T> Stream<'a, T> {
@@ -56,7 +56,6 @@ pub(crate) trait ParentReplay {
 
     fn plan(&self) -> &offscreen::Plan;
     fn selection(&self) -> &retained::Plan;
-    fn transient(&mut self, bytes: u64) -> Result<(), GpuError>;
     fn initialize_sources(
         &mut self,
         pending: &[DeferredComposite<'_, Self::Target>],
@@ -84,7 +83,7 @@ pub(crate) trait ParentReplay {
         last: bool,
         shared: bool,
     ) -> Result<(), GpuError> {
-        push_stack(&mut current.deferred, item, |bytes| self.transient(bytes))?;
+        current.deferred.push(item);
         if !last {
             return Ok(());
         }

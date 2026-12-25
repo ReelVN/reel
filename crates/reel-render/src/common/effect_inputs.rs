@@ -155,10 +155,8 @@ pub(super) fn choose(
     limit: u64,
     stats: &mut Stats,
     mut measure: impl FnMut(&[usize]) -> Result<u64, GpuError>,
-    mut reserve: impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<Vec<usize>, GpuError> {
     let count = candidates.len();
-    reserve((count * size_of::<usize>() * 4) as u64)?;
     let mut order: Vec<_> = (0..count).collect();
     order.sort_unstable_by_key(|&i| {
         (
@@ -259,14 +257,12 @@ pub(super) fn exclusions(candidates: &[Candidate], chosen: &[usize], out: &mut V
 pub(crate) struct Resolved<T> {
     plan: Plan,
     views: Vec<(Token, T, u64)>,
-    metadata: Vec<Reservation>,
 }
 impl<T> Default for Resolved<T> {
     fn default() -> Self {
         Self {
             plan: Plan::default(),
             views: Vec::new(),
-            metadata: Vec::new(),
         }
     }
 }
@@ -276,7 +272,7 @@ impl<T: Clone> Resolved<T> {
         ordinary: u64,
         capacity: u64,
         outputs: Option<(&Cache<T>, [u32; 2])>,
-        budgets: (&Budgets, &Budgets, u64),
+        pool: &reel_core::budget::BudgetPool,
         same: impl Fn(&T, &T) -> bool,
         bytes: impl Fn(&T) -> Option<u64>,
     ) -> Result<(u64, Self), GpuError> {
@@ -285,9 +281,7 @@ impl<T: Clone> Resolved<T> {
         else {
             return Ok((ordinary, Self::default()));
         };
-        let (shared, local, limit) = budgets;
         let mut views: Vec<(Token, T, u64)> = Vec::new();
-        let mut metadata = Vec::new();
         let mut resolve = |proof: chain::SourceProof<'_>| {
             let (token, output) = cache.lookup(&proof.resolve(cache)?)?;
             let owner = views
@@ -304,34 +298,11 @@ impl<T: Clone> Resolved<T> {
                 bytes,
             })
         };
-        let result = input.collect_effect_inputs(
-            quality,
-            capacity,
-            &shared.transient,
-            &mut resolve,
-            shared.transient_reservations(local, limit, &mut metadata),
-        );
-        match result {
-            Ok(plan) if !plan.is_empty() => Ok((
-                plan.bytes(),
-                Self {
-                    plan,
-                    views,
-                    metadata,
-                },
-            )),
-            Ok(_)
-            | Err(
-                GpuError::Budget {
-                    domain: "transient",
-                    ..
-                }
-                | GpuError::Pressure {
-                    domain: "transient",
-                    ..
-                },
-            ) => Ok((ordinary, Self::default())),
-            Err(error) => Err(error),
+        let plan = input.collect_effect_inputs(quality, capacity, pool, &mut resolve)?;
+        if plan.is_empty() {
+            Ok((ordinary, Self::default()))
+        } else {
+            Ok((plan.bytes(), Self { plan, views }))
         }
     }
 
@@ -344,11 +315,7 @@ impl<T: Clone> Resolved<T> {
         limit: u64,
         reservations: &mut Vec<Reservation>,
     ) -> Result<Vec<(Token, T)>, GpuError> {
-        let Self {
-            plan,
-            views,
-            metadata,
-        } = self;
+        let Self { plan, views } = self;
         let mut pins = Vec::with_capacity(plan.owners().len());
         for &owner in plan.owners() {
             let (_, target, bytes) = &views[owner];
@@ -360,7 +327,6 @@ impl<T: Clone> Resolved<T> {
             .filter(|(token, _, _)| plan.entries().iter().any(|entry| entry.token == *token))
             .map(|(token, target, _)| (token, target))
             .collect();
-        reservations.extend(metadata);
         frame.adopt_inputs(pins);
         schedule.set_effect_inputs(plan);
         cache.release_tail_outputs(|token| selected.iter().any(|(kept, _)| *kept == token));

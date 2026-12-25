@@ -441,7 +441,6 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
                 &crate::common::offscreen::Plan::default(),
                 crate::common::target_plan::MaskExecution::Inline,
                 &Default::default(),
-                |_| Ok(()),
             )
             .unwrap();
             assert_eq!(planned, expected_targets * 400 * 300);

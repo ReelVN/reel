@@ -1,7 +1,6 @@
 //! Bounded immutable geometry keyed by a live source recording.
-use super::{GpuError, mesh, renderer::Budgets};
+use super::{GpuError, mesh};
 use hashbrown::HashTable;
-use reel_core::budget::{BudgetTicket, collections::reserve_table};
 use reel_ui::frame::{CommandOrigin, FrameDrawing, LocalId, RecordingSource};
 use reel_ui::{
     imaging::record::Geometry,
@@ -14,18 +13,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-// Optional CPU geometry leaves half the transient budget to scratch/uploads;
-// one entry occupies at most one eighth. Pressure evicts idle entries.
-const CACHE_SHARE: u64 = 2;
-const ENTRY_SHARE: u64 = 8;
-fn admit(budgets: &Budgets, limit: u64, bytes: u64) -> Option<BudgetTicket> {
-    if bytes > limit / ENTRY_SHARE
-        || budgets.transient.usage().bytes.saturating_add(bytes) > limit / CACHE_SHARE
-    {
-        return None;
-    }
-    budgets.transient.reserve(bytes).ok()
-}
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ShapeDependency {
     pub transform: Affine,
@@ -44,16 +31,16 @@ pub(crate) struct GlyphDependency {
 }
 
 pub(crate) struct Glyphs<P, G> {
-    pub segments: Vec<(Arc<Mesh>, P)>,
+    pub segments: Vec<(Arc<mesh::Mesh>, P)>,
     pub leases: Vec<(u32, G)>,
-    _ticket: BudgetTicket,
 }
 pub(crate) trait StorageSize {
     fn bytes(&self) -> u64;
 }
 impl<P, G> StorageSize for Glyphs<P, G> {
     fn bytes(&self) -> u64 {
-        self._ticket.bytes()
+        (self.segments.capacity() * size_of::<(Arc<mesh::Mesh>, P)>()
+            + self.leases.capacity() * size_of::<(u32, G)>()) as u64
             + self
                 .segments
                 .iter()
@@ -62,72 +49,27 @@ impl<P, G> StorageSize for Glyphs<P, G> {
     }
 }
 impl<P: Clone, G: Clone> Glyphs<P, G> {
-    pub fn new(budgets: &Budgets, limit: u64) -> Option<Self> {
-        let ticket = admit(budgets, limit, 0)?;
-        Some(Self {
+    pub fn new() -> Self {
+        Self {
             segments: Vec::new(),
             leases: Vec::new(),
-            _ticket: ticket,
-        })
-    }
-    pub fn lease(capture: &mut Option<Self>, id: u32, glyph: &G, budgets: &Budgets, limit: u64) {
-        let Some(value) = capture else {
-            return;
-        };
-        let Err(index) = value.leases.binary_search_by_key(&id, |(id, _)| *id) else {
-            return;
-        };
-        if grow(&mut value.leases, &mut value._ticket, budgets, limit).is_none() {
-            *capture = None;
-            return;
         }
-        value.leases.insert(index, (id, glyph.clone()));
     }
-    pub fn capture(
-        capture: &mut Option<Self>,
-        mesh: &mut mesh::Mesh,
-        page: &P,
-        budgets: &Budgets,
-        limit: u64,
-    ) {
-        let Some(value) = capture else {
-            return;
-        };
-        let Some(cached) = Mesh::copy(mesh, budgets, limit) else {
-            *capture = None;
-            return;
-        };
-        if grow(&mut value.segments, &mut value._ticket, budgets, limit).is_none() {
-            *capture = None;
-            return;
+    pub fn lease(capture: &mut Option<Self>, id: u32, glyph: &G) {
+        if let Some(value) = capture
+            && let Err(index) = value.leases.binary_search_by_key(&id, |(id, _)| *id)
+        {
+            value.leases.insert(index, (id, glyph.clone()));
         }
-        value.segments.push((cached, page.clone()));
     }
-}
-fn grow<T>(
-    values: &mut Vec<T>,
-    ticket: &mut BudgetTicket,
-    budgets: &Budgets,
-    limit: u64,
-) -> Option<()> {
-    if values.len() < values.capacity() {
-        return Some(());
+    pub fn capture(capture: &mut Option<Self>, mesh: mesh::Mesh, page: &P) -> Reference {
+        let Some(value) = capture else {
+            return mesh.into();
+        };
+        let shared = share(mesh);
+        value.segments.push((shared.clone(), page.clone()));
+        shared.into()
     }
-    let previous = ticket.bytes();
-    let old = (values.capacity() * size_of::<T>()) as u64;
-    let capacity = values.capacity().saturating_mul(2).max(4);
-    let additional = (capacity * size_of::<T>()) as u64;
-    if previous + additional > limit / ENTRY_SHARE
-        || budgets.transient.usage().bytes.saturating_add(additional) > limit / CACHE_SHARE
-    {
-        return None;
-    }
-    ticket.resize(previous + additional).ok()?;
-    values.reserve_exact(capacity - values.len());
-    ticket
-        .resize(previous - old + (values.capacity() * size_of::<T>()) as u64)
-        .expect("shrinking metadata reservation");
-    Some(())
 }
 
 /// A payload keeps any atlas allocation leases referenced by its vertices alive.
@@ -137,7 +79,6 @@ pub(crate) struct Entry<D, T> {
     hash: u64,
     dependency: D,
     value: Option<T>,
-    _ticket: BudgetTicket,
 }
 impl<D, T> Entry<D, T> {
     pub fn value(&self) -> &T {
@@ -149,7 +90,6 @@ impl<D, T> Entry<D, T> {
 pub(crate) struct Cache<D, T> {
     entries: [Option<Arc<Entry<D, T>>>; 128],
     index: HashTable<u8>,
-    index_storage: Option<BudgetTicket>,
     next: usize,
     lookup: usize,
     located: Option<usize>,
@@ -160,7 +100,6 @@ impl<D, T> Default for Cache<D, T> {
         Self {
             entries: std::array::from_fn(|_| None),
             index: HashTable::new(),
-            index_storage: None,
             next: 0,
             lookup: 0,
             located: None,
@@ -207,14 +146,7 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
     }
     /// Repeatedly changing projections retain one small candidate, not a fresh
     /// geometry copy every frame. Only a repeated dependency admits the payload.
-    pub fn observe(
-        &mut self,
-        frame: &FrameDrawing,
-        origin: CommandOrigin,
-        dependency: &D,
-        budgets: &Budgets,
-        limit: u64,
-    ) -> bool {
+    pub fn observe(&mut self, frame: &FrameDrawing, origin: CommandOrigin, dependency: &D) -> bool {
         let Some((source, local)) = frame.recording(origin) else {
             return false;
         };
@@ -224,7 +156,7 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
         {
             return true;
         }
-        self.store(frame, origin, dependency.clone(), None, budgets, limit);
+        self.store(frame, origin, dependency.clone(), None);
         false
     }
     pub fn get(
@@ -257,24 +189,13 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
         }
         if self.index.is_empty() {
             self.index = HashTable::new();
-            self.index_storage = None;
         }
         self.lookup = 0;
         self.located = None;
     }
 
-    /// Optional admission cannot turn an otherwise admissible draw into failure.
-    /// Callers reserve variable payload storage separately before allocating it.
-    pub fn insert(
-        &mut self,
-        frame: &FrameDrawing,
-        origin: CommandOrigin,
-        dependency: D,
-        value: T,
-        budgets: &Budgets,
-        limit: u64,
-    ) {
-        self.store(frame, origin, dependency, Some(value), budgets, limit);
+    pub fn insert(&mut self, frame: &FrameDrawing, origin: CommandOrigin, dependency: D, value: T) {
+        self.store(frame, origin, dependency, Some(value));
     }
     fn store(
         &mut self,
@@ -282,8 +203,6 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
         origin: CommandOrigin,
         dependency: D,
         value: Option<T>,
-        budgets: &Budgets,
-        limit: u64,
     ) {
         let Some((source, local)) = frame.recording(origin) else {
             return;
@@ -297,46 +216,13 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
             entry.value = value;
             return;
         }
-        let bytes = (size_of::<Entry<D, T>>()
-            + 2 * size_of::<usize>()
-            + std::mem::size_of_val(source.mask_path())) as u64;
-        let Some(ticket) = admit(budgets, limit, bytes) else {
-            return;
-        };
         let index = existing.unwrap_or(self.next);
         let hash = recording_hash(source, local);
         let new_slot = if existing.is_none() {
             let entries = &self.entries;
-            let slot_hash = |&slot: &u8| entries[usize::from(slot)].as_ref().unwrap().hash;
-            if self.index_storage.is_none()
-                && reserve_table(
-                    &mut self.index,
-                    entries.len(),
-                    &mut self.index_storage,
-                    &budgets.transient,
-                    slot_hash,
-                )
-                .is_err()
-            {
-                return;
-            }
             let slot = index as u8;
             if let Some(old) = &entries[index] {
                 remove_index(&mut self.index, old.hash, slot);
-            }
-            // After prolonged replacements, deleted buckets can exhaust the
-            // insertion capacity. Reuse the charged allocation and erase
-            // those buckets before publishing the new slot.
-            if self.index.len() == self.index.capacity() {
-                self.index.clear();
-                for (existing_slot, entry) in entries.iter().enumerate() {
-                    if let Some(entry) = entry
-                        && existing_slot != index
-                    {
-                        self.index
-                            .insert_unique(entry.hash, existing_slot as u8, slot_hash);
-                    }
-                }
             }
             Some(slot)
         } else {
@@ -349,7 +235,6 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
             hash,
             dependency,
             value,
-            _ticket: ticket,
         }));
         if let Some(slot) = new_slot {
             let entries = &self.entries;
@@ -366,7 +251,6 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
     pub fn clear(&mut self) {
         self.entries.fill_with(|| None);
         self.index = HashTable::new();
-        self.index_storage = None;
         self.next = 0;
         self.lookup = 0;
         self.located = None;
@@ -376,80 +260,44 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
         self.entries
             .iter()
             .flatten()
-            .map(|entry| {
-                entry._ticket.bytes() + entry.value.as_ref().map_or(0, |value| value.bytes())
-            })
-            .sum::<u64>()
-            + self.index_storage.as_ref().map_or(0, BudgetTicket::bytes)
+            .map(|entry| entry.value.as_ref().map_or(0, StorageSize::bytes))
+            .sum()
     }
 }
-
-/// A cache copy owns its global reservation; each replay copy gets a fresh
-/// preparation reservation, so an idle cache never retains a preparation quota.
-pub(crate) struct Mesh {
-    pub mesh: mesh::Mesh,
-    _ticket: BudgetTicket,
+fn share(mut mesh: mesh::Mesh) -> Arc<mesh::Mesh> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    mesh.identity = Some(NEXT.fetch_add(1, Ordering::Relaxed));
+    Arc::new(mesh)
 }
-impl Mesh {
-    pub fn copy(source: &mut mesh::Mesh, budgets: &Budgets, limit: u64) -> Option<Arc<Self>> {
-        let bytes = source.bytes() as u64 + (size_of::<Self>() + 2 * size_of::<usize>()) as u64;
-        let ticket = admit(budgets, limit, bytes)?;
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        source.identity = Some(NEXT.fetch_add(1, Ordering::Relaxed));
-        Some(Arc::new(Self {
-            mesh: source.cache_copy(),
-            _ticket: ticket,
-        }))
-    }
-    pub fn borrow(self: &Arc<Self>, allocation: mesh::Allocation) -> Result<Reference, GpuError> {
-        let ticket = allocation.borrow_cached(self.mesh.bytes() as u64)?;
-        Ok(Reference::Shared {
-            mesh: self.clone(),
-            _ticket: ticket,
-            allocation,
-        })
-    }
-}
-impl StorageSize for Arc<Mesh> {
+impl StorageSize for Arc<mesh::Mesh> {
     fn bytes(&self) -> u64 {
-        self._ticket.bytes()
+        self.as_ref().bytes() as u64
     }
 }
 pub(crate) enum Reference {
     Owned(mesh::Mesh),
-    Shared {
-        mesh: Arc<Mesh>,
-        _ticket: BudgetTicket,
-        allocation: mesh::Allocation,
-    },
+    Shared(Arc<mesh::Mesh>),
 }
 impl From<mesh::Mesh> for Reference {
     fn from(mesh: mesh::Mesh) -> Self {
         Self::Owned(mesh)
     }
 }
+impl From<Arc<mesh::Mesh>> for Reference {
+    fn from(mesh: Arc<mesh::Mesh>) -> Self {
+        Self::Shared(mesh)
+    }
+}
 impl std::ops::Deref for Reference {
     type Target = mesh::Mesh;
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Owned(mesh) => mesh,
-            Self::Shared { mesh, .. } => &mesh.mesh,
+            Self::Owned(m) => m,
+            Self::Shared(m) => m,
         }
     }
 }
-impl Reference {
-    pub fn scratch_allocation(&self) -> mesh::Allocation {
-        match self {
-            Self::Owned(mesh) => mesh.scratch_allocation(),
-            Self::Shared { allocation, .. } => allocation.fresh(),
-        }
-    }
-}
-pub(crate) struct Scope<'a> {
-    pub budgets: &'a Budgets,
-    pub limit: u64,
-    pub enabled: bool,
-}
+
 // Moving controls keep the same local outline even when the projected mesh
 // changes every frame. Only repeated rounded fills merit a local copy.
 struct RoundedFill {
@@ -462,26 +310,21 @@ struct RoundedFill {
 struct Triangles {
     positions: Box<[[f32; 2]]>,
     indices: Box<[u32]>,
-    ticket: BudgetTicket,
 }
 
 impl Triangles {
-    fn copy(mesh: &mesh::Mesh, scope: &Scope<'_>) -> Option<Self> {
-        let bytes =
-            mesh.vertices.len() * size_of::<[f32; 2]>() + mesh.indices.len() * size_of::<u32>();
-        let ticket = admit(scope.budgets, scope.limit, bytes as u64)?;
-        Some(Self {
+    fn copy(mesh: &mesh::Mesh) -> Self {
+        Self {
             positions: mesh.vertices.iter().map(|v| v.position).collect(),
             indices: mesh.indices.as_slice().into(),
-            ticket,
-        })
+        }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Shapes {
     pub tessellators: mesh::Tessellators,
-    projected: Cache<ShapeDependency, Arc<Mesh>>,
+    projected: Cache<ShapeDependency, Arc<mesh::Mesh>>,
     rounded: smallvec::SmallVec<[RoundedFill; 4]>,
 }
 
@@ -503,7 +346,9 @@ impl Shapes {
             .rounded
             .iter()
             .filter_map(|fill| fill.template.as_ref())
-            .map(|template| template.ticket.bytes())
+            .map(|template| {
+                (size_of_val(&*template.positions) + size_of_val(&*template.indices)) as u64
+            })
             .sum();
         self.projected.bytes() + local
     }
@@ -538,37 +383,29 @@ impl Shapes {
         origin: CommandOrigin,
         geometry: (&Geometry, Fill, Option<&Stroke>),
         dependency: ShapeDependency,
-        allocation: mesh::Allocation,
-        scope: Scope<'_>,
+        enabled: bool,
     ) -> Result<Reference, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
-        if let Some(cached) = self.projected.get(frame, origin, &dependency)
-            && let Ok(mesh) = cached.value().borrow(allocation.fresh())
-        {
-            return Ok(mesh);
+        if let Some(cached) = self.projected.get(frame, origin, &dependency) {
+            return Ok(cached.value().clone().into());
         }
-        let cache_projection = scope.enabled
-            && self
-                .projected
-                .observe(frame, origin, &dependency, scope.budgets, scope.limit);
+        let cache_projection = enabled && self.projected.observe(frame, origin, &dependency);
         let (shape, fill, stroke) = geometry;
         let repeated = match (shape, stroke) {
-            (Geometry::RoundedRect(rect), None)
-                if scope.enabled && frame.recording(origin).is_some() =>
-            {
+            (Geometry::RoundedRect(rect), None) if enabled && frame.recording(origin).is_some() => {
                 Self::rounded_fill(&mut self.rounded, *rect, fill)
             }
             _ => None,
         };
         let template = repeated.as_ref().and_then(|fill| fill.template.as_ref());
         let mut mesh = if let Some(template) = template {
-            mesh::Mesh::from_fill(&template.positions, &template.indices, allocation)?
+            mesh::Mesh::from_fill(&template.positions, &template.indices)
         } else {
             let mesh = self
                 .tessellators
-                .tessellate(shape, fill, stroke, origin.at, allocation)?;
+                .tessellate(shape, fill, stroke, origin.at)?;
             if !cache_projection && let Some(slot) = repeated {
-                slot.template = Triangles::copy(&mesh, &scope);
+                slot.template = Some(Triangles::copy(&mesh));
             }
             mesh
         };
@@ -581,16 +418,11 @@ impl Shapes {
             dependency.color,
             origin.at,
         )?;
-        if cache_projection && let Some(cached) = Mesh::copy(&mut mesh, scope.budgets, scope.limit)
-        {
-            self.projected.insert(
-                frame,
-                origin,
-                dependency,
-                cached,
-                scope.budgets,
-                scope.limit,
-            );
+        if cache_projection {
+            let cached = share(mesh);
+            self.projected
+                .insert(frame, origin, dependency, cached.clone());
+            return Ok(cached.into());
         }
         Ok(mesh.into())
     }

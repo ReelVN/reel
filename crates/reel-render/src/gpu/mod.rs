@@ -37,7 +37,6 @@ mod image_cache;
 mod image_plan;
 mod replay;
 mod upload;
-pub(crate) use crate::common::scopes;
 
 mod backend;
 mod surface;

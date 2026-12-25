@@ -3,7 +3,7 @@
 use super::{
     Affine, FrameImageMask, GpuError, GroupEffects, MaskPaint, Pending, Previous, RectClip,
     SceneTransition, Scissor, SourceView, Stream, StreamSource, Transition, TransitionPass,
-    schedule::ParentReplay, scopes::push_stack,
+    schedule::ParentReplay,
 };
 use reel_ui::{frame::GroupComposite, imaging::MaskMode};
 
@@ -117,7 +117,7 @@ impl<'a, T> Stream<'a, T> {
                     Previous::Rendered(finished),
                 );
                 let child = parent.transition_stream(pass, backend)?;
-                push_stack(streams, child, |bytes| backend.transient(bytes))?;
+                streams.push(child);
             }
             Pending::Transition(Transition::Incoming {
                 definition,

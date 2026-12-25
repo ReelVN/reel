@@ -1,5 +1,5 @@
 //! Prepare only recorded glyphs before replay and retain their actual group ink.
-use super::{GpuError, glyph, scopes::push_stack};
+use super::{GpuError, glyph};
 use reel_ui::{
     frame::{
         FrameDraw, FrameDrawing, FrameGlyphRun, FrameGroup, FrameOp, InkBounds, RecordLocation,
@@ -12,7 +12,6 @@ use reel_ui::{
 /// Backend-owned atlas preparation. When requested, returned ink includes
 /// positioned glyphs, synthesis and raster coverage in the run's coordinates.
 pub(crate) trait Prepare {
-    fn reserve(&mut self, bytes: u64) -> Result<(), GpuError>;
     fn finish(&mut self) -> Result<(), GpuError>;
     fn run(
         &mut self,
@@ -115,35 +114,27 @@ impl Plan {
                             scope.ink = InkBounds::Unbounded;
                         }
                         if selection.old_needed(definition) {
-                            push_stack(
-                                &mut streams,
-                                Stream {
-                                    drawing: definition.previous.drawing(),
-                                    commands: definition.previous.drawing().commands(),
-                                    outer: outer
-                                        * definition.parent_to_window
-                                        * definition.previous.to_parent(),
-                                    offset: Some(0),
-                                    transitions: true,
-                                },
-                                |bytes| prepare.reserve(bytes),
-                            )?;
+                            streams.push(Stream {
+                                drawing: definition.previous.drawing(),
+                                commands: definition.previous.drawing().commands(),
+                                outer: outer
+                                    * definition.parent_to_window
+                                    * definition.previous.to_parent(),
+                                offset: Some(0),
+                                transitions: true,
+                            });
                         }
                         if selection.selected(stream.drawing, definition.commands.start) {
-                            push_stack(
-                                &mut streams,
-                                Stream {
-                                    drawing: stream.drawing,
-                                    commands: stream
-                                        .drawing
-                                        .commands()
-                                        .slice(definition.commands.clone()),
-                                    outer,
-                                    offset: Some(definition.commands.start),
-                                    transitions: false,
-                                },
-                                |bytes| prepare.reserve(bytes),
-                            )?;
+                            streams.push(Stream {
+                                drawing: stream.drawing,
+                                commands: stream
+                                    .drawing
+                                    .commands()
+                                    .slice(definition.commands.clone()),
+                                outer,
+                                offset: Some(definition.commands.start),
+                                transitions: false,
+                            });
                         }
                         continue;
                     }
@@ -186,17 +177,13 @@ impl Plan {
                                 .filter(|scope| scope.clip_depth == clip_depth)
                                 .map(|scope| scope.group),
                         );
-                        push_stack(
-                            &mut scopes,
-                            Scope {
-                                group,
-                                outer,
-                                ink: InkBounds::Empty,
-                                measure: matches!(group.ink_bounds, InkBounds::Unbounded),
-                                clip_depth,
-                            },
-                            |bytes| prepare.reserve(bytes),
-                        )?;
+                        scopes.push(Scope {
+                            group,
+                            outer,
+                            ink: InkBounds::Empty,
+                            measure: matches!(group.ink_bounds, InkBounds::Unbounded),
+                            clip_depth,
+                        });
                         if !inherited
                             && let Some(effect) =
                                 group.effect.as_ref().or(group.mask_effect.as_ref())
@@ -232,11 +219,7 @@ impl Plan {
                             ink = InkBounds::Unbounded;
                         }
                         if scope.measure {
-                            push_stack(
-                                &mut plan.groups,
-                                (group as *const _ as usize, ink),
-                                |bytes| prepare.reserve(bytes),
-                            )?;
+                            plan.groups.push((group as *const _ as usize, ink));
                         }
                         if let Some(mask) = group.mask {
                             let definition = stream.drawing.masks().get(&mask.mask).ok_or(
@@ -245,17 +228,13 @@ impl Plan {
                                     record: "missing mask",
                                 },
                             )?;
-                            push_stack(
-                                &mut streams,
-                                Stream {
-                                    drawing: stream.drawing,
-                                    commands: definition.commands(),
-                                    outer: outer * mask.transform,
-                                    offset: None,
-                                    transitions: false,
-                                },
-                                |bytes| prepare.reserve(bytes),
-                            )?;
+                            streams.push(Stream {
+                                drawing: stream.drawing,
+                                commands: definition.commands(),
+                                outer: outer * mask.transform,
+                                offset: None,
+                                transitions: false,
+                            });
                         }
                         if let Some(parent) = scopes.last_mut()
                             && parent.measure

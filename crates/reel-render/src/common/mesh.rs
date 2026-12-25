@@ -1,14 +1,10 @@
-use super::{
-    GpuError,
-    renderer::{Budgets, Reservation, reserve},
-};
+use super::GpuError;
 use lyon_tessellation::{
     FillOptions, FillTessellator, FillVertex, GeometryBuilderError, StrokeOptions,
     StrokeTessellator, StrokeVertex, VertexId,
     geometry_builder::{FillGeometryBuilder, GeometryBuilder, StrokeGeometryBuilder},
     path::{PathEvent, math::point},
 };
-use reel_core::budget::BudgetPool;
 use reel_ui::frame::RecordLocation;
 use reel_ui::{
     imaging::record::{Clip, Geometry},
@@ -208,172 +204,20 @@ pub struct Mesh {
     pub(crate) bounded_color: super::precision::BoundedColor,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    allocation: Allocation,
-    error: Option<GpuError>,
     pub(crate) identity: Option<u64>,
     pub(crate) clip_identity: Option<RectClip>,
-}
-pub(crate) struct Allocation {
-    shared: BudgetPool,
-    local: BudgetPool,
-    limit: u64,
-    max_buffer: u64,
-    ticket: Option<Reservation>,
-}
-impl Allocation {
-    pub(crate) fn fresh(&self) -> Self {
-        Self {
-            shared: self.shared.clone(),
-            local: self.local.clone(),
-            limit: self.limit,
-            max_buffer: self.max_buffer,
-            ticket: None,
-        }
-    }
-    pub(crate) fn borrow_cached(
-        &self,
-        bytes: u64,
-    ) -> Result<reel_core::budget::BudgetTicket, GpuError> {
-        self.local.reserve(bytes).map_err(|_| GpuError::Budget {
-            domain: "mesh scratch",
-            category: Some(self.local.category()),
-            requested: bytes,
-            available: self.limit.saturating_sub(self.local.usage().bytes),
-        })
-    }
-    pub(crate) fn new(
-        budgets: &Budgets,
-        budget_scope: &Budgets,
-        limit: u64,
-        max_buffer: u64,
-    ) -> Self {
-        Self {
-            shared: budgets.transient.clone(),
-            local: budget_scope.transient.clone(),
-            limit,
-            max_buffer,
-            ticket: None,
-        }
-    }
-    fn resize(&mut self, bytes: u64) -> Result<(), GpuError> {
-        let Some(ticket) = &mut self.ticket else {
-            self.ticket = Some(reserve(
-                &self.shared,
-                &self.local,
-                bytes,
-                self.limit,
-                "mesh scratch",
-            )?);
-            return Ok(());
-        };
-        let previous = ticket._local.bytes();
-        if bytes == previous {
-            return Ok(());
-        }
-        let requested = bytes.saturating_sub(previous);
-        ticket._local.resize(bytes).map_err(|_| GpuError::Budget {
-            domain: "mesh scratch",
-            category: Some(self.local.category()),
-            requested,
-            available: self.limit.saturating_sub(self.local.usage().bytes),
-        })?;
-        if ticket
-            ._shared
-            .as_mut()
-            .expect("mesh retains both reservations")
-            .resize(bytes)
-            .is_err()
-        {
-            ticket
-                ._local
-                .resize(previous)
-                .expect("restoring a smaller reservation cannot exhaust its budget");
-            return Err(GpuError::Pressure {
-                domain: "mesh scratch",
-                category: Some(self.shared.category()),
-                requested,
-                available: self.limit.saturating_sub(self.shared.usage().bytes),
-            });
-        }
-        Ok(())
-    }
-    pub(crate) fn grow<T>(
-        &mut self,
-        storage: &mut Vec<T>,
-        additional: usize,
-    ) -> Result<(), GpuError> {
-        let required = storage
-            .len()
-            .checked_add(additional)
-            .ok_or(GpuError::InvalidSize)?;
-        if required <= storage.capacity() {
-            return Ok(());
-        }
-        let stride = size_of::<T>() as u64;
-        let max_elements = (self.max_buffer / stride).min(u64::from(u32::MAX)) as usize;
-        if required > max_elements {
-            return Err(GpuError::InvalidSize);
-        }
-        let available = self
-            .limit
-            .saturating_sub(self.local.usage().bytes)
-            .min(self.limit.saturating_sub(self.shared.usage().bytes));
-        let growth = storage
-            .capacity()
-            .max(additional)
-            .min(((available / stride) as usize).saturating_sub(storage.capacity()))
-            .min(max_elements - storage.capacity())
-            .max(required - storage.capacity());
-        let previous = self
-            .ticket
-            .as_ref()
-            .map_or(0, |ticket| ticket._local.bytes());
-        let old_bytes = storage.capacity() as u64 * stride;
-        let capacity = storage.capacity() + growth;
-        // A relocating reserve can keep the old and new allocation alive at
-        // once. Retain that peak before allocation, then charge actual capacity.
-        self.resize(
-            previous
-                .checked_add(capacity as u64 * stride)
-                .ok_or(GpuError::InvalidSize)?,
-        )?;
-        storage.reserve_exact(capacity - storage.len());
-        self.resize(previous - old_bytes + storage.capacity() as u64 * stride)?;
-        Ok(())
-    }
 }
 impl Mesh {
     pub(crate) fn from_geometry(
         vertices: Vec<Vertex>,
         indices: Vec<u32>,
         bounded_color: super::precision::BoundedColor,
-        allocation: Allocation,
     ) -> Self {
-        let mut mesh = Self::new(allocation);
+        let mut mesh = Self::new();
         mesh.vertices = vertices;
         mesh.indices = indices;
         mesh.bounded_color = bounded_color;
         mesh
-    }
-    pub(crate) fn cache_copy(&self) -> Self {
-        Self {
-            bounded_color: self.bounded_color,
-            vertices: self.vertices.clone(),
-            indices: self.indices.clone(),
-            error: None,
-            identity: self.identity,
-            clip_identity: self.clip_identity,
-            allocation: Allocation {
-                shared: self.allocation.shared.clone(),
-                local: self.allocation.shared.clone(),
-                limit: self.allocation.limit,
-                max_buffer: self.allocation.max_buffer,
-                ticket: None,
-            },
-        }
-    }
-    pub(crate) fn scratch_allocation(&self) -> Allocation {
-        self.allocation.fresh()
     }
     /// Solid glyph color uses the atlas's linear coverage channel directly.
     /// Gradient or adjusted brushes retain their existing color operations.
@@ -415,7 +259,7 @@ impl Mesh {
     /// Append already transformed geometry without changing primitive order.
     #[cfg(test)]
     pub(crate) fn append(&mut self, mesh: &Self) -> Result<std::ops::Range<u32>, GpuError> {
-        let vertex_start = u32::try_from(self.vertices.len()).map_err(|_| GpuError::InvalidSize)?;
+        let vertex_start = self.vertex_base(mesh.vertices.len())?;
         let start = u32::try_from(self.indices.len()).map_err(|_| GpuError::InvalidSize)?;
         let end = self
             .indices
@@ -423,18 +267,6 @@ impl Mesh {
             .checked_add(mesh.indices.len())
             .filter(|&n| n <= i32::MAX as usize)
             .ok_or(GpuError::InvalidSize)? as u32;
-        if self
-            .vertices
-            .len()
-            .checked_add(mesh.vertices.len())
-            .is_none_or(|n| n > u32::MAX as usize)
-        {
-            return Err(GpuError::InvalidSize);
-        }
-        self.allocation
-            .grow(&mut self.vertices, mesh.vertices.len())?;
-        self.allocation
-            .grow(&mut self.indices, mesh.indices.len())?;
         self.bounded_color = if vertex_start == 0 {
             mesh.bounded_color
         } else {
@@ -449,17 +281,12 @@ impl Mesh {
         self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()
     }
     /// Clip triangles and linearly interpolate every authored vertex attribute.
-    /// The fixed polygon scratch has at most seven vertices; output growth is
-    /// reserved through the same transient ledger as ordinary tessellation.
-    pub(crate) fn clipped(
-        &self,
-        clip: RectClip,
-        allocation: Allocation,
-    ) -> Result<Option<Self>, GpuError> {
+    /// Clipping one triangle produces at most seven vertices.
+    pub(crate) fn clipped(&self, clip: RectClip) -> Result<Option<Self>, GpuError> {
         if self.vertices.iter().all(|vertex| clip.contains(vertex)) {
             return Ok(None);
         }
-        let mut output = Self::new(allocation);
+        let mut output = Self::new();
         output.bounded_color = self.bounded_color;
         output.identity = self.identity;
         output.clip_identity = Some(clip);
@@ -527,11 +354,7 @@ impl Mesh {
             if count < 3 {
                 continue;
             }
-            output.allocation.grow(&mut output.vertices, count)?;
-            output
-                .allocation
-                .grow(&mut output.indices, (count - 2) * 3)?;
-            let start = output.vertices.len() as u32;
+            let start = output.vertex_base(count)?;
             output.vertices.extend_from_slice(&polygon[..count]);
             for index in 1..count - 1 {
                 output
@@ -541,30 +364,31 @@ impl Mesh {
         }
         Ok(Some(output))
     }
-    pub(crate) fn new(allocation: Allocation) -> Self {
+    fn vertex_base(&self, count: usize) -> Result<u32, GpuError> {
+        let n = self.vertices.len();
+        if n.checked_add(count)
+            .is_none_or(|end| end > u32::MAX as usize)
+        {
+            return Err(GpuError::InvalidSize);
+        }
+        Ok(n as u32)
+    }
+    pub(crate) fn new() -> Self {
         Self {
             bounded_color: super::precision::BoundedColor::UNKNOWN,
             vertices: Vec::new(),
             indices: Vec::new(),
-            allocation,
-            error: None,
             identity: None,
             clip_identity: None,
         }
     }
     /// Build an unpainted local mesh from an existing fill tessellation.
-    pub(crate) fn from_fill(
-        positions: &[[f32; 2]],
-        indices: &[u32],
-        allocation: Allocation,
-    ) -> Result<Self, GpuError> {
-        let mut mesh = Self::new(allocation);
-        mesh.allocation.grow(&mut mesh.vertices, positions.len())?;
-        mesh.allocation.grow(&mut mesh.indices, indices.len())?;
-        mesh.vertices
-            .extend(positions.iter().copied().map(Vertex::fill));
-        mesh.indices.extend_from_slice(indices);
-        Ok(mesh)
+    pub(crate) fn from_fill(positions: &[[f32; 2]], indices: &[u32]) -> Self {
+        Self {
+            vertices: positions.iter().copied().map(Vertex::fill).collect(),
+            indices: indices.to_vec(),
+            ..Self::new()
+        }
     }
     /// Append trusted triangle indices with shared vertices from an internal planner.
     pub(crate) fn indexed_triangles(
@@ -572,9 +396,7 @@ impl Mesh {
         vertices: &[Vertex],
         indices: impl ExactSizeIterator<Item = u32>,
     ) -> Result<(), GpuError> {
-        self.allocation.grow(&mut self.vertices, vertices.len())?;
-        self.allocation.grow(&mut self.indices, indices.len())?;
-        let start = self.vertices.len() as u32;
+        let start = self.vertex_base(vertices.len())?;
         let mut proof = if self.vertices.is_empty() {
             super::precision::BoundedColor::new([1.; 4])
         } else {
@@ -589,9 +411,7 @@ impl Mesh {
         Ok(())
     }
     pub(crate) fn quad(&mut self, rect: Rect, uv: Rect) -> Result<(), GpuError> {
-        self.allocation.grow(&mut self.vertices, 4)?;
-        self.allocation.grow(&mut self.indices, 6)?;
-        let start = self.vertices.len() as u32;
+        let start = self.vertex_base(4)?;
         for (p, t) in quad_local(rect).into_iter().zip(quad_local(uv)) {
             self.vertices.push(Vertex {
                 position: p,
@@ -638,11 +458,7 @@ impl Mesh {
         &mut self,
         p: lyon_tessellation::math::Point,
     ) -> Result<VertexId, GeometryBuilderError> {
-        if self.error.is_some() {
-            return Err(GeometryBuilderError::TooManyVertices);
-        }
-        if let Err(error) = self.allocation.grow(&mut self.vertices, 1) {
-            self.error = Some(error);
+        if self.vertices.len() >= u32::MAX as usize {
             return Err(GeometryBuilderError::TooManyVertices);
         }
         let id = VertexId(self.vertices.len() as u32);
@@ -652,13 +468,6 @@ impl Mesh {
 }
 impl GeometryBuilder for Mesh {
     fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId) {
-        if self.error.is_some() {
-            return;
-        }
-        if let Err(error) = self.allocation.grow(&mut self.indices, 3) {
-            self.error = Some(error);
-            return;
-        }
         self.indices.extend([a.0, b.0, c.0]);
     }
 }
@@ -690,7 +499,6 @@ impl Tessellators {
         outer: Affine,
         size: [u32; 2],
         at: RecordLocation,
-        allocation: Allocation,
     ) -> Result<Mesh, GpuError> {
         let (local, shape, fill, stroke) = match clip {
             Clip::Fill {
@@ -704,7 +512,7 @@ impl Tessellators {
                 stroke,
             } => (*transform, shape, Fill::NonZero, Some(stroke)),
         };
-        let mut mesh = self.tessellate(shape, fill, stroke, at, allocation)?;
+        let mut mesh = self.tessellate(shape, fill, stroke, at)?;
         transform(
             &mut mesh,
             outer * local,
@@ -722,7 +530,6 @@ impl Tessellators {
         fill: Fill,
         stroke: Option<&Stroke>,
         at: RecordLocation,
-        allocation: Allocation,
     ) -> Result<Mesh, GpuError> {
         let stroke_options = stroke.map(|s| stroke_options(s, at)).transpose()?;
         if let (Geometry::Rect(rect), None) = (shape, stroke) {
@@ -744,11 +551,10 @@ impl Tessellators {
                 if y0 > y1 {
                     std::mem::swap(&mut y0, &mut y1);
                 }
-                return Mesh::from_fill(
+                return Ok(Mesh::from_fill(
                     &[[x0, y0], [x1, y0], [x0, y1], [x1, y1]],
                     &[1, 0, 2, 1, 2, 3],
-                    allocation,
-                );
+                ));
             }
         }
         for e in elements(shape) {
@@ -789,7 +595,7 @@ impl Tessellators {
             }
         }
         let path = events(path);
-        let mut mesh = Mesh::new(allocation);
+        let mut mesh = Mesh::new();
         let result = if let Some(options) = stroke_options {
             self.stroke.tessellate(path, &options, &mut mesh)
         } else {
@@ -802,9 +608,6 @@ impl Tessellators {
                 &mut mesh,
             )
         };
-        if let Some(error) = mesh.error.take() {
-            return Err(error);
-        }
         result.map_err(|e| GpuError::Geometry {
             at,
             reason: e.to_string(),

@@ -3,7 +3,7 @@
 use super::*;
 use crate::common::{
     feedback, offscreen,
-    scopes::{InlineFill, Kind, push_stack},
+    scopes::{InlineFill, Kind},
 };
 
 pub(crate) struct State {
@@ -100,8 +100,7 @@ impl<'a, T: Clone> Stream<'a, T> {
             StreamSource::drawing(frame, transform, Scissor::full(backend.state().size), 0);
         let mut first = backend.start_stream(source, publish_feedback)?;
         first.scheduled = !backend.plan().is_empty();
-        let mut streams = Vec::new();
-        push_stack(&mut streams, first, |bytes| backend.transient(bytes))?;
+        let mut streams = vec![first];
         loop {
             let current = streams.last_mut().expect("active replay stream");
             let command = match current.cursor.step(capture) {
@@ -121,7 +120,7 @@ impl<'a, T: Clone> Stream<'a, T> {
                 }
                 Step::Transition(scene) => {
                     let child = backend.begin_transition(current, scene)?;
-                    push_stack(&mut streams, child, |bytes| backend.transient(bytes))?;
+                    streams.push(child);
                     continue;
                 }
                 Step::End => {
@@ -157,14 +156,12 @@ impl<'a, T: Clone> Stream<'a, T> {
                                 Ok(current.scopes.last().target.clone())
                             }
                         })?;
-                    current
-                        .scopes
-                        .push(Kind::Clip, at, scope, |bytes| backend.transient(bytes))?;
+                    current.scopes.push(Kind::Clip, at, scope);
                 }
                 FrameOp::PushGroup(group) => current.open_group(backend, group, at, options)?,
                 FrameOp::PopClip | FrameOp::PopGroup => {
                     if let Some(child) = current.close_scope(backend, command, options)? {
-                        push_stack(&mut streams, child, |bytes| backend.transient(bytes))?;
+                        streams.push(child);
                     }
                 }
                 FrameOp::Draw(_) => current.replay_draw(capture, backend)?,
@@ -264,7 +261,7 @@ impl<'a, T: Clone> Stream<'a, T> {
             let state = backend.state();
             scope.feedback_checkpoint = state.provenance.checkpoint();
             scope.mesh_clip = state.mesh_clip;
-            self.push_group(scope, push, at, |bytes| backend.transient(bytes))?;
+            self.push_group(scope, push, at);
         }
         Ok(())
     }

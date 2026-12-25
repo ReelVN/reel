@@ -414,8 +414,7 @@ fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
             &crate::common::glyph_plan::Plan::default(),
             &crate::common::offscreen::Plan::default(),
             crate::common::target_plan::MaskExecution::Inline,
-            &Default::default(),
-            |_| Ok(())
+            &Default::default()
         )
         .unwrap()
             > 400 * 300
@@ -431,8 +430,7 @@ fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
             &crate::common::glyph_plan::Plan::default(),
             &crate::common::offscreen::Plan::default(),
             crate::common::target_plan::MaskExecution::Inline,
-            &Default::default(),
-            |_| Ok(())
+            &Default::default()
         )
         .unwrap(),
         400 * 300
@@ -566,8 +564,7 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
             &crate::common::glyph_plan::Plan::default(),
             &crate::common::offscreen::Plan::default(),
             crate::common::target_plan::MaskExecution::Inline,
-            &Default::default(),
-            |_| Ok(())
+            &Default::default()
         )
         .unwrap()
             > 64 * 48

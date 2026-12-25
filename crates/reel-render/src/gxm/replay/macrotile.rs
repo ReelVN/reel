@@ -33,7 +33,6 @@ impl Context<'_> {
         ordinary_bytes: u64,
     ) -> Result<u64, GpuError> {
         let checkpoint = self.tickets.len();
-        let mut metadata = Vec::new();
         let enabled = !self.capture && self.target_storage == native::TargetStorage::Linear;
         #[cfg(feature = "profiling")]
         let enabled = enabled && !crate::profiling::serial_effect_timing();
@@ -54,44 +53,20 @@ impl Context<'_> {
                 cost: &color,
                 coverage_cost: self.offscreen.coverage_enabled().then_some(&coverage),
             };
-            let result = input.macrotile_selection(self.limits.target_bytes, |bytes| {
-                metadata.push(reserve(
-                    &self.budgets.transient,
-                    &self.budget_scope.transient,
-                    bytes,
-                    self.limits.transient_bytes,
-                    "transient",
-                )?);
-                Ok(())
-            });
-            match result {
-                Ok(selection) => selection,
-                Err(error) if optional_pressure(&error) => None,
-                Err(error) => return Err(error),
-            }
+            input.macrotile_selection(self.limits.target_bytes)?
         } else {
             None
         };
         self.preparing_targets = true;
         let bytes = if let Some(selection) = selection {
-            let mut metadata = Some(metadata);
-            let bytes = target_plan::macrotile::prepare_or_ordinary(
+            target_plan::macrotile::prepare_or_ordinary(
                 self,
                 optional_pressure,
                 |context| context.prepare_macro_targets(selection),
-                |context| {
-                    context.rollback_target_plan(checkpoint)?;
-                    drop(metadata.take());
-                    Ok(())
-                },
+                |context| context.rollback_target_plan(checkpoint),
                 |context| context.prepare_targets().map(|()| ordinary_bytes),
-            )?;
-            if let Some(metadata) = metadata {
-                self.tickets.extend(metadata);
-            }
-            bytes
+            )?
         } else {
-            drop(metadata);
             self.prepare_targets()?;
             ordinary_bytes
         };
@@ -101,11 +76,7 @@ impl Context<'_> {
             } else {
                 &mut self.target_cache
             };
-            cache.insert(
-                &target,
-                &self.budgets.transient,
-                self.limits.transient_bytes,
-            );
+            cache.insert(&target);
         }
         self.preparing_targets = false;
         Ok(bytes)
@@ -144,18 +115,14 @@ impl Context<'_> {
                 native::MacrotileLayout::new(plan.cell, plan.grid).map_err(native_error)?;
             let sizes = [plan.storage; OWNER_MAX_CELLS];
             let sizes = &sizes[..plan.owner_cells];
-            if plan.owner_cells > 4 {
-                self.transient(
-                    (plan.owner_cells.next_power_of_two() * size_of::<Target>()) as u64,
-                )?;
-            }
+            if plan.owner_cells > 4 {}
             let target = self.target_cache.macrotile(layout.size(), sizes, |target| {
                 resident
                     .iter()
                     .flatten()
                     .any(|set| set.cells[0].same_allocation(target))
             });
-            push_stack(&mut resident, target, |bytes| self.transient(bytes))?;
+            resident.push(target);
         }
         for plan in entries {
             let restart = plan.first_cell == 0 && plan.owner < owners.len();
@@ -246,19 +213,10 @@ impl Context<'_> {
                 });
                 for target in &mut targets.cells {
                     target.slot = self.targets.len();
-                    let mut writes = std::mem::take(&mut self.target_writes);
-                    let begun = writes.begin(target.slot, |bytes| self.transient(bytes));
-                    self.target_writes = writes;
-                    begun?;
-                    let mut held = std::mem::take(&mut self.targets);
-                    let stored =
-                        push_stack(&mut held, target.clone(), |bytes| self.transient(bytes));
-                    self.targets = held;
-                    stored?;
+                    self.target_writes.begin(target.slot);
+                    self.targets.push(target.clone());
                 }
-                push_stack(&mut owners, (targets, cache_new), |bytes| {
-                    self.transient(bytes)
-                })?;
+                owners.push((targets, cache_new));
             }
             let mut targets: SmallVec<[Target; 4]> = owners[plan.owner].0.cells
                 [plan.first_cell..plan.first_cell + plan.count + 1]
@@ -269,26 +227,18 @@ impl Context<'_> {
                 target.size = plan.logical;
                 target.effect_cache_allowed = plan.last_use;
             }
-            push_stack(
-                &mut sources,
-                Source {
-                    plan,
-                    targets,
-                    restart,
-                },
-                |bytes| self.transient(bytes),
-            )?;
+            sources.push(Source {
+                plan,
+                targets,
+                restart,
+            });
         }
         self.prepare_targets()?;
         // Cache insertion cannot fail the prepared work. Until here, no new
         // atlas is retained outside the unsubmitted preparation and its tickets.
         for (owner, cache_new) in &owners {
             if *cache_new {
-                self.target_cache.insert_macrotile(
-                    owner,
-                    &self.budgets.transient,
-                    self.limits.transient_bytes,
-                );
+                self.target_cache.insert_macrotile(owner);
             }
         }
         self.macrotile_sources = sources;
@@ -345,10 +295,7 @@ impl Context<'_> {
             self.gpu.fence()?;
         }
         for target in &mut source.targets {
-            let mut writes = std::mem::take(&mut self.target_writes);
-            let begun = writes.begin(target.slot, |bytes| self.transient(bytes));
-            self.target_writes = writes;
-            begun?;
+            self.target_writes.begin(target.slot);
             #[cfg(feature = "profiling")]
             {
                 target.trace_begin_use();
@@ -360,14 +307,8 @@ impl Context<'_> {
                 unreachable!()
             };
             let identity = std::ptr::from_ref(group.effect.as_ref().unwrap()) as usize;
-            let mut outputs = std::mem::take(&mut self.macrotile_outputs);
-            let held = push_stack(
-                &mut outputs,
-                (identity, source.targets[index + 1].clone()),
-                |bytes| self.transient(bytes),
-            );
-            self.macrotile_outputs = outputs;
-            held?;
+            self.macrotile_outputs
+                .push((identity, source.targets[index + 1].clone()));
         }
         reel_core::profile::count(reel_core::profile::Phase::MacrotileChain);
         Ok(Some(source.targets[0].clone()))

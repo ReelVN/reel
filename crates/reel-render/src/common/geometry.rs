@@ -1,6 +1,4 @@
 //! Completed geometry storage; a slot is never shared with an active submission.
-use reel_core::budget::BudgetTicket;
-use std::borrow::Borrow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Capacity {
@@ -19,19 +17,17 @@ impl Capacity {
     }
 }
 
-pub(crate) struct Allocation<T, R = BudgetTicket> {
+pub(crate) struct Allocation<T> {
     pub capacity: Capacity,
     pub storage: T,
-    pub ticket: R,
 }
 
-/// A fixed handle bound complements the existing byte budget. Unusually large
-/// frames can use more allocations, but do not permanently enlarge this cache.
-pub(crate) struct Pool<T, R = BudgetTicket> {
-    slots: [Option<Box<Allocation<T, R>>>; 64],
+/// Only completed submissions may return buffers to the 64-slot pool.
+pub(crate) struct Pool<T> {
+    slots: [Option<Box<Allocation<T>>>; 64],
     next: usize,
 }
-impl<T, R> Default for Pool<T, R> {
+impl<T> Default for Pool<T> {
     fn default() -> Self {
         Self {
             slots: std::array::from_fn(|_| None),
@@ -39,13 +35,13 @@ impl<T, R> Default for Pool<T, R> {
         }
     }
 }
-impl<T, R: Borrow<BudgetTicket>> Pool<T, R> {
+impl<T> Pool<T> {
     pub fn take_eligible(
         &mut self,
         requested: Capacity,
         eligible: impl Fn(&T) -> bool,
         score: impl Fn(&T) -> usize,
-    ) -> Option<Box<Allocation<T, R>>> {
+    ) -> Option<Box<Allocation<T>>> {
         let index = self
             .slots
             .iter()
@@ -60,10 +56,10 @@ impl<T, R: Borrow<BudgetTicket>> Pool<T, R> {
         self.slots[index].take()
     }
     #[cfg(test)]
-    pub fn take(&mut self, requested: Capacity) -> Option<Box<Allocation<T, R>>> {
+    pub fn take(&mut self, requested: Capacity) -> Option<Box<Allocation<T>>> {
         self.take_eligible(requested, |_| true, |_| 0)
     }
-    pub fn put(&mut self, allocation: Box<Allocation<T, R>>) {
+    pub fn put(&mut self, allocation: Box<Allocation<T>>) {
         // Completed allocations track recent demand. Keeping the first 64
         // sizes forever otherwise forces every later, larger frame to allocate.
         let index = (0..self.slots.len())
@@ -77,7 +73,7 @@ impl<T, R: Borrow<BudgetTicket>> Pool<T, R> {
         self.slots
             .iter()
             .flatten()
-            .map(|slot| slot.ticket.borrow().bytes())
+            .map(|slot| slot.capacity.bytes())
             .sum()
     }
     pub fn additional_bytes(&self, bytes: impl Fn(&T) -> u64) -> u64 {
@@ -96,17 +92,9 @@ impl<T, R: Borrow<BudgetTicket>> Pool<T, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 
     #[test]
     fn stream_kind_filters_before_scoring_completed_slots() {
-        let budget = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: 4,
-                max_bytes: 1024,
-            },
-        );
         let mut pool = Pool::default();
         let requested = Capacity {
             vertices: 128,
@@ -117,7 +105,6 @@ mod tests {
             pool.put(Box::new(Allocation {
                 capacity: requested,
                 storage: kind,
-                ticket: budget.reserve(requested.bytes()).unwrap(),
             }));
         }
         let instance = pool.take_eligible(requested, |kind| *kind, |_| 0).unwrap();
@@ -127,19 +114,10 @@ mod tests {
                 .is_none()
         );
         assert!(!pool.take(requested).unwrap().storage);
-        drop(instance);
-        assert_eq!(budget.usage().bytes, 0);
     }
 
     #[test]
     fn growing_geometry_retains_recent_completed_sizes_and_releases_evictions() {
-        let budget = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: u32::MAX,
-                max_bytes: u64::MAX,
-            },
-        );
         let mut pool = Pool::default();
         for vertices in 1..=128 {
             let capacity = Capacity {
@@ -150,11 +128,9 @@ mod tests {
             pool.put(Box::new(Allocation {
                 capacity,
                 storage: vertices,
-                ticket: budget.reserve(capacity.bytes()).unwrap(),
             }));
         }
-        assert_eq!(budget.usage().tickets, 64);
-        assert_eq!(budget.usage().bytes, (65..=128).map(|v| v + 4).sum());
+        assert_eq!(pool.bytes(), (65..=128u64).map(|v| v + 4).sum::<u64>());
         let requested = Capacity {
             vertices: 128,
             indices: 4,
@@ -168,6 +144,6 @@ mod tests {
             pool.put(slot);
         }
         pool.clear();
-        assert_eq!(budget.usage().bytes, 0);
+        assert_eq!(pool.bytes(), 0);
     }
 }

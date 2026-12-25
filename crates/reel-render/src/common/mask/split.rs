@@ -1,6 +1,5 @@
 //! Separate draw-uniform work and independent samples from scalar pixel math.
 use super::{MaskChannel, MaskOp, MaskProgram, NODES, registers::visit_reads};
-use reel_core::budget::{BudgetPool, BudgetTicket};
 use std::sync::{Arc, Weak};
 
 pub(crate) const FETCHES: usize = 2;
@@ -41,8 +40,7 @@ pub(crate) struct SplitValues {
     pub seeds: [f32; SLOTS],
 }
 
-/// Four live structures, two exact parameter tuples each. Metadata is charged
-/// before allocation; budget pressure simply retains the supported general path.
+/// Four live structures, each with the last two exact parameter tuples.
 #[derive(Default)]
 pub(crate) struct Cache {
     entries: [Option<Entry>; 4],
@@ -50,16 +48,12 @@ pub(crate) struct Cache {
 }
 struct Entry {
     owner: Weak<MaskProgram>,
-    plan: Arc<AccountedPlan>,
+    plan: Arc<SplitPlan>,
     values: [Option<([u32; 5], Option<SplitValues>)>; 2],
     next: usize,
 }
-pub(crate) struct AccountedPlan {
-    pub plan: SplitPlan,
-    _storage: BudgetTicket,
-}
 pub(crate) struct Prepared {
-    pub plan: Arc<AccountedPlan>,
+    pub plan: Arc<SplitPlan>,
     pub values: SplitValues,
 }
 impl Cache {
@@ -77,7 +71,6 @@ impl Cache {
         &mut self,
         program: &Arc<MaskProgram>,
         parameters: [f32; 5],
-        budget: &BudgetPool,
     ) -> Option<Prepared> {
         self.prune();
         let index = match self.entries.iter().position(|entry| {
@@ -93,20 +86,9 @@ impl Cache {
                     .iter()
                     .position(Option::is_none)
                     .unwrap_or(self.next);
-                self.entries[index] = None;
-                // Include cache entry capacity and Arc allocation counters.
-                let storage = budget
-                    .reserve(
-                        (size_of::<Entry>() + size_of::<AccountedPlan>() + 2 * size_of::<usize>())
-                            as u64,
-                    )
-                    .ok()?;
                 self.entries[index] = Some(Entry {
                     owner: Arc::downgrade(program),
-                    plan: Arc::new(AccountedPlan {
-                        plan,
-                        _storage: storage,
-                    }),
+                    plan: Arc::new(plan),
                     values: [None; 2],
                     next: 0,
                 });
@@ -119,7 +101,7 @@ impl Cache {
         let values = match entry.values.iter().flatten().find(|(bits, _)| *bits == key) {
             Some((_, values)) => *values,
             None => {
-                let values = entry.plan.plan.evaluate(program, parameters);
+                let values = entry.plan.evaluate(program, parameters);
                 entry.values[entry.next] = Some((key, values));
                 entry.next = (entry.next + 1) % entry.values.len();
                 values
@@ -498,51 +480,21 @@ mod tests {
     }
 
     #[test]
-    fn cache_keys_float_bits_and_keeps_charges_until_last_borrow() {
-        use reel_core::budget::{BudgetCategory, QueueLimits};
-        let budget = BudgetPool::new(
-            BudgetCategory::GpuResource,
-            QueueLimits {
-                max_requests: 8,
-                max_bytes: 16384,
-            },
-        );
+    fn cache_distinguishes_signed_zero_and_shares_compiled_plans() {
         let graph = program(fixture::operations()[..13].to_vec());
         let mut cache = Cache::default();
-        let positive = cache.get(&graph, [0.; 5], &budget).unwrap();
-        let usage = budget.usage().bytes;
+        let positive = cache.get(&graph, [0.; 5]).unwrap();
         let mut parameters = [0.; 5];
         parameters[0] = -0.;
-        let negative = cache.get(&graph, parameters, &budget).unwrap();
+        let negative = cache.get(&graph, parameters).unwrap();
         assert!(Arc::ptr_eq(&positive.plan, &negative.plan));
         let entry = cache.entries.iter().flatten().next().unwrap();
         assert_ne!(entry.values[0].unwrap().0, entry.values[1].unwrap().0);
         let next = entry.next;
-        drop(cache.get(&graph, [0.; 5], &budget).unwrap());
+        drop(cache.get(&graph, [0.; 5]).unwrap());
         assert_eq!(cache.entries.iter().flatten().next().unwrap().next, next);
-        assert_eq!(budget.usage().bytes, usage);
         drop(graph);
         cache.prune();
         assert!(cache.entries.iter().all(Option::is_none));
-        assert_eq!(budget.usage().bytes, usage);
-        drop((positive, negative));
-        assert_eq!(budget.usage().bytes, 0);
-        let tiny = BudgetPool::new(
-            BudgetCategory::GpuResource,
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: 1,
-            },
-        );
-        assert!(
-            cache
-                .get(
-                    &program(fixture::operations()[..8].to_vec()),
-                    [0.; 5],
-                    &tiny
-                )
-                .is_none()
-        );
-        assert_eq!(tiny.usage().bytes, 0);
     }
 }

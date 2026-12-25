@@ -19,14 +19,9 @@ use std::sync::Arc;
 struct Probe {
     glyphs: usize,
     densities: Vec<f64>,
-    reserved: u64,
 }
 impl Prepare for Probe {
     fn finish(&mut self) -> Result<(), GpuError> {
-        Ok(())
-    }
-    fn reserve(&mut self, bytes: u64) -> Result<(), GpuError> {
-        self.reserved += bytes;
         Ok(())
     }
     fn run(
@@ -174,7 +169,6 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
         "non-text drawing remains in the bound"
     );
     assert!(ink.width() < 150. && ink.height() < 100.);
-    assert!(probe.reserved > 0);
 
     let mut bridge = r01_fixture::widget_bridge(excluded, Affine::IDENTITY);
     let frame = r01_fixture::build(
@@ -217,7 +211,6 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     .unwrap();
     assert_eq!(probe.glyphs, recorded);
     assert_eq!(probe.densities, [2.]);
-    assert_eq!(probe.reserved, 0);
 }
 
 fn finite_visual_frame(groups: usize) -> RenderFrame {
@@ -265,7 +258,6 @@ fn finite_visuals_reuse_compiled_ink_without_preparation_storage() {
     )
     .unwrap();
     assert_eq!(probe.glyphs, 0);
-    assert_eq!(probe.reserved, 0);
     for command in frame.commands().iter() {
         if let FrameOp::PushGroup(group) = command.op {
             assert_eq!(plan.group_ink(group), group.ink_bounds);
