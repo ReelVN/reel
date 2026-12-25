@@ -332,11 +332,11 @@ fn image_restore_fixture(
 #[cfg(feature = "gpu-tests")]
 fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
     let plain = frame(white_scene());
-    let nested_frame = || {
+    let nested_frame = |alpha| {
         let mut nested = white_scene();
         nested.push_group(Group {
             composite: Composite {
-                alpha: 0.5,
+                alpha,
                 ..Default::default()
             },
             ..Default::default()
@@ -344,7 +344,7 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
         fill(&mut nested, Color::WHITE);
         nested.push_group(Group {
             composite: Composite {
-                alpha: 0.5,
+                alpha,
                 ..Default::default()
             },
             ..Default::default()
@@ -365,7 +365,7 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
         Default::default();
     for iteration in 0..12 {
         let index = iteration % 2;
-        let nested = nested_frame();
+        let nested = nested_frame(0.5);
         let prepared = renderer
             .prepare(if index == 0 { &plain } else { &nested })
             .unwrap();
@@ -385,6 +385,10 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
         assert!(pixels.iter().flatten().all(|c| (*c - 1.).abs() < 0.002));
         assert!(renderer.usage().targets <= renderer.gpu.limits.target_bytes);
     }
+    // The command count stays fixed when opacity no longer requires isolation.
+    let opaque = nested_frame(1.);
+    assert_eq!(opaque.commands().len(), nested_frame(0.5).commands().len());
+    assert_eq!(renderer.prepare(&opaque).unwrap().quality().samples, 4);
     renderer.gpu.check().unwrap();
 }
 

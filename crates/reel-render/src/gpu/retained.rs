@@ -43,12 +43,11 @@ pub(super) struct Workload {
     pub size: [u32; 2],
     pub commands: usize,
     pub masks: usize,
-    pub transitions: usize,
 }
 #[derive(Default)]
 pub(super) struct Cache {
     pub inputs: crate::common::retained::Cache<TransitionOutput, Quality>,
     pub pending: Mutex<Vec<Pending>>,
-    pub ceiling: Mutex<Option<(Workload, Quality)>>,
+    pub ceiling: Mutex<Option<(Workload, Quality, u64)>>,
     pub epoch: Mutex<Option<reel_core::identity::SurfaceEpoch>>,
 }

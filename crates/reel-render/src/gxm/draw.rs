@@ -384,7 +384,11 @@ impl Context<'_> {
                 self.paint_resource(target, mesh, &image, repeat, appearance, quality)
             }
             Some(Primitive::Sprites(batch, image)) => {
-                self.draw_sprites(target, batch, outer, origin.at, &image)
+                let mut geometry = std::mem::take(&mut self.geometry_cache.sprites);
+                let result =
+                    self.draw_sprites(target, batch, outer, origin.at, &image, &mut geometry);
+                self.geometry_cache.sprites = geometry;
+                result
             }
             Some(Primitive::Glyphs(run, paint)) => {
                 self.glyphs(current.cursor.drawing, target, run, outer, origin, paint)

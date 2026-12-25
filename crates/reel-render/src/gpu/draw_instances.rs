@@ -1,6 +1,6 @@
 //! Exact-position sprite runs retain the ordinary pass and consumer boundaries.
 use super::*;
-use crate::common::quad_instances::{self, Batch};
+use crate::common::quad_instances;
 
 impl Context<'_> {
     pub(super) fn draw_sprites(
@@ -11,7 +11,9 @@ impl Context<'_> {
         at: RecordLocation,
         image: &resources::Image,
     ) -> Result<(), GpuError> {
-        let geometry = Batch::sprites(batch, outer, image.layout, self.state.size, at)?;
+        let cache = self.geometry_cache;
+        let mut geometry = cache.sprites.lock().unwrap();
+        geometry.project(batch, outer, image.layout, self.state.size, at)?;
         if geometry.instances.is_empty() || self.state.scissor.empty() {
             return Ok(());
         }

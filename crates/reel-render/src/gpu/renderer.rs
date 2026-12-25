@@ -355,19 +355,21 @@ impl Renderer {
         if !capture && self.retained.inputs.pending(&frame.key()) {
             return Err(GpuError::Preparing);
         }
-        let mut quality = self.gpu.quality(size)?;
+        let best = self.gpu.quality(size)?;
+        let mut quality = best;
         let workload = super::retained::Workload {
             size,
             commands: frame.commands().len(),
             masks: frame.masks().len(),
-            transitions: frame.drawing().transitions().len(),
         };
-        if !capture
-            && second.is_none()
-            && let Some((previous, limit)) = *self.retained.ceiling.lock().unwrap()
+        let single = !capture && second.is_none() && frame.drawing().transitions().is_empty();
+        let mut previous_cost = 0;
+        if single
+            && let Some((previous, limit, cost)) = *self.retained.ceiling.lock().unwrap()
             && previous == workload
         {
             quality = limit;
+            previous_cost = cost;
         }
         let mut retry_images = false;
         loop {
@@ -392,6 +394,20 @@ impl Renderer {
                 retry_images,
             );
             match attempt {
+                Ok((prepared, cost)) => {
+                    // Equal command counts can hide a smaller isolated area or a group
+                    // that now draws inline. Re-evaluate once when actual demand falls.
+                    if cost < previous_cost {
+                        quality = best;
+                        previous_cost = 0;
+                        *self.retained.ceiling.lock().unwrap() = None;
+                        continue;
+                    }
+                    if single && quality != best {
+                        *self.retained.ceiling.lock().unwrap() = Some((workload, quality, cost));
+                    }
+                    return Ok(prepared);
+                }
                 Err(
                     error @ GpuError::Budget {
                         category: Some(Domain::Target),
@@ -409,9 +425,7 @@ impl Renderer {
                     quality = lower;
                     if !capture {
                         self.retained.inputs.clear();
-                        if second.is_none() {
-                            *self.retained.ceiling.lock().unwrap() = Some((workload, quality));
-                        }
+                        previous_cost = 0;
                     }
                 }
                 Err(GpuError::Pressure {
@@ -428,7 +442,7 @@ impl Renderer {
                     }
                     retry_images = true;
                 }
-                result => return result,
+                Err(error) => return Err(error),
             }
         }
     }
@@ -442,7 +456,7 @@ impl Renderer {
         quality: Quality,
         selection: crate::common::retained::Plan,
         retry_images: bool,
-    ) -> Result<Prepared, GpuError> {
+    ) -> Result<(Prepared, u64), GpuError> {
         let capture = readback.is_some();
         // Capture checks out independent scratch and never publishes it.
         let capture_geometry = super::geometry::Cache::default();
@@ -671,7 +685,7 @@ impl Renderer {
             self.retained.inputs.complete(token);
             return Err(GpuError::Preparing);
         }
-        Ok(prepared)
+        Ok((prepared, ctx.target_bytes))
     }
     pub(super) fn validate_prepared(&self, prepared: &Prepared) -> Result<(), GpuError> {
         self.gpu.check()?;

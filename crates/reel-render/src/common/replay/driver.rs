@@ -119,6 +119,9 @@ impl<'a, T: Clone> Stream<'a, T> {
                     let (finished, excluded) = stream.finish(&mut backend.state().provenance)?;
                     backend.sampled(&finished)?;
                     let Some(parent) = streams.last() else {
+                        let state = backend.state();
+                        state.scissor = Scissor::full(state.size);
+                        state.mesh_clip = None;
                         return Ok(finished);
                     };
                     let state = backend.state();

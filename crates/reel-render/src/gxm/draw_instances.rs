@@ -87,8 +87,9 @@ impl Context<'_> {
         outer: Affine,
         at: RecordLocation,
         image: &Image,
+        geometry: &mut Batch,
     ) -> Result<(), GpuError> {
-        let geometry = Batch::sprites(batch, outer, image.layout, self.state.size, at)?;
+        geometry.project(batch, outer, image.layout, self.state.size, at)?;
         if geometry.instances.is_empty() || self.state.scissor.empty() {
             return Ok(());
         }
@@ -111,7 +112,7 @@ impl Context<'_> {
         self.flush_draws()?;
         self.ensure_target(target)?;
         let storage =
-            super::super::geometry::upload_instances(self.geometry_cache, self.gpu, &geometry)?;
+            super::super::geometry::upload_instances(self.geometry_cache, self.gpu, geometry)?;
         self.buffers.push(storage);
         let storage = &self.buffers.last().unwrap().storage;
         let shader = self.programs.paint.get(

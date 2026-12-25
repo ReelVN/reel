@@ -135,6 +135,25 @@ fn linear_pixels_completion_and_frozen_crossfade() {
     fill(&mut top, Color::from_rgb8(0, 0, 255));
     top.pop_clip();
     top.pop_group();
+    // A final local isolation must not clip the whole-frame crossfade.
+    top.push_group(reel_ui::imaging::record::Group {
+        composite: Composite {
+            alpha: 0.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    for x in [0., 8.] {
+        top.draw(Draw::Fill {
+            transform: Affine::IDENTITY,
+            fill_rule: Default::default(),
+            brush: Color::WHITE.into(),
+            brush_transform: None,
+            shape: Geometry::Rect(Rect::new(x, 0., x + 24., 32.)),
+            composite: Composite::default(),
+        });
+    }
+    top.pop_group();
     let mut widget = RecordWidget::new(top);
     widget.clip = false;
     let mut b = widget_bridge(widget, Affine::IDENTITY);

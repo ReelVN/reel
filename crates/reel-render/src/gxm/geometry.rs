@@ -26,6 +26,7 @@ type GlyphGeometry = crate::common::recording_cache::Cache<
 pub(super) struct Cache {
     completed: VecDeque<Storage>,
     scratch: Vec<u32>,
+    pub sprites: crate::common::quad_instances::Batch,
     pub shapes: crate::common::recording_cache::Shapes,
     pub glyphs: GlyphGeometry,
 }
@@ -52,6 +53,7 @@ impl Cache {
             .map(|s| s.capacity.bytes())
             .sum::<u64>()
             + (self.scratch.capacity() * 4) as u64
+            + self.sprites.bytes()
             + self.shapes.bytes()
             + self.glyphs.bytes()
     }
@@ -62,6 +64,7 @@ impl Cache {
     pub fn clear(&mut self) {
         self.completed.clear();
         self.scratch = Vec::new();
+        self.sprites = Default::default();
         self.shapes.clear();
         self.glyphs.clear();
     }

@@ -55,14 +55,14 @@ pub(crate) const INSTANCE_ATTRIBUTES: [Attribute; 3] = [
     },
 ];
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct QuadVertex {
     pub corner: f32,
     pub uv: [f32; 2],
     pub window: [f32; 4],
 }
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Template {
     pub vertices: [QuadVertex; 4],
 }
@@ -73,19 +73,24 @@ pub(crate) struct Instance {
     pub color: [f32; 4],
 }
 const _: [(); 48] = [(); size_of::<Instance>()];
+#[derive(Default)]
 pub(crate) struct Batch {
     pub template: Template,
-    pub instances: smallvec::SmallVec<[Instance; 8]>,
+    pub instances: Vec<Instance>,
     pub repeat: [bool; 2],
 }
 impl Batch {
-    pub fn sprites(
+    pub fn bytes(&self) -> u64 {
+        (self.instances.capacity() * size_of::<Instance>()) as u64
+    }
+    pub fn project(
+        &mut self,
         batch: &FrameSprites,
         outer: Affine,
         layout: ImageLayout,
         size: [u32; 2],
         at: RecordLocation,
-    ) -> Result<Self, GpuError> {
+    ) -> Result<(), GpuError> {
         let sampler = batch.brush.sampler;
         let extend = [sampler.x_extend, sampler.y_extend];
         if sampler.quality == ImageQuality::High || extend.contains(&Extend::Reflect) {
@@ -104,7 +109,8 @@ impl Batch {
             uv: mesh::project_uv(local[corner], uv),
             window,
         });
-        let mut instances = smallvec::SmallVec::new();
+        let instances = &mut self.instances;
+        instances.clear();
         let outer = outer * batch.transform;
         let viewport = Rect::new(0., 0., f64::from(size[0]), f64::from(size[1]));
         for sprite in &batch.instances {
@@ -136,11 +142,9 @@ impl Batch {
                 record: "sprite UV outside float32 range",
             });
         }
-        Ok(Self {
-            template: Template { vertices },
-            instances,
-            repeat,
-        })
+        self.template = Template { vertices };
+        self.repeat = repeat;
+        Ok(())
     }
 
     /// Clipped quads and video draws share the same projected vertices as instancing.

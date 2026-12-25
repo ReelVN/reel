@@ -15,12 +15,15 @@ type GlyphGeometry = crate::common::recording_cache::Cache<
 >;
 #[derive(Default)]
 pub(super) struct Cache {
+    pub sprites: Mutex<quad_instances::Batch>,
     pub shapes: Mutex<crate::common::recording_cache::Shapes>,
     pub glyphs: Mutex<GlyphGeometry>,
 }
 impl Cache {
     pub fn bytes(&self) -> u64 {
-        self.shapes.lock().unwrap().bytes() + self.glyphs.lock().unwrap().bytes()
+        self.shapes.lock().unwrap().bytes()
+            + self.glyphs.lock().unwrap().bytes()
+            + self.sprites.lock().unwrap().bytes()
     }
     pub fn begin_replay(&self) {
         self.shapes.lock().unwrap().begin_replay();
@@ -29,6 +32,7 @@ impl Cache {
     pub fn clear(&self) {
         self.shapes.lock().unwrap().clear();
         self.glyphs.lock().unwrap().clear();
+        *self.sprites.lock().unwrap() = Default::default();
     }
 }
 
