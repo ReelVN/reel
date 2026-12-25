@@ -30,14 +30,10 @@ impl Game {
         let mut session = Session::open(reading, story, self.session.vm().limits())?;
         let assets = self.assets();
         session.set_asset_loader(Box::new(AssetDataLoader::with_owner(
-            assets.clone(),
-            MaintenanceOwner::Host,
-        )))?;
-        session.set_catalog_loader(Box::new(AssetCatalogLoader::with_owner(
             assets,
-            self.catalogs.clone(),
             MaintenanceOwner::Host,
         )))?;
+        session.inherit_translations(&self.session);
         session.inherit_game_settings(self.session.game_settings().clone());
         session.set_window_info(self.session.window_info().clone());
         self.media = self.media_factory.as_ref().map(|factory| factory());

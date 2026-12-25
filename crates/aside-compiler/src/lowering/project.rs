@@ -105,18 +105,9 @@ pub fn compile_project(
     plan: &ModulePlan,
     seed: &bc::VerifiedProgram,
     natives: &[Vec<NativeLink<'_>>],
-    expansions: &[Vec<CallExpansion>],
     options: Options,
 ) -> Result<ProjectCompilation, ProjectError> {
-    compile_project_with_progress(
-        modules,
-        plan,
-        seed,
-        natives,
-        expansions,
-        options,
-        &mut |_| {},
-    )
+    compile_project_with_progress(modules, plan, seed, natives, options, &mut |_| {})
 }
 
 /// Run the same pipeline while reporting completed stages and modules.
@@ -125,7 +116,6 @@ pub fn compile_project_with_progress(
     plan: &ModulePlan,
     seed: &bc::VerifiedProgram,
     natives: &[Vec<NativeLink<'_>>],
-    expansions: &[Vec<CallExpansion>],
     options: Options,
     progress: &mut dyn FnMut(crate::Progress),
 ) -> Result<ProjectCompilation, ProjectError> {
@@ -144,12 +134,6 @@ pub fn compile_project_with_progress(
                 "project requires one native-link set per source module",
             ));
         }
-        if !expansions.is_empty() && expansions.len() != modules.len() {
-            return Err(b.error(
-                ErrorKind::LinkContract,
-                "project requires one expansion set per source module",
-            ));
-        }
         if seed.package().content_version != options.content_version {
             return Err(b.error(
                 ErrorKind::LinkContract,
@@ -161,7 +145,7 @@ pub fn compile_project_with_progress(
         b.reserve(&mut inputs, modules.len())?;
         inputs.extend(modules.into_iter().map(Some));
         let mut modules = inputs;
-        let owned_names = names(&modules, seed, expansions, &mut package, &mut b)?;
+        let owned_names = names(&modules, seed, &mut package, &mut b)?;
         let mut names = Vec::new();
         b.reserve(&mut names, owned_names.len())?;
         names.extend(
@@ -266,7 +250,6 @@ pub fn compile_project_with_progress(
             let supplied = Linkage {
                 package: Some(seed),
                 natives: &natives[entry.input],
-                expansions: expansions.get(entry.input).map_or(&[], Vec::as_slice),
             };
             supplied.validate_natives(&module, &mut state.budget)?;
             let layout = links(
@@ -394,7 +377,6 @@ pub fn compile_project_with_progress(
 fn names(
     modules: &[Option<h::AnalyzedModule>],
     seed: &bc::VerifiedProgram,
-    expansions: &[Vec<CallExpansion>],
     package: &mut bc::BytecodePackage,
     b: &mut Budget,
 ) -> Result<Vec<(String, bc::SymbolId)>, Box<Error>> {
@@ -408,11 +390,6 @@ fn names(
         }
         for name in [module.canonical_path(), module.source_path()] {
             b.push(&mut names, (name, None))?;
-        }
-    }
-    for expansion in expansions.iter().flatten() {
-        for argument in &expansion.arguments {
-            b.push(&mut names, (argument.name.as_str(), None))?;
         }
     }
     for name in [

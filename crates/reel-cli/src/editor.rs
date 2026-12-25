@@ -24,13 +24,9 @@ pub fn options_for_target(target: ResourceTarget) -> ServerOptions {
             .ok()
             .map(|project| project.root.join("resources"))
     });
-    let analyze = options
-        .source_analysis
-        .take()
-        .expect("Reel source analysis");
     let diagnostic_target = target.clone();
     options.source_analysis = Some(Arc::new(move |module, path| {
-        let mut features = analyze(module, path);
+        let mut features = aside_lsp::SourceFeatures::default();
         if let Some(directory) = path.and_then(std::path::Path::parent)
             && let Ok(project) = crate::project::locate(directory)
             && let Ok(selected) = module.selected_branches()

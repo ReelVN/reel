@@ -17,7 +17,7 @@ fn check(source: &str, target: &str) -> Result<reel_cli::Checked, reel_cli::Fail
 }
 
 #[test]
-fn target_selects_code_closures_translations_and_shader_products() {
+fn target_selects_code_closures_and_shader_products() {
     let source = r#"
         fn tint(pixel) -> (float, float, float, float) {
             if build.target == "vita" {
@@ -29,10 +29,10 @@ fn target_selects_code_closures_translations_and_shader_products() {
         fn main() {
             if build.target == "vita" {
                 let create = || effect(tint);
-                let message = tr("portable", { "zh-CN": "掌机" });
+                let message = tr("portable");
                 (create(), message, 112233)
             } else {
-                let message = tr("desktop", { "zh-CN": "桌面" });
+                let message = tr("desktop");
                 let reveal = mask.gray("desktop-mask.png");
                 (reveal, message, 33445)
             }
@@ -43,8 +43,6 @@ fn target_selects_code_closures_translations_and_shader_products() {
         ("windows", 33445, 112233, "desktop", true),
     ] {
         let checked = check(source, target).unwrap();
-        assert_eq!(checked.catalogs.messages.len(), 1);
-        assert_eq!(checked.catalogs.messages[0].source, text);
         assert_eq!(checked.effects.definitions().len(), 1);
         assert_eq!(
             checked.effects.bindings().next().unwrap().mask.is_some(),
@@ -53,6 +51,7 @@ fn target_selects_code_closures_translations_and_shader_products() {
         let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
         let package = reel_package::decode(&artifact.bytes, Default::default()).unwrap();
         let constants = &package.program().package().constants;
+        assert!(constants.contains(&Const::Utf8(text.into())));
         assert!(constants.contains(&Const::Int(kept)));
         assert!(!constants.contains(&Const::Int(removed)));
         assert_eq!(package.effects().definitions.len(), 1);

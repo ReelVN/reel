@@ -7,7 +7,6 @@ mod composition;
 pub(super) mod constants;
 mod demand;
 mod enumerations;
-mod expansions;
 mod expressions;
 mod functions;
 mod literals;
@@ -103,11 +102,6 @@ pub(super) fn lower<'a>(
     b.work(m.hir().names.len() as u64)?;
     for name in &m.hir().names {
         b.push(&mut names, (name.as_str(), None))?;
-    }
-    for expansion in links.expansions {
-        for argument in &expansion.arguments {
-            b.push(&mut names, (argument.name.as_str(), None))?;
-        }
     }
     for name in [
         m.canonical_path(),

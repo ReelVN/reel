@@ -22,7 +22,6 @@ mod artwork;
 pub mod assets;
 pub mod capture;
 mod images;
-pub mod localization;
 pub mod media;
 pub mod saves;
 pub mod session;

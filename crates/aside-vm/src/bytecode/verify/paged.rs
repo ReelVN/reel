@@ -88,6 +88,28 @@ impl VerifiedProgram {
         }
     }
 
+    /// Inspect one verified function, reading its block only when the package is paged.
+    pub fn inspect_function<T>(
+        &self,
+        id: FunctionId,
+        visit: impl FnOnce(&CompactCode, &[Descriptor]) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let f = self
+            .package()
+            .functions
+            .get(id.index())
+            .ok_or_else(|| io::Error::other("unknown function"))?;
+        if !self.is_paged() || matches!(f.kind, FunctionKind::Native(_)) {
+            return visit(&f.code, &f.descriptors);
+        }
+        let limit = self.0.limits.max_allocation_bytes;
+        let bytes = self.function_bytes(id, limit)?;
+        let (code, descriptors, _) = self
+            .decode_function(id, &bytes, limit)
+            .map_err(io::Error::other)?;
+        visit(&code, &descriptors)
+    }
+
     pub(crate) fn function_bytes(&self, id: FunctionId, limit: usize) -> io::Result<Vec<u8>> {
         let dir = self.0.external.as_ref().unwrap();
         let b = &dir.blocks[id.index()];

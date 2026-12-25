@@ -1,7 +1,7 @@
 //! Source-only analysis and lowering against the shared Reel schema.
 use super::{
-    BUILD_MODULE, CatalogProducts, CompiledStory, EffectProductError, EffectProducts,
-    HOST_BUILD_TARGET, TARGET_EXPORT, api, contract, contracts, types,
+    BUILD_MODULE, CompiledStory, EffectProductError, EffectProducts, HOST_BUILD_TARGET,
+    TARGET_EXPORT, api, contract, contracts, types,
 };
 use crate::aside::registry;
 use aside_compiler::{
@@ -22,14 +22,9 @@ use std::{
 mod audio;
 mod effects;
 mod resources;
-mod translations;
 
 use effects::CompiledEffect;
 pub use resources::{ResourceLiteral, resource_literals};
-pub use translations::{
-    TranslationAnalysis, TranslationDiagnostic, TranslationHole, TranslationSite,
-    TranslationVariant, analyze_translations, extract_translations,
-};
 
 /// A source compilation failure, with diagnostics from the producing stage.
 #[derive(Debug)]
@@ -42,7 +37,6 @@ pub enum SourceError {
     ProjectAnalysis(ProjectAnalysis),
     ProjectLowering(lowering::ProjectError),
     NativeArgument(ModuleDiagnostic),
-    Translation(TranslationDiagnostic),
     Effect(ModuleDiagnostic),
     EffectProduct(EffectProductError),
 }
@@ -58,36 +52,22 @@ impl std::error::Error for SourceError {}
 pub struct SourceCompilation {
     pub module: AnalyzedModule,
     pub compilation: lowering::Compilation,
-    pub catalogs: Arc<CatalogProducts>,
     pub effects: Arc<EffectProducts>,
 }
 
 /// Verified project products without retained source-analysis arenas.
 pub struct ProjectSourceCompilation {
     pub compilation: lowering::ProjectCompilation,
-    pub catalogs: Arc<CatalogProducts>,
     pub effects: Arc<EffectProducts>,
 }
 
-struct SourceProducts {
-    catalogs: CatalogProducts,
-    expansions: Vec<Vec<lowering::CallExpansion>>,
-    effects: Vec<CompiledEffect>,
-}
-
-fn select_branches(
-    modules: &[EditorModule<'_>],
-) -> Result<Vec<BranchSelection>, TranslationDiagnostic> {
+fn select_branches(modules: &[EditorModule<'_>]) -> Result<Vec<BranchSelection>, ModuleDiagnostic> {
     modules
         .iter()
         .map(|module| {
             module
                 .selected_branches()
-                .map_err(|error| TranslationDiagnostic {
-                    module: module.source_path().into(),
-                    span: error.span,
-                    message: error.detail,
-                })
+                .map_err(|error| invalid_call(module.source_path(), error.span, error.detail))
         })
         .collect()
 }
@@ -126,16 +106,14 @@ pub fn target_diagnostics(
     let modules: Vec<_> = project.modules().collect();
     let selected = match select_branches(&modules) {
         Ok(branches) => branches,
-        Err(error) => {
-            let module = modules
+        Err(mut error) => {
+            error.module = modules
                 .iter()
                 .find(|m| m.source_path() == error.module)
-                .unwrap();
-            return vec![invalid_call(
-                module.canonical_path(),
-                error.span,
-                error.message,
-            )];
+                .unwrap()
+                .canonical_path()
+                .into();
+            return vec![error];
         }
     };
     let mut errors = audio_errors(&modules, &selected)
@@ -157,12 +135,12 @@ pub fn target_diagnostics(
     errors
 }
 
-fn collect_source_products(
+fn collect_effects(
     modules: &[AnalyzedModule],
     check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
-) -> Result<SourceProducts, SourceError> {
+) -> Result<Vec<CompiledEffect>, SourceError> {
     let modules = modules.iter().map(EditorModule::from).collect::<Vec<_>>();
-    let selected = select_branches(&modules).map_err(SourceError::Translation)?;
+    let selected = select_branches(&modules).map_err(SourceError::NativeArgument)?;
     if let Some((module, diagnostic)) = audio_errors(&modules, &selected).next() {
         return Err(SourceError::NativeArgument(ModuleDiagnostic {
             module: module.source_path().into(),
@@ -172,8 +150,6 @@ fn collect_source_products(
     for (&module, selection) in modules.iter().zip(&selected) {
         check(module, selection);
     }
-    let (catalogs, expansions) =
-        translations::extract_selected(&modules, &selected).map_err(SourceError::Translation)?;
     let mut effects = effects::collect_registered(&modules, &selected).map_err(|e| {
         SourceError::Effect(invalid_call(
             modules[e.module].source_path(),
@@ -182,11 +158,7 @@ fn collect_source_products(
         ))
     })?;
     effects.extend(effects::masks::collect(&modules, &selected));
-    Ok(SourceProducts {
-        catalogs,
-        expansions,
-        effects,
-    })
+    Ok(effects)
 }
 
 pub(crate) fn environment() -> &'static HostEnvironment {
@@ -224,23 +196,16 @@ fn compile_module_for_target(
         .map_err(SourceError::Source)?
         .into_module()
         .map_err(SourceError::Analysis)?;
-    let SourceProducts {
-        catalogs,
-        expansions,
-        effects,
-    } = collect_source_products(std::slice::from_ref(&module), &mut |_, _| {})?;
+    let effects = collect_effects(std::slice::from_ref(&module), &mut |_, _| {})?;
     let compiled = aside_host::lower(
         &module,
         contracts(),
         &api().functions,
         types(),
         &registry::capabilities(),
-        aside_host::CompileOptions {
-            lowering: lowering::Options {
-                content_version,
-                ..Default::default()
-            },
-            expansions: &expansions,
+        lowering::Options {
+            content_version,
+            ..Default::default()
         },
     )
     .map_err(|error| match error {
@@ -252,7 +217,6 @@ fn compile_module_for_target(
     Ok(SourceCompilation {
         module,
         compilation: compiled,
-        catalogs: Arc::new(catalogs),
         effects: Arc::new(effects),
     })
 }
@@ -285,7 +249,6 @@ pub fn compile_story_for_target(
     let SourceCompilation {
         module,
         compilation: compiled,
-        catalogs,
         effects,
     } = compile_module_for_target(source, module_path, source_path, content_version, target)?;
     // The compiler initializes module function globals at runtime; their
@@ -314,7 +277,6 @@ pub fn compile_story_for_target(
         program: compiled.program,
         initializer: compiled.entry,
         entry,
-        catalogs,
         effects,
     };
     story.validate().map_err(|_| SourceError::Entry)?;
@@ -434,11 +396,7 @@ fn compile_analyzed_project(
         .into_modules()
         .map_err(SourceError::ProjectAnalysis)?;
 
-    let SourceProducts {
-        catalogs,
-        expansions,
-        effects,
-    } = collect_source_products(&modules, check)?;
+    let effects = collect_effects(&modules, check)?;
 
     let compilation = aside_host::lower_project_with_progress(
         modules,
@@ -447,12 +405,9 @@ fn compile_analyzed_project(
         &api().functions,
         types(),
         &registry::capabilities(),
-        aside_host::CompileOptions {
-            lowering: lowering::Options {
-                content_version,
-                ..Default::default()
-            },
-            expansions: &expansions,
+        lowering::Options {
+            content_version,
+            ..Default::default()
         },
         progress,
     )
@@ -465,7 +420,6 @@ fn compile_analyzed_project(
     .map_err(SourceError::EffectProduct)?;
     Ok(ProjectSourceCompilation {
         compilation,
-        catalogs: Arc::new(catalogs),
         effects: Arc::new(effects),
     })
 }

@@ -32,8 +32,8 @@ pub(crate) fn diagnostic_trace() -> bool {
 
 /// Shared player configuration. Display size and author canvas remain independent.
 pub struct PlayerOptions {
-    /// Canonical language tags resolved through the same asset service as images and media.
-    pub catalogs: crate::localization::CatalogIndex,
+    /// Translation tables mounted with this game.
+    pub translations: std::sync::Arc<reel_engine::localization::Tables>,
     /// Native audio and video limits and decoder selection.
     pub media: crate::media::MediaOptions,
     /// Initial title before the game supplies its own settings.
@@ -59,7 +59,7 @@ pub struct PlayerOptions {
 impl Default for PlayerOptions {
     fn default() -> Self {
         Self {
-            catalogs: Default::default(),
+            translations: Default::default(),
             media: Default::default(),
             title: "Reel".into(),
             desktop_id: None,

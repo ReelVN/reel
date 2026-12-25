@@ -49,6 +49,11 @@ fn run() -> io::Result<u8> {
     };
     match cli.command {
         Command::Init { project } => init::run(&project),
+        Command::Tl(commands::Tl::Extract {
+            input,
+            output,
+            target,
+        }) => source::extract(input, output, target),
         Command::Source(command) => source::run(command),
         Command::Run(args) => run_package(args),
         Command::Serve { directory, port } => {

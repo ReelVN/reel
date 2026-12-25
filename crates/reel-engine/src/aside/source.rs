@@ -68,23 +68,6 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
     }
 }
 
-/// Locale catalog text emitted by the same analyzed source compilation. These
-/// are build products; release packaging stores each locale as a seekable asset.
-#[derive(Default, Debug)]
-pub struct CatalogProducts {
-    pub catalogs: BTreeMap<String, String>,
-    pub messages: Vec<TranslationMessage>,
-}
-
-/// Generated lookup identity with the author's original diagnostic location.
-#[derive(Debug)]
-pub struct TranslationMessage {
-    pub key: String,
-    pub source: String,
-    pub module: String,
-    pub span: aside_compiler::TextRange,
-}
-
 static SOURCE_API: OnceLock<Api> = OnceLock::new();
 const BUILD_MODULE: &str = "reel::build";
 const TARGET_EXPORT: &str = "target";
@@ -165,9 +148,6 @@ pub struct CompiledStory {
     /// Run the real emitted module initializer before the selected story entry.
     pub initializer: bc::FunctionId,
     pub entry: bc::FunctionId,
-    /// Source compilation products, consumed by `Session::open`.
-    /// Bytecode assets use an empty product and their indexed asset loader.
-    pub catalogs: Arc<CatalogProducts>,
     /// Validated effect definitions indexed by final linked FunctionId.
     pub effects: Arc<EffectProducts>,
 }
@@ -438,7 +418,7 @@ pub fn api_for_target(target: &str) -> Api {
         ("reel::audio", "Play, queue and mix audio sources."),
         (
             "reel::localization",
-            "Load translation catalogs and select or read the current observable locale.",
+            "Select or read the current observable locale.",
         ),
         (
             "reel::saves",

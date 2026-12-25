@@ -48,7 +48,6 @@ impl Session {
         if let Some(output) = devices {
             output.close();
         }
-        self.translations.close();
         self.results.clear();
         self.requests.clear();
         self.transitions.clear();

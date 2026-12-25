@@ -325,7 +325,7 @@ export async function mountGame(canvas, options = {}) {
         const prefix = await downloadRange(url, { fileOffset: 0, fileSize, length }, signal, progress);
         game = new WebGame(prefix, fileSize, loader);
         const indexes = await archiveIndexes(url, game.archiveNames(), ranges, WebGame.manifestLimit(), signal);
-        game.setResources(json, indexes, loader);
+        await game.setResources(json, indexes, loader);
         const media = mediaSession(canvas.ownerDocument, url, game.mediaFiles(), signal, options);
         await mountPlayer(canvas, {
             locale, signal,

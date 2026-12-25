@@ -1,7 +1,7 @@
 //! Shared read-only observable records and collections for author services.
 use super::AdapterError;
 
-use aside_vm::{Heap, HeapError, RootHandle, PropertyId, Value};
+use aside_vm::{Heap, HeapError, RootHandle, RootKind, RootOwner, RootToken, PropertyId, Value};
 use hashbrown::HashMap;
 
 /// Static field names are shared by live records, without keeping retired
@@ -29,6 +29,34 @@ impl SchemaKeys {
     ) -> Result<Value, AdapterError> {
         record_with_keys(heap, fields, payload, |heap, name| self.key(heap, name))
     }
+}
+
+/// Invalidate derived reads of a host value that has no VM payload of its own.
+pub(super) fn changed(heap: &mut Heap, root: Option<RootToken>) -> Result<(), AdapterError> {
+    if let Some(root) = root {
+        let host = heap.root_value(root)?;
+        let old = heap
+            .host_property(PropertyId { host, field: 0 })?
+            .as_bool()
+            .unwrap();
+        publish(heap, host, 0, Value::bool(!old))?;
+    }
+    Ok(())
+}
+
+pub(super) fn observe(
+    heap: &mut Heap,
+    owner: RootOwner,
+    revision: &mut Option<RootToken>,
+) -> Result<(), AdapterError> {
+    let host = if let Some(root) = *revision {
+        heap.root_value(root)?
+    } else {
+        let host = record(heap, &[("revision", Value::bool(false))], &[])?;
+        *revision = Some(heap.add_root(owner, RootKind::Host, host)?);
+        host
+    };
+    Ok(heap.observe_read(host, Some(0))?)
 }
 
 pub(super) fn record(

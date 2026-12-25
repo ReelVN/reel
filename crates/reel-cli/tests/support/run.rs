@@ -29,7 +29,6 @@ pub fn advance(vm: &mut Session) {
 
 fn settle(vm: &mut Session) {
     for _ in 0..100_000 {
-        vm.maintain_localization().unwrap();
         let run = Step::Run {
             devices: &mut None,
             budget: Default::default(),
@@ -38,9 +37,7 @@ fn settle(vm: &mut Session) {
         };
         match vm.step(run, || 0).unwrap() {
             Progress::Finished => return,
-            Progress::Idle | Progress::Waiting
-                if vm.stage_ready() && !vm.has_runnable_tasks() && !vm.localization_pending() =>
-            {
+            Progress::Idle | Progress::Waiting if vm.stage_ready() && !vm.has_runnable_tasks() => {
                 vm.sync_stage().unwrap();
                 return;
             }

@@ -291,6 +291,13 @@ impl Session {
                         }
                     }
                     Ok(_) => return Ok(Progress::Pending),
+                    Err(AdapterError::AwaitRange) => Progress::ResourceBlocked(ResourceBlocked {
+                        resource: aside_vm::executor::BlockedResource::Program,
+                        task: ticket.task,
+                        current: 0,
+                        required: 1,
+                        progressed: false,
+                    }),
                     Err(error) => {
                         self.reject_native(ticket, error)?;
                         Progress::Continue

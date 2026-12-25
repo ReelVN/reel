@@ -120,7 +120,7 @@ fn speech_parameters(prefix: impl IntoIterator<Item = NativeParameter>) -> Vec<N
         .into_iter()
         .chain([reveal])
         .chain(speech_playback_options())
-        .chain([nullable("portrait")])
+        .chain([nullable("portrait"), nullable("id")])
         .collect()
 }
 
@@ -166,6 +166,7 @@ fn build() -> Vec<Binding> {
         /// Reveal input completes visible text before advancing an armed wait.
         /// `voice` accepts a path, a {source, volume} track or up to eight simultaneous tracks.
         /// `voice_volume` defaults to 1. Fast-forward keeps paths without playing a skippable line.
+        /// `id` selects a stable translation independently of code layout.
         /// `portrait` copies plain data to this history line.
         /// Playback uses the story task's current owner.
         Kind::Narrator,
@@ -180,6 +181,7 @@ fn build() -> Vec<Binding> {
     ));
     contracts.push(declare!(
         /// Present an array of `{key, label}` options and wait on the main story task.
+        /// Each key also serves as the explicit translation ID for its label.
         /// Return the selected string key. Render the options through `game.choice()`.
         Kind::Choose,
         Recorded,

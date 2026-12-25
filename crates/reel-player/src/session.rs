@@ -15,7 +15,6 @@ mod scheduling;
 #[cfg(test)]
 pub(crate) mod fixtures;
 use crate::assets::{AssetDataLoader, MaintenanceOwner};
-use crate::localization::{AssetCatalogLoader, CatalogIndex};
 pub use reel_engine::aside::{Progress, StoryState};
 use reel_engine::aside::{
     Step, SliceBudget, VmLimits,
@@ -414,7 +413,6 @@ pub(crate) enum WakeSource {
     Dialogue,
     Activity,
     Media,
-    Localization,
     UiAnimation,
     Capture,
 }
@@ -436,7 +434,6 @@ pub struct Game {
     pub session: Box<Session>,
     initializer: StoryFunction,
     locale: String,
-    pub(crate) catalogs: CatalogIndex,
     transitions: crate::transitions::Transitions,
     authored_stage_revision: u64,
     last_accepted_frame: Option<reel_ui::bridge::CandidateKey>,
@@ -485,14 +482,14 @@ mod image_requests;
 mod input_dispatch;
 
 impl Game {
-    /// Load the verified game, attach both loaders to the same mount and start its initializer.
+    /// Load the verified game, attach its assets and start its initializer.
     pub fn from_compiled(
         mut reading: Reading,
         story: source::CompiledStory,
         locale: &str,
         limits: VmLimits,
         assets: crate::assets::Assets,
-        catalogs: CatalogIndex,
+        translations: std::sync::Arc<reel_engine::localization::Tables>,
     ) -> Result<Self, Error> {
         if locale.is_empty() {
             return Err("empty page locale".into());
@@ -504,11 +501,7 @@ impl Game {
             assets.clone(),
             MaintenanceOwner::Host,
         )))?;
-        session.set_catalog_loader(Box::new(AssetCatalogLoader::with_owner(
-            assets.clone(),
-            catalogs.clone(),
-            MaintenanceOwner::Host,
-        )))?;
+        session.set_translations(translations, locale);
         let stamp = ProjectionStamp {
             presentation_request: 0,
             dialogue_complete: dialogue_complete(session.reader()),
@@ -520,7 +513,6 @@ impl Game {
         let mut game = Self {
             initializer,
             locale: locale.to_owned(),
-            catalogs,
             transitions: Default::default(),
             authored_stage_revision: 0,
             last_accepted_frame: None,

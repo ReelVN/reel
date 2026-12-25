@@ -119,9 +119,6 @@ pub struct Distribution {
     pub volumes: Vec<crate::archive::VolumeId>,
     pub text: Option<String>,
     pub resources: Vec<String>,
-    /// Canonical language tags mapped to logical entries in the text archive.
-    /// Catalog contents remain in the archive and are loaded on demand.
-    pub catalogs: BTreeMap<String, String>,
     /// None means package-only resolution, without loose-file probing.
     pub loose: Option<LooseResources>,
     /// Requested Vita startup VM limit in MiB. The host allows space for code
@@ -154,27 +151,6 @@ impl Distribution {
         {
             relative_path(path)?;
         }
-        if !self.catalogs.is_empty() && self.text.is_none() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "language catalogs require a text archive",
-            ));
-        }
-        for (locale, key) in &self.catalogs {
-            let language: unic_langid::LanguageIdentifier = locale.parse().map_err(|error| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("invalid catalog language {locale:?}: {error}"),
-                )
-            })?;
-            if language.to_string() != *locale {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("catalog language {locale:?} must use canonical form {language}"),
-                ));
-            }
-            crate::archive::validate_path(key)?;
-        }
         let kinds = self
             .text
             .iter()
@@ -194,41 +170,5 @@ pub fn relative_path(path: &str) -> std::io::Result<()> {
         Ok(())
     } else {
         crate::archive::validate_path(path)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn language_index_requires_canonical_tags_and_an_archive_without_embedding_contents() {
-        let mut manifest = Distribution {
-            game_id: "example".into(),
-            volumes: vec![[2; 41]],
-            text: Some("catalogs.rtp".into()),
-            resources: Vec::new(),
-            catalogs: BTreeMap::from([("en-US".into(), "__reel/catalogs/en-US.ftl".into())]),
-            loose: Some(LooseResources::Project),
-            vita_script_memory_mib: None,
-        };
-        manifest.validate().unwrap();
-        manifest.catalogs = BTreeMap::from([("en-us".into(), "__reel/catalogs/en-US.ftl".into())]);
-        assert!(
-            manifest
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("canonical form en-US")
-        );
-        manifest.catalogs = BTreeMap::from([("en-US".into(), "../outside.ftl".into())]);
-        assert!(manifest.validate().is_err());
-        manifest.catalogs = BTreeMap::from([("en-US".into(), "catalog.ftl".into())]);
-        manifest.text = None;
-        manifest.volumes.clear();
-        assert!(manifest.validate().is_err());
-        manifest.catalogs.clear();
-        manifest.loose = Some(LooseResources::Directory("../resources".into()));
-        assert!(manifest.validate().is_err());
     }
 }

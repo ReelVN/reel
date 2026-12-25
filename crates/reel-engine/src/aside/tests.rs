@@ -84,7 +84,6 @@ fn next(vm: &mut Session) -> RunOutcome {
 }
 
 fn poll_services(vm: &mut Session) {
-    vm.maintain_localization().unwrap();
     vm.maintain_asset_reads(64).unwrap();
 }
 fn returned(vm: &mut Session) -> Value {

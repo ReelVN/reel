@@ -230,12 +230,7 @@ impl Session {
                 let _ = writeln!(std::io::stderr().lock(), "{text}");
                 self.respond_ready(ticket, Value::NULL)?;
             }
-            Localization => {
-                if symbol != "reel::localization::locale" && symbol != "reel::tr" {
-                    Self::check_wait_context(ticket)?;
-                }
-                self.dispatch_localization(ticket, symbol)?;
-            }
+            Localization => self.dispatch_localization(ticket)?,
             AudioPlay => self.play_audio(devices, ticket)?,
             VideoPlay => self.play_video(devices, ticket)?,
             AudioDuck => self.duck_audio(devices, ticket)?,

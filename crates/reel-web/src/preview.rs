@@ -306,7 +306,7 @@ impl WebPreview {
             &self.locale,
             limits,
             assets,
-            options.catalogs.clone(),
+            options.translations.clone(),
         )?;
         let story = match run {
             #[cfg(feature = "authoring")]

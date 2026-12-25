@@ -358,7 +358,7 @@ fn run_story_on(
         &options.locale,
         limits,
         assets,
-        options.catalogs.clone(),
+        options.translations.clone(),
     )?;
     let root = options
         .save_directory

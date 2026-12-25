@@ -294,6 +294,20 @@ impl VerifiedProgram {
     pub(crate) fn read_text(&self, offset: u32, len: u32) -> std::io::Result<String> {
         self.1.as_ref().expect("bound text pool").text(offset, len)
     }
+    /// Resolve a string literal from inline or page-backed storage.
+    pub fn string_constant(
+        &self,
+        id: ConstId,
+    ) -> std::io::Result<Option<std::borrow::Cow<'_, str>>> {
+        Ok(Some(match self.package().constants.get(id.index()) {
+            Some(Const::Utf8(text)) => std::borrow::Cow::Borrowed(text),
+            Some(Const::Text { offset, len }) => {
+                self.require_text_pool().map_err(std::io::Error::other)?;
+                std::borrow::Cow::Owned(self.read_text(*offset, *len)?)
+            }
+            _ => return Ok(None),
+        }))
+    }
     /// Borrow an inline byte or string constant.
     pub fn constant_bytes(&self, id: ConstId) -> Option<&[u8]> {
         Some(match self.package().constants.get(id.index())? {

@@ -32,11 +32,6 @@ impl Loads {
         self.slots.get_mut(id)
     }
 
-    #[cfg(test)]
-    pub(super) fn values(&self) -> impl Iterator<Item = &Load> {
-        self.slots.values()
-    }
-
     pub(super) fn clear(&mut self) {
         let wake = self.wake_on_release.take();
         *self = Self::default();

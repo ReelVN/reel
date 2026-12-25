@@ -199,7 +199,7 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
         ArchiveKind::Text,
         &[
             ("asset", b"patched"),
-            ("locale/chapter.ftl", b"chapter = translation"),
+            ("locale/chapter.txt", b"chapter = translation"),
         ],
     );
     std::fs::write(fixture.0.path().join("asset"), b"loose-file").unwrap();
@@ -248,7 +248,7 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
             .unwrap();
         io.read(requests.read("base-only", 0, 100, None, Priority::Normal))
             .unwrap();
-        io.read(requests.read("locale/chapter.ftl", 0, 100, None, Priority::Normal))
+        io.read(requests.read("locale/chapter.txt", 0, 100, None, Priority::Normal))
             .unwrap();
         let reads = events(&mut io, &wake, &receiver, 3);
         assert_eq!(bytes(&reads[0]), &expected[2..5]);

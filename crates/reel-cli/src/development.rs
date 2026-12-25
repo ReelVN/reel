@@ -1,22 +1,19 @@
 //! Reuse source compilation while the compiler and project contents are unchanged.
 use crate::{Checked, artifact, input::hash_file, project};
-use reel_engine::aside::source::{CatalogProducts, CompiledStory};
+use reel_engine::aside::source::CompiledStory;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 #[derive(Serialize, Deserialize)]
-struct Stamp<C> {
+struct Stamp {
     key: String,
     artifact: String,
-    catalogs: C,
 }
 
-/// One replaceable development artifact, with source maps and inline languages.
+/// One replaceable development artifact, with source maps.
 pub struct Cache {
     root: PathBuf,
     tool_identity: blake3::Hash,
@@ -79,7 +76,7 @@ impl Cache {
     /// A stale or incomplete cache is rebuilt through the ordinary compiler.
     pub fn read(&self) -> Option<CompiledStory> {
         let directory = self.root.join("build/dev");
-        let stamp: Stamp<BTreeMap<String, String>> =
+        let stamp: Stamp =
             serde_json::from_slice(&fs::read(directory.join("stamp.json")).ok()?).ok()?;
         if stamp.key != self.key {
             return None;
@@ -88,16 +85,10 @@ impl Cache {
         if reel_package::digest(&bytes) != stamp.artifact {
             return None;
         }
-        let mut story = reel_player::distribution::decode_story(&bytes).ok()?;
-        drop(bytes);
-        story.catalogs = Arc::new(CatalogProducts {
-            catalogs: stamp.catalogs,
-            messages: Vec::new(),
-        });
-        Some(story)
+        reel_player::distribution::decode_story(&bytes).ok()
     }
 
-    /// Publish a debug ASB and its catalog index after successful compilation.
+    /// Publish a debug ASB after successful compilation.
     /// A source edit during compilation leaves the previous cache untouched.
     pub fn store(&self, checked: &Checked) -> io::Result<()> {
         if fingerprint(&self.root, self.tool_identity, &self.target, &self.entry)? != self.key {
@@ -116,7 +107,6 @@ impl Cache {
         let stamp = Stamp {
             key: self.key.clone(),
             artifact: artifact.blake3,
-            catalogs: &checked.catalogs.catalogs,
         };
         reel_storage::publish(&directory.join("stamp.json"), true, |file| {
             serde_json::to_writer(file, &stamp).map_err(io::Error::other)
@@ -135,7 +125,7 @@ mod tests {
         fs::create_dir(dir.path().join("resources")).unwrap();
         fs::write(
             dir.path().join("src/main.aside"),
-            "fn main() { tr(\"Source\", {en: \"Translated\"}) } fn preview() { 42 }",
+            r#"fn main() { tr("Source") } fn preview() { 42 }"#,
         )
         .unwrap();
         let tool = dir.path().join("reel-tool");
@@ -151,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_story_keeps_program_source_maps_and_inline_languages() {
+    fn cached_story_keeps_program_source_maps() {
         let (dir, tool) = fixture();
         let cache =
             Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY).unwrap();
@@ -159,8 +149,6 @@ mod tests {
         let checked = checked(dir.path());
         cache.store(&checked).unwrap();
         let cached = cache.read().unwrap();
-        assert_eq!(cached.catalogs.catalogs, checked.catalogs.catalogs);
-        assert!(!cached.catalogs.catalogs.is_empty());
         assert_eq!(
             aside_vm::bytecode::encode(cached.program.package(), Default::default()).unwrap(),
             aside_vm::bytecode::encode(checked.compilation.program.package(), Default::default())

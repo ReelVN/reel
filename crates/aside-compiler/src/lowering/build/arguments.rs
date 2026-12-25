@@ -84,9 +84,6 @@ impl FunctionBuilder<'_, '_> {
         depth: usize,
         demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        if let Some(expansion) = self.expansion(n)? {
-            return self.expanded_call(n, expansion, target, depth, demand);
-        }
         let (count, named_tail) = if let Some(arguments) = arguments {
             let hir = self.l.m.hir();
             let Form::Arguments(layout) = hir.node(arguments).form else {

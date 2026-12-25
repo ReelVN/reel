@@ -60,7 +60,7 @@ pub fn run(
 
 /// Prepare an ASB using the same resource selection as the platform player.
 /// Embedding hosts can supply their own presentation, audio and storage services
-/// while retaining the package's catalogs, shaders and resource conversions.
+/// while retaining the package's translations, shaders and resource conversions.
 pub fn load(
     path: &Path,
     assets: Option<PathBuf>,

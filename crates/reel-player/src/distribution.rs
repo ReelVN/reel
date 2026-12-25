@@ -12,7 +12,7 @@ use reel_package::{
     resource_target::{ResourceDirectory, ResourceTarget},
 };
 use std::{
-    collections::BTreeMap,
+    sync::{Arc, Mutex},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -64,7 +64,6 @@ pub fn story_from_package(
         program,
         initializer: bc::FunctionId(metadata.initializer.function_id),
         entry: bc::FunctionId(entry.function_id),
-        catalogs: Default::default(),
         effects: std::sync::Arc::new(effects),
     })
 }
@@ -77,7 +76,7 @@ pub fn read_manifest(path: &Path) -> io::Result<Distribution> {
 }
 
 /// Verified code, bound original text and resolved asset locations for one ASB.
-/// Archives retain catalog and resource payloads for on-demand asset reads.
+/// Archives retain resource payloads for on-demand reads.
 pub struct LoadedDistribution {
     /// Code and entry metadata, with the external text pool bound when required.
     pub package: reel_package::CodePackage,
@@ -88,8 +87,8 @@ pub struct LoadedDistribution {
     archives: Archives,
     /// Optional loose-resource directory; `None` keeps archive-only resolution.
     pub loose: Option<PathBuf>,
-    /// Canonical language tags mapped to logical text-archive entries.
-    pub catalogs: BTreeMap<String, String>,
+    /// Initial language and translation tables selected by the installed files.
+    pub options: PlayerOptions,
 }
 
 /// A compiled story and the file selection consumed by its native launch.
@@ -187,10 +186,7 @@ impl LoadedDistribution {
                     overlay,
                 },
             },
-            options: PlayerOptions {
-                catalogs: self.catalogs.into(),
-                ..Default::default()
-            },
+            options: self.options,
         })
     }
 }
@@ -201,8 +197,6 @@ pub struct ResourceContext {
     pub packages: Vec<PathBuf>,
     /// Optional loose-resource directory selected by the manifest.
     pub loose: Option<PathBuf>,
-    /// Validated language index, with catalog contents left in the text archive.
-    pub catalogs: BTreeMap<String, String>,
 }
 
 /// Interpret a distribution's package and loose-asset rules without decoding code.
@@ -227,11 +221,7 @@ pub fn resource_context(
         }
         None => None,
     };
-    ResourceContext {
-        packages,
-        loose,
-        catalogs: manifest.catalogs,
-    }
+    ResourceContext { packages, loose }
 }
 
 fn append_patches(root: &Path, packages: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -257,8 +247,73 @@ fn append_patches(root: &Path, packages: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+fn ranges(
+    file: Arc<Mutex<File>>,
+    start: u64,
+) -> impl Fn(u64, usize) -> io::Result<Vec<u8>> + Clone {
+    move |at, len| {
+        let mut bytes = vec![0; len];
+        let mut file = file.lock().unwrap();
+        file.seek(SeekFrom::Start(start + at))?;
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+/// Discover native translations in mounted files and the game directory.
+pub fn project_options(
+    root: &Path,
+    mount: Option<(&Archives, usize)>,
+) -> io::Result<PlayerOptions> {
+    use reel_engine::localization::language;
+    let mut files = std::collections::BTreeMap::new();
+    let base = mount.map_or(0, |(_, count)| count);
+    if let Some((archives, _)) = mount {
+        for (i, (vol, file)) in archives.volumes.iter().zip(&archives.files).enumerate() {
+            for e in vol.entries().filter(|e| language(e.path).is_some()) {
+                if !matches!(e.storage, EntryStorage::Raw) {
+                    return Err(io::Error::other(format!("expected raw table {}", e.path)));
+                }
+                files.insert(e.path.to_owned(), (i, file.clone(), e.offset, e.length));
+            }
+        }
+    }
+    let dir = root.join("tl");
+    if dir.try_exists()? {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = format!("tl/{}", entry.file_name().to_string_lossy());
+            if language(&path).is_some() && entry.file_type()?.is_file() {
+                let file = File::open(entry.path())?;
+                let len = file.metadata()?.len();
+                files.insert(path, (usize::MAX, Arc::new(Mutex::new(file)), 0, len));
+            }
+        }
+    }
+    let mut files = Vec::from_iter(files);
+    files.sort_by_key(|(_, (i, ..))| *i);
+    let mut options = PlayerOptions::default();
+    let tables = Arc::get_mut(&mut options.translations).unwrap();
+    let mut extra = std::collections::BTreeSet::new();
+    for (path, (rank, file, start, len)) in &files {
+        if *rank >= base {
+            extra.extend(language(path));
+        }
+        let read = Arc::new(ranges(file.clone(), *start));
+        let mut index = tables.index(path, *len, read.clone());
+        const CHUNK: usize = 256 << 10;
+        for at in (0..*len).step_by(CHUNK) {
+            index(&read(at, (len - at).min(CHUNK as u64) as usize)?)?;
+        }
+    }
+    if extra.len() == 1 {
+        options.locale = extra.pop_first().unwrap().into();
+    }
+    Ok(options)
+}
+
 /// Decode and verify an ASB, bind its external original text, and resolve its
-/// resource and catalog index. Resource payloads remain in their archives.
+/// resource volumes. Resource payloads remain in their archives.
 /// `project_resources` follows [`resource_context`]; native distribution hosts
 /// can pass `None` to resolve project-mode loose files beside the ASB.
 pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedDistribution> {
@@ -285,13 +340,16 @@ pub(crate) fn load_from(
             volumes: Vec::new(),
             text: None,
             resources: vec![],
-            catalogs: BTreeMap::new(),
             loose: Some(LooseResources::Project),
             vita_script_memory_mib: None,
         });
     let ids = std::mem::take(&mut manifest.volumes);
     let has_text = manifest.text.is_some();
     let game_id = std::mem::take(&mut manifest.game_id);
+    let table_root = project_resources
+        .filter(|_| matches!(manifest.loose, Some(LooseResources::Project)))
+        .and_then(Path::parent)
+        .unwrap_or(&root);
     let mut context = resource_context(&root, manifest, project_resources);
     if !game_id.is_empty() {
         append_patches(&root, &mut context.packages)?;
@@ -314,45 +372,33 @@ pub(crate) fn load_from(
         }
     }
     if has_text {
-        let file = archives.files[0].clone();
-        package = bind_text_archive(package, &archives.volumes[0], move |at, len| {
-            let mut bytes = vec![0; len];
-            let mut file = file.lock().unwrap();
-            file.seek(SeekFrom::Start(at))?;
-            file.read_exact(&mut bytes)?;
-            Ok(bytes)
-        })?;
+        package = bind_text_archive(
+            package,
+            &archives.volumes[0],
+            ranges(archives.files[0].clone(), 0),
+        )?;
     } else if package.program().package().text_pool.is_some() {
         return Err(io::Error::other("ASB requires a text package"));
     }
+    let options = project_options(table_root, Some((&archives, base.len())))?;
     Ok(LoadedDistribution {
         package,
         root,
         archives,
         packages: context.packages,
         loose: context.loose,
-        catalogs: context.catalogs,
+        options,
     })
 }
 
-/// Check the language index and bind a reader on the same admitted raw archive.
+/// Bind a reader on the admitted raw original text archive.
 pub fn bind_text_archive(
     mut package: reel_package::CodePackage,
     index: &ArchiveIndex,
     read: impl Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync + 'static,
 ) -> io::Result<reel_package::CodePackage> {
-    let manifest = package
-        .distribution()
-        .ok_or_else(|| io::Error::other("ASB has no embedded distribution"))?;
     if index.kind() != ArchiveKind::Text {
         return Err(io::Error::other("text package has resource kind"));
-    }
-    for (locale, key) in &manifest.catalogs {
-        if index.get(key).is_none() {
-            return Err(io::Error::other(format!(
-                "text archive lacks indexed catalog {locale}: {key}"
-            )));
-        }
     }
     if package.program().package().text_pool.is_some() {
         let entry = index

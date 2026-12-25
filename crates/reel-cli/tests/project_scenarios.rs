@@ -16,7 +16,6 @@ use reel_player::{
     session::{Game, StoryState},
     assets::{AssetOptions, Assets},
     distribution::FileStory,
-    player::PlayerOptions,
     saves::{DirectorySaves, SaveService, SaveStorage},
 };
 use std::{
@@ -87,7 +86,7 @@ fn scenario_files(path: &Path, package_directory: &Path) -> (FileStory, FileStor
         )
         .unwrap(),
         story: reel_cli::into_story(checked, entry).unwrap(),
-        options: PlayerOptions::default(),
+        options: reel_player::distribution::project_options(&loaded.project_root, None).unwrap(),
     };
     let packaged =
         reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
@@ -110,7 +109,7 @@ fn launch(game: FileStory, saves: &Path) -> (Game, audio::AudioClock, Arc<Direct
         "en",
         VmLimits::default(),
         assets,
-        options.catalogs,
+        options.translations,
     )
     .unwrap();
     let directory = Arc::new(DirectorySaves::new(saves, 256 << 20));
@@ -706,8 +705,15 @@ fn main(){stage.replace(stack(width:320,height:180));
 }
 
 #[test]
-fn project_scenario_loads_effects_catalogs_images_and_audio_from_release_archives() {
+fn project_scenario_loads_effects_translations_images_and_audio_from_release_archives() {
     let project = scenario_project();
+    std::fs::create_dir(project.path().join("tl")).unwrap();
+    std::fs::write(
+        project.path().join("tl/en.jsonl"),
+        r#"["原文","Prepared resources"]
+["再见","Packaged"]"#,
+    )
+    .unwrap();
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]))
         .save(project.path().join("resources/tile.png"))
         .unwrap();
@@ -725,15 +731,15 @@ fn project_scenario_loads_effects_catalogs_images_and_audio_from_release_archive
         }
 fn main() {
             localization.set_locale("en");
-            let caption = tr("原文", {en: "Prepared resources"});
+            let caption = tr("原文");
             if caption != "Prepared resources" { throw "packaged translation missing"; }
             let page = stack(width: 64, height: 64, effect: effect(tint)) {
                 image("tile.png", width: 64, height: 64);
             };
             stage.replace(page);
     await stage.presented(owner:page);
-    if tr("再见",{en:"Packaged"})!="Packaged" {
-                throw "packaged catalog missing";
+    if tr("再见")!="Packaged" {
+                throw "packaged translation missing";
             }
             if await audio.play("chime.wav", owner:page) != "Completed" {
                 throw "packaged audio failed";

@@ -14,7 +14,7 @@ fn fixture(kind: ArchiveKind) -> Vec<u8> {
         .add("video/intro.mp4", &mut &b"video payload"[..])
         .unwrap();
     writer
-        .add("locales/zh-CN/第一章.ftl", &mut &b"chapter = hello"[..])
+        .add("locales/zh-CN/第一章.txt", &mut &b"chapter = hello"[..])
         .unwrap();
     writer.add("empty", &mut io::empty()).unwrap();
     writer.finish().unwrap().0.into_inner()
@@ -37,7 +37,7 @@ fn resource_and_text_archives_share_streaming_format_and_exact_content_versions(
                 .unwrap();
             let expected = match entry.path {
                 "video/intro.mp4" => &b"video payload"[..],
-                "locales/zh-CN/第一章.ftl" => &b"chapter = hello"[..],
+                "locales/zh-CN/第一章.txt" => &b"chapter = hello"[..],
                 "empty" => &b""[..],
                 _ => unreachable!(),
             };

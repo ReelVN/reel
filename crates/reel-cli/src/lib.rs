@@ -18,7 +18,6 @@ pub use artifact::{
 pub mod development;
 pub mod distribution;
 pub mod editor;
-pub mod localization;
 pub mod playback;
 pub mod prepare_effects;
 pub mod prepare_font;
@@ -65,7 +64,6 @@ fn error(
 pub struct Checked {
     pub compilation: lowering::ProjectCompilation,
     pub modules: Vec<reel_package::ModuleMetadata>,
-    pub catalogs: Arc<source::CatalogProducts>,
     pub effects: Arc<source::EffectProducts>,
 }
 
@@ -121,7 +119,6 @@ fn check_sources_with_module_check(
     };
     let ProjectSourceCompilation {
         compilation,
-        catalogs,
         effects,
     } = result.map_err(|failure| {
         let mut failure = source_failure(failure);
@@ -142,7 +139,6 @@ fn check_sources_with_module_check(
     Ok(Checked {
         compilation,
         modules: metadata,
-        catalogs,
         effects,
     })
 }
@@ -164,16 +160,6 @@ pub fn source_failure(failure: SourceError) -> Failure {
             TextRange::empty(0.into()),
             failure.to_string(),
         ),
-        SourceError::Translation(failure) => {
-            let mut result = error(
-                "localization",
-                DiagnosticCode::InvalidCall,
-                failure.span,
-                failure.message,
-            );
-            result.diagnostics[0].source = Some(failure.module);
-            result
-        }
         SourceError::NativeArgument(failure) => Failure {
             stage: "analyze",
             diagnostics: vec![ReportedDiagnostic {
@@ -267,7 +253,6 @@ pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failur
         program: checked.compilation.program,
         initializer: checked.compilation.initializer,
         entry: bc::FunctionId(entry.function_id),
-        catalogs: checked.catalogs,
         effects: checked.effects,
     })
 }

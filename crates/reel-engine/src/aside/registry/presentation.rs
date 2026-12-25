@@ -719,23 +719,16 @@ pub(super) fn register_text(contracts: &mut Vec<Binding>) {
         )
     ));
     contracts.push(declare!(
-        /// Translate literal source text with an adjacent static locale dict.
-        /// Interpolated source holes execute once in source order; translated
-        /// holes refer to those values and never execute another expression.
-        /// Use bracketed string keys for tags such as ["zh-CN"].
-        /// The compiler extracts catalogs and supplies the internal lookup key.
-        /// Literal templates can use explicit Fluent params; interpolated strings
-        /// supply their own parameters and use normal Aside text conversion.
-        /// Interpolated values use Fluent's bidirectional text isolation.
-        /// An explicit locale selects its loaded catalog; otherwise use the current
-        /// observable locale. Missing translations use the supplied source text.
+        /// Translate text in the observable language or an explicit locale.
+        /// Look up id, then call location, then source. Substitute {name} from
+        /// params in the result, including when only the source is available.
         Kind::Localization,
         Pure,
         native(
             "reel::tr",
             vec![
-                required("source"),
-                nullable("translations"),
+                typed("source", BuiltinType::String),
+                nullable("id"),
                 nullable("params"),
                 nullable("locale"),
             ],
@@ -744,29 +737,13 @@ pub(super) fn register_text(contracts: &mut Vec<Binding>) {
         )
     ));
     contracts.push(declare!(
-        /// Preload and retain a locale's indexed catalogs, including its available base locale.
-        /// An explicit source loads one custom Fluent asset for that locale instead.
-        /// Wait for complete parsing; failures or task cancellation preserve installed catalogs.
-        Kind::Localization,
-        Forbidden,
-        native(
-            "reel::localization::load",
-            vec![required("locale"), nullable("source")],
-            BuiltinType::Null,
-            Effects::ALL,
-        )
-    ));
-    contracts.push(declare!(
-        /// Load the indexed locale and its available base before selecting it atomically.
-        /// Missing catalogs use source text. Failures or task cancellation preserve the
-        /// current language; a newer selection supersedes an older pending call.
-        /// Superseded calls finish with null and do not publish their selection.
-        /// Retain only current/base automatic catalogs and explicitly preloaded catalogs.
+        /// Select a language for future lines and refresh observing UI bindings.
+        /// A regional language can also use its base language's translations.
         Kind::Localization,
         Forbidden,
         native(
             "reel::localization::set_locale",
-            vec![required("locale")],
+            vec![typed("locale", BuiltinType::String)],
             BuiltinType::Null,
             Effects::ALL,
         )

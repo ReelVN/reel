@@ -168,7 +168,6 @@ pub(super) fn preflight(
     project: Option<&ProjectLinks>,
     b: &mut Budget,
 ) -> Result<(), Box<Error>> {
-    expansions::validate(m, links.expansions, b)?;
     let root_scope = m.facts()[0].scope.ok_or_else(|| {
         b.error(
             ErrorKind::InvalidIr,

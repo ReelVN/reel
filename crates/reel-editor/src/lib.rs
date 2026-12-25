@@ -5,7 +5,6 @@ use aside_host::source::{Api, constant};
 use aside_lsp::{
     HostContext, HostDeclaration, HostDocument, HostDocumentReference, HostLocation, ServerOptions,
 };
-mod translations;
 
 /// Use the same default names, types and source documentation as Reel compilation.
 /// Building this context does not create a game session or load game resources.
@@ -18,7 +17,6 @@ pub fn options_with_api(api: &Api) -> ServerOptions {
     ServerOptions {
         host: host_context(api),
         project_diagnostics: Some(reel_engine::aside::source::target_diagnostics),
-        source_analysis: Some(Arc::new(|module, _| translations::analyze(module))),
         ..Default::default()
     }
 }

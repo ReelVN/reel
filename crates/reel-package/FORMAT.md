@@ -20,7 +20,7 @@ Kinds 1–4 set `flags=1` when present. Readers reject unknown required sections
 
 Kind 1 is the last indexed section. Its digest covers the [B02 directory](../aside-vm/src/bytecode/FORMAT.md). The remaining bytes of the ASB contain the contiguous function bodies belonging to that directory. The B02 total length includes these bodies. A player retains the original file and validates each body when it first needs to execute it.
 
-`Distribution` holds optional `text`, ordered `resources`, `catalogs` (mapping canonical language tags to text-archive entries; requires `text` when nonempty), optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
+`Distribution` holds optional `text`, ordered `resources`, optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
 
 ## Effect products (Section 4)
 
@@ -57,4 +57,4 @@ Mounting loads only the header and main index; range reads fetch addressed direc
 
 The UTF-8 JSON object contains `version` (4), `code` (ASB length and startup prefix length), ordered `ranges` and `media`. Each range gives the file length and index length of the corresponding ASB volume, starting with the text archive. The browser fetches the ASB prefix and each archive's 160-byte header and exact index range. It requests function bodies and raw UTF-8 pages as needed.
 
-Media entries map logical names to a relative `file` (`media/<hash>.<extension>`), `length` and lowercase BLAKE3 `hash`. Equal media contents with the same extension share a file. The RTP stores the text pool and catalogs. All lengths must be nonnegative safe JavaScript integers. Logical names must be unique across volumes, media and text.
+Media entries map logical names to a relative `file` (`media/<hash>.<extension>`), `length` and lowercase BLAKE3 `hash`. Equal media contents with the same extension share a file. The RTP stores the original text pool. Translation tables use raw `tl/<language>.*` entries in a data volume. All lengths must be nonnegative safe JavaScript integers. Logical names must be unique across volumes, media and text.

@@ -110,6 +110,7 @@ pub(super) fn register_dialogue(contracts: &mut Vec<Binding>) {
     let line = || [required("character"), required("text"), history()];
     let mut append = vec![required("speech"), required("text"), history()];
     append.extend(speech_playback_options());
+    append.push(nullable("id"));
 
     contracts.push(declare!(
         /// Create a speaker with a display name and an optional stable id.
@@ -138,6 +139,7 @@ pub(super) fn register_dialogue(contracts: &mut Vec<Binding>) {
         /// Reveal input completes visible text before advancing an armed wait.
         /// `voice` accepts a path, a {source, volume} track or up to eight simultaneous tracks.
         /// `voice_volume` defaults to 1. Fast-forward keeps paths without playing a skippable line.
+        /// `id` is the stable translation ID for the line.
         /// `portrait` copies plain data to this history line.
         /// Playback uses the story task's current owner.
         Kind::CharacterSpeak,
@@ -158,6 +160,7 @@ pub(super) fn register_dialogue(contracts: &mut Vec<Binding>) {
         /// the optional plain-data `portrait`.
         /// For a resumable group composed by script calls, use `wait: false` and
         /// call `speech.wait()` in a declared flow to save the active group's wait.
+        /// `id` identifies the first translation. Later rows append `.1`, `.2`, etc.
         /// Use the observable dialogue lines to construct the visual arrangement.
         Kind::Say,
         Pure,
@@ -177,6 +180,7 @@ pub(super) fn register_dialogue(contracts: &mut Vec<Binding>) {
         /// `voice` and `voice_volume` have the same meaning as in narrator. Omitting
         /// voice keeps current automatic playback. A retained append adds its paths.
         /// Return the same Speech in either case so further operations can be chained.
+        /// `id` identifies the translation of the appended text.
         /// A newer dialogue or choice retires the handle.
         Kind::Speech(SpeechCommand::Append),
         Pure,

@@ -101,7 +101,6 @@ pub struct PreparedCode {
     package_effects: rp::EffectProducts,
     pub profile: BuildProfile,
     pub text_pool: Option<Vec<u8>>,
-    pub catalogs: std::sync::Arc<reel_engine::aside::source::CatalogProducts>,
     pub effects: std::sync::Arc<reel_engine::aside::source::EffectProducts>,
 }
 
@@ -329,7 +328,6 @@ fn prepare_code(
         package_effects,
         profile,
         text_pool,
-        catalogs: checked.catalogs.clone(),
         effects: checked.effects.clone(),
     })
 }

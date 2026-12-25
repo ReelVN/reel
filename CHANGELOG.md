@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Translate a project or release with `reel tl extract` and `tl/<language>.jsonl`. Native players also discover translations in patches. `tr` accepts an optional `id` and named `params`. Inline translation dictionaries, Fluent files and `localization::load` are removed.
+
 - Export reuses unchanged entries in the last distribution. Source previews release temporary files on close. `prepare-resources` and `clean --resources` are removed. `reel clean` still clears `build/`.
 
 - Native players load `patch*.rpk` from the game folder and `patches/` in ASCII filename order. Use the game’s `game_id` when exporting replacement resources. A mismatched patch stops loading. Re-export for REELPAK 2 and Web manifest 4.

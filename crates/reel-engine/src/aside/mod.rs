@@ -192,16 +192,14 @@ impl Session {
     ) {
         self.stage.editing_limits = limits;
     }
-    /// Admit a source compilation with its generated locale catalogs through
-    /// one loading boundary. Catalog text is shared, parsed only when requested,
-    /// and remains available when the host selects another asset loader.
+    /// Load the linked story and its validated effects.
     fn load_story(
         session: Reading,
         story: source::CompiledStory,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
         story.validate()?;
-        let mut vm = Self::load_program(session, story.program, story.catalogs, limits)?;
+        let mut vm = Self::load_program(session, story.program, limits)?;
         vm.stage.set_effect_products(vm.vm.heap(), story.effects)?;
         Ok(vm)
     }
@@ -216,23 +214,21 @@ impl Session {
             program: self.vm.program().clone(),
             initializer,
             entry,
-            catalogs: self.translations.products(),
             effects: self.stage.effect_products.clone(),
         }
     }
-    /// Start a bare program without catalog data.
+    /// Start a bare program.
     #[cfg(test)]
     fn load(
         session: Reading,
         program: VerifiedProgram,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
-        Self::load_program(session, program, Default::default(), limits)
+        Self::load_program(session, program, limits)
     }
     fn load_program(
         session: Reading,
         program: VerifiedProgram,
-        catalogs: std::sync::Arc<source::CatalogProducts>,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
         let support = aside_host::runtime_support(
@@ -273,7 +269,7 @@ impl Session {
             window: window::Window::default(),
             particles: particles::Particles::default(),
             media: media::Media::default(),
-            translations: localization::Translations::new(catalogs),
+            translations: Default::default(),
             game: std::sync::Arc::new(GameSettings::default()),
             narratives: narrative::Contexts::default(),
         })
@@ -681,6 +677,7 @@ impl Session {
             voice,
             voice_volume,
             portrait,
+            id,
         ] = arguments
         else {
             return Err(AdapterError::Input("narrator arity"));
@@ -691,7 +688,7 @@ impl Session {
         let wait = wait
             .as_bool()
             .ok_or(AdapterError::Input("wait must be bool"))?;
-        let text = rich_text::read(self.vm.heap(), *text)?;
+        let text = self.localized_line(ticket, *text, *id)?;
         let history = dialogue::HistoryText::read(self.vm.heap(), *history)?;
         let voice = dialogue::voice_input(self.vm.heap(), *voice, *voice_volume)?;
         let portrait = *portrait;
@@ -732,8 +729,7 @@ impl Session {
             mut voice,
             portrait,
         } = options;
-        let selected_locale = self.locale();
-        let locale = selected_locale.as_deref().unwrap_or(locale);
+        let locale = self.translations.locale.as_deref().unwrap_or(locale);
         let voice_owner = if !voice.is_empty() {
             self.activity_owner(ticket.task, Value::NULL)?
         } else {

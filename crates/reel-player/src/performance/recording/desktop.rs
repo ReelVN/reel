@@ -37,7 +37,6 @@ impl Reason {
                 WakeSource::Dialogue => "dialogue",
                 WakeSource::Activity => "story_activity",
                 WakeSource::Media => "media",
-                WakeSource::Localization => "localization",
                 WakeSource::UiAnimation => "ui_animation",
                 WakeSource::Capture => "capture",
             },

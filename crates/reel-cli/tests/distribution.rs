@@ -1,4 +1,4 @@
-//! Execute relocated exports with the real catalog loader and resource service.
+//! Execute relocated exports through the real distribution and resource services.
 use reel_cli::{
     BuildProfile, build_export,
     distribution::{self, ExportOptions, Mount},
@@ -166,17 +166,16 @@ fn read_line(path: &Path) -> String {
     let mut driver = Game::from_compiled(
         Reading::new(SessionId(1), Epoch(1)).unwrap(),
         game.story,
-        "zh-CN",
+        &game.options.locale,
         VmLimits::default(),
         assets,
-        game.options.catalogs,
+        game.options.translations,
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        assert!(Instant::now() < deadline, "catalog/story did not complete");
+        assert!(Instant::now() < deadline, "story did not complete");
         driver.assets().maintain();
-        driver.session.maintain_localization().unwrap();
         match driver.run_script(SliceBudget::default(), 64, || 0).unwrap() {
             Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
 
@@ -192,17 +191,17 @@ fn read_line(path: &Path) -> String {
 }
 
 #[test]
-fn development_and_release_relocate_and_release_uses_only_declared_packages() {
+fn development_and_release_relocate_and_release_accepts_translation_patches() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
     let source = root.join("source");
     let scripts = source.join("src");
     let library = scripts.join("shared");
-    let catalogs = root.join("catalogs");
+    let extras = root.join("extras");
     let resources = root.join("assets");
     let player = root.join("platform-player");
     fs::write(&player, b"platform player fixture").unwrap();
-    for directory in [&scripts, &library, &catalogs, &resources] {
+    for directory in [&scripts, &library, &extras, &resources] {
         fs::create_dir_all(directory).unwrap();
     }
     let nested = scripts.join("local");
@@ -214,25 +213,24 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
         scripts.join("main.aside"),
         r#"
         use game::shared::opening::line;
-        use game::local::message::select_language;
+        use game::local::message::present;
         fn main() {
-            select_language();
-            narrator(line());
+            present(line());
         }
     "#,
     )
     .unwrap();
     fs::write(
         library.join("opening.aside"),
-        r#"pub fn line() { tr("只在文本池保存的正文。", {en: "Packaged translation."}) }"#,
+        r#"pub fn line() { tr("只在文本池保存的正文。") }"#,
     )
     .unwrap();
     fs::write(
         nested.join("message.aside"),
-        r#"pub fn select_language() { localization.set_locale("en"); }"#,
+        r#"pub fn present(message) { narrator(message); }"#,
     )
     .unwrap();
-    fs::write(catalogs.join("notes.txt"), "Additional packaged text.").unwrap();
+    fs::write(extras.join("notes.txt"), "Additional packaged text.").unwrap();
     fs::write(resources.join("sample.bin"), b"range-readable resource").unwrap();
     fs::write(resources.join("00-small.bin"), [1; 17]).unwrap();
     fs::write(resources.join("01-large.bin"), [2; 1024]).unwrap();
@@ -249,7 +247,7 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
         }],
         text: vec![Mount {
             prefix: "locales".into(),
-            directory: catalogs,
+            directory: extras,
         }],
     };
     for (profile, name) in [
@@ -369,18 +367,9 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
                     .iter()
                     .any(|c| matches!(c, aside_vm::bytecode::Const::Text { .. }))
             );
-            let identity = decoded.package.metadata().bytecode_blake3.clone();
-            // Stray files must not silently override a published translation.
-            fs::create_dir(relocated.join("locales")).unwrap();
-            fs::write(
-                relocated.join("locales/en.ftl"),
-                "opening = Wrong loose translation.\n",
-            )
-            .unwrap();
-            assert_eq!(
-                read_line(&relocated.join("game.asb")),
-                "Packaged translation."
-            );
+            let original =
+                ["game.asb", "game.rtp"].map(|name| fs::read(relocated.join(name)).unwrap());
+            assert_eq!(read_line(&asb), "只在文本池保存的正文。");
             // Starting the worker must still work after all original paths disappear.
             let game = decoded
                 .into_file_story(ResourceTarget::default(), None)
@@ -390,52 +379,34 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
             let assets = game.files.open().unwrap();
             fs::rename(&moved, relocated.join("game.rtp")).unwrap();
             drop(assets);
-            // Updating the translation and its ASB record preserves execution identity.
-            let mut writer = ArchiveWriter::new(
-                File::create(relocated.join("game.rtp")).unwrap(),
-                ArchiveKind::Text,
-            )
-            .unwrap();
+            let patch = File::create(relocated.join("patch_zh.rpk")).unwrap();
+            let mut writer = ArchiveWriter::new(patch, ArchiveKind::Resources)
+                .unwrap()
+                .with_game_id(&manifest.game_id)
+                .unwrap();
             writer
                 .add_raw(
-                    TEXT_POOL_ENTRY,
-                    &mut artifact.text_pool.as_ref().unwrap().as_slice(),
+                    "tl/zh.jsonl",
+                    &mut r#"["只在文本池保存的正文。","补丁译文"]"#.as_bytes(),
                 )
                 .unwrap();
-            writer
-                .add(
-                    "__reel/catalogs/en.ftl",
-                    &mut format!(
-                        "{} = Updated translation.\n",
-                        artifact.catalogs.messages[0].key
-                    )
-                    .as_bytes(),
-                )
-                .unwrap();
-            let (_, id) = writer.finish().unwrap();
-            let mut manifest = manifest;
-            manifest.volumes[0] = id;
-            fs::write(&asb, artifact.encode(Some(&manifest)).unwrap()).unwrap();
+            writer.finish().unwrap();
+            assert_eq!(read_line(&asb), "补丁译文");
             assert_eq!(
-                reel_player::distribution::load(&relocated.join("game.asb"), None)
-                    .unwrap()
-                    .package
-                    .metadata()
-                    .bytecode_blake3,
-                identity
-            );
-            assert_eq!(
-                read_line(&relocated.join("game.asb")),
-                "Updated translation."
+                original,
+                ["game.asb", "game.rtp"].map(|name| fs::read(relocated.join(name)).unwrap())
             );
             fs::remove_file(relocated.join("game.rtp")).unwrap();
             assert!(reel_player::distribution::load(&relocated.join("game.asb"), None).is_err());
             continue;
         }
-        assert_eq!(
-            read_line(&relocated.join("game.asb")),
-            "Packaged translation."
-        );
+        fs::create_dir(relocated.join("tl")).unwrap();
+        fs::write(
+            relocated.join("tl/zh.txt"),
+            r#"["只在文本池保存的正文。","散文件译文"]"#,
+        )
+        .unwrap();
+        assert_eq!(read_line(&relocated.join("game.asb")), "散文件译文");
     }
     let archive = root.join("relocated-release/data.rpk");
     let index = ArchiveIndex::read(&mut File::open(archive).unwrap()).unwrap();

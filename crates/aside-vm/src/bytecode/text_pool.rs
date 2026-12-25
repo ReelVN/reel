@@ -81,6 +81,19 @@ impl TextPool {
     }
 }
 
+impl<C, S> BytecodePackage<C, S> {
+    /// Constant slots reserved for native ABI defaults.
+    pub fn native_defaults(&self) -> impl Iterator<Item = usize> + '_ {
+        self.natives
+            .iter()
+            .flat_map(|n| &self.signatures[n.signature.index()].parameters)
+            .filter_map(|p| match p.default {
+                Some(ParameterDefault::Constant(id)) => Some(id.index()),
+                _ => None,
+            })
+    }
+}
+
 /// Move executable strings to a raw pool. Native defaults are part of the host ABI.
 pub fn externalize_text(
     package: &mut BytecodePackage<impl super::InstructionSequence, impl super::SourceMapSequence>,
@@ -96,15 +109,7 @@ pub fn externalize_text(
             "package already uses an external text pool",
         ));
     }
-    let mut inline = hashbrown::HashSet::new();
-    for native in &package.natives {
-        let signature = &package.signatures[native.signature.index()];
-        for param in &signature.parameters {
-            if let Some(ParameterDefault::Constant(id)) = param.default {
-                inline.insert(id.index());
-            }
-        }
-    }
+    let inline = hashbrown::HashSet::<_>::from_iter(package.native_defaults());
     let mut bytes = Vec::new();
     for (i, constant) in package.constants.iter_mut().enumerate() {
         if let Const::Utf8(text) = constant

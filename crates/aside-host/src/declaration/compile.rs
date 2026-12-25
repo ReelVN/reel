@@ -24,23 +24,6 @@ impl std::fmt::Display for BuildError {
 }
 impl std::error::Error for BuildError {}
 
-/// Borrowed host compile plans, one set per analyzed module. Empty plans leave
-/// ordinary source lowering unchanged. Single-module compilation accepts at
-/// most one set; project compilation requires one set per module when present.
-#[derive(Default)]
-pub struct CompileOptions<'a> {
-    pub lowering: aside_compiler::lowering::Options,
-    pub expansions: &'a [Vec<aside_compiler::lowering::CallExpansion>],
-}
-impl From<aside_compiler::lowering::Options> for CompileOptions<'_> {
-    fn from(lowering: aside_compiler::lowering::Options) -> Self {
-        Self {
-            lowering,
-            expansions: &[],
-        }
-    }
-}
-
 type NativeDeclarations<'a> =
     HashMap<SymbolReference, (bc::NativeId, Option<&'a crate::source::Declaration>)>;
 
@@ -92,19 +75,9 @@ pub fn lower(
     source_declarations: &[crate::source::Declaration],
     types: &[HostTypeSupport],
     capabilities: &[String],
-    options: CompileOptions<'_>,
+    options: aside_compiler::lowering::Options,
 ) -> Result<aside_compiler::lowering::Compilation, BuildError> {
     use aside_compiler::lowering::{self, Linkage};
-    if options.expansions.len() > 1 {
-        return Err(BuildError::Lowering(Box::new(lowering::Error {
-            kind: lowering::ErrorKind::LinkContract,
-            span: module.hir().node(aside_compiler::hir::NodeId(0)).span,
-            detail: "single-module compilation accepts one expansion set".into(),
-            stats: Default::default(),
-        })));
-    }
-    let expansions = options.expansions.first().map_or(&[][..], Vec::as_slice);
-    let options = options.lowering;
     let seed = seed(contracts, types, capabilities, options.content_version)
         .map_err(BuildError::Format)?;
     let declarations = native_declarations(&seed, source_declarations);
@@ -114,7 +87,6 @@ pub fn lower(
         &Linkage {
             package: Some(&seed),
             natives: &links,
-            expansions,
         },
         options,
     )
@@ -130,7 +102,7 @@ pub fn lower_project(
     source_declarations: &[crate::source::Declaration],
     types: &[HostTypeSupport],
     capabilities: &[String],
-    options: CompileOptions<'_>,
+    options: aside_compiler::lowering::Options,
 ) -> Result<aside_compiler::lowering::ProjectCompilation, aside_compiler::lowering::ProjectError> {
     lower_project_with_progress(
         modules,
@@ -153,12 +125,10 @@ pub fn lower_project_with_progress(
     source_declarations: &[crate::source::Declaration],
     types: &[HostTypeSupport],
     capabilities: &[String],
-    options: CompileOptions<'_>,
+    options: aside_compiler::lowering::Options,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<aside_compiler::lowering::ProjectCompilation, aside_compiler::lowering::ProjectError> {
     use aside_compiler::lowering;
-    let expansions = options.expansions;
-    let options = options.lowering;
     let seed = seed(contracts, types, capabilities, options.content_version).map_err(|error| {
         lowering::ProjectError {
             module: "<host>".into(),
@@ -175,7 +145,5 @@ pub fn lower_project_with_progress(
         .iter()
         .map(|module| native_links(module, &declarations))
         .collect();
-    lowering::compile_project_with_progress(
-        modules, plan, &seed, &links, expansions, options, progress,
-    )
+    lowering::compile_project_with_progress(modules, plan, &seed, &links, options, progress)
 }

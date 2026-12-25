@@ -66,6 +66,7 @@ pub(super) struct Resources {
 }
 
 // A single sorted table covers packed assets and direct media URLs.
+#[derive(Clone)]
 struct RemoteAsset {
     key: String,
     file: Arc<str>,
@@ -270,6 +271,30 @@ impl Resources {
             loader,
             metadata_bytes,
         })
+    }
+
+    pub async fn translations(&self) -> Result<reel_engine::localization::Tables, JsValue> {
+        use reel_engine::localization::{Tables, language};
+        let mut tables = Tables::default();
+        for a in self.assets.iter().filter(|a| language(&a.key).is_some()) {
+            let read = Arc::new(a.clone().reader(self.loader.clone()));
+            let mut index = tables.index(&a.key, a.length, read);
+            let mut hash = blake3::Hasher::new();
+            for at in (0..a.length).step_by(CHUNK) {
+                let size = (a.length - at).min(CHUNK as u64) as usize;
+                let (_, response) = a.download(&self.loader, at, size)?;
+                let bytes = JsFuture::from(response)
+                    .await?
+                    .dyn_into::<Uint8Array>()?
+                    .to_vec();
+                hash.update(&bytes);
+                index(&bytes).map_err(crate::preview::js_error)?;
+            }
+            if hash.finalize() != a.hash {
+                return Err("Translation digest mismatch".into());
+            }
+        }
+        Ok(tables)
     }
 
     pub fn bind_text(

@@ -68,6 +68,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         parameters.extend([
             ("voice", voice_type()),
             ("voice_volume", aside_host::source::number()),
+            ("id", nullable(TypeHint::String)),
         ]);
         api.refine(symbol, nullable(speech.clone()), &parameters);
         api.native_mut(symbol).result_cases(&[
@@ -89,6 +90,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("history", history),
             ("voice", voice_type()),
             ("voice_volume", aside_host::source::number()),
+            ("id", nullable(TypeHint::String)),
         ],
     );
     for method in ["wait", "revealed", "note_history"] {
@@ -326,7 +328,7 @@ impl Session {
                 return Err(crate::SessionError::CompletionPending.into());
             }
             if matches!(command, SpeechCommand::Append) {
-                let text = rich_text::read(heap, args[1])?;
+                let text = self.localized_line(ticket, args[1], args[6])?;
                 let history = HistoryText::read(heap, args[2])?;
                 let tracks = if args[4].tag() == ValueTag::Null {
                     None
@@ -433,7 +435,7 @@ impl Session {
             }
         };
         let args = self.vm.host_arguments(ticket)?;
-        let text = rich_text::read(self.vm.heap(), args[0])?;
+        let text = self.localized_line(ticket, args[0], Value::NULL)?;
         let speaker = if args[1].tag() == ValueTag::Null {
             None
         } else {
@@ -443,7 +445,7 @@ impl Session {
                 text::read_string(self.vm.heap(), name)?,
             ))
         };
-        let locale = self.locale().unwrap_or_else(|| locale.into());
+        let locale = self.translations.locale.as_deref().unwrap_or(locale);
         let voices = voice_input(self.vm.heap(), args[2], Value::int(1))?;
         let media = history_media::read(self.vm.heap(), args[3], &voices)?;
         self.reading.record_history_with_media(
@@ -454,7 +456,7 @@ impl Session {
                 text: (&text).into(),
                 history: HistoryInput::Display,
             }],
-            &locale,
+            locale,
             media,
         )?;
         // A script can already hold game.history() and read it immediately
@@ -530,7 +532,7 @@ impl Session {
         let [id, name] = character_values(self.vm.heap(), args[0])?;
         let read = |value| text::read_string(self.vm.heap(), value);
         let (id, name) = (read(id)?, read(name)?);
-        let text = rich_text::read(self.vm.heap(), args[1])?;
+        let text = self.localized_line(ticket, args[1], args[8])?;
         let history = HistoryText::read(self.vm.heap(), args[2])?;
         let reveal_skippable = args[3]
             .as_bool()
@@ -591,7 +593,19 @@ impl Session {
                 DialogueReader::new(self.vm.heap_mut(), lines, self.root_owner)?
             }
         };
-        match reader.step(self.vm.heap_mut(), budget - identity_work) {
+        let step = reader
+            .step(self.vm.heap_mut(), budget - identity_work)
+            .and_then(|(done, work)| {
+                if done {
+                    reader.translate(self, ticket)?;
+                }
+                Ok((done, work))
+            });
+        match step {
+            Err(AdapterError::AwaitRange) => {
+                *self.scheduler.reader() = Some(CallReader::Dialogue(reader));
+                Err(AdapterError::AwaitRange)
+            }
             Ok((false, work)) => {
                 *self.scheduler.reader() = Some(CallReader::Dialogue(reader));
                 Ok(NativeDispatch::Decoding { work })
@@ -657,9 +671,25 @@ pub(super) struct DialogueReader {
     bytes: Vec<u8>,
     row: [String; 4],
     rows: Vec<(String, String, reel_core::text::Text, HistoryText)>,
+    translated: usize,
     rich: [bool; 2],
 }
 impl DialogueReader {
+    fn translate(&mut self, session: &Session, ticket: HostTicket) -> Result<(), AdapterError> {
+        let id = session.vm.host_arguments(ticket)?[6];
+        let key = text::optional(session.vm.heap(), id)?;
+        for (i, (_, _, line, _)) in self.rows.iter_mut().enumerate().skip(self.translated) {
+            let suffix = key.as_ref().filter(|_| i > 0).map(|k| format!("{k}.{i}"));
+            let original = line.markup().map_or(line.as_ref(), |s| s.as_ref());
+            let key = suffix.as_deref().or(key.as_deref());
+            if let Some(s) = session.translated(ticket, key, i, original, None)? {
+                *line = rich_text::decode(s, line.markup().is_some())?;
+            }
+            self.translated += 1;
+        }
+        Ok(())
+    }
+
     fn new(heap: &mut Heap, array: Value, owner: RootOwner) -> Result<Self, AdapterError> {
         let info = heap.info(array)?;
         if info.kind != ObjectKind::Array || info.len == 0 {
@@ -680,6 +710,7 @@ impl DialogueReader {
             bytes: Vec::new(),
             row: Default::default(),
             rows: Vec::new(),
+            translated: 0,
             rich: [false; 2],
         })
     }

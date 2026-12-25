@@ -387,7 +387,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     let linkage = Linkage {
         package: Some(&seed),
         natives: &native_links,
-        expansions: &[],
     };
     let result = lowering::compile(&module, &linkage, Options::default()).unwrap();
     let p = result.program.package();
@@ -437,7 +436,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
         &Linkage {
             package: Some(&seed),
             natives: &aliases,
-            expansions: &[],
         },
         Options::default(),
     )
@@ -449,7 +447,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
             &Linkage {
                 package: Some(&seed),
                 natives: &invalid,
-                expansions: &[],
             },
             Options::default(),
         )
@@ -473,7 +470,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
         &Linkage {
             package: Some(&conflicting),
             natives: &aliases,
-            expansions: &[],
         },
         Options::default(),
     )
@@ -497,7 +493,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
         &Linkage {
             package: Some(&seed),
             natives: &wrong_links,
-            expansions: &[],
         },
         Options::default(),
     )
@@ -511,7 +506,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
         &Linkage {
             package: Some(&missing_default),
             natives: &native_links,
-            expansions: &[],
         },
         Options::default(),
     )
@@ -537,7 +531,6 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
         &Linkage {
             package: Some(&seed),
             natives: &value_links,
-            expansions: &[],
         },
         Options::default(),
     )

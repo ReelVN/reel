@@ -1,8 +1,7 @@
 use reel::*;
 
 fn main() {
-    localization.set_locale("en");
-    narrator(tr("一个短篇故事。", {en: "A short story."}));
+    narrator("A short story.", id: "opening");
     let answer = choose([
         {key: "continue", label: "Continue"},
         {key: "leave", label: "Leave"}

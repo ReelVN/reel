@@ -30,7 +30,7 @@ pub(super) fn prepare_story(
         &options.locale,
         VmLimits::default(),
         assets,
-        options.catalogs.clone(),
+        options.translations.clone(),
     )?;
     driver.session.inherit_game_settings(Arc::new(GameSettings {
         title: options.title.clone(),

@@ -16,6 +16,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct WebGame {
     package: CodePackage,
+    translations: reel_engine::localization::Tables,
     resources: Option<Resources>,
 }
 
@@ -52,6 +53,7 @@ impl WebGame {
         }
         Ok(Self {
             package,
+            translations: Default::default(),
             resources: None,
         })
     }
@@ -70,7 +72,7 @@ impl WebGame {
 
     /// Validate all archive indexes, then retain the page's range loader.
     #[wasm_bindgen(js_name = setResources)]
-    pub fn set_resources(
+    pub async fn set_resources(
         &mut self,
         manifest_json: &str,
         indexes: js_sys::Array,
@@ -79,6 +81,7 @@ impl WebGame {
         let distribution = self.package.distribution().unwrap();
         let resources =
             Resources::new(manifest_json, indexes, distribution, loader).map_err(js_error)?;
+        self.translations = resources.translations().await?;
         self.resources = Some(resources);
         Ok(())
     }
@@ -102,7 +105,7 @@ impl WebGame {
         options: &mut PlayerOptions,
     ) -> Result<(CompiledStory, Assets), Box<dyn std::error::Error>> {
         let mut resources = self.resources.ok_or("Missing Web game resources")?;
-        options.catalogs = self.package.distribution().unwrap().catalogs.clone().into();
+        options.translations = self.translations.into();
         let package = resources.bind_text(self.package)?;
         let compiled = story_from_package(package)?;
         let assets = resources.mount(Default::default())?;

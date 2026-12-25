@@ -85,7 +85,6 @@ fn run_typed_asb(contracts: &[aside_host::NativeContract], types: &[bc::HostType
         program,
         initializer,
         entry,
-        catalogs: Default::default(),
         effects: Default::default(),
     };
     let mut vm = Session::open(session, story, VmLimits::default()).unwrap();

@@ -88,6 +88,12 @@ pub(super) fn read_word<'a>(
     Ok(word)
 }
 
+pub(super) fn optional(heap: &Heap, value: Value) -> Result<Option<String>, AdapterError> {
+    (value.tag() != aside_vm::ValueTag::Null)
+        .then(|| read_string(heap, value))
+        .transpose()
+}
+
 /// Use the host's segmented UTF-8 decoder, keeping Reel's argument diagnostics.
 pub(super) fn read_string(heap: &Heap, value: Value) -> Result<String, AdapterError> {
     match String::from_value(heap, value) {

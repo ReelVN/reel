@@ -60,9 +60,6 @@ pub(super) fn snippet(source: &str) -> Result<CompiledStory, RunResult> {
             SourceError::NativeArgument(entry) | SourceError::Effect(entry) => {
                 vec![compiler_diagnostic(entry.diagnostic)]
             }
-            SourceError::Translation(entry) => {
-                vec![diagnostic("translation", entry.message, Some(entry.span))]
-            }
             SourceError::Entry => vec![diagnostic(
                 "entry",
                 "Define a story entry with fn main().".into(),

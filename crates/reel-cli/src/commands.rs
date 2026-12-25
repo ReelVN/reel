@@ -30,6 +30,9 @@ pub enum Command {
         #[arg(value_name = "PROJECT_DIR", default_value = ".")]
         project: PathBuf,
     },
+    /// Translation tools for projects and distributions.
+    #[command(subcommand)]
+    Tl(Tl),
     #[command(flatten)]
     Source(SourceCommand),
     /// Play an ASB, including its embedded distribution, without recompiling.
@@ -46,6 +49,22 @@ pub enum Command {
     Clean,
     /// Format one Aside file or every file in the current project's src directory.
     Fmt(Fmt),
+}
+
+#[derive(Subcommand)]
+pub enum Tl {
+    /// Write static strings as UTF-8 JSON lines. Fill in each second field.
+    Extract {
+        /// Project, game.asb or distribution directory.
+        #[arg(default_value = ".")]
+        input: PathBuf,
+        /// Create this file instead of writing to standard output.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Select source branches for the project target.
+        #[arg(long, short = 't', default_value = std::env::consts::OS, value_parser = resource_target)]
+        target: ResourceTarget,
+    },
 }
 
 #[derive(Args)]
@@ -161,7 +180,7 @@ pub struct Export {
     /// Package a resource directory under its logical prefix; use . for the resource root.
     #[arg(long = "resource", value_name = "PREFIX=DIRECTORY", value_parser = Mount::parse)]
     pub resources: Vec<Mount>,
-    /// Package translation catalogs under their logical prefix; repeat as needed.
+    /// Package additional raw text entries under their logical prefix.
     #[arg(long, value_name = "PREFIX=DIRECTORY", value_parser = Mount::parse)]
     pub text: Vec<Mount>,
     /// Select @NAME resource variants, conversion rules and the release destination.

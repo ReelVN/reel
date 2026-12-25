@@ -34,7 +34,6 @@ impl Game {
             } => {
                 self.session.activities_need_time()
                     || self.dialogue_needs_time()
-                    || self.session.localization_pending()
                     || self.session.media_poll_after(&self.media).is_some()
             }
             _ => true,
@@ -137,17 +136,9 @@ impl Game {
     }
 
     fn media_interval(&self) -> Option<(Duration, WakeSource)> {
-        let adapter = &self.session;
-        let media = adapter
+        self.session
             .media_poll_after(&self.media)
-            .map(|time| (time, WakeSource::Media));
-        let locale = adapter
-            .localization_pending()
-            .then_some((Duration::from_millis(10), WakeSource::Localization));
-        media
-            .into_iter()
-            .chain(locale)
-            .min_by_key(|(time, _)| *time)
+            .map(|time| (time, WakeSource::Media))
     }
 
     fn dialogue_interval(&self) -> Option<Duration> {
@@ -465,7 +456,7 @@ impl Game {
         };
         let assets_changed = {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionAssets);
-            self.session.maintain_localization()? | self.session.maintain_asset_reads(64)?
+            self.session.maintain_asset_reads(64)?
         };
         if media_changed | assets_changed
             || (self.session.task().is_none() && !self.session.has_live_work())

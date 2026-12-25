@@ -139,7 +139,7 @@ fn default_export_preserves_inputs_and_explicit_mounts_select_the_complete_set()
     let source = "fn main() { 1 }";
     write(root, "src/main.aside", source);
     write(root, "resources/images/sample.bin", "original resource");
-    write(root, "catalogs/en.ftl", "message = translated");
+    write(root, "extras/credits.txt", "credits");
     success(command(root, &["export", "--format", "json"]));
     let output = root.join("dist").join(std::env::consts::OS).join("debug");
     assert_eq!(
@@ -179,13 +179,13 @@ fn default_export_preserves_inputs_and_explicit_mounts_select_the_complete_set()
             "--output",
             "build/text-only",
             "--text",
-            "locales=catalogs",
+            "extras=extras",
             "--format",
             "json",
         ],
     ));
     assert!(
-        root.join("build/text-only/resources/locales/en.ftl")
+        root.join("build/text-only/resources/extras/credits.txt")
             .is_file()
     );
     assert!(

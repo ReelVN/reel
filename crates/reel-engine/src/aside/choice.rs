@@ -25,6 +25,8 @@ pub(super) struct ChoiceReader {
     references: Value,
     dicts: Vec<(Value, u64)>,
     pub rows: Vec<(Value, Value)>,
+    entries: Vec<RetainedKey>,
+    labels: Vec<String>,
     current: Option<Row>,
 }
 
@@ -55,6 +57,8 @@ impl ChoiceReader {
             references,
             dicts,
             rows,
+            entries: Vec::new(),
+            labels: Vec::new(),
             current: None,
         })
     }
@@ -186,11 +190,15 @@ impl Session {
                 return Ok(NativeDispatch::Decoding { work });
             }
             Ok((true, work)) => self
-                .publish_choice(devices, ticket, &reader.rows)
+                .publish_choice(devices, ticket, &mut reader)
                 .map(|interaction| NativeDispatch::Published { interaction, work }),
             Err(error) => Err(error),
         };
-        reader.release(self.vm.heap_mut())?;
+        if matches!(result, Err(AdapterError::AwaitRange)) {
+            *self.scheduler.reader() = Some(CallReader::Choice(reader));
+        } else {
+            reader.release(self.vm.heap_mut())?;
+        }
         result
     }
 
@@ -200,34 +208,25 @@ impl Session {
         &mut self,
         devices: &mut MediaOutput,
         ticket: HostTicket,
-        rows: &[(Value, Value)],
+        reader: &mut ChoiceReader,
     ) -> Result<InteractionId, AdapterError> {
-        let mut entries = Vec::new();
-        let mut labels = Vec::new();
-        let mut inputs = Vec::new();
-        entries
-            .try_reserve_exact(rows.len())
-            .map_err(|_| AdapterError::Allocation)?;
-        labels
-            .try_reserve_exact(rows.len())
-            .map_err(|_| AdapterError::Allocation)?;
-        inputs
-            .try_reserve_exact(rows.len())
-            .map_err(|_| AdapterError::Allocation)?;
-        for &(value, label) in rows {
+        let labels = &mut reader.labels;
+        for &(value, label) in &reader.rows[labels.len()..] {
             let key = text::read_string(self.vm.heap(), value)?;
-            entries.push(RetainedKey { key, value });
-            labels.push(text::read_string(self.vm.heap(), label)?);
+            let label = text::read_string(self.vm.heap(), label)?;
+            let translated = self.translated(ticket, Some(&key), labels.len(), &label, None)?;
+            reader.entries.push(RetainedKey { key, value });
+            labels.push(translated.unwrap_or(label));
         }
-        inputs.extend(
-            entries
-                .iter()
-                .zip(&labels)
-                .map(|(entry, label)| ChoiceInput {
-                    key: &entry.key,
-                    label,
-                }),
-        );
+        let entries = std::mem::take(&mut reader.entries);
+        let inputs: Vec<_> = entries
+            .iter()
+            .zip(labels.iter())
+            .map(|(entry, label)| ChoiceInput {
+                key: &entry.key,
+                label,
+            })
+            .collect();
         let publication = self.reading.prepare_choice(self.owner, &inputs)?;
         let keys = RetainedKeys::new(self.vm.heap_mut(), self.root_owner, entries)?;
         let interaction = publication.id();

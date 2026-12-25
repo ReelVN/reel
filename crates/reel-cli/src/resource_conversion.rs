@@ -354,6 +354,10 @@ pub(crate) fn select(
     let rules = rules(root, target)?;
     let mut resources = BTreeMap::new();
     for (name, source) in selected {
+        if reel_engine::localization::language(&name).is_some() {
+            resources.insert(name, Resource::copy(source));
+            continue;
+        }
         let recipe = rules
             .iter()
             .find(|rule| rule.matcher.is_match(&name))

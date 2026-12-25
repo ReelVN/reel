@@ -197,10 +197,12 @@ impl Session {
             }
             match self.run_slice(devices, SessionBudget::RetryMinimum(budget), &mut *now)? {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    if let NativeDispatch::Published { .. } =
-                        self.dispatch(devices, ticket, locale, NativeBudget::RetryMinimum(16384))?
+                    match self.dispatch(devices, ticket, locale, NativeBudget::RetryMinimum(16384))
                     {
-                        self.replay_input(devices)?;
+                        Err(AdapterError::AwaitRange) => break,
+                        Err(error) => return Err(error),
+                        Ok(NativeDispatch::Published { .. }) => self.replay_input(devices)?,
+                        _ => (),
                     }
                 }
                 SessionStep::Progress | SessionStep::Vm(RunOutcome::BudgetYield(_)) => (),

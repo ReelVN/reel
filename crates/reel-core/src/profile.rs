@@ -114,7 +114,7 @@ profile_phases! {
     SessionMedia => "session_media",
     /// Advance save requests and storage completions, nested in SessionMaintenance.
     SessionSaves => "session_saves",
-    /// Poll localization and script asset reads, nested in SessionMaintenance.
+    /// Poll script asset reads, nested in SessionMaintenance.
     SessionAssets => "session_assets",
     /// Finish native GPU encoding and submit work; may wait for driver capacity.
     RenderFence => "render_fence",

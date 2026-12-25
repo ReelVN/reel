@@ -137,29 +137,7 @@ impl Session {
         Ok(true)
     }
     pub(super) fn invalidate_pointer_observation(&mut self) -> Result<(), AdapterError> {
-        if let Some(root) = self.window.pointer_revision {
-            let heap = self.vm.heap_mut();
-            let host = heap.root_value(root)?;
-            let previous = heap
-                .host_property(aside_vm::PropertyId { host, field: 0 })?
-                .as_bool()
-                .unwrap();
-            observable::publish(heap, host, 0, Value::bool(!previous))?;
-        }
-        Ok(())
-    }
-    fn observe_pointer(&mut self) -> Result<(), AdapterError> {
-        let heap = self.vm.heap_mut();
-        let host = if let Some(root) = self.window.pointer_revision {
-            heap.root_value(root)?
-        } else {
-            let host = observable::record(heap, &[("revision", Value::bool(false))], &[])?;
-            self.window.pointer_revision =
-                Some(heap.add_root(self.root_owner, RootKind::Host, host)?);
-            host
-        };
-        heap.observe_read(host, Some(0))?;
-        Ok(())
+        observable::changed(self.vm.heap_mut(), self.window.pointer_revision)
     }
     pub fn has_window_requests(&self) -> bool {
         self.active()
@@ -192,7 +170,11 @@ impl Session {
         }
         if symbol == "reel::stage::pointer" {
             if self.vm.heap().reactive_evaluating() {
-                self.observe_pointer()?;
+                observable::observe(
+                    self.vm.heap_mut(),
+                    self.root_owner,
+                    &mut self.window.pointer_revision,
+                )?;
             }
             let state = match self.window.pointer {
                 Some([x, y]) => dict(

@@ -118,7 +118,6 @@ impl PublishedArchive {
 /// Resolve the content-addressed sidecars for a standalone ASB build.
 pub fn build_manifest(
     project: &Path,
-    catalogs: &crate::localization::PreparedCatalogs,
     effects: Option<&PublishedArchive>,
 ) -> io::Result<Distribution> {
     let name = |archive: &PublishedArchive| {
@@ -131,15 +130,9 @@ pub fn build_manifest(
     };
     Ok(Distribution {
         game_id: game_id(project)?,
-        volumes: catalogs
-            .archive
-            .iter()
-            .chain(effects)
-            .map(|archive| archive.identity)
-            .collect(),
-        text: catalogs.archive.as_ref().map(name).transpose()?,
+        volumes: effects.iter().map(|archive| archive.identity).collect(),
+        text: None,
         resources: effects.map(name).transpose()?.into_iter().collect(),
-        catalogs: catalogs.catalogs.clone(),
         loose: Some(LooseResources::Project),
         vita_script_memory_mib: None,
     })
@@ -324,7 +317,10 @@ fn write_entry(
     asset: &Resource,
     target: &ResourceTarget,
 ) -> io::Result<u64> {
-    let entry = if target.as_str() == "web" || asset.kind() != "data" {
+    let entry = if reel_engine::localization::language(name).is_some()
+        || target.as_str() == "web"
+        || asset.kind() != "data"
+    {
         writer.stream(name, |out| asset.write(name, target, out))?
     } else if asset.extension().is_none() {
         writer.add(name, &mut File::open(&asset.source)?)?
@@ -490,7 +486,6 @@ fn volume_limit_uses_the_encoded_payload_and_complete_index() {
         volumes: vec![],
         text: None,
         resources: vec![],
-        catalogs: BTreeMap::new(),
         loose: None,
         vita_script_memory_mib: None,
     };
@@ -528,7 +523,7 @@ pub enum ExportKind {
 pub struct Exported {
     /// The layout actually produced by the packager.
     pub kind: ExportKind,
-    /// Number of selected resources, text files and language catalogs.
+    /// Number of selected resources and text files.
     pub files: usize,
     /// Resource payloads copied from the previous release without conversion.
     pub reused: usize,
@@ -932,6 +927,10 @@ fn stage_export(
             resource_files::mount(&root, &mount.prefix, variants, files)?;
         }
     }
+    let languages = loaded.project_root.join("tl");
+    if languages.try_exists()? {
+        resource_files::mount(&languages, "tl", None, &mut resources)?;
+    }
     let mut resources = resource_conversion::select(&loaded.project_root, target, resources)?;
     let shaders = crate::prepare_effects::prepare(
         &loaded.project_root,
@@ -953,14 +952,6 @@ fn stage_export(
             "text and resources both define {name}"
         )));
     }
-    let catalogs = crate::localization::bundle_project(&loaded.project_root, &artifact.catalogs)?;
-    for key in catalogs.files.keys() {
-        if resources.contains_key(key) || text.contains_key(key) {
-            return Err(io::Error::other(format!(
-                "project language catalog conflicts with an explicit resource or text mount: {key}"
-            )));
-        }
-    }
     fs::create_dir_all(staging)?;
     let result = {
         let mut manifest = Distribution {
@@ -968,7 +959,6 @@ fn stage_export(
             volumes: Vec::new(),
             text: None,
             resources: vec![],
-            catalogs: catalogs.catalogs,
             loose: None,
             vita_script_memory_mib,
         };
@@ -982,26 +972,21 @@ fn stage_export(
             }
         });
         let release = artifact.profile == BuildProfile::Release;
-        if release || !catalogs.files.is_empty() {
+        if release {
             let mut writer = ArchiveWriter::new(
                 File::create_new(staging.join("game.rtp"))?,
                 ArchiveKind::Text,
             )?
             .with_game_id(&manifest.game_id)?;
-            if release {
-                let pool = artifact
-                    .text_pool
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("release export requires external text"))?;
-                asset_bytes += writer
-                    .add_raw(TEXT_POOL_ENTRY, &mut pool.as_slice())?
-                    .length;
-                for (name, file) in &text {
-                    asset_bytes += writer.add_raw(name, &mut File::open(file)?)?.length;
-                }
-            }
-            for (name, text) in &catalogs.files {
-                asset_bytes += writer.add_raw(name, &mut text.as_bytes())?.length;
+            let pool = artifact
+                .text_pool
+                .as_ref()
+                .ok_or_else(|| io::Error::other("release export requires external text"))?;
+            asset_bytes += writer
+                .add_raw(TEXT_POOL_ENTRY, &mut pool.as_slice())?
+                .length;
+            for (name, file) in &text {
+                asset_bytes += writer.add_raw(name, &mut File::open(file)?)?.length;
             }
             finish_volume(writer, &mut manifest, &mut index)?;
             manifest.text = Some("game.rtp".into());
@@ -1024,7 +1009,11 @@ fn stage_export(
         } else {
             fs::create_dir_all(staging.join("resources"))?;
             for (name, resource) in &resources {
-                let path = staging.join("resources").join(name);
+                let path = if reel_engine::localization::language(name).is_some() {
+                    staging.join(name)
+                } else {
+                    staging.join("resources").join(name)
+                };
                 fs::create_dir_all(path.parent().unwrap())?;
                 let mut file = File::create_new(&path)?;
                 resource.write(name, target, &mut file)?;
@@ -1048,7 +1037,7 @@ fn stage_export(
         Exported {
             kind: ExportKind::Directory,
             reused,
-            files: resources.len() + text.len() + catalogs.files.len(),
+            files: resources.len() + text.len(),
             bytes: encoded.len() as u64 + asset_bytes,
         }
     };

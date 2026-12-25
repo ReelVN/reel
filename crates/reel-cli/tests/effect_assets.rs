@@ -26,7 +26,6 @@ fn tint(pixel, amount: float = 0.2) -> (float, float, float, float) {
 fn main() {
     let coverage = effect(reveal, {progress: 0.4});
     let color = effect(tint);
-    tr("原文", {["en-US"]: "Localized"});
 }
 "#;
 

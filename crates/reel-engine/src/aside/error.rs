@@ -11,6 +11,8 @@ pub enum AdapterError {
     Reading(SessionError),
     Input(&'static str),
     Asset(String),
+    /// An outstanding range read will resume the same native ticket.
+    AwaitRange,
     InputQueue(reel_core::result::RejectReason),
     Markup(reel_core::text::MarkupError),
     Allocation,

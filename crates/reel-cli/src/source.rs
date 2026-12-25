@@ -60,6 +60,106 @@ pub(super) fn run(command: SourceCommand) -> io::Result<u8> {
     }
 }
 
+pub(super) fn extract(
+    input: PathBuf,
+    output: Option<PathBuf>,
+    target: ResourceTarget,
+) -> io::Result<u8> {
+    use aside_vm::bytecode::{self as bc, Arguments, CallTarget, ConstId, Descriptor, Opcode};
+    let direct = input.join("game.asb");
+    let asb = if input.is_dir() { &direct } else { &input };
+    let program = if asb.is_file() {
+        match reel_player::distribution::load(asb, None) {
+            Ok(game) => game.package.program().clone(),
+            Err(e) => {
+                failure(false, "tl", asb.to_str(), &e.to_string())?;
+                return Ok(1);
+            }
+        }
+    } else {
+        let loaded = match project::load(&input) {
+            Ok(project) => project,
+            Err(e) => return load_error(false, e),
+        };
+        match loaded.check_with_progress(&target, &mut |_| {}) {
+            Ok(checked) => checked.compilation.program,
+            Err(e) => {
+                source_error(false, loaded.sources(), e)?;
+                return Ok(1);
+            }
+        }
+    };
+    let p = program.package();
+    let write = |out: &mut dyn Write| -> io::Result<()> {
+        let mut out = io::BufWriter::new(out);
+        let defaults = std::collections::HashSet::<_>::from_iter(p.native_defaults());
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..p.constants.len() {
+            if !defaults.contains(&i)
+                && let Some(s) = program.string_constant(ConstId(i as u32))?
+                && !s.is_empty()
+                && seen.insert(blake3::hash(s.as_bytes()))
+            {
+                serde_json::to_writer(&mut out, &[s.as_ref(), ""])?;
+                writeln!(out)?;
+            }
+        }
+        for i in 0..p.functions.len() {
+            program.inspect_function(bc::FunctionId(i as u32), |code, desc| {
+                let mut literals = std::collections::HashMap::new();
+                for (pc, ins) in code.iter().enumerate() {
+                    let [a, b, _] = ins.operands;
+                    let op = bc::instruction_spec(ins.opcode).unwrap().opcode;
+                    if op == Opcode::LoadConst {
+                        literals.insert(a, ConstId(b));
+                    }
+                    if !op.is_call() {
+                        continue;
+                    }
+                    let arguments = std::mem::take(&mut literals);
+                    let Descriptor::Call(call) = &desc[b as usize] else {
+                        unreachable!()
+                    };
+                    let CallTarget::Native(n) = call.target else {
+                        continue;
+                    };
+                    let name = p.symbols[p.natives[n.index()].symbol.index()].as_str();
+                    if !matches!(
+                        name,
+                        "reel::tr" | "reel::narrator" | "reel::choose" | "reel::say"
+                    ) {
+                        continue;
+                    }
+                    let key = reel_engine::localization::site(&program, i, pc, 0);
+                    let hint = match call.arguments {
+                        Arguments::Window(w) => arguments.get(&u32::from(w.start.0)).copied(),
+                        _ => None,
+                    }
+                    .map(|id| program.string_constant(id))
+                    .transpose()?
+                    .flatten();
+                    serde_json::to_writer(&mut out, &(key, "", hint.as_deref().unwrap_or(name)))?;
+                    writeln!(out)?;
+                }
+                Ok(())
+            })?;
+        }
+        out.flush()
+    };
+    let result = match &output {
+        Some(path) => reel_storage::publish(path, false, |file| write(file)).map(|_| ()),
+        None => write(&mut io::stdout().lock()),
+    };
+    match result {
+        Ok(()) => Ok(0),
+        Err(e) => {
+            let dest = output.as_deref().and_then(Path::to_str);
+            failure(false, "tl", dest, &e.to_string())?;
+            Ok(2)
+        }
+    }
+}
+
 impl Run {
     fn failed(
         &mut self,
@@ -143,9 +243,6 @@ impl Run {
         let (checked, warnings) = self.source_result(&loaded, compilation)?;
         distribution::check_config(&loaded.project_root)
             .map_err(|error| self.failed(1, "distribution", None, error))?;
-        self.progress.phase("Checking translations");
-        reel_cli::localization::check_project(&loaded.project_root, &checked.catalogs)
-            .map_err(|error| self.failed(1, "localization", Some(SOURCE), error))?;
         self.progress.finish("Checked");
         let diagnostics = if self.json {
             diagnostic_data(loaded.sources(), &warnings, None)
@@ -174,13 +271,6 @@ impl Run {
         let directory = archive_directory(&output, implicit)
             .map_err(|error| self.failed(2, "output", output.to_str(), error))?;
 
-        self.progress.phase("Packing translations");
-        let catalogs = reel_cli::localization::prepare_project(
-            &loaded.project_root,
-            &checked.catalogs,
-            &directory,
-        )
-        .map_err(|error| self.failed(1, "localization", Some(SOURCE), error))?;
         self.progress.phase("Preparing effect shaders");
         let manifest = reel_cli::prepare_effects::prepare(
             &loaded.project_root,
@@ -188,9 +278,7 @@ impl Run {
             reel_cli::prepare_effects::Target::for_export(args.resource_target.as_str()),
         )
         .and_then(|effects| reel_cli::prepare_effects::archive(&effects, &directory))
-        .and_then(|effects| {
-            distribution::build_manifest(&loaded.project_root, &catalogs, effects.as_ref())
-        })
+        .and_then(|effects| distribution::build_manifest(&loaded.project_root, effects.as_ref()))
         .map_err(|error| self.failed(1, "effects", Some(SOURCE), error))?;
         let artifact = self.source_result(&loaded, code.finish(Some(&manifest)))?;
 
@@ -306,7 +394,8 @@ impl Run {
             files,
             options: reel_player::player::PlayerOptions {
                 save_directory: playback.save_directory,
-                ..Default::default()
+                ..reel_player::distribution::project_options(project, None)
+                    .map_err(|e| self.failed(1, "tl", None, e))?
             },
         };
         self.progress.finish(status);
